@@ -61,6 +61,32 @@ class SwitchInsideConversationAsksFirst(Seats):
         self.mark(self.decline)
         self.assertEqual(self.asked, ["Restart"])
 
+    def test_switch_checks_the_release_again_when_confirmed(self):
+        path = config.session_path(SEAT)
+        before = path.read_bytes()
+        listing = config._kept("claude") / f"{config.DEFAULT_ACCOUNT}.json"
+        listing.parent.mkdir(parents=True)
+
+        def confirm(question, meaning, action):
+            self.assertEqual(action, "Switch")
+            listing.write_text('{"models": [{"id": "claude-fable-5-2"}]}')
+            if retarget:
+                self.assertIn("Fable 5.2", question)
+                latest = config.load()
+                latest["models"]["fable"]["model"] = "claude-fable-5-1"
+                config.save(latest)
+            return True
+
+        for retarget in (False, True):
+            if retarget:
+                self.cfg["models"]["fable"]["model"] = "claude-fable-5-2"
+                config.save(self.cfg)
+            held = self.cfg, menu.config_mark()
+            with self.subTest(retarget=retarget), patch.object(menu, "_held", held):
+                note = menu.flip_mark(self.cfg, SEAT, self.selected, {}, "fable", 0, {}, confirm)
+                self.assertEqual(note, menu.CHANGED if retarget else "Fable 5.2 is out: add it on Models")
+                self.assertEqual((path.read_bytes(), self.typed), (before, []))
+
     def test_a_pane_that_ends_during_switch_still_asks_before_restarting(self):
         def ask(question, meaning, answer):
             self.asked.append(answer)

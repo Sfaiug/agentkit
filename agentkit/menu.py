@@ -4978,20 +4978,42 @@ def _nearest(effort, levels):
                if word in EFFORT_RANK else len(EFFORT_RANK))
 
 
-def marked_releases(cfg, harness, listed):
-    """Marked model ids on this harness with a newer release in its listing."""
+def newer_releases(cfg, harness, listed=None):
+    """Offered model ids on `harness` with a newer release in `listed`, else in what its logins
+    last listed (config.catalog_held after a read), as `releases.newer` gives them."""
+    if listed is None:
+        listed = config.catalog_held(harness, cfg, after_read=True)
     if not listed:
         return {}
-    names = {name: model for name in config.offered(cfg)
-             if (entry := cfg["models"][name])["harness"] == harness
-             and (model := config.model_id(entry))}
-    newer = releases.newer(listed, {model: config.model_name(cfg, name)
-                                    for name, model in names.items()})
+    return releases.newer(listed, {model: config.model_name(cfg, name)
+                                   for name in config.offered(cfg)
+                                   if (entry := cfg["models"][name])["harness"] == harness
+                                   and (model := config.model_id(entry))})
+
+
+def marked_releases(cfg, harness, listed=None):
+    """Marked model ids on this harness with a newer release in its listing (newer_releases)."""
+    newer = newer_releases(cfg, harness, listed)
     if not newer:
         return {}
     marked = config.marked_models(cfg)
-    return {model: newer[model] for name, model in names.items()
-            if name in marked and model in newer}
+    return {model: newer[model] for name in config.offered(cfg)
+            if name in marked and (entry := cfg["models"][name])["harness"] == harness
+            and (model := config.model_id(entry)) in newer}
+
+
+def _superseded_note(cfg, model):
+    """What a press adding a mark to `model` says where it has a newer release (newer_releases),
+    asking no harness: "" where it has none.
+
+    The owner, 24 Nov 2026, of a release and the one before it: "only ever 5.5 should be chosen
+    and available."  Asked on 11 Dec 2026 about a model already in use when a newer one comes
+    out, the owner: "Tell me, I switch", so a mark that stands keeps standing and running: only
+    a press adding one asks here (flip_mark, continue_mark).
+    """
+    entry = cfg["models"][model]
+    release = newer_releases(cfg, entry["harness"]).get(config.model_id(entry))
+    return f"{release[1]} is out: add it on Models" if release else ""
 
 
 def release_notice(cfg):
@@ -4999,7 +5021,7 @@ def release_notice(cfg):
     answer, so a draw can use the same listing without a separate tick or another harness call."""
     names = config.offered(cfg) if cfg.get("models") else ()
     for harness in dict.fromkeys(cfg["models"][name]["harness"] for name in names):
-        newer = marked_releases(cfg, harness, config.catalog_held(harness, cfg, after_read=True))
+        newer = marked_releases(cfg, harness)
         if newer:
             old, new = next(iter(newer.values()))
             return f"{old}  newer: {new}  c then Models"
@@ -7802,6 +7824,23 @@ def cell_acts(cfg, drawn, selected, model, column, key="space", levels=None):
     return (effort_levels(entry, cfg) if levels is None else levels) != [effort]
 
 
+def _check_mark(cfg, drawn, model, column, *, after_wait=False):
+    """The config and any refusal for Space, checked again after a card or held efforts:
+    another window may have listed a release or changed which model the name runs."""
+    if after_wait and (now := _reread(cfg)) is not cfg:
+        try:
+            entry = config.model(now, model)
+        except config.Error as exc:
+            return now, str(exc)
+        if any(entry[key] != cfg["models"][model].get(key) for key in ("harness", "model")):
+            return now, CHANGED
+        cfg = now
+    # Selecting a member of the orchestrator pool also leaves a standing mark in place.
+    if model in role_choices.names(drawn, list(config.ROLE_EFFORTS)[column]):
+        return cfg, ""
+    return cfg, _superseded_note(cfg, model)
+
+
 def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=False):
     """Space on `model`'s mark `column` (orch.role_mark's) on `c`, the one place deciding whose
     marks it flips: seat `session`'s (session_mark), the born row's (born_mark) or new seats'
@@ -7809,16 +7848,24 @@ def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=
     does, asking on `ask` (apply_held), what that could not do refusing it, and flips the marks
     as drawn (held_over): a model they use is taken out, one they do not put in, either left as
     it is if so already; on the orchestrator they draw, or the one in use now, it does nothing
-    and says nothing (cell_acts).  What to say under the rows, "", or Unchanged where
-    it changed nothing."""
+    and says nothing (cell_acts), and where it would add a main mark to a release with a newer
+    one it says so (_superseded_note).  What to say under the rows, "", or Unchanged where it
+    changed nothing."""
     # A mark is made at once and never held for the close: holding one failed review four times
     # over a config, login or record changing under the page, and the owner, 21 Nov 2026, asked
     # whether to drop it: "Keep marks instant".
     drawn = held_over(cfg, selected, held)
     if not cell_acts(cfg, drawn, selected, model, column):
         return Unchanged()
-    if held and (note := apply_held(cfg, (session, selected), held, ask, providers)):
+    cfg, note = _check_mark(cfg, drawn, model, column)
+    if note:
         return note
+    if held:
+        if note := apply_held(cfg, (session, selected), held, ask, providers):
+            return note
+        cfg, note = _check_mark(cfg, drawn, model, column, after_wait=True)
+        if note:
+            return note
     if session:
         return session_mark(cfg, session, drawn, model, column, providers, ask)
     if born:
@@ -7843,14 +7890,25 @@ def continue_mark(cfg, session, selected, model, column, providers):
     last into its `continue_with` list, one `▒` out of it, and a main builder or reviewer is
     taken off as Space takes it off (orch.role_mark on `providers`), refused where that is, then
     into the list unless there already; the main orchestrator and the one in use are refused,
-    saying nothing, as a seat needs one (cell_acts), so `w` never moves a seat.  Saved as a mark
-    is, on the seat's record as it stands (roles_saved), else [defaults] (defaults_saved).  What
-    to say under the rows, "", or None where refused unsaid."""
+    saying nothing, as a seat needs one (cell_acts), so `w` never moves a seat, and a release
+    with a newer one goes into no list (_superseded_note).  Saved as a mark is, on the
+    seat's record as it stands (roles_saved), else [defaults] (defaults_saved).  What to say
+    under the rows, "", or None where refused unsaid."""
     role = ("orchestrator", "workers", "reviewers")[column]     # the record's, in that order
+    shown = (selected.get("continue_with") or {}).get(role, ())     # the list the page draws
+    # Say so before a seat that moved to this model since the draw can silence the press.
+    if model not in shown and (note := _superseded_note(cfg, model)):
+        return note
 
     def change(record, now):
         if not cell_acts(now, record, record, model, column, "w"):
             return record, None
+        later = record.get("continue_with") or {}
+        names = later.get(role, [])
+        # a release with a newer one, as the page's `cfg` names it, goes into no list, as drawn
+        # or as saved since: `w` acts on it only where both hold it there already
+        if not (model in shown and model in names) and (note := _superseded_note(cfg, model)):
+            return record, note
         mark = orch.role_texts(record, model, ROLE_MARKS[0], config.offered(now))[column]
         if column == 2 and mark != "▒":
             try:
@@ -7861,8 +7919,6 @@ def continue_mark(cfg, session, selected, model, column, providers):
                 return record, str(exc)
         changed, note = (orch.role_mark(now, record, model, column, providers) if mark == "■"
                          else (record, ""))
-        later = record.get("continue_with") or {}
-        names = later.get(role, [])
         return {**changed, "continue_with": {**later, role: (
             [name for name in names if name != model] if mark == "▒"
             else names if model in names else [*names, model])}}, note
@@ -8173,6 +8229,15 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None):
     `selected`, alone.  What to say under the rows, or "".
     """
     if column == 0:
+        refused = ""
+
+        def confirm(*card):
+            nonlocal cfg, refused
+            if not ask(*card):
+                return False
+            cfg, refused = _check_mark(cfg, selected, model, column, after_wait=True)
+            return not refused
+
         if ask and (record := selection_of(cfg, name)):
             name = config.resolve_session(name)
             shown = config.model_at(cfg, record, model, "orchestrator")
@@ -8201,13 +8266,12 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None):
                 return str(exc)
             if lines:
                 question = SWITCH_ASK.format(name, config.model_name(cfg, model))
-                if not ask(question, SWITCH_MEANS, "Switch"):
-                    return ""
-                cfg = _reread(cfg)
-        note = switch_waited(cfg, name, model, providers=providers, ask=ask)
+                if not confirm(question, SWITCH_MEANS, "Switch"):
+                    return refused
+        note = switch_waited(cfg, name, model, providers=providers, ask=ask and confirm)
         if note == "":
             selected["orchestrator"] = model
-        return note or ""
+        return refused or note or ""
     return roles_saved(cfg, name, selected, lambda record, now: orch.role_mark(
         now, record, model, column, providers, shown=selected))
 
