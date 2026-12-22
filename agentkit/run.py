@@ -327,7 +327,8 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
             name = base.removeprefix("origin/")
             # the tracking ref named in full, as `origin/main` could be a tag
             ref = f"refs/remotes/origin/{name}"
-            if code == 0 and git_out(repo, "show-ref", "--verify", "--quiet", ref)[0] != 0:
+            env = gitcall.base_env(repo)
+            if code == 0 and git_out(repo, "show-ref", "--verify", "--quiet", ref, env=env)[0] != 0:
                 code, out = 1, f"origin has no branch {name}"
             fetched = code == 0
             if code != 0:
@@ -343,7 +344,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                     f"{spelled}: {why}")
                 ref = spelled
             # a branch name moves with the executor's commits, so pin the diff to the commit it names
-            base_sha = git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}")
+            base_sha = git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}", env=env)
             if from_branch:
                 # the change continues on that branch: the run the branch belongs to names it,
                 # and the rounds earlier runs spent on it are spent
@@ -355,7 +356,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                     if why:
                         raise config.Error(f"{task_path}: {why}")
             if opts["--no-worktree"]:
-                wt, branch = repo, git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+                wt, branch = repo, git(repo, "rev-parse", "--abbrev-ref", "HEAD", env=env)
                 log(f"no worktree: working directly in {wt} on {branch}")
             elif from_branch:
                 # A relaunch from a stopped or blocked run's committed work: the new
@@ -1874,7 +1875,8 @@ def preflight(run_dir, opts, log, *, contract_checked=False):
         if once:
             commands += f"{' ; ' if commands else ''}once: {' ; '.join(once)}"
         join_session_project(state.get("launched_session"))
-        branch = (git(repo, "rev-parse", "--abbrev-ref", "HEAD") if repo and opts["--no-worktree"]
+        branch = (git(repo, "rev-parse", "--abbrev-ref", "HEAD", env=gitcall.base_env(repo))
+                  if repo and opts["--no-worktree"]
                   else f"new ak/{slugify(title)} branch (unique suffix if needed)")
         action = (f"push {branch} to origin (fork if needed); PR into {target}; merge after PASS"
                   if repo and not opts["--no-merge"] else
