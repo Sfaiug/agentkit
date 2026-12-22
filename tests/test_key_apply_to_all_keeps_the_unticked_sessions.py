@@ -17,7 +17,6 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
-from fixtures.akseat import Seat
 from test_key_apply_to_all_lists_its_sessions import PAGE_KEYS, QUESTION, SEATS, Sessions
 from test_key_defaults_apply_to_all import MODELS, key_line, lines
 
@@ -45,29 +44,11 @@ class ApplyToAllKeepsTheUntickedSessions(Sessions):
                        and "› Only Fable 5.1" in screen)
         self.applied("acme-api", "acme-web")
 
-    def test_enter_follows_a_rename_and_leaves_a_seat_added_since_the_draw_alone(self):
-        self.page()
-        renamed = self.home.ak("orch", "rename", "acme-api", "acme-auth")
-        self.assertEqual(renamed.code, 0, renamed.err)
-        self.seats["acme-auth"] = self.seats.pop("acme-api")
-        self.seats["acme-data"] = Seat(self.home, "acme-data", **SEATS["acme-api"])
-        self.before = self.records()
-        self.applied("acme-auth", "acme-docs", "acme-web")
-
-    def test_enter_does_not_give_a_replacement_its_predecessors_tick(self):
-        self.page()
-        self.home.write(".agentkit/state/session-acme-web.json",
-                        {**self.seats["acme-web"].record, "created": 123})
-        self.term.keys("Enter")
-        self.term.wait(lambda s: 0 < s.find("    ■ acme-web") < s.find("    ■ acme-api"))
-        self.assertEqual(self.records(), self.before)
-
-    def test_enter_checks_new_seats_effort_again_before_restarting(self):
+    def test_the_question_follows_new_seats_effort_before_enter_restarts(self):
         self.page()
         akconfig.write(self.home, {**MODELS, "fable": {**MODELS["fable"], "effort": "high"}},
                        workers=["fable"], reviewers=["astra"])
         self.given = self.config.read_text()
-        self.term.keys("Enter")
         self.term.wait("acme-docs restarts on Fable 5.1 at high.")
         self.assertEqual(self.records(), self.before)
         self.applied(*SEATS, effort="high")

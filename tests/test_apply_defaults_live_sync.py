@@ -167,6 +167,24 @@ class ApplyLive(Sandbox):
         self.assertEqual(drawn[-1][1:], ["›□ omega", "■ gamma", "■ beta"])
         self.assertEqual(taken, {"beta", "gamma"})
 
+    def test_enter_follows_a_rename_and_leaves_a_seat_added_since_the_draw_alone(self):
+        def meanwhile():
+            config.rename_session("alpha", "omega")
+            self.seat("delta")
+        drawn, _, taken = self.apply((meanwhile, "enter"))
+        self.assertEqual((len(drawn), taken), (1, {"omega", "beta", "gamma"}))
+
+    def test_enter_asks_again_once_a_seat_stopped_or_another_took_its_name(self):
+        for change, left in ((lambda: self.closed.add("alpha"), {"beta", "gamma"}),
+                             (lambda: self.seat("beta"), {"beta", "gamma"})):
+            def unchanged():
+                self.assertEqual({tuple(record["workers"]) for name, record in
+                                  config.session_records().items() if name in left}, {(self.old,)})
+            for name in left:
+                config.update_session(name, workers=[self.old])
+            drawn, _, taken = self.apply((change, "enter"), (unchanged, "enter"))
+            self.assertEqual((len(drawn), taken), (2, left))
+
     def test_only_takes_the_seats_its_page_showed_under_it(self):
         config.update_session("gamma", efforts=7)
         only, name = ("only", ("model", self.old)), f"Only {config.model_name(self.cfg, self.old)}"

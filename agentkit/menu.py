@@ -8302,8 +8302,8 @@ def apply_defaults(cfg, grid, back, clock=None):
                     here, turn = ("choose",), True     # no room for All under it
                     continue
             act, here, _, top = matrix_key("config", body, places, targets, here, top, "", keys,
-                                           clock=clock, moves=moves, under=under, over=over,
-                                           wake=hub.fd)
+                                           timeout=STIR, clock=clock, moves=moves, under=under,
+                                           over=over, wake=hub.fd)
             if act == "back":
                 if not opened:
                     return {}

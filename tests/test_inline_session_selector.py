@@ -87,12 +87,11 @@ class InlineSessionSelector(Sessions):
                          [row.replace("›", " ") for row in PAGE])
         self.unwritten()
 
-    def test_the_models_follow_config_toml_under_the_list(self):
+    def test_the_models_and_the_list_follow_config_toml_with_no_key_and_no_server(self):
         self.page()
         akconfig.write(self.home, {**MODELS, "opus": {"harness": "claude", "label": "Opus Nova"}},
                        workers=["fable"], reviewers=["astra"])
-        self.term.keys("Down")
-        self.assertRegex(self.term.wait("  Opus Nova "), "builds: Opus Nova")
+        self.assertIn("builds: Opus Nova", self.term.wait("  Opus Nova "))
 
     def test_the_focused_control_stays_in_view_on_a_short_narrow_screen(self):
         self.up(size=(40, 12))

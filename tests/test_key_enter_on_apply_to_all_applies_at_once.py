@@ -25,11 +25,10 @@ class EnterOnApplyToAllAppliesAtOnce(Sessions):
             "  › □ acme-api", *PAGE[4:]])
         self.applied("acme-web", "acme-docs")
 
-    def test_enter_after_a_seat_stops_shows_the_new_count_and_only_then_applies(self):
+    def test_a_seat_that_stops_leaves_the_list_and_the_count_and_enter_then_applies(self):
         self.page()
         stopped = self.home.ak("orch", "stop", "acme-api")
         self.assertEqual(stopped.code, 0, stopped.err)
-        self.term.keys("Enter")
         self.assertEqual(self.two(), [
             "› ■ All (2)", *PAGE[-3:], "  ■ Fable 5.1 max (1)  Only Fable 5.1",
             "    builds: Opus 5.5 low · reviews: Fable 5.1 max", "    ■ acme-web"])
