@@ -101,7 +101,7 @@ def resolve(name):
     can read and never fails the stop.
     """
     try:
-        return config.resolve_session(name)
+        return config._follow_readable_renames(name)
     except config.Error:
         return name
 
@@ -324,6 +324,15 @@ def unpark(launched, payload):
         pass        # the login stays parked as it was; the Stop is no less judged
 
 
+def asked_as(launched):
+    """(The seat's name, its unanswered questions), read anew where a rename came between them."""
+    while True:
+        seat = resolve(launched)
+        pending = questions.pending(seat)
+        if resolve(launched) == seat:
+            return seat, pending
+
+
 def held(launched, payload, records=None):
     """The reason to send this stop back with, or "" where the stop stands.
 
@@ -345,10 +354,9 @@ def held(launched, payload, records=None):
     turn = moment(record.get("turn"))
     if turn is None:
         return ""    # no turn was written down; nothing here can say what happened during it
-    seat = resolve(launched)
     # ak's third-stop question is no fact of the seat's own. Once the seat can end on one,
     # retire that question before asking it to repeat its still-unanswered questions in chat.
-    pending = questions.pending(seat)
+    seat, pending = asked_as(launched)
     transcript_asked = questioned(payload)
     asked = (transcript_asked or told(seat, turn)
              or any(not q.startswith(STUCK) for q in pending))
@@ -365,13 +373,13 @@ def held(launched, payload, records=None):
     said = last_message(payload)
     # Re-read after the first pass and closing-message read so stuck-notice retirement, the
     # reminder and unfinished work all decide from the latest questions.
-    latest = questions.pending(seat)
+    seat, latest = asked_as(launched)
     refresh(latest)
     if any(q.startswith(STUCK) for q in latest):
         if ends or lifecycle.waits_on(payload):
             notify.clear(seat, prefix=STUCK, wait=False)
             said = last_message(payload)
-            latest = questions.pending(seat)
+            seat, latest = asked_as(launched)
             refresh(latest)
         else:
             return ""    # still stuck: the owner was asked once, and nothing has changed
