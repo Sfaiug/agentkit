@@ -1297,6 +1297,7 @@ class Client:
         self.socket = socket.socket(socket.AF_UNIX)
         self.buffer = b""
         self.serial = 0
+        self.pending = {}
         try:
             timeout = self.socket.gettimeout()
             self.socket.settimeout(15 if timeout is None else min(15, timeout))
@@ -1405,19 +1406,22 @@ class Client:
             self.deadline = previous
 
     def call(self, method, params=None, *, write_window=None):
-        with self._budget():
+        with self._budget(), contextlib.ExitStack() as stack:
             self.serial += 1
             request = self.serial   # a call inside `write_window` advances `self.serial`
+            self.pending[request] = None
+            stack.callback(self.pending.pop, request, None)
             self.send({"id": request, "method": method, "params": params}, write_window=write_window)
-            while True:
+            while self.pending[request] is None:
                 message = self.receive()
                 if (isinstance(message.get("method"), str)
                         and "result" not in message and "error" not in message):
                     continue
                 if "method" in message or type(message.get("id")) is not int:
                     raise config.Error("Invalid Codex app server reply")
-                if message["id"] == request:
-                    break
+                if message["id"] in self.pending and self.pending[message["id"]] is None:
+                    self.pending[message["id"]] = message
+            message = self.pending[request]
             error = message.get("error")
             if isinstance(error, dict) and isinstance(error.get("message"), str):
                 raise config.Error(error["message"])
@@ -1717,8 +1721,7 @@ def _result_content(line):
 
 def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None, goal=None):
     """Queue `line` on the idle main thread, or write what `goal`, asked first and again after
-    `allow`, gives instead: a method and its params, False for nothing at all, or None for the
-    line.  Where the second answer differs, nothing is written."""
+    `allow`, gives instead (method and params, False for nothing, or None for `line`)."""
     outcome = "unsent"
     accepted = _result_content(line)
     params = {"threadId": expected, "clientUserMessageId": message_id, "input": accepted[0]}
@@ -1736,7 +1739,7 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
             if current != target or peer.poll(0):
                 return False
             _remaining(client.deadline)
-            return allow() is True
+            return allow() is True and (not goal or (not peer.poll(0) and goal(client) == instead))
 
         @contextlib.contextmanager
         def write_window():
@@ -1748,8 +1751,7 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
                     contextlib.nullcontext(lambda: None) if instead else receipt())
                 try:
                     verified = Client.main_target(name, expected, deadline=client.deadline, confirm=confirm)
-                    if (verified is None or peer.poll(0)
-                            or (goal and (goal(client) != instead or peer.poll(0)))):
+                    if verified is None or peer.poll(0):
                         raise config.Error("Codex queue offer withdrawn")
                     with client._exchange():
                         # Even the same clientUserMessageId can enqueue twice after a lost reply.
