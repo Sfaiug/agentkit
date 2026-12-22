@@ -5881,10 +5881,13 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
             return 1, f"{email} is already added {where}"
         return 0, ""
 
-    base = {k: v for k, v in config.child_env().items() if not k.startswith("AGENTKIT_GUARD_")
-            and k not in (logins.FORBID_EMAILS_ENV, "AGENTKIT_LOGIN_HOMES")}
-    base.update(config.account_env(account))
-    base.update(config.provider_env([provider] if provider else []))
+    def adapter_env():
+        env = {k: v for k, v in config.child_env().items() if not k.startswith("AGENTKIT_GUARD_")
+               and k not in (logins.FORBID_EMAILS_ENV, "AGENTKIT_LOGIN_HOMES")}
+        env.update(config.account_env(account))
+        env.update(config.provider_env([provider] if provider else []))
+        return env
+
     # the terminal is theirs, their own lines on it, never an ak screen with a moving rule over
     # them: an installer that asks something (a password, a yes) is seen asking.  The owner,
     # 30 Nov 2026, asked whether an install should wait under that rule as ak's waits do: "Leave it"
@@ -5920,6 +5923,7 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
                         # owner's, and outlives it (`owner`)
                         login = verb.startswith("login")
                         argv = [str(config.adapter(harness)), *verb.split()]
+                        base = adapter_env()
                         env = {**owner.unmarked(base), **forbid} if login else base
                         if login and guarded:
                             env["AGENTKIT_GUARD_ADAPTER"] = argv[0]
@@ -5953,7 +5957,7 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
                                   f"{config.harness_name(harness)} {verb} did not finish; {picked} is not added")
                         if new:
                             try:
-                                subprocess.run([str(config.adapter(harness)), "forget"], env=base,
+                                subprocess.run([str(config.adapter(harness)), "forget"], env=adapter_env(),
                                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                                stderr=subprocess.DEVNULL)
                             except (config.Error, OSError):
