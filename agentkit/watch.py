@@ -7832,8 +7832,9 @@ def _paused(cfg, name, harness, record, opened, *, moving=False):
 def continue_with(cfg, name, waiting, log):
     """Move that seat in place (`orch.switch_in_place`), `waiting` out of usage, to the first
     orchestrator its record continues with, off one of those to the model a move off left
-    (`back_to`) first, and, `waiting` None, from one of those back to that one where the reading
-    of its login holds meters: one that is not the one it runs, is offered and on, is of that
+    (`back_to`) first, and, `waiting` None, from one of those back to that one where its login
+    was read since that move (`usage.read_since`), so never to one cancelled: one that is not
+    the one it runs, is offered and on, is of that
     one's provider and is not spent on the login the seat is on (`spent_on`); one its harness
     takes only by a restart is passed over, but a main on another harness, which it is
     restarted on between turns (`restart_elsewhere`).
@@ -7848,10 +7849,10 @@ def continue_with(cfg, name, waiting, log):
     try:
         record = config.load_session(cfg, name, required=False) or {}
         left, back_to = record.get("orchestrator"), record.get("back_to")
-        marks = continue_marks(record, waiting)
+        marks, moved = continue_marks(record, waiting), _stamp(record.get("auto_moved_at")) or 0
         # a deferred wait has usage back: only text in its field holds it
         if (not marks or (waiting or {}).get("field_deferred")
-                or (_stamp(record.get("auto_moved_at")) or 0) > time.time() - usage.DRY_FOR):
+                or moved > time.time() - usage.DRY_FOR):
             return False
         provider, harness = config.model(cfg, left)["provider"], config.model(cfg, left)["harness"]
         main = None if waiting else config.model(cfg, back_to)
@@ -7868,7 +7869,7 @@ def continue_with(cfg, name, waiting, log):
     account = seat_subscription(cfg, provider, record)     # the login `refused` holds it to
     reading = prov if account is None else (prov.get("accounts") or {}).get(account, {})
 
-    for mark, home in (each for each in marks if (waiting or reading.get("meters"))
+    for mark, home in (each for each in marks if (waiting or usage.read_since(reading, moved))
                        and _continue_in_place(cfg, name, left, provider, account, reading, each[0])):
         chosen = {"orchestrator": mark, "auto_moved_at": None,
                   **({"back_to": back_to or left} if waiting else {})}
@@ -7902,12 +7903,13 @@ def continue_with(cfg, name, waiting, log):
         return not said
     if (waiting or account is None or back_to == left or back_to not in config.offered(cfg)
             or main["provider"] != provider or not orch.resumable(record)
-            or config.lists(cfg, provider, account) and reading.get("meters")
+            or config.lists(cfg, provider, account) and usage.read_since(reading, moved)
             and not spent_on(cfg, back_to, provider, reading)):
         return False
     readings, home = prov.get("accounts") or {}, record.get("home_account") or config.DEFAULT_ACCOUNT
     moves = [a for a in orch.account_order(cfg, back_to, readings, home)
-             if a != account and readings[a].get("meters") and not spent_on(cfg, back_to, provider, readings[a])]
+             if a != account and usage.read_since(readings[a], moved)
+             and not spent_on(cfg, back_to, provider, readings[a])]
     paused = _paused(cfg, name, harness, record, seat_read(name).get("opened_at"))
     target = (next((a for a in moves if orch.harness_plugin(harness).seat_auth(a, provider)[0] is True), None)
               if moves and paused() else None)
@@ -7961,7 +7963,7 @@ def restart_elsewhere(cfg, name, log, waiting=True):
     A move that failed is made again by the next tick finding the seat spent, as a failed reopen
     of another login is (`seat_account`), and one its pane frozen for the respawn (`still`)
     finds with something to lose (`nothing_to_lose`).  `waiting` None, one waiting for nothing
-    back to its main (`continue_with`): only where that login's reading holds meters, and only
+    back to its main (`continue_with`): only where that login was read since it moved, and only
     paused, as the tick looks and again on that frozen pane; else the next tick looks again.
     Whether it moved."""
     try:
@@ -7995,7 +7997,8 @@ def restart_elsewhere(cfg, name, log, waiting=True):
             note, account = orch._switch_plan(cfg, name, mark, providers)
             theirs = providers.get(other) or {}
             read = theirs if account is None else (theirs.get("accounts") or {}).get(account, {})
-            if note or spent_on(cfg, mark, other, read) or not (waiting or read.get("meters")):
+            if (note or spent_on(cfg, mark, other, read) or not waiting and not usage.read_since(
+                    read, _stamp(record.get("auto_moved_at")) or 0)):
                 continue
         except (config.Error, OSError):
             continue    # a model that cannot be read

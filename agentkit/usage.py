@@ -2049,6 +2049,13 @@ def _windows_hidden(row):
                 or row.get("logged_in") is False)
 
 
+def read_since(prov, at):
+    """Whether that login's meters read now, or were last read after `at`: a cancelled one keeps
+    its last beside the failure to read it (`_kept`)."""
+    taken = _taken(prov) if prov.get("probe_error") else None
+    return bool(prov.get("meters")) and (taken is None or taken > at)
+
+
 def _balance_value(value):
     return "unlimited" if value == "unlimited" else _number(value)
 

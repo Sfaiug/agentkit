@@ -49,5 +49,26 @@ class ASeatGoesBackToItsMainOnAnotherLogin(unittest.TestCase):
         self.assertEqual(check("idle"), (("acme-one", "second", "second", None, cids["idle"]), [(["acme-one", "high", cids["idle"]], "second", "")]))
         self.assertEqual(check("busy"), (("acme-two", "default", "default", "acme-one", cids["busy"]), []))
 
+    def test_a_seat_goes_back_only_to_a_login_read_since_it_moved_on_its_provider_or_another(self):
+        home = Home(); self.addCleanup(home.close)
+        akconfig.write(home, {"acme-one": "claude", "acme-two": "claude", "beta-one": "grokbuild"},
+                       workers=["acme-one"], providers={"anthropic": {"accounts": ["default", "second"]}})
+        fakeadapter.install(home, claude="pass", grokbuild="pass")
+        now, seats = time.time(), {"acme-two": {}, "beta-one": {"screen": "grok-prompt-pane.txt", "composer": "│ ❯"}}
+        for name, screen in seats.items():
+            seat = Seat(home, name, model=name, **screen, record={
+                "conversation": str(uuid.uuid4()), "back_to": "acme-one", "auto_moved_at": now - 3660,
+                "continue_with": {"orchestrator": [name]}})
+            os.utime(home.tmux("display-message", "-p", "-t", seat.pane, "#{pane_tty}").out.strip(), (now - 600,) * 2)
+        def run(failure):
+            week = {"resets": 0, "meters": [{"name": "weekly_all", "window_secs": 604800, "used": 20, "resets_at": now + 86400}]}
+            home.write(".agentkit/state/usage.json", {"fetched_at": now, "reset_checked_at": now, "providers": {
+                "xai": week, "anthropic": {"accounts": dict.fromkeys(("default", "second"), {**week, **failure})}}})
+            assert (done := home.tick()).code == 0, done.out + done.err
+            return [json.loads((home.path / f".agentkit/state/session-{name}.json").read_text())["orchestrator"] for name in seats]
+        # a cancelled login keeps its last week beside the failure
+        self.assertEqual(run({"probe_error": "unknown: HTTP 429", "fetched_at": now - 3700, "stale_since": now - 3600}), list(seats))
+        self.assertEqual(run({}), ["acme-one", "acme-one"])
+
 if __name__ == "__main__":
     unittest.main()
