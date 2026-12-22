@@ -545,7 +545,8 @@ def working_sessions(cfg=None):
     working = []
     for session in sessions:
         try:
-            answer = watch.session_state(session["name"], session=session, cfg=cfg)
+            # a paused one's turn and runs still end on the harness they began on
+            answer = watch.session_state(session["name"], session=session, cfg=cfg, paused=False)
         except (config.Error, OSError, ValueError, TypeError, KeyError):
             continue     # what cannot be read cannot prove anything is working
         # one out of usage, waiting for it to come back, has no turn an upgrade could break

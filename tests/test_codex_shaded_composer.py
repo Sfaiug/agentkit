@@ -41,6 +41,14 @@ DRAFT = (
 )
 DRAFT_TEXT = "".join(DRAFT).replace(" ", "")
 RULE = "─" * 40
+SCROLLED = PAD + "\x1b[2m{}\x1b[0m" + SHADE     # drawn at the right edge of a draft's row
+
+
+def composer(*rows, footer=(), scrolled=""):
+    """A shaded composer as tmux captures it, blank cells cut off the capture's end."""
+    first = rows[0] + (SCROLLED.format(scrolled) if scrolled else PAD)
+    return "\n".join([SHADE + PAD, f"\x1b[1m›\x1b[0m{SHADE} {first}",
+                      *(f"  {row}{PAD}" for row in rows[1:]), PAD, *footer]).strip()
 
 
 class CodexShadedComposer(unittest.TestCase):
@@ -75,6 +83,59 @@ class CodexShadedComposer(unittest.TestCase):
                   patch.object(watch, "_send_line", return_value=False) as send):
                 self.assertIsNone(watch.type_checked({"name": "acme"}, "/goal resume", print, "codex"))
                 self.assertFalse(send.called)
+
+    def test_a_shaded_draft_scrolled_past_its_pane_is_unreadable_and_nothing_is_typed(self):
+        for name, pane in (
+                ("blank tail", composer("", "", "", "")),
+                ("blank tail, marked", composer("", "", scrolled="↑")),
+                ("last rows", composer("line 15", "line 16", scrolled="↑")),
+                ("first row", composer("line 01", scrolled="↓")),
+                ("prompt row cut off", "\n".join([f"{SHADE}  beta{PAD}", f"  › gamma{PAD}", PAD,
+                                                 *STATUS_PAIRS[1][1]]))):
+            with (self.subTest(name), patch.object(watch, "pane_text", return_value=pane),
+                  patch.object(watch.config, "resolve_session", return_value="acme"),
+                  patch.object(watch, "_send_line", return_value=False) as send):
+                self.assertIsNone(watch.composer_draft("codex", pane))
+                self.assertIsNone(watch._composer_rows("codex", pane, exact=True))
+                self.assertIsNone(watch.type_checked({"name": "acme"}, "/goal resume", print, "codex"))
+                self.assertFalse(send.called)
+
+    def test_a_stray_space_or_newline_wholly_on_screen_reads_empty(self):
+        for rows in ((" ",), ("", "")):
+            with self.subTest(rows=rows):
+                pane = composer(*rows, footer=STATUS_PAIRS[1][1])
+                self.assertEqual(watch.composer_draft("codex", pane), "")
+                self.assertEqual(watch._composer_rows("codex", pane, exact=True), [])
+
+    def test_a_shaded_draft_taller_than_the_tail_reads_whole(self):
+        rows = [f"line number {at:02}" for at in range(1, 31)]
+        pane = composer(*rows, footer=STATUS_PAIRS[1][1])
+        self.assertEqual(watch.composer_draft("codex", pane), "".join(rows).replace(" ", ""))
+        self.assertEqual(watch._composer_rows("codex", pane, exact=True), rows)
+
+    def test_nothing_typed_on_the_shade_ends_the_composer(self):
+        for rows in (("", "---", "title: Draft"), ("One", "tab to queue message", "Two"),
+                     ("One", RULE, "› Two", "", "? for shortcuts")):
+            for footer in ((), STATUS_PAIRS[1][1]):
+                with self.subTest(rows=rows, footer=bool(footer)):
+                    self.assertEqual(watch.composer_draft("codex", composer(*rows, footer=footer)),
+                                     "".join(rows).replace(" ", ""))
+
+    def test_ak_s_line_is_held_alone_or_by_its_end_where_it_is_scrolled(self):
+        line = "Summarize the report and leave these notes here"
+        for pane, holds in ((composer("Summarize the report", "and leave these notes here"), "line"),
+                            (composer("and leave", "these notes here", scrolled="↑"), "line"),
+                            (composer("", "", scrolled="↑"), "other"),
+                            (composer(line, "tab to queue message"), "other")):
+            with (self.subTest(pane=pane), patch.object(watch, "asking", return_value=False),
+                  patch.object(watch, "_joined", return_value=[]),
+                  patch.object(watch.config, "resolve_session", return_value="acme")):
+                self.assertEqual(watch.composer_holds("acme", {"name": "acme"}, line,
+                                                      harness="codex", pane=pane), holds)
+
+    def test_a_shaded_placeholder_left_far_above_newer_output_is_no_composer(self):
+        pane = "\n".join(SHADE_EMPTY + ["\x1b[0m$ ls", *["acme.txt"] * watch.PANE_LINES])
+        self.assertIsNone(watch.composer_draft("codex", pane))
 
     def test_dim_past_shaded_prompt_without_a_composer_never_reads_empty(self):
         pane = "\n".join(["\x1b[48;5;8m", "\x1b[1;2m› \x1b[0m\x1b[48;5;8mReply with ok.",

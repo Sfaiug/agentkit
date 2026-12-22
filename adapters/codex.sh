@@ -297,8 +297,8 @@ interactive)
   # Codex asks `Update available` at start when a newer one is out, and a seat left at that
   # question takes no line of ak's: `ak update` is how a harness moves.  Off for this launch,
   # whatever the login's config.toml says (codex 0.172.0).
-  # Codex ends at once on a key it does not know, and one under development may go.
-  beside=""; grep -q '^async_compaction ' <<<"$(codex features list 2>/dev/null)" &&
+  # Codex ends at once on a key it does not know, and one under development may go or change.
+  beside=""; codex -c "$BACKGROUND_COMPACTION" features list >/dev/null 2>&1 &&
     beside=$(printf -- ' -c %q' "$BACKGROUND_COMPACTION")
   printf "python3 %q --harness codex -- python3 %q %s-- codex %s--yolo %s-c 'model_reasoning_effort=\"%s\"' -c check_for_update_on_startup=false %s %s%s\n" \
       "$REPO/tools/idle-compact.py" "$REPO/tools/codex-seat.py" "$rules" \

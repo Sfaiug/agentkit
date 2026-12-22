@@ -1,4 +1,4 @@
-"""On `c`, its sessions page, Subscriptions and its removal card, a menu in its own
+"""On `c`, its sessions list, Subscriptions and its removal card, a menu in its own
 window on a terminal the look reads on (tests/test_the_look_reads.py) fills only the highlight:
 some cell is on it -- the keys' mark, the act, the card's answer -- every cell that sets a
 background sets that one, and none is reversed.  The ak screen is
@@ -75,7 +75,7 @@ class CAndACardShowTheTerminalsOwn(unittest.TestCase):
         self.rest((), "esc leave")
         self.assert_only_lit("c", self.rest(("c",), "› Fable 5.1"))
         self.assert_only_lit("sessions", self.rest(("a",), "⏎ apply to 1"))
-        self.rest(("Escape",), "a apply")
+        self.rest(("Escape", "Escape"), "a apply")     # folds the list, then leaves it
         self.rest(("Down", "Down", "Down"), "› Subscriptions")     # past 6 Astra and Models
         self.rest(("Enter",), "› Claude")
         self.assert_only_lit("Subscriptions, an act picked", self.rest(("Right",), "⏎ remove"))

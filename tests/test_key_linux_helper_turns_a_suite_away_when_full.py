@@ -38,6 +38,11 @@ run) : >asked; while [ -e starting ]; do sleep 0.1; done ;;
 ps) ls containers ;;
 inspect)    # inspect --format FORMAT NAME...: an unknown container fails it, as docker's does
   : >inspected
+  if [[ -f ending && $3 == *"$(cat ending)"* ]]; then
+    for old in containers/old-*; do
+      if [ -f "$old" ]; then rm "$old"; break; fi
+    done
+  fi
   for field in NanoCpus Memory; do
     if [[ -f $field && $3 == *"$field"* ]]; then
       cat "$field"
@@ -111,6 +116,22 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
     def running(self, name, cpus, gib=1):
         """A piece of another suite runs there, given `cpus` CPUs and `gib` GiB."""
         (self.machine / "docker/containers" / name).write_text(f"{cpus}000000000 {gib << 30}\n")
+
+    def test_an_ending_piece_gives_the_probe_one_fresh_count(self):
+        state = self.machine / "docker"
+        self.running("kept", 5, 3)
+        for field in ("NanoCpus", "Memory"):
+            with self.subTest(field=field):
+                (state / "ending").write_text(field)
+                self.running("old-1", 1, 7)
+                reading = self.readings()
+                if field == "NanoCpus":
+                    self.assertEqual(float(reading["cpus"]) - float(reading["load"]), 3)
+                else:
+                    self.assertEqual(int(reading["room_mb"]), int(65536 * 0.9) - 3072)
+                self.running("old-1", 1, 7)
+                self.running("old-2", 1, 7)
+                self.assertEqual(self.helper("probe").returncode, 253)
 
     def test_a_probe_totals_every_container_or_offers_no_room(self):
         state = self.machine / "docker"

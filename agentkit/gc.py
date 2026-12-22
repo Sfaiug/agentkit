@@ -719,11 +719,11 @@ def submodule_set_up(wt, private):
         for entry in staged.split(b"\0") if entry.startswith(b"160000 "))
 
 
-def scratches(directory):
+def scratches(directory, *, directories=False):
     """Each folder `record.scratch` made in a run's folder, and whether its maker lives.  Its
     mark alone decides: a box's processes see the folder under another path, so no look at
     who holds it proves anything."""
-    for folder in retention.children(directory):
+    for folder in retention.children(directory, directories=directories):
         maker = retention.read_json(folder / record.SCRATCH)
         if maker is not None:
             yield folder, retention.writer_active(maker)
@@ -738,8 +738,8 @@ def left_scratch():
     """Each folder `record.scratch` made in a run's folder whose maker is gone, the run in any
     state: a killed one removes none of its own, and a run's folder stays 30 days (645 in 226
     runs, 27 GiB, 12 Nov 2026)."""
-    for directory in retention.children(config.RUNS):
-        for folder, living in scratches(directory):
+    for directory in retention.children(config.RUNS, directories=True):
+        for folder, living in scratches(directory, directories=True):
             if not living:
                 yield {"action": "remove", "kind": "run-scratch", "path": str(folder)}
 

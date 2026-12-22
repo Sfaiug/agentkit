@@ -33,6 +33,19 @@ def facts(name):
     return data if isinstance(data, dict) else {}
 
 
+def may_ask(name, harness):
+    """Whether that seat's hook fact, read afresh, is a question or cannot rule one out: one its
+    manifest gives no state, or a damaged one.  No fact at all is a seat no hook has spoken for."""
+    try:
+        fact = config._load_json(config.hook_facts_path(name), False)
+        return (not isinstance(fact, dict) or not isinstance(fact.get("kind", ""), str)
+                or state(harness, fact)[0] in (None, "asking"))
+    except FileNotFoundError:
+        return False
+    except (OSError, OverflowError, config.Error):
+        return True
+
+
 def handed_over(payload):
     """The background work a Stop hands over, as `background_tasks` or `backgroundTasks` -- an
     empty list when there is none -- or None from a harness whose Stop lists none."""

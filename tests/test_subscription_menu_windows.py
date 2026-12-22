@@ -1,5 +1,6 @@
-"""Menu weekly bars, scoped notes, and ages come only from visible usage windows; offline."""
+"""Menu weekly bars, scoped notes, session limits, and ages come only from visible windows; offline."""
 
+import copy
 import json
 import subprocess
 import time
@@ -93,13 +94,14 @@ class SubscriptionMenuWindows(SubscriptionProbe):
             self.assertEqual((cell, "10% left" in grid, detail),
                              (f"—  {why}", False, f"Acme {why}"))
 
-        # A spent week merged beside a retained older session uses the week's own age, not NOW.
+        # A spent week merged beside a retained older session hides the session and uses the week's age.
         spent_week = self.roundtrip(usage._kept(
             cached, self.ask([self.meter("weekly_all", 100, WEEK, resets_at=NOW + WEEK)], at), at))
         self.assertEqual(spent_week["fetched_at"], NOW)
         cell, _, detail = self.view(at)
         self.assertTrue(cell.startswith("empty until "), cell)
         self.assertNotIn("as of", detail)
+        self.assertNotIn("5h ", detail)
 
         # A new measured week restores the bar.
         self.roundtrip(usage._kept(
@@ -200,6 +202,90 @@ class SubscriptionMenuWindows(SubscriptionProbe):
         usage._patch("acme", self.ask([self.meter("weekly_all", 25)], NOW + 60), "second")
         self.assertEqual(self.view(NOW + 60, "Acme I")[0], "—  no reading yet")
         self.assertEqual(self.view(NOW + 60, "Acme II")[0], "75% left")
+
+    def test_session_detail_shows_only_measured_windows(self):
+        week = self.meter("weekly_all", 64)
+        sess = self.meter("session", 25, SESSION)
+        fresh = self.roundtrip(self.ask([week, sess], NOW))
+        cell, grid, detail = self.view(NOW + 95)
+        self.assertEqual((cell, "36% left" in grid, "5h 75% left" in detail),
+                         ("36% left", True, True))
+
+        # 429, confirmed logout, and a spent-week-only probe hide the unmeasured 5h session.
+        failed = usage._kept(fresh, self.ask([], NOW + 60, error="unknown: HTTP 429"), NOW + 60)
+        logged_out = usage._kept(
+            fresh, self.ask([], NOW + 60, error="unknown: HTTP 401", auth_ok=(False, "expired")),
+            NOW + 60)
+        spent_week = usage._kept(fresh, self.ask([dict(week, used=100)], NOW + 60), NOW + 60)
+        for case, row, want_cell in (("429", failed, "—  no reading yet"),
+                                     ("logout", logged_out, "—  no login"),
+                                     ("spent week only", spent_week, "empty until ")):
+            with self.subTest(case=case):
+                saved = self.roundtrip(row)
+                snap = copy.deepcopy(saved)
+                self.assertIsNone(menu.session_window(saved, NOW + 95))
+                self.assertEqual(saved, snap)
+                cell, _, detail = self.view(NOW + 95)
+                self.assertTrue(cell.startswith(want_cell), (case, cell))
+                self.assertNotIn("5h ", detail)
+
+        # A fresh probe with a measured 55%-left session replaces the old figure.
+        self.roundtrip(self.ask([week, dict(sess, used=45)], NOW + 90))
+        cell, grid, detail = self.view(NOW + 95)
+        self.assertEqual((cell, "36% left" in grid, "5h 55% left" in detail, "5h 75% left" in detail),
+                         ("36% left", True, True, False))
+
+        # A genuinely measured spent session keeps its reset time while hiding the retained week.
+        spent_reset = NOW + 3600
+        spent_session = self.roundtrip(usage._kept(
+            fresh, self.ask([self.meter("session", 100, SESSION, resets_at=spent_reset)], NOW + 90),
+            NOW + 90))
+        self.assertEqual(menu.session_window(spent_session, NOW + 95)["used"], 100)
+        want_until = time.strftime("%H:%M", time.gmtime(spent_reset))
+        cell, _, detail = self.view(NOW + 95)
+        self.assertEqual((cell, detail),
+                         ("—  no weekly meter", f"Acme no weekly meter · 5h spent until {want_until}"))
+
+        # Multiple current 5h windows pick the furthest along among visible ones only.
+        self.roundtrip({"meters": [
+            week,
+            self.meter("session_a", 25, SESSION, resets_at=NOW + SESSION),
+            self.meter("session_b", 60, SESSION, resets_at=NOW + SESSION),
+            self.meter("session_old", 90, SESSION, resets_at=NOW + SESSION, retained=True),
+        ], "fetched_at": NOW})
+        self.assertIn("5h 40% left", self.view(NOW + 95)[2])
+        self.roundtrip({"meters": [
+            week,
+            self.meter("session_a", 45, SESSION, resets_at=NOW + SESSION),
+            self.meter("session_b", 100, SESSION, resets_at=spent_reset),
+        ], "fetched_at": NOW})
+        self.assertIn(f"5h spent until {want_until}", self.view(NOW + 95)[2])
+
+        # A scoped 5h session stays session-only; weekly selection and scoped notes ignore 5h meters.
+        self.roundtrip(self.ask([
+            week, self.meter("session", 45, SESSION, resets_at=NOW + SESSION, scope="Alpha"),
+        ], NOW + 90))
+        cell, _, detail = self.view(NOW + 95)
+        self.assertEqual((cell, "5h 55% left" in detail, "Alpha" in detail),
+                         ("36% left", True, False))
+        self.roundtrip(self.ask([
+            self.meter("session", 45, SESSION, resets_at=NOW + SESSION, scope="Alpha"),
+        ], NOW + 90))
+        self.assertEqual(self.view(NOW + 95)[0], "—  no weekly meter")
+        self.assertEqual(self.view(NOW + 95)[2], "Acme no weekly meter · 5h 55% left")
+
+        # Malformed siblings and non-refusal timeout warnings keep a measured 5h session visible.
+        self.roundtrip({"meters": [
+            week,
+            self.meter("session", 45, SESSION, resets_at=NOW + SESSION, pace="bad"),
+            self.meter("bad", 95, [], resets_at=NOW + 3600, pace={}),
+            None,
+        ], "fetched_at": NOW, "error": "unknown: acme usage timed out after 30s"})
+        cell, _, detail = self.view(NOW + 95)
+        self.assertEqual((cell, "5h 55% left" in detail, "? acme usage timed out after 30s" in detail),
+                         ("36% left", True, True))
+        self.assertIsNone(menu.session_window(None, NOW + 95))
+        self.assertIsNone(menu.session_window({"meters": 1}, NOW + 95))
 
 
 if __name__ == "__main__":

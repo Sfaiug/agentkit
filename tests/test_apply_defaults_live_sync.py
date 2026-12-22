@@ -1,4 +1,4 @@
-"""`a apply to current sessions`' page follows the seats and config.toml on the warm server's word
+"""`a apply to current sessions`' list follows the seats and config.toml on the warm server's word
 (`menu._HubWake`): the highlight keeps its row, a seat unticked stays so under a new name and one
 made since under its old name comes ticked, and Enter changes only the seats ticked,
 by the names they go by then.
@@ -16,6 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
 from test_session_rosters import _spans
 from agentkit import config, handback, menu, orch, terminal, usage, watch  # noqa: E402
+
+GRID = lambda _cfg: ([], [], [])      # the models over the list, which it only shows
 
 
 class ApplyLive(Sandbox):
@@ -52,8 +54,10 @@ class ApplyLive(Sandbox):
         drawn, keys = [], iter(keys)
         self.prompts = []
 
-        def matrix_key(_title, body, places, _rows, here, top, *_a, over, **_kw):
-            self.prompts.append(" ".join(map(terminal.plain, over)))
+        def matrix_key(_title, body, places, _rows, here, top, *_a, under, **_kw):
+            if _rows == [("choose",)]:
+                return "back", here, None, top      # folded by the last one
+            self.prompts.append(" ".join(map(terminal.plain, under)))
             drawn.append(["›" * (target == here) + terminal.plain(body[row], True)[lo - 1:hi]
                           for row, lo, hi, _, target in _spans(places) if target[0] in ("only", "session")])
             before, act, name = (*next(keys, (None, "back", None)), None)[:3]
@@ -65,7 +69,7 @@ class ApplyLive(Sandbox):
             return act, here, None, top
 
         with patch.object(menu, "matrix_key", matrix_key), redirect_stdout(io.StringIO()):
-            said = menu.apply_defaults(self.cfg, lambda: None)
+            said = menu.apply_defaults(self.cfg, GRID, lambda: None)
         return drawn, said, {name for name, record in config.session_records().items()
                              if record["workers"] == [self.new]}
 
@@ -163,6 +167,24 @@ class ApplyLive(Sandbox):
         self.assertEqual(drawn[-1][1:], ["›□ omega", "■ gamma", "■ beta"])
         self.assertEqual(taken, {"beta", "gamma"})
 
+    def test_enter_follows_a_rename_and_leaves_a_seat_added_since_the_draw_alone(self):
+        def meanwhile():
+            config.rename_session("alpha", "omega")
+            self.seat("delta")
+        drawn, _, taken = self.apply((meanwhile, "enter"))
+        self.assertEqual((len(drawn), taken), (1, {"omega", "beta", "gamma"}))
+
+    def test_enter_asks_again_once_a_seat_stopped_or_another_took_its_name(self):
+        for change, left in ((lambda: self.closed.add("alpha"), {"beta", "gamma"}),
+                             (lambda: self.seat("beta"), {"beta", "gamma"})):
+            def unchanged():
+                self.assertEqual({tuple(record["workers"]) for name, record in
+                                  config.session_records().items() if name in left}, {(self.old,)})
+            for name in left:
+                config.update_session(name, workers=[self.old])
+            drawn, _, taken = self.apply((change, "enter"), (unchanged, "enter"))
+            self.assertEqual((len(drawn), taken), (2, left))
+
     def test_only_takes_the_seats_its_page_showed_under_it(self):
         config.update_session("gamma", efforts=7)
         only, name = ("only", ("model", self.old)), f"Only {config.model_name(self.cfg, self.old)}"
@@ -222,14 +244,14 @@ class ApplyLive(Sandbox):
         self.switch.reset_mock()
         over_seen = []
 
-        def matrix_key(_title, _body, _places, _rows, here, top, *_a, over=(), **_kw):
-            over_seen.append([terminal.plain(line).strip() for line in over])
+        def matrix_key(_title, _body, _places, _rows, here, top, *_a, under=(), **_kw):
+            over_seen.append([terminal.plain(line).strip() for line in under])
             return "enter", here, None, top
 
         with patch.object(menu, "matrix_key", matrix_key), \
                 patch.object(orch, "switch_lines", return_value=None), \
                 redirect_stdout(io.StringIO()):
-            said = menu.apply_defaults(self.cfg, lambda: None)
+            said = menu.apply_defaults(self.cfg, GRID, lambda: None)
         taken = {name for name, record in config.session_records().items()
                  if record["workers"] == [self.new]}
         self.assertEqual(taken, {"alpha", "beta", "gamma", "fix-api"})
@@ -276,14 +298,14 @@ class ApplyLive(Sandbox):
         self.switch.reset_mock()
         over_seen = []
 
-        def matrix_key(_title, _body, _places, _rows, here, top, *_a, over=(), **_kw):
-            over_seen.append([terminal.plain(line).strip() for line in over])
+        def matrix_key(_title, _body, _places, _rows, here, top, *_a, under=(), **_kw):
+            over_seen.append([terminal.plain(line).strip() for line in under])
             return "enter", here, None, top
 
         with patch.object(menu, "matrix_key", matrix_key), \
                 patch.object(orch, "switch_lines", return_value=None), \
                 redirect_stdout(io.StringIO()):
-            said = menu.apply_defaults(self.cfg, lambda: None)
+            said = menu.apply_defaults(self.cfg, GRID, lambda: None)
         repaired = config.load_session(self.cfg, "fix-cache")
         self.assertEqual(said, {})
         self.assertEqual(over_seen[-1][-1], "No session restarts.")

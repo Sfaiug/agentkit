@@ -391,7 +391,7 @@ class SelectionEvidence(LiveRuns):
                           seconds=2, box_cpu_seconds=None, peak_mb=1.5)
         history.start_run("land", repo=self.repo)
         row, _, at, _, _, raw = landing_history._start(
-            "line", "land", tree, None, "check", head, shadow=seal, forecast=self.forecast)
+            "line", "land", tree, (["land"], 1), "check", head, shadow=seal, forecast=self.forecast)
         self.db = self.enterContext(closing(sqlite3.connect(history.path(), timeout=0, isolation_level=None)))
         return row, at, seal, hashlib.sha256(raw.encode()).hexdigest(), tuple(names)
 

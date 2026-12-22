@@ -57,7 +57,8 @@ class UsageOrder(Sandbox):
             read = {name: {**prov, "meters": [{**self.meter(50), "elapsed": 50, "pace": 0}]}
                     for name, prov in providers.items()}
             rendered = usage.render(self.cfg, usage._gate_flags(read, 10000, self.cfg), [])
-        self.assertRegex(rendered, r"note: Claude as of (\w+ )?\d\d:\d\d")
+        self.assertNotIn("note: Claude as of", rendered)
+        self.assertRegex(rendered, r"note: ChatGPT as of (\w+ )?\d\d:\d\d")
         self.assertNotRegex(rendered, r"\bold\b|last reading")
 
     def test_rows_run_in_the_order_config_names_their_providers(self):

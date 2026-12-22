@@ -593,6 +593,23 @@ def last(session, include_seen=False):
     return {**data, "watcher": True} if _legacy_wait_alert(data) else data
 
 
+def may_ask(session):
+    """Whether that seat's notice, read afresh, stands as its owner's to answer or is too damaged
+    to rule that out.  No notice, one resolved and the watcher's own alert ask nothing."""
+    try:
+        data = config._load_json(config.notify_path(session), False)
+        if not (isinstance(data, dict) and isinstance(data.get("kind"), str)
+                and data["kind"] in TITLES and isinstance(data.get("text"), str)
+                and isinstance(data.get("time"), (int, float)) and math.isfinite(data["time"])):
+            return True
+        return (data["kind"] == "needs" and data.get("watcher") is not True
+                and not _legacy_wait_alert(data) and not resolved(data))
+    except FileNotFoundError:
+        return False
+    except (OSError, OverflowError, config.Error):
+        return True
+
+
 def resolved(data):
     """An owner's later prompt, or fresh output after an open, answers a question.
 
@@ -2175,8 +2192,10 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
             # a done covers the seat's verified work now
             completion = _completion(name) if word == "done" else None
             # A needs you whose question still stands keeps its episode through a turn a run's
-            # result opens: the same question, asked again at that turn's stop, is no news.
-            kept = card.get("word") == "needs you" and word == "working" and asked is not None
+            # result opens, paused or not: the same question, asked again at that turn's stop, is
+            # no news.
+            kept = (card.get("word") == "needs you" and word in ("working", "paused")
+                    and asked is not None)
             if (poll and not kept and card.get("word") == "needs you"
                     and word not in ("needs you", "done")
                     and not watch.seat_closed_by_owner(name)):

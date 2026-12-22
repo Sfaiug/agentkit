@@ -1,10 +1,11 @@
-"""Open one exact local commit in a private checkout under AgentKit's own scratch space."""
+"""Open one exact local commit under AgentKit's own scratch space: a private checkout, or only what a
+suite helper's parcel needs of it."""
 
 from contextlib import ExitStack, contextmanager, suppress
 import hashlib, os, re, stat, subprocess
 from pathlib import Path
 
-from . import config, gitcall, local_objects, record, retention, update, versions
+from . import config, gitcall, local_objects, record, retention, update, verification_history, versions
 
 
 def _git(args, cwd, env):
@@ -68,8 +69,8 @@ def _repository_ids(checkout, common, algorithm, env, wd, wd_env):
     return key, hashlib.sha256(b"gitdir\0" + os.fsencode(sep)).hexdigest()[:12] if sep else key
 
 
-def _prepare(stack, repo, commit, target, source, paths):
-    if not (isinstance(repo, (str, os.PathLike)) and local_objects._oid(commit)
+def _prepare(stack, repo, commit, target, base, fill):
+    if not (isinstance(repo, (str, os.PathLike)) and local_objects._oid(commit) and local_objects._oid(base)
             and isinstance(target, str) and target.startswith("origin/")
             and (branch := target.removeprefix("origin/")) and branch != "HEAD"
             and not branch.startswith("HEAD/") and "\0" not in branch
@@ -110,16 +111,10 @@ def _prepare(stack, repo, commit, target, source, paths):
         if not (ids := _repository_ids(checkout, common, algorithm, env, wd, {**wd_env, "GIT_OBJECT_DIRECTORY": str(objects)})):
             return None
         key, suite, ref = *ids, f"refs/remotes/origin/{branch}"
-        steps = ((["cat-file", "-t", commit], b"commit\n"), (["checkout", "--quiet", "--detach", commit], None),
-                 (["status", "--porcelain"], b""), (["update-ref", ref, commit], None),
+        steps = ((["cat-file", "-t", commit], b"commit\n"), (["update-ref", ref, base], None),
                  (["symbolic-ref", "refs/remotes/origin/HEAD", ref], None), (["config", "--local", "ak.repository", key], None),
                  *(((["config", "--local", "ak.suiteRepository", suite], None),) if suite != key else ()))
-        if paths:
-            # Laid over in this checkout's own environment, so each file is made as `commit`'s are.
-            (listed := tmp / "paths").write_bytes(b"\0".join(b":(literal)" + os.fsencode(p) for p in paths))
-            steps += ((["restore", f"--source={source}", "--staged", "--worktree",
-                        f"--pathspec-from-file={listed}", "--pathspec-file-nul"], None),)
-        if (not all(_ok(cmd, wd, wd_env, want) for cmd, want in steps)
+        if (not all(_ok(cmd, wd, wd_env, want) for cmd, want in steps) or not fill(checkout, wd, wd_env)
                 or gitcall.checkout_layout(checkout) != before):
             return None
         # A linked worktree also has to be the one its registration names, and still this one then.
@@ -130,10 +125,37 @@ def _prepare(stack, repo, commit, target, source, paths):
 
 
 @contextmanager
+def _private(*args):
+    with ExitStack() as stack:
+        if (wd := _prepare(stack, *args)) is None:
+            stack.close()
+        yield wd
+
+
 def opened(repo, commit, target, source=None, paths=()):
     """Yield a private detached checkout at `commit` under config.TMP, `paths` laid over as
     `source` holds them (removed where it has none), or None if unavailable."""
-    with ExitStack() as stack:
-        if (wd := _prepare(stack, repo, commit, target, source, paths)) is None:
-            stack.close()
-        yield wd
+    def fill(_checkout, wd, env):
+        steps = ((["checkout", "--quiet", "--detach", commit], None), (["status", "--porcelain"], b""))
+        if paths:
+            # Laid over in this checkout's own environment, so each file is made as `commit`'s are.
+            (listed := Path(env["TMPDIR"], "paths")).write_bytes(b"\0".join(b":(literal)" + os.fsencode(p) for p in paths))
+            steps += ((["restore", f"--source={source}", "--staged", "--worktree",
+                        f"--pathspec-from-file={listed}", "--pathspec-file-nul"], None),)
+        return all(_ok(cmd, wd, env, want) for cmd, want in steps)
+    return _private(repo, commit, target, commit, fill)
+
+
+def packing(repo, commit, target, base):
+    """Yield what a suite helper's parcel is packed from, never a tree to run: a private
+    directory of Git objects with HEAD at `commit`, its default branch `target` at `base`, and
+    `commit`'s AGENTS.md alone. None if unavailable or the two commits' rules differ."""
+    def fill(checkout, wd, env):
+        # Read from the source, as an alternate of an alternate Git may refuse one hop deeper.
+        tip, start = (verification_history.subject(checkout, oid) for oid in (commit, base))
+        if not tip or not start or tip[1:] != start[1:]:
+            return False
+        rules = _git(["cat-file", "blob", tip[1]], wd, env)
+        (wd / "AGENTS.md").write_bytes(rules.stdout)
+        return not rules.returncode and _ok(["update-ref", "--no-deref", "HEAD", commit], wd, env)
+    return _private(repo, commit, target, base, fill)

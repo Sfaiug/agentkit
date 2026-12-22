@@ -1865,7 +1865,7 @@ def _split_week(cfg, provider, prov):
     if week is None or scoped is None or scoped_name == "weekly_all":
         return None
     gap = week["used"] - scoped["used"]
-    return {"all_used": week["used"], "gap": gap, "scoped": scoped}
+    return {"all_used": week["used"], "gap": gap, "scoped": scoped, "week": week}
 
 
 def _gating_meters(cfg, name, providers, now=None):
@@ -2126,19 +2126,41 @@ def _own_cap(cfg, provider, meter):
         for entry in config.model_entries(cfg).values() if entry.get("meter"))
 
 
-def _as_shared(cfg, provider, prov, week):
+def _as_shared(cfg, provider, prov, week, evidence=None):
     """This login as its row in `ak usage` reads it: `week`, its shared week, its one weekly
     meter beside its 5h session, or the login as it is where it has none.  It is spent as its
-    flags say unless the only meters spent are models' own caps: Opus still runs on a login
-    whose Fable cap is full.  Only the row: the pick, `--json` and each model's gate read the
-    flags as they are."""
-    if week is None:
-        return prov
+    flags say unless the only meters spent in `evidence` (default `prov`) are models' own caps:
+    Opus still runs on a login whose Fable cap is full, even when that cap is hidden from
+    display.  Only the row: the pick, `--json` and each model's gate read the flags as they
+    are."""
     meters = prov.get("meters") or []
-    spent = [m for m in meters if m.get("exhausted")]
-    capped = spent and all(_own_cap(cfg, provider, m) for m in spent)
+    spent = [m for m in (prov if evidence is None else evidence).get("meters") or []
+             if m.get("exhausted")]
+    capped = bool(spent) and all(_own_cap(cfg, provider, m) for m in spent)
+    if week is None:
+        return ({**prov, "exhausted": False, "on_credits": False}
+                if capped and not any(m.get("exhausted") for m in meters) else prov)
     return {**prov, "meters": [week, *(m for m in meters if m.get("window_secs") == SESSION_SECS)],
             **({"exhausted": False, "on_credits": False} if capped else {})}
+
+
+def _row_view(cfg, name, prov, now):
+    """(display_reading, shared_week, row_reading, week_meter, session_meter) for one login."""
+    view = display_reading(prov, now)
+    shared = shared_week(cfg, name, view, now)
+    shown = _as_shared(cfg, name, view, shared, prov)
+    week = _weekly(shown)
+    session = _worst([m for m in shown.get("meters") or []
+                      if m.get("window_secs") == SESSION_SECS])
+    return view, shared, shown, week, session
+
+
+def _display_age(view, meters, now):
+    """`as_of` for the oldest dated measurement among `meters` in `view`, or ""."""
+    times = [at for m in meters
+             if (at := _number(m["measured_at"]) if "measured_at" in m else _taken(view))
+             is not None]
+    return as_of({"fetched_at": min(times)}, now) if times else ""
 
 
 def provider_headroom(prov, cfg, provider=None):
@@ -2769,11 +2791,7 @@ def rows(cfg, providers):
     now, used = _now(), marked_providers(cfg)
     code, out = money.currency(cfg), []
     for label, name, prov, account in _accounts(cfg, providers):
-        shared = shared_week(cfg, name, prov, now)
-        prov = _as_shared(cfg, name, prov, shared)
-        week = _weekly(prov)
-        session = _worst([m for m in prov.get("meters") or []
-                          if m.get("window_secs") == SESSION_SECS])
+        _, shared, shown, week, session = _row_view(cfg, name, prov, now)
         models = ", ".join(n for n, e in config.model_entries(cfg).items()
                            if e.get("provider") == name)
         on = plan(name, account)
@@ -2786,8 +2804,8 @@ def rows(cfg, providers):
                     _pct(week["elapsed"] if week else None),
                     _pct(_left(session["used"] if session else None)),
                     _num(_number(prov.get("resets")), 0),
-                    _num(provider_headroom(prov, cfg, name), 1),
-                    _budget_label(*provider_budget(prov, now)), outlook(prov)))
+                    _num(provider_headroom(shown, cfg, name), 1),
+                    _budget_label(*provider_budget(shown, now)), outlook(shown)))
     return out
 
 
@@ -2805,8 +2823,8 @@ def review_pair(cfg, providers):
 def _kept_rows(cfg, name, prov, now):
     """[(label, pct)] under `left` for the part of this login's shared week `_leaving` holds for
     caps, empty where `left` is not that week or nothing is held."""
-    shared = shared_week(cfg, name, prov, now)
-    if shared is None or shared is not _holding_week(prov.get("meters"), now):
+    view, shared, _, _, _ = _row_view(cfg, name, prov, now)
+    if shared is None or shared is not _holding_week(view.get("meters"), now):
         return []
     held = _leaving(shared, prov.get("meters"), now)
     if "held_for" not in held:
@@ -2904,15 +2922,19 @@ def render(cfg, providers, order, *, repo=None):
     lines += [f"note: {name} {prov['error']}" for name, _, prov, _ in _accounts(cfg, providers)
               if prov.get("error") and not refusal_text(prov, prov["error"])]
     # ... and a reading older than half an hour says when it was taken, in the menu row's
-    # own words -- while a meter of it remains; a probe the endpoint would not answer says
-    # nothing about that at all
-    for name, _, prov, _ in _accounts(cfg, providers):
-        view = display_reading(prov, now)
-        shown = view if ("measured_at" in prov and view["meters"]) else prov
-        note = as_of(shown, now)
-        meters = shown.get("meters") or []
-        if note and any(not _past(meter, now) for meter in meters):
-            lines.append(terminal.styled(f"note: {name} {note}", "dim"))
+    # own words -- while a displayed meter of it remains; a probe the endpoint would not answer
+    # says nothing about that at all
+    for label, name, prov, account in _accounts(cfg, providers):
+        view, _, _, week, session = _row_view(cfg, name, prov, now)
+        displayed = [m for m in (week, session) if m is not None]
+        displayed += [m for m in view["meters"] if m.get("scope")]
+        if account in (None, providers[name].get("account")) and _split_week(cfg, name, prov):
+            shown_split = _split_week(cfg, name, view)
+            if shown_split is not None:
+                displayed += [shown_split["week"], shown_split["scoped"]]
+        note = _display_age(view, displayed, now)
+        if note:
+            lines.append(terminal.styled(f"note: {label} {note}", "dim"))
     # a reset the owner spent, for as long as the meters it went and re-read stay cached
     lines += [f"{config.provider_name(cfg, name)}: {note}" for name, prov in providers.items()
               for note in prov.get("notes") or []]
