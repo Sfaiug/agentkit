@@ -353,12 +353,11 @@ class CapacityCpuWake(Sandbox):
         self.assertEqual(history.get(tag)["slot_wait_seconds"], polls[-1])
         return polls
 
-    def test_a_load_wake_keeps_its_deadline_through_the_waiter(self):
-        for seen in ("before", "during"):
-            with self.subTest(seen=seen):
-                self.assertEqual(self.waiter_trip(f"load-{seen}", LOADED, seen), [0.0, 12.0, 30.0])
-                # A CPU wake carries no deadline there: its next poll starts at the front.
-                self.assertEqual(self.waiter_trip(f"cpu-{seen}", STARVED, seen), [0.0, 12.0, 18.0, 42.0])
+    def test_a_wake_keeps_its_deadline_through_the_waiter(self):
+        for kind, busy in (("load", LOADED), ("cpu", STARVED)):
+            for seen in ("before", "during"):
+                with self.subTest(kind=kind, seen=seen):
+                    self.assertEqual(self.waiter_trip(f"{kind}-{seen}", busy, seen), [0.0, 12.0, 30.0])
 
 
 if __name__ == "__main__":
