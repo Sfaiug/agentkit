@@ -1,9 +1,8 @@
-"""Nothing from before the running install pages: an upgrade finds old words standing, no news.
+"""An install neither silences a question a tick had seen nor sends again what was refused.
 
-install.sh stamps state/installed-at.  An upgrade finds every seat's word already standing, and
-a question whose episode began before that stamp is history: no tick pages it, however long it
-has stood, while the same question with no install to be older than pages once.  A page the
-webhook refused before the install, queued for its retry, is history too: the tick drops it
+install.sh stamps state/installed-at, many times a day.  A question a tick was holding back when
+one lands pages once after it, as the same question with no install does.  A page the
+webhook refused before the install, queued for its retry, is history: the tick drops it
 unsent, its event saying why, and posts nothing.  A page that comes late only interrupts the
 owner with what he has already seen.  Neither tick touches the owner's units or logins.
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, before
@@ -93,18 +92,15 @@ class QuestionBeforeTheInstall(Paging):
         self.tick(home)
         card = state(home, "card-acme.json")
         self.assertEqual((card["word"], card["sent"]), ("needs you", False))
-        home.write(".agentkit/state/card-acme.json", {**card, "since": asked, "began": asked})
+        home.write(".agentkit/state/card-acme.json", {**card, "since": asked})
         return home, sink
 
-    def test_a_question_asked_before_the_install_never_pages(self):
+    def test_a_question_held_back_when_an_install_lands_pages_once(self):
         home, sink = self.asked_five_minutes_ago()
-        installed(home, ago=100)
+        installed(home, ago=-1)     # stamped in whole seconds: surely after that tick
         self.tick(home)
         self.tick(home)
-        self.assertEqual(sink.requests, [])
-        card = state(home, "card-acme.json")
-        self.assertEqual((card["word"], card["sent"]), ("needs you", False))
-        self.assertEqual(events(home), [])
+        self.assertEqual(sink.pages(), ["🙋 Needs you · acme"])
         self.untouched_host(home)
 
     def test_with_no_install_to_be_older_than_the_same_question_pages_once(self):

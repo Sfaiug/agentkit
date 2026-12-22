@@ -250,8 +250,7 @@ class SeatAccount(unittest.TestCase):
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(self.now + 3600))
         self.assertEqual((answer["word"], answer["reason"]),
                          ("out of usage", f"anthropic out of usage until {when}"))
-        with patch.object(notify, "_history", return_value=False), \
-                patch.object(notify, "terminal_notice"):
+        with patch.object(notify, "terminal_notice"):
             notify.transition(NAME, seat=self.seat, answer=answer)
             self.now += notify.CARD_WAIT + 1
             notify.transition(NAME, seat=self.seat, answer=answer)

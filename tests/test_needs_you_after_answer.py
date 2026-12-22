@@ -111,7 +111,7 @@ class NeedsYouAfterAnswer(unittest.TestCase):
                 self.tick(now, "Which port?")
         self.assertEqual(self.cards, [f"Needs you · {SEAT}: Which port?"])
 
-    def test_a_watcher_notice_after_an_upgrade_is_still_history(self):
+    def test_a_watcher_notice_after_an_upgrade_is_carded(self):
         notify.record(SEAT, "needs", QUESTION, time=100)
         self.tick(100, QUESTION)
         notify.answered(SEAT, 120)
@@ -120,7 +120,7 @@ class NeedsYouAfterAnswer(unittest.TestCase):
             self.ask(220, "Login expired", event_id=f"auth:{SEAT}:claude:130")
             for now in (300, 400, 500, 600):
                 self.tick(now, "Login expired")
-        self.assertEqual(self.cards, [])
+        self.assertEqual(self.cards, [f"Needs you · {SEAT}: Login expired"])
 
     def test_a_late_card_for_a_retired_question_never_goes_out(self):
         notify.record(SEAT, "needs", QUESTION, time=100)
@@ -139,18 +139,6 @@ class NeedsYouAfterAnswer(unittest.TestCase):
         notify.post.side_effect = deliver
         with patch.object(notify.time, "time", return_value=300 + notify.RETRY_BACKOFF[0]):
             notify.retry_pending(log=lambda _: None)
-        self.assertEqual(self.cards, [f"Needs you · {SEAT}: {QUESTION}"])
-
-    def test_a_needs_you_standing_before_an_upgrade_is_history(self):
-        notify.record(SEAT, "needs", QUESTION, time=100)
-        self.tick(100, QUESTION)
-        self.tick(160, QUESTION)
-        notify.answered(SEAT, 200)
-        self.tick(230, "waiting for you")
-        # This agentkit is installed while the seat still waits, from before the upgrade.
-        with patch.object(notify, "installed_at", return_value=1000):
-            for now in (1100, 1200, 1300, 1400):
-                self.tick(now, "waiting for you")
         self.assertEqual(self.cards, [f"Needs you · {SEAT}: {QUESTION}"])
 
 

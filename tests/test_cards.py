@@ -207,8 +207,7 @@ class Cards(unittest.TestCase):
                         # answered, and nothing owed: it rests, a word begun now
                         self.assertEqual((current["word"], current["since"]), ("idle", 500.0))
                         self.assertEqual(notify.transition(
-                            "seat", current if cached else None, now=500.0, seat=seat,
-                            began=100.0 if cached else None), 0)
+                            "seat", current if cached else None, now=500.0, seat=seat), 0)
                         self.assertEqual(self.posts, [])
 
     def test_a_new_question_after_an_answer_keeps_its_own_beginning(self):
@@ -267,14 +266,14 @@ class Cards(unittest.TestCase):
                         self.assertEqual(notify.last("seat")["text"],
                                          "Which schema? Also: Which export format?")
 
-    def test_no_card_for_an_episode_older_than_the_install(self):
+    def test_an_install_finds_news_only_in_what_is_not_over(self):
         now = time.time()
         self.assertEqual(notify.installed_at(), 0)          # no install stamped this home
         (config.STATE / "installed-at").write_text(f"{now - 600}\n")
         self.assertGreaterEqual(notify.installed_at(), now - 600)
         cfg = config.load()
         with patch.object(notify, "installed_at", return_value=now - 600):
-            # a question standing since before the install, first read by this version
+            # a question standing since before the install, first read by this version: still open
             notify.record("seat", "needs", "Which branch?", time=now - 3600)
             self.transition("seat", self.answer("needs you", now - 3600), now=now)
             # ... a pane that died before it, whichever tick first reads it gone, and a
@@ -295,24 +294,24 @@ class Cards(unittest.TestCase):
                 notify.transition(seat["name"], now=now, seat=seat)
                 notify.transition(seat["name"], now=now + notify.CARD_WAIT, seat=seat)
             self.assertEqual([post["content"] for post in self.posts],
-                             ["🙋 Needs you · vanished"])
-            self.assertEqual(json.loads(config.card_path("gone").read_text())["began"],
-                             now - 7200)
+                             ["🙋 Needs you · seat", "🙋 Needs you · vanished"])
             # A word that begins after the install is news as ever.
             notify.answered("seat", now)
             self.transition("seat", self.answer("working", now), now=now)
             self.transition("seat", self.answer("needs you", now), now=now + notify.CARD_WAIT)
         self.assertEqual([post["content"] for post in self.posts],
-                         ["🙋 Needs you · vanished", "🙋 Needs you · seat"])
+                         [f"🙋 Needs you · {name}" for name in ("seat", "vanished", "seat")])
 
-    def test_an_episode_opened_before_the_install_is_not_sent_after_it(self):
-        # opened by the version before, still inside its minute when the install landed
-        now = time.time()
-        notify.record("seat", "needs", "Which branch?", time=now - 100)
-        self.transition("seat", self.answer("needs you", now - 100), now=now - 90)
-        with patch.object(notify, "installed_at", return_value=now - 50):
-            self.transition("seat", self.answer("needs you", now - 100), now=now)
-        self.assertEqual(self.posts, [])
+    def test_a_card_held_back_when_an_install_lands_goes_out_once(self):
+        notify.record("seat", "needs", "Which branch?", time=0)
+        asked, sent = {**self.answer("needs you", 0), "question": True}, []
+        # he sits in the seat until a tick after the first install, and a second lands once told
+        for now, here, landed in ((42, True, 0), (223, True, 62), (402, False, 62),
+                                  (582, False, 62), (762, False, 600)):
+            with patch.object(notify, "installed_at", return_value=landed):
+                self.transition("seat", asked, now=now, seat={"name": "seat", "attached": here})
+            sent.append(len(self.posts))
+        self.assertEqual(sent, [0, 0, 0, 1, 1])
 
     def test_a_queued_card_is_not_sent_late_against_the_rules(self):
         # Discord was down: the retry is the card sent late, and the rules hold for it too.
@@ -347,7 +346,8 @@ class Cards(unittest.TestCase):
         watch.seat_write("seat", word="needs you", reason="waiting for you",
                          word_since=now - 3600)
         with patch.object(notify, "installed_at", return_value=now - 600):
-            self.transition("seat", self.answer("needs you", now - 3600), now=now)
+            self.transition("seat", self.answer("needs you", now - 3600), now=now,
+                            seat={"name": "seat", "exited": True})
             self.assertEqual(self.posts, [])
             self.assertEqual(notify.main(["needs", "Which branch?"]), 0)
             # ... and on a seat with no episode yet
