@@ -2,7 +2,7 @@
 nothing else: no other seat's record and not config.toml, whose entries are what new seats take.
 
 The owner (24 Oct 2026): inside a session, `c` edits only that session.  Black-box: the program
-`AK_BIN` names, as the popup over one of two seats on one model at the same efforts
+`AK_BIN` names, as the menu over one of two seats on one model at the same efforts
 (tests/fixtures/akseat.py), in a person's terminal (tests/fixtures/akterm.py), its harnesses
 the fakes of tests/fixtures/fakeadapter.py, judged by what the terminal shows, the seats'
 records and config.toml; this test fails against `/bin/false`.
@@ -62,7 +62,7 @@ class SeatEfforts(unittest.TestCase):
         self.given = self.config.read_bytes()
 
     def c(self, seat):
-        """`c` in the popup over `seat`, Opus 5.5's row highlighted."""
+        """`c` of `seat`, Opus 5.5's row highlighted."""
         term = models_page(self, self.home, seat, env={"NO_COLOR": "1", **OFFLINE})
         screen = term.wait(lambda screen: key_line(screen) == KEYS and "› Opus 5.5" in screen)
         self.assertIn(f"  For  {seat}", lines(screen))

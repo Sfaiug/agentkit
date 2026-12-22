@@ -1,8 +1,7 @@
-"""`c` edits the seat the popup is over, whichever row is highlighted, and in a window of its own
-new seats' [defaults], what the next `n` starts from, changing no seat's record.
+"""`models` on a seat's row edits that seat, and `c` new seats' [defaults], what the next `n`
+starts from, changing no seat's record.
 
-The owner (24 Oct 2026): "when inside a session and I open the menu, only that session models
-should be able to be edited … when I open a new ak window … and go in the config, the changes I
+The owner (24 Oct 2026): "when I open a new ak window … and go in the config, the changes I
 make should just reflect the next default settings for new sessions I start."  Black-box: the
 program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) over two seats as ak
 leaves them (tests/fixtures/akseat.py), its harnesses the fakes of tests/fixtures/fakeadapter.py,
@@ -25,7 +24,6 @@ from fixtures.akterm import SERVER, Terminal, models_page
 NOW = int(time.time())
 SEATS = {"atoll-fix": NOW - 900, "atoll-ask": NOW - 600}     # made first, so it is 1
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
-POPUP_KEYS = "  ↑↓←→ move   ⏎ open   n new   x stop   c config   esc leave"
 MARK_KEYS = "  ↑↓←→ move   esc back"
 NEW_KEYS = "  ↑↓←→ move   a apply to current sessions   esc back"   # new seats'
 
@@ -58,20 +56,19 @@ class ConfigScope(unittest.TestCase):
             self.home.write(f".agentkit/state/session-{name}.json", seat.record)
         self.defaults = akconfig.read(self.home)["defaults"]
 
-    def menu(self, *args, env=()):
-        term = Terminal(self.home, *args, size=(100, 30), env={"NO_COLOR": "1", **dict(env)})
+    def menu(self):
+        term = Terminal(self.home, size=(100, 30), env={"NO_COLOR": "1"})
         # ends this case's menu, keeping the terminal's server for the next case
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         return term
 
     def mark_builds(self, term, seat=None):
-        """Move the highlight to atoll-ask, then flip Fable's builds mark on in `c`."""
-        keys = POPUP_KEYS if seat else MAIN_KEYS
-        term.wait(lambda screen: "› 1  atoll-fix" in screen and key_line(screen) == keys)
+        """From the highlight on atoll-ask, flip Fable's builds mark on in `c`, or `seat`'s models."""
+        term.wait(lambda screen: "› 1  atoll-fix" in screen and key_line(screen) == MAIN_KEYS)
         term.keys("j")
         term.wait("› 2  atoll-ask")
-        term.keys("c")
+        term.press(seat, "models") if seat else term.keys("c")
         keys = MARK_KEYS if seat else NEW_KEYS
         screen = term.wait(lambda screen: key_line(screen) == keys and "› Fable 5.1" in screen)
         self.assertEqual([line for line in lines(screen) if line.startswith("  For")],
@@ -90,8 +87,8 @@ class ConfigScope(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, what)
             time.sleep(0.05)
 
-    def test_in_the_popup_c_edits_the_seat_it_is_over_whichever_row_is_highlighted(self):
-        term = self.menu("attach", "--overlay", env={"AGENTKIT_SESSION": "atoll-fix"})
+    def test_models_on_a_row_edits_that_seat(self):
+        term = self.menu()
         self.mark_builds(term, "atoll-fix")
         self.until(lambda: self.record("atoll-fix")["workers"] == ["astra", "fable"],
                    "atoll-fix's record never took the mark")

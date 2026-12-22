@@ -1,10 +1,10 @@
 """A model or effort switched inside an Antigravity seat, not through ak, becomes that seat's own:
-once ak has looked at the seat, its row in the popup names the model its latest answer done since
+once ak has looked at the seat, its row in the menu names the model its latest answer done since
 the launch ran on, one begun before it too, and its `c` puts the orchestrator mark there, at that
 answer's effort; an answer done before the launch moves nothing, though its turn ends after it,
 nor does a newest generation that failed (the owner, 30 Oct 2026).  Black-box: `AK_BIN orch list`
 looks at akseat.py seats whose conversations are written where and the way agy 1.4.11 writes
-them, then `AK_BIN` is the moved seat's popup; it fails against `/bin/false`."""
+them, then `AK_BIN` is the menu over the moved seat; it fails against `/bin/false`."""
 
 import contextlib
 import json
@@ -104,13 +104,12 @@ class ModelFollowedInsideAntigravity(unittest.TestCase):
                          for name in ("acme-new", "acme-old", "acme-failed")}
         self.assertEqual(orchestrators, {"acme-new": "argon", "acme-old": "gemini",
                                          "acme-failed": "gemini"})
-        term = Terminal(home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": "acme-new"})
+        term = Terminal(home, size=(100, 30), env={"NO_COLOR": "1"})
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.wait(lambda screen: any("acme-new" in line and "4 Argon" in line
                                      for line in screen.split("\n")))
-        term.keys("c")
+        term.press("acme-new", "models")
         term.wait(lambda screen: "esc back" in screen
                   and marked(screen) == ("4 Argon", "low"))
 

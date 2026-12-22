@@ -343,9 +343,9 @@ class DesktopAndBoot(Sandbox):
         self.boot_fixture()
         with patch.object(config, "server_alias", return_value=None), \
                 patch("agentkit.macbridge.start_background"), \
-                patch.object(menu, "loop", return_value=0) as loop, patch.object(menu.os, "_exit"):
-            menu.main(["--overlay"])
-            menu.main(["--overlay"])
+                patch.object(menu, "loop", return_value=0) as loop:
+            menu.main([])
+            menu.main([])
         self.assertEqual([call.args[-1] for call in loop.call_args_list], [[], []])   # no notice
         self.assertEqual(self.started.call_count, 2)
         self.assertEqual([line.split(" ", 2)[2] for line in
