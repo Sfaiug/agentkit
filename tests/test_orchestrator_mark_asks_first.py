@@ -265,7 +265,7 @@ class OrchestratorMarkAsksFirst(Sandbox):
                 before = path.read_bytes()
                 held = {("opus", "effort"): ("xhigh", "max")} if column else {}
                 note = menu.flip_mark(self.cfg, "fix-api", selected, held, "fable", column, {}, confirm)
-                self.assertEqual(note, "Fable 5.2 is out: add it on Models")
+                self.assertEqual(note, "Fable 5.2 is out: no new mark here")
                 saved = config.load_session(self.cfg, "fix-api")
                 self.assertEqual(saved["orchestrator"], "opus")
                 self.assertEqual(self.launched, ["opus"] if column else [])

@@ -1,6 +1,6 @@
 """Stage-login verification and atomic commit helper."""
 
-import base64, ctypes, fcntl, hashlib, json, math, os, re, shutil, signal, stat, subprocess, sys, tempfile, threading, unicodedata
+import base64, ctypes, fcntl, hashlib, json, math, os, re, shutil, signal, stat, subprocess, sys, tempfile, threading, tomllib, unicodedata
 from collections import Counter
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
@@ -37,23 +37,127 @@ def fail(prefix, msg="cannot verify login email"):
     print(f"{prefix}: {msg}", file=sys.stderr)
     return 1
 
-def check(prefix, email):
+PROBE_TIMEOUT = 20
+
+def _roman(n):
+    numeral = ""
+    for value, digits in ((1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"),
+                          (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"),
+                          (4, "IV"), (1, "I")):
+        count, n = divmod(n, value)
+        numeral += digits * count
+    return numeral
+
+def _clean_email(raw):
+    if isinstance(raw, str) and raw.isprintable(): return raw.strip(" ") or None
+
+def _probe_env():
+    def clean(env):
+        return {k: v for k, v in env.items() if not k.startswith("AGENTKIT_GUARD_")
+                and k not in ("AGENTKIT_FORBID_EMAILS", "AGENTKIT_LOGIN_HOMES")}
+    env = clean(os.environ)
+    if "AGENTKIT_LOGIN_HOMES" not in os.environ: return env
+    try: homes = load_json(os.environ["AGENTKIT_LOGIN_HOMES"].encode())
+    except (ValueError, RecursionError): return None
+    if not isinstance(homes, dict) or any("\0" in s for pair in homes.items() for s in pair if isinstance(s, str)):
+        return None
+    env = {k: v for k, v in env.items() if not k.endswith(("_HOME", "_DIR"))}
+    env.update((k, v) for k, v in homes.items() if isinstance(k, str) and isinstance(v, str))
+    return clean(env)
+
+def _probe(adapter, provider, acc, base_env) -> tuple[bool, str | None]:
+    env = {**base_env, "AGENTKIT_PROVIDER": provider, "AGENTKIT_ACCOUNT": "" if acc == "default" else acc}
+    handlers, caught, armed, proc = {}, [], False, None
+    def handle(sig, frame):
+        caught.append(sig)
+        if armed: raise _Signalled(sig)
+    try:
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+                if signal.getsignal(sig) != signal.SIG_IGN: handlers[sig] = signal.signal(sig, handle)
+        # Defer interrupts until we have the process group to kill.
+        proc = subprocess.Popen([adapter, "login-end"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, env=env, start_new_session=True)
+        if caught: raise _Signalled(caught[0])
+        armed = True
+        out, _ = proc.communicate(timeout=PROBE_TIMEOUT)
+        armed = False
+    except BaseException as exc:
+        armed = False
+        if proc is not None:
+            try: os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError: pass
+            proc.wait()
+            proc.stdout.close()
+        if not isinstance(exc, (subprocess.TimeoutExpired, OSError, ValueError)): raise
+        return False, None
+    finally:
+        if handlers:
+            mask = signal.pthread_sigmask(signal.SIG_BLOCK, handlers)
+            try:
+                for sig, old in handlers.items(): signal.signal(sig, old)
+            finally: signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        if caught: raise _Signalled(caught[0])
+    if proc.returncode != 0 or out is None: return False, None
+    try: data = load_json(out)
+    except (ValueError, RecursionError): return False, None
+    if not isinstance(data, dict): return False, None
+    raw = data.get("email")
+    if raw is None: return True, None
+    email = _clean_email(raw)
+    return email is not None, email
+
+def _guard_read(path, parse, *keys):
+    try:
+        if _overlaps_locks([path], file_ids([path]) + file_ids([path], os.lstat)): return None
+        data = parse(read_reg_mode(path)[0])
+        for key in keys: data = data[key]
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError, RecursionError, KeyError, TypeError): return None
+
+def _fresh_forbid() -> dict[str, str]:
+    provider, adapter = os.getenv("AGENTKIT_PROVIDER"), os.getenv("AGENTKIT_GUARD_ADAPTER")
+    cfg, state = os.getenv("AGENTKIT_GUARD_CONFIG"), os.getenv("AGENTKIT_GUARD_STATE")
+    if not (provider and adapter and cfg): return {}
+    prov = _guard_read(cfg, lambda raw: tomllib.loads(raw.decode("utf-8")), "providers", provider)
+    if prov is None: return {}
+    accounts = prov.get("accounts")
+    listed = [a for a in (accounts if isinstance(accounts, list) else ()) if isinstance(a, str) and a] or ["default"]
+    raw_name = os.getenv("AGENTKIT_GUARD_NAME") or (prov.get("name") if isinstance(prov.get("name"), str) else "") or provider
+    name = " ".join(line.strip() for line in raw_name.splitlines() if line.strip()) or provider
+    seen = {os.getenv("AGENTKIT_ACCOUNT") or "default"}
+    env, cache, taken = _probe_env(), None, {}
+    for idx, acc in enumerate(listed, 1):
+        if acc in seen: continue
+        seen.add(acc)
+        ok, email = _probe(adapter, provider, acc, env) if env is not None else (False, None)
+        if not ok and state:
+            if cache is None: cache = _guard_read(os.path.join(state, "logins.json"), load_json, provider) or {}
+            entry = cache.get(acc)
+            email = _clean_email(entry.get("email")) if isinstance(entry, dict) else None
+        if email is not None:
+            taken.setdefault(email.casefold(), name if len(listed) < 2 else f"{name} {_roman(idx)}")
+    return taken
+
+def check(prefix, email, fresh=True):
     email = email.strip()
     if not email:
         return fail(prefix)
     needle = email.casefold()
+    def duplicate(label):
+        where = f"as {label}" if label else "on another subscription"
+        return fail(prefix, f"{email} is already added {where}")
     # Split only on LF so Unicode line separators cannot smuggle extra entries.
     for line in os.environ.get("AGENTKIT_FORBID_EMAILS", "").split("\n"):
         other, _, label = line.partition("\t")
-        if other.strip().casefold() == needle:
-            where = f"as {label.strip()}" if label.strip() else "on another subscription"
-            return fail(prefix, f"{email} is already added {where}")
+        if other.strip().casefold() == needle: return duplicate(label.strip())
+    if fresh and (label := _fresh_forbid().get(needle)): return duplicate(label)
     return 0
 
-def _check_data(prefix, data, extract):
+def _check_data(prefix, data, extract, fresh=True):
     try:
         email = extract(load_json(data))
-        return check(prefix, email) if isinstance(email, str) else fail(prefix)
+        return check(prefix, email, fresh=fresh) if isinstance(email, str) else fail(prefix)
     except (UnicodeDecodeError, ValueError):
         return fail(prefix)
 
@@ -166,7 +270,7 @@ def commit(src, dst, extract=None):
                 raise ValueError("destination overlaps locks")
         check_locks([src, dst], file_ids([src, dst]) + file_ids([dst], os.lstat))
         data = read_reg_mode(src)[0]
-        if extract is not None and _check_data("stage_login", data, extract): return 1
+        if extract is not None and _check_data("stage_login", data, extract, fresh=False): return 1
         with ExitStack() as locks:
             if guard:
                 locks.enter_context(_kc_lock(*guard))
@@ -318,12 +422,12 @@ def _pair_tx(prepare, src_b, dst_b, merge_key, kc_services=()):
             if (kc_services or guard or _held_lock_ids()) and _overlaps_locks(
                     paths + originals + [dst_b, lock_dir, *sources, src_b], cur_ids, lock_paths):
                 raise ValueError("destination overlaps Keychain locks")
-        def bad_email(data):
+        def bad_email(data, fresh=True):
             if not check_email: return False
             email = follow(data, f"{merge_key}.emailAddress")
-            return bool(check("stage_login", email) if isinstance(email, str) else fail("stage_login"))
+            return bool(check("stage_login", email, fresh=fresh) if isinstance(email, str) else fail("stage_login"))
         check_locks(ids + file_ids(sources + [src_b]))
-        if bad_email(src_b_data): return 1
+        if bad_email(src_b_data, fresh=False): return 1
         target_b = targets[-1]
         with ExitStack() as locks:
             if guard:
@@ -546,6 +650,10 @@ def kc_exec_locked(prefix, target_svc, cmd):
     return 1
 
 def main(argv):
+    try: return _dispatch(argv)
+    except _Signalled as exc: return 128 + exc.args[0]
+
+def _dispatch(argv):
     cmd, a = (argv[1], argv[2:]) if len(argv) > 1 else ("", [])
     if cmd == "check" and len(a) == 2: return check(*a)
     if cmd == "check-jwt" and len(a) == 4: return check_file(a[0], a[1], lambda d: jwt_claim(d, a[2], a[3]))
