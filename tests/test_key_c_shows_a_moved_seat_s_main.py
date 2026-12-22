@@ -89,9 +89,8 @@ class AMovedSeatsMain(unittest.TestCase):
     def test_a_main_that_cannot_be_saved_is_said_under_the_rows(self):
         self.opened("opus", back_to="fable")
         given = self.record()
-        state = self.home.path / ".agentkit/state"
-        self.addCleanup(state.chmod, state.stat().st_mode)
-        state.chmod(0o555)
+        # in the way of the new record
+        (self.home.path / f".agentkit/state/session-{SEAT}.tmp").mkdir()
         self.term.keys("Down", "Space")
         screen = self.term.wait(lambda screen: "  session: " in screen)
         self.assertEqual(row(screen, "Opus 5.5")[0], "[▒]")
