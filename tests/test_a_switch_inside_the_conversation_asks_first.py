@@ -84,7 +84,7 @@ class SwitchInsideConversationAsksFirst(Seats):
             held = self.cfg, menu.config_mark()
             with self.subTest(retarget=retarget), patch.object(menu, "_held", held):
                 note = menu.flip_mark(self.cfg, SEAT, self.selected, {}, "fable", 0, {}, confirm)
-                self.assertEqual(note, menu.CHANGED if retarget else "Fable 5.2 is out: add it on Models")
+                self.assertEqual(note, menu.CHANGED if retarget else "Fable 5.2 is out: no new mark here")
                 self.assertEqual((path.read_bytes(), self.typed), (before, []))
 
     def test_a_pane_that_ends_during_switch_still_asks_before_restarting(self):
