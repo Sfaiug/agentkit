@@ -8057,10 +8057,18 @@ def apply_defaults(cfg, back, clock=None):
         return {name: {k: v for k, v in records[name].items() if k != "seen"}
                 for name in names if name in records and not closed.get(name)}, records
 
-    def leads():
-        """[defaults]'s orchestrator and its entry's effort."""
-        lead = cfg["defaults"]["orchestrator"]
-        return lead, config.efforts_of(cfg["models"][lead])["effort"]
+    def applied():
+        """What [defaults] gives ticked seats: the orchestrator destination, roles and efforts."""
+        defaults = cfg["defaults"]
+        lead = defaults["orchestrator"]
+        effort = config.efforts_of(cfg["models"][lead])["effort"]
+        runs = [lead, *defaults["workers"], *defaults.get("reviewers", defaults["workers"])]
+        taken = {model: config.efforts_of(cfg["models"][model]) for model in runs}
+        destination = (lead, *config.worker_model(cfg, lead), effort)
+        roles = (list(defaults["workers"]),
+                 list(defaults["reviewers"]) if "reviewers" in defaults else None,
+                 copy.deepcopy(defaults.get("continue_with")))
+        return defaults, destination, taken, roles
 
     def sessions(names):
         return f"{len(names)} session{'s' * (len(names) != 1)}"
@@ -8078,7 +8086,8 @@ def apply_defaults(cfg, back, clock=None):
         if not ticked:
             question = None
             return None
-        lead, effort = leads()
+        _, destination, taken, roles = applied()
+        lead, harness, model, effort = destination
 
         def plan(name, record):
             try:
@@ -8091,13 +8100,10 @@ def apply_defaults(cfg, back, clock=None):
         moves = {name: plan(name, record) for name, record in ticked}
         restarts = [name for name, moving in moves.items()
                     if moving is True and not orch.switch_lines(cfg, name, lead, effort)]
-        means, destination = "No session restarts.", None
+        means = "No session restarts."
         if restarts:
             label = labels[lead]
             shown = session_rosters._display(label)
-            harness, model = config.worker_model(cfg, lead)
-            # The effort by itself: a label ending in part of it can make the same sentence.
-            destination = lead, harness, model, effort
             # A live redraw can reuse a label even after the old snapshot leaves the config.
             seen = destinations.setdefault(shown, set())
             seen.add((lead, harness, model))
@@ -8105,7 +8111,10 @@ def apply_defaults(cfg, back, clock=None):
                 label += f" [{lead}, {harness}, {model or config.DEFAULT_MODEL}]"
             means = (f"{', '.join(restarts)} restart{'s' * (len(restarts) == 1)} on "
                      f"{label} at {effort}.")
-        question = f"apply to {len(ticked)}", APPLY_ASK.format(sessions(ticked)), means, destination
+        # Compare what Apply will write even when no seat restarts, and the effort by itself
+        # because a label ending in part of it can make the same sentence.
+        question = (f"apply to {len(ticked)}", APPLY_ASK.format(sessions(ticked)),
+                    means, (destination, roles, taken))
         return question
 
     here, top, page_clock = ("all",), 0, motion.Clock(page=True)
@@ -8148,9 +8157,7 @@ def apply_defaults(cfg, back, clock=None):
             elif act == "space":
                 selection.mark(here, targets)
 
-    defaults, (lead, effort) = cfg["defaults"], leads()
-    runs = [lead, *defaults["workers"], *defaults.get("reviewers", defaults["workers"])]
-    taken = {model: config.efforts_of(cfg["models"][model]) for model in runs}
+    defaults, (lead, _, _, effort), taken, _ = applied()
     providers = usage.held(cfg)       # what orders a move's logins, as `c` reads them
 
     def given(name, held):
