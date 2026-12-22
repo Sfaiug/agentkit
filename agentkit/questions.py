@@ -8,23 +8,35 @@ intent from prose or counts a tool result as the assistant speaking.
 import re
 
 
-def pending(name):
+def recorded(name):
+    """(The questions of the seat's notice, those it keeps back, its record), of its own files."""
     from . import notify, watch
     notice = notify.last(name)
     standing = notify.questions(notice) if watch.owner_question(notice) else []
-    kept = unskipped(name, watch.questions_kept(watch.seat_read(name).get("unasked")))
-    return list(dict.fromkeys([*standing, *(q["text"] for q in kept)]))
+    kept = watch.questions_kept(watch.seat_read(name).get("unasked"))
+    return standing, kept, launch(name) if kept else None
 
 
-def unskipped(name, kept):
-    """Those of `kept` (`watch.questions_kept`) whose native ids the seat's launch has not
+def pending(name, found=None):
+    """The seat's unanswered questions, of what `recorded` found."""
+    standing, kept, record = found or recorded(name)
+    return list(dict.fromkeys([*standing, *(q["text"] for q in unskipped(record, kept))]))
+
+
+def launch(name):
+    """The seat's record on the disk now, never a pass's earlier read of it."""
+    from . import config, look
+    with look.aside():
+        return config.session_record(name)
+
+
+def unskipped(record, kept):
+    """Those of `kept` (`watch.questions_kept`) whose native ids the launch in `record` has not
     recorded skipped: the owner dismissed those."""
     if not kept:
         return []
-    from . import config, look, watch
+    from . import watch
     from .harness import _plugins
-    with look.aside():      # the launch on the disk now, never a pass's earlier read of the record
-        record = config.session_record(name)
     unasked = watch._kept(kept)
     skipped = {qid for plugin in _plugins("skipped") for qid in plugin.skipped(record, unasked)}
     return [q for q in kept if not (isinstance(q.get("id"), str) and q["id"] in skipped)]

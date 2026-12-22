@@ -174,6 +174,13 @@ def read(record, *, blocking=True, load=json.load):
     return _with_receipt(record, blocking=blocking, load=load) or {}
 
 
+def receipts(*, blocking=True):
+    """Every launch's receipt, whichever seat's."""
+    head = "codex-launch-"
+    return [read({"codex_launch": path.stem.removeprefix(head)}, blocking=blocking)
+            for path in config.STATE.glob(f"{head}*.json")]
+
+
 def _with_receipt(record, use=None, *, blocking=True, load=json.load):
     from . import unread
     path = path_for(record)

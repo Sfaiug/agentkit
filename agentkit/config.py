@@ -2439,13 +2439,15 @@ def _record_lock(path, *, wait=True):
 
 
 @contextmanager
-def locked_session_name(name, *, wait=True):
-    """Keep the seat's name fixed while matching it to other names. A rename holds both
-    records' locks from publishing the new record until the old name points to it."""
+def locked_session_name(name, *, wait=True, allow_unreadable=False):
+    """Keep the seat's name fixed, and its files under it, while matching it to other names or
+    reading them together. A rename holds both records' locks from writing the new record until
+    its files have moved. `allow_unreadable` follows the renames as `current_session` does."""
+    follow = _follow_readable_renames if allow_unreadable else resolve_session
     _self.STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     while True:
         with _record_lock(session_path(name), wait=wait), look.aside():
-            current = resolve_session(name)
+            current = follow(name)
             if current == name:
                 yield name
                 return
@@ -2838,7 +2840,7 @@ def _redirect_aliases(old, new, *, min_hops=1):
 
 
 def rename_session(old, new, *, publish=None):
-    """Move the selection and publish the new name once both names resolve to it."""
+    """Move the selection and the seat's files, then publish the new name."""
     target, _ = followed_session(new)
     if target not in (old, new):
         raise Error(f"{new!r} points at another session; pick a name that is not a rename")
@@ -2846,7 +2848,8 @@ def rename_session(old, new, *, publish=None):
     # Only chains at the limit need shortening before adding a hop. Move every
     # shorter alias just once, straight to the new name after publication.
     _redirect_aliases(old, old, min_hops=RENAME_HOPS)
-    # under both records' locks: a field written to the old one meanwhile moves with it
+    # under both records' locks: a field written to the old one meanwhile moves with it, and a
+    # reader of several files (`locked_session_name`) finds them all under one name
     with _record_lock(session_path(old)), _record_lock(session_path(new)), look.aside():
         selection = _strict_session_json(session_path(old))
         if target == new:
@@ -2858,27 +2861,27 @@ def rename_session(old, new, *, publish=None):
             # A legacy seat has no selection to overwrite its former pointer with.
             session_path(new).unlink(missing_ok=True)
         _write_json(session_path(old), {"renamed": new}, prepare=False)
+        # The running orchestrator keeps reading the rulebook it was started on, its hooks keep the
+        # turn's latch and its ssh shim the turn's live reach under the name it was started with,
+        # and a pane still starting reads the launch file it was given.  Back to a name it had, what the
+        # seat wrote under it since is kept rather than moved over: a seat renamed still writes its
+        # plan under the name it was launched with, and `plan.path` reads the plan under every name
+        # the seat had, the newest one winning.  The verification lock always moves: the one held is
+        # the one the seat's name reaches (`plan.verifying`), and one under the old name is a
+        # contender's that resolved that name before the last move and opened it after: none keeps it.
+        for kind in SEAT_FILES.keys() - {"session", "rulebook", "stop", "live", "launch"}:
+            was, now = seat_file(kind, old), seat_file(kind, new)
+            if kind == "handover" and was.exists():
+                # the rulebook it runs on names it under the old name, and a move only adds to it:
+                # a copy keeps that one readable, the newest whole under the new name
+                copied = now.with_name(f"{now.name}.{os.getpid()}.tmp")
+                copied.write_bytes(was.read_bytes())
+                copied.replace(now)
+            elif was.exists() and (kind == "verify" or not (target == old and now.exists())):
+                was.replace(now)
     if publish:
         publish()
     _redirect_aliases(old, new)
-    # The running orchestrator keeps reading the rulebook it was started on, its hooks keep the
-    # turn's latch and its ssh shim the turn's live reach under the name it was started with,
-    # and a pane still starting reads the launch file it was given.  Back to a name it had, what the
-    # seat wrote under it since is kept rather than moved over: a seat renamed still writes its
-    # plan under the name it was launched with, and `plan.path` reads the plan under every name
-    # the seat had, the newest one winning.  The verification lock always moves: the one held is
-    # the one the seat's name reaches (`plan.verifying`), and one under the old name is a
-    # contender's that resolved that name before the last move and opened it after: none keeps it.
-    for kind in SEAT_FILES.keys() - {"session", "rulebook", "stop", "live", "launch"}:
-        was, now = seat_file(kind, old), seat_file(kind, new)
-        if kind == "handover" and was.exists():
-            # the rulebook it runs on names it under the old name, and a move only adds to it:
-            # a copy keeps that one readable, the newest whole under the new name
-            copied = now.with_name(f"{now.name}.{os.getpid()}.tmp")
-            copied.write_bytes(was.read_bytes())
-            copied.replace(now)
-        elif was.exists() and (kind == "verify" or not (target == old and now.exists())):
-            was.replace(now)
 
 
 def active_session(cfg):

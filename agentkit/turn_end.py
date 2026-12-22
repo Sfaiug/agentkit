@@ -325,12 +325,15 @@ def unpark(launched, payload):
 
 
 def asked_as(launched):
-    """(The seat's name, its unanswered questions), read anew where a rename came between them."""
-    while True:
+    """(The seat's name, its unanswered questions), its files read together: no rename moves one
+    between them.  What the launch says of them is read once that lock is let go, as it has its own."""
+    try:
+        with config.locked_session_name(launched, allow_unreadable=True) as seat:
+            found = questions.recorded(seat)
+    except (OSError, config.Error):     # no name to follow, or no lock to take
         seat = resolve(launched)
-        pending = questions.pending(seat)
-        if resolve(launched) == seat:
-            return seat, pending
+        found = questions.recorded(seat)
+    return seat, questions.pending(seat, found)
 
 
 def held(launched, payload, records=None):
@@ -377,7 +380,10 @@ def held(launched, payload, records=None):
     refresh(latest)
     if any(q.startswith(STUCK) for q in latest):
         if ends or lifecycle.waits_on(payload):
-            notify.clear(seat, prefix=STUCK, wait=False)
+            try:
+                notify.clear(seat, prefix=STUCK, wait=False)
+            except config.Error:
+                pass        # its record cannot be read: what was asked waits until it can
             said = last_message(payload)
             seat, latest = asked_as(launched)
             refresh(latest)

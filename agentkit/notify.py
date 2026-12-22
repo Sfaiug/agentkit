@@ -2532,7 +2532,7 @@ def ask_kept(name, ended=False, *, observed=None):
                 break
     if not kept:
         return False
-    asking = questions.unskipped(name, kept)
+    asking = questions.unskipped(questions.launch(name), kept)
     if not asking:
         watch.kept_asked(name, kept)
         return False

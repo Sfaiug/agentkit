@@ -95,10 +95,14 @@ def _active_origins(name):
 
 
 def skipped(record, unasked, *, blocking=True):
-    """Native question ids recorded skipped on this launch that still stand in `unasked`."""
-    kept = {q["id"] for q in watch.questions_kept(unasked) if isinstance(q.get("id"), str) and q["id"]} if isinstance(record, dict) else set()
-    raw = codex.read(record, blocking=blocking).get(KEY) if kept else None
-    return list(dict.fromkeys(qid for qid in raw if isinstance(qid, str) and qid in kept)) if isinstance(raw, list) else []
+    """Native question ids recorded skipped on this launch that still stand in `unasked`.  Where
+    no record can be read to name the launch, on any: an id names one call of one conversation."""
+    kept = {q["id"] for q in watch.questions_kept(unasked) if isinstance(q.get("id"), str) and q["id"]}
+    if not kept:
+        return []
+    receipts = [codex.read(record, blocking=blocking)] if isinstance(record, dict) else codex.receipts(blocking=blocking)
+    return list(dict.fromkeys(qid for receipt in receipts if isinstance(raw := receipt.get(KEY), list)
+                              for qid in raw if isinstance(qid, str) and qid in kept))
 
 
 def _numbered_pair(unasked, all_kept, kept, title, card, state, record):
