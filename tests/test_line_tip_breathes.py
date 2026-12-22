@@ -50,7 +50,8 @@ class Breathes(Sandbox):
                 patch.object(terminal, "height", return_value=30), \
                 redirect_stdout(io.StringIO()) as out:
             menu.draw(self.cfg, self.seats, menu.KEYS, 0, cursor, {}, look=False,
-                      records=self.records, clock=clock)
+                      records=self.records, clock=clock,
+                      pointing=width > 59)    # narrower, its options leave a line little room
         lines = terminal.ANSI.sub("", out.getvalue().split("\033[J")[0]).split("\n")
         # the highlighted row's band runs on to the layout's edge in blanks
         return [line.replace("\033[K", "").rstrip() for line in lines], clock
