@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, SOCKET, Home
 from fixtures.akseat import FIXTURES, Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 
 SEAT = "acme-fix"
 DRAFT = "and add these posts"
@@ -70,12 +70,7 @@ class SwitchReadsItsHarnessPane(unittest.TestCase):
 
     def asked(self):
         """The popup's card asking to restart the seat on Opus 5.5."""
-        term = Terminal(self.home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": SEAT, **OFFLINE})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, self.home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
         term.wait(lambda screen: key_line(screen) == KEYS and "› Opus 5.5" in screen)
         term.keys("Space")             # Opus 5.5's orchestrator mark
         term.wait(f"Restart {SEAT} on Opus 5.5?")

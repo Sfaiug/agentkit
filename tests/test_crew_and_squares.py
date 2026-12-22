@@ -1,6 +1,6 @@
 """The line under a working row says who builds and who reviews; a seat's bar adds its tasks.
 
-The owner's design (14 Oct 2026): pointing at a working seat opens one line under its row --
+The owner's design (14 Oct 2026): pointing at a working seat shows one line above the keys --
 `build: astra   review: fable` -- each role, then the models in it (their pick of 17 Nov 2026,
 at menu.crew), muted as the row's orchestrator, and no task's squares (theirs of 17 Nov 2026,
 at menu.detail).  The seat's bar draws each task in flight as three squares (build, review,

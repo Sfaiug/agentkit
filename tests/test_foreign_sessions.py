@@ -147,6 +147,37 @@ class ForeignSessions(unittest.TestCase):
                 self.assertTrue(found[name]["exited"])
         self.assertNotIn("watcher", found)
 
+    def test_c2_a_seat_is_listed_with_its_path_byte_for_byte(self):
+        paths = {}
+        for name, mid in (("fix-api", "-"), ("fix-api-tab", "\t"), ("fix-api-newline", "\n"),
+                          ("fix-api-row", "\t100\t0\t1\t$9\nfix-api\t"), ("fix-api-cr", "\r\n"),
+                          ("fix-api-backslash", "\\r\n"), ("fix-api-latin1", "\udce9\t")):
+            paths[name] = self.root / f"acme{mid}checkout"
+            paths[name].mkdir()
+            self.tmux("new-session", "-d", "-s", name, "-c", str(paths[name]), LOOP)
+            self.tmux("set-option", "-t", f"={name}:", orch.MARK, "1")
+        self.assertEqual({s["name"]: s["path"] for s in orch.sessions()},
+                         {name: str(path) for name, path in paths.items()})
+
+    def test_c3_a_tmux_that_prints_a_paths_bytes_as_they_are_is_read_byte_for_byte(self):
+        # what tmux 3.3a and 3.7c print for `SESSION_PATH`: its own escapes, every other byte raw
+        path = os.fsencode(self.root) + b"/caf\xc3\xa9\xe9\r\n\tcheckout"
+        printed = path.replace(b"\r", b"\\r").replace(b"\n", b"\\n").replace(b"\t", b"\\t")
+        (self.bin / "tmux").write_bytes(b"#!/bin/sh\ncase $* in *list-sessions*) cat <<'ROW'\n"
+                                        b"fix-api\t" + printed + b"\t100\t0\t1\t$0\nROW\nesac\n")
+        (self.bin / "tmux").chmod(0o755)
+        # each in a process of its own, as `os` takes the filesystem's codec once; a child
+        # reads its argv as it reads a path, so the path is its first argument
+        look = "import sys; from agentkit import orch; sys.exit([s['path'] for s in " \
+               "orch.sessions()] != sys.argv[1:])"
+        first = {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
+        for codec in ({}, {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}):
+            with self.subTest(codec=codec):
+                ran = subprocess.run([sys.executable, "-c", look, path],
+                                     cwd=Path(__file__).resolve().parents[1],
+                                     env={**os.environ, **codec, **first})
+                self.assertEqual(ran.returncode, 0)
+
     def test_d_a_gone_sessions_card_goes_and_what_went_out_stays(self):
         self.tmux("new-session", "-d", "-s", "other-watch", LOOP)
         self.tmux("new-session", "-d", "-s", "chlog-deploy-watch", LOOP)

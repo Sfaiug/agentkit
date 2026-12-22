@@ -17,6 +17,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
+from fixtures.akscreen import seat_line
 from fixtures.akterm import Terminal
 
 SIZE = (100, 30)
@@ -44,12 +45,12 @@ def seats(home, *specs):
 
 
 def row(screen, name):
-    """A seat's row and the line under it, each without its trailing blanks."""
+    """A seat's row and its detail, each without its trailing blanks."""
     lines = [line.rstrip() for line in screen.splitlines()] + [""]
     at = next((n for n, line in enumerate(lines)
                if re.match(rf"[› ] \d+  {re.escape(name)} ", line)), None)
     assert at is not None, f"no row for {name}:\n{screen}"
-    return lines[at], lines[at + 1]
+    return lines[at], seat_line(lines) if lines[at].startswith("›") else lines[at + 1]
 
 
 def grown(line):
@@ -101,7 +102,6 @@ class SeatsTmuxLost(unittest.TestCase):
         self.assertTrue(ghost_b[0].startswith("› 2  ghost-b"), screen)
         self.assertEqual(ghost_b[1], CREW)
         menu.keys("k")
-        # tmux may be read part way through a draw: ghost-b's line still under it as ghost-a opens
         menu.wait(lambda screen: "› 1  ghost-a" in screen and screen.count(CREW) == 1 and row(
             screen, "ghost-a") == ("› 1  ghost-a  Fable 5.1 xhigh  ○ idle", CREW))
         menu.keys("Escape")

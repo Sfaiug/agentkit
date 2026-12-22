@@ -74,7 +74,8 @@ class CheckCpuCeiling(unittest.TestCase):
             change()
 
         with patch.object(host.time, "sleep", side_effect=advance) as sleep, \
-                patch.object(host.time, "monotonic_ns", side_effect=[0, 1000000000]):
+                patch.object(host.time, "monotonic_ns",
+                             side_effect=lambda: 1000000000 if sleep.called else 0):
             readings = host.host_readings(check=True, all_limits=True, **kw)
         sleep.assert_called_once_with(kw.get("pressure_window", 0.1))
         return readings
@@ -537,8 +538,8 @@ class CheckCpuCeiling(unittest.TestCase):
         for during in (one_core(), one_core(False)):
             self.write(self.slice_dir, "cpu.stat", "usage_usec 1000000\n")
             with patch.object(host.time, "sleep", side_effect=lambda _: self.write(
-                    self.slice_dir, "cpu.stat", "usage_usec 1600000\n")), \
-                    patch.object(host.time, "monotonic_ns", side_effect=[0, 1000000000]), \
+                    self.slice_dir, "cpu.stat", "usage_usec 1600000\n")) as advance, \
+                    patch.object(host.time, "monotonic_ns", side_effect=lambda: int(advance.called) * 1000000000), \
                     around(False, during, one_core()):
                 self.assertFalse(fits())
         with patch.object(host, "_cpu_rates", side_effect=record.StopRequested), \

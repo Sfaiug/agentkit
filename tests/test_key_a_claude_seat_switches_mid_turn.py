@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home, boxable
 from fixtures.akseat import FIXTURES, Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 from fixtures.hookdrive import Hooks
 
 SEAT = "acme-fix"
@@ -70,12 +70,7 @@ class AClaudeSeatSwitchesMidTurn(unittest.TestCase):
             akconfig.write(self.home, {"astra": {}, "luna": {"harness": "codex",
                                                              "model": "gpt-5.6-luna"}})
             seat = Seat(self.home, SEAT, model="astra", screen=screen, composer="›")
-        term = Terminal(self.home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": SEAT, **OFFLINE})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, self.home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
         term.wait(lambda screen: "esc back" in key_line(screen))
         self.until(lambda: self.turn()[0], lambda: "its word never published")
         self.was = self.turn()

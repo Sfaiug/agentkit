@@ -75,6 +75,12 @@ def _measured(home, targets):
     return True
 
 
+def measured(home):
+    """`measured_menu`'s two waits as one, for `akterm.models_page`'s `menu`."""
+    targets = answer_usage(home)
+    return lambda screen: _measured(home, targets) and "esc leave" in screen
+
+
 def measured_menu(case, home, *args, size=(100, 40), env=None, ready="esc leave", **kw):
     """Open `Terminal(home, ...)` with fake adapters answering initial `usage.json`, register
     pane cleanup on `case`, wait for `probed_meters` without `probe_error`, and wait for `ready`."""

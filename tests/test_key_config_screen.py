@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import Terminal
+from fixtures.akterm import models_page
 from test_key_orch_list_rows import bar
 
 HEADS = "             orch                builds              reviews"
@@ -78,10 +78,8 @@ class ConfigScreen(unittest.TestCase):
     def setUp(self):
         # each case starts from the record as the seat was opened with it
         self.home.write(".agentkit/state/session-atoll-ask.json", self.seat.record)
-        self.term = Terminal(self.home, "attach", "--overlay", size=(100, 30),
-                             env={"NO_COLOR": "1", "AGENTKIT_SESSION": "atoll-ask"})
-        self.term.wait(lambda screen: key_line(screen) == MAIN_KEYS)
-        self.term.keys("c")
+        self.term = models_page(self, self.home, "atoll-ask", env={"NO_COLOR": "1"},
+                                menu=lambda screen: key_line(screen) == MAIN_KEYS)
         # the subscriptions are read before the matrix is drawn
         self.opened = self.term.wait(lambda screen: HEADS in lines(screen)
                                      and key_line(screen) == ORCH_KEYS)

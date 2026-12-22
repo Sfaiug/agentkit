@@ -1,5 +1,6 @@
 """One priority window on a temporary cgroup tree advanced by the one patched sleep."""
 
+from contextlib import contextmanager
 import json
 import os
 from operator import itemgetter
@@ -245,18 +246,31 @@ class PrioritySample(unittest.TestCase):
                 self.assertEqual(self.older(readings)[1:], (0, 1, 1))
                 self.assertEqual((readings["kept_cpu"], readings["seats_cpu_used"]), (None, None))
 
+    @contextmanager
+    def after_last_read(self, action):
+        read, pending = host._usec_read, 0
+
+        def wrapped(*args, **kw):
+            nonlocal pending
+            result = read(*args, **kw)
+            if not self.clock:
+                pending += result[0] is not None
+            else:
+                pending -= 1
+                if pending == 0:
+                    action()
+            return result
+
+        with patch.object(host, "_usec_read", wrapped):
+            yield
+        self.assertEqual(pending, 0)
+
     def test_priority_survives_losing_access_after_the_last_read(self):
         os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
-
-        def elapsed():
-            if self.clock:
-                self.run.chmod(0)
-            return self.clock
-
         for snapshot in ("", '{"slice_cpu_used":6}'):
             os.environ["AK_HOST_READINGS"] = snapshot
             try:
-                with patch.object(host.time, "monotonic_ns", elapsed):
+                with self.after_last_read(lambda: self.run.chmod(0)):
                     self.assertEqual(self.sample()["slice_cpu_used"], 4)
             finally:
                 self.run.chmod(0o700)
@@ -379,11 +393,7 @@ class PrioritySample(unittest.TestCase):
         self.assertEqual(self.facts(cgroup_root=alias), (4, 2))
 
         foreign = shutil.copytree(self.cg, self.root / "foreign")
-        def elapsed():
-            if self.clock:
-                point(self.cg)
-            return self.clock
-        with patch.object(host.time, "monotonic_ns", elapsed):
+        with self.after_last_read(lambda: point(self.cg)):
             self.assertEqual(self.facts(during=lambda: point(foreign), **paths), (None, None))
 
         # Even the inodes stay the same when the tree moves with the link.

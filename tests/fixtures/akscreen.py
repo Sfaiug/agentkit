@@ -6,3 +6,9 @@ ENV = {"NO_COLOR": "1", "TZ": "UTC", **{name: "http://127.0.0.1:9" for name in (
 
 def lines(screen):
     return [line.rstrip() for line in screen.split("\n")]
+
+
+def seat_line(rows):
+    """The last detail line on a full-height menu, a blank line before the keys."""
+    return next((rows[n - 2] for n, line in enumerate(rows) if n >= 2 and
+                 ("esc leave" in line or "tab models" in line)), "")

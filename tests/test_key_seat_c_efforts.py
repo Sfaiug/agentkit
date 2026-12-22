@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 
 SEATS = ("acme-fix", "acme-ask")
 EFFORTS = {"opus": {"effort": "xhigh"}, "astra": {"effort": "xhigh"}}
@@ -63,13 +63,7 @@ class SeatEfforts(unittest.TestCase):
 
     def c(self, seat):
         """`c` in the popup over `seat`, Opus 5.5's row highlighted."""
-        term = Terminal(self.home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": seat, **OFFLINE})
-        # ends this case's menu, keeping the terminal's server for the next case
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, self.home, seat, env={"NO_COLOR": "1", **OFFLINE})
         screen = term.wait(lambda screen: key_line(screen) == KEYS and "› Opus 5.5" in screen)
         self.assertIn(f"  For  {seat}", lines(screen))
         return term, screen

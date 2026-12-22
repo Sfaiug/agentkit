@@ -64,7 +64,10 @@ elif words[0] == "build":    # build -q -t IMAGE [--build-arg K=V ...] -f RECIPE
 elif words[0] == "ps":
     print("".join(f"{name}\n" for name in held), end="")
 elif words[0] == "inspect":    # an unknown container fails it, as docker's does
-    print("\n".join(held[name] if "Memory" in words[2] else "true" for name in words[3:]))
+    for name in words[3:]:
+        print({"{{.HostConfig.Memory}}": held[name].strip(),
+               "{{.HostConfig.NanoCpus}}": 0,
+               "{{.State.Running}}": "true"}[words[2]])
 elif words[0] == "top":    # top NAME PS-OPTIONS: ps's header, then its lines of NAME's processes
     if words[1] not in held:
         sys.exit(1)

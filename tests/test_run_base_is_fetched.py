@@ -45,9 +45,9 @@ class RunBaseIsFetched(unittest.TestCase):
         self.stale = self.commit(self.repo, "old")
         # someone else merges after this checkout last fetched: its `main` and `origin/main`
         # both still name `old`
-        other = self.root / "other"
-        self.git(self.root, "clone", "-q", str(self.origin), str(other))
-        self.fresh = self.commit(other, "new")
+        self.other = self.root / "other"
+        self.git(self.root, "clone", "-q", str(self.origin), str(self.other))
+        self.fresh = self.commit(self.other, "new")
         self.logs = []
 
     def git(self, cwd, *args):
@@ -60,27 +60,35 @@ class RunBaseIsFetched(unittest.TestCase):
         self.git(cwd, "push", "-q", "origin", "HEAD:main")
         return self.git(cwd, "rev-parse", "HEAD")
 
-    def cut(self, base=None, target=None):
-        """The commit a fresh run's worktree is made from."""
+    def start(self, base=None, target=None, *, direct=False):
         directory = config.RUNS / f"fix-api-{base or 'default'}".replace("/", "-")
         directory.mkdir()
         task = directory / "task.md"
         task.write_text(f"---\nrepo: {self.repo}\n" + (f"base: {base}\n" if base else "")
                         + (f"target: {target}\n" if target else "")
                         + "---\n# Fix the API\n\n## Done when\n```bash\ntrue\n```\n")
-        opts = {"--rounds": "1", "--no-worktree": False, "--no-merge": True,
+        opts = {"--rounds": "1", "--no-worktree": direct, "--no-merge": True,
                 "--exec": None, "--review": None}
-        made = []
-
-        def make_worktree(repo, run_id, slug, base_sha, **_kw):
-            made.append(base_sha)
-            raise Cut()
-
         run.run_record.save_state(directory, {"repo": str(self.repo), "scratch": False, "contract": "checked"})  # settled by preflight
-        with patch.object(run, "make_worktree", side_effect=make_worktree):
-            with self.assertRaises(Cut):
-                run.loop(self.cfg, directory, task, opts, self.logs.append)
-        return made[0]
+        with patch.object(run, "exclude_junk", side_effect=Cut), self.assertRaises(Cut):
+            run.loop(self.cfg, directory, task, opts, self.logs.append)
+        return run.run_record.read_state(directory)
+
+    def cut(self, base=None, target=None):
+        """The commit a fresh run's worktree is made from."""
+        with patch.object(run, "make_worktree", side_effect=Cut) as make:
+            self.start(base, target)
+        return make.call_args.args[3]
+
+    def test_base_and_branch_belong_to_the_saved_checkout(self):
+        self.git(self.other, "switch", "-qc", "alternate")
+        self.git(self.other, "update-ref", "refs/remotes/origin/main", self.seed)
+        with patch.dict(os.environ, GIT_DIR=str(self.other / ".git")):
+            self.assertEqual(self.cut(), self.fresh)
+        self.git(self.other, "update-ref", "-d", "refs/remotes/origin/main")
+        with patch.dict(os.environ, GIT_DIR=str(self.other / ".git")):
+            state = self.start("main", direct=True)
+        self.assertEqual((state["base_sha"], state["branch"]), (self.fresh, "main"))
 
     def test_a_local_branch_behind_origin_is_cut_from_origin(self):
         self.assertEqual(self.cut("main"), self.fresh)

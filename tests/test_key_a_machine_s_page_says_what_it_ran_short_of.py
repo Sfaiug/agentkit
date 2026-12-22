@@ -58,7 +58,7 @@ class AMachinesPageSaysWhatItRanShortOf(unittest.TestCase):
         for offset, stall in ((2 * H + 1800, 500_000_000), (H + 1800, 10_000), (1800, 10_000)):
             self.keep(offset, "acme-calm", 2.0, stall)
 
-        term = Terminal(self.home, "attach", "--overlay", size=(120, 40), env={"NO_COLOR": "1"})
+        term = Terminal(self.home, size=(120, 40), env={"NO_COLOR": "1"})
         for wait, keys in (("esc leave", ("c",)),
                            (lambda s: "agentkit · config " in s and "Machines" in s, ("Down",) * 5),
                            ("› Machines", ("Enter",))):

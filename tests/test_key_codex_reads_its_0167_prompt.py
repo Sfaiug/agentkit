@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 
 FIELD = re.compile(r"^\s+(\w+):\s+(.*?)\s*$")
 DECIDED = re.compile(r"^(\S+)\s+rule:\s+(\S+)$")
@@ -74,12 +74,7 @@ class CodexReadsIts0167Prompt(unittest.TestCase):
         fakeadapter.install(home, codex="pass")
         akconfig.write(home, {"astra": {}, "luna": {"harness": "codex", "model": "gpt-5.6-luna"}})
         seat = Seat(home, SEAT, model="astra", screen=screen, composer=mark)
-        term = Terminal(home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": SEAT, **OFFLINE})
-        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
         term.wait(lambda shown: key_line(shown) == KEYS and "› 6 Astra" in shown)
         term.keys("Down", "Space")     # the other Codex model's orchestrator mark
         term.wait("  × Switch")

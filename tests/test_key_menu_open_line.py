@@ -1,6 +1,6 @@
 """The line a highlighted row opens: who builds and who reviews, whatever its word.
 
-The owner reads a seat's state from its row and opens the one line under it with the
+The owner reads a seat's state from its row and shows its models above the keys with the
 highlight (the screen approved on 14 Oct 2026).  Every seat, a done one too, never saying what
 it got done (the owner, 9 Nov 2026), names each role and the models in it, and never a task's
 squares: its row counts its tasks in flight (the owner, 17 Nov 2026), and a run that ended is no
@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
+from fixtures.akscreen import seat_line
 from fixtures.akterm import Terminal
 
 OPENS = 60      # the first draw looks at every seat, which a loaded host makes slow
@@ -41,10 +42,10 @@ def alive(pid):
 
 
 def opened(screen, name):
-    """The row of `name` while highlighted and the line under it, or None."""
+    """The row of `name` while highlighted and the line above the keys, or None."""
     lines = [line.rstrip() for line in COLOURS.sub("", screen).splitlines()] + [""]
     at = next((n for n, line in enumerate(lines) if re.match(rf"› \d+  {name} ", line)), None)
-    return None if at is None else (lines[at], lines[at + 1])
+    return None if at is None else (lines[at], seat_line(lines))
 
 
 def opens(name):
@@ -52,7 +53,7 @@ def opens(name):
     return lambda screen: (opened(screen, name) or ("", ""))[1].startswith(UNDER)
 
 
-# The row the owner points at (pointer or ↑/↓) opens one line under it: who builds and who
+# The row the owner points at (pointer or ↑/↓) shows one line above the keys: who builds and who
 # reviews, and no task's squares. [2, 14, 19, 23, 26 Oct, 9, 17 Nov 2026]
 @unittest.skipUnless(REAL_TMUX and LIVE.exists(), "no tmux, or no /proc to fingerprint a run")
 class OpenLine(unittest.TestCase):

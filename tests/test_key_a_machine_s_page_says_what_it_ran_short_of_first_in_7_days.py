@@ -38,7 +38,7 @@ class AMachinesPageSaysWhatItRanShortOfFirstIn7Days(unittest.TestCase):
             add({"machine": "acme-calm"}, [(40 * H + 1800, 2.0), (H + 1800, 2.0)])
             add({"machine": "acme-empty"}, [(170 * H + 1800, 8.0)])
 
-            term = Terminal(home, "attach", "--overlay", size=(120, 40), env={"NO_COLOR": "1"})
+            term = Terminal(home, size=(120, 40), env={"NO_COLOR": "1"})
             for wait, keys in (("esc leave", ("c",)), (lambda s: "Machines" in s and "esc back" in s, ("Down",) * 5),
                                ("› Machines", ("Enter",))):
                 term.wait(wait)

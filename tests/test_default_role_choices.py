@@ -170,6 +170,44 @@ class DefaultRoleChoices(ChoiceFiles):
         self.assertEqual(config.load_session(config.load(), "acme")["efforts"]["a"]["effort"], "high")
         self.assertEqual(self.reopened("executor"), {**A, "b": ["high"]})
 
+    def test_reassigning_an_alias_checks_every_effort_against_the_new_model(self):
+        self.write({**self.marks, FIELD: {"executor": A}})
+        self.listed(["xhigh"])
+        cfg = config.load()
+        cfg["models"]["a"]["model"] = "acme-b"
+        self.refused(config.save, cfg, message="unknown effort 'high'")
+        self.refused(config.save, cfg, {**self.marks, FIELD: {"executor": {"a": ["high", "balanced"]}}},
+                     message="unknown effort 'high'")
+        config.save(cfg, {**self.marks, FIELD: {"executor": {"a": B["b"]}}})
+        self.assertEqual(self.reopened("executor")["a"], B["b"])
+
+    def test_restoring_a_model_checks_its_dormant_choices_without_requiring_a_mark(self):
+        self.write({**self.marks, "orchestrator": "b", FIELD: {"executor": A}})
+        cfg = config.load()
+        entry = cfg["models"]["a"]
+        config.save(config.remove_model(cfg, "a"))
+        cfg = config.load()
+        cfg["models"]["a"] = cfg["models"]["b"]
+        self.refused(config.save, cfg, message="unknown effort 'high'")
+        self.refused(config.save, cfg, self.marks, message="unknown effort 'high'")
+        config.add_model(config.load(), entry, "a")
+        restored = config.load()
+        self.assertEqual(restored["models"]["a"], entry)
+        self.assertEqual(restored["defaults"][FIELD], {"executor": A})
+        self.assertEqual(restored["defaults"]["workers"], ["b"])
+
+    def test_settings_save_leaves_an_unresolvable_model_and_its_choices_alone(self):
+        models = self.cfg["models"]
+        missing = dict(models["a"])
+        del missing["effort"]
+        for entry in (missing, dict(models["a"], model=42)):
+            with self.subTest(entry=entry):
+                self.write({**self.marks, FIELD: {"executor": A}}, models={**models, "a": entry})
+                cfg = config.load()
+                cfg["max_runs"] = 3
+                config.save(cfg)
+                self.assertEqual(config.load(), cfg)
+
     def test_previous_scalar(self):
         marks = {"orchestrator": "a", "workers": ["a"], "reviewers": ["a", "b"]}
         (shipped := self.root / "shipped.toml").write_text(config.dump({**self.cfg, "defaults": marks}))

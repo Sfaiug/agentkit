@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import Terminal
+from fixtures.akterm import Terminal, models_page
 
 MODELS = {"fable": {"harness": "claude", "effort": "xhigh"},
           "astra": {"harness": "codex", "effort": "high"}}
@@ -94,10 +94,7 @@ class SeatsOwn(unittest.TestCase):
         akconfig.write(home, MODELS)
         Seat(home, "acme-fix", model="fable",
              record={"continue_with": {"orchestrator": ["astra"]}})
-        term = Terminal(home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": "acme-fix"})
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, home, "acme-fix", env={"NO_COLOR": "1"})
         term.wait("For  acme-fix")
         term.wait(lambda screen: marks(screen, "6 Astra") == "▒□□")
 

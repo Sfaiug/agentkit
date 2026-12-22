@@ -91,8 +91,10 @@ class BusyBuildsSharedDemand(shared.SharedDemandAdmission):
                 with self.subTest(days=days, window_us=window_us, cpus=cpus, outside=outside, extra=extra):
                     self.cpus, self.samples = cpus, 0
                     self.set_rates(check=check, seats=seats, run=run, wait=wait + extra / window_us, outside=outside)
-                    with patch.object(host.time, "monotonic_ns", side_effect=[start, start + window_us * 1000]), \
-                            patch.object(host.time, "sleep", lambda _, w=window_us: self._advance(w / 1e6)):
+                    with patch.object(host.time, "sleep",
+                                      side_effect=lambda _, w=window_us: self._advance(w / 1e6)) as sleep, \
+                            patch.object(host.time, "monotonic_ns",
+                                         side_effect=lambda: start + (window_us * 1000 if sleep.called else 0)):
                         self.assertEqual((self.slots(), self.samples), (want, 1))
         # Multi-scope counter windows: subtraction residual on zero check use and summed equal run/wait stay ordinary.
         (self.runs_dir / "cpu.max").unlink(missing_ok=True)

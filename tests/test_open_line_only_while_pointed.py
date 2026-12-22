@@ -1,8 +1,8 @@
 """A row opens its line only while the owner points at it, with the pointer or ↑/↓.
 
 The owner's report (18 Oct 2026): one row always showed its line, the one highlighted by default
-or the last the pointer had been on, though the pointer was on none.  The line opens under the
-row the pointer is on, or the one ↑/↓ moved to, and closes once the pointer is on no row.  The
+or the last the pointer had been on, though the pointer was on none.  The line above the keys is for
+the row the pointer is on, or the one ↑/↓ moved to, and closes off every row.  The
 menu runs in a child on a pty of its own (`test_menu_keys.Menu`), its seats and their words
 faked; nothing here starts a session, a tmux server or a probe.
 """
@@ -32,7 +32,7 @@ class OpensOnlyWhilePointed(unittest.TestCase):
         self.assertNotIn(ASKED, "\n".join(lines), "a line open that nothing points at")
         menu.send(move(20, row(lines, "acme-plan")))
         lines = menu.frame(lambda lines: ASKED in "\n".join(lines))
-        self.assertEqual(lines[row(lines, "acme-plan")].strip(), f"¶ {ASKED}")     # under its row
+        self.assertEqual(lines[-3].strip(), f"¶ {ASKED}")
         menu.send(move(1, 2))                                   # the rule: on no row
         menu.frame(lambda lines: ASKED not in "\n".join(lines)
                    and not any(line.startswith("›") for line in lines))
@@ -75,7 +75,11 @@ class OpensOnlyWhilePointed(unittest.TestCase):
         menu.send(move(20, row(lines, "acme-api")))
         lines = menu.frame(lambda lines: "Choose a schema." in "\n".join(lines))
         below = row(lines, "acme-web")
-        lines = menu.after_key(move(20, below))     # its text closes, and acme-web moves up
+        lines = menu.after_key(move(20, below))
+        self.assertEqual(lines[below - 1], menu.highlighted(lines))
+        self.assertEqual(lines[-3].strip(), f"¶ {ASKED}")
+        menu.resize(12, 100)     # the shorter frame moves both seats above the still pointer
+        lines = menu.frame(lambda lines: len(lines) == 10)
         self.assertIn("acme-web", menu.highlighted(lines))
         self.assertEqual(lines[below - 1].strip(), "")
         self.assertNotIn(ASKED, "\n".join(lines))
@@ -102,7 +106,7 @@ class OpensOnlyWhilePointed(unittest.TestCase):
         self.assertNotIn(ASKED, "\n".join(lines))
 
     def test_the_pointer_on_the_name_of_a_seat_with_a_plan_opens_its_line(self):
-        # at 50 columns its progress line is under its name, and the line opens under both
+        # at 50 columns its progress line is under its name, and the pointer can land on either
         menu = Menu(self, ["acme-plan", "acme-web"], cols=50, drafts={"acme-plan": "Deploy?"},
                     plans={"acme-plan": "- [x] done\n- [ ] todo\n"})
         lines = menu.frame()

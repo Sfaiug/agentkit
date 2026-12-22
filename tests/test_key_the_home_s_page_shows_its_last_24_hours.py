@@ -25,7 +25,7 @@ class TheHomesPageShowsItsLast24Hours(unittest.TestCase):
         self.addCleanup(self.home.close)
         fakeadapter.install(self.home, claude="pass")
         self.config = akconfig.write(self.home, ["fable"])
-        self.term = Terminal(self.home, "attach", "--overlay", size=(120, 40), env={"NO_COLOR": "1"})
+        self.term = Terminal(self.home, size=(120, 40), env={"NO_COLOR": "1"})
         for wait, keys in (("esc leave", ("c",)),
                            (lambda s: "agentkit · config " in s and "Machines" in s, ("Down",) * 5),
                            ("› Machines", ("Enter",))):

@@ -35,7 +35,7 @@ AFTER = exchange(agy.EPOCH + 60, THIRD, KEPT)
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class AnAntigravityHandoverHoldsWhereItsConversationStood(unittest.TestCase):
     Move = agy.ACutAntigravityTurnsHandoverHoldsWhatItDid
-    terminal, record, moved, ends_on = Move.terminal, Move.record, Move.moved, Move.ends_on
+    record, moved, ends_on = Move.record, Move.moved, Move.ends_on
 
     def handed_over(self, *steps):
         self.moved(prior=steps)
