@@ -1,0 +1,205 @@
+"""A run's row keeps the most its own unit held while each kind of worker was starting."""
+
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from fixtures.sandbox import Sandbox  # noqa: E402
+from agentkit import config, gate, history, host, orch, worker  # noqa: E402
+
+RUN, PID, NOW = "fix-api", 4242, 10000     # NOW: the sandbox's fixed clock
+MIB = 1 << 20
+
+
+class WorkerCharge(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.slice = self.root / "cgroup/runs.slice"
+        self.boot = "boot-a"
+        for ctx in (patch.object(host, "PROC", self.root / "proc"),
+                    patch.object(host, "CGROUP_ROOT", self.root / "cgroup"),
+                    patch.object(orch, "run_slice_cgroup", lambda: self.slice),
+                    patch.object(host, "alive", return_value=True),
+                    patch.object(host, "process_identity",
+                                 lambda _pid: {"boot": self.boot, "ticks": 7, "started_at": 1.0}),
+                    patch.object(host, "resident_bytes", return_value=5 * MIB)):
+            self.enterContext(ctx)
+        os.environ.pop("AK_CGROUP_ROOT", None)
+        (self.root / "proc" / str(PID)).mkdir(parents=True)
+        self.run_dir = config.RUNS / RUN
+        self.run_dir.mkdir()
+        self.stamp = self.run_dir / worker.LAUNCHED
+        history.start_run(RUN)
+        self.ready()
+
+    def ready(self, step="executor", **changes):
+        """Everything a reading needs: the receipt, the stamp, the membership and the unit."""
+        self.state = {"run_id": RUN, "state": "running", "pid": PID, "slot_waiting": False,
+                      "process_identity": {"boot": self.boot, "ticks": 7},
+                      "slot_started_at": NOW - 100, "step": step, "step_at": NOW - 50,
+                      "scope": f"agentkit-run-{RUN}", **changes}
+        receipt = self.run_dir / "run.json"
+        receipt.unlink(missing_ok=True)
+        receipt.write_text(json.dumps(self.state))
+        self.launch(10)
+        self.unit(f"agentkit-run-{RUN}.scope")
+
+    def launch(self, age):
+        self.stamp.unlink(missing_ok=True)
+        self.stamp.touch()
+        os.utime(self.stamp, (NOW - age, NOW - age))
+
+    def unit(self, name, parent=None):
+        self.scope = (parent or self.slice) / name
+        self.scope.mkdir(parents=True, exist_ok=True)
+        (self.root / "proc" / str(PID) / "cgroup").write_text(
+            f"0::/{self.scope.relative_to(self.root / 'cgroup')}\n")
+        self.holds(100)
+
+    def holds(self, mb, *, cache=30, swap=20):
+        (self.scope / "memory.current").write_text(str((mb + cache - swap) * MIB))
+        (self.scope / "memory.stat").write_text(f"inactive_file {cache * MIB}\nactive_file 0\n")
+        (self.scope / "memory.swap.current").write_text(str(swap * MIB))
+
+    def row(self):
+        with closing(sqlite3.connect(history.path())) as db:
+            return db.execute("SELECT executor_start_mb, reviewer_start_mb, start_boot FROM runs "
+                              "WHERE run_id=?", (RUN,)).fetchone()
+
+    def sample(self):
+        """The new columns after one sample, whose RSS and return never depend on them."""
+        self.assertEqual(history.sample_rss(RUN, PID), 5)
+        self.assertEqual(history.get(RUN)["peak_rss_mb"], 5)
+        return self.row()
+
+    def refused(self, why):
+        with self.subTest(why):
+            self.holds(900)
+            self.assertEqual(self.sample(), (None, None, None))
+        self.ready()
+
+    def test_each_step_keeps_its_own_maximum_until_another_boot(self):
+        self.assertEqual(self.sample(), (100, None, "boot-a"))
+        self.holds(250)
+        self.assertEqual(self.sample(), (250, None, "boot-a"))
+        self.holds(80)
+        self.assertEqual(self.sample(), (250, None, "boot-a"))
+        self.ready("reviewer")
+        self.assertEqual(self.sample(), (250, 100, "boot-a"))
+
+        self.boot = "boot-b"
+        self.assertEqual(self.sample(), (250, 100, "boot-a"))     # the receipt is the old boot's
+        self.ready("reviewer")
+        self.holds(60)
+        self.assertEqual(self.sample(), (None, 60, "boot-b"))
+        self.ready()
+        self.assertEqual(self.sample(), (100, 60, "boot-b"))
+
+    def test_the_measures_stay_out_of_a_runs_status(self):
+        self.sample()
+        self.assertFalse({"executor_start_mb", "reviewer_start_mb", "start_boot"} & set(history.get(RUN)))
+
+    def test_an_older_history_gains_unknown_values(self):
+        with closing(sqlite3.connect(history.path())) as db:
+            for column in ("executor_start_mb", "reviewer_start_mb", "start_boot"):
+                db.execute(f"ALTER TABLE runs DROP COLUMN {column}")
+        self.stamp.unlink()
+        self.assertEqual(self.sample(), (None, None, None))
+
+    def test_only_a_launch_of_this_slot_and_step_still_starting_counts(self):
+        for age, slot in ((gate.STARTING, 1000), (-1, 1000), (101, 100)):
+            self.ready(slot_started_at=NOW - slot, step_at=NOW - 1000)
+            self.launch(age)
+            self.refused(f"launched {age} s ago, in {slot} s ago")
+        self.launch(51)
+        self.refused("the step before launched it")
+        self.stamp.unlink()
+        self.refused("no launch")
+        self.stamp.unlink()
+        self.stamp.symlink_to(self.run_dir / "run.json")
+        os.utime(self.stamp, (NOW - 10, NOW - 10), follow_symlinks=False)
+        self.refused("a link is no stamp")
+        for age in (0, 50):
+            self.launch(age)
+            self.assertEqual(self.sample(), (100, None, "boot-a"))
+        self.ready(slot_started_at=NOW - 1000, step_at=NOW - 1000)
+        self.launch(gate.STARTING - 1)
+        self.holds(200)
+        self.assertEqual(self.sample(), (200, None, "boot-a"))
+
+    def test_only_this_runs_own_live_receipt_counts(self):
+        for changes in ({"run_id": "other"}, {"state": "queued"}, {"run_depth": 1}, {"pid": PID + 1},
+                        {"slot_started_at": None}, {"slot_started_at": "soon"}, {"step_at": None},
+                        {"step": "done-when"}, {"step": None}, {"process_identity": None},
+                        {"process_identity": {"boot": "boot-a"}}, {"process_identity": {"ticks": 7}},
+                        {"process_identity": {"boot": "boot-a", "ticks": 8}},
+                        {"process_identity": {"boot": "boot-z", "ticks": 7}}):
+            self.ready(**changes)
+            self.refused(str(changes))
+        receipt = self.run_dir / "run.json"
+        for text in ("", "[]", "{torn"):
+            receipt.write_text(text)
+            self.refused(f"receipt {text!r}")
+        receipt.rename(self.run_dir / "moved.json")
+        self.refused("no receipt")
+        receipt.rename(self.run_dir / "moved.json")
+        receipt.symlink_to(self.run_dir / "moved.json")
+        self.refused("a linked receipt")
+        receipt.unlink()
+        os.mkfifo(receipt)
+        self.refused("a pipe for a receipt")
+        with patch.object(host, "process_identity", return_value=None):
+            self.refused("no live identity")
+
+    def test_only_the_runs_dedicated_unit_counts(self):
+        name = f"agentkit-run-{RUN}"
+        self.unit(f"{name}.scope", self.root / "cgroup/seats.slice")
+        self.refused("outside the runs slice")
+        self.unit(f"{name}-2.scope")
+        self.refused("not the unit the receipt names")
+        for scope in ("agentkit-job-acme", "agentkit-run-other"):
+            self.ready(scope=scope)
+            self.unit(f"{scope}.scope")
+            self.refused(f"{scope} is no unit of this run")
+        for scope in (None, "none"):
+            self.ready(scope=scope)
+            self.refused(f"scope {scope}")
+        (self.root / "proc" / str(PID) / "cgroup").unlink()
+        self.refused("no membership")
+        self.ready(scope=f"{name}-2")
+        self.unit(f"{name}-2.service")
+        self.assertEqual(self.sample(), (100, None, "boot-a"))
+
+    def test_only_a_positive_finite_reading_counts(self):
+        for reading in (None, 0, float("nan"), float("inf")):
+            with patch.object(host, "held_mb", return_value=reading):
+                self.refused(f"reading {reading}")
+        with patch.object(host, "held_mb", side_effect=RuntimeError):
+            self.refused("a failed reading")
+
+    def test_what_changes_during_the_reading_is_not_counted(self):
+        def replaced():
+            self.scope.rename(self.scope.with_name("gone"))
+            self.unit(self.scope.name)
+
+        for why, change in (
+                ("launched again", lambda: self.launch(5)),
+                ("unit replaced", replaced),
+                ("moved", lambda: self.unit("elsewhere.scope")),
+                ("next step", lambda: self.ready("reviewer")),
+                ("run ended", lambda: self.ready(state="pass"))):
+            def held(_unit, *, swap, change=change):
+                change()
+                return 900
+            with patch.object(host, "held_mb", held):
+                self.refused(why)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
