@@ -389,7 +389,7 @@ def _kept(cached, fresh, now):
     every other keeps it.
     """
     cached = cached if isinstance(cached, dict) else {}
-    if "plan" not in fresh:
+    if "plan" not in fresh and "plan" in cached:
         fresh = {**fresh, **{key: cached[key] for key in ("plan", "plan_at") if key in cached}}
     logout_at = _logout_at(cached)
     if fresh.get("meters") or fresh.get("none"):
