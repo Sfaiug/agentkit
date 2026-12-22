@@ -4876,6 +4876,25 @@ def wait_fact(wait):
     return True, f"PR #{number} closed without merging", None
 
 
+def tell_wait(session, name, wait, log, cfg):
+    """The end of that wait into its live seat, at its quiet prompt, once (`told`), unless the
+    seat clears or replaces the wait first."""
+    kept = None
+
+    def receipt(mark):
+        # a queued line's mark is taken back only by its name (`wait_mark`)
+        nonlocal kept
+        if done := wait_mark(name, wait, expected_typed=kept, typed=mark):
+            kept = mark
+        return done
+
+    if (type_at_prompt(session, wake_line(wait["over"]), log, cfg=cfg, typed=wait.get("typed"),
+                       receipt=receipt,
+                       stale=lambda held: not same_wait(seat_read(held).get("wait"), wait))
+            and wait_mark(name, wait, told=time.time())):
+        log(f"{name}: told that {wait['over']}; its wait is over")
+
+
 def wait_over(cfg, log):
     """The tick's wait pass: a seat whose `ak wait` names a pull request, run or job that is now
     merged, closed or ended, or a date that has come, or whose own work is done
@@ -5006,11 +5025,7 @@ def wait_over(cfg, log):
                                wait_origin={key: wait.get(key) for key in WAIT_ORIGIN_KEYS}) != 0:
                 log(f"WARN {name}: could not be reopened ({why}), and the owner was not told")
             continue
-        if type_at_prompt(session, line, log, cfg=cfg, typed=typed,
-                          receipt=lambda mark, name=name, wait=wait:
-                          wait_mark(name, wait, typed=mark)):
-            if wait_mark(name, wait, told=time.time()):
-                log(f"{name}: told that {wait['over']}; its wait is over")
+        tell_wait(session, name, wait, log, cfg)
 
 
 def wait_main(argv):
@@ -6328,9 +6343,12 @@ def _main_route(name, cfg):
     """(plugin, conversation) a line for that seat is queued on by its harness's own server, the
     conversation False where its launch takes lines from its keyboard alone and None while it
     cannot say (`queues_on`)."""
-    harness = seat_model(config.load() if cfg is None else cfg, name)[0]
-    plugin = harness and harness_load(harness)
-    return plugin, plugin.queues_on(config.session_record(name) or {}) if plugin else False
+    try:
+        harness = seat_model(config.load() if cfg is None else cfg, name)[0]
+        plugin = harness and harness_load(harness)
+        return plugin, plugin.queues_on(config.session_record(name) or {}) if plugin else False
+    except (OSError, config.Error):
+        return None, None
 
 
 def _offer_seen(name, mark):
@@ -6346,15 +6364,15 @@ def _offer_seen(name, mark):
 
 def _offer_main(session, mark, receipt, stale, cfg):
     """Queue the line of that mark on the seat's main conversation: keys go to whichever chat its
-    pane has open, a side chat too.  True once a turn there has it, None where the seat takes
-    lines from its keyboard alone.  `receipt` keeps the mark before the line goes, and is handed
-    None where it did not."""
+    pane has open, a side chat too.  True once a turn there has it.  `receipt` keeps the mark
+    before the line goes, and is handed None where it did not."""
     text, kept = mark["line"], False
     try:
-        with notify.session_lock(session["name"]) as held, look.aside():
-            plugin, thread = _main_route(held, cfg)
+        # it waits for no lock: a busy seat is tried again next pass, and holds up no other
+        with notify.session_lock(session["name"], wait=False) as held, look.aside():
+            plugin, thread = _main_route(held, cfg) if held else (None, None)
             if not thread:
-                return None if thread is False else False
+                return False
             mark = {**mark, "harness": plugin.name, "conversation": thread, "text": text,
                     "message_id": str(uuid.uuid4()), "source": "ak", "at": time.time()}
 
@@ -6476,10 +6494,9 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
     if refusal:     # its builder's fault: a folded line reads as the owner's paste
         log(f"WARN {text[:60]}… not typed into {session['name']}: {refusal}")
         return False
-    if receipt and not switch:      # a move's line is a command, for its harness's composer alone
-        told = _offer_main(session, mark, receipt, stale, cfg)
-        if told is not None:
-            return told
+    # a move's line is a command, for its harness's composer alone
+    if receipt and not switch and _main_route(session["name"], cfg)[1] is not False:
+        return _offer_main(session, mark, receipt, stale, cfg)
     receipt = receipt or (lambda mark: None)
     where = _past_text(session, cfg)
     if where:
