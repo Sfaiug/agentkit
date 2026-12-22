@@ -1866,6 +1866,101 @@ def checkout_layout(repo):
         return None
 
 
+def _registration(repo):
+    """All that registers the checkout at `repo`, as it reads now: its layout, its backlink where
+    it is a linked worktree, and the shared and own settings.  ValueError or OSError where that
+    already is no registration."""
+    if not (layout := checkout_layout(repo)):
+        raise ValueError(f"no checkout: {repo!r}")
+    checkout, own, common, _, (*_, commondir) = layout
+    backlink, settings = None, []
+    if commondir is not None:
+        backlink = _metadata_input(own / "gitdir")
+        # by its raw bytes: a Path would drop the end of `.git/` and `.git/.`
+        parent, slash, name = os.fsdecode(backlink[2]).rstrip("\r\n").rpartition("/")
+        if (name != ".git" or not os.path.samefile(own.parent, common / "worktrees")
+                or retention.resolved_directory(os.path.join(own, parent + slash)) != checkout):
+            raise ValueError(f"{own} is not registered to {checkout}")
+    for path in (common / "config", own / "config.worktree"):
+        try:
+            settings.append(_metadata_input(path))
+        except FileNotFoundError:
+            settings.append(None)
+        except (OSError, ValueError):
+            settings.append((b"[",))    # no setting parses so: refused, but only if Git reads it
+    return layout, backlink, settings
+
+
+def _registration_config(listing, own):
+    """The settings of a `git config -z --list` that Git reads to find a worktree, as a config
+    file.  A relative core.worktree starts at `own`, so it is written out in full."""
+    def quoted(text):
+        return b'"%s"' % text.replace(b"\\", b"\\\\").replace(b'"', b'\\"').replace(b"\n", b"\\n")
+
+    lines = []
+    for entry in listing.split(b"\0"):
+        key, valued, value = entry.partition(b"\n")
+        section, _, rest = key.partition(b".")
+        if section != b"extensions" and key not in (
+                b"core.repositoryformatversion", b"core.bare", b"core.worktree"):
+            continue
+        if key == b"core.worktree" and value and not value.startswith(b"/"):
+            value = os.path.join(os.fsencode(own), value)
+            if not os.path.isdir(value):
+                value = b""         # Git refuses this one too, unless a later one replaces it
+        sub, dotted, name = rest.rpartition(b".")
+        lines.append(b"[%s%s]\n%s%s\n" % (section, b" " + quoted(sub) if dotted else b"", name,
+                                          b" = " + quoted(value) if valued else b""))
+    return b"".join(lines)
+
+
+def _registered_root(layout, _backlink, settings):
+    """Whether Git, given what `_registration` read, finds the checkout to be its own root.  It
+    reads private copies, so nothing put in a file's place since can hang or mislead it."""
+    checkout, own, _, (*_, objects, _, refs, _), (_, head, commondir) = layout
+
+    def asked(git_dir, *args, data=b""):
+        # Not `tool_env`, which reads the adapters: this git needs no more than its program.
+        # `-C` and not `cwd`, from which a relative PATH would be looked up.
+        env = {"PATH": os.environ.get("PATH", os.defpath), "GIT_DIR": str(git_dir),
+               "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        try:
+            proc = run_capped(["git", "-C", str(checkout), *args], local_cap(), data=data,
+                              stdin=subprocess.PIPE, env=env)
+        except subprocess.TimeoutExpired as exc:
+            raise Stopped(f"git {args[0]} ran past {exc.timeout:g}s for {checkout}") from exc
+        return None if proc.returncode else proc.stdout
+
+    with tempfile.TemporaryDirectory() as tmp:
+        private = shared = Path(tmp)
+        if commondir is not None:
+            (shared := private / "shared").mkdir()
+            (private / "commondir").write_bytes(b"shared\n")
+        if head[0] == "link":
+            (private / "HEAD").symlink_to(head[2])
+        else:
+            (private / "HEAD").write_bytes(head[1][2])
+        (shared / "objects").symlink_to(objects)
+        (shared / "refs").symlink_to(refs)
+        for copy, source in zip((shared / "config", private / "config.worktree"), settings):
+            if source is not None:
+                listing = asked(os.devnull, "config", "--no-includes", "--file", "-", "-z",
+                                "--list", data=source[-1])
+                copy.write_bytes(b"[" if listing is None else _registration_config(listing, own))
+        return asked(private, "rev-parse", "--show-toplevel") == os.fsencode(checkout) + b"\n"
+
+
+def registered_checkout(repo):
+    """Whether `repo`, an absolute path, is the root of a local Git worktree by its registration
+    alone: its `.git`, the Git directories that names, and their own settings, no include's."""
+    try:
+        before = _registration(repo)
+        # Judged twice, between equal reads: core.worktree may lead through a link no read holds.
+        return all(_registered_root(*before) and _registration(repo) == before for _ in range(2))
+    except (OSError, ValueError):
+        return False
+
+
 def patch_args(command, *args):
     """git's arguments for `command`'s patch (diff, log) as Git prints it itself, whatever the
     user's config says of quoting, prefixes, drivers and submodules, for `patch_files`."""

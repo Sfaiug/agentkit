@@ -4,7 +4,7 @@ abandoned, in-progress state is seen and the repository locks, each through git 
 read byte for byte and named as the filesystem names them -- under an ASCII filesystem encoding
 too."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, chdir
 import json
 import os
 from pathlib import Path
@@ -26,6 +26,10 @@ NAMES = (b"acme\rwidgets", b"acme\xffwidgets", "acme-é-widgets".encode())
 
 class RepositoryPathBytes(unittest.TestCase):
     def setUp(self):
+        # before any git: an inherited override would have it write in somebody's own repository
+        self.enterContext(patch.dict(os.environ, {
+            **{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
+            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}, clear=True))
         # resolved, as git names a directory: TMPDIR may reach it through a link
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.object(config, "HOME", self.root / ".agentkit"))
@@ -331,6 +335,159 @@ class RepositoryPathBytes(unittest.TestCase):
             with patch.object(os, "lstat", side_effect=exc):
                 self.assertRaises(type(exc), layout, repo)
 
+    def test_a_registered_checkout_is_the_root_its_registration_names(self):
+        for name in (*NAMES, b"acme\nwidgets", b"acme\n"):
+            for root in self.repository(name):
+                self.assertIs(gitcall.registered_checkout(root), True, root)
+                self.assertIs(gitcall.registered_checkout(str(root)), True, root)
+
+        repo, linked = self.repository(b"acme")
+        admin, unborn, split, split_linked, link, bare, bare_linked, copied, stale, home = (
+            self.root / name for name in ("one\nadmin", "unborn", "sep\nrepo", "one\nlink", "link",
+                                          "bare.git", "bare-linked", "copied", "stale", "home"))
+        gitcall.git(repo, "init", "-q", "--separate-git-dir", f"{admin}-unborn", str(unborn))
+        gitcall.git(repo, "clone", "-q", "--separate-git-dir", str(admin), str(repo), str(split))
+        gitcall.git(split, "worktree", "add", "-q", "--detach", str(split_linked))
+        own = retention.git_directory(split_linked)
+        (split_linked / ".git").write_text(f"gitdir: {os.path.relpath(own, split_linked)}\n")
+        (admin / "worktrees/broken").mkdir(0)       # a sibling's registration has no say
+        gitcall.git(repo, "init", "-q", str(link))
+        (link / ".git").rename(self.root / "store")
+        (link / ".git").symlink_to("../store")
+        gitcall.git(repo, "clone", "-q", "--bare", str(repo), str(bare))
+        gitcall.git(bare, "worktree", "add", "-q", "--detach", str(bare_linked))
+        # an empty .git at the very root the repository around it is configured for
+        around, hollow = self.root / "around", self.root / "around" / "hollow"
+        gitcall.git(repo, "init", "-q", str(around))
+        (hollow / ".git").mkdir(parents=True)
+        gitcall.git(around, "config", "core.worktree", str(hollow))
+        for path in (copied, stale):
+            gitcall.git(repo, "worktree", "add", "-q", "--detach", str(path))
+        (copied / ".git").write_bytes((linked / ".git").read_bytes())
+        (repo / ".git/worktrees/stale/gitdir").unlink()
+        (repo / "sub").mkdir()
+        (home / "git").mkdir(parents=True)
+        for name in (".gitconfig", "git/config"):
+            (home / name).write_text("[core]\n\tbare = true\n")
+        (self.root / "tools").symlink_to(Path(shutil.which("git")).parent)
+        ambient = {"GIT_DIR": str(repo / ".git"), "GIT_WORK_TREE": str(repo),
+                   "GIT_COMMON_DIR": str(bare), "GIT_CEILING_DIRECTORIES": "/",
+                   "GIT_CONFIG_PARAMETERS": "'core.bare=true'", "HOME": str(home), "PATH": "tools",
+                   "XDG_CONFIG_HOME": str(home), "GIT_CONFIG_GLOBAL": str(home / ".gitconfig")}
+        # a broken adapter must not decide what a checkout is
+        with chdir(self.root), patch.dict(os.environ, ambient), \
+                patch.object(config, "child_env", side_effect=config.Error("adapter")):
+            for path in (repo, linked, unborn, split, split_linked, link, bare_linked):
+                self.assertIs(gitcall.registered_checkout(path), True, path)
+            for path in (copied, stale, bare, around, hollow, repo / "sub", repo / ".git",
+                         self.root, f"{repo}-gone", f"{repo}\0", ".", "", None, os.fsencode(repo)):
+                self.assertIs(gitcall.registered_checkout(path), False, path)
+
+    def test_a_registered_checkout_has_an_exact_backlink(self):
+        repo, linked = self.repository(b"acme\n")
+        own, other = next((repo / ".git/worktrees").iterdir()), self.root / "other"
+        gitcall.git(repo, "worktree", "add", "-q", "--detach", str(other))
+        full, back = (os.fsencode(path) for path in (
+            linked / ".git", os.path.relpath(linked / ".git", own)))
+        for good in (full, back):
+            (own / "gitdir").write_bytes(good + b"\n")
+            self.assertTrue(gitcall.registered_checkout(linked), good)
+        for bad in (b"", full[:-4] + b"git", b"HEAD/../" + back,
+                    os.fsencode(repo / ".git"), os.fsencode(os.path.relpath(other / ".git", own)),
+                    *(path + end for path in (full, back) for end in (b"/", b"/.", b"/./"))):
+            (own / "gitdir").write_bytes(bad + b"\n")
+            self.assertFalse(gitcall.registered_checkout(linked), bad)
+        (own / "gitdir").write_bytes(full + b"\n")
+        (linked / ".git").write_text(f"gitdir: {own}" + "\n" * (2 << 20))      # too large for Git
+        self.assertFalse(gitcall.registered_checkout(linked))
+        (linked / ".git").write_text(f"gitdir: {own.rename(repo / '.git/info/moved')}\n")
+        self.assertFalse(gitcall.registered_checkout(linked))
+
+    def test_git_decides_whether_settings_leave_a_registered_checkout(self):
+        repo, linked = self.repository(b"acme")
+        common, own = repo / ".git", repo / ".git/worktrees/acme-linked"
+        (self.root / "broken").write_text("[core]\n\tabbrev = bogus\n\tbare = true\n")
+        format_is = "[core]\n\trepositoryformatversion = "
+        for version, settings, expected in (
+                ("0", f"[include]\n\tpath = {self.root}/broken\n", True), ("0x1", "", True),
+                ("+1", "", True), ("2", "", False),
+                ("0", "[extensions]\n\tacme = 1\n", True), ("1", "[extensions]\n\tacme = 1\n", False),
+                ("1", '[extensions "a\\"b"]\n\tacme = 1\n', False), ("0", "[core", False)):
+            (common / "config").write_text(f"{format_is}{version}\n{settings}")
+            for root in (repo, linked):
+                self.assertIs(gitcall.registered_checkout(root), expected, (version, settings))
+        for version in "01":
+            (common / "config").write_text(f"{format_is}{version}\n[extensions]\n\tworktreeConfig\n")
+            for root, private in ((repo, common), (linked, own)):
+                for value, expected in (
+                        (f"worktree = {root}", True), (f"worktree = {self.root}", False),
+                        (f"worktree = {os.path.relpath(root, private)}", True),
+                        (f"worktree = HEAD/../{os.path.relpath(root, private)}", False),
+                        (f"worktree = gone\n\tworktree = {root}", True),
+                        ("worktree", False), ("bare", False), ("bare = 0x0", True)):
+                    (private / "config.worktree").write_text(f"[core]\n\t{value}\n")
+                    self.assertIs(gitcall.registered_checkout(root), expected, (version, value))
+                (private / "config.worktree").unlink()
+        # neither can be read, and Git reads the first only while the extension is on
+        for name in ("config.worktree", "gitdir"):
+            os.mkfifo(common / name)
+        self.assertFalse(gitcall.registered_checkout(repo))
+        (common / "config").unlink()
+        self.assertTrue(gitcall.registered_checkout(repo))
+        for name, spoil in (("config", os.mkfifo), ("HEAD", os.mkfifo), ("commondir", os.mkfifo),
+                            ("HEAD", lambda path: path.write_bytes(b"x" * gitcall.METADATA_CAP))):
+            kept = (common / name).exists() and (common / name).rename(self.root / "kept")
+            spoil(common / name)
+            self.assertFalse(gitcall.registered_checkout(repo), name)
+            (common / name).unlink()
+            if kept:
+                kept.rename(common / name)
+        # a Git directory that is its own root: Git takes `.` for it, and refuses an empty setting
+        gitcall.git(repo, "init", "-q", "--bare", str(self.root / "flat"))
+        (self.root / "flat/.git").symlink_to(".")
+        for value, expected in ((".", True), ("", False)):
+            (self.root / "flat/config").write_text(f"{format_is}0\n\tworktree = {value}\n")
+            self.assertIs(gitcall.registered_checkout(self.root / "flat"), expected, value)
+
+    def test_a_registered_checkout_holds_still_and_a_stop_is_no_answer(self):
+        repo, linked = self.repository(b"acme")
+        own, run = repo / ".git/worktrees/acme-linked", gitcall.run_capped
+        spare, named, rooted, kept = (self.root / n for n in ("spare", "named", "rooted", "kept"))
+        gitcall.git(repo, "worktree", "add", "-q", "--detach", str(spare))
+        for alias in (named, rooted):
+            alias.symlink_to(linked)
+        (own / "gitdir").write_text(f"{named}/.git\n")
+        gitcall.git(repo, "config", "extensions.worktreeConfig", "true")
+        gitcall.git(linked, "config", "--worktree", "core.worktree", os.path.relpath(rooted, own))
+        files = [linked / ".git", *(own / n for n in ("gitdir", "commondir", "HEAD", "config.worktree")),
+                 repo / ".git/config"]
+        folders = [linked, own, *(repo / ".git" / n for n in ("", "objects", "refs"))]
+        # At either judgement, an equal one in its place too. What a link inside core.worktree
+        # names is only seen by the next judgement.
+        for path, turn in ((path, turn) for path in (*files, *folders, named, rooted)
+                           for turn in (1, 2) if (path, turn) != (rooted, 2)):
+            judged = []
+            def change(cmd, *args, **kwargs):
+                result = run(cmd, *args, **kwargs)
+                if "--show-toplevel" in cmd and (judged.append(cmd) or len(judged) == turn):
+                    path.rename(kept)
+                    if kept.is_symlink():
+                        path.symlink_to(spare)
+                    else:
+                        (shutil.copytree if kept.is_dir() else shutil.copyfile)(kept, path)
+                return result
+            with self.subTest(changed=path, turn=turn):
+                self.assertTrue(gitcall.registered_checkout(linked))
+                with patch.object(gitcall, "run_capped", side_effect=change):
+                    self.assertFalse(gitcall.registered_checkout(linked))
+                self.assertGreaterEqual(len(judged), turn)
+                shutil.rmtree(path) if path in folders else path.unlink()
+                kept.rename(path)
+        for stop, raised in ((subprocess.TimeoutExpired(["git"], 1), gitcall.Stopped),
+                             (record.StopRequested("stopped"), record.StopRequested)):
+            with patch.object(gitcall, "run_capped", side_effect=stop):
+                self.assertRaises(raised, gitcall.registered_checkout, linked)
+
     def test_verification_checkout_refuses_replaced_and_conflicting_sources(self):
         env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
         git = lambda *a, **k: subprocess.run(["git", "-C", str(repo), *a], cwd=self.root, env=env, check=True, capture_output=True, text=True, **k).stdout.strip()
@@ -376,6 +533,18 @@ class RepositoryPathBytes(unittest.TestCase):
                 with patch.object(gitcall, "checkout_layout", side_effect=outcomes), self.assertRaises(type(exc)), verification_checkout.opened(link, head, "origin/main"):
                     pass
                 self.assertEqual(list(config.TMP.iterdir()), [])
+        def opens(source):
+            with verification_checkout.opened(source, head, "origin/main") as wd:
+                return wd is not None, list(config.TMP.iterdir())
+        # a linked source is held to its registration, and to the layout it was first seen with
+        with patch.object(gitcall, "registered_checkout", side_effect=lambda _: shutil.copytree(
+                (repo / ".git/refs").rename(self.root / "refs-then"), repo / ".git/refs")):
+            self.assertEqual(opens(link), (False, []))
+        with patch.object(gitcall, "registered_checkout", side_effect=gitcall.Stopped("stopped")):
+            self.assertRaises(gitcall.Stopped, opens, link)
+            self.assertTrue(opens(repo)[0])
+        (own / "gitdir").write_bytes(os.fsencode(repo / ".git") + b"\n")
+        self.assertEqual(opens(link), (False, []))
 
 
 class UnderAnAsciiFilesystemEncoding(unittest.TestCase):
