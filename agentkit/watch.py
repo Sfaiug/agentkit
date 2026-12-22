@@ -1861,11 +1861,10 @@ def _sgr_back(back, found):
     return back
 
 
-def _shaded(raws, at):
-    """(background colour `raws[at]` is drawn on, first row after `at` where it ends), either
-    None where `raws[at]` is on the default background or its shade never ends below it."""
-    back, shade = None, None
-    for index, raw in enumerate(raws):
+def _shades(raws):
+    """The background colour each raw `-e` row's first cell is drawn on, None the default one."""
+    back, shades = None, []
+    for raw in raws:
         first, pos, drawn = None, 0, False
         for found in [*SGR_ALL.finditer(raw), None]:
             if not drawn and raw[pos:found.start() if found else len(raw)]:
@@ -1873,12 +1872,42 @@ def _shaded(raws, at):
             if found is None:
                 break
             back, pos = _sgr_back(back, found), found.end()
-        if index == at:
-            if (shade := first or back) is None:
-                return None, None
-        elif index > at and first != shade:
-            return shade, index
-    return shade, None
+        # a capture's last row can lose its blank cells and keep their codes
+        shades.append(first if drawn else back if raw else None)
+    return shades
+
+
+def _shaded_composer(chrome, pane):
+    """(rows of text showing, whether they are its whole draft, whether its lower edge shows) of
+    a composer drawn as a block on a background of its own, or None where none is drawn.
+
+    Its rows are the shaded ones from its prompt row down, whatever is typed on them.  Codex
+    0.179.0 keeps its prompt mark at the block's left edge and what is typed right of it, and
+    draws faint text there in two places alone: its placeholder, right after the mark of an
+    empty composer, and a `↑` or `↓` at the right edge of a draft scrolled past its height.  So
+    a draft beside faint text is not all on the screen, and a blank block with no placeholder is
+    whole, a stray space or newline, only where its lower edge shows: cut off there, it can be
+    the blank end of a draft.  A mark set in from that edge is typed text on a block whose prompt
+    row is cut off, and a past transcript prompt's dim mark opens none.
+    """
+    if chrome["ruled"] or chrome["draft"]:
+        return None
+    raws = pane.splitlines()
+    at, shades = next(iter(prompt_rows(raws)), None), _shades(raws)
+    if at is None or shades[at] is None:
+        return None
+    bright = _bright_drawn(raws, chrome["faint"])
+    mark = re.match(rf"\s*[{PROMPT}]", bright[at])
+    end = next((row for row in range(at + 1, len(raws)) if shades[row] != shades[at]), len(raws))
+    if not mark or len(_content_rows("\n".join(raws[end:]))) >= PANE_LINES:
+        return None
+    rows = [row.strip() for row in (bright[at][mark.end():], *bright[at + 1:end]) if row.strip()]
+    closed = end < len(raws)
+    if any(dim_rows(raws, chrome["faint"])[at:end]):
+        whole = not rows and strip_sgr(raws[at])[mark.end():][1:2].strip() != ""
+    else:
+        whole = bool(rows) or closed
+    return rows, whole and mark.end() == 1, closed
 
 
 def _boxed(pane):
@@ -5501,6 +5530,9 @@ def _composer_rows(harness, pane, *, exact=False, _whole=True):
     """
     chrome = screen(harness)
     pane = _boxed(pane) if chrome["boxed"] else pane
+    if (shaded := _shaded_composer(chrome, pane)) is not None:
+        parts, whole, closed = shaded
+        return parts if whole and (closed or not exact) else None
     found, cropped = _read_composer_rows(chrome, pane, exact=exact, full=False)
     if found is not None or not (exact and _whole and cropped and not chrome["scrolls"]):
         return found
@@ -5579,14 +5611,8 @@ def _read_composer_rows(chrome, pane, *, exact=False, full=False):
         marked = [row for row in marked
                   if re.match(rf"(?:\s*│\s?)?[{PROMPT}]", strip_sgr(raws[row]))]
     at = next(iter(marked), None)
-    # A composer drawn as a shaded block on a background of its own ends where that background
-    # ends, as a ruled one ends at its closing rule; a past transcript prompt's dim mark is none.
-    shade, shaded = ((None, None) if at is None or chrome["ruled"]
-                     or not re.match(rf"(?:│\s*)?[{PROMPT}]",
-                                     _bright_rows(raws, chrome["faint"])[at])
-                     else _shaded(raws, at))
-    stop = None if at is None else shaded if shaded is not None else end(at)
-    if exact and at is not None and shaded is None:
+    stop = None if at is None else end(at)
+    if exact and at is not None:
         # Key hints can also be owner text. Read through them to the last composer chrome
         # (its status or box edge), or an unindented closing rule before that chrome.
         stop = next((row for row in range(len(rows) - 1, at, -1)
@@ -5604,11 +5630,9 @@ def _read_composer_rows(chrome, pane, *, exact=False, full=False):
     scrolled = at is not None and _scrolled_top(chrome, raws[at])
     if at is None or exact and (stop is None or full and stop < len(rows) - PANE_LINES or scrolled
                                or any(dim_rows(raws, chrome["faint"])[at:stop])
-                               or shaded is None and chrome["composer"]
-                               and chrome["composer"].fullmatch(rows[at])):
+                               or chrome["composer"] and chrome["composer"].fullmatch(rows[at])):
         return None, at is None
-    parts = _unscrolled(chrome, _composer_parts(chrome, raws, rows, at, stop,
-                                                shaded=shade is not None), exact=exact)
+    parts = _unscrolled(chrome, _composer_parts(chrome, raws, rows, at, stop), exact=exact)
     return (None if scrolled and not parts else parts), False
 
 
@@ -5623,9 +5647,12 @@ def _unscrolled(chrome, rows, *, exact=False):
 
 
 def _cropped_composer_rows(harness, pane):
-    """A composer's top is above the read: every row over its bottom chrome is its text,
-    read inside a box's edges and without scroll marks, as rows under its prompt are."""
+    """The rows showing of a composer not read whole.  A shaded one's are on its block; any
+    other's top is above the read: every row over its bottom chrome is its text, read inside a
+    box's edges and without scroll marks, as rows under its prompt are."""
     chrome = screen(harness)
+    if (shaded := _shaded_composer(chrome, pane)) is not None:
+        return shaded[0]
     tail = content_lines(harness, pane_tail(_boxed(pane) if chrome["boxed"] else pane))
     return _unscrolled(chrome, [_inside_box(row) for row in tail])
 
@@ -5662,7 +5689,8 @@ def composer_holds(name, session, line, cfg=None, *, exact=False, end=False, har
     if rows is not None and not re.sub(r"\s+", "", "".join(rows)):
         return "empty"
     chrome = screen(harness)
-    if not exact and rows is None and len(_content_rows(pane)) > PANE_LINES:
+    if not exact and rows is None and (_shaded_composer(chrome, pane) is not None
+                                       or len(_content_rows(pane)) > PANE_LINES):
         rows = _cropped_composer_rows(harness, pane)
     held, whole = re.sub(r"\s+", "", "".join(rows or ())), re.sub(r"\s+", "", line)
     folded = (chrome["folded"] is not None and chrome["folds_over"] is not None
@@ -5731,17 +5759,14 @@ def _joined(name, held, *, owner=True):
     return []
 
 
-def _composer_parts(chrome, raws, rows, at, stop, *, shaded=False):
+def _composer_parts(chrome, raws, rows, at, stop):
     """What is typed in a composer from its prompt row `at` down to `stop`, a part a row, none
     empty: the draft rule and `composer_draft` both read it here.  Bright text only -- what is
     typed over the start of a suggestion is a draft, the rest of it drawn faint after it none --
     and a boxed composer's edges, chrome on every row of it, left out."""
     boxed = rows[at].startswith("│") and rows[at].endswith("│")
     bright = _bright_rows(raws, chrome["faint"])
-    # A shaded block is a `-e` capture whose placeholder is drawn faint and blanked above, so
-    # bright text left after its prompt mark is typed text even when it starts like one.
-    composer = None if shaded else chrome["composer"]
-    parts = [_draft_text(bright[at][:-1].rstrip() if boxed else bright[at], composer)]
+    parts = [_draft_text(bright[at][:-1].rstrip() if boxed else bright[at], chrome["composer"])]
     for plain in bright[at + 1:stop]:
         parts.append(_inside_box(plain) if boxed else plain)
     return [part for part in parts if part]
