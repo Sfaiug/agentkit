@@ -17,11 +17,16 @@ linux() {
   )
   # given FIELD: the sum of HostConfig's FIELD over ak's running containers.
   given() {
-    local ids readings
-    ids=$(docker ps -q --filter name=ak-) || return
-    if [ -z "$ids" ]; then echo 0; return; fi
-    # A container can disappear between ps and inspect. A partial sum would promise its room.
-    readings=$(docker inspect --format "{{.HostConfig.$1}}" $ids 2>/dev/null) || return
+    local ids readings previous=
+    while :; do
+      ids=$(docker ps -q --filter name=ak-) || return
+      if [ -z "$ids" ]; then echo 0; return; fi
+      # A piece can finish between ps and inspect. Try one changed list from scratch.
+      [ "$ids" != "$previous" ] || return 1
+      readings=$(docker inspect --format "{{.HostConfig.$1}}" $ids 2>/dev/null) && break
+      [ -z "$previous" ] || return 1
+      previous=$ids
+    done
     set -- $ids
     awk -v n="$#" '$0 !~ /^[0-9]+$/ {bad = 1} {sum += $1}
       END {if (bad || NR != n) exit 1; printf "%.0f\n", sum}' <<<"$readings"

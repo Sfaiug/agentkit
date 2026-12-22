@@ -250,6 +250,22 @@ class RepairSignals(Sandbox):
         self.add(("other",), 1, 50, 50, decision="hold", outcome=None)
         self.assertEqual(self.ask(), ())
 
+    def test_the_latest_batch_sharing_any_run_answers_for_all_of_them(self):
+        def ask(*runs):
+            return verification_repair.overlap("main", runs, self.CMD, 55)
+
+        self.seed()
+        one = json.dumps(dict(v=1, labels=[self.X], flaky=[], attempts=[1]))
+        self.add()
+        self.add(("fix-api", "fix-web"), 1, 43, 44, alert=one)
+        self.assertEqual([ask(*runs) for runs in (("fix-api",), ("fix-api", "fix-web"), ("fix-two", "gone"),
+                                                  ("gone",), (), ("fix-api", "a/b"))],
+                         [(self.X, self.Z), (self.X,), (self.X, self.Z), (), (), ()])
+        for doubt in (dict(outcome="pass"), dict(finish=None, outcome=None), dict(seal=None), dict(alert=None)):
+            rowid = self.add(("fix-web",), 1, **{"at": 45, "finish": 46, **doubt})
+            self.assertEqual((ask("fix-api", "fix-web"), ask("fix-api")), ((), (self.X, self.Z)), doubt)
+            self.sql("DELETE FROM landing_decisions WHERE rowid=?", (rowid,))
+
     def test_refusals_schemas_indexes_snapshot_nonwaiting_encoding_and_stops(self):
         S, I, base = type("S", (str,), {}), type("I", (int,), {}), ["main", "fix-api", self.CMD, 55]
         with patch.object(history, "_connect") as connect:

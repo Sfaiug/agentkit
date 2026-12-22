@@ -1,0 +1,237 @@
+"""Collection looks for scratch marks only in possible directories, never beneath plain files.
+
+Offline, in a temporary Sandbox home: verifies `gc.left_scratch` with ordinary files, pipes,
+symlinks, empty directories, live and dead marks in arbitrarily named folders, uncertain entry
+types, no-atime preservation, unreadable directories, the fallback listing path when
+descriptor-based `os.scandir` is unavailable, and unchanged `gc.scratch_lives`.
+"""
+
+import errno
+import json
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures.sandbox import Sandbox
+from agentkit import config, gc, record, retention
+
+GONE = {"pid": 99999999}
+
+
+def _mark(folder, data):
+    folder.mkdir(parents=True, exist_ok=True)
+    if isinstance(data, str):
+        (folder / record.SCRATCH).write_text(data)
+    else:
+        (folder / record.SCRATCH).write_text(json.dumps(data))
+    return folder
+
+
+class ScratchListing(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.live = record.process_owner(os.getpid())
+
+    def populate_runs(self):
+        outside_dead = _mark(self.root / "outside-dead", GONE)
+        outside_run = self.root / "outside-run"
+        _mark(outside_run / "dead-through-run-link", GONE)
+
+        # Non-directory entries directly under config.RUNS.
+        (config.RUNS / "stray.txt").write_text("plain\n")
+        os.mkfifo(config.RUNS / "stray.pipe")
+        (config.RUNS / "run-link").symlink_to(outside_run, target_is_directory=True)
+
+        run_a = config.RUNS / "run-a"
+        run_a.mkdir()
+        (run_a / "run.json").write_text("{}\n")
+        (run_a / "log.txt").write_text("output\n")
+        (run_a / "notes.md").write_text("plain\n")
+        os.mkfifo(run_a / "fifo")
+        (run_a / "link-dead").symlink_to(outside_dead, target_is_directory=True)
+        (run_a / "link-file").symlink_to(run_a / "notes.md")
+        (run_a / "link-broken").symlink_to(self.root / "missing-target")
+        (run_a / "empty-box").mkdir()
+        _mark(run_a / "alpha-live", self.live)
+        dead_custom = _mark(run_a / "custom-dead", GONE)
+        dead_zebra = _mark(run_a / "zebra-dead", GONE)
+        _mark(run_a / "broken-mark", "not-json")
+        _mark(run_a / "bad-pid", {"pid": -1})
+        link_mark = run_a / "link-mark"
+        link_mark.mkdir()
+        (link_mark / record.SCRATCH).symlink_to(outside_dead / record.SCRATCH)
+
+        run_b = config.RUNS / "run-b"
+        run_b.mkdir()
+        (run_b / "task.md").write_text("task\n")
+        dead_renamed = _mark(run_b / "renamed-work", GONE)
+
+        expected = [
+            {"action": "remove", "kind": "run-scratch", "path": str(folder)}
+            for folder in (dead_custom, dead_zebra, dead_renamed)
+        ]
+        return run_a, run_b, expected
+
+    def test_left_scratch_excludes_non_directories_and_skips_plain_file_mark_reads(self):
+        run_a, run_b, expected = self.populate_runs()
+        read_paths, opened_paths, scan_args = [], [], []
+        real_read_json, real_reading, real_scandir = (
+            retention.read_json, retention.reading, os.scandir,
+        )
+
+        def track_read_json(path):
+            read_paths.append(Path(path))
+            return real_read_json(path)
+
+        def track_reading(path, directory=False):
+            opened_paths.append((Path(path), directory))
+            return real_reading(path, directory=directory)
+
+        def track_scandir(target):
+            scan_args.append(target)
+            return real_scandir(target)
+
+        with patch.object(retention, "read_json", side_effect=track_read_json), \
+                patch.object(retention, "reading", side_effect=track_reading), \
+                patch.object(os, "scandir", side_effect=track_scandir):
+            found = list(gc.left_scratch())
+
+        self.assertEqual(found, expected)
+        if os.scandir in os.supports_fd:
+            self.assertTrue(scan_args)
+            self.assertTrue(all(isinstance(arg, int) for arg in scan_args))
+            non_dirs = (
+                run_a / "run.json", run_a / "log.txt", run_a / "notes.md",
+                run_a / "fifo", run_a / "link-dead", run_a / "link-file",
+                run_a / "link-broken", run_b / "task.md",
+            )
+            for entry in non_dirs:
+                self.assertNotIn(entry / record.SCRATCH, read_paths)
+                self.assertNotIn((entry / record.SCRATCH, False), opened_paths)
+            for entry in (config.RUNS / "stray.txt", config.RUNS / "stray.pipe",
+                          config.RUNS / "run-link"):
+                self.assertNotIn((entry, True), opened_paths)
+            self.assertEqual(
+                read_paths,
+                [folder / record.SCRATCH for folder in (
+                    run_a / "alpha-live", run_a / "bad-pid", run_a / "broken-mark",
+                    run_a / "custom-dead", run_a / "empty-box", run_a / "link-mark",
+                    run_a / "zebra-dead", run_b / "renamed-work",
+                )],
+            )
+
+    def test_unavailable_directory_type_fast_path_falls_back_to_usual_listing(self):
+        _, _, expected = self.populate_runs()
+        for exc in (NotImplementedError("no fd scandir"),
+                    TypeError("scandir does not accept fd"),
+                    OSError(errno.ENOSYS, "unsupported")):
+            with self.subTest(exc=type(exc).__name__), \
+                    patch.object(os, "scandir", side_effect=exc), \
+                    patch.object(os, "listdir", wraps=os.listdir) as listdir:
+                self.assertEqual(list(gc.left_scratch()), expected)
+                self.assertGreater(listdir.call_count, 0)
+
+    def test_uncertain_entry_type_never_suppresses_other_folders(self):
+        run_dir = config.RUNS / "run-uncertain"
+        run_dir.mkdir()
+        dead_a = _mark(run_dir / "a-dead", GONE)
+        dead_b = _mark(run_dir / "b-uncertain-dir", GONE)
+        (run_dir / "c-uncertain-file").write_text("plain\n")
+        (run_dir / "d-plain").write_text("plain\n")
+        dead_e = _mark(run_dir / "e-dead", GONE)
+
+        real_scandir = os.scandir
+        uncertain = {"b-uncertain-dir", "c-uncertain-file"}
+
+        class UncertainEntry:
+            def __init__(self, entry):
+                self._entry = entry
+                self.name = entry.name
+
+            def is_dir(self, *, follow_symlinks=True):
+                if follow_symlinks:
+                    raise AssertionError("must not follow symlinks")
+                if self.name in uncertain:
+                    raise OSError(errno.EIO, "uncertain entry type")
+                return self._entry.is_dir(follow_symlinks=False)
+
+        class WrappedScan:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __enter__(self):
+                return (UncertainEntry(entry) for entry in self._inner.__enter__())
+
+            def __exit__(self, *args):
+                return self._inner.__exit__(*args)
+
+        read_paths = []
+        real_read_json = retention.read_json
+
+        def track_read_json(path):
+            read_paths.append(Path(path))
+            return real_read_json(path)
+
+        with patch.object(os, "scandir", side_effect=lambda fd: WrappedScan(real_scandir(fd))), \
+                patch.object(retention, "read_json", side_effect=track_read_json):
+            found = list(gc.left_scratch())
+
+        self.assertEqual(found, [
+            {"action": "remove", "kind": "run-scratch", "path": str(folder)}
+            for folder in (dead_a, dead_b, dead_e)
+        ])
+        self.assertNotIn(run_dir / "d-plain" / record.SCRATCH, read_paths)
+
+    def test_preserves_no_atime_and_unreadable_directory_behavior(self):
+        run_ok = config.RUNS / "run-ok"
+        dead = _mark(run_ok / "renamed-dead", GONE)
+        (run_ok / "plain.txt").write_text("plain\n")
+        locked_child = run_ok / "locked-child"
+        locked_child.mkdir()
+        locked_child.chmod(0o000)
+        self.addCleanup(locked_child.chmod, 0o700)
+
+        locked_run = config.RUNS / "run-locked"
+        locked_run.mkdir()
+        locked_run.chmod(0o000)
+        self.addCleanup(locked_run.chmod, 0o700)
+
+        for directory in (config.RUNS, run_ok):
+            info = directory.stat()
+            os.utime(directory, (1_000_000, info.st_mtime))
+        before = {directory: directory.stat().st_atime_ns for directory in (config.RUNS, run_ok)}
+
+        expected = [{"action": "remove", "kind": "run-scratch", "path": str(dead)}]
+        self.assertEqual(list(gc.left_scratch()), expected)
+        for directory, atime in before.items():
+            self.assertEqual(directory.stat().st_atime_ns, atime)
+
+        with patch.object(os, "scandir", side_effect=NotImplementedError):
+            self.assertEqual(list(gc.left_scratch()), expected)
+        for directory, atime in before.items():
+            self.assertEqual(directory.stat().st_atime_ns, atime)
+
+        with patch.object(retention, "reading", side_effect=OSError("no O_NOATIME")):
+            self.assertEqual(list(gc.left_scratch()), [])
+
+    def test_scratch_lives_stays_unchanged(self):
+        outside_live = _mark(self.root / "outside-live", self.live)
+        run_dir = config.RUNS / "run-lives"
+        run_dir.mkdir()
+        (run_dir / "notes.txt").write_text("plain\n")
+        os.mkfifo(run_dir / "fifo")
+        (run_dir / "empty").mkdir()
+        (run_dir / "link-live").symlink_to(outside_live, target_is_directory=True)
+        _mark(run_dir / "dead-only", GONE)
+
+        with patch.object(os, "scandir", side_effect=AssertionError("scratch_lives uses listdir")):
+            self.assertFalse(gc.scratch_lives(run_dir))
+            _mark(run_dir / "custom-live", self.live)
+            self.assertTrue(gc.scratch_lives(run_dir))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -189,7 +189,7 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
         term.keys("a")
         term.wait("⏎ apply to 1")
         self.assertEqual(lit_cells(self.rule(term), border), {})
-        term.keys("Escape")
+        term.keys("Escape", "Escape")
         term.wait(lambda screen: key_line(screen) == KEYS)
         self.assertEqual(lit_cells(self.rule(term), border), {})
         self.at(began + SWEEP / 2)

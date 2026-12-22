@@ -254,8 +254,9 @@ class SubscriptionMeasuredWindows(SubscriptionProbe):
         rolled = self.roundtrip(usage._without_past(merged, after_reset, "the cache"))
         self.assertEqual([m["name"] for m in rolled["meters"]], ["weekly_all"])
         self.assertEqual(usage.display_reading(rolled, after_reset)["meters"], [])
-        self.assertIn(time.strftime("note: Acme as of %H:%M", time.gmtime(NOW)),
-                      terminal.plain(self.rendered(rolled, after_reset)))
+        rolled_shown = terminal.plain(self.rendered(rolled, after_reset))
+        self.assertNotIn("60%", rolled_shown)
+        self.assertNotIn("as of", rolled_shown)
 
         # A later real measurement replaces a retained week, both beside a live session and after.
         self.plugin.usage["strips_timestamp"] = False

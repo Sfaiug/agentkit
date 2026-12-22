@@ -11,6 +11,7 @@ runs it, JSON on stdin.
 """
 
 from contextlib import redirect_stderr, redirect_stdout
+import fcntl
 import io
 import json
 import os
@@ -377,6 +378,133 @@ class Wait(Sandbox):
             revive.assert_not_called()
             offer.assert_not_called()
             self.assertEqual(self.posts, [])
+
+    def test_direct_wait_reservation(self):
+        """A direct offer claims a completed wait once, only while nothing may be asking the owner
+        and no other writer is busy, and only its own mark takes it back."""
+        wait = {"kind": "until", "on": "approval", "at": NOW - 60, "until": "2026-01-01",
+                "over": "the date came"}
+        mark = {"harness": "codex", "conversation": "main", "message_id": "message-1",
+                "text": "the line", "at": NOW}
+        keyed = {"text": "the line", "at": NOW}
+        hook, notice = config.hook_facts_path(SEAT), config.notify_path(SEAT)
+        needs = {"session": SEAT, "kind": "needs", "text": "Which schema?", "time": NOW - 50}
+        asking = {"event": "PermissionRequest", "kind": "Bash", "at": NOW - 50}
+        stopped = {"event": "Stop", "kind": "", "at": NOW - 50}
+        huge = 10 ** 400
+
+        def fresh(**fields):
+            for path in (hook, notice):
+                path.unlink(missing_ok=True)
+            for name in (SEAT, OTHER):
+                watch.seat_write(name, wait=wait, unasked=None, closed_by_owner=None)
+            watch.seat_write(SEAT, **fields)
+
+        def offer(name=SEAT, **marks):
+            with notify.session_lock(name):
+                return watch.wait_mark(name, wait, **{"typed": mark, **marks})
+
+        def refused(why):
+            """That seat keeps its record as it was, and the next seat is offered its line."""
+            before = watch.seat_read(SEAT)
+            with self.subTest(refused=why):
+                self.assertFalse(offer())
+                self.assertEqual(watch.seat_read(SEAT), before)
+                self.assertTrue(offer(OTHER))
+                self.assertEqual(watch.seat_read(OTHER)["wait"], wait | {"typed": mark})
+
+        def write(path, held):
+            path.write_text(held if isinstance(held, str) else json.dumps(held))
+
+        for fields in ({"closed_by_owner": True},
+                       {"unasked": watch._kept([{"text": "Which schema?", "id": None}])},
+                       {"wait": wait | {"over": None}}, {"wait": wait | {"told": NOW}},
+                       {"wait": wait | {"typed": keyed}},
+                       {"wait": wait | {"typed": mark | {"message_id": "message-2"}}},
+                       {"wait": wait | {"at": NOW}}, {"wait": None}):
+            fresh(**fields)
+            refused(fields)
+        damaged = ("{", "null", "[]", "{}", '"needs"')
+        for path, records in (
+                (hook, (asking, {"event": "PreToolUse", "at": NOW}, {"event": "Later", "at": NOW},
+                        stopped | {"at": huge}, stopped | {"at": None}, stopped | {"kind": ["x"]},
+                        *damaged)),
+                (notice, (needs, needs | {"time": huge}, needs | {"answered_at": huge},
+                          *(needs | {"kind": kind} for kind in ("later", None, ["needs"], {"a": 1})),
+                          *damaged))):
+            for held in records:
+                fresh()
+                write(path, held)
+                refused((path.name, held))
+            fresh()
+            path.unlink(missing_ok=True)
+            path.mkdir()            # there, and unreadable
+            refused((path.name, "directory"))
+            path.rmdir()
+
+        for path, held in ((hook, stopped), (hook, {"event": "UserPromptSubmit", "at": NOW}),
+                           (notice, needs | {"seen": True}), (notice, needs | {"answered_at": NOW}),
+                           (notice, needs | {"kind": "done"}), (notice, needs | {"watcher": True}),
+                           (notice, needs | {"watcher": False, "source": "wait:acme"})):
+            fresh()
+            write(path, held)
+            with self.subTest(allowed=held):
+                self.assertTrue(offer())
+                self.assertFalse(offer())       # once
+
+        # a busy writer of either file defers its own seat alone, and nothing waits for it
+        flock, blocking = fcntl.flock, []
+
+        def nonblocking(fd, operation):
+            if operation & fcntl.LOCK_EX and not operation & fcntl.LOCK_NB:
+                blocking.append(operation)
+                operation |= fcntl.LOCK_NB
+            return flock(fd, operation)
+        for busy in (lambda: watch.seat_lock(SEAT), lambda: config._record_lock(hook)):
+            fresh()
+            with notify.session_lock(SEAT), notify.session_lock(OTHER), busy(), \
+                    patch.object(fcntl, "flock", nonblocking):
+                self.assertFalse(watch.wait_mark(SEAT, wait, typed=mark))
+                self.assertTrue(watch.wait_mark(OTHER, wait, typed=mark))
+            self.assertEqual(blocking, [])
+            self.assertEqual(watch.seat_read(SEAT)["wait"], wait)
+            self.assertTrue(offer())            # the next pass, once the writer is done
+
+        # the hook's fact stands from its read until the mark is written
+        fresh()
+        write(hook, stopped)
+        put = watch._seat_put
+
+        def guarded(*args):
+            with self.assertRaises(config.RecordBusy), config._record_lock(hook, wait=False):
+                pass
+            return put(*args)
+        with patch.object(watch, "_seat_put", side_effect=guarded) as written:
+            self.assertTrue(offer())
+        written.assert_called_once()
+
+        # a question after the offer leaves it standing; only its own mark takes it back, once
+        config.record_hook_fact(SEAT, asking | {"at": NOW})
+        for marks in ({"typed": None}, {"typed": keyed},
+                      {"typed": None, "expected_typed": mark | {"message_id": "message-2"}}):
+            self.assertFalse(offer(**marks))
+            self.assertEqual(watch.seat_read(SEAT)["wait"], wait | {"typed": mark})
+        self.assertTrue(offer(typed=None, expected_typed=mark))
+        self.assertEqual(watch.seat_read(SEAT)["wait"], wait | {"typed": None})
+        self.assertFalse(offer(typed=None, expected_typed=mark))
+        refused("the question still stands")
+        self.assertTrue(offer(typed=keyed))     # a keyboard mark is written as ever
+        fresh()
+        self.assertTrue(offer())
+        self.assertTrue(offer(typed=None, expected_typed=mark))
+        self.assertTrue(offer())                # an offer taken back leaves the wait to offer
+
+        # a wait replaced or told since the offer is no longer that offer's to change
+        for newer in (wait | {"at": NOW}, wait | {"at": NOW, "typed": mark},
+                      wait | {"typed": mark, "told": NOW}):
+            watch.seat_write(SEAT, wait=newer)
+            self.assertFalse(offer(typed=None, expected_typed=mark))
+            self.assertEqual(watch.seat_read(SEAT)["wait"], newer)
 
     def test_i_once_told_only_a_new_wait_is_a_new_wait(self):
         self.receipt(THEIRS, OTHER)

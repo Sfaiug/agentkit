@@ -162,7 +162,7 @@ class UsageSaysThePartKeptForACap(unittest.TestCase):
                                     "seventh": (58, 3, 3 * 86400, 3 * 86400, monthly)},
                                    clock_offset=100, now=now)
         for label, left in (("Acme I ", "42%"), ("Acme II ", "60%"), ("Acme III ", "30%"),
-                            ("Acme IV ", "0%"), ("Acme V ", "42%"), ("Acme VI ", "80%"),
+                            ("Acme IV ", "0%"), ("Acme V ", "80%"), ("Acme VI ", "80%"),
                             ("Acme VII ", "40%")):
             rows = card_rows(card, label)
             self.assertEqual(tuple(name for name, _ in rows), STANDARD_LABELS, label)

@@ -593,6 +593,23 @@ def last(session, include_seen=False):
     return {**data, "watcher": True} if _legacy_wait_alert(data) else data
 
 
+def may_ask(session):
+    """Whether that seat's notice, read afresh, stands as its owner's to answer or is too damaged
+    to rule that out.  No notice, one resolved and the watcher's own alert ask nothing."""
+    try:
+        data = config._load_json(config.notify_path(session), False)
+        if not (isinstance(data, dict) and isinstance(data.get("kind"), str)
+                and data["kind"] in TITLES and isinstance(data.get("text"), str)
+                and isinstance(data.get("time"), (int, float)) and math.isfinite(data["time"])):
+            return True
+        return (data["kind"] == "needs" and data.get("watcher") is not True
+                and not _legacy_wait_alert(data) and not resolved(data))
+    except FileNotFoundError:
+        return False
+    except (OSError, OverflowError, config.Error):
+        return True
+
+
 def resolved(data):
     """An owner's later prompt, or fresh output after an open, answers a question.
 
