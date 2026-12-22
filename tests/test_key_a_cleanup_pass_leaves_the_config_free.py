@@ -26,7 +26,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import AK, REAL_TMUX, boxable, Home
-from fixtures.garbage import DAY, ROOM, checkout, plant, run
+from fixtures.garbage import DAY, checkout, plant, run
 
 ADAPTERS = Path(__file__).resolve().parent / "fixtures" / "adapters"
 BOX = ("bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp", "--unshare-pid", "--proc", "/proc")
@@ -67,7 +67,7 @@ def directory_lock(path):
 
 
 def gc_cmd(home, *args, timeout=30):
-    return home.run(*home.box(BOX), AK, "run", "gc", *args, env=ROOM, timeout=timeout)
+    return home.run(*home.box(BOX), AK, "run", "gc", *args, timeout=timeout)
 
 
 @unittest.skipUnless(boxable() and REAL_TMUX, "no bwrap or tmux installed")
@@ -95,7 +95,7 @@ class ConfigFreeDuringCleanup(unittest.TestCase):
             state_dir = ak_dir / "state"
             ak_before = sorted(p.name for p in ak_dir.iterdir())
             state_before = sorted(p.name for p in state_dir.iterdir())
-            proc = home._popen([*home.box(BOX), AK, "run", "gc"], env=ROOM, cwd=home.path,
+            proc = home._popen([*home.box(BOX), AK, "run", "gc"], env=None, cwd=home.path,
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, text=True)
             try:

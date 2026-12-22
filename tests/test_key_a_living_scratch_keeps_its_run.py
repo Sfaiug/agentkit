@@ -13,7 +13,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import boxable, Home, owner
-from fixtures.garbage import ROOM, run
+from fixtures.garbage import run
 
 GONE = {"pid": 99999999}
 
@@ -33,7 +33,7 @@ class ALivingScratchKeepsItsRun(unittest.TestCase):
             yield directory
 
     def collect(self):
-        done = self.home.ak("run", "gc", boxed=True, env=ROOM)
+        done = self.home.ak("run", "gc", boxed=True)
         self.assertEqual(done.code, 0, done.err)
 
     def test_a_living_makers_folder_keeps_its_run(self):

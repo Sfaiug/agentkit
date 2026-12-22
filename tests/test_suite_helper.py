@@ -425,6 +425,15 @@ class HelperMac(unittest.TestCase):
         self.assertEqual((self.fake / "deleted").read_text(), f"{BASE}\nak-helper:old\n")
         self.assertEqual((self.fake / "builder").read_text(), "stop\ndelete\ndelete\n")
 
+    def test_a_pinned_image_stays_under_pipefail_however_many_pins_follow(self):
+        # more than a pipe holds, so a reader that stops at the first cuts its writer short
+        (self.root / "busy/image").mkdir(parents=True)
+        (self.root / "busy/image/name").write_text(
+            "ak-helper:old\n" + "".join(f"ak-helper:parallel-{n:08d}\n" for n in range(5000)))
+        with patch.dict(os.environ, {"SHELLOPTS": "pipefail"}):
+            self.assertEqual(self.prepare("first")[0], 0)
+        self.assertEqual((self.fake / "deleted").read_text(), f"{BASE}\n")
+
     def test_an_image_a_listed_vm_may_use_stays(self):
         # `container ls` names an image with its registry; no listing could be any image
         (self.fake / "listed").write_text("vm registry.acme.test/library/ak-helper:old linux\n")

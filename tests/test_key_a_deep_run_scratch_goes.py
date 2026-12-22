@@ -12,7 +12,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import AK, boxable, Home
-from fixtures.garbage import ROOM, run
+from fixtures.garbage import run
 
 DEPTH = 1100     # past Python's 1,000 nested calls and a systemd unit's 1,024 open files
 
@@ -40,7 +40,7 @@ class ADeepRunScratchGoes(unittest.TestCase):
 
     def test_it_goes_whole_and_the_run_stays(self):
         done = self.home.run("sh", "-c", 'ulimit -n 256 && exec "$@"', "sh",
-                             *self.home.box(), AK, "run", "gc", env=ROOM)
+                             *self.home.box(), AK, "run", "gc")
         self.assertEqual(done.code, 0, done.err)
         self.assertIn(f"gc: remove run-scratch {self.scratch}", done.out)
         self.assertFalse(self.scratch.exists())

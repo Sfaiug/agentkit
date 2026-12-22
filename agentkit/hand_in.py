@@ -136,7 +136,10 @@ def item_text(row):
             text += f"Commit {evidence['commit']}:\n"
         text += proof_text(evidence)
         if "base" in evidence:
-            text += f"\nBase {evidence['base']['sha']}:\n" + proof_text(evidence["base"])
+            base = evidence["base"]
+            restored = (" (cited path restored from the reviewed commit)"
+                        if base.get("cited_path_restored") else "")
+            text += f"\nBase {base['sha']}{restored}:\n" + proof_text(base)
     if row["kind"] == "finding" and row.get("handed") == "follow-up":
         text += "\nBlocking: its proof passes on base and fails on this commit, so this change caused it"
     if row.get("before"):

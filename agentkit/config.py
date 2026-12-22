@@ -645,9 +645,11 @@ def policy(checkout=None):
         return host_policy()
     from . import gitcall     # here, not at the top: gitcall imports this module
     try:
+        # Ignore an inherited GIT_DIR while keeping the caller's safe.directory settings.
+        env = {key: None for key in gitcall.LOCAL_ENV if not key.startswith("GIT_CONFIG")}
         # one read for every number: each prompt of every seat asks (`orch.rulebook_due`), and
         # no fetch can land between reads to mix two commits' numbers
-        text = gitcall.git(checkout, "show", f"{RULES_REF}:AGENTS.md", check=False)
+        text = gitcall.git(checkout, "show", f"{RULES_REF}:AGENTS.md", check=False, env=env)
     except Exception:
         text = ""
     return declared_policy(checkout, text)
@@ -2462,14 +2464,15 @@ def new_session(cfg, name, orchestrator, workers, extra=None):
 
     `extra` is what the seat is besides its models -- its directory, the moment it was created,
     the harness conversation it holds -- because a record has to say enough to open the seat
-    again once tmux is no longer holding it. New seats take `cfg`'s [defaults] reviewers and
-    what they continue with; loading an older record never adds them.
+    again once tmux is no longer holding it. New seats take `cfg`'s [defaults] reviewers,
+    continuation settings and role choices. Loading an older record never adds them.
     """
     defaults = cfg.get("defaults", {})
-    taken = {key: copy.deepcopy(defaults[key]) for key in ("reviewers", "continue_with")
+    taken = {key: defaults[key] for key in ("reviewers", "continue_with")
              if defaults.get(key) is not None}
-    selection = _validate_session(cfg, name, {"orchestrator": orchestrator, "workers": workers,
-                                              **taken, **(extra or {})})
+    data = {"orchestrator": orchestrator, "workers": workers, **taken, **(extra or {})}
+    selection = _validate_session(cfg, name, copy.deepcopy(data))
+    role_choices.inherit(cfg, selection, data.get(role_choices.FIELD, ()))
     return own_efforts(cfg["models"], name, selection)
 
 
@@ -3543,6 +3546,8 @@ def lists(cfg, provider, account):
 # model sits under its harness's instead (menu.model_heading).
 NAMES = {"anthropic": "Claude", "openai": "ChatGPT", "meta": "Muse", "xai": "Grok",
          "google": "Gemini", "mimo": "MiMo"}
+COMPANIES = {"anthropic": "Anthropic", "openai": "OpenAI", "meta": "Meta", "xai": "xAI",
+             "google": "Google"}
 
 
 def provider_name(cfg, provider):

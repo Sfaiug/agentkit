@@ -32,7 +32,8 @@ class HostsRoom(unittest.TestCase):
             throwaway = run(home, "acme-throwaway", 2, state="pass",
                             repo=str(home.path / ".agentkit" / "tmp" / "acme-suite"))
             done = home.ak("run", "gc", boxed=True,
-                           env={"AK_HOST_READINGS": json.dumps({**HALF, **readings})})
+                           env={"AK_HOST_READINGS": json.dumps({**HALF, **readings}),
+                                "AGENTKIT_GC_DISK_PERCENT": None})
             self.assertEqual((done.code, done.err), (0, ""))
             return throwaway.exists()
 

@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import audit, config, orch, scoreboard, terminal, usage, watch
+from agentkit import audit, config, orch, role_choices, scoreboard, terminal, usage, watch
 
 NOW = 1_800_000_000.0        # a Friday in 2027-W02, UTC
 WEEK = 7 * 86400
@@ -208,16 +208,23 @@ class Weekly(unittest.TestCase):
         self.stack.enter_context(patch.object(orch, "select", side_effect=AssertionError("no selection")))
         self.stack.enter_context(patch.object(orch, "opening_account", return_value=None))
         self.stack.enter_context(patch.object(config, "harness_present", return_value=True))
-        self.stack.enter_context(patch.object(orch, "fresh_command", return_value=(["harness"], None)))
+        built = self.stack.enter_context(patch.object(orch, "fresh_command", return_value=(["harness"], None)))
         self.stack.enter_context(patch.object(orch, "refuse_held"))
         launched = self.stack.enter_context(patch.object(orch, "launch"))
         self.stack.enter_context(patch.object(watch, "forget"))
         roles = {"on": True, "orchestrator": "astra", "workers": ["opus"], "reviewers": ["fable"]}
         self.cfg["defaults"]["continue_with"] = {"workers": ["fable"]}
+        self.cfg["defaults"]["reviewers"] = ["opus", "fable"]
+        self.cfg["defaults"][role_choices.FIELD] = {
+            "orchestrator": {"opus": ["high", "xhigh"]}, "executor": {"opus": ["high", "xhigh"]},
+            "reviewer": {"fable": ["high", "xhigh"]}}
         self.assertTrue(orch.ensure(self.cfg, "audit", log=self.log.append, roles=roles,
                                     repo=config.REPO))
         record = config.session_records()["audit"]
-        self.assertNotIn("continue_with", record)      # new seats', never [audit]'s
+        for seat in (built.call_args.kwargs["new"], record):
+            self.assertNotIn("continue_with", seat)
+            self.assertNotIn(role_choices.FIELD, seat)
+            self.assertEqual(role_choices.names(seat, "orchestrator"), ["astra"])
         self.assertEqual((record["orchestrator"], record["workers"], record["reviewers"], record["repo"]),
                          ("astra", ["opus"], ["fable"], str(config.REPO)))
         self.assertEqual((remembered.call_count, launched.call_count), (0, 1))
