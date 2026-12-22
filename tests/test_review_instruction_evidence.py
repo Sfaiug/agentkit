@@ -100,6 +100,7 @@ class ReviewInstructionEvidence(unittest.TestCase):
         self.accepted("AGENTS.md:2", "Never push.")
         self.accepted(".rules/deep/style.md:2", "Use tabs.")
         self.refused("AGENTS.md:1", "Later rule.", "quote")
+        self.refused("link.md:1", "Later rule.", "inside this checkout")
         self.assertEqual(self.state(), self.source)
 
     def test_wrong_evidence_and_other_paths_stay_refused(self):

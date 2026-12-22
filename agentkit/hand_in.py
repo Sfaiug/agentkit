@@ -323,13 +323,16 @@ def start(out_dir, workspace, previous=None, role="reviewer", findings=None, che
 def checked_site(site, workspace, quote=None, masked=(), commit=None):
     """The checkout, file and line `site` names.  A path in `masked`, or below one, is a file ak
     left out of the reviewer's checkout: it is read at the reviewed `commit` alone, whatever
-    HEAD or the checkout holds there later."""
+    HEAD or the checkout holds there later, and never through a link to it."""
     name, colon, line = site.rpartition(":")
     if not colon or not name or not line.isdecimal():
         raise config.Error("name the location as path:line with a numeric line")
     root = Path(workspace).resolve()
+
+    def omitted(path):
+        return any(path.is_relative_to(root / entry) for entry in masked)
     path = Path(os.path.normpath(root / name))
-    if any(path.is_relative_to(root / omitted) for omitted in masked):
+    if omitted(path):
         from . import gitcall
         try:
             content = gitcall.tracked_file(root, str(path.relative_to(root)), commit)[1].decode(
@@ -338,7 +341,7 @@ def checked_site(site, workspace, quote=None, masked=(), commit=None):
             raise config.Error("name a regular file of the reviewed commit") from None
     else:
         path = (root / name).resolve()
-        if not path.is_relative_to(root) or not path.is_file():
+        if not path.is_relative_to(root) or omitted(path) or not path.is_file():
             raise config.Error("name a file that exists inside this checkout")
         with path.open(errors="replace", newline="") as fh:
             content = fh.read()
