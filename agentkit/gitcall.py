@@ -331,7 +331,7 @@ def merge(wt, tip):
 # a cherry-pick of several commits keeps the rest in `sequencer`, with no CHERRY_PICK_HEAD where
 # `--no-commit` or local edits stopped it.
 STOPS = {"rebase": ("rebase-merge", "rebase-apply"), "merge": ("MERGE_HEAD",),
-         "cherry-pick": ("CHERRY_PICK_HEAD", "sequencer")}
+         "cherry-pick": ("CHERRY_PICK_HEAD", "sequencer"), "revert": ("REVERT_HEAD",)}
 
 
 def in_progress(wt, *hows):
@@ -1203,16 +1203,24 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
     one rule of what a run's uncommitted work is.  Test sandboxes, run locks, dependency
     trees and Go build caches (`leftover_junk`), whatever the repository's `.gitignore`
     names, and what the done-when generated (`artifacts`) are left.  `env` goes to every
-    git read; `check` raises on any of them git could not finish, as in `dirty_paths`.
+    git read; `check`, for a checkout about to go, raises on any of them git could not finish,
+    as in `dirty_paths`, and on work such a commit would leave behind without a word.
     A staged deletion such a commit would undo refuses first (`refuse_undone_deletions`)."""
     refuse_undone_deletions(wt, artifacts, env)
-    real, sandbox = [], []
-    for path in dirty_paths(wt, env, check):
+    real, sandbox, hidden = [], [], set()
+    if check:
+        hidden = {_text_name(path) for path in hidden_edits(
+            wt, env or project_env(wt), lambda path: os.path.lexists(Path(wt, path)))}
+    for path in [*dirty_paths(wt, env, check), *sorted(hidden)]:
         if path in artifacts:
             continue
         if leftover_junk(wt, path):
             sandbox.append(path)
             continue
+        if path in hidden:
+            raise config.Error(f"an index flag hides the change to {path}")
+        if check and path.endswith("/"):        # git lists it whole, and would commit its name alone
+            raise config.Error(f"{path} is a repository of its own")
         # check-ignore answers 0 (ignored) or 1 (not); anything else is a read that failed.
         # `./` keeps a name like `:(draft)notes.md` a path: check-ignore refuses all pathspec
         # magic, `:(literal)` too, and would fail on it in a healthy repository.
@@ -1237,29 +1245,27 @@ def _diff_paths(wt, *args, env=None, check=False):
     return [p for p in out.split("\0") if p]
 
 
-def _unstaged_for_staged(wt, staged, env):
-    """Index-to-worktree diffs for `staged`, ignoring assume-unchanged and skip-worktree flags."""
-    staged_set = set(staged)
-    unstaged = set(_diff_paths(wt, env=env, check=True))
+def hidden_edits(wt, env, wanted):
+    """The tracked paths `wanted` picks that differ from the index where an index flag
+    (assume-unchanged, skip-worktree) keeps them out of Git's own listings."""
     entries = _listing(wt, "-c", "advice.sparseIndexExpanded=false",
-                       "ls-files", "-v", "-z", check=True, env=env, decode=probe_decode)
-    flagged = {entry[2:] for entry in entries.split("\0")
-               if len(entry) > 2 and (entry[0].islower() or entry[0] == "S")
-               and entry[2:] in staged_set and entry[2:] not in unstaged}
+                       "ls-files", "-v", "--stage", "-z", check=True, env=env, decode=probe_decode)
+    flagged, info = set(), []
+    for entry in filter(None, entries.split("\0")):
+        tag, staged = entry.split(" ", 1)
+        path = staged.partition("\t")[2]
+        if (tag.islower() or tag == "S") and wanted(path):
+            flagged.add(path)
+        elif path.rpartition("/")[2] != ".gitattributes":
+            continue
+        info.append(os.fsencode(staged) + b"\0")
     if not flagged:
-        return unstaged
-    stage = _listing(wt, "-c", "advice.sparseIndexExpanded=false",
-                     "ls-files", "--stage", "-z", check=True, env=env, decode=probe_decode)
-    info = b"".join(os.fsencode(entry) + b"\0" for entry in stage.split("\0")
-                    if entry and ((p := entry.partition("\t")[2]) in flagged
-                                  or p == ".gitattributes" or p.endswith("/.gitattributes")))
-    if not info:
-        return unstaged
+        return flagged
     with tempfile.TemporaryDirectory() as tmp:
         tmp_env = {**env, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
         git(wt, "-c", "core.splitIndex=false", "-c", "index.sparse=false",
-            "update-index", "-z", "--index-info", env=tmp_env, decode=bytes, data=info)
-        return unstaged | (set(_diff_paths(wt, env=tmp_env, check=True)) & flagged)
+            "update-index", "-z", "--index-info", env=tmp_env, decode=bytes, data=b"".join(info))
+        return set(_diff_paths(wt, env=tmp_env, check=True)) & flagged
 
 
 def refuse_mixed_staged(wt, artifacts=(), env=None):
@@ -1270,7 +1276,8 @@ def refuse_mixed_staged(wt, artifacts=(), env=None):
     staged = _diff_paths(wt, "--cached", "HEAD", env=call_env, check=True)
     if not staged:
         return
-    unstaged = _unstaged_for_staged(wt, staged, call_env)
+    unstaged = set(_diff_paths(wt, env=call_env, check=True))
+    unstaged |= hidden_edits(wt, call_env, (set(staged) - unstaged).__contains__)
     mixed = [name for path in staged if path in unstaged
              and ((name := _text_name(path)) in artifacts or not leftover_junk(wt, path))]
     if mixed:

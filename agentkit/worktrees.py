@@ -343,11 +343,14 @@ def _run_cleanup_line(wt, run_dir, cmd, fh):
 
 def preserve_checkout(state, wt, log):
     """Put the checkout's work on its branch, or hold it for the seven-day clock."""
+    from . import gc
     branch, artifacts = state.get("branch"), state.get("artifacts", ())
     try:
         if (gitcall.git(wt, "symbolic-ref", "--quiet", "HEAD") != f"refs/heads/{branch}"
-                or gitcall.in_progress(wt, "rebase", "merge")):
-            raise config.Error(f"the checkout is off {branch} or a rebase or merge is unfinished")
+                or gitcall.in_progress(wt, *gitcall.STOPS)):
+            raise config.Error(f"the checkout is off {branch} or a git operation is unfinished")
+        if gc.submodule_set_up(wt, gitcall.own_git_dir(wt, gitcall.project_env(wt))):
+            raise config.Error("a submodule has commits or files here")
         # A listing git could not finish is not an empty one: what it missed would go with the checkout.
         paths, _junk = gitcall.committable_paths(wt, artifacts, check=True)
         gitcall.refuse_mixed_staged(wt, artifacts)
@@ -388,12 +391,13 @@ def stop_checkout(state, log, keep_branch=False):
 
     A kept branch takes the checkout's committable work first, without repository hooks;
     a checkout whose work cannot reach that branch stays. The repo's `cleanup:` line runs
-    while the checkout is still there; then `git worktree remove --force`; then what git left of
-    the run's own tree under ~/.agentkit/wt -- a registration pruned, a repo cloned
-    afresh -- and `git worktree prune` for what git still lists; the branch last, since
-    it is checked out in the tree.  A branch already gone is not a failure worth warning
-    about.  A loop that is still alive, and anything under ~/code, is not this run's to
-    delete.  `ak run stop`, `ak run clean`, an ending and the collector all come here.
+    while the checkout is still there, and what it wrote is saved the same way; then
+    `git worktree remove --force`; then what git left of the run's own tree under
+    ~/.agentkit/wt -- a registration pruned, a repo cloned afresh -- and `git worktree
+    prune` for what git still lists; the branch last, since it is checked out in the
+    tree.  A branch already gone is not a failure worth warning about.  A loop that is
+    still alive, and anything under ~/code, is not this run's to delete.  `ak run stop`,
+    `ak run clean`, an ending and the collector all come here.
 
     True when nothing asked to go is left: the worktree is gone and the branch is
     gone or kept on purpose.  Anything still on disk -- a live loop, a checkout
@@ -421,13 +425,19 @@ def stop_checkout(state, log, keep_branch=False):
         return False
     if isinstance(run_id, str) and run_id:
         run_dir = config.RUNS / run_id
-        if run_repo_cleanup(wt, run_dir) is False:
+        cleaned = run_repo_cleanup(wt, run_dir)
+        if cleaned is False:
             if refused is not None:
                 refused.update((wt, run_dir))
             # An OSError here would send the collector into its fallback removal.
             with suppress(OSError):
                 log(f"WARN left worktree {wt}: could not confirm the same checkout and branch after cleanup")
             return None
+        if cleaned and keep_branch and wt.exists():
+            # A file the cleanup deleted is no change of the run's: it comes back before the save.
+            gitcall.git_out(wt, "checkout-index", "--all", "--quiet", env=gitcall.project_env(wt))
+            if not preserve_checkout(state, wt, log):
+                return False
     try:
         code, out = run.git_out(repo, "worktree", "remove", "--force", str(wt))
     except run.Stopped as exc:

@@ -709,13 +709,13 @@ def holds_work(wt):
 
 
 def submodule_set_up(wt, private):
-    """Whether a checkout holds a submodule set up, a repository of its own, as `git worktree
-    remove` asks: in its git directory's `modules/`, or in the folder of one of its gitlinks."""
+    """Whether a checkout holds a submodule's commits or files, which git lists none of for the
+    checkout itself: its git directory has `modules/`, or the folder of a gitlink has anything."""
     if os.path.lexists(private / "modules"):
         return True
     code, staged = orch.git_in(wt, "ls-files", "-s", "-z")
     return code != 0 or any(
-        os.path.lexists(os.path.join(os.fsencode(wt), entry.partition(b"\t")[2], b".git"))
+        any(Path(wt, os.fsdecode(entry.partition(b"\t")[2])).glob("*"))
         for entry in staged.split(b"\0") if entry.startswith(b"160000 "))
 
 
