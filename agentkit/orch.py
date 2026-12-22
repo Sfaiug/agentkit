@@ -2374,6 +2374,10 @@ def server_conf():
     return ("set -g mouse on\n"
             "set -g history-limit 50000\n"
             "set -g remain-on-exit on\n"
+            # keys that waited behind a key's work, as a second Ctrl-b Down does while the first
+            # looks for its seat, come out within a millisecond: tmux would take them for pasted
+            # text and type them into the seat; a paste that says it is one stays one
+            "set -g assume-paste-time 0\n"
             f"set -g default-size {SEAT_SIZE}\n"
             + "".join(f"set -gq {option} {tmux_word(value)}\n"
                       for option, value in {**hook_options(), **look_options()}.items()) +
