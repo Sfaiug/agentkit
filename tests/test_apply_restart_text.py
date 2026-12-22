@@ -91,11 +91,18 @@ class ApplyRestartText(Sandbox):
                 self.assertEqual(self.moved(), ("fable", LABEL, EFFORT))
 
     def test_a_stale_enter_never_approves_an_effort_that_looks_the_same(self):
-        escaped = r"\xe9lev\xe9"
-        first, second = self.apply(ASCII, 80, (lambda: self.default(LABEL, escaped), "enter"),
-                                   (self.switch.assert_not_called, "enter"))
-        self.assertEqual(first, second)
-        self.assertEqual(self.moved(), ("fable", LABEL, escaped))
+        # the last two notices read the same though the label and the effort both changed
+        for was, now in (((LABEL, EFFORT), (LABEL, r"\xe9lev\xe9")),
+                         ((r"Fable \xc9dition", "preview at high"), (f"{LABEL} at preview", "high")),
+                         (("Fable", "preview at high"), ("Fable at preview", "high"))):
+            with self.subTest(was=was, now=now), patch.object(
+                    config, "model_label", lambda _harness, model, said="": said or model):
+                self.switch.reset_mock()
+                self.default(*was)
+                first, second = self.apply(ASCII, 80, (lambda: self.default(*now), "enter"),
+                                           (self.switch.assert_not_called, "enter"))
+                self.assertEqual(first, second)
+                self.assertEqual(self.moved(), ("fable", *now))
 
     def test_a_stale_enter_never_approves_a_model_that_looks_the_same(self):
         escaped = r"Fable \xc9dition"
