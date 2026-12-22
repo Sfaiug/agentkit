@@ -858,9 +858,9 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
     def pick_up(waiting_behind):
         # A pickup at the front execs this launch again: what it waited so far and when the
         # poll ends go along, or the time it spends picking up is counted by no process.
-        # The waiter counts by itself, but a load wake's poll still ends when it did.
+        # The waiter counts by itself, but a poll a wake cut short still ends when it did.
         handoff = (threading.current_thread() is threading.main_thread()
-                   and (not waiting_behind or (load_wake and retry_deadline is not None)))
+                   and (not waiting_behind or retry_deadline is not None))
         if handoff:
             ends = counted[1] if retry_deadline is None else retry_deadline
             os.environ[_CPU_RETRY_ENV] = f"{run_dir.name} {os.getpid()} {ends} {counted[0]} {counted[1]}"
@@ -880,7 +880,6 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
     announced = behind
     wait_kind = None
     refusal = bound = None
-    load_wake = behind      # whether load's relief set `retry_deadline`: the waiter carries no other
     retry_deadline, carried = _take_cpu_handoff(run_dir.name, between is not None)
     counted = tuple(map(float, handed)) if behind else carried
     if behind and between is not None and behind_first(run_dir.name):
@@ -894,7 +893,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                 if remaining > 0:
                     time.sleep(remaining)
             else:
-                retry_deadline, load_wake = _sleep_poll(refusal, wake_bound), refusal == "load"
+                retry_deadline = _sleep_poll(refusal, wake_bound)
             if wait_kind == "paused" and not behind:
                 counted = time.time(), time.monotonic()
             else:
@@ -935,7 +934,6 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
             if first_poll:
                 # what held the launch before this process took it up: its launcher, a pickup
                 wait_kind = state.get("slot_wait_kind")
-                load_wake = load_wake or wait_kind == "load"
             if behind:
                 # The polls it skipped were count waits.
                 state.update(slot_waited=True, slot_wait_kind="count")

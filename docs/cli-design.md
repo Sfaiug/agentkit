@@ -13,9 +13,6 @@ glides along it while a screen waits. Ctrl-b m's popup's border
 is rounded. Helpers:
 `terminal.header_line`, `terminal.rule_line`, `terminal.key_line`, `terminal.layout_width`.
 
-Example: `agentkit                                                              14:02`
-then `────────────────────────────────────────────────────────────────────────`.
-
 ## Width and rhythm
 
 Layout is at most 120 columns, seat content 100, drawn for 40 and wider (owner, 18 Nov
@@ -72,8 +69,8 @@ Every screen reads single keys, no Enter.
 
 - **Arrows, Space and Enter:** arrows move the highlight, on selection: a row whole, a cell
   over its width, its row bold (`terminal.highlight`, `terminal.selected`). Space marks; Enter
-  opens (`terminal.keys`), `c`'s pages (`Your runs` too) from its rows. A card asking has the
-  highlight.
+  opens (`terminal.keys`), `c`'s pages (`Your runs` too) from its rows; either presses main's
+  options. A card asking has the highlight.
 - **Esc:** goes back; on main, leaves.
 - **A screen's own keys:** its key line names them after the shared ones.
 - **Digits:** open that seat.

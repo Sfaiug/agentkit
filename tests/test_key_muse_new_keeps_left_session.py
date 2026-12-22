@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, musetui
 from fixtures.akbin import AK, REAL_TMUX, REPO, Home, boxable
 from fixtures.akterm import Terminal
-from fixtures.garbage import DAY, ROOM
+from fixtures.garbage import DAY
 from fixtures.hookdrive import adapter
 
 FIRST = "Add a retry button to the upload page."
@@ -148,7 +148,7 @@ class MuseNewKeepsLeftSession(unittest.TestCase):
         for folder in folders:
             os.utime(folder / "session.jsonl", (then, then))
         # boxed apart from every process: no file one holds open keeps a session, only the seat
-        done = self.home.run(*self.home.box(BOX), AK, "run", "gc", env=ROOM)
+        done = self.home.run(*self.home.box(BOX), AK, "run", "gc")
         self.assertEqual((done.code, done.err), (0, ""))
         self.assertEqual([folder.exists() for folder in folders], [True, True, True, False])
         self.check(SECOND, " thanks\n", MORE)

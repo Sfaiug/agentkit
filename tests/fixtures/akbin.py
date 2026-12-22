@@ -246,6 +246,8 @@ class Home:
             "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0",
             # a pick takes the marks as marked, never by the minute a run's id holds
             "AK_PICK_DRAW": "",
+            # no full-disk collection firing on the host's own disk fill
+            "AGENTKIT_GC_DISK_PERCENT": "100",
         }
 
     def __enter__(self):

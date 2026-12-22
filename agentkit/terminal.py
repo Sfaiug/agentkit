@@ -661,7 +661,7 @@ def keys(*rest, space=None, enter, move=True):
     does (`enter`), each left out where None, as it does nothing there, then that screen's own keys, `rest`.  Enter has no word of its own: each screen names what it does there.  Space only
     changes the highlighted thing in place -- marks it, moves the ● to it, steps its effort --
     and a click on a mark does the same; Enter goes forward -- opens, starts, answers -- and
-    never flips a mark."""
+    flips no mark but a main row's option, which either presses (`seat_options`)."""
     ascii_ = not utf8()
     named = ([MOVE_KEYS[ascii_]] if move is True else
              [f"{arrows} {word}" for arrows, word in zip(ARROWS[ascii_], move or ())])

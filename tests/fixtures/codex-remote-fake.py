@@ -190,6 +190,12 @@ if args[:1] == ['app-server']:
                             self.send(json.loads(current))
                             previous = current
                     return
+                elif method.startswith('thread/goal/') and (held := home / 'goal.json').exists():
+                    goal = json.loads(held.read_text())     # as the test left it
+                    if method.endswith('set'):      # and whether the TUI had opened its thread yet
+                        goal.update(status=params['status'], open=loaded.is_set())
+                        held.write_text(json.dumps(goal))
+                    result = {'goal': goal}
                 elif method in ('thread/start', 'thread/resume') and loaded.is_set():
                     sid = params.get('threadId') or str(uuid.uuid4())
                     rollout(sid)

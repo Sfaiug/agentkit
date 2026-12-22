@@ -477,13 +477,15 @@ def said(record, cwd, conversation):
     from . import checking_lines, turns
     if checking_lines():
         return owner(record, cwd, conversation)[2]
-    return turns(transcript(record, cwd, conversation), prompt, answer)
+    found = [part for path in read_by(record, cwd, conversation)
+             if (part := turns(path, prompt, answer)) is not None]
+    return [one for part in found for one in part] if found else None
 
 
 def compacted(record, cwd, conversation):
-    from . import entries, moment, turn
+    from . import moment, turn
     last, since = None, []
-    for entry in entries(transcript(record, cwd, conversation)):
+    for entry in _entries(record, cwd, conversation):
         if entry.get("type") == "compacted":
             payload, at = entry.get("payload"), moment(entry.get("timestamp"))
             if not isinstance(payload, dict) or at is None:
@@ -505,17 +507,19 @@ def compacted(record, cwd, conversation):
 
 
 def owner(record, cwd, conversation):
-    """The messages, card answers and exchange from one read of the rollout."""
+    """The messages, card answers and exchange from one read of the rollouts."""
     from . import objects, once, turn
 
     def parse():
-        path = read_by(record, cwd, conversation)
-        if not path:
-            return [], [], None
+        opened, asked = False, {}
+        def rows(path):
+            nonlocal opened
+            with contextlib.suppress(FileNotFoundError):
+                yield from lines(objects(path, check_lines=True), conversation, asked)
+                opened = True
         messages, answered, exchange = [], [], []
-        try:
-            rows = lines(objects(path, check_lines=True), conversation)
-            for number, (entry, calls, kept, replies) in enumerate(rows, 1):
+        for path in read_by(record, cwd, conversation):
+            for number, (entry, calls, kept, replies) in enumerate(rows(path), 1):
                 if kept:
                     messages.append(kept)
                 if one := turn(entry, prompt, answer):
@@ -526,20 +530,18 @@ def owner(record, cwd, conversation):
                     if card["at"] is None:
                         raise ValueError(f"{path}:{number}: invalid card answer timestamp")
                     answered.append(card)
-        except FileNotFoundError:
-            return [], [], None
-        return messages, answered, exchange
+        return (messages, answered, exchange) if opened else ([], [], None)
 
     # Closing the seat can remove both its sessions link and its launch receipt.
     return once((owner, conversation, saved_transcript(record), path_for(record)), parse)
 
 
 def user_messages(record, cwd, conversation):
-    from . import checking_lines, entries
+    from . import checking_lines
     if checking_lines():
         yield from owner(record, cwd, conversation)[0]
     else:
-        for _, _, kept, _ in lines(entries(read_by(record, cwd, conversation)), conversation):
+        for _, _, kept, _ in lines(_entries(record, cwd, conversation), conversation):
             if kept:
                 yield kept
 
@@ -548,11 +550,11 @@ def answers(record, cwd, conversation):
     """Each card answer, beside the question and choices its call asked with: an async card's
     reply to a call that Codex 0.163 names, and whose options it lists, if it has any, and a
     Plan-mode card's (`picked`)."""
-    from . import checking_lines, entries
+    from . import checking_lines
     if checking_lines():
         yield from owner(record, cwd, conversation)[1]
     else:
-        for row in lines(entries(read_by(record, cwd, conversation)), conversation):
+        for row in lines(_entries(record, cwd, conversation), conversation):
             yield from card_answers(*row)
 
 
@@ -598,8 +600,25 @@ def picked(entry, calls):
 
 
 def read_by(record, cwd, conversation):
-    """The rollout its messages and answers are read from (`lines`)."""
-    return transcript(record, cwd, conversation)
+    """The rollouts that thread is in, oldest first: the seat's and each continuation."""
+    from . import unread
+    saved = transcript(record, cwd, conversation)
+    found = [Path(saved)] if saved else []
+    for path in (p for _, p in _continued(Path(saved), conversation) if p != found[0]) if saved else ():
+        try:
+            with config.open_regular(path) as fh:
+                if _heads(fh, conversation):
+                    found.append(path)
+        except OSError as exc:
+            unread(exc)
+        except BAD_HEADER as exc:
+            unread(ValueError(f"{path} opens on no Codex session header: {exc!r}"))
+    return [str(path) for path in sorted(found, key=lambda path: path.name)]
+
+
+def _entries(record, cwd, conversation):
+    from . import entries
+    return (entry for path in read_by(record, cwd, conversation) for entry in entries(path))
 
 
 def calls(record, cwd, conversation, after=None):
@@ -607,9 +626,9 @@ def calls(record, cwd, conversation, after=None):
     def reject_constant(token):
         raise ValueError(token)
 
-    from . import entries, moment
+    from . import moment
     made = []
-    for entry in entries(read_by(record, cwd, conversation)):
+    for entry in _entries(record, cwd, conversation):
         with contextlib.suppress(KeyError, TypeError):
             if entry["type"] != "response_item" or (
                     after is not None and moment(entry["timestamp"]) < after):
@@ -628,12 +647,12 @@ def calls(record, cwd, conversation, after=None):
     return made
 
 
-def lines(rollout, conversation):
+def lines(rollout, conversation, calls=None):
     """Each rollout line, beside the card calls asked up to it, by (tool, call id); the owner
     message it holds, or None; and the (call, index, question asked, answer) of each card
     question that message answers, or None where it is no card reply."""
     from . import user_message
-    calls = {}
+    calls = {} if calls is None else calls
     for entry in rollout:
         payload = entry.get("payload")
         name = str(payload.get("name", "")).split(".")[-1] if isinstance(payload, dict) else ""
@@ -685,8 +704,8 @@ def error(record, cwd, conversation):
     return error_at(record, cwd, conversation)[0]
 
 
-def _newer_rollouts(path, thread):
-    """Since Codex 0.178 a reopened thread can keep writing in a new dated rollout."""
+def _continued(path, thread, *, newer=False):
+    """(mtime_ns, path) of each continuation rollout of `thread`, or only those newer than `path`."""
     from glob import escape, iglob
 
     pair = "[0-9][0-9]"
@@ -697,8 +716,8 @@ def _newer_rollouts(path, thread):
     pattern = f"{date}/rollout-{stamp}-{escape(thread)}_?*.jsonl"
     saved = None
     with contextlib.suppress(OSError):
-        info = path.stat()
-        if stat.S_ISREG(info.st_mode):
+        info = path.stat() if newer else None
+        if info and stat.S_ISREG(info.st_mode):
             saved = info.st_mtime_ns
     # Unlike Path.glob on 3.11, iglob skips a day removed during the scan.
     root = path.parents[3]
@@ -710,22 +729,33 @@ def _newer_rollouts(path, thread):
                 yield info.st_mtime_ns, candidate
 
 
-def _error_entry(saved, thread, turn):
-    from . import last_entry
+BAD_HEADER = ValueError, RecursionError, KeyError, TypeError, AttributeError
 
-    for _, candidate in sorted(_newer_rollouts(Path(saved), thread), reverse=True):
+
+def _heads(fh, thread):
+    """Whether that open rollout begins as `thread`'s own, not a subagent's."""
+    if not (line := fh.readline()).endswith(b"\n"):
+        return False
+    entry = json.loads(line, **STRICT_JSON)
+    header = entry["payload"] if entry.get("type") == "session_meta" else None
+    source = header.get("source")
+    return (header.get("id") == thread and header.get("thread_source") != "subagent"
+            and not (isinstance(source, dict) and "subagent" in source))
+
+
+def _last_entry(saved, thread, pick, reset=lambda: None):
+    """The last line `pick` takes of the rollout Codex writes that thread in now."""
+    from . import last_entry
+    for _, candidate in sorted(_continued(Path(saved), thread, newer=True), reverse=True):
         try:
             with config.open_regular(candidate) as fh:
-                entry = json.loads(fh.readline(), **STRICT_JSON)
-                header = entry["payload"] if entry.get("type") == "session_meta" else {}
-                source = header.get("source")
-                if (header.get("id") == thread and header.get("thread_source") != "subagent"
-                        and not (isinstance(source, dict) and "subagent" in source)):
+                if _heads(fh, thread):
                     # Keep reading the validated file even if archived. last_entry closes its fd.
-                    return last_entry(os.dup(fh.fileno()), turn)
-        except (OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
+                    return last_entry(os.dup(fh.fileno()), pick)
+        except (OSError, *BAD_HEADER):
+            reset()
             continue
-    return last_entry(saved, turn)
+    return last_entry(saved, pick)
 
 
 def error_at(record, cwd, conversation, field="message"):
@@ -749,7 +779,7 @@ def error_at(record, cwd, conversation, field="message"):
     path = transcript(record, cwd, conversation)
     if not path:
         return None, None
-    entry = _error_entry(path, conversation, turn)
+    entry = _last_entry(path, conversation, turn)
     payload = entry.get("payload") if entry and entry.get("type") == "event_msg" else None
     failed = payload.get("error") if payload and payload.get("type") == "task_complete" else None
     message = failed.get(field) if isinstance(failed, dict) else None
@@ -767,7 +797,7 @@ def running(record, cwd, conversation):
 
     Codex 0.166 records `/model` and effort changes before another turn answers.
     """
-    from . import last_entry, moment
+    from . import moment
     answered = None
 
     def pick(entry):
@@ -784,8 +814,11 @@ def running(record, cwd, conversation):
         return (answered is not None and entry.get("type") == "turn_context"
                 and isinstance(entry.get("payload"), dict)
                 and isinstance(entry["payload"].get("model"), str))
+    def reset():
+        nonlocal answered
+        answered = None
     path = transcript(record, cwd, conversation)
-    entry = path and last_entry(path, pick)
+    entry = path and _last_entry(path, conversation, pick, reset)
     if entry and entry["type"] == "event_msg":
         settings = entry["payload"]["thread_settings"]
         return settings["model"], settings.get("reasoning_effort"), moment(entry.get("timestamp"))
@@ -802,7 +835,7 @@ def last_request(record, cwd, conversation):
     # "I want you to also apply to every other harness. All should work the same way with ak."
     # (owner, 26 Nov 2026).  Codex 0.172.0's rollout names no outgoing request; each tool's
     # result is followed by the next request to the model.
-    from . import last_entry, moment
+    from . import moment
     path = transcript(record, cwd, conversation)
 
     def result(entry):
@@ -811,7 +844,7 @@ def last_request(record, cwd, conversation):
                 and payload.get("type") in ("custom_tool_call_output", "function_call_output"))
 
     try:
-        entry = path and last_entry(path, lambda entry: result(entry) or prompt(entry) is not None)
+        entry = path and _last_entry(path, conversation, lambda e: result(e) or prompt(e) is not None)
     except (OSError, RecursionError):
         return None
     return moment(entry.get("timestamp")) if entry and result(entry) else None
@@ -1790,6 +1823,20 @@ def continue_submission(name, expected, *args, **kwargs):
         return None if status == "complete" else False
 
     return queue_submission(name, expected, *args, goal=goal, **kwargs)
+
+
+def goal_goes_on(path, thread, log):
+    """Sets the goal Codex stopped when its login's usage ran out active again, before the seat's
+    screen opens: left so, Codex 0.179.0 asks `Resume paused goal?` over the composer, and the line
+    that goes on with the cut turn lands nowhere.  Rehearsed 22 Dec 2026 on a spent week come back:
+    three tries, then the seat stood still.  A goal its owner paused stays paused, and asks."""
+    try:
+        with contextlib.closing(Client(path)) as client:
+            goal = client.call("thread/goal/get", {"threadId": thread}).get("goal") or {}
+            if goal.get("status") == "usageLimited":
+                client.call("thread/goal/set", {"threadId": thread, "status": "active", "origin": "automatic"})
+    except (OSError, ValueError, config.Error) as exc:
+        print(f"Codex goal: {exc}", file=log, flush=True)
 
 
 def read_result_seen(name, expected, line, message_id, deadline=None, offered_at=None):

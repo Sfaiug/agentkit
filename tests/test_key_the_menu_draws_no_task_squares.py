@@ -27,7 +27,7 @@ OPENS = 60      # a loaded host makes a first draw slow
 UNDER = " " * 5     # an open line starts under the row's name
 CREW = "build: Spark 1.3 Contributor xhigh   review: Opus 5.5 xhigh"
 KEY = "Ctrl-b m  menu"
-SQUARES = re.compile("[■□]")
+SQUARES = re.compile("[■□](?! first)")     # a task's, never the `first` option's of the lit row
 COLOURS = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -87,7 +87,7 @@ class TheMenuDrawsNoTaskSquares(unittest.TestCase):
                            bound=OPENS)
         self.assertIsNone(SQUARES.search(screen), screen)
         row, line = opened(screen, "fix-api")
-        self.assertRegex(row, r" · 2 tasks$")
+        self.assertRegex(row, r" · 2 tasks  ")      # then the row's options
         self.assertEqual(line, UNDER + CREW)
 
     def test_the_seats_bar_holds_both_tasks_squares_before_and_after_a_rename(self):

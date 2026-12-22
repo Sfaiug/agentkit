@@ -49,7 +49,8 @@ class UsageOrder(Sandbox):
                 lines = menu.usage_lines(self.cfg, width)
                 self.assertNotRegex("\n".join(lines), r"\bold\b|age unknown", lines)
                 self.assertTrue(all(terminal.cells(line) <= width for line in lines), lines)
-            self.assertRegex(said(self.cfg)["Claude"],
+            self.assertEqual(said(self.cfg)["Claude"], "—  no reading yet")
+            self.assertRegex(said(self.cfg)["ChatGPT"],
                              r"50% left · resets \w+ \d\d:\d\d · as of (\w+ )?\d\d:\d\d$")
         with patch.object(terminal, "width", return_value=170), \
                 patch.object(usage, "review_pair", return_value=None):

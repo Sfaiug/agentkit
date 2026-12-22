@@ -119,8 +119,12 @@ def _prepare(stack, repo, commit, target, source, paths):
             (listed := tmp / "paths").write_bytes(b"\0".join(b":(literal)" + os.fsencode(p) for p in paths))
             steps += ((["restore", f"--source={source}", "--staged", "--worktree",
                         f"--pathspec-from-file={listed}", "--pathspec-file-nul"], None),)
-        return (wd if all(_ok(cmd, wd, wd_env, want) for cmd, want in steps)
-                and gitcall.checkout_layout(checkout) == before else None)
+        if (not all(_ok(cmd, wd, wd_env, want) for cmd, want in steps)
+                or gitcall.checkout_layout(checkout) != before):
+            return None
+        # A linked worktree also has to be the one its registration names, and still this one then.
+        return (wd if common_in is None or (gitcall.registered_checkout(checkout)
+                and gitcall.checkout_layout(checkout) == before) else None)
     except (OSError, ValueError):
         return None
 
