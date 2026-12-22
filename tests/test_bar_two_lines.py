@@ -180,8 +180,7 @@ class TwoLines(Sandbox):
         self.assertIn(f"#{{w:{statusbar.KEY}}}", bottom)   # the reason stops short of the key
         # a space between the reason and the key; each option drawn as it is, never expanded
         self.assertIn(f"…:{statusbar.WHYS[-1]}}}", bottom)
-        self.assertIn(f"}} #[align=right]#{{{statusbar.KEY}}}", bottom)
-        self.assertTrue(bottom.endswith(f"#[align=right]#{{{statusbar.KEY}}}"))
+        self.assertRegex(bottom, r"\} #\[align=right\]#\{\?.*,#\{@ak_keys\},#\{@ak_key\}\}$")
         self.assertNotIn("E:", top + bottom)
         self.assertNotIn("E;", top + bottom)
 

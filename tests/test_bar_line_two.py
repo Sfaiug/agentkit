@@ -48,14 +48,18 @@ class LineTwo(Sandbox):
                                                                    "workers": ["astra"]}):
             statusbar.redress({"name": "fix-api"}, {"word": "working", "reason": ""}, self.cfg)
 
-    def left(self, width):
-        """Line two on a client `width` cells wide, short of its key, which is whole."""
+    def line(self, width):
+        """Line two on a client `width` cells wide, its key whole at its end."""
         shown = statusbar.FORMATS[1].replace("#{client_width}", str(width))
         rc, out = orch.tmux_out("display-message", "-p", "-t", "=fix-api:", shown)
         self.assertEqual(rc, 0, out)
         line = drawn(out).rstrip()
         self.assertTrue(line.endswith(statusbar.HINT) and len(line) <= width, (width, line))
-        return line.removesuffix(statusbar.HINT).strip()
+        return line
+
+    def left(self, width):
+        """That line short of its keys."""
+        return re.sub(f"({statusbar.MOVE}   )?{statusbar.HINT}$", "", self.line(width)).strip()
 
     def test_a_the_crew_is_cut_after_the_squares_and_the_cells_between_never_in_them(self):
         self.dress([(0, "moving"), (1, "moving")])
