@@ -9186,8 +9186,7 @@ def resume_dead_jobs(dry_run=False, log=print, now=None):
         try:
             job = jobs.read_job(job_dir)
             if (not job or not isinstance(job.get("tasks"), list)
-                    or jobs.reap_job(job_dir, job)
-                    or all(task.get("state") in jobs.JOB_TERMINAL for task in job["tasks"])):
+                    or jobs.reap_job(job_dir, job)):
                 continue
             admission = jobs.job_admission(job_dir, job, now=now)
             if not admission:
