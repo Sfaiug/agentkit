@@ -3600,8 +3600,8 @@ def seat_rulebook(session, new=None):
     project it is filed under as on that project's default branch: what its workers get, as
     its launch or the tick last fetched it (`orch.fetch_project`); an unnamed seat's
     instruction to name itself; and, last, where the conversations it moved from are
-    (`orch.handover`).  Each as its record says, or `new` -- a new seat's record, which it is
-    saved as once it opens (`orch.create`): one under its name is then the seat's before it."""
+    (`orch.handover`).  Each as its record says, or `new` -- a new or moved seat's record, which it
+    is saved as once it opens (`orch.create`): one under its name is then the seat's before it."""
     from . import gitcall     # here, not at the top: gitcall imports this module
     with look.one_look():     # its project and its builders as one read of its record found them
         record = session_records().get(session, {}) if new is None else new
@@ -3623,12 +3623,21 @@ def seat_rulebook(session, new=None):
     if handed and handed.is_file():
         # where, not what: a harness may take its rulebook as one argument, which Linux caps
         # at 128 KiB, and a conversation has no such bound
+        raw = [was["transcript"] for was in record.get("left", ())
+               if was.get("transcript") and Path(was["transcript"]).is_file()]
         body = (f"{body.rstrip()}\n\n# Where this seat's work stands\n\nThis seat moved to you "
-                "from another model under the same name. Its runs go on and report to you (`ak "
-                "run status`), and its plan is `ak plan`. What was said, oldest first, is in "
-                f"{handed}: read its end first; where that end follows a line `## What your owner "
-                "said`, it is all your owner's messages and answers: read it whole, then the rest "
-                "from its end.\n")
+                "from another model under the same name, and its runs report to you. What was "
+                "said, oldest first, with its open plan lines and runs at the move, is in "
+                f"{handed}: start from it, `ak plan` and `ak run status` only add what changed "
+                "since. Read its end first; where that end follows a line `## What your owner "
+                "said`, it is all your owner's messages and answers: read it whole, then go back "
+                "from there as far as the work needs.\n")
+        if raw:
+            # 22 Dec 2026: a seat moved off Codex took minutes to find the output of what it had
+            # already run, and ran part of it again
+            body += ("\nEach command run before the move is, with its output, in "
+                     f"{' and '.join(dict.fromkeys(raw))}: search there before you run or ask "
+                     "anything again.\n")
     return body
 
 

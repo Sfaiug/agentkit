@@ -383,7 +383,7 @@ def command_env(cmd):
 
 def fresh_command(cfg, name, seat=None, account=None, line=None, cwd=None, new=None):
     """(command, conversation) for a seat opening a conversation of its own, `new` the record a
-    new one is saved as once it opens (`write_rulebook`).
+    new or moved one is saved as once it opens (`write_rulebook`).
 
     The id is generated here, before anything starts, and handed to the adapter as one its
     harness has not opened yet, so the seat owns it from the moment it is launched.  A TUI that
@@ -5966,10 +5966,11 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                     if cut or not takes_line(new_harness):
                         line = opens_on
                 with for_seat(name):
-                    cmd = command(held, model, again, account=account, line=opens_on, cwd=cwd)
+                    cmd = command(held, model, again, account=account, line=opens_on, cwd=cwd,
+                                  rulebook=write_rulebook(name, {**record, **chosen}))
             else:
                 cmd, conversation = fresh_command(held, model, seat=name, account=account,
-                                                  line=line, cwd=cwd)
+                                                  line=line, cwd=cwd, new={**record, **chosen})
                 opens_on = line
             if resumed:
                 cmd = login_move(cmd, new_harness, record if kept else was, account, opens_on)
