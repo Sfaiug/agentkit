@@ -693,10 +693,16 @@ class SessionState(unittest.TestCase):
             return re.sub(r" · resets \w+ \d\d:\d\d", "", line).split()
         def dash(why):   # no reading is `—` and the words that say why (v5c)
             return ["ChatGPT", "—", *why.split()]
+        failed = {"meters": [meter(0)], "error": "failed"}
+        with patch.object(usage, "_resets", return_value={"resets": 0.0}), \
+                patch.object(config, "run_adapter", return_value=subprocess.CompletedProcess(
+                    [], 0, json.dumps(failed))), \
+                patch.object(usage.worker, "auth_ok", return_value=(True, "")) as auth:
+            self.assertEqual(row(usage._probe(self.cfg, "openai", self.now)), dash("not reached"))
+            auth.assert_called_once_with("codex", account=None, provider="openai")
         for data, rc, expected in (({"meters": [meter(0)]}, 1, dash("not reached")),
                                    ({"meters": [meter(100)]}, 1, dash("not reached")),
-                                   # a meter read beside an error keeps its bar
-                                   ({"meters": [meter(0)], "error": "failed"}, 0,
+                                   ({"meters": [meter(0), meter(None)]}, 0,
                                     ["ChatGPT", "100%", "left"]),
                                    ({}, 0, dash("no reading yet")),
                                    ({"meters": []}, 0, dash("no reading yet")),
