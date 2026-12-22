@@ -664,21 +664,23 @@ def fails(tree, cmd, env):
 _TEST_PATH = r"\w[\w.-]*(?:/\w[\w.-]*)+"
 NAMED_TEST = re.compile(rf"test +-[ef] +({_TEST_PATH})(?: +&& +.+)?|\w[\w.+-]* +({_TEST_PATH})",
                         re.ASCII)
-# of those, the ones that fail for certain without that path: another tool may do without it (a
-# target `make` builds, a name `node` completes), and so may what follows a guard but by `&&`
-NEEDS_TEST = re.compile(r"(?:python3|test +-[ef]) [^;|&]+(?:&&[^;|&]+)*")
+# a check that fails for certain without the test it starts on: another tool may do without it (a
+# target `make` builds, a name `node` completes), as may a line that goes on but by `&&`, a guard
+# with an `-o`, or an interpreter whose own words can write the file (`>`, `$(...)`)
+NEEDS_TEST = re.compile(rf"(?:test +-[ef] +({_TEST_PATH})|(?:python3|bash|sh) +({_TEST_PATH})"
+                        r"(?: [^;|&<>$]*)?)(?: *&&[^;|&]+)*", re.ASCII)
 # fixed words: what the check named was seen only as missing, never as new
 NEW_TEST = ("This check's checkout lacked its test path. If the test is new, consider ak plan "
             "check with a temporary behavior probe, or extend existing coverage. Keep all "
             "required protection.")
 
 
-def lacks(tree, check):
+def lacks(tree, check, shape=NAMED_TEST):
     """Whether the checkout `tree`, as it is (sparse or whole), lacks the test `check` names
-    (`NAMED_TEST`, `prompts.test_named`), by lstat from its top down: a missing step lacks
+    (`shape`, `prompts.test_named`), by lstat from its top down: a missing step lacks
     it; a link, a parent that is no directory or a step nothing can look at leaves it unknown."""
     from . import prompts       # here, not at the top: it imports this module
-    found = NAMED_TEST.fullmatch(check)
+    found = shape.fullmatch(check)
     if not (found and prompts.test_named(path := found[1] or found[2])):
         return False
     at = tree
@@ -978,8 +980,7 @@ def _verify_held(name):
                                 # looked for once: a plan of 42 lines whose tests were still to be
                                 # written took 42 checkouts, over a minute a listing (22 Dec 2026)
                                 lacking = lacking or {line for line, other in group.items()
-                                                      if NEEDS_TEST.fullmatch(other["check"])
-                                                      and lacks(tree, other["check"])}
+                                                      if lacks(tree, other["check"], NEEDS_TEST)}
                                 passed = (bare not in lacking
                                           and not fails(tree, found["check"], env))
                 except config.Error:

@@ -71,8 +71,9 @@ class PlanTicks(unittest.TestCase):
         setting = "git", "config", "--global", "trace2.normalTarget"
         self.assertEqual(self.home.run(*setting, str(trace)).code, 0)
         self.addCleanup(self.home.run, *setting, "0")
-        parts = [self.line(" ", f"part {n} works · check: `python3 tests/test_part_{n}.py`")
-                 for n in range(4)]
+        parts = [self.line(" ", f"part {n} works · check: `{check}`") for n, check in enumerate((
+            "python3 tests/test_a.py", "python3 tests/test_b.py Part.test_it",
+            "bash tests/test_c.sh && true", "test -f tests/test_d.py && ./run tests/test_d.py"))]
         _, stored = self.listed(*parts[:2], self.line(" ", FOLLOW_UP), *parts[2:])
         self.assertEqual(stored, [*parts[:2], self.line("x", FOLLOW_UP, f" · {self.done}"),
                                   *parts[2:]])
@@ -81,7 +82,9 @@ class PlanTicks(unittest.TestCase):
 
     def test_a_check_that_passes_without_the_test_it_names_is_ticked(self):
         lines = [f"the target is built · check: `{check}`" for check in
-                 ("true tests/test_new", "test -f tests/test_new && false || true")]
+                 ("true tests/test_new", "test -f tests/test_new && false || true",
+                  "test -f tests/test_new -o -f fixed.txt",
+                  "sh tests/test_new $(install -D /dev/null tests/test_new)")]
         _, stored = self.listed(*(self.line(" ", line) for line in lines))
         self.assertEqual(stored, [self.line("x", line, f" · {self.done}") for line in lines])
 
