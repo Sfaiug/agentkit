@@ -356,6 +356,9 @@ terminal = "turn.failed"
 # one's `• stream error: ...`): a seat's `Goal stalled` names no failure of its own, and reads the
 # line above it only when drawn so; a last line behind another mark, as its answer's `• `, names none.
 error_marks = ["■ ", "• stream error: "]
+# The kind Codex types on a turn its provider's safety check refused (`codex_error_info`), never
+# its words, which came three ways in two days (19-21 Dec 2026): `Harness.safety_paused` reads it.
+safety_kinds = ["cyber_policy"]
 
 # Codex in goal mode resumes its goal rather than the turn.
 [resume]

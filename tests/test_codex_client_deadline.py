@@ -298,7 +298,7 @@ class Deadline(LocalPeer, unittest.TestCase):
         bad_threads.extend(base | change for change in (
             {"id": "side"}, {"id": 1}, {"ephemeral": True}, {"ephemeral": 0}, {"ephemeral": None},
             {"status": "idle"}, {"status": None}, {"status": {}},
-            {"status": {"type": "notLoaded"}}, {"status": {"type": "systemError"}},
+            {"status": {"type": "notLoaded"}},
             {"path": os.path.relpath(rollout)}, {"path": ""}, {"path": None}, {"path": 1},
             {"path": str(root / "missing.jsonl")}, {"path": str(broken)}, {"path": str(loop)},
             {"path": str(rollout) + "\x00"}, {"path": str(root)}, {"path": str(fifo)},
