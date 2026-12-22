@@ -1797,12 +1797,12 @@ _GETVERSION = (2 << 30) | (struct.calcsize("l") << 16) | (ord("v") << 8) | 1
 
 
 def _stat_id(info, fd=None):
-    # Generation number survives same-tick inode reuse on Linux filesystems; ctime backs it up.
+    # Generation survives same-tick reuse without tripping on dir writes; ctime backs it up.
     gen = None
     if fd is not None and sys.platform == "linux":
         with suppress(OSError):
             gen = fcntl.ioctl(fd, _GETVERSION, bytes(struct.calcsize("l")))
-    return (info.st_dev, info.st_ino, info.st_ctime_ns, gen)
+    return (info.st_dev, info.st_ino, gen, None if gen is not None else info.st_ctime_ns)
 
 
 def _dir_identity(path):

@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import config, gitcall, land, record, verification_checkout
+from agentkit import config, gitcall, land, record, retention, verification_checkout
 
 # a carriage return, which text folds into a newline; a byte that is not UTF-8; and UTF-8, which
 # an ASCII filesystem encoding spells otherwise
@@ -333,15 +333,14 @@ class RepositoryPathBytes(unittest.TestCase):
 
     def test_verification_checkout_refuses_replaced_and_conflicting_sources(self):
         env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        git = lambda *a, **k: subprocess.run(["git", "-C", str(repo), *a], cwd=self.root, env=env, check=True, capture_output=True, text=True, **k).stdout.strip()
         config.TMP.mkdir(parents=True, exist_ok=True)
         repo, link = self.repository(b"acme\nproof")
         other, _ = self.repository(b"other")
-        head = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], cwd=self.root, env=env, text=True).strip()
+        head, own = git("rev-parse", "HEAD"), retention.git_directory(link)
         alias, sym = self.root / "alias", self.root / "sym"
-        alias.symlink_to(link)
-        shutil.copytree(repo, sym)
-        (sym / ".git").rename(self.root / "sym-store")
-        (sym / ".git").symlink_to("../sym-store")
+        alias.symlink_to(link); shutil.copytree(repo, sym)
+        (sym / ".git").rename(self.root / "sym-store"); (sym / ".git").symlink_to("../sym-store")
         class Box(os.PathLike):
             __fspath__ = lambda _self: str(link)
         with patch.dict(os.environ, GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other)):
@@ -349,29 +348,33 @@ class RepositoryPathBytes(unittest.TestCase):
                 with verification_checkout.opened(target, head, "origin/main") as wd:
                     self.assertTrue(wd and wd.resolve().is_relative_to(config.TMP.resolve()))
                 self.assertEqual(list(config.TMP.iterdir()), [])
-        with patch.object(gitcall, "checkout_layout", side_effect=AssertionError):
-            with verification_checkout.opened(sym, head, "origin/main") as wd:
+        with patch.object(gitcall, "checkout_layout", side_effect=AssertionError), verification_checkout.opened(sym, head, "origin/main") as wd:
+            self.assertEqual((wd, list(config.TMP.iterdir())), (None, []))
+        real_common, real_ids, real_layout = retention.common_directory, verification_checkout._repository_ids, gitcall.checkout_layout
+        for path in (link / ".git", own / "commondir"):
+            saved = self.root / "saved-link"
+            with patch.object(retention, "common_directory", side_effect=lambda c, p=path: (v := real_common(c), p.rename(saved), p.symlink_to(saved))[0]), \
+                    verification_checkout.opened(link, head, "origin/main") as wd:
                 self.assertEqual((wd, list(config.TMP.iterdir())), (None, []))
-        real_ids, real_layout = verification_checkout._repository_ids, gitcall.checkout_layout
-        def replace_refs(*args, **kw):
-            value = real_ids(*args, **kw)
-            self.assertTrue(value)
-            (path := repo / ".git/refs").rename(saved := self.root / "previous-refs")
-            shutil.copytree(saved, path)
-            return value
-        with patch.object(verification_checkout, "_repository_ids", side_effect=replace_refs):
-            with verification_checkout.opened(link, head, "origin/main") as wd:
-                self.assertEqual((wd, list(config.TMP.iterdir())), (None, []))
+            path.unlink(); saved.rename(path)
+        def during(work):
+            with patch.object(verification_checkout, "_repository_ids", side_effect=lambda *a, **k: (v := real_ids(*a, **k), work())[0]), \
+                    verification_checkout.opened(link, head, "origin/main") as wd:
+                return wd is not None, list(config.TMP.iterdir())
+        if real_layout(link)[3][0][2] is not None:
+            for work in (lambda: [git("hash-object", "-w", "--stdin", input=f"blob {n}") for n in range(20)],
+                         lambda: (git("branch", "acme-tmp"), git("branch", "-D", "acme-tmp"))):
+                self.assertEqual(during(work)[0], True)
+            self.assertEqual(list(config.TMP.iterdir()), [])
+        self.assertEqual(during(lambda: ((p := repo / ".git/refs").rename(s := self.root / "previous-refs"), shutil.copytree(s, p))), (False, []))
         snap, other_snap = real_layout(link), real_layout(other)
         for outcomes in ([None], [other_snap], [snap, None], [snap, other_snap]):
-            with patch.object(gitcall, "checkout_layout", side_effect=outcomes):
-                with verification_checkout.opened(link, head, "origin/main") as wd:
-                    self.assertEqual((wd, list(config.TMP.iterdir())), (None, []))
+            with patch.object(gitcall, "checkout_layout", side_effect=outcomes), verification_checkout.opened(link, head, "origin/main") as wd:
+                self.assertEqual((wd, list(config.TMP.iterdir())), (None, []))
         for exc in (record.StopRequested("stopped"), gitcall.Stopped("stopped")):
             for outcomes in ([exc], [snap, exc]):
-                with patch.object(gitcall, "checkout_layout", side_effect=outcomes):
-                    with self.assertRaises(type(exc)), verification_checkout.opened(link, head, "origin/main"):
-                        pass
+                with patch.object(gitcall, "checkout_layout", side_effect=outcomes), self.assertRaises(type(exc)), verification_checkout.opened(link, head, "origin/main"):
+                    pass
                 self.assertEqual(list(config.TMP.iterdir()), [])
 
 

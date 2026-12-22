@@ -81,9 +81,12 @@ def _prepare(stack, repo, commit, target, source, paths):
         if not local_objects._valid_head(own / "HEAD") or not (common / "refs").is_dir():
             return None
         objects = retention.resolved_directory(common / "objects")
-        before = gitcall.checkout_layout(checkout)
-        if (not before or before[:3] != (checkout, own, common)
-                or before[3][3] != objects or before[4][0][0] == "link"):
+        if not (before := gitcall.checkout_layout(checkout)):
+            return None
+        dot, _, common_in = before[4]
+        if (before[:3] != (checkout, own, common) or before[3][3] != objects
+                or dot[0] == "link" or (dot[0] == "file" and dot[1][0][:2] != dot[1][1][:2])
+                or (common_in is not None and common_in[0][:2] != common_in[1][:2])):
             return None
         folder = Path(stack.enter_context(record.scratch(config.TMP)))
         stack.callback(_clear, folder)
