@@ -113,8 +113,8 @@ class ChosenNotRepeated(unittest.TestCase):
         self.assertEqual([s["verdict"] for s in state["round_summaries"]], ["PASS"])
         self.assertEqual(self.notes["green"], ["review", CHOSEN, "review", "suite whole"])
         self.assertEqual(self.checks(run_dir, "chosen"), [(0,)])
-        self.assertNotIn("$ python3 suite.py", (run_dir / "round-1/donewhen.log").read_text())
-        self.assertIn("not running again", (run_dir / "log.txt").read_text())
+        self.assertNotIn("$ python3 suite.py", taskfile.log_text(run_dir / "round-1/donewhen.log"))
+        self.assertIn("not running again", taskfile.log_text(run_dir / "log.txt"))
 
     def test_stopped_after_red_chosen_tests_runs_them_again_on_resume(self):
         first, before = self.stopped["red"]

@@ -16,6 +16,7 @@ A run is found by listing HOME/.agentkit/runs, never by reading what ak printed.
         run = taskfile.only_run(home)
 """
 
+import gzip
 import re
 
 GOAL = "Nothing: the fake adapters do the work."
@@ -60,3 +61,12 @@ def only_run(home):
     found = runs(home)
     assert len(found) == 1, f"one run expected, found {[path.name for path in found]}"
     return found[0]
+
+
+def log_text(path):
+    """The next start on a full disk can already have compressed a merged run's log."""
+    try:
+        return path.read_text()
+    except FileNotFoundError:
+        with gzip.open(path.with_name(path.name + ".gz"), "rt") as source:
+            return source.read()

@@ -98,7 +98,7 @@ class AJobsRunContinuesOnContinueWithMarks(unittest.TestCase):
         self.assertEqual(state["continued"], {"workers": ["acme-one"]})
         self.assertEqual(workspaces(self.fakes["codex"]), [worktree])
         self.assertIn("workers continue with acme-two: none of acme-one can run now",
-                      (self.directory / "log.txt").read_text())
+                      taskfile.log_text(self.directory / "log.txt"))
 
     def test_with_neither_able_to_run_the_task_waits_its_run_kept(self):
         self.assertEqual((self.waiting["state"], self.waiting["run_id"]),
@@ -116,7 +116,7 @@ class AJobsRunContinuesOnContinueWithMarks(unittest.TestCase):
         self.assertEqual(workspaces(self.fakes["claude"])[:2], [state["worktree"]] * 2)
         self.assertEqual(len(workspaces(self.fakes["codex"])), 1)
         self.assertIn("workers go back to acme-one: one of them can run again",
-                      (self.directory / "log.txt").read_text())
+                      taskfile.log_text(self.directory / "log.txt"))
 
 
 if __name__ == "__main__":
