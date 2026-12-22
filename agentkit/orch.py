@@ -1703,8 +1703,15 @@ def seated(socket, sessions, finding=None):
 
 # A path is any bytes but NUL.  tmux prints them as they are, or some (3.5a) as `\r` and `\351`
 # but a backslash, a tab and a newline as they are; and text output reads a CR as a newline.
-# Those four escaped too, a session's path comes back in its row, byte for byte.
-SESSION_PATH = "#{s/\\\\/\\\\\\\\/;s/\t/\\\\t/;s/\n/\\\\n/;s/\r/\\\\r/:session_path}"
+# Those four escaped too, a path comes back in its row, byte for byte (`printed_path`).
+SESSION_PATH, PANE_PATH = (f"#{{s/\\\\/\\\\\\\\/;s/\t/\\\\t/;s/\n/\\\\n/;s/\r/\\\\r/:{path}}}"
+                           for path in ("session_path", "pane_current_path"))
+
+
+def printed_path(text):
+    """The path tmux printed so: back to its bytes as read (UTF-8), then as this process names one."""
+    return os.fsdecode(text.encode(errors="surrogateescape").decode("unicode_escape")
+                       .encode("latin-1"))
 
 
 def server_sessions(socket, marked_only, legacy, finding=None):
@@ -1727,10 +1734,7 @@ def server_sessions(socket, marked_only, legacy, finding=None):
             created = int(created)
         except ValueError:
             created = int(time.time())
-        # back to tmux's bytes as they were read (UTF-8), then a path as this process names one
-        path = os.fsdecode(path.encode(errors="surrogateescape").decode("unicode_escape")
-                           .encode("latin-1"))
-        found.append({"name": name, "path": path, "created": created,
+        found.append({"name": name, "path": printed_path(path), "created": created,
                       "attached": attached not in ("", "0"), "exited": False,
                       "legacy": legacy, "resumable": False, "id": sid})
         listed[name] = (sid, mark)
@@ -2835,10 +2839,18 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
     ran_in = Path(record.get("cwd") or (session or {}).get("path") or "")
     if detached and (not record.get("cwd") or not ran_in.is_dir()):
         raise config.Error(f"{name}: recorded directory is unavailable: {ran_in}")
-    cwd = ran_in if ran_in.is_dir() else seat_cwd()
-    held = config.at_efforts(cfg, record)      # at the seat's own efforts
     guarded = _removed_login_move(cfg, record, selection, session, provider, harness,
                                   account, recorded, still)
+    unrecorded = guarded and not record.get("cwd")
+    if unrecorded:
+        # tmux's session path is where the seat started; its pane may have been respawned elsewhere
+        server = seat_socket(session)
+        pane = harness_pane(name, server)
+        ran_in = pane and pane_folder(pane, server)
+        if not ran_in:
+            raise Kept(f"{name}: tmux names no directory its harness is in; kept")
+    cwd = ran_in if ran_in.is_dir() else seat_cwd()
+    held = config.at_efforts(cfg, record)      # at the seat's own efforts
 
     def opened_on(login):
         with for_seat(name):
@@ -2877,6 +2889,8 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
                 if not caller_still(pane):
                     return False
                 try:
+                    if unrecorded and pane_folder(pane, server) != ran_in:
+                        return False
                     ok = opened_on(target) if resumed else not (opened_on(source) or opened_on(target))
                     return ok and (same_history is None or same_history(resumed))
                 except Exception:
@@ -3243,6 +3257,14 @@ def harness_pane(name, server):
         return pane
     rc, pane = tmux_out("display-message", "-p", "-t", f"={name}:", "#{pane_id}", socket=server)
     return pane if rc == 0 and re.fullmatch(r"%[0-9]+", pane) else None
+
+
+def pane_folder(pane, server):
+    """The folder that pane's process is in now, or None where tmux names none still there."""
+    rc, out = tmux_out("display-message", "-p", "-t", pane, f"{PANE_PATH}\t.", socket=server,
+                       utf8=True, errors="surrogateescape")
+    folder = printed_path(out.partition("\t.")[0]) if rc == 0 else ""
+    return Path(folder) if os.path.isabs(folder) and os.path.isdir(folder) else None
 
 
 _TMUX_ESCAPES = {
