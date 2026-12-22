@@ -41,7 +41,7 @@ import sys
 import threading
 import time
 import urllib.error
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -600,28 +600,33 @@ def _answered_kept(name, replies, at, renewed, renewed_at, *, after=None):
     return found
 
 
-def _prune_delivered(session, removed, still, *, recheck=False):
-    """Forget carried delivery ids `_answered_kept` removed unless still pending or noticed."""
-    try:
+def _prune_delivered(session, removed, still=None, *, recheck=False):
+    """Forget answered delivery ids unless still pending or noticed."""
+    with suppress(OSError, ValueError, RecursionError, config.Error), ExitStack() as locks:
         card = _card_read(session) if removed else {}
         delivered = card.get("delivered_question_ids")
         if not isinstance(delivered, list) or not any(isinstance(q, str) and q in removed for q in delivered):
             return False
-        if recheck and still:
+        if still is None or (recheck and still):
             from . import watch
+            if still is None:
+                # The notice is already written. A replay can't retry this answer.
+                try:
+                    locks.enter_context(watch.seat_lock(session))
+                except OSError:
+                    locks.enter_context(watch.seat_lock(session))
             seat = config._read_json(config.seat_state_path(session))
             bare = lambda q: {k: v for k, v in q.items() if k != "ended"}
             current = [bare(q) for q in watch.questions_kept(seat.get("unasked") if isinstance(seat, dict) else None)]
-            still = [q for q in still if bare(q) in current]
-        open_ids = ({q["id"] for q in still}
+            still = current if still is None else [q for q in still if bare(q) in current]
+        open_ids = ({q["id"] for q in still if isinstance(q["id"], str)}
                     | set(notice_question_ids(config._read_json(config.notify_path(session), shared=True))))
         kept = [q for q in delivered if not (isinstance(q, str) and q in removed - open_ids)]
         if kept != delivered:
             _card_write(session, {**card, "delivered_question_ids": kept} if kept
                         else {k: v for k, v in card.items() if k != "delivered_question_ids"})
         return bool(removed & open_ids)
-    except (OSError, ValueError, RecursionError, config.Error):
-        return False
+    return False
 
 
 def answered(session, at, typed=None, replies=None):
@@ -663,10 +668,19 @@ def answered(session, at, typed=None, replies=None):
             return
         if previous and previous.get("watcher") is True:
             return
+        notice_ids = set()
+
+        def record_answer():
+            record(session, previous["kind"], previous["text"],
+                   **{k: v for k, v in previous.items() if k not in ("session", "kind", "text")})
+            if notice_ids:
+                _prune_delivered(session, notice_ids)
+
         if replies is not None and previous:
             matched = card_answered(previous, replies, reply_at, renewed, again(took), renewed_at)
             if not matched:
                 return partial
+            notice_ids = set(notice_question_ids(previous))
             remaining = [q for q in questions(previous) if q not in matched]
             if remaining:
                 matched_keys = {question_key(q) for q in matched}
@@ -677,8 +691,7 @@ def answered(session, at, typed=None, replies=None):
                     if field in previous:
                         previous[field] = {k: v for k, v in (previous.get(field) or {}).items()
                                            if k not in matched_keys}
-                record(session, previous["kind"], previous["text"],
-                       **{k: v for k, v in previous.items() if k not in ("session", "kind", "text")})
+                record_answer()
                 return True
         if replies is not None and typed is not None and not previous:
             return partial      # a reply read again from the conversation: its question is gone
@@ -696,8 +709,7 @@ def answered(session, at, typed=None, replies=None):
         if at > card.get("since", math.inf) and not _queue_card_open(session, card):
             _retire(card)
         waited(session, previous, at)
-        record(session, previous["kind"], previous["text"],
-               **{k: v for k, v in previous.items() if k not in ("session", "kind", "text")})
+        record_answer()
     watch.forget(session, acknowledge=False)    # after the notice lock: forget takes the state lock
     return True
 
