@@ -4302,8 +4302,8 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     """
     from . import status as status_mod    # status imports run, which imports this module
     from . import plan as plan_mod
-    # Runs it could not read are no evidence of an empty seat: `work_live` and `done_unprompted`
-    # never decide on them.
+    # Runs it could not read are no evidence of an empty seat: `work_live`, `done_unprompted` and
+    # the word `done` never decide on them.
     unread = mine is None and records is None
     if records is None and (mine is None or index is None):
         for _ in range(2):      # a scan that failed may read on a second try
@@ -4581,6 +4581,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # A wait alert can ask for its seat to be reopened (4) or speak for itself (5).
     source = ({"wait_origin": last["wait_origin"]}
               if card and last and last.get("watcher") and last.get("wait_origin") else {})
+    finished = None if unread else plan_mod.finished(name)
     # 4. nobody is in it: its number is the way back into the conversation.  A seat the
     # owner closed is `idle`: he ended it, so nothing in it is his to unblock, and a hand-back
     # waiting on it waits for him to want it back; one that went on its own is the owner's
@@ -4614,7 +4615,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         reason = closed(f"session closed: press {where} to reopen")
         if owes_work(name, mine, index, at):
             return {"word": "needs you", "since": None, "reason": reason, **source}
-        if not plan_mod.finished(name):
+        if not finished:
             return {"word": "idle", "since": None, "reason": reason}
     # 5. at its prompt with nothing running: a watcher's alert, a question on its screen, or
     # nothing at all
@@ -4643,7 +4644,6 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             return {"word": "working", "since": found.get("began"),
                     "reason": f"going back to its open work: {line}"}
         return {"word": "needs you", "since": found.get("began"), "reason": owed}
-    finished = plan_mod.finished(name)
     if finished:
         # a run still undecided waits on him: the stop hook's third stop stands on it
         if index is None:
