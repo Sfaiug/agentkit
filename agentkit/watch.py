@@ -3112,7 +3112,7 @@ def wait_mark(name, wait, *, expected_typed=None, **marks):
                 return False
             if offer:
                 if (not current.get("over") or current.get("told") is not None
-                        or typed is not None or data.get("closed_by_owner")
+                        or typed != expected_typed or data.get("closed_by_owner")
                         or data.get("unasked") or notify.may_ask(name)):
                     return False
                 # held through the write: a question its hook hears meanwhile comes after it
@@ -4879,10 +4879,10 @@ def wait_fact(wait):
 def tell_wait(session, name, wait, log, cfg):
     """The end of that wait into its live seat, at its quiet prompt, once (`told`), unless the
     seat clears or replaces the wait first."""
-    kept = None
+    kept = wait.get("typed")
 
     def receipt(mark):
-        # a queued line's mark is taken back only by its name (`wait_mark`)
+        # a mark standing is replaced or taken back only by its name (`wait_mark`)
         nonlocal kept
         if done := wait_mark(name, wait, expected_typed=kept, typed=mark):
             kept = mark
