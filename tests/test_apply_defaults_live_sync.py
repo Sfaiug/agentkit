@@ -158,6 +158,32 @@ class ApplyLive(Sandbox):
         updated = config.session_records()["alpha"]
         self.assertEqual((updated["workers"], updated["reviewers"]), (["sonnet"], ["fable"]))
 
+    def test_worker_identity_changed(self):
+        lead, builder, reviewer, other = menu.config_models(self.cfg)[:4]
+        self.cfg["defaults"].update(orchestrator=lead, workers=[builder], reviewers=[reviewer])
+        config.save(self.cfg, self.cfg["defaults"])
+        self.closed.update(("beta", "gamma"))
+        path = config.session_path("alpha")
+        before = path.read_bytes()
+
+        def meanwhile(name, **entry):
+            def change():
+                self.assertEqual(path.read_bytes(), before)
+                cfg = config.load()
+                cfg["models"][name].update(entry)
+                config.save(cfg)
+            return change
+        held = self.cfg["models"][reviewer]
+        drawn, said, _ = self.apply(
+            (meanwhile(builder, model="acme-other"), "enter"),
+            (meanwhile(reviewer, provider=next(name for name in self.cfg["providers"]
+                                               if name != held["provider"])), "enter"),
+            (meanwhile(other, model="acme-outside"), "enter"))    # no session is given this one
+        updated = config.session_records()["alpha"]
+        self.assertEqual((len(drawn), said, updated["workers"], updated["reviewers"]),
+                         (3, {}, [builder], [reviewer]))
+        self.switch.assert_not_called()
+
     def test_an_unticked_seat_stays_so_renamed_and_one_made_under_its_name_is_ticked(self):
         def meanwhile():
             config.rename_session("alpha", "omega")
