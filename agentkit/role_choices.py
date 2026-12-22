@@ -105,10 +105,7 @@ def marked(cfg, record, role):
     return out
 
 
-def _check_new(cfg, marks, role, name, levels, prior, path):
-    offered = config.offered(cfg)
-    if name not in (offered if role == "orchestrator" else set(offered) & set(names(marks, role))):
-        raise config.Error(f"{path} needs a configured model marked for that role")
+def _check_efforts(cfg, name, levels, prior, path):
     if added := [word for word in levels if word not in prior]:
         # words accepted once stay accepted when a later listing drops them
         entry = config.launch_model(cfg, name)
@@ -125,10 +122,11 @@ def has_choices(record):
 
 
 def _bindings(cfg):
-    bindings = {}
+    """Keep unresolved names so an unchanged broken entry is distinct from an addition."""
     if not all(isinstance(cfg.get(key), dict) for key in ("models", "providers")):
-        return bindings
-    for name in config.offered(cfg):
+        return {}
+    bindings = dict.fromkeys(config.offered(cfg))
+    for name in bindings:
         try:
             entry = config.model(cfg, name)
         except config.Error:
@@ -137,12 +135,6 @@ def _bindings(cfg):
         if isinstance(entry["model"], str):
             bindings[name] = entry["provider"], entry["harness"], config.model_id(entry)
     return bindings
-
-
-def _same(source, cfg):
-    """Keys that still run the same model."""
-    old = _bindings(source)
-    return {name for name, binding in _bindings(cfg).items() if old.get(name) == binding}
 
 
 def checked(record, where, cfg=None, *, marks=None, previous=None, prior_record=None,
@@ -159,8 +151,14 @@ def checked(record, where, cfg=None, *, marks=None, previous=None, prior_record=
     if not isinstance(table, dict):
         raise config.Error(f"{where} must be a table of roles")
     marks = record if marks is None else marks
-    offered = set(config.offered(cfg)) if cfg is not None else set()
-    source, same = (cfg, offered) if prior_cfg is None else (prior_cfg, _same(prior_cfg, cfg))
+    if prior_cfg is None:
+        offered = same = set(config.offered(cfg)) if cfg is not None else set()
+        replaced = set()
+    else:
+        old, new = _bindings(prior_cfg), _bindings(cfg)
+        offered = new.keys()
+        same = {name for name, binding in new.items() if binding is not None and old.get(name) == binding}
+        replaced = {name for name in new if name not in old or old[name] != new[name]}
     inherited = previous is None and prior_cfg is not None
     if inherited:
         previous = prior_cfg.get("defaults")
@@ -170,20 +168,22 @@ def checked(record, where, cfg=None, *, marks=None, previous=None, prior_record=
         if not isinstance(choices, dict):
             raise config.Error(f"{where}.{role} must be a table of models")
         raw_prior = _table(previous, role)
-        # A removed model's choices can stay dormant in the file. Reusing its name checks them anew.
-        prior = {name: levels for name, levels in raw_prior.items()
-                 if _valid(levels) and (name in same or (not inherited and name not in offered))}
-        shown = marked(source, prior_record, role) if prior_record is not None else {}
+        shown = marked(prior_cfg or cfg, prior_record, role) if prior_record is not None else {}
         for name, levels in choices.items():
             path = f"{where}.{role}.{name}"
             if not _valid(levels):
                 raise config.Error(f"{path} must list distinct nonblank efforts")
-            if cfg is not None and (role in explicit or levels != prior.get(name)):
-                accepted = prior.get(name, ())
-                if not accepted and name not in raw_prior and name in same:
-                    accepted = shown.get(name, ())
-                _check_new(cfg, marks, role, name, levels, accepted, path)
             kept.setdefault(role, {})[name] = list(levels)
+            if cfg is None:
+                continue
+            if role in explicit or levels != raw_prior.get(name) or (inherited and name not in same):
+                if name not in offered or (role != "orchestrator" and name not in names(marks, role)):
+                    raise config.Error(f"{path} needs a configured model marked for that role")
+            elif name not in replaced:
+                continue
+            # A replacement must support even a dormant pair, but need not be marked for it.
+            accepted = raw_prior.get(name, shown.get(name))
+            _check_efforts(cfg, name, levels, accepted if name in same and _valid(accepted) else (), path)
     return {**record, FIELD: kept} if kept else record
 
 
