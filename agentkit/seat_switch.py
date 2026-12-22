@@ -33,7 +33,8 @@ def detach_cleanup():
 
 
 def bindings():
-    """Repeatable prefix Up/Down bindings for `orch.server_conf`.
+    """Repeatable prefix Up/Down bindings for `orch.server_conf`, then the hint naming them on
+    every seat's bar (`statusbar.moves`).
 
     Running `switch-client` from an external process resets tmux's key table to `root`, ending
     `bind-key -r` repeat mode after the first step.  Instead, `if-shell` queues each keypress on
@@ -53,11 +54,13 @@ def bindings():
               f"{{ run-shell -C {tmux_word(do_switch)} }} "
               f"{{ set-option -squ {opt} }}")
     switch = tmux_word("run-shell -C " + tmux_word(middle))
+    from . import statusbar   # here, not at the top: a keypress never needs it
     return "".join(
         f"bind-key -r {key} if-shell "
         + tmux_word(f"{orch.tmux_text(ak)} {name} #{{q:session_id}} #{{q:client_name}} #{{client_pid}} >/dev/null 2>&1")
         + f" {switch}\n"
-        for key, name, _ in STEPS)
+        for key, name, _ in STEPS) + "".join(
+        f"set -g {option} {tmux_word(hint)}\n" for option, hint in statusbar.moves().items())
 
 
 def neighbor(ordered, current_id, step):

@@ -22,7 +22,7 @@ from fixtures.akterm import Terminal
 from test_key_menu_open_line import opened
 
 OPENS = 60      # the first draw looks at every seat, which a loaded host makes slow
-KEY = "Ctrl-b ↑↓  sessions   Ctrl-b m  menu"
+KEY = "Ctrl-b m  menu"
 CREW = "build: Opus 5.5 medium, Fable 5.1 low   review: Fable 5.1 low, Opus 5.5 low, Haiku 4.5"
 
 
