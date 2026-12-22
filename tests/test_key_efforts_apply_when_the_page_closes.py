@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 
 SEAT = "acme-fix"
 KEYS = "  ↑↓←→ move   esc back"
@@ -44,15 +44,14 @@ class EffortsApplyWhenThePageCloses(unittest.TestCase):
         self.seat = Seat(home, SEAT, model="opus", record={
             "reviewers": ["opus"], "efforts": {"opus": {"effort": "xhigh"}}})
         self.path = home.path / ".agentkit" / "state" / f"session-{SEAT}.json"
-        self.term = Terminal(home, "attach", "--overlay", size=(100, 30),
-                             env={"NO_COLOR": "1", "AGENTKIT_SESSION": SEAT, **OFFLINE})
-        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", self.term.pane, "sleep 86400",
-                        server=SERVER)
-        self.term.wait("esc leave")
-        self.opened()
+        self.term = models_page(self, home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
+        self.shown()
 
     def opened(self, *when):
         self.term.keys("c")
+        self.shown(*when)
+
+    def shown(self, *when):
         self.term.wait(lambda screen: KEYS in screen and "› Opus 5.5" in screen
                        and all(drawn(screen)[role] == word for role, word in when))
 

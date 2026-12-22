@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 
 MODELS = {"opus": {},
           "haiku": {"harness": "claude", "model": "claude-haiku-4-5", "effort": "none"}}
@@ -38,12 +38,7 @@ class WordWithNoBar(unittest.TestCase):
 
     def open_c(self, seat, record, size=(100, 30)):
         Seat(self.home, seat, record=record)
-        term = Terminal(self.home, "attach", "--overlay", size=size,
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": seat})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane,
-                        "sleep 86400", server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, self.home, seat, size=size, env={"NO_COLOR": "1"})
         opened = term.wait(lambda screen: "esc back" in screen and "Haiku 4.5" in screen)
         return term, opened
 

@@ -1,6 +1,6 @@
 import contextlib, json, sqlite3, unittest
 
-from fixtures import akbin, akconfig, akseat, fakeadapter
+from fixtures import akbin, akconfig, akseat, akterm, fakeadapter
 import test_key_a_handover_ends_on_what_its_owner_said as owner
 import test_key_effort_and_apply_switch_in_place as switch
 from test_key_card_answers_antigravity import PICKED, STEPS, card, nested, number
@@ -28,7 +28,7 @@ def steps(events):
 @unittest.skipUnless(akbin.REAL_TMUX, "no tmux installed")
 class ACutAntigravityTurnsHandoverHoldsWhatItDid(unittest.TestCase):
     ends_on = owner.AHandoverEndsOnWhatItsOwnerSaid.ends_on
-    terminal, record = switch.SwitchInPlace.terminal, switch.SwitchInPlace.record
+    record = switch.SwitchInPlace.record
 
     def moved(self, *events, prior=()):
         self.home = home = self.enterContext(akbin.Home())
@@ -40,9 +40,8 @@ class ACutAntigravityTurnsHandoverHoldsWhatItDid(unittest.TestCase):
             db.execute(STEPS)
             db.executemany("INSERT INTO steps VALUES (NULL, ?, 3, ?, ?)", [*prior, *steps(events)])
 
-        term = self.terminal("attach", "--overlay", AGENTKIT_SESSION=seat.name)
-        term.wait("esc leave")
-        term.keys("c", "Down", "Space")
+        term = akterm.models_page(self, home, seat.name, env={"NO_COLOR": "1", **switch.OFFLINE})
+        term.keys("Down", "Space")
         term.wait("  × Restart")
         term.keys("Down", "Enter")
         term.wait(lambda screen: "esc back" in screen and self.record(seat.name)["orchestrator"] == "opus")

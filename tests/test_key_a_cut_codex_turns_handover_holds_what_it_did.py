@@ -5,7 +5,7 @@ import json, time, unittest, uuid
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 from fixtures.hookdrive import Hooks
 from test_key_a_cut_turn_s_handover_holds_what_was_done_since_the_owner_last_wrote import calls_text
 import test_key_a_handover_ends_on_what_its_owner_said as owner_said
@@ -52,11 +52,7 @@ class ACutCodexTurnsHandoverHoldsWhatItDid(unittest.TestCase):
         self.assertEqual(began.code, 0, began.err)
         home.tmux("resize-window", "-t", f"={SEAT}:", "-x", "118", "-y", "40")  # as wide as Grok's
         self.handed = home.path / f".agentkit/state/handover-{SEAT}.md"
-        term = Terminal(home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": SEAT, **OFFLINE})
-        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400", server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
         term.wait(lambda screen: key_line(screen) == KEYS and "› 6 Astra" in screen)
         term.keys("Down", "Space")      # grok's orchestrator mark, then its restart
         term.wait(lambda screen: "  × Restart" in rows(screen))

@@ -19,7 +19,7 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.aklooks import looks, plain
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import SERVER, Terminal, models_page
 from test_key_one_highlight import BLACK, SELECTION, click, grounds, lit_rows, point, starts
 from test_key_the_pointer_lights_nothing_a_click_ignores import unclocked
 
@@ -69,9 +69,9 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
                          record={"workers": ["fable"], "reviewers": ["astra"]})
         self.record = self.home.path / f".agentkit/state/session-{SEAT}.json"
 
-    def open_c(self, *args, **env):
+    def open_c(self):
         """`c` drawn in every colour on 100 by 30 cells."""
-        term = Terminal(self.home, *args, size=(100, 30), env={"COLORTERM": "truecolor", **env})
+        term = Terminal(self.home, size=(100, 30), env={"COLORTERM": "truecolor"})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.wait("esc leave")
@@ -153,7 +153,8 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
         self.check_c(self.open_c(), NEW_TAIL, (self.config,))
 
     def test_seat_c_orchestrator_in_use_neither_lights_nor_offers_space_or_w(self):
-        term = self.open_c("attach", "--overlay", AGENTKIT_SESSION=SEAT)
+        term = models_page(self, self.home, SEAT, env={"COLORTERM": "truecolor"})
+        term.wait("Your runs")
         self.check_c(term, SEAT_TAIL, (self.config, self.record))
 
 

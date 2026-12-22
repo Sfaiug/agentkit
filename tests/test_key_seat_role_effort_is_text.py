@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 
 
 def opus(screen):
@@ -31,12 +31,7 @@ class RoleEffortIsText(unittest.TestCase):
         fakeadapter.install(home, claude="pass", codex="pass")
         Seat(home, "acme-fix", record={"workers": ["opus"], "reviewers": ["opus"], "efforts": {
             "opus": {"effort": "low", "exec_effort": None, "review_effort": None}}})
-        term = Terminal(home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": "acme-fix"})
-        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane,
-                        "sleep 86400", server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, home, "acme-fix", env={"NO_COLOR": "1"})
         term.wait(lambda screen: opus(screen)[3:] == [
             "[●]", "━────", "low", "■", "━────", "low", "■", "━────", "low"])
         term.keys("Right", "Space")                      # Opus's orchestrator effort

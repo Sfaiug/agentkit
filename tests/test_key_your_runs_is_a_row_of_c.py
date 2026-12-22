@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.akscreen import ENV, lines
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import SERVER, Terminal, models_page
 from test_key_models_own_tables import TEAMS, home_of
 from test_key_your_runs_screen import HEAD, ORCH_KEYS, last_line
 
@@ -26,9 +26,8 @@ class YourRunsIsARowOfC(unittest.TestCase):
         self.home = home_of(TEAMS)
         self.addCleanup(self.home.close)
 
-    def open_c(self, size=(100, 40), seat=None):
-        term = Terminal(self.home, *(("attach", "--overlay") if seat else ()), size=size,
-                        env={**NO_COLOR_ENV, **({"AGENTKIT_SESSION": seat} if seat else {})})
+    def open_c(self):
+        term = Terminal(self.home, size=(100, 40), env=NO_COLOR_ENV)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.wait("esc leave")
@@ -63,13 +62,8 @@ class YourRunsIsARowOfC(unittest.TestCase):
 
     def test_on_an_unreadable_seat_record_enter_on_your_runs_opens_nothing(self):
         Seat(self.home, "acme-fix", model="nova")
-        term = Terminal(self.home, "attach", "--overlay", size=(100, 40),
-                        env={**NO_COLOR_ENV, "AGENTKIT_SESSION": "acme-fix"})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait("esc leave")
         self.home.write(".agentkit/state/session-acme-fix.json", "{not json")
-        term.keys("c")
+        term = models_page(self, self.home, "acme-fix", size=(100, 40), env=NO_COLOR_ENV)
         shown = lines(term.wait("Your runs"))
         self.assertIn("acme-fix's roles are not shown", "\n".join(shown))
         self.assertNotIn("r your runs", last_line(shown))

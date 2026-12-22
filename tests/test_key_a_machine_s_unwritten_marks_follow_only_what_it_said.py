@@ -24,7 +24,7 @@ class AMachinesUnwrittenMarksFollowOnlyWhatItSaid(unittest.TestCase):
         fakeadapter.install(home, claude="pass")
         akconfig.write(home, ["fable"], settings={"turns_on_machines": True},
                        extra="[machines.acme-new]\n")
-        term = Terminal(home, "attach", "--overlay", size=(120, 40), env={"NO_COLOR": "1"})
+        term = Terminal(home, size=(120, 40), env={"NO_COLOR": "1"})
         term.wait("esc leave")
         term.keys("c")
         term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen)

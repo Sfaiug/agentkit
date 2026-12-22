@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 from fixtures.akscreen import ENV
 
 SEAT = "acme-fix"
@@ -60,12 +60,7 @@ class RoleEditOnTheRecord(unittest.TestCase):
         """Seat SEAT holding `record` and `c` open over it."""
         akconfig.write(self.home, MODELS, **CREW)
         self.save(record)
-        term = Terminal(self.home, "attach", "--overlay", size=(100, 60),
-                        env={**ENV, "AGENTKIT_SESSION": SEAT})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, self.home, SEAT, size=(100, 60), env=ENV)
         term.wait("Your runs")
         return term
 

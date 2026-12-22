@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 from fixtures.hookdrive import Hooks
 
 SEAT = "acme-fix"
@@ -82,12 +82,7 @@ class ASeatEventDeliversWhatItIsOwed(unittest.TestCase):
         fired = self.hooks.fire("UserPromptSubmit", {"prompt": "go"}, seat=SEAT, pane=seat,
                                 finished=True)
         self.assertEqual(fired.code, 0, fired.out + fired.err)
-        term = Terminal(self.home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", **OFFLINE, "AGENTKIT_SESSION": SEAT})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, self.home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
         term.wait("› Opus 5.5")
         term.keys("Down", "Space")     # Fable 5.1's orchestrator mark
         term.wait("  × Switch")

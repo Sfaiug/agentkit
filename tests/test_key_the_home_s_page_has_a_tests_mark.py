@@ -47,8 +47,7 @@ class TheHomesPageHasATestsMark(unittest.TestCase):
         return None not in found and found[0][1] == found[1][1]
 
     def test_the_home_s_tests_are_switched_off_and_on_again(self):
-        self.term = Terminal(self.home, "attach", "--overlay", size=(120, 40),
-                             env={"TERM": "xterm-256color"})
+        self.term = Terminal(self.home, size=(120, 40), env={"TERM": "xterm-256color"})
         self.term.wait("esc leave")
         self.term.keys("c")
         self.term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen
