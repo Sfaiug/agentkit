@@ -231,9 +231,9 @@ class AdmissionSliceCpu(unittest.TestCase):
             with patch.dict(os.environ, {"AK_HOST_READINGS": ""}), \
                     patch.object(host, "PROC", self.root / "no-proc"), \
                     patch.object(host.time, "sleep",
-                                 side_effect=lambda _: sample(later, gone if second else None)), \
+                                 side_effect=lambda _: sample(later, gone if second else None)) as sleep, \
                     patch.object(host.time, "monotonic_ns",
-                                 side_effect=[100_000_000_000, 101_000_000_000]):
+                                 side_effect=lambda: 101_000_000_000 if sleep.called else 100_000_000_000):
                 readings = host.host_readings(cgroup_file=self.root / "no-cgroup",
                                               cgroup_root=root, slice_dir=parent, cpu_dir=runs)
             return readings["building_cpu_used"], readings["building_cpu_waited"]
@@ -277,9 +277,9 @@ class AdmissionSliceCpu(unittest.TestCase):
                 cgroup_file.write_text("0::/agentkit.slice/agentkit-runs.slice/agentkit-lander-acme-1.scope\n")
                 with patch.dict(os.environ, {"AK_HOST_READINGS": ""}), \
                         patch.object(host, "PROC", proc), \
-                        patch.object(host.time, "sleep", side_effect=advance), \
+                        patch.object(host.time, "sleep", side_effect=advance) as sleep, \
                         patch.object(host.time, "monotonic_ns",
-                                     side_effect=[100_000_000_000, 100_000_000_000 + elapsed_ns]), \
+                                     side_effect=lambda: 100_000_000_000 + (elapsed_ns if sleep.called else 0)), \
                         patch.object(gate.history, "recent_peak_rss_mb", return_value=None), \
                         patch.object(gate, "slot_queue", return_value=(None, None, None, None, None, None, 0)):
                     readings = host.host_readings(cgroup_file=cgroup_file, cgroup_root=root,
