@@ -170,14 +170,12 @@ def diverted(line):
     A test aiming at the owner's webhook is the failure rule 6 is about, so it may not be a
     warning nobody reads: `$AK_NOTIFY_SINK_LOG` is the file `tests/acceptance.sh` checks.
     """
-    # A broken diagnostic stream must not suppress the log.
+    # The acceptance gate needs the log even if stderr stalls.
+    if path := os.environ.get(SINK_LOG_ENV):
+        with suppress(OSError, ValueError), open(path, "a") as fh:
+            fh.write(line + "\n")
     with suppress(OSError, ValueError):
         print(f"notify: {line}", file=sys.stderr)
-    path = os.environ.get(SINK_LOG_ENV)
-    if not path:
-        return
-    with suppress(OSError, ValueError), open(path, "a") as fh:
-        fh.write(line + "\n")
 
 
 def webhook(report=False):
@@ -196,13 +194,11 @@ def webhook(report=False):
 
 
 def _diversion(target):
-    try:
+    with suppress(config.Error):
         configured = _secret(WEBHOOK_ENV, "discord_webhook")
-    except config.Error:
-        return
-    if configured and configured != target:
-        return (f"{SINK_ENV} is set; this notification went to the test sink and not to "
-                "the configured webhook")
+        if configured and configured != target:
+            return (f"{SINK_ENV} is set; this notification went to the test sink and not to "
+                    "the configured webhook")
 
 
 def _scrub(exc, url):
@@ -328,15 +324,18 @@ def _post(url, payload, message, receipt, *, current=None, report=False):
                       error=f"HTTP {exc.code}")
         if exc.code == 429:
             result["retry_after"] = retry_after(exc)
-        print(f"notify: webhook POST failed (HTTP {exc.code})", file=sys.stderr)
-        return 1
     except (urllib.error.URLError, OSError, ValueError, HTTPException) as exc:
         # Exception text can contain tokens or query parameters even without the full URL.
         result.update(status="blocked" if isinstance(exc, ValueError) else "pending",
                       error=type(exc).__name__)
-        print(f"notify: webhook POST failed ({type(exc).__name__})", file=sys.stderr)
-        return 1
-    return 0
+    else:
+        return 0
+    line = f"notify: webhook POST failed ({result['error']})"
+    if current:
+        result["diagnostic"] = line
+    else:
+        print(line, file=sys.stderr)
+    return 1
 
 
 def _learn(mentions):
@@ -1224,11 +1223,17 @@ def _attempt(event, *, session=None, after=None):
                 return 0
         else:
             post(event["payload"], [], event["message"], receipt)
-        return _finish_attempt(event, receipt, delay, session, after)
+        _finish_attempt(event, receipt, delay, session, after)
     finally:
         # A stalled log must not delay the receipt, nor a failed save hide the attempt.
         if line := receipt.get("diversion"):
             diverted(line)
+    if line := receipt.get("diagnostic"):
+        print(line, file=sys.stderr)
+    if event["status"] == "pending":
+        print(f"notify: event {event['id']} queued; retry after {event['next_attempt']:.0f}",
+              file=sys.stderr)
+    return 1 if event["status"] == "blocked" else 0
 
 
 def _finish_attempt(event, receipt, delay, session, after):
@@ -1251,10 +1256,6 @@ def _finish_attempt(event, receipt, delay, session, after):
             after(history.owner_time, "paged", paged_at, session=session)
         else:
             history.owner_time("paged", paged_at, session=session)
-    if event["status"] == "pending":
-        print(f"notify: event {event['id']} queued; retry after {event['next_attempt']:.0f}",
-              file=sys.stderr)
-    return 1 if event["status"] == "blocked" else 0
 
 
 def _remember(event):
