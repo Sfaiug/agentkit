@@ -34,7 +34,7 @@ class CounterGains(unittest.TestCase):
                 write_pressure(scope / "cpu.pressure", full=wait)
 
         write(0)
-        with patch.object(host.time, "monotonic_ns", side_effect=[0, WINDOW_NS]):
+        with patch.object(host.time, "monotonic_ns", side_effect=[0] * 4 + [WINDOW_NS] * 4):
             return host._cpu_usage(None, self.root, self.root, self.runs, False, during=lambda: write(1))
 
     def test_equal_gains_and_one_more_microsecond_waiting(self):

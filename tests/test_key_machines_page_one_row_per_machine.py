@@ -65,7 +65,7 @@ class MachinesPageShowsTwoMarks(unittest.TestCase):
     def open_page(self, *, env=None):
         """Open `config · machines` and wait until all rows are drawn."""
         sep = " - " if env and env.get("LC_ALL") == "C" else " · "
-        self.term = Terminal(self.home, "attach", "--overlay", size=(120, 40),
+        self.term = Terminal(self.home, size=(120, 40),
                              env={"AK_NOW": LATER, **(env or {"NO_COLOR": "1"})})
         self.term.wait("esc leave")
         self.term.keys("c")
@@ -167,8 +167,7 @@ class MachinesPageShowsTwoMarks(unittest.TestCase):
     def test_narrow_screen_with_long_name_keeps_both_marks_in_two_aligned_columns(self):
         host = "acme-mini-long-example"
         akconfig.write(self.home, ["fable"], extra=f'[machines."{host}"]\nwork = ["tests"]\n')
-        self.term = Terminal(self.home, "attach", "--overlay", size=(40, 40),
-                             env={"NO_COLOR": "1", "AK_NOW": LATER})
+        self.term = Terminal(self.home, size=(40, 40), env={"NO_COLOR": "1", "AK_NOW": LATER})
         self.term.wait("esc leave")
         self.term.keys("c")
         self.term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen)

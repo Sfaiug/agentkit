@@ -58,7 +58,7 @@ class AMachineIsAdded(unittest.TestCase):
         (home.root / "answering").write_text("\n".join(ANSWERING) + "\n")
         home.fake("ssh", SSH.format(asked=shlex.quote(str(self.asked)), tools=shlex.quote(str(tools)),
                                     answering=shlex.quote(str(home.root / "answering"))))
-        self.term = Terminal(home, "attach", "--overlay", size=(120, 40), env={"NO_COLOR": "1"})
+        self.term = Terminal(home, size=(120, 40), env={"NO_COLOR": "1"})
         self.term.wait("esc leave")
         self.term.keys("c")
         self.term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen)

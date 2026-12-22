@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 
 SEAT = "acme-fix"
 KEYS = "  ↑↓←→ move   esc back"
@@ -45,12 +45,7 @@ class ARefusedMoveKeepsNoEffort(unittest.TestCase):
         record = home.path / ".agentkit" / "state" / f"session-{SEAT}.json"
         blocked = home.path / ".agentkit" / "state" / f"seat-{SEAT}.tmp"
         blocked.mkdir()
-        term = Terminal(home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": SEAT, **OFFLINE})
-        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
         term.wait(lambda screen: key_line(screen) == KEYS and "› Opus 5.5" in screen)
         term.keys("Down", "Space")      # Fable 5.1's orchestrator mark
         term.wait("  × Switch")

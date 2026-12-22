@@ -6,6 +6,7 @@ import json, unittest
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
 from fixtures.akseat import Seat
+from fixtures.akterm import models_page
 import test_key_a_handover_ends_on_what_its_owner_said as owner
 from test_key_a_running_codex_turn_unparks_its_login import entry
 import test_key_effort_and_apply_switch_in_place as switch
@@ -32,7 +33,7 @@ def exchange(at, turn, prompt, answer):
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class ACodexHandoverSaysWhenItsConversationWasLastCompacted(unittest.TestCase):
     Switch = switch.SwitchInPlace
-    setUp, terminal, record = Switch.setUp, Switch.terminal, Switch.record
+    setUp, record = Switch.setUp, Switch.record
     ends_on = owner.AHandoverEndsOnWhatItsOwnerSaid.ends_on
 
     def moved(self, *between):
@@ -47,9 +48,8 @@ class ACodexHandoverSaysWhenItsConversationWasLastCompacted(unittest.TestCase):
                  *exchange(AT - 120, "turn-1", FIRST, ADDED), *between,
                  *exchange(AT, "turn-2", NEXT, TESTED))
         home.write(rollout, "".join(json.dumps(line) + "\n" for line in lines))
-        term = self.terminal("attach", "--overlay", AGENTKIT_SESSION=seat.name)
-        term.wait("esc leave")
-        term.keys("c", "Down", "Space")
+        term = models_page(self, home, seat.name, env={"NO_COLOR": "1", **switch.OFFLINE})
+        term.keys("Down", "Space")
         term.wait("  × Restart")
         term.keys("Down", "Enter")
         term.wait(lambda screen: "esc back" in screen and self.record(seat.name)["orchestrator"] == "opus")

@@ -40,7 +40,7 @@ class AMacWhoseLidIsClosedTakesNoWork(unittest.TestCase):
         self.assertEqual(done.code, 0, done.out + done.err)
 
     def row(self):
-        term = Terminal(self.home, "attach", "--overlay", size=(160, 40), env={"NO_COLOR": "1"})
+        term = Terminal(self.home, size=(160, 40), env={"NO_COLOR": "1"})
         term.wait("esc leave"); term.keys("c")
         term.wait(lambda s: "agentkit · config " in s and "Machines" in s)
         term.keys(*(["Down"] * 6)); term.wait("› Machines"); term.keys("Enter")

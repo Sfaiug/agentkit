@@ -7,7 +7,7 @@ import unittest
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 import test_key_a_handover_ends_on_what_its_owner_said as owner_said
 from test_key_a_cut_turn_s_handover_holds_what_was_done_since_the_owner_last_wrote import calls_text
 from test_key_muse_seat_usage_by_type import SESSION, line
@@ -48,11 +48,7 @@ class ACutMuseTurnsHandoverHoldsWhatItDid(unittest.TestCase):
         home.write(f".local/share/muse/sessions/2026/11/19/{SESSION}/session.jsonl", "".join(
             json.dumps(line(SESSION, n / 10, event)) + "\n" for n, event in enumerate(events)))
 
-        term = Terminal(home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": "acme", **OFFLINE})
-        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400", server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, home, "acme", env={"NO_COLOR": "1", **OFFLINE})
         term.wait(lambda screen: key_line(screen) == KEYS and "› Spark" in screen)
         term.keys("Down", "Space")
         term.wait("Restart acme on Opus 5.5?")

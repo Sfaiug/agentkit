@@ -27,7 +27,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 from fixtures import akconfig, fakeadapter
 
 SEAT = "atoll-ask"
@@ -80,13 +80,8 @@ class ConfigScreenEdits(unittest.TestCase):
         self.config = akconfig.write(self.home, MODELS, workers=["fable", "astra"])
         self.record.write_text(json.dumps(self.seat.record))
         self.given = tomllib.loads(self.config.read_text())
-        self.term = Terminal(self.home, "attach", "--overlay", size=(100, 30),
-                             env={"NO_COLOR": "1", "AGENTKIT_SESSION": SEAT})
-        # ends this case's menu, keeping the terminal's server for the next case
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
-                        "sleep 86400", server=SERVER)
-        self.term.wait(lambda screen: f"› 1  {SEAT}" in screen and "esc leave" in screen)
-        self.term.keys("c")
+        self.term = models_page(self, self.home, SEAT, env={"NO_COLOR": "1"}, menu=lambda screen:
+                                f"› 1  {SEAT}" in screen and "esc leave" in screen)
         self.term.wait(lambda screen: key_line(screen) == ORCH_KEYS and "› Fable 5.1" in screen)
 
     def test_space_on_a_build_effort_steps_it_up_in_the_seat_s_record(self):

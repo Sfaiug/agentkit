@@ -8,7 +8,7 @@ import json, sqlite3, time, unittest
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 import test_key_a_handover_ends_on_what_its_owner_said as owner_said
 from test_key_a_cut_turn_s_handover_holds_what_was_done_since_the_owner_last_wrote import calls_text
 from test_key_an_answered_opencode_turn_unparks_its_login import SCHEMA
@@ -55,11 +55,7 @@ class ACutOpencodeTurnsHandoverHoldsWhatItDid(unittest.TestCase):
         akconfig.write(home, ["mimo", "opus"], workers=["mimo"])
         Seat(home, "acme", model="mimo", screen="opencode-working-pane.txt",
              record={"conversation": SESSION})
-        term = Terminal(home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": "acme", **OFFLINE})
-        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400", server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, home, "acme", env={"NO_COLOR": "1", **OFFLINE})
         term.wait(lambda screen: key_line(screen) == KEYS)
         term.keys("Down", "Space")
         term.wait("Restart acme on Opus 5.5?")

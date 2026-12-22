@@ -29,8 +29,7 @@ class MachinesPageHoldsEachMachinesCap(unittest.TestCase):
         self.config = akconfig.write(self.home, ["fable"], extra="[machines.acme-linux]\n")
 
     def open_home(self, env=None):
-        self.term = Terminal(self.home, "attach", "--overlay", size=(120, 40),
-                             env={"NO_COLOR": "1", **(env or {})})
+        self.term = Terminal(self.home, size=(120, 40), env={"NO_COLOR": "1", **(env or {})})
         self.term.wait("esc leave")
         self.term.keys("c")
         self.term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen

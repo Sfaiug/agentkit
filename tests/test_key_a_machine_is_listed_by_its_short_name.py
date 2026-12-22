@@ -45,8 +45,7 @@ class AMachineIsListedByItsShortName(unittest.TestCase):
             **{name: self.reading() for name in names}})
 
     def open_page(self, width=140, env=None):
-        self.term = Terminal(self.home, "attach", "--overlay", size=(width, 40),
-                             env={"NO_COLOR": "1", **(env or {})})
+        self.term = Terminal(self.home, size=(width, 40), env={"NO_COLOR": "1", **(env or {})})
         self.term.wait("esc leave")
         self.term.keys("c")
         self.term.wait(lambda screen: "agentkit · config " in screen

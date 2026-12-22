@@ -71,8 +71,7 @@ class MachinesOnC(unittest.TestCase):
             "disk_free_mb": 102400, "battery": system == "macOS", "power": 1}}
 
     def page(self, *rows, width=120):
-        self.term = Terminal(self.home, "attach", "--overlay", size=(width, 40),
-                             env={"NO_COLOR": "1"})
+        self.term = Terminal(self.home, size=(width, 40), env={"NO_COLOR": "1"})
         self.term.wait("esc leave")
         self.term.keys("c")
         self.config_screen = self.term.wait(lambda screen: "agentkit · config " in screen
@@ -204,8 +203,7 @@ class MachinesOnC(unittest.TestCase):
         akconfig.write(self.home, ["fable"])
         self.home.write(".agentkit/state/machines.json",
                         {"this one": self.machine("Linux", 8, 16, 9, 4.4)})
-        self.term = Terminal(self.home, "attach", "--overlay", size=(120, 40),
-                             env={"NO_COLOR": "1"})
+        self.term = Terminal(self.home, size=(120, 40), env={"NO_COLOR": "1"})
         self.term.wait("esc leave")
         self.term.keys("c")
         screen = self.term.wait(lambda screen: "agentkit · config " in screen
