@@ -593,6 +593,23 @@ def last(session, include_seen=False):
     return {**data, "watcher": True} if _legacy_wait_alert(data) else data
 
 
+def may_ask(session):
+    """Whether that seat's notice, read afresh, stands as its owner's to answer or is too damaged
+    to rule that out.  No notice, one resolved and the watcher's own alert ask nothing."""
+    try:
+        data = config._load_json(config.notify_path(session), False)
+        if not (isinstance(data, dict) and isinstance(data.get("kind"), str)
+                and data["kind"] in TITLES and isinstance(data.get("text"), str)
+                and isinstance(data.get("time"), (int, float)) and math.isfinite(data["time"])):
+            return True
+        return (data["kind"] == "needs" and data.get("watcher") is not True
+                and not _legacy_wait_alert(data) and not resolved(data))
+    except FileNotFoundError:
+        return False
+    except (OSError, OverflowError, config.Error):
+        return True
+
+
 def resolved(data):
     """An owner's later prompt, or fresh output after an open, answers a question.
 
@@ -653,11 +670,14 @@ def _answered_kept(name, replies, at, renewed, renewed_at, *, after=None):
 
 
 def _prune_delivered(session, removed):
-    """Forget answered delivery ids unless still pending or noticed."""
+    """Forget answered delivery ids unless still pending or noticed, and settle a delivered
+    screen queue once its last open id is answered with no standing notice."""
     with suppress(OSError, ValueError, RecursionError, config.Error), ExitStack() as locks:
         card = _card_read(session) if removed else {}
         delivered = card.get("delivered_question_ids")
-        if not isinstance(delivered, list) or not any(isinstance(q, str) and q in removed for q in delivered):
+        has_delivered = isinstance(delivered, list) and any(isinstance(q, str) and q in removed for q in delivered)
+        has_active = bool(active := _queue_event_ids(card, ("delivered",)) if removed else []) and not removed.isdisjoint(active)
+        if not has_delivered and not has_active:
             return False
         from . import watch
         # The answer is already written. A replay can't retry it.
@@ -667,13 +687,17 @@ def _prune_delivered(session, removed):
             locks.enter_context(watch.seat_lock(session))
         seat = config._read_json(config.seat_state_path(session))
         current = watch.questions_kept(seat.get("unasked") if isinstance(seat, dict) else None)
-        open_ids = ({q["id"] for q in current if isinstance(q["id"], str)}
-                    | set(notice_question_ids(config._read_json(config.notify_path(session), shared=True))))
-        kept = [q for q in delivered if not (isinstance(q, str) and q in removed - open_ids)]
-        if kept != delivered:
-            _card_write(session, {**card, "delivered_question_ids": kept} if kept
-                        else {k: v for k, v in card.items() if k != "delivered_question_ids"})
-        return bool(removed & open_ids)
+        notice = config._read_json(config.notify_path(session), shared=True)
+        open_ids = {q["id"] for q in current if isinstance(q["id"], str)} | set(notice_question_ids(notice))
+        updated = card
+        if has_delivered and (kept := [q for q in delivered if not (isinstance(q, str) and q in removed - open_ids)]) != delivered:
+            updated = ({**updated, "delivered_question_ids": kept} if kept
+                       else {k: v for k, v in updated.items() if k != "delivered_question_ids"})
+        if has_active and set(active).isdisjoint(open_ids):
+            updated = {**{k: v for k, v in updated.items() if k != "terminal_queue"}, "settled_episode": updated["episode"]}
+        if updated is not card:
+            _card_write(session, updated)
+        return bool(removed & open_ids or (has_active and not set(active).isdisjoint(open_ids)))
     return False
 
 
@@ -817,7 +841,7 @@ def asked_at(session):
         return (spoken_at(notice) if watch.owner_question(notice)
                 and isinstance(notice.get("time"), (int, float)) else None)
     card = _card_read(session)
-    return (card["since"] if card.get("word") == "needs you"
+    return (card["since"] if card.get("word") == "needs you" and not _queue_settled(card)
             and (card.get("answered_at") or 0) <= card["since"] else None)
 
 
@@ -1573,8 +1597,12 @@ def _asked(session, event, answer):
                for form in (seat and seat[0].forms(*seat[1:])) or ())
 
 
+def _queue_settled(card):
+    return isinstance(ep := card.get("episode"), str) and bool(ep) and card.get("settled_episode") == ep
+
+
 def _queue_event_ids(card, statuses):
-    if card.get("word") != "needs you" or not isinstance(card.get("episode"), str) or not card["episode"]:
+    if card.get("word") != "needs you" or not isinstance(card.get("episode"), str) or not card["episode"] or _queue_settled(card):
         return []
     event = _read_event(_card_key(card["episode"]))
     ids = event.get("question_ids") if isinstance(event, dict) else None
@@ -1617,7 +1645,7 @@ def _covered(current, delivered):
 def _carry_card(session, card):
     """Retire `card` and return the fields that survive into the next episode."""
     carried = {"completed": card["completed"]} if card.get("completed") else {}
-    went = _retire(card)
+    went = {} if _queue_settled(card) else _retire(card)
     seen = [q for ids in (card.get("delivered_question_ids"), went.get("question_ids")) if isinstance(ids, list)
             for q in ids if isinstance(q, str) and q]
     if seen:
@@ -2038,9 +2066,10 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     # A newer notice carries the answer to the one it replaced (`shaped`).
     answered_at = max(card.get("answered_at") or 0, declared.get("earlier_answer_at") or 0,
                       (declared.get("answered_at") or 0) if resolved(declared) else 0)
-    answered_here = answered_at > card["since"] and not _queue_card_open(session, card, notice=declared)
-    asked = (declared.get("kind") == "needs" and declared.get("watcher") is not True
-             and not resolved(declared))
+    standing = declared.get("kind") == "needs" and not resolved(declared)
+    answered_after = answered_at > card["since"]
+    answered_here = ((_queue_settled(card) and not standing) or answered_after) and not _queue_card_open(session, card, notice=declared)
+    asked = standing and declared.get("watcher") is not True
     # A card that is out stays as it went: input there is him looking, at a dialog as at a
     # question the seat asked, and his answer or the word changing (`transition`) ends its
     # episode.
@@ -2056,7 +2085,7 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
         # is dated by the word.
         card = {"word": "needs you", "since": max(
                     now, declared.get("time", 0) if asked else 0), "began": max(
-                    answered_at, 0 if declared.get("source") else declared.get("time", 0)),
+                    answered_at if answered_after else now, 0 if declared.get("source") else declared.get("time", 0)),
                 "episode": secrets.token_hex(16), "sent": False, **carried}
     elif _replaced(session, card, answer, pending_sole=poll and wait > 0):
         # The old forms, sole question or queue were answered and others drawn between two looks:
@@ -2175,8 +2204,10 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
             # a done covers the seat's verified work now
             completion = _completion(name) if word == "done" else None
             # A needs you whose question still stands keeps its episode through a turn a run's
-            # result opens: the same question, asked again at that turn's stop, is no news.
-            kept = card.get("word") == "needs you" and word == "working" and asked is not None
+            # result opens, paused or not: the same question, asked again at that turn's stop, is
+            # no news.
+            kept = (card.get("word") == "needs you" and word in ("working", "paused")
+                    and asked is not None)
             if (poll and not kept and card.get("word") == "needs you"
                     and word not in ("needs you", "done")
                     and not watch.seat_closed_by_owner(name)):

@@ -7,7 +7,7 @@ the real ~/.agentkit or any real process.
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import errno
 import fcntl
 from io import BytesIO
@@ -25,6 +25,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from fixtures.clock import Clock
 from fixtures.sandbox import account_home
 from agentkit import gate, gitcall, host, config, worker
 from agentkit import record as run_record
@@ -85,13 +86,18 @@ class HeavySuiteTurns(unittest.TestCase):
         os.environ.pop("AK_MAX_RUNS", None)
         os.environ.pop("AK_MIN_FREE_MB", None)
         os.environ.pop("AK_HOST_READINGS", None)
+        os.environ.pop("AK_HEAVY_TURN", None)    # a landing suite's piece holds a turn
         # nor its cgroup: a landing check runs this file at the top CPU weight
         self.stack.enter_context(patch.object(host, "process_cgroup", return_value=None))
         self.stack.enter_context(patch.object(gitcall, "dirty_paths", return_value=[]))
         self.stack.enter_context(patch.object(gate, "GATE_POLL", 0.05))
+        # what gate ages by this clock never ages by how long its Git took on a loaded host
+        self.clock = self.stack.enter_context(patch.object(gate, "time", Clock(time.sleep)))
+        self.clock.monotonic = lambda: 0
         self.stack.enter_context(patch.object(worker, "ACTIVITY_POLL", 0.05))
         config.RUNS.mkdir(parents=True)
         config.HOME.mkdir()
+        gitcall.git(self.root, "init", "-q")
         self.marks = self.root / "marks"
         self.marks.touch()
 
@@ -115,6 +121,160 @@ class HeavySuiteTurns(unittest.TestCase):
         while not check():
             self.assertLess(time.monotonic(), deadline, f"timed out waiting for {what}")
             time.sleep(0.02)
+
+    def spare(self, command=None):
+        return gate.spare_turn(self.root, self.root / "spare.log", command)
+
+    def spare_elsewhere(self, command=None):
+        """Whether another thread is given a spare turn now."""
+        def take():
+            with self.spare(command) as env:
+                return env is not None
+        with ThreadPoolExecutor(1) as other:
+            return other.submit(take).result()
+
+    def ordinary(self, command=None):
+        return gate.gate_turn(None, self.root / "gate.log", None, command, self.root,
+                              context={"repo": str(self.root)})
+
+    def readings(self, **changed):
+        return patch.dict(os.environ, AK_HOST_READINGS=json.dumps({**LARGE, **changed}))
+
+    def test_a_spare_turn_is_one_turn_and_goes_on_any_exit(self):
+        self.gates(2)
+        with self.readings():
+            with self.ordinary():
+                with self.spare() as nested:
+                    self.assertIsNone(nested)
+                self.assertEqual(gate.suite_env()["AK_HEAVY_TURN"], "1")
+            for name in ("away", "here"):    # its suite is on a helper, or was refused by one
+                with patch.object(gate._GATE_HELD, name, "helper", create=True), \
+                        self.spare() as nested:
+                    self.assertIsNone(nested)
+            for held in ({"AK_HEAVY_TURN": "1"}, {"AK_MAX_RUNS": "0"}):
+                with patch.dict(os.environ, held), self.spare() as nested:
+                    self.assertIsNone(nested)
+            for error in (OSError, config.Error, run_record.StopRequested, KeyboardInterrupt):
+                with self.assertRaises(error), self.spare() as env:
+                    self.assertEqual(env, gate.suite_env())
+                    self.assertEqual(len(gate._heavy_held()), 1)
+                    # the pin's second turn is an ordinary check's still
+                    gate._acquire_gate_turn(None, self.root / "gate.log", None,
+                                            context={"repo": WIDGET}, wait=False).release()
+                    raise error()
+                self.assertNotIn("AK_HEAVY_TURN", gate.suite_env())
+                self.assertEqual(gate._heavy_held(), [])
+            with self.spare():
+                gate.release_turn()    # let go early, as a check does before a fixer
+                self.assertEqual(gate._heavy_held(), [])
+
+    def test_a_spare_turn_yields_to_every_waiter_and_to_a_stop(self):
+        directory = self.record("waiting", WIDGET)
+        with self.readings():
+            for since in (time.time() - 10, time.time() + 10):
+                gate.mark_gate_wait(directory, WIDGET, since)
+                self.assertFalse(self.spare_elsewhere())
+            gate.mark_gate_wait(directory, None)
+            self.assertTrue(self.spare_elsewhere())
+            # one that starts waiting once the spare looked goes first too
+            with patch.object(gate, "_gate_waiter_before", side_effect=[False, True]):
+                self.assertFalse(self.spare_elsewhere())
+            self.assertEqual(gate._heavy_held(), [])
+            with patch.dict(os.environ, {worker.RUN_MARKER: f"{directory}/background"}):
+                self.assertTrue(self.spare_elsewhere())
+                with (directory / run_record.RECOVERY_LOCK).open("a") as stopping:
+                    fcntl.flock(stopping, fcntl.LOCK_EX)
+                    self.assertFalse(self.spare_elsewhere())
+                refresh = config.min_free_mb
+
+                def stopped(*args, **kw):    # as the settings are read, inside the lock
+                    run_record.save_state(directory, {**run_record.read_state(directory),
+                                                      "state": "stopped"})
+                    return refresh(*args, **kw)
+                with patch.object(config, "min_free_mb", stopped), \
+                        self.assertRaises(run_record.StopRequested), self.spare():
+                    self.fail("a stopped run took a turn")
+            self.assertEqual(gate._heavy_held(), [])
+
+    def test_a_spare_turn_needs_its_checkout_permission_and_fresh_room(self):
+        with self.readings():
+            for setting in ('work = ["turns"]', 'work = "bad"', "max_gates = 0", ""):
+                (config.HOME / config.CONFIG_NAME).write_text(setting)
+                with self.subTest(setting=setting):
+                    self.assertEqual(self.spare_elsewhere(), not setting)
+            for answers in ([False], [True, False]):    # gone at first, or while sampling
+                with patch.object(gitcall, "registered_checkout", side_effect=answers):
+                    self.assertFalse(self.spare_elsewhere())
+            now = iter((0, gate.GATE_POLL + 1))
+            with patch.object(self.clock, "monotonic", lambda: next(now)):
+                self.assertFalse(self.spare_elsewhere())
+
+    def test_a_spare_turn_counts_only_prices_their_holders_vouch_for(self):
+        self.gates(3)
+        config.STATE.mkdir()
+        command = ': "$AK_SHARD"'
+        with patch.object(gitcall, "main_checkout", return_value=str(self.root)):
+            gate.suite_cost(command, self.root, None)[0].write_text('{"cpus": 1.6, "mem_mb": 600}')
+            with self.readings(check_cpu_limit=2):
+                with self.spare(command):    # one turn at its price, even for a suite in pieces
+                    self.assertEqual(gate._heavy_held(), [(1.6, 600, None)])
+                # beside 0.7 cores it fits at 0.7 and not at 1.6
+                for asked, fits in ((None, True), (command, False)):
+                    with self.ordinary():
+                        self.assertEqual(self.spare_elsewhere(asked), fits)
+                with gate.gate_lock(ACME, 0).open("a") as older:    # its price is a dead holder's
+                    fcntl.flock(older, fcntl.LOCK_EX)
+                    self.assertEqual(gate._heavy_held(), [(0.7, 410, None)])
+                    self.assertFalse(self.spare_elsewhere())
+                full = OSError(errno.ENOSPC, "full")
+                with patch.object(os, "write", side_effect=full):    # its own price unsaid
+                    self.assertFalse(self.spare_elsewhere())
+                self.assertEqual(gate._heavy_held(), [])
+                # a turn kept at another price: neither the write nor, at worst, the unlock works
+                for failing in ((), ("lockf",)):
+                    with gate.gate_lock(ACME, 0).open("a") as kept, ExitStack() as faults:
+                        fcntl.flock(kept, fcntl.LOCK_EX)
+                        self.assertTrue(gate._say_cost(kept, (0.7, 410)))
+                        for name in failing:
+                            faults.enter_context(patch.object(fcntl, name, side_effect=full))
+                        with patch.object(os, "ftruncate", side_effect=full):
+                            self.assertFalse(gate._say_cost(kept, (1.6, 600)))
+                        faults.close()
+                        self.assertFalse(self.spare_elsewhere())
+
+    def test_simultaneous_spare_turns_take_one_core_once_and_never_wait(self):
+        self.gates(4)
+        sampled, holding = (threading.Barrier(4, timeout=60) for _ in range(2))
+        read, flock = gate._run_readings, fcntl.flock
+
+        def together(**modes):
+            readings = read(**modes)
+            if not modes.get("memory_only"):    # that one is read inside the lock, one at a time
+                sampled.wait()
+            return readings
+
+        def take(_):
+            with self.spare() as env:
+                holding.wait()
+                return env is not None
+
+        def never_waits(file, flags):
+            self.assertTrue(flags & (fcntl.LOCK_NB | fcntl.LOCK_UN), "a spare turn waited")
+            return flock(file, flags)
+        with self.readings(cpu_groups=[[1, 0]]):
+            # an admission finding the lock taken gets none, so let each one through in turn
+            admitting, costs = threading.Lock(), gate._place_costs
+
+            @contextmanager
+            def in_turn(wait=True):
+                with admitting, costs(wait):
+                    yield
+            with patch.object(gate, "_run_readings", together), \
+                    patch.object(gate, "_place_costs", in_turn), ThreadPoolExecutor(4) as callers:
+                self.assertEqual(sorted(callers.map(take, range(4))), [False] * 3 + [True])
+            with gate._place_costs(), patch.object(fcntl, "flock", never_waits), \
+                    self.spare() as busy:
+                self.assertIsNone(busy)
 
     def test_a_light_check_runs_while_all_turns_are_taken(self):
         self.gates(1)

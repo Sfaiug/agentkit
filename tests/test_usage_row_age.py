@@ -109,11 +109,13 @@ class UsageRowAge(Sandbox):
                 "probe_failed_at": NOW, "stale_since": NOW}
         self.assertNotIn("note: Acme", self.rendered(prov))
         self.assertNotRegex(self.rendered(prov), "503|rate limited|unavailable")
-        # A stale reading: the budget stays unknown, bare of why.
+        # A stale refused reading hides the retained week and its age, bare of why.
         prov = {"meters": [self.meter()], "fetched_at": NOW - 7 * 3600,
                 "probe_error": refused, "stale_since": NOW - 7 * 3600}
         rendered = self.rendered(prov)
-        self.assertRegex(rendered, r"(?m)^Acme .* unknown on track$")
+        self.assertRegex(rendered, r"(?m)^Acme .* unknown unknown$")
+        self.assertNotIn("60%", rendered)
+        self.assertNotIn("as of", rendered)
         self.assertNotRegex(rendered, "503|rate limited|unavailable")
         # A refused probe hides the retained weekly bar and says nothing about the refusal.
         prov = {"meters": [self.meter()], "fetched_at": OLD, "error": refused,
@@ -122,15 +124,17 @@ class UsageRowAge(Sandbox):
         self.assertEqual(self.row().split(), ["Acme", "—", "not", "reached"])
         self.assertEqual(terminal.plain(menu.usage_detail(
             self.cfg, number(self.cfg, "Acme"))), "Acme not reached")
-        # A kept error beside a refused probe hides the menu bar while `ak usage` keeps its notes.
+        # A kept error beside a refused probe hides the retained bar and its age while keeping the fault note.
         prov = {"meters": [self.meter()], "fetched_at": OLD, "error": "unknown: offline",
                 "probe_error": refused, "stale_since": OLD}
         self.cache(prov)
         self.assertEqual(self.row().split(), ["Acme", "—", "not", "reached"])
         self.assertEqual(terminal.plain(menu.usage_detail(
             self.cfg, number(self.cfg, "Acme"))), "Acme not reached")
-        self.assertIn("note: Acme unknown: offline", self.rendered(prov))
-        self.assertRegex(self.rendered(prov), r"note: Acme as of 01:46")
+        rendered = self.rendered(prov)
+        self.assertIn("note: Acme unknown: offline", rendered)
+        self.assertNotIn("60%", rendered)
+        self.assertNotIn("as of", rendered)
 
     def test_a_phone_width_row_keeps_the_age_note(self):
         self.cache({"meters": [self.meter()], "fetched_at": OLD})

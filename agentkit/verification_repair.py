@@ -1,6 +1,6 @@
-"""Recorded nonflaky alert digests from a run's latest failed landing batch.
+"""Recorded nonflaky alert digests from the latest failed landing batch some runs shared.
 
-Observations only — never blame for `run_id` or test results for its repaired revision.
+Observations only — never blame for a run or test results for its repaired revision.
 """
 
 from contextlib import closing
@@ -24,10 +24,15 @@ _BODY = ("SELECT " + ", ".join((*(map(_TXT.format, ("tree_sha", "head_sha", "out
 
 def labels(line, run_id, command, now):
     """Sorted nonflaky label digests from `run_id`'s latest failed batch on `line`, or ()."""
+    return overlap(line, (run_id,), command, now)
+
+
+def overlap(line, runs, command, now):
+    """`labels` of the latest batch on `line` that decided any of `runs`, or () unless it failed."""
     try:
         if not (all(type(t) is str and t.strip() and "\0" not in t and t.encode()
-                    for t in (line, run_id, command))
-                and run_id not in (".", "..") and "/" not in run_id
+                    for t in (line, command, *runs))
+                and all(run not in (".", "..") and "/" not in run for run in runs)
                 and verification_result._moment(now)
                 and batch_replay._in_order(now - batch_replay.WINDOW, now)):
             return ()
@@ -53,7 +58,7 @@ def labels(line, run_id, command, now):
                     if (is_check != 1 or not (encoding := _ENC.get(probe))
                             or (batch := batch_replay._batch(landing_history._text(members, encoding), size)) is None):
                         return ()
-                    if run_id in batch:
+                    if not set(runs).isdisjoint(batch):
                         *raws, started, finished = cursor.execute(_BODY, (rowid,)).fetchone()
                         tree, head, outcome, seal, alert = (landing_history._text(r, encoding) for r in raws)
                         if (outcome == "fail" and all(map(verification_result._moment, (started, finished)))

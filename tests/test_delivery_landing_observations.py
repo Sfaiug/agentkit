@@ -11,7 +11,7 @@ from unittest.mock import patch
 from test_lander import LanderFixture, ONCE, SUITE, gate, land, record, run, worker
 from test_landing_red_on_the_tip_pauses import NAMING
 from agentkit import (config, delivery_latency, gitcall, history, landing_history, suite_times,
-                      verification_delta, verification_patterns)
+                      verification_delta, verification_patterns, verification_repair)
 
 PIECES = (" FROM checks c LEFT JOIN landing_decisions d "
           "ON c.run_id=d.run_id AND c.tree=d.head_sha AND c.rowid>d.after_check "
@@ -305,6 +305,76 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
                 with self.subTest(limit=limit), patch.object(landing_history, "_PAYLOAD_BYTES", limit):
                     self.assertEqual(landing_history._forecast(self.repo, tree, tree, with_names=True),
                                      (expected, None))
+
+    def test_a_change_too_costly_to_sample_retests_its_newest_overlapping_failure(self):
+        names = "again.zz", "flaky.zz", "costly.zz"
+        self.advance(**{"AGENTS.md": f"---\ntests: {NAMING}\n---\n", **dict.fromkeys(names, "old")})
+        base = run.git(self.repo, "write-tree")
+        (self.repo / "costly.zz").write_text("changed")
+        self.commit("change the costly file")
+        identity = run.commit_identity(self.repo)
+        tree = identity["tree_sha"]
+        prices = {"again.zz": 2, "flaky.zz": 1, "costly.zz": 120}
+        # "old" shares the answer but not this decision.
+        landing_history.hold("main", "last", tree, (["old", "first", "last"], 2))
+
+        def check(group, outcome="pass", red=(), commands=(NAMING,), prices=prices):
+            """(names offered, forecast) of a check of `group`, whose last two share its decision."""
+            history.start_run(group[-1], repo=self.repo)
+            with (patch.object(suite_times, "handed", return_value=json.dumps(prices)),
+                  landing_history.check(self.root / group[-1], {"waiting_on": {"line": "main"}}, identity,
+                                        "check", (group, 2), shadow=(base, tree, commands),
+                                        scratch=self.repo) as attempt):
+                (row, at, seal, raw), = self.rows(
+                    "SELECT rowid, started_at, verification_shadow, verification_forecast "
+                    "FROM landing_decisions ORDER BY rowid DESC LIMIT 1")
+                if attempt.sample:
+                    self.assertEqual(attempt.sample[:4], (row, at, seal, digest(raw)))
+                attempt.outcome, attempt.marks = outcome, [int(outcome == "fail")]
+                attempt.evidence = ([{"tests": list(red)}] if red else [], ["flaky.zz"], [[1, 1]])
+            return attempt.sample and attempt.sample[4], json.loads(raw)
+
+        def ask(**options):
+            """The same for a check of the current stack that leaves no trace."""
+            answer = check(["old", "first", "last"], **options)
+            with closing(sqlite3.connect(history.path())) as db, db:
+                db.execute("DELETE FROM landing_decisions WHERE rowid="
+                           "(SELECT MAX(rowid) FROM landing_decisions)")
+            return answer
+
+        self.assertIsNone(ask()[0])
+        check(["other", "first", "moved"], "fail", ["again.zz", "flaky.zz"])
+        check(["last", "old", "unrelated"], "fail", ["costly.zz"])
+        offered, forecast = ask()
+        self.assertEqual(offered, ("again.zz",))
+        self.assertEqual(forecast.pop("sample"),
+                         {"files": [digest("again.zz")], "known_seconds": 2, "scope": "repair"})
+        self.assertEqual((forecast["direct"], forecast["seconds"]["direct"]), ([digest("costly.zz")], 120))
+
+        for options in (dict(commands=(NAMING, SUITE)), dict(commands=(SUITE,)),
+                        dict(prices={"flaky.zz": 1, "costly.zz": 120}), dict(prices={**prices, "again.zz": 61})):
+            with self.subTest(**options):
+                offered, forecast = ask(**options)
+                self.assertIsNone(offered)
+                self.assertNotIn("sample", forecast)
+                self.assertEqual(forecast["direct"], [digest("costly.zz")])
+        with patch.object(verification_repair, "overlap") as overlap:
+            offered, forecast = ask(prices={**prices, "costly.zz": 3})
+            self.assertIn("costly.zz", offered)
+            self.assertNotIn("scope", forecast["sample"])
+            overlap.assert_not_called()
+        for stop in (record.StopRequested, gitcall.Stopped):
+            with (patch.object(verification_repair, "overlap", side_effect=stop("stop")),
+                  self.assertRaises(stop)):
+                check(["first", "last"])
+
+        # A newer overlap supersedes the older one, whether it can offer anything or not.
+        check(["last", "later"], "fail", ["again.zz", "costly.zz"])
+        self.assertIsNone(ask()[0])
+        check(["last", "later"], "fail", ["again.zz"])
+        self.assertEqual(ask()[0], ("again.zz",))
+        check(["first", "later"])
+        self.assertIsNone(ask()[0])
 
     def test_sample_requires_the_original_open_check_after_triggers(self):
         base = run.git(self.repo, "write-tree")

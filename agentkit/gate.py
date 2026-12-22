@@ -13,6 +13,7 @@ import shlex
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import tempfile
 import threading
@@ -1014,9 +1015,10 @@ def _heavy_held():
         return list(_held_prices(_heavy_max_existing() + 1).values())
 
 
-def _held_prices(count):
+def _held_prices(count, vouched=False):
     """{index: what one piece of its holder costs (`_held_cost`)} for each of the first `count`
-    turns held now, read inside `_place_costs`.
+    turns held now, read inside `_place_costs`; `vouched`, None for one no holder vouches for
+    (`_vouch`).
 
     Slot files persist after their suites finish; only a lock still held counts.
     Probe existing files without creating any, so status never grows the pool.  One is open at a
@@ -1031,7 +1033,8 @@ def _held_prices(count):
                 try:
                     fcntl.flock(slot, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    held[index] = _held_cost(slot)
+                    held[index] = (None if vouched and not _vouched(slot) else
+                                   _held_cost(slot))
         except OSError:
             pass
     return held
@@ -1055,8 +1058,9 @@ def _say_cost(slot, cost, start=False):
 
     Each holder writes on taking a turn and only a held turn is read: the lock says whether its
     holder lives, the text what it costs.  A failed write costs the count's accuracy, never the
-    check.
+    check.  Returns whether the holder vouches for what the file says now (`_vouch`).
     """
+    whole = False
     try:
         group = host.process_cgroup()
         said = json.dumps({"cpus": cost[0], "mem_mb": cost[1],
@@ -1066,11 +1070,51 @@ def _say_cost(slot, cost, start=False):
             os.ftruncate(slot.fileno(), 0)
             while said and (written := os.write(slot.fileno(), said)):
                 said = said[written:]
+            whole = not said
         finally:    # a price alone starts no piece: the mtime says when one last started
             if not start:
                 os.utime(slot.fileno(), ns=(kept.st_atime_ns, kept.st_mtime_ns))
     except OSError:
         pass
+    return _vouch(slot, whole)
+
+
+def _vouch(slot, whole):
+    """Lock the first byte of the held turn `slot`'s file while its text is `whole`, its holder's
+    own price, and unlock it otherwise; returns whether it is locked.
+
+    A price outlives a holder that died and a write that failed, so its text alone does not say
+    whose it is.  A process's record lock goes with it, never meets the turn's own flock, and
+    goes when the process closes any handle of the file, which is how one that will not unlock
+    is dropped.  A status read here drops it too: the price is then unknown to a spare check,
+    the only one that asks.
+    """
+    with suppress(OSError):
+        if whole:
+            fcntl.lockf(slot, fcntl.LOCK_EX | fcntl.LOCK_NB, 1)
+        else:    # the whole file: a part of one could need memory for what it leaves
+            fcntl.lockf(slot, fcntl.LOCK_UN)
+        return whole
+    with suppress(OSError):
+        os.close(os.dup(slot.fileno()))
+    return False
+
+
+def _vouched(slot):
+    """Whether a process, this one included, vouches for the price in `slot` (`_vouch`).  Only a
+    lock of that one byte does: NFS shows a turn's flock as one of the whole file."""
+    if not hasattr(fcntl, "F_OFD_GETLK"):
+        return False
+    lock = struct.Struct("hhqqi0q")    # struct flock: type, whence, start, length, pid
+    kind, _, *byte, _ = lock.unpack(fcntl.fcntl(
+        slot, fcntl.F_OFD_GETLK, lock.pack(fcntl.F_WRLCK, os.SEEK_SET, 0, 1, 0)))
+    return (kind, byte) == (fcntl.F_WRLCK, [0, 1])
+
+
+def _unlock(slot):
+    """Let the held turn `slot` go, its price no longer vouched for before another can take it."""
+    _vouch(slot, False)
+    fcntl.flock(slot, fcntl.LOCK_UN)
 
 
 def _held_cost(slot):
@@ -1443,8 +1487,8 @@ class _GateHold:
         (`_say_cost`), and those free now join the hold.  A hold taken for no pieces has no way
         to ask for them (`more`) and stays one place."""
         if self.more and cost != self.cost:
-            self.cost = cost
             with _place_costs():
+                self.cost = cost
                 for slot in self.slots:
                     _say_cost(slot, cost)
             freed, self.pieces = self.more(self.slots, len(self.idle), cost)
@@ -1576,7 +1620,7 @@ class _GateHold:
                 if self.give_back:
                     self.give_back([slot])
                 else:
-                    fcntl.flock(slot, fcntl.LOCK_UN)
+                    _unlock(slot)
 
     def alone(self):
         """One turn kept once a suite's pieces end, and no other taken until a suite starts
@@ -1588,7 +1632,7 @@ class _GateHold:
         try:
             self.queue.close()
             for slot in self.slots:
-                fcntl.flock(slot, fcntl.LOCK_UN)
+                _unlock(slot)
         finally:
             self.slots = []
             self.files.close()
@@ -2019,7 +2063,7 @@ def whole_checks_that_fit(command=None):
 
 
 def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None,
-                       elsewhere=None, until=None, wait=True, seen=None):
+                       elsewhere=None, until=None, wait=True, seen=None, spare=None):
     """Hold host-wide heavy-suite turns.
 
     While it waits it asks `elsewhere()` each poll, before it looks for a turn here; once that
@@ -2027,6 +2071,9 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
     waits out each poll in place of a sleep, and is asked again once this ranks first for a turn.
     Without `wait` it holds only a turn free at its first look, and none where it would wait.
     `seen`, a list, gets what that look weighed (`_more`).
+    `spare`, (cost, fits), asks for one turn at `cost` behind every waiter, free only where
+    `fits(others)` says so of the held prices, and none while another admission is under way
+    (`spare_turn`).
     """
     record = context if context is not None else (run_record.read_state(run_dir) or {}
                                                 if run_dir else {})
@@ -2041,7 +2088,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
     if not repo or os.environ.get("AK_MAX_RUNS") == "0":
         return None
     pieces = names_shard(command or "")
-    cost = suite_cost(command, cwd or repo, run_dir)[1:] if pieces else (
+    cost = spare[0] if spare else suite_cost(command, cwd or repo, run_dir)[1:] if pieces else (
         HEAVY_CPUS, HEAVY_MEM_MB)
     said_bad = []
     config.RUNS.mkdir(parents=True, exist_ok=True)
@@ -2050,7 +2097,8 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
     waiting = ExitStack()
     try:
         # A lander's wait counts from the start of its first landing wait, not from the lap.
-        me_since = landing_since if is_landing and landing_since is not None else time.time()
+        me_since = (math.inf if spare else
+                    landing_since if is_landing and landing_since is not None else time.time())
         if is_landing and run_dir and landing_since is None:
             # Its first landing wait starts here, as its file says: a waiter on older code
             # ranks it by this marker, and must rank it by the same start.
@@ -2070,7 +2118,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
         def give_back(turns):
             """Close turns lost on rank or shed so the next look can read the reserve."""
             for fh in turns:
-                fcntl.flock(fh, fcntl.LOCK_UN)
+                _unlock(fh)
                 with suppress(OSError):    # a price left unwritten (`_say_cost`) fails no wait
                     owned.pop(fh.name).close()
             return []
@@ -2079,22 +2127,23 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
             """`idle` of `mine` run no piece: they are of those the headroom fits, not running."""
             nonlocal seen_slots
             try:
-                pinned = None if pieces else config.max_gates()
+                pinned = None if pieces or spare else config.max_gates()
             except config.Error as exc:
                 if log is not None and not said_bad:
                     said_bad.append(True)
                     log(f"done-when: {exc} · the heavy suite takes a derived turn")
                 pinned = None
             # CPU sampling sleeps; locking free slots across it would count them as running.
-            readings = _room_readings() if pinned is None else None
+            readings = _room_readings() if pinned is None and not spare else None
             # A shed must finish unlocking before growth can reuse or close the same handle.
-            with slot_lock, _place_costs():
+            with slot_lock, _place_costs(wait=not spare):
                 total = max(1, _heavy_max_existing() + 1, seen_slots)
                 # Read before the turn files open: they can fill the descriptor table, and a
                 # minimum left unread for want of a descriptor spent the whole reserve.
-                reserve = (None if pinned is not None or _memory_pressure_reason(readings)[0]
+                reserve = (None if readings is None or _memory_pressure_reason(readings)[0]
                            else _reserve(_total_mb(readings)))
-                prices = _held_prices(total)    # holders say theirs only under this lock
+                # holders say theirs only under this lock
+                prices = _held_prices(total, vouched=bool(spare))
                 opened = []
 
                 def open_slot(index):
@@ -2120,9 +2169,13 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                         if fh not in mine and not probe(fh):
                             others.append(prices.get(index))
                     held = len(slots) - len(probes)
-                    new_limit = pinned if pinned is not None else derived_heavy_limit(
-                        readings, held - idle, *cost, unit=pieces, others=others, check=True,
-                        seen=seen, landing_since=landing_since if line else None, reserve=reserve)
+                    if spare:
+                        new_limit = held + spare[1](others)
+                    else:
+                        new_limit = pinned if pinned is not None else derived_heavy_limit(
+                            readings, held - idle, *cost, unit=pieces, others=others, check=True,
+                            seen=seen, landing_since=landing_since if line else None,
+                            reserve=reserve)
                     while len(slots) < new_limit:
                         slots.append(open_slot(len(slots)))
                     seen_slots = len(slots)
@@ -2145,7 +2198,9 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                             if exc.errno == errno.EMFILE:
                                 candidates.remove(new[-1])
                     for fh in candidates:
-                        _say_cost(fh, cost, start=not pieces)    # pieces start as they claim
+                        said = _say_cost(fh, cost, start=not pieces)    # pieces start as they claim
+                        if spare and not said:    # others would count it at a price not its own
+                            return [], new_limit, held
                         owned[fh.name] = fh
                     probes.difference_update(candidates)
                     return candidates, new_limit, held
@@ -2258,6 +2313,57 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                      give_back=give_back)
     slot_lock = hold.lock
     return hold
+
+
+@contextmanager
+def spare_turn(repo, log_path, command=None):
+    """`suite_env()` while this thread holds one heavy-suite turn on this host for a check of the
+    checkout `repo` that nothing waits for, or None where none is surely free now.
+
+    One turn, priced as `command` was measured, even for a suite in pieces.  It is admitted as
+    any other (`_acquire_gate_turn`) but never waits, asks no helper, takes none inside a turn
+    and yields to every waiter.  A pinned count only caps it: what is held, each at a price its
+    holder vouches for, must leave it room (`spare_capacity`).  What cannot be read means None;
+    a stop of the run this is part of is raised.
+    """
+    try:
+        hold = _spare_hold(repo, log_path, command)
+    except (config.Error, OSError):
+        hold = None
+    if hold is None:
+        yield None
+        return
+    _GATE_HELD.hold = hold
+    try:
+        yield suite_env()
+    finally:
+        release_turn()
+
+
+def _spare_hold(repo, log_path, command):
+    """`spare_turn`'s hold, or None.  All that runs Git, samples the CPU or reads every run comes
+    before the lock ordinary checks wait for."""
+    if (any(getattr(_GATE_HELD, name, None) is not None for name in ("hold", "away", "here"))
+            or os.environ.get("AK_HEAVY_TURN") or not gitcall.registered_checkout(repo)
+            or _gate_waiter_before(repo, None, math.inf, holds=False)):
+        return None
+    cost = suite_cost(command, repo, None)[1:] if command else (HEAVY_CPUS, HEAVY_MEM_MB)
+    marker = Path(gitcall.run_child_env().get(worker.RUN_MARKER) or os.devnull)
+    run_dir = next((path for path in (marker, *marker.parents)
+                    if (path / "run.json").exists()), None)
+    room = spare_capacity(cost)
+    if not gitcall.registered_checkout(repo):    # it may have gone while the CPU was sampled
+        return None
+
+    def fits(others):
+        free = "tests" in machines.work(machines.HERE) and room(others)
+        if run_dir:    # a stop being written now is not waited for: the lock's error means None
+            with run_record.recovery_lock(run_dir, wait=False):
+                run_record.stop_check(run_dir)
+        return free
+
+    return _acquire_gate_turn(None, log_path, None, context={"repo": str(repo)}, wait=False,
+                              spare=(cost, fits))
 
 
 @contextmanager

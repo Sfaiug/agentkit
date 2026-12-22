@@ -268,6 +268,52 @@ class LocalObjects(Sandbox):
             pass
         self.assertEqual(list(config.TMP.iterdir()), [])
 
+    def test_packing_view_holds_only_pinned_objects_and_rules(self):
+        rules = self.source / "AGENTS.md"
+
+        def version(raw):
+            rules.unlink(missing_ok=True)
+            rules.symlink_to(raw) if isinstance(raw, str) else rules.write_bytes(raw)
+            git(self.source, "add", "."); git(self.source, "commit", "-qm", "rule", "--allow-empty", env=gitcall.STAMP)
+            return git(self.source, "rev-parse", "HEAD")
+
+        raw, target = b"---\r\ntests: check\r\n---\r\n", "origin/release/v1"
+        # A conversion only a checkout makes: the rules stay the commit's exact bytes.
+        (self.source / ".gitattributes").write_text("AGENTS.md ident\n")
+        raw += b"$Id$\r\n"
+        bare, base, tip = git(self.source, "rev-parse", "HEAD"), version(raw), version(raw)
+        same_tests, linked = version(raw + b"policy\n"), version("[case]")
+        rules.unlink(); rules.write_bytes(b"dirty")
+        before = git(self.source, "show-ref"), git(self.source, "status", "--porcelain")
+        for commit, start in ((tip, base), (tip, tip)):
+            with vc.packing(self.source, commit, target, start) as wd:
+                self.assertEqual({p.name: p.is_file() and p.read_bytes() for p in wd.iterdir()}, {".git": False, "AGENTS.md": raw})
+                self.assertEqual(((wd / ".git/HEAD").read_text(), git(wd, "rev-parse", "origin/HEAD"),
+                                  git(wd, "symbolic-ref", "refs/remotes/origin/HEAD"), (wd / ".git/index").exists(),
+                                  gitcall.repository_ids(wd, strict=True)),
+                                 (f"{commit}\n", start, f"refs/remotes/{target}", False, gitcall.repository_ids(self.source, strict=True)))
+            self.assertFalse(wd.exists())
+        for commit, start in ((tip, same_tests), (same_tests, tip), (tip, linked), (linked, tip), (linked, linked), (bare, bare),
+                              (tip, bare), (tip, None), (tip, "HEAD"), (tip, "f" * 40), (tip, git(self.source, "rev-parse", f"{tip}^{{tree}}"))):
+            with self.subTest(commit=commit, base=start), vc.packing(self.source, commit, target, start) as wd:
+                self.assertEqual((wd, list(config.TMP.iterdir())), (None, []))
+        self.assertEqual((git(self.source, "show-ref"), git(self.source, "status", "--porcelain")), before)
+        for where, name in ((vc, "_git"), (vc.verification_history, "subject")):
+            with patch.object(where, name, side_effect=gitcall.Stopped("stop")), self.assertRaises(gitcall.Stopped), \
+                    vc.packing(self.source, tip, target, base):
+                pass
+        with self.assertRaisesRegex(ValueError, "boom"), vc.packing(self.source, tip, target, base):
+            raise ValueError("boom")
+        # The source checkout replaced while its rules are read is refused.
+        real = vc.verification_history.subject
+
+        def replacing(checkout, oid):
+            git(self.source, "checkout", "-qf", "--detach", base if oid == tip else tip)
+            return real(checkout, oid)
+        with patch.object(vc.verification_history, "subject", replacing), vc.packing(self.source, tip, target, base) as wd:
+            self.assertIsNone(wd)
+        self.assertEqual(list(config.TMP.iterdir()), [])
+
     def test_verification_worker_runs_the_pinned_rule_once_offline_in_a_private_checkout(self):
         def version(command):
             (self.source / "AGENTS.md").write_text(f"---\ntests: {command}\n---\n")

@@ -488,8 +488,31 @@ def _split(scratch, base, commands):
     return hashlib.sha256(raw).hexdigest(), {label: cost for label, (_, cost) in shared.items()}
 
 
-def _forecast(scratch, base, tree, commands=(), *, with_names=False):
-    """Price independent comparisons before any command can change the timing record."""
+def _repair_sample(delta, prices, split, commands, line, batch):
+    """The whole nonflaky alert of the newest failed batch that shared a run with this one, where
+    the change's own files are too many or too costly to sample. It covers nothing of the change."""
+    from . import gate, verification_repair
+    needed = (*delta["names"], *delta["unpriced"])
+    alone = {"related": (), "patterns": ()}
+    if (len(commands) != 1 or not gate.names_shard(commands[0])
+            or not needed or not all(map(_label, needed))
+            or _sample(delta, alone, prices, split) is not None):
+        return None
+    members, size = batch
+    runs = batch_replay._batch(json.dumps(members), size) or ()
+    alerts = verification_repair.overlap(line, runs, commands[0], time.time())
+    known = {hashlib.sha256(name.encode()).hexdigest(): name for name in prices}
+    if not known.keys() >= set(alerts):
+        return None
+    names = [known[alert] for alert in alerts]
+    if found := _sample({"names": names, "unpriced": ()}, alone, prices, split):
+        chosen, panel = found
+        return chosen, {**panel, "scope": "repair"}
+
+
+def _forecast(scratch, base, tree, commands=(), *, with_names=False, stack=None):
+    """Price independent comparisons before any command can change the timing record.
+    With `stack`, the (line, batch) being checked, a repair can stand in for a sample too large."""
     started = time.monotonic()
     none = (None, None) if with_names else None
     raw = suite_times.handed(scratch, limit=verification_delta.LIMIT)
@@ -514,7 +537,10 @@ def _forecast(scratch, base, tree, commands=(), *, with_names=False):
     data = {"v": 1, "unpriced": _digests(delta["unpriced"])}
     data.update((key, _digests(names)) for key, names in groups.items())
     data["seconds"] = {key: math.fsum(prices[name] for name in names) for key, names in groups.items()}
-    sample = _sample(delta, impact, prices, _split(scratch, base, commands))
+    split = _split(scratch, base, commands)
+    sample = _sample(delta, impact, prices, split)
+    if sample is None and stack:
+        sample = _repair_sample(delta, prices, split, commands, *stack)
     data["elapsed"] = time.monotonic() - started
     if sample is not None:
         names, panel = sample
@@ -611,7 +637,7 @@ def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None, forec
 
     def write(db):
         db.execute(SCHEMA)
-        members, size = batch or ([run_id], 1)
+        members, size = batch
         stack = line, run_id, tree, json.dumps(members), size
         # A fresh rebase can give each poll of the same held tree a different commit.
         # Keep the first and last sightings, never guessing when the hold lifted.
@@ -670,12 +696,14 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
     """Keep the start even if killed. An interrupted check has no returned outcome."""
     from . import gate
     line, tree, head = state["waiting_on"]["line"], identity["tree_sha"], identity["head_sha"]
+    batch = batch or ([directory.name], 1)
     payload = forecast = names = None
     if type(decision) is str and decision == "check" and shadow is not None:
         try:
             payload = _shadow_payload(line, tree, head, shadow)
             if payload and scratch is not None:
-                forecast, names = _forecast(scratch, shadow[0], tree, shadow[2], with_names=True)
+                forecast, names = _forecast(scratch, shadow[0], tree, shadow[2], with_names=True,
+                                            stack=(line, batch))
         except (gitcall.Stopped, record.StopRequested):
             raise
         except Exception:

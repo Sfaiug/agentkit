@@ -58,7 +58,7 @@ A screen draws only Windows-1252, `−≈≤≥`, `●○■□✓▸◂←↑�
 
 ## States
 
-Five words are the whole vocabulary for a seat (`terminal.STATES`): `● working`,
+Six words are a seat's whole vocabulary (`terminal.STATES`): `● working`, `▌▌ paused`,
 `! needs you`, `✓ done`, `○ idle` and `○ out of usage`. `watch.session_state` decides which a seat is, for
 every screen, its own bar included. A state never colours its row: the word
 carries the colour (`terminal.state_text`, `terminal.state_colour`).
@@ -88,7 +88,7 @@ Example: `↑↓←→ move   ␣ main   w ▒ continue with   esc back`.
 ## Colour
 
 Screens ask for roles, never RGB, each its colour alone: `working` accent,
-`needs you` warning, `done` success, `FAIL` and `out of usage` error, `idle` and `waiting` dim; a
+`needs you` warning, `done` success, `FAIL` and `out of usage` error, `idle`, `paused`, `waiting` dim; a
 seat's bar transparent, its chip on-accent on its state's. Names and numbers `text`, what tells of
 its neighbour `muted`, what the eye skips `dim`, lines `border`, ak's own word `info`; highlights
 keep them. A fade nears the background; lit, the text; moving, the rainbow (`themes.RAINBOW`).
