@@ -2189,7 +2189,8 @@ def beside(info, line, widths, room, folded):
     name = min(widths["name"], room - widths["num"] - 4)
     for gone in {}, {"count": 0}, {"count": 0, "orch": 0, "name": name,
                                    "names": min(name, widths["names"])}:
-        head = "  " if folded else _head(info, {**widths, **gone})
+        shown = {**info, "first": False} if "name" in gone and name < widths["name"] else info
+        head = "  " if folded else _head(shown, {**widths, **gone})
         if terminal.cells(head.rstrip()) <= room:
             break
     left = room - terminal.cells(head) - 2

@@ -139,6 +139,9 @@ class Drawn(Sandbox):
                     self.assertTrue(said.startswith(count))
                     for whole, now, end in (words, kept, len(words)), (said, count, line + len(said)):
                         self.assertTrue(now == whole or end > len(left) - 2, lit)
+        rest, _ = self.row(60, "acme-web", pointing=False, first="acme-web")
+        lit, _ = self.row(60, "acme-web", first="acme-web")
+        self.assertTrue(rest.startswith(lit.split("  ▌▌")[0].rstrip()), (rest, lit))
         self.assertEqual(self.row(34, "acme-web"), self.row(34, "acme-web", pointing=False))
         self.assertTrue(self.row(80, "acme-api", utf8=False)[0].endswith("  || pause  models  - first  stop  "))
 
