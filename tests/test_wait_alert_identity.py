@@ -19,7 +19,7 @@ class WaitAlertIdentity(WaitAlertOrigin):
         self.now, self.outage = NOW + 600, False
         self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
 
-        def post(payload, files, message, receipt):
+        def post(url, payload, message, receipt, **_kw):
             if self.outage:
                 receipt.update(status="pending", error="HTTP 503")
                 return 1
@@ -27,7 +27,7 @@ class WaitAlertIdentity(WaitAlertOrigin):
             receipt.update(status="delivered", message_id=str(len(self.posts)), webhook="sink")
             return 0
 
-        self.stack.enter_context(patch.object(notify, "post", side_effect=post))
+        self.stack.enter_context(patch.object(notify, "_post", side_effect=post))
 
     def reset_seat(self):
         for path in notify.outbox().glob("*.json"):

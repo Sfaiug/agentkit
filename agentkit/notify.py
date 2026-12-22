@@ -192,14 +192,18 @@ def webhook(report=False):
         return _secret(WEBHOOK_ENV, "discord_webhook")
     target = marker if marker.startswith(("https://", "http://")) else "off"
     if report:
-        try:
-            configured = _secret(WEBHOOK_ENV, "discord_webhook")
-        except config.Error:
-            configured = None
-        if configured and configured != target:
-            diverted(f"{SINK_ENV} is set; this notification went to the test sink and not to "
-                     "the configured webhook")
+        _report_diversion(target)
     return target
+
+
+def _report_diversion(target):
+    try:
+        configured = _secret(WEBHOOK_ENV, "discord_webhook")
+    except config.Error:
+        return
+    if configured and configured != target:
+        diverted(f"{SINK_ENV} is set; this notification went to the test sink and not to "
+                 "the configured webhook")
 
 
 def _scrub(exc, url):
@@ -269,30 +273,40 @@ def _check_url(url):
 
 def post(payload, files, message, receipt=None):
     """POST; optionally collect a message id without putting the webhook secret in state."""
+    return _post(webhook(report=True), payload, message, receipt)
+
+
+def _post(url, payload, message, receipt, *, current=None, report=False):
+    """POST, leaving the receipt empty if the prepared request is vetoed."""
     result = receipt if receipt is not None else {}
-    url = webhook(report=True)
-    if not url or url.lower() == "off":
-        result["status"] = "disabled"
-        print(f"notify: no webhook configured; message: {message}", file=sys.stderr)
-        return 0
-    if not url.startswith(("https://", "http://")):
-        result.update(status="blocked", error="webhook is not an http(s) URL")
-        print("notify: the configured webhook is not an http(s) URL", file=sys.stderr)
+
+    def unsent(reason, error=None):
+        if current and not current():
+            return 0
+        print(f"notify: {reason}", file=sys.stderr)
+        if error is None:
+            result["status"] = "disabled"
+            return 0
+        result.update(status="blocked", error=error)
         return 1
+
+    if not url or url.lower() == "off":
+        return unsent(f"no webhook configured; message: {message}")
+    if not url.startswith(("https://", "http://")):
+        return unsent("the configured webhook is not an http(s) URL", "webhook is not an http(s) URL")
     try:
         _check_url(url)
         target = webhook_url(url) if receipt is not None else url
+        # Load the HTTP client only when a post goes out; short-lived commands pay none.
+        from http.client import HTTPException
+        import urllib.request
+        req = urllib.request.Request(target, data=json.dumps(payload).encode(),
+                                     headers={"Content-Type": "application/json", "User-Agent": UA})
     except ValueError as exc:
-        result.update(status="blocked", error=type(exc).__name__)
-        print(f"notify: webhook POST failed ({type(exc).__name__})", file=sys.stderr)
-        return 1
-    # Load the HTTP client only when a post goes out; short-lived commands pay none.
-    from http.client import HTTPException
-    import urllib.request
-    body, ctype = json.dumps(payload).encode(), "application/json"
+        return unsent(f"webhook POST failed ({type(exc).__name__})", type(exc).__name__)
+    if current and not current():
+        return 0
     try:
-        req = urllib.request.Request(target, data=body,
-                                     headers={"Content-Type": ctype, "User-Agent": UA})
         with urllib.request.urlopen(req, timeout=15) as resp:
             reply = resp.read()
         result["status"] = "delivered"
@@ -319,6 +333,9 @@ def post(payload, files, message, receipt=None):
                       error=type(exc).__name__)
         print(f"notify: webhook POST failed ({type(exc).__name__})", file=sys.stderr)
         return 1
+    finally:
+        if report:
+            _report_diversion(url)
     return 0
 
 
@@ -1164,6 +1181,16 @@ def _attempt(event, *, session=None, after=None):
     try:
         url = webhook() or ""
     except config.Error:
+        url = None
+
+    def current():
+        return _dropped(event, session, wait_only=True) is False
+
+    # Even a failed lookup can outlive the wait that authorized it.
+    guarded = event.get("wait_origin")
+    if guarded and not current():
+        return 0
+    if url is None:
         event.update(status="blocked", error="cannot read the configured webhook", next_attempt=None)
         event.pop("webhook", None)
         _write_event(event)
@@ -1190,7 +1217,12 @@ def _attempt(event, *, session=None, after=None):
     # A killed sender leaves a scheduled event, even if it dies inside urlopen.
     _write_event(event)
     receipt = {}
-    post(event["payload"], [], event["message"], receipt)
+    if guarded:
+        _post(url, event["payload"], event["message"], receipt, current=current, report=testing)
+        if not receipt:
+            return 0
+    else:
+        post(event["payload"], [], event["message"], receipt)
     event["status"] = receipt["status"]
     paged_at = time.time() if event["status"] == "delivered" else None
     event["receipt"] = {k: receipt[k] for k in ("message_id", "webhook") if k in receipt}
