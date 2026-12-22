@@ -263,6 +263,19 @@ def _report_text(text):
     return re.sub(rf"^{NOTICE_HEADING}(?=\n$)", rf"\\{NOTICE_HEADING}", _as_saved(text), flags=re.M)
 
 
+def _stale_interruption(run_dir, state):
+    """Whether an interrupted snapshot has lost authority to replace result.md.
+
+    Must run under `delivery_lock`. Other states may publish before their final record
+    is saved; an interrupted snapshot comes from outside the loop and only replaces
+    result.md while a readable record still names the same attempt.
+    """
+    if state.get("state") != "interrupted":
+        return False
+    current = run_record.read_state(run_dir)
+    return current is None or not same_attempt(state, current)
+
+
 def save_result(run_dir, text=None, *, notices=(), opening=None):
     """Publish a report or save its full notices without a rebuild losing them.
 
@@ -385,6 +398,8 @@ def write_result(run_dir, state, cmds, log=None, cfg=None, relaunch=None):
     if state.get("disputes"):
         parts += ["## Disputes", "", *("- " + item.replace("\n", "\n  ") for item in state["disputes"]), ""]
     with delivery_lock(run_dir):
+        if _stale_interruption(run_dir, state):
+            return
         gone = _worktree_gone(state)
         way = _way_on(state, run_dir, gone)
         if gone and relaunch:
@@ -2437,6 +2452,8 @@ def record_result(run_dir, state, log=None, cfg=None):
         suffix = ""
     try:
         with delivery_lock(run_dir):
+            if _stale_interruption(run_dir, state):
+                return
             save_result(run_dir, "\n".join([
                 result_opening(run_dir, state, cfg), "", f"VERDICT: {state.get('verdict') or 'none'}",
                 "", *findings_sat(state), "## Why this run stopped", "",

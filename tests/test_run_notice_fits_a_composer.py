@@ -4,6 +4,7 @@ Offline: a temporary HOME and a fake seat whose composer shows only a prefix of 
 oversized line. The real confirmed send must get its Enter and leave no unsent notice.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import os
 import unittest
 from unittest.mock import patch
@@ -325,6 +326,93 @@ class RunNotice(Sandbox):
         with self.assertRaises(OSError):
             handback.hand_back(state, directory, self.logs.append, self.cfg)
         self.assertEqual((self.keys, self.sent), ([], []))
+
+    def test_interrupted_report_after_resume(self):
+        base = {"owner": "fix-api", "state": "interrupted", "verdict": None, "pid": 10001,
+                "interrupted_at": 1000, "finished_at": None, "recovery_pending": True,
+                "interruption_reason": "earlier interruption", "no_merge": True}
+        full_fields = {"rounds": 3, "round_summaries": [], "findings": "",
+                       "base_sha": "a" * 40, "worktree": str(self.root)}
+        task = "# Fix API\n\n## Done when\n```bash\ntrue\n```\n"
+
+        def publish_resumed(directory, state):
+            resumed = {**state, **full_fields, "branch": f"ak/{directory.name}",
+                       "pid": 10002, "state": "pass", "verdict": "PASS", "merged": True, "pr": PR,
+                       "finished_at": 2000, "recovery_pending": False}
+            resumed.pop("interrupted_at", None)
+            resumed.pop("interruption_reason", None)
+            record.save_state(directory, resumed)
+            handback.write_result(directory, resumed, [], cfg=self.cfg)
+            handback.save_result(directory, notices=("Resumed pass notice.",))
+            return (directory / "result.md").read_text()
+
+        # Normal interrupted reports (short and full) are still written when the record matches.
+        short_ok = self.ended("interrupted-short-ok", **base)
+        handback.record_result(short_ok, record.read_state(short_ok), cfg=self.cfg)
+        short_text = (short_ok / "result.md").read_text()
+        self.assertIn("earlier interruption", short_text)
+        self.assertIn("VERDICT: none", short_text)
+
+        full_ok = self.ended("interrupted-full-ok", branch="ak/interrupted-full-ok", **base, **full_fields)
+        (full_ok / "task.md").write_text(task)
+        with patch.object(gitcall, "git", return_value="(interrupted diff)"):
+            handback.record_result(full_ok, record.read_state(full_ok), cfg=self.cfg)
+        full_text = (full_ok / "result.md").read_text()
+        self.assertIn("earlier interruption", full_text)
+        self.assertIn("(interrupted diff)", full_text)
+
+        # Short report race: resumed run saves and publishes before stale record_result runs.
+        short_dir = self.ended("interrupted-short-race", **base)
+        stale_short = record.read_state(short_dir)
+        with self.subTest(race="short"):
+            with patch.object(gitcall, "git", return_value="(resumed diff)"):
+                expected_short = publish_resumed(short_dir, stale_short)
+            self.assertIn("VERDICT: PASS", expected_short)
+            self.assertIn("Resumed pass notice.", expected_short)
+            handback.record_result(short_dir, stale_short, cfg=self.cfg)
+            self.assertEqual((short_dir / "result.md").read_text(), expected_short)
+
+        # Full report race: resumed run saves and publishes on another thread during git diff,
+        # proving both that git work stays outside delivery_lock and that the report stays intact.
+        full_dir = self.ended("interrupted-full-race", branch="ak/interrupted-full-race", **base, **full_fields)
+        (full_dir / "task.md").write_text(task)
+        stale_full = record.read_state(full_dir)
+        with self.subTest(race="full"):
+            raced = False
+            expected_full = []
+
+            def during_diff(*_args, **_kw):
+                nonlocal raced
+                if not raced:
+                    raced = True
+                    with ThreadPoolExecutor(1) as pool:
+                        expected_full.append(pool.submit(publish_resumed, full_dir, stale_full).result(timeout=5))
+                    return "(stale diff)"
+                return "(resumed diff)"
+
+            with patch.object(gitcall, "git", side_effect=during_diff):
+                handback.record_result(full_dir, stale_full, cfg=self.cfg)
+            self.assertEqual(len(expected_full), 1)
+            self.assertIn("VERDICT: PASS", expected_full[0])
+            self.assertIn("Resumed pass notice.", expected_full[0])
+            self.assertEqual((full_dir / "result.md").read_text(), expected_full[0])
+
+        # A missing or unreadable record gives a stale interruption no authority to replace a report.
+        for kind, break_record in (
+            ("missing", lambda d: (d / "run.json").unlink()),
+            ("unreadable", lambda d: (d / "run.json").write_text("{corrupt")),
+        ):
+            for path, stale in (("short", stale_short), ("full", stale_full)):
+                with self.subTest(record=kind, path=path):
+                    target = self.ended(f"interrupted-{kind}-{path}",
+                                        branch=f"ak/interrupted-{kind}-{path}", **base, **full_fields)
+                    (target / "task.md").write_text(task)
+                    with patch.object(gitcall, "git", return_value="(resumed diff)"):
+                        kept = publish_resumed(target, stale)
+                    break_record(target)
+                    with patch.object(gitcall, "git", return_value="(stale diff)"):
+                        handback.record_result(target, stale, cfg=self.cfg)
+                    self.assertEqual((target / "result.md").read_text(), kept)
 
 
 if __name__ == "__main__":
