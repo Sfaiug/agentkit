@@ -2,9 +2,8 @@
 arrows move it; `q` is no key there.
 
 The highlighted row is the seat Enter opens and `x` stops, and the one row whose line is open
-under it, so where it starts and what moves it is what a person's hand relies on.  The approved
-screen says so (docs/cli-design.md, AGENTS.md): the row the owner points at, with the pointer or
-↑/↓, opens one line under itself, and more seats than fit turn pages with ←/→, the usage staying
+above the keys once the pointer or ↑/↓ moves to it (docs/cli-design.md, AGENTS.md).  More
+seats than fit turn pages with ←/→, the usage staying
 on top and the keys at the bottom.  Black-box: the program `AK_BIN` names runs in a person's
 terminal (tests/fixtures/akterm.py) over live seats (tests/fixtures/akseat.py), and the pointer
 and the wheel are typed as the SGR sequences a terminal sends for them.
@@ -28,7 +27,7 @@ WORDS = {"acme": "working", "beta": "needs you", "fix-api": "idle"}
 START = ["› acme", "  beta", "  fix-api"]
 # beta asks on its screen, a Claude chooser, and opens who builds and reviews, never the question
 OPUS = "build and review: Opus 5.5 xhigh"       # acme's and beta's crew
-ON_BETA = ["  acme", "› beta", OPUS, "  fix-api"]
+ON_BETA = ["  acme", "› beta", "  fix-api", OPUS]
 POINT = "\x1b[<35;8;{row}M"           # the pointer moved, no button down, at column 8 of a row
 WHEEL_DOWN = "\x1b[<65;10;10M"
 
@@ -44,7 +43,7 @@ def last(shown):
 
 def body(shown):
     """The lines between the project's heading and the key line: `› name` for the highlighted
-    seat's row, `  name` for another seat's, and a line opened under a row as it reads."""
+    seat's row, `  name` for another seat's, and the line above the keys as it reads."""
     if PROJECT not in shown:
         return None
     return [f"{row[1]} {row[2]}" if row else line.strip()
@@ -118,7 +117,7 @@ class Highlight(Menu):
         term.keys("j")
         self.shows(term, ON_BETA)
         term.keys("Up")
-        self.shows(term, ["› acme", OPUS, "  beta", "  fix-api"])
+        self.shows(term, [*START, OPUS])
         term.keys("Down")
         self.shows(term, ON_BETA)
         term.type(WHEEL_DOWN)

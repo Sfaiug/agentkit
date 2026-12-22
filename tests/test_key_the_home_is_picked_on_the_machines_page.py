@@ -70,8 +70,7 @@ class TheHomeIsPickedOnTheMachinesPage(unittest.TestCase):
 
     def opened(self, downs, title, *rows):
         """The rows of the page `downs` rows down `config · machines` opens (shows)."""
-        self.term = Terminal(self.home, "attach", "--overlay", size=(160, 40),
-                             env={"NO_COLOR": "1", "AK_NOW": LATER})
+        self.term = Terminal(self.home, size=(160, 40), env={"NO_COLOR": "1", "AK_NOW": LATER})
         machine_page(self.term, downs)
         return self.shows(f"config · machines · {title}", *rows)
 

@@ -48,8 +48,7 @@ class TheHomesBuildsAndReviewsCanBeSwitchedOff(unittest.TestCase):
                               and f"› builds and reviews {shown}" in " ".join(screen.split()))
 
     def test_the_home_s_mark_is_switched_off_and_on_again(self):
-        self.term = Terminal(self.home, "attach", "--overlay", size=(120, 40),
-                             env={"TERM": "xterm-256color"})
+        self.term = Terminal(self.home, size=(120, 40), env={"TERM": "xterm-256color"})
         self.term.wait("esc leave")
         self.term.keys("c")
         self.term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen

@@ -34,8 +34,8 @@ class TheHomePickedBlinksItsRow(unittest.TestCase):
 
     def terminal(self):
         """The stand-in's page, its row alone, in a terminal of its own, on the held clock."""
-        term = Terminal(self.home, "attach", "--overlay", size=(100, 30), env={
-            **COLOURED, "AK_NOW": LATER, "AK_MOTION_CLOCK": str(self.clock)})
+        term = Terminal(self.home, size=(100, 30),
+                        env={**COLOURED, "AK_NOW": LATER, "AK_MOTION_CLOCK": str(self.clock)})
         machine_page(term, 3, held=True)
         term.wait(lambda screen: "+ add a machine" not in screen and "the home" in screen)
         return term

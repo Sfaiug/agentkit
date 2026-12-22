@@ -65,7 +65,7 @@ class Breathes(Sandbox):
         tip = self.cell(lines, lambda line: " acme-api " in line, "━")
         self.assertIn(tip, clock.cells)
         # the line acme-api opens, its tasks in flight and all, holds still
-        under = tip[0] + 1
+        under = len(lines) - 3
         self.assertEqual(lines[under - 1].strip(), "build and review: 6 Astra xhigh")
         self.assertFalse([cell for cell in clock.cells if cell[0] == under])
         # a seat that needs you holds its line still

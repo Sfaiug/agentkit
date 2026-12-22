@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 from test_key_seat_switches_in_place import KEYS, OFFLINE, SEAT, key_line, rows
 
 
@@ -46,12 +46,7 @@ class SwitchAsksNothingOfUsage(unittest.TestCase):
         akconfig.write(home, ["opus", "fable", "astra"], workers=["opus"])
         self.seat = Seat(home, SEAT, model="opus", record={
             "reviewers": ["astra"], "efforts": {"opus": {"effort": "xhigh"}}})
-        self.term = Terminal(home, "attach", "--overlay", size=(100, 30),
-                             env={"NO_COLOR": "1", "AGENTKIT_SESSION": SEAT, **OFFLINE})
-        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", self.term.pane, "sleep 86400",
-                        server=SERVER)
-        self.term.wait("esc leave")
-        self.term.keys("c")
+        self.term = models_page(self, home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
         self.term.wait(lambda screen: key_line(screen) == KEYS and "› Opus 5.5" in screen)
 
     def test_a_model_whose_window_is_full_is_typed_into_it(self):

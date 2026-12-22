@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import Terminal
+from fixtures.akterm import models_page
 from test_key_model_followed_opencode_muse import SPARK, WONDER, WONDER_NAMED, muse_answer, muse_line
 from test_key_orch_list_rows import bar
 
@@ -68,10 +68,7 @@ class MuseModelFollowedAtOnce(unittest.TestCase):
         self.assertEqual(record["efforts"], {
             **self.efforts, "wonder": {**self.efforts["wonder"], "effort": "high"}})
         self.assertIn(f"{WONDER_NAMED} high", bar(self.home, self.seat))
-        term = Terminal(self.home, "attach", "--overlay", size=(120, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": self.seat.name})
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, self.home, self.seat.name, size=(120, 30), env={"NO_COLOR": "1"})
         term.wait(lambda screen: "esc back" in screen and re.search(
             rf"^[› ] {re.escape(WONDER_NAMED)} +\[?●\]? +\S+ +high\b", screen, re.M))
 

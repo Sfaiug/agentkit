@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, REPO, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 
 SEAT = "acme-fix"
 KEYS = "  ↑↓←→ move   esc back"
@@ -50,12 +50,7 @@ class AMoveInPlaceAsksNoLogin(unittest.TestCase):
         self.term = self.open_c("› Opus 5.5")
 
     def open_c(self, needle):
-        term = Terminal(self.home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": SEAT, **OFFLINE})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, self.home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
         term.wait(lambda screen: key_line(screen) == KEYS and needle in screen)
         return term
 

@@ -2,10 +2,10 @@
 
 A person starts a seat from the menu by pressing `n`: a row numbered as the seat will be appears
 last, under a `not assigned yet` heading of its own, with a caret, a hinted name, the default
-orchestrator and `new`, and the crew it will start with on the line under it.  What is typed
+orchestrator and `new`, and the crew it will start with above the keys.  What is typed
 there becomes the name, lower-case with a dash for a space; Backspace takes a character back and
 Esc drops the row, returning to the page and highlight before `n`.  A name a seat or tmux already
-has is called out on that line, and Enter then
+has is called out under the row, and Enter then
 starts nothing, since a second seat of one name would write over the first's record.
 Black-box: the program `AK_BIN` names runs in a terminal from outside
 (tests/fixtures/akterm.py) beside seats as ak's launch leaves them (tests/fixtures/akseat.py).
@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
+from fixtures.akscreen import seat_line
 from fixtures.akterm import Terminal
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
@@ -35,10 +36,10 @@ def shown(line):
 
 
 def highlighted(screen):
-    """The highlighted row and the line under it."""
+    """The highlighted row and its crew above the keys."""
     rows = screen.splitlines()
     at = next(n for n, row in enumerate(rows) if row.startswith("›"))
-    return rows[at], rows[at + 1]
+    return rows[at], seat_line(rows)
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -116,9 +117,12 @@ class NewRow(unittest.TestCase):
             with self.subTest(name):
                 menu.type(name)
                 refusal = f"     a seat is called {name} already"
-                row, under = highlighted(menu.wait(shown(refusal)))
+                screen = menu.wait(shown(refusal))
+                row, crew = highlighted(screen)
                 self.assertRegex(row, rf"^› 3  {name}▏ +Fable 5.1 xhigh  new$")
-                self.assertEqual(under, refusal)
+                self.assertEqual(crew, "")
+                lines = screen.splitlines()
+                self.assertEqual(lines[lines.index(row) + 1], refusal)
                 menu.keys("Enter")
                 # keys are read in turn: one taken back on the row is read after the Enter
                 menu.keys("BSpace")

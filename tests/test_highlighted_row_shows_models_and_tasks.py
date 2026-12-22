@@ -10,7 +10,6 @@ every row opens its line.  Offline.
 
 from contextlib import redirect_stdout
 import io
-import itertools
 import os
 from pathlib import Path
 import sys
@@ -52,29 +51,29 @@ class RowOpens(Sandbox):
                       records=self.records)
         return terminal.ANSI.sub("", out.getvalue().replace("\033[K", "")).split("\n")
 
-    def opened(self, lines, name):
-        """The lines `name`'s row opens, from its name's column: those indented under it."""
-        at = next(n for n, line in enumerate(lines) if f" {name} " in line)
-        column = lines[at].index(name)
-        under = itertools.takewhile(lambda line: line[:column].isspace(), lines[at + 1:])
-        return [line[column:].rstrip() for line in under]
+    def opened(self, lines):
+        """The lines between the last seat and the keys, indented to the name column."""
+        rows = [next(n for n, line in enumerate(lines) if f" {name} " in line) for name in SAID]
+        self.assertEqual(rows, list(range(rows[0], rows[0] + len(SAID))))
+        keys = next(n for n, line in enumerate(lines) if "esc leave" in line)
+        return [line[5:] for line in lines[rows[-1] + 1:keys] if line]
 
     def test_a_seat_that_needs_you_opens_its_models_never_its_tasks_or_its_question(self):
         lines = self.screen("acme-plan")
-        self.assertEqual(self.opened(lines, "acme-plan"), [CREW])
-        self.assertEqual(self.opened(lines, "acme-docs") + self.opened(lines, "acme-fix"), [])
+        self.assertEqual(self.opened(lines), [CREW])
+        self.assertEqual(sum(CREW in line for line in lines), 1)
         self.assertNotIn("Which schema", "\n".join(lines))
 
     def test_a_done_seat_and_an_idle_one_open_their_models_alone(self):
         for name in ("acme-docs", "acme-fix"):
             with self.subTest(name=name):
                 lines = self.screen(name)
-                self.assertEqual(self.opened(lines, name), [CREW])
+                self.assertEqual(self.opened(lines), [CREW])
                 self.assertNotIn(SAID[name][1][:12], "\n".join(lines))
 
     def test_text_the_owner_left_unsent_opens_first_whole_then_the_same_line(self):
         watch.seat_write("acme-plan", unsent=UNSENT)
-        under = self.opened(self.screen("acme-plan"), "acme-plan")
+        under = self.opened(self.screen("acme-plan"))
         self.assertEqual(" ".join(under[:-1]), f"¶ {UNSENT}")
         self.assertEqual(under[-1], CREW)
 
@@ -92,8 +91,12 @@ class RowOpens(Sandbox):
 
     def test_from_a_pipe_every_row_opens_its_line(self):
         lines = self.screen(owned=False)
-        self.assertEqual([self.opened(lines, name) for name in SAID],
-                         [[CREW], [CREW], [CREW]])
+        first = next(n for n, line in enumerate(lines) if " acme-plan " in line)
+        keys = next(n for n, line in enumerate(lines) if "esc leave" in line)
+        self.assertEqual(lines[keys - 1], "")
+        body = lines[first:keys - 1]
+        self.assertEqual(body[1::2], ["     " + CREW] * len(SAID))
+        self.assertEqual([line.split()[1] for line in body[::2]], list(SAID))
         self.assertNotIn("Which schema", "\n".join(lines))
 
 

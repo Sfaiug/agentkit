@@ -26,9 +26,8 @@ class YourRunsIsARowOfC(unittest.TestCase):
         self.home = home_of(TEAMS)
         self.addCleanup(self.home.close)
 
-    def open_c(self, size=(100, 40), seat=None):
-        term = Terminal(self.home, *(("attach", "--overlay") if seat else ()), size=size,
-                        env={**NO_COLOR_ENV, **({"AGENTKIT_SESSION": seat} if seat else {})})
+    def open_c(self):
+        term = Terminal(self.home, size=(100, 40), env=NO_COLOR_ENV)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.wait("esc leave")

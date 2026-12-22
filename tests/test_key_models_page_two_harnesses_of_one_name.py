@@ -28,7 +28,7 @@ class ModelsPageTwoHarnessesOfOneName(unittest.TestCase):
         akconfig.write(home, {name: {"model": name, "label": name.title(), "harness": harness,
                                      "provider": "acme"}
                               for name, harness in zip(("alpha", "beta"), fakes)})
-        term = Terminal(home, "attach", "--overlay", env={"NO_COLOR": "1"})
+        term = Terminal(home, env={"NO_COLOR": "1"})
         term.wait("esc leave")
         term.keys("c")
         term.wait(lambda screen: "Models" in screen and "esc back" in screen)

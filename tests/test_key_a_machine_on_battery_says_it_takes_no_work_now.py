@@ -47,8 +47,7 @@ class AMachineOnBatterySaysItTakesNoWorkNow(unittest.TestCase):
     def rows(self, **env):
         """Each listed machine's row, its words one space apart: from its name to the next row's,
         as a row longer than the layout folds under its value."""
-        self.term = Terminal(self.home, "attach", "--overlay", size=(160, 40),
-                             env={"NO_COLOR": "1", **env})
+        self.term = Terminal(self.home, size=(160, 40), env={"NO_COLOR": "1", **env})
         self.term.wait("esc leave")
         self.term.keys("c")
         self.term.wait(lambda screen: "agentkit · config " in screen

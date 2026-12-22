@@ -6,7 +6,7 @@ import test_subscription_move_history as moves
 from agentkit import orch
 
 
-class RemovedHistory(unittest.TestCase):
+class ClaudeMove(unittest.TestCase):
     def setUp(self):
         self.seat = seat = moves.RemovedLoginMoveHistory()
         self.addCleanup(seat.doCleanups)
@@ -20,13 +20,17 @@ class RemovedHistory(unittest.TestCase):
         with self.assertRaises(orch.Kept):
             self.seat._move(**kwargs)
         self.seat._assert_kept()
+        self.assertFalse(self.seat.frozen)
 
-    def resumed(self):
-        self.assertEqual(self.seat._move(), "resumed")
+    def resumed(self, **kwargs):
+        self.assertEqual(self.seat._move(**kwargs), "resumed")
         self.seat._assert_launch("--resume")
         self.assertIn("AGENTKIT_ACCOUNT=second", self.seat.commands[0])
         self.assertNotIn("--session-id", self.seat.commands[0])
+        self.assertFalse(self.seat.keys_off or self.seat.frozen)
 
+
+class RemovedHistory(ClaudeMove):
     def test_same_id_and_contents_in_another_file(self):
         self.seat._put("claude", "second")
         self.kept()

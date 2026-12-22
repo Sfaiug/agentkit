@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.akscreen import ENV, lines
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import SERVER, Terminal, models_page
 from test_key_models_own_tables import FOLDED, NOTE, NOTE_100, NOVA, OWN, home_of
 from test_key_models_own_tables import TEAMS as OWN_TEAMS
 
@@ -53,9 +53,8 @@ class YourRunsScreen(unittest.TestCase):
         self.home = home_of(TEAMS)
         self.addCleanup(self.home.close)
 
-    def open_c(self, size=(100, 30), seat=None):
-        term = Terminal(self.home, *(("attach", "--overlay") if seat else ()), size=size,
-                        env={**ENV, **({"AGENTKIT_SESSION": seat} if seat else {})})
+    def open_c(self, size=(100, 30)):
+        term = Terminal(self.home, size=size, env=ENV)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400", server=SERVER)
         term.wait("esc leave")
         term.keys("c")
@@ -79,7 +78,8 @@ class YourRunsScreen(unittest.TestCase):
         # Over a seat, a click on `Your runs` opens that seat's page and folds at 40 cells
         Seat(self.home, "acme-fix", model="nova",
              record={"orchestrator": "nova", "workers": ["bolt"], "reviewers": ["crux"]})
-        seat_term, c_shown = self.open_c(size=FULL_40, seat="acme-fix")
+        seat_term = models_page(self, self.home, "acme-fix", size=FULL_40, env=ENV)
+        c_shown = lines(seat_term.wait("Your runs"))
         row, col = next((i + 1, l.index("Your runs") + 1) for i, l in enumerate(c_shown) if "Your runs" in l)
         seat_term.type(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")
         folded = lines(seat_term.wait(lambda s: "esc back" in s and "week on its plan" in s))

@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, REPO, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 
 SEAT, TOKEN, SESSION = "acme-fix", "d" * 32, "ses_0fa1c2d3e4ffAcmeSwitch"
 DEEPSEEK, GLM = "opencode/deepseek-v4.1-flash-free", "opencode/glm-5.3-flash-free"
@@ -59,12 +59,7 @@ class OpencodeSwitchesInPlace(unittest.TestCase):
         seat = Seat(home, SEAT, model="deepseek", screen="opencode-prompt-pane.txt",
                     composer="┃  Ask anything…", record={"opencode_launch": TOKEN})
         self.pid = self.pane_pid(seat)
-        term = Terminal(home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": SEAT, **OFFLINE})
-        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
         term.wait(lambda screen: key_line(screen) == KEYS
                   and "› DeepSeek V4.1 Flash Free" in screen)
         term.keys("Down", "Space")     # second row's orchestrator mark

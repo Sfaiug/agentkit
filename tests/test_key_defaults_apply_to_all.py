@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import SERVER, Terminal, models_page
 from test_key_orch_list_rows import bar
 
 KEYS = "  ↑↓←→ move   a apply to current sessions   esc back"
@@ -125,12 +125,7 @@ class DefaultsApplyToAll(unittest.TestCase):
     def test_a_seat_s_own_c_has_no_a_though_its_record_is_gone(self):
         Seat(self.home, "acme-bare", model="fable")
         (self.home.path / ".agentkit/state/session-acme-bare.json").unlink()
-        term = Terminal(self.home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": "acme-bare"})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait("c config")
-        term.keys("c")
+        term = models_page(self, self.home, "acme-bare", env={"NO_COLOR": "1"}, menu="c config")
         term.wait(lambda screen: "  For  new seats" in lines(screen) and key_line(screen)
                   == "  ↑↓←→ move   esc back")
 

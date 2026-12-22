@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import clock
 from fixtures.akbin import REAL_TMUX
 from fixtures.aklooks import plain
+from fixtures.akscreen import seat_line
 from test_key_a_seat_gone_fades_out_on_the_ak_screen import (CSI, LEAVES, OPENED, UPDATE,
                                                               AkScreen, between, rgb)
 from test_key_menu_new_seat import BORN, ROW_KEYS, seat_home
@@ -62,7 +63,7 @@ class AWithdrawnNewSessionRowFadesOut(AkScreen, unittest.TestCase):
             at = next((n for n, line in enumerate(rows)
                        if BORN.fullmatch(plain(line).rstrip())), None)
             return (at is not None and rows[at][0][1] == mark
-                    and "build and review:" in plain(rows[at + 1]))
+                    and "build and review:" in seat_line(list(map(plain, rows))))
         return drawn, self.shows(term, rested)
 
     def open_born(self):
@@ -71,7 +72,8 @@ class AWithdrawnNewSessionRowFadesOut(AkScreen, unittest.TestCase):
         _, at_rest = self.born(term, before, REST)
         born = next(n for n, line in enumerate(at_rest)
                     if BORN.fullmatch(plain(line).rstrip()))
-        return term, before, at_rest, (born, born + 1)
+        crew = next(n for n, line in enumerate(at_rest) if "build and review:" in plain(line))
+        return term, before, at_rest, (born, crew)
 
     def withdraw(self, term, clicked=None):
         """Esc on the born row, or with its screen `clicked` a click on its `esc back`, piped,
@@ -119,9 +121,9 @@ class AWithdrawnNewSessionRowFadesOut(AkScreen, unittest.TestCase):
         term, _ = self.open()
         term.keys("Down")           # acme highlighted, its line coming up
         self.at(REST)
-        before = self.shows(term, lambda rows: any(
-            plain(line).startswith("› 1  acme") and "build and review:" in plain(below)
-            for line, below in zip(rows, rows[1:])))
+        before = self.shows(term, lambda rows: any(plain(line).startswith("› 1  acme")
+                                                  for line in rows)
+                            and "build and review:" in seat_line(list(map(plain, rows))))
         born, _ = self.born(term, before, REST + 1.0)
         self.withdraw(term, born if click else None)
         self.at(REST + 1.0 + LEAVES + 0.05)

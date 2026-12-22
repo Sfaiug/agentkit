@@ -37,6 +37,14 @@ image) [ "$2" != inspect ] || [ -e "images/$3" ] ;;
 run) : >asked; while [ -e starting ]; do sleep 0.1; done ;;
 ps) ls containers ;;
 inspect)    # inspect --format FORMAT NAME...: an unknown container fails it, as docker's does
+  : >inspected
+  for field in NanoCpus Memory; do
+    if [[ -f $field && $3 == *"$field"* ]]; then
+      cat "$field"
+      [ ! -e failed ]
+      exit
+    fi
+  done
   for name in "${@:4}"; do
     read -r cpus bytes <"containers/$name" || exit 1
     case $3 in *NanoCpus*) echo "$cpus" ;; *Memory*) echo "$bytes" ;; *) echo true ;; esac
@@ -103,6 +111,26 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
     def running(self, name, cpus, gib=1):
         """A piece of another suite runs there, given `cpus` CPUs and `gib` GiB."""
         (self.machine / "docker/containers" / name).write_text(f"{cpus}000000000 {gib << 30}\n")
+
+    def test_a_probe_totals_every_container_or_offers_no_room(self):
+        state = self.machine / "docker"
+        with self.subTest(containers=0):
+            self.assertEqual(self.probe(), (4, 4))
+            self.assertFalse((state / "inspected").exists())
+        self.running("one", 2, 3)
+        self.running("two", 3, 1)
+        for field in ("NanoCpus", "Memory"):
+            for reply, failed in (("", False), ("2\n", False), ("2\n3\n", True),
+                                  ("2\n?\n", False), ("2\n-1\n", False), ("2\n3\n4\n", False)):
+                with self.subTest(field=field, reply=reply, failed=failed):
+                    (state / field).write_text(reply)
+                    if failed:
+                        (state / "failed").touch()
+                    self.assertEqual(self.helper("probe").returncode, 253)
+                (state / "failed").unlink(missing_ok=True)
+            (state / field).unlink()
+        self.assertEqual(self.probe(), (3, 4))
+        self.assertEqual(int(self.readings()["room_mb"]), int(65536 * 0.9) - 4096)
 
     def test_two_suites_fill_an_empty_machine_until_one_starts_a_piece(self):
         self.assertEqual(self.probe(), (4, 4))

@@ -26,7 +26,7 @@ class AClickOnAFieldsKeys(unittest.TestCase):
         self.addCleanup(home.close)
         fakeadapter.install(home, claude="pass")
         akconfig.write(home, ["fable"], extra=f"\n[machines.{NAME}]\n")
-        self.term = Terminal(home, "attach", "--overlay", size=(120, 40), env={"NO_COLOR": "1"})
+        self.term = Terminal(home, size=(120, 40), env={"NO_COLOR": "1"})
         self.term.wait("esc leave")
         self.term.keys("c")
         self.term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen)

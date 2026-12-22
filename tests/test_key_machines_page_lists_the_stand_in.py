@@ -48,8 +48,7 @@ class TheMachinesPageListsTheStandIn(unittest.TestCase):
 
     def page(self, *rows):
         """The page's words, one space between each, once it shows `rows`."""
-        self.term = Terminal(self.home, "attach", "--overlay", size=(120, 40),
-                             env={"NO_COLOR": "1", "AK_NOW": LATER})
+        self.term = Terminal(self.home, size=(120, 40), env={"NO_COLOR": "1", "AK_NOW": LATER})
         self.term.wait("esc leave")
         self.term.keys("c")
         self.config_screen = self.term.wait(lambda screen: "agentkit · config " in screen

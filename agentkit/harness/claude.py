@@ -918,14 +918,18 @@ def opened(cwd, conversation, account=None):
 
 
 @contextmanager
-def hold_history(cwd, conversation, source, target):
+def hold_history(cwd, conversation, source, target, *, continuing):
     from .. import config
     # Hold the file open so even removing its last name cannot free its inode for a replacement.
-    path = transcript_path({"cwd": cwd, "account": source}, conversation)
     with ExitStack() as files:
-        try:
-            original = files.enter_context(config.open_regular(path))
-        except FileNotFoundError:
+        for path in read_by({"cwd": cwd, "account": source}, cwd, conversation):
+            with suppress(FileNotFoundError):
+                original = files.enter_context(config.open_regular(path))
+                break
+        else:
+            # The usual login's fallback in opened() cannot identify a vanished login's file.
+            if continuing:
+                raise FileNotFoundError(f"no source transcript for {conversation}")
             yield None
             return
 
