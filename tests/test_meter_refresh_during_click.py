@@ -77,7 +77,8 @@ class MeterRefreshDuringClick(unittest.TestCase):
             opened.append(cfg["rows"][number - 1])
 
         with patch.multiple(menu, Live=lambda cfg: live, draw=draw, open_session=open_seat,
-                            config_subscriptions=open_subscription, usage_rows=lambda cfg: cfg["rows"],
+                            config_subscriptions=open_subscription,
+                            usage_rows=lambda cfg, **_kw: cfg["rows"],
                             moving=lambda *a, **k: self.read()), \
                 patch.multiple(terminal, Keyboard=Mock, sense=lambda: None, follow=lambda **k: False), \
                 patch.object(menu.orch, "job_notices", return_value=[]):
@@ -157,7 +158,7 @@ class MeterRefreshDuringClick(unittest.TestCase):
 class MainMenu(unittest.TestCase):
     def test_releasing_over_the_vanished_grid_leaves_enter_on_the_seat(self):
         child = test_menu_keys.CHILD.replace("menu.usage_lines = lambda cfg, width, **_kw: []",
-                                             f"menu.usage_rows = lambda cfg: {[ACME, EXAMPLE]!r}")
+                                             f"menu.usage_rows = lambda cfg, **_kw: {[ACME, EXAMPLE]!r}")
         with patch.object(test_menu_keys, "CHILD", child):
             screen = test_menu_keys.Menu(self, ["fix-api", "ship-docs"], cols=110)
         self.assertIn("Example", screen.frame()[2])

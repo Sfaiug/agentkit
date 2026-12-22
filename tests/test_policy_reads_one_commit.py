@@ -33,8 +33,10 @@ class OneCommit(unittest.TestCase):
             rig = Rig(home, "widgets", files=front(FIRST))
             rig.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
             rig.commit(front(SECOND), "more lines", push=False)     # not the default branch's
+            trusted = {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1", "GIT_CONFIG_COUNT": "1",
+                       "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": str(rig.path)}
             with patch.object(config, "HOME", home.path / ".agentkit"), \
-                    patch.dict(os.environ, home.env, clear=True), \
+                    patch.dict(os.environ, {**home.env, **trusted}, clear=True), \
                     patch.object(gitcall, "git", wraps=gitcall.git) as git:
                 self.assertEqual(config.policy(rig.path), FIRST)
             self.assertEqual(git.call_count, 1)

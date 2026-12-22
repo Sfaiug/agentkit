@@ -223,13 +223,27 @@ def _continues(state, wait):
             and (record.process_active(state) or transitions.tick_resumes(state)))
 
 
+def _class(state):
+    """0 for the fix of what holds the whole line, 1 for a change launched under a name marked
+    first, bar one the line has failed twice (`deliver.rejoin_line`), 2 for any other.  The
+    owner, 21 Dec 2026: "always the first session gets  all hardware requirements it needs"."""
+    if state.get("repair") or update.first_place(state):
+        return 0
+    try:    # name and mark in one walk, so a rename meanwhile cannot split the two
+        _, seat = config.followed_session(transitions.launched_name(state))
+    except config.Error:
+        return 2
+    return 1 if config.seat_first(seat) and state.get("landing_reds", 0) < 2 else 2
+
+
 def line(turn):
     """Green deliveries in tested stack order, then the rest in join order, the fixes of what
     holds them all first: a held install's (`update.first_place`) and the target's repair
     (`handback.start_followups`), on whose stack every one behind is checked excused none of
     the target's red (`holding`).  Joined 18th of 20, a repair was in neither of two passes
     that found the target red in more tests and moved nobody, checking 9 then 5 from the front
-    (16 Nov 2026).  Their records every reader's, so only read."""
+    (16 Nov 2026).  Behind those, the changes of a name marked first (`_class`).  Their records
+    every reader's, so only read."""
     members = [(directory, state) for directory, state in record.unended_or_snapshot()
                if member(state) and state["waiting_on"]["line"] == turn.name]
     deliveries = {directory.name: state["waiting_on"]["land"] for directory, state in members
@@ -241,7 +255,7 @@ def line(turn):
         sum(deliveries.get(name) == tree
             for name, tree in member[1]["waiting_on"].get("after", {}).items())
         if green_delivery(member[1]["waiting_on"])
-        else not (member[1].get("repair") or update.first_place(member[1])),
+        else _class(member[1]),
         member[1]["waiting_on"]["joined"], member[0].name))
 
 
@@ -843,6 +857,8 @@ def check_line(turn, log=lambda _: None):
         # tests of this suite by hard-coded rules in any repository (their ask of 24 Nov, "to
         # speed things up"): "Drop it (Recommended)".  Five such rules replayed on 3-16 Nov each
         # left out tests that then failed: the best 8 of 78 on one project, 10 of 189 on another.
+        # Read once, as each stack is built on those ahead of it: a name marked first, or a
+        # change that joins, during the pass orders the next one.
         members = copy.deepcopy(line(turn))     # its own: it writes its answers into them
         for index, (directory, state) in enumerate(members):
             with record.recovery_lock(directory):

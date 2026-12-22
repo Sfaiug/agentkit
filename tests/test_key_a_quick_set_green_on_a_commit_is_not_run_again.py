@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home, SYSTEM
 from fixtures.fakegh import GitHub
+from fixtures.garbage import ROOM
 from fixtures.gitrig import Rig
 from fixtures.notes import Notes
 from test_key_a_reviewers_pass_runs_the_quick_set import CHOSEN, OFTEN, review
@@ -60,6 +61,8 @@ class ChosenNotRepeated(unittest.TestCase):
     def setUpClass(cls):
         cls.home = Home()
         cls.addClassCleanup(cls.home.close)
+        # Under disk pressure the next run compresses the merged green run's logs.
+        cls.home.env.update(ROOM)
         said = Notes()
         cls.addClassCleanup(said.close)
         cls.rig = Rig(cls.home, "widgets", files={
