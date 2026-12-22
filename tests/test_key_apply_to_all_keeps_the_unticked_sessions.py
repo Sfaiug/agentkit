@@ -1,4 +1,4 @@
-"""On `a apply to current sessions`' page the owner unticks the sessions to keep, and Enter gives
+"""In `a apply to current sessions`' list the owner unticks the sessions to keep, and Enter gives
 new seats' models and efforts to the ticked alone.
 
 The owner, 1 Dec 2026: "I want to have the option in the settings to update all sessions except
@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
 from fixtures.akseat import Seat
-from test_key_apply_to_all_lists_its_sessions import PAGE, PAGE_KEYS, SEATS, Sessions
+from test_key_apply_to_all_lists_its_sessions import PAGE_KEYS, QUESTION, SEATS, Sessions
 from test_key_defaults_apply_to_all import MODELS, key_line, lines
 
 
@@ -59,7 +59,7 @@ class ApplyToAllKeepsTheUntickedSessions(Sessions):
         self.home.write(".agentkit/state/session-acme-web.json",
                         {**self.seats["acme-web"].record, "created": 123})
         self.term.keys("Enter")
-        self.term.wait(lambda s: lines(s)[7] == "    ■ acme-web")
+        self.term.wait(lambda s: 0 < s.find("    ■ acme-web") < s.find("    ■ acme-api"))
         self.assertEqual(self.records(), self.before)
 
     def test_enter_checks_new_seats_effort_again_before_restarting(self):
@@ -82,7 +82,7 @@ class ApplyToAllKeepsTheUntickedSessions(Sessions):
         self.page()
         self.assertEqual(self.home.tmux("kill-pane", "-t", self.seats["acme-web"].pane).code, 0)
         self.term.keys("Down", "Down", "Down")
-        self.assertEqual(lines(self.term.wait("  › ■ acme-api"))[2:4], PAGE[:2])
+        self.assertEqual(lines(self.term.wait("  › ■ acme-api").rstrip())[-4:-2], QUESTION)
         self.term.keys("Enter")
         self.term.wait("acme-docs, acme-web restart on Fable 5.1 at xhigh.")
         self.assertEqual(self.records(), self.before)

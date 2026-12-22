@@ -1,5 +1,5 @@
-"""`a apply to current sessions` on new seats' `c` opens on a page of the sessions it changes, under
-the model each runs now.
+"""`a apply to current sessions` on new seats' `c` lists the sessions it changes under the models,
+grouped by the model each runs now.
 Two entries reading alike are two models, and a damaged record has its own group.
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) over
 seats as ak leaves them (tests/fixtures/akseat.py), their harnesses the fakes of
@@ -27,9 +27,9 @@ SEATS = {"acme-api": {"model": "fable", "record": CALM},
          "acme-web": {"model": "fable", "record": {
              "workers": ["opus"], "reviewers": ["fable"],
              "efforts": {"fable": {"effort": "max"}, "opus": {"effort": "low"}}}}}
-PAGE = ["  Apply these models and efforts to 3 sessions?",
-        "  acme-docs restarts on Fable 5.1 at xhigh.",
-        "› ■ All (3)",
+QUESTION = ["  Apply these models and efforts to 3 sessions?",
+            "  acme-docs restarts on Fable 5.1 at xhigh."]
+PAGE = ["› ■ All (3)",
         "  ■ Fable 5.1 (2)  Only Fable 5.1",
         "    effort: xhigh · builds: Opus 5.5 xhigh · reviews: Opus 5.5 xhigh",
         "    ■ acme-api",
@@ -69,8 +69,11 @@ class Sessions(unittest.TestCase):
         self.up()
         self.before = self.records()
         shown = self.asked()
-        self.assertRegex(shown[0], r"^agentkit · config · current sessions +\d\d:\d\d$")
-        self.assertEqual("\n".join(shown[2:]).rstrip(), "\n".join([*PAGE, "", PAGE_KEYS]))
+        self.assertRegex(shown[0], r"^agentkit · config +\d\d:\d\d$")
+        at = shown.index("  ↓ Choose sessions  All 3 selected")
+        self.assertRegex(shown[at - 2], r"^  6 Astra ")
+        self.assertEqual("\n".join(shown[at + 1:]).rstrip(),
+                         "\n".join([*PAGE, "", *QUESTION, "", PAGE_KEYS]))
         self.term.keys(*keys)
 
     def applied(self, *ticked, effort="xhigh"):
@@ -123,7 +126,8 @@ class ApplyToAllListsItsSessions(Sessions):
         for name in self.seats:
             self.assertEqual(self.home.tmux("kill-session", "-t", f"={name}").code, 0)
         self.term.keys("Down", "Down", "Down")
-        self.assertEqual(lines(self.term.wait("  › ■ acme-api"))[8:10], ["", PAGE_KEYS.replace("3", "1")])
+        self.assertEqual(key_line(self.term.wait("  › ■ acme-api")), PAGE_KEYS.replace("3", "1"))
+        self.assertNotIn("acme-web", self.term.screen())
 
     def test_enter_waits_for_the_whole_question_to_fit(self):
         self.up({f"acme-component-{n}-deployment-tools": SEATS["acme-docs"] for n in range(7)},
@@ -131,7 +135,7 @@ class ApplyToAllListsItsSessions(Sessions):
         before = self.records()
         self.term.keys("a")
         self.term.wait("Enlarge the terminal")
-        self.term.keys("Enter", "Down", "Down", "Down")
+        self.term.keys("Enter", "Down", "Down", "Down", "Down")
         self.term.wait("› ■ acme-component-0")
         self.assertEqual(self.records(), before)
         self.term.resize(100, 30)
