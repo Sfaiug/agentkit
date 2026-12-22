@@ -126,7 +126,7 @@ class RenamedWhileTheStepWaits(unittest.TestCase):
 
     def test_the_seat_builds_at_its_effort_under_its_new_name(self):
         config = self.home.path / ".agentkit/config.toml"
-        term = Terminal(self.home, "attach", "--overlay", size=(100, 30), env={"NO_COLOR": "1"})
+        term = Terminal(self.home, size=(100, 30), env={"NO_COLOR": "1"})
         term.wait("esc leave")
         term.keys("c")
         term.wait(lambda screen: "a apply to current sessions" in screen and "Fable 5.1" in screen)

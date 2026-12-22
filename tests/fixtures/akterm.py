@@ -131,3 +131,14 @@ class Terminal:
         done = self.home.tmux(*args, server=SERVER)
         assert done.code == 0, done.err
         return done.out
+
+
+def models_page(case, home, seat, size=(100, 30), env=None, menu="esc leave"):
+    """The terminal over `seat`, `c` pressed for its models page once the menu before it shows
+    `menu` (`Terminal.wait`'s `shown`), ended at `case`'s cleanup."""
+    term = Terminal(home, "attach", "--overlay", size=size,
+                    env={**(env or {}), "AGENTKIT_SESSION": seat})
+    case.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400", server=SERVER)
+    term.wait(menu)
+    term.keys("c")
+    return term

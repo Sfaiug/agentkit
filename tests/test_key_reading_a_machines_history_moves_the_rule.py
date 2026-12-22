@@ -99,7 +99,7 @@ class ReadingAMachinesHistoryMovesTheRule(unittest.TestCase):
         if clock is not None:
             self.at(clock, 1000.0)
             env["AK_MOTION_CLOCK"] = str(clock)
-        term = Terminal(home, "attach", "--overlay", size=(120, 40), env=env)
+        term = Terminal(home, size=(120, 40), env=env)
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.wait("esc leave")

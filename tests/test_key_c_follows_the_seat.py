@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home, boxable
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import SERVER, models_page
 from test_key_effort_followed_from_inside import opus_effort, stamp
 
 
@@ -40,12 +40,7 @@ class CFollowsTheSeat(unittest.TestCase):
         # the reading the fakes' `usage` gives, held: one landing while `c` is open changes no row
         self.home.write(".agentkit/state/usage.json", {"fetched_at": self.now, "providers": {
             name: {"meters": [], "error": "unknown: fake"} for name in ("anthropic", "openai")}})
-        self.term = Terminal(self.home, "attach", "--overlay", size=(100, 40),
-                             env={"NO_COLOR": "1", "AGENTKIT_SESSION": "acme-fix"})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
-                        "sleep 86400", server=SERVER)
-        self.term.wait("esc leave")
-        self.term.keys("c")
+        self.term = models_page(self, self.home, "acme-fix", size=(100, 40), env={"NO_COLOR": "1"})
         self.term.wait(lambda screen: "esc back" in screen and opus_effort(screen) == "xhigh")
 
     @unittest.skipUnless(boxable(), "no tick sandbox")

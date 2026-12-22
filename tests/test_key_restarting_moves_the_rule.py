@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 from test_key_a_job_keeps_a_run_changed_while_it_adopts_it import waited_on
 from test_key_restart_says_restarting import OFFLINE, SEAT, lines
 
@@ -44,13 +44,8 @@ class RestartingMovesTheRule(unittest.TestCase):
         self.record = self.state / f"session-{SEAT}.json"
         self.clock = home.root / "clock"
         self.at(1000.0)
-        self.term = Terminal(home, "attach", "--overlay", size=(100, 30),
-                             env={"COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock),
-                                  "AGENTKIT_SESSION": SEAT, **OFFLINE})
-        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", self.term.pane, "sleep 86400",
-                        server=SERVER)
-        self.term.wait("esc leave")
-        self.term.keys("c")
+        self.term = models_page(self, home, SEAT, env={
+            "COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock), **OFFLINE})
         self.term.wait(lambda screen: "› Opus 5.5" in screen and "esc back" in screen)
 
     def at(self, seconds):

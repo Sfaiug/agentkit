@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 from fixtures.hookdrive import Hooks
 from test_key_effort_followed_from_inside import opus_effort, stamp
 
@@ -78,12 +78,7 @@ class AMoveMidTurnStays(unittest.TestCase):
         self.prompted("go")
         self.until(lambda: self.live().get("word") == "working",
                    lambda: f"its turn never began: {self.live()}")
-        term = Terminal(self.home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": SEAT, **OFFLINE})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, self.home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
         term.wait(lambda screen: "esc back" in screen and opus_effort(screen) == "xhigh")
         term.keys("Right", "Space")     # Opus's orchestrator effort, a step up
         term.wait(lambda screen: opus_effort(screen) == "max")

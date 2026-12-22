@@ -58,8 +58,7 @@ class TheStandInThatIsListedIsOneRow(unittest.TestCase):
     def rows(self):
         """The page's rows, top to bottom, each its words one space apart, once `+ add a
         machine` is drawn."""
-        self.term = Terminal(self.home, "attach", "--overlay", size=(160, 40),
-                             env={"NO_COLOR": "1", "AK_NOW": LATER})
+        self.term = Terminal(self.home, size=(160, 40), env={"NO_COLOR": "1", "AK_NOW": LATER})
         self.term.wait("esc leave")
         self.term.keys("c")
         self.term.wait(lambda screen: "agentkit · config " in screen

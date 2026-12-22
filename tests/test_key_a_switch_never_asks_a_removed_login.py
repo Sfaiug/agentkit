@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 from test_key_seat_switches_in_place import KEYS, OFFLINE, key_line, rows
 
 SEAT = "acme-fix"
@@ -41,12 +41,7 @@ class ASwitchNeverAsksARemovedLogin(unittest.TestCase):
                        providers={"anthropic": {"mode": "subscription", "accounts": ["max"]}})
         seat = Seat(home, SEAT, model="opus", record={"account": "pro", "home_account": "pro"})
         path = home.path / ".agentkit" / "state" / f"session-{SEAT}.json"
-        term = Terminal(home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": SEAT, **OFFLINE})
-        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
         term.wait(lambda screen: key_line(screen) == KEYS and "› Opus 5.5" in screen)
         pid = home.tmux("display-message", "-p", "-t", seat.pane, "#{pane_pid}").out.strip()
         term.keys("Down", "Space")      # Fable 5.1's orchestrator mark

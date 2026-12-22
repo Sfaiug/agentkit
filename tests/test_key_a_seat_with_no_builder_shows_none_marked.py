@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 
 SEAT = "acme-fix"
 
@@ -48,12 +48,7 @@ class ASeatWithNoBuilderShowsNoneMarked(unittest.TestCase):
                               "astra": {"harness": "codex", "effort": "high"}})
         Seat(home, SEAT, model="opus", record={"workers": [], "reviewers": ["astra"]})
         record = home.path / ".agentkit" / "state" / f"session-{SEAT}.json"
-        term = Terminal(home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": SEAT})
-        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, home, SEAT, env={"NO_COLOR": "1"})
         # the orchestrator's effort, then its build mark and review mark open, nothing beside them
         term.wait(lambda screen: "esc back" in screen and cells(screen, "Opus 5.5") == [
             "[●]", "━━━──", "high", "□", "□"] and cells(screen, "6 Astra") == [

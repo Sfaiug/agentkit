@@ -60,8 +60,7 @@ class AListedHostObeysItsOwnCap(unittest.TestCase):
 
     @unittest.skipUnless(REAL_TMUX, "no tmux installed")
     def test_this_one_s_page_shows_and_changes_its_own_table(self):
-        self.term = Terminal(self.home, "attach", "--overlay", size=(120, 40),
-                             env={"NO_COLOR": "1"})
+        self.term = Terminal(self.home, size=(120, 40), env={"NO_COLOR": "1"})
         self.term.wait("esc leave")
         self.term.keys("c")
         self.term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen
