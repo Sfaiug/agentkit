@@ -78,7 +78,8 @@ class ConfigScreen(unittest.TestCase):
     def setUp(self):
         # each case starts from the record as the seat was opened with it
         self.home.write(".agentkit/state/session-atoll-ask.json", self.seat.record)
-        self.term = models_page(self, self.home, "atoll-ask", env={"NO_COLOR": "1"})
+        self.term = models_page(self, self.home, "atoll-ask", env={"NO_COLOR": "1"},
+                                menu=lambda screen: key_line(screen) == MAIN_KEYS)
         # the subscriptions are read before the matrix is drawn
         self.opened = self.term.wait(lambda screen: HEADS in lines(screen)
                                      and key_line(screen) == ORCH_KEYS)

@@ -100,7 +100,7 @@ class ConfigScope(unittest.TestCase):
 
     def test_a_record_broken_before_the_popup_opens_leaves_c_without_role_marks(self):
         self.home.write(".agentkit/state/session-atoll-fix.json", "{bad JSON")
-        term = models_page(self, self.home, "atoll-fix", env={"NO_COLOR": "1"})
+        term = models_page(self, self.home, "atoll-fix", env={"NO_COLOR": "1"}, menu="c config")
         screen = term.wait("esc back")
         self.assertIn("atoll-fix's roles are not shown", screen)
         self.assertIn("session-atoll-fix.json:", screen)

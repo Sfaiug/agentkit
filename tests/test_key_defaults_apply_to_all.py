@@ -125,7 +125,7 @@ class DefaultsApplyToAll(unittest.TestCase):
     def test_a_seat_s_own_c_has_no_a_though_its_record_is_gone(self):
         Seat(self.home, "acme-bare", model="fable")
         (self.home.path / ".agentkit/state/session-acme-bare.json").unlink()
-        term = models_page(self, self.home, "acme-bare", env={"NO_COLOR": "1"})
+        term = models_page(self, self.home, "acme-bare", env={"NO_COLOR": "1"}, menu="c config")
         term.wait(lambda screen: "  For  new seats" in lines(screen) and key_line(screen)
                   == "  ↑↓←→ move   esc back")
 

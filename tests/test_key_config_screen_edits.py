@@ -80,7 +80,8 @@ class ConfigScreenEdits(unittest.TestCase):
         self.config = akconfig.write(self.home, MODELS, workers=["fable", "astra"])
         self.record.write_text(json.dumps(self.seat.record))
         self.given = tomllib.loads(self.config.read_text())
-        self.term = models_page(self, self.home, SEAT, env={"NO_COLOR": "1"})
+        self.term = models_page(self, self.home, SEAT, env={"NO_COLOR": "1"}, menu=lambda screen:
+                                f"› 1  {SEAT}" in screen and "esc leave" in screen)
         self.term.wait(lambda screen: key_line(screen) == ORCH_KEYS and "› Fable 5.1" in screen)
 
     def test_space_on_a_build_effort_steps_it_up_in_the_seat_s_record(self):

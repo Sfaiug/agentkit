@@ -13,7 +13,6 @@ terminal a person started it from.
         menu.keys("q")
 """
 
-import re
 import shlex
 import sys
 import tempfile
@@ -134,15 +133,12 @@ class Terminal:
         return done.out
 
 
-def models_page(case, home, seat, size=(100, 30), env=None):
-    """`seat`'s models page: the terminal over it, ended at `case`'s cleanup, `c` pressed once
-    the menu shows its keys, its highlight on the seat, and its usage is read."""
-    from .measured import measured_menu     # here, as measured.py imports this file
-
-    def menu(screen):       # a narrow terminal folds the keys
-        return (re.search(rf"› \d+  {re.escape(seat)}\b", screen) and
-                "↑↓←→ move ⏎ open n new x stop c config esc leave" in " ".join(screen.split()))
-    term = measured_menu(case, home, "attach", "--overlay", size=size,
-                         env={**(env or {}), "AGENTKIT_SESSION": seat}, ready=menu)
+def models_page(case, home, seat, size=(100, 30), env=None, menu="esc leave"):
+    """The terminal over `seat`, `c` pressed for its models page once the menu before it shows
+    `menu` (`Terminal.wait`'s `shown`), ended at `case`'s cleanup."""
+    term = Terminal(home, "attach", "--overlay", size=size,
+                    env={**(env or {}), "AGENTKIT_SESSION": seat})
+    case.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400", server=SERVER)
+    term.wait(menu)
     term.keys("c")
     return term

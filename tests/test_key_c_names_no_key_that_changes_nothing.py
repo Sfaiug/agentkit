@@ -23,7 +23,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.aklooks import plain
 from fixtures.akseat import Seat
 from fixtures.akterm import models_page
-from fixtures.measured import measured_menu
+from fixtures.measured import measured, measured_menu
 from test_key_one_highlight import BLACK, click, grounds, lit_rows, point, starts
 from test_key_the_orchestrator_in_use_offers_no_press_on_c import calm, last_line, row_of
 from test_key_the_pointer_lights_nothing_a_click_ignores import unclocked
@@ -184,7 +184,8 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
                         self.config.read_text)
 
     def test_seat_c(self):
-        term = models_page(self, self.home, SEAT, env={"COLORTERM": "truecolor"})
+        term = models_page(self, self.home, SEAT, env={"COLORTERM": "truecolor"},
+                           menu=measured(self.home))
         term.wait("Your runs")
         self.check_grid(term, SEAT_TAIL, (self.config, self.record))
         term.keys("Escape")

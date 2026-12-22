@@ -35,7 +35,7 @@ from fixtures.aklooks import SGR, looks, plain
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, models_page
 from fixtures.draws import draws
-from fixtures.measured import measured_menu
+from fixtures.measured import measured, measured_menu
 from test_key_models_own_tables import MODELS
 
 SELECTION, BLACK = "48;2;8;48;93", "48;2;0;0;0"     # the black theme's selection, background
@@ -497,7 +497,7 @@ class OneHighlight(unittest.TestCase):
         # it: the pointer on ChatGPT's meter is off its card's answers, as on a row there, so
         # Enter only lights Restart again
         self.term = models_page(self, self.home, "acme", size=(WIDTH, 40),
-                                env={"COLORTERM": "truecolor"})
+                                env={"COLORTERM": "truecolor"}, menu=measured(self.home))
         self.term.wait("› Fable 5.1")
         self.term.keys("Down", "Space")
         self.term.wait("› ✓ Keep")
