@@ -231,14 +231,35 @@ class CodexLiveQuestions(Sandbox):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
         ids = [codex.question_id("call_one", i) for i in range(3)]
         watch.keep_questions(SEAT, [("Which shape?", qid) for qid in ids])
-        # Two of the same three drawn again is no news; another count is, either way.
-        for posts, pane in ((1, "queued"), (1, "queued"), (2, "counting"), (3, "queued")):
-            self.mismatch_episode(posts, pane)
-        self.assertNotIn("question_ids", self.card_event())
+        # Partial draws of the same stable pending group alert once across count changes.
+        event = self.mismatch_episode(1, "queued")
+        self.assertEqual(("question_ids" in event, "drawn" in event["single_from"]), (False, False))
+        for pane in ("queued", "counting", "queued"):
+            self.assertIsNone(self.mismatch_episode(1, pane))
+        self.assertEqual((self.looked("queued", wait=0)[0], len(self.posts), notify.terminal_notice.call_count), ("needs you", 2, 2))
+        self.assertNotIn("question_ids", self.mismatch_episode(3, "open"))
         # A new call replaces one candidate.
         notify.answered(SEAT, self.now, replies=ids[:1])
-        watch.keep(SEAT, "Which shape?", question_id=codex.question_id("call_two", 0))
+        watch.keep(SEAT, "Which shape?", question_id=(fourth := codex.question_id("call_two", 0)))
         self.assertNotIn("question_ids", self.mismatch_episode(4, "queued"))
+        three = [WORKING, QUEUED[0], "  ? 3 questions", QUEUED[2], *COMPOSER]
+        self.assertEqual((self.looked("worked-on")[0], *[self.looked("three", three)[0] for _ in "ab"], len(self.posts),
+                          self.card_event()["question_ids"]), ("working", "needs you", "needs you", 5, [*ids[1:], fourth]))
+
+    def test_partial_redraw(self):
+        self.status, ids = "delivered", [codex.question_id("call_one", i) for i in range(3)]
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        watch.keep_questions(SEAT, [("Which shape?", qid) for qid in ids])
+        event = self.mismatch_episode(1, "queued")
+        notify._write_event({**event, "single_from": {**event["single_from"], "drawn": 2}})
+        self.assertEqual((self.looked("worked-on")[0], "drawn" in notify._card_read(SEAT)["delivered_single_from"]), ("working", False))
+        for pane in ("counting", "queued"):
+            self.assertIsNone(self.mismatch_episode(1, pane))
+        notify._card_write(SEAT, {**notify._card_read(SEAT), "delivered_single_from": {**event["single_from"], "drawn": 2}})
+        self.assertEqual((self.looked("counting")[0], self.card_event(), len(self.posts), notify.terminal_notice.call_count), ("needs you", None, 1, 1))
+        notify.answered(SEAT, self.now, replies=ids[:1])
+        watch.keep(SEAT, "Which shape?", question_id=codex.question_id("call_two", 0))
+        self.assertNotIn("question_ids", self.mismatch_episode(2, "counting"))
 
     def test_mismatched_queue(self):
         first, second = codex.question_id("call_1", 0), codex.question_id("call_1", 1)
@@ -520,10 +541,10 @@ class CodexLiveQuestions(Sandbox):
         tick(PANES["counting"])
         self.assertNotIn("question_ids", self.card_event())
         self.assertIsNone(self.mismatch_episode(7))
-        self.assertNotIn("question_ids", self.mismatch_episode(8, "queued"))   # two drawn is news
+        self.assertIsNone(self.mismatch_episode(7, "queued"))
         path.write_text("{")
         keep(a, a2)
-        for posts in (9, 10):   # an unreadable receipt could have missed a skip
+        for posts in (8, 9):   # an unreadable receipt could have missed a skip
             self.assertNotIn("question_ids", self.mismatch_episode(posts))
 
     def test_new_queue_between_polls(self):
