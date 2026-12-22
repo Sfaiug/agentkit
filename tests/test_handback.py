@@ -1271,7 +1271,9 @@ class HandBack(Sandbox):
         job = {"job_id": job_dir.name, "seat": SEAT, "tasks": [{"name": "a", "state": "failed"}]}
         path = jobs.receipt_path(job_dir)
 
-        def send(kind, text, **_kw):
+        def send(kind, text, **kw):
+            self.assertIn("handback_pending", jobs.read_job(job_dir))
+            self.assertTrue(kw["before_publish"]())
             self.assertNotIn("handback_pending", jobs.read_job(job_dir))
             path.unlink()
             return 0

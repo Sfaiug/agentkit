@@ -67,9 +67,10 @@ def dead_names():
 class DeadCode(unittest.TestCase):
     def test_every_name_has_another_mention(self):
         dead = dead_names()
-        # Restore the empty list when the main screen calls the setter.
-        self.assertRegex("\n".join(dead), r"^agentkit/config\.py:\d+ set_seat_first$",
-                         "Only the first-seat setter is waiting for its caller")
+        # Restore the empty list when the main screen calls the setters.
+        self.assertRegex("\n".join(dead), r"^agentkit/config\.py:\d+ set_seat_first\n"
+                                          r"agentkit/config\.py:\d+ set_seat_paused$",
+                         "Only the setters of a seat's marks are waiting for their caller")
 
     def scan(self, sources):
         with patch.object(subprocess, "check_output", return_value="\0".join(sources) + "\0"), \

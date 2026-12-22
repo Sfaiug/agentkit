@@ -1,6 +1,6 @@
 """Stage-login verification and atomic commit helper."""
 
-import base64, ctypes, fcntl, hashlib, json, math, os, re, shutil, signal, stat, subprocess, sys, tempfile, unicodedata
+import base64, ctypes, fcntl, hashlib, json, math, os, re, shutil, signal, stat, subprocess, sys, tempfile, threading, unicodedata
 from collections import Counter
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
@@ -50,12 +50,16 @@ def check(prefix, email):
             return fail(prefix, f"{email} is already added {where}")
     return 0
 
-def check_file(prefix, path, extract):
+def _check_data(prefix, data, extract):
     try:
-        email = extract(load_json(read_reg_mode(path)[0]))
+        email = extract(load_json(data))
         return check(prefix, email) if isinstance(email, str) else fail(prefix)
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError):
         return fail(prefix)
+
+def check_file(prefix, path, extract):
+    try: return _check_data(prefix, read_reg_mode(path)[0], extract)
+    except OSError: return fail(prefix)
 
 def jwt_claim(data, dotpath, claim):
     token = follow(data, dotpath)
@@ -151,28 +155,55 @@ def ensure_parent(parent, create=True):
         raise NotADirectoryError(parent or ".")
     return os.path.realpath(parent or ".", strict=True)
 
-def commit(src, dst):
+def commit(src, dst, extract=None):
     if not dst or dst.endswith("/") or os.path.basename(dst) in ("", ".", ".."):
         return fail("stage_login", f"invalid destination: {dst!r}")
     try:
+        guard = _provider_guard()
+        guard_paths = (_kc_lock_path(*guard),) if guard else ()
+        def check_locks(paths, ids=()):
+            if (guard or _held_lock_ids()) and _overlaps_locks(paths, ids, guard_paths):
+                raise ValueError("destination overlaps locks")
+        check_locks([src, dst], file_ids([src, dst]) + file_ids([dst], os.lstat))
         data = read_reg_mode(src)[0]
-        try:
-            st = os.stat(dst)
-        except FileNotFoundError:
-            if os.path.islink(dst):
-                fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(fd, "wb") as fh:
-                    if not stat.S_ISREG(os.fstat(fd).st_mode): raise OSError("not a regular file")
-                    os.fchmod(fd, 0o600)
-                    fh.write(data)
+        if extract is not None and _check_data("stage_login", data, extract): return 1
+        with ExitStack() as locks:
+            if guard:
+                locks.enter_context(_kc_lock(*guard))
+                check_locks([src, dst], file_ids([src, dst]) + file_ids([dst], os.lstat))
+                data = read_reg_mode(src)[0]
+                if extract is not None and _check_data("stage_login", data, extract): return 1
+                check_locks([dst], file_ids([dst]) + file_ids([dst], os.lstat))
+            try:
+                st = os.stat(dst)
+            except FileNotFoundError:
+                if os.path.islink(dst):
+                    check_locks([dst])
+                    fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_NONBLOCK, 0o600)
+                    try:
+                        st = os.fstat(fd)
+                        if not stat.S_ISREG(st.st_mode): raise OSError("not a regular file")
+                        check_locks([dst], [(st.st_dev, st.st_ino)])
+                        os.ftruncate(fd, 0)
+                        os.fchmod(fd, 0o600)
+                        fh = os.fdopen(fd, "wb")
+                    except BaseException:
+                        os.close(fd)
+                        raise
+                    with fh: fh.write(data)
+                    return 0
+                planned = os.path.join(ensure_parent(os.path.dirname(dst), create=False), os.path.basename(dst))
+                check_locks([dst, planned])
+                parent = ensure_parent(os.path.dirname(dst))
+                check_locks([dst, os.path.join(parent, os.path.basename(dst))])
+                atomic_write(parent, os.path.basename(dst), data)
                 return 0
-            atomic_write(ensure_parent(os.path.dirname(dst)), os.path.basename(dst), data)
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError("not a regular file")
+            target = os.path.realpath(dst, strict=True)
+            check_locks([dst, target], [(st.st_dev, st.st_ino)] + file_ids([target]))
+            atomic_write(os.path.dirname(target), os.path.basename(target), data)
             return 0
-        if not stat.S_ISREG(st.st_mode):
-            raise OSError("not a regular file")
-        target = os.path.realpath(dst, strict=True)
-        atomic_write(os.path.dirname(target), os.path.basename(target), data)
-        return 0
     except (OSError, ValueError) as exc:
         return fail("stage_login", f"cannot commit {dst}: {exc}")
 
@@ -215,14 +246,15 @@ def _kc_lock_root():
     if st.st_mode & 0o700 != 0o700: os.chmod(root, 0o700, follow_symlinks=False)
     return root
 
-def _kc_lock_path(svc):
-    exe = shutil.which("security")
-    sec_id = os.path.realpath(exe) if exe else f"inproc:{os.getpid()}"
-    return os.path.join(_kc_lock_dir_path(), hashlib.sha256(f"{sec_id}\0{svc}".encode()).hexdigest() + ".lock")
+def _kc_lock_path(svc, namespace=None):
+    if namespace is None:
+        exe = shutil.which("security")
+        namespace = os.path.realpath(exe) if exe else f"inproc:{os.getpid()}"
+    return os.path.join(_kc_lock_dir_path(), hashlib.sha256(f"{namespace}\0{svc}".encode()).hexdigest() + ".lock")
 
-def _kc_lock_open(svc, blocking=True):
+def _kc_lock_open(svc, blocking=True, namespace=None):
     _kc_lock_root()
-    fd = os.open(_kc_lock_path(svc), os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    fd = os.open(_kc_lock_path(svc, namespace), os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_nlink != 1 or st.st_mode & 0o077:
@@ -235,26 +267,43 @@ def _kc_lock_open(svc, blocking=True):
         os.close(fd)
         raise
 
-_HELD_KC_LOCKS = Counter()
+_HELD_KC_LOCKS, _HELD_LOCK = Counter(), threading.Lock()
+
+def _held_lock_ids():
+    with _HELD_LOCK: return frozenset(_HELD_KC_LOCKS)
+
+def _provider_guard():
+    provider = os.environ.get("AGENTKIT_PROVIDER", "")
+    scope = os.environ.get("AGENTKIT_GUARD_CONFIG") or os.environ.get("AGENTKIT_GUARD_STATE", "")
+    return (provider, f"provider-guard\0{os.path.realpath(scope)}") if provider and scope else None
+
+def _overlaps_locks(paths, ids=(), lock_paths=()):
+    root, id_set = _kc_lock_dir_path(), set(ids)
+    return bool(any(Path(norm(p)).is_relative_to(norm(root)) for p in paths for norm in (os.path.abspath, os.path.realpath))
+                or _held_lock_ids() & id_set or id_set & set(file_ids(lock_paths, os.lstat)))
 
 @contextmanager
-def _kc_lock(svc):
-    with os.fdopen(_kc_lock_open(svc), "rb") as lock:
+def _kc_lock(svc, namespace=None):
+    with os.fdopen(_kc_lock_open(svc, namespace=namespace), "rb") as lock:
         key, = file_ids([lock.fileno()], os.fstat)
-        _HELD_KC_LOCKS[key] += 1
+        with _HELD_LOCK: _HELD_KC_LOCKS[key] += 1
         try: yield lock.fileno()
         finally:
-            _HELD_KC_LOCKS[key] -= 1
-            if not _HELD_KC_LOCKS[key]: del _HELD_KC_LOCKS[key]
+            with _HELD_LOCK:
+                _HELD_KC_LOCKS[key] -= 1
+                if not _HELD_KC_LOCKS[key]: del _HELD_KC_LOCKS[key]
 
 def _pair_tx(prepare, src_b, dst_b, merge_key, kc_services=()):
     """Checks every path before creating or opening any, then runs swap locked with signals blocked;
     when it fails, each change swap recorded in undo is put back on its own, in the order recorded."""
     try:
+        def read_b():
+            data = load_json(read_reg_mode(src_b)[0])
+            if not isinstance(data, dict) or not merge_key or merge_key not in data:
+                raise ValueError(f"missing {merge_key}")
+            return data
         sources, target_a, lock_dir, swap, *originals = prepare()
-        src_b_data = load_json(read_reg_mode(src_b)[0])
-        if not isinstance(src_b_data, dict) or not merge_key or merge_key not in src_b_data:
-            raise ValueError(f"missing {merge_key}")
+        src_b_data = read_b()
         targets = [t for t in (target_a, plan_dst(dst_b)) if t]
         lock_path = os.path.join(ensure_parent(lock_dir, create=False), ".stage-pair.lock")
         # each file written is its own, never another one written or a source; sources may share one
@@ -262,17 +311,27 @@ def _pair_tx(prepare, src_b, dst_b, merge_key, kc_services=()):
         if (len(set(paths)) < len(paths) or any(Path(x) in Path(y).parents for x in paths for y in paths)
                 or len(set(ids)) < len(ids) or set(ids) & set(file_ids(sources + [src_b]))):
             raise ValueError("invalid destination pair")
-        def check_locks(ids):
-            if not (kc_services or _HELD_KC_LOCKS): return
-            root = _kc_lock_dir_path()
-            names = paths + originals + [dst_b, lock_dir]
-            if (any(Path(norm(p)).is_relative_to(norm(root)) for p in names for norm in (os.path.abspath, os.path.realpath))
-                    or _HELD_KC_LOCKS.keys() & ids or set(ids) & set(file_ids(map(_kc_lock_path, kc_services), os.lstat))):
+        guard = _provider_guard()
+        check_email = bool(guard or os.environ.get("AGENTKIT_FORBID_EMAILS"))
+        lock_paths = tuple(_kc_lock_path(s) for s in kc_services) + ((_kc_lock_path(*guard),) if guard else ())
+        def check_locks(cur_ids):
+            if (kc_services or guard or _held_lock_ids()) and _overlaps_locks(
+                    paths + originals + [dst_b, lock_dir, *sources, src_b], cur_ids, lock_paths):
                 raise ValueError("destination overlaps Keychain locks")
-        check_locks(ids)
-        for path in paths: ensure_parent(os.path.dirname(path))
+        def bad_email(data):
+            if not check_email: return False
+            email = follow(data, f"{merge_key}.emailAddress")
+            return bool(check("stage_login", email) if isinstance(email, str) else fail("stage_login"))
+        check_locks(ids + file_ids(sources + [src_b]))
+        if bad_email(src_b_data): return 1
         target_b = targets[-1]
         with ExitStack() as locks:
+            if guard:
+                locks.enter_context(_kc_lock(*guard))
+                src_b_data = read_b()
+                if bad_email(src_b_data): return 1
+                check_locks(file_ids(targets) + file_ids([lock_path], os.lstat) + file_ids(sources + [src_b]))
+            for path in paths: ensure_parent(os.path.dirname(path))
             lock_fd = os.open(lock_path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
             locks.callback(os.close, lock_fd)
             st = os.fstat(lock_fd)
@@ -282,7 +341,7 @@ def _pair_tx(prepare, src_b, dst_b, merge_key, kc_services=()):
             os.fchmod(lock_fd, 0o600)
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
             for svc in sorted(set(kc_services)): locks.enter_context(_kc_lock(svc))
-            check_locks(file_ids(targets) + file_ids([lock_fd], os.fstat))
+            check_locks(file_ids(targets) + file_ids([lock_fd], os.fstat) + file_ids(sources + [src_b]))
             raw_b, mode_b = read_reg_mode(target_b, False, True)
             existing_b = {} if raw_b is None else load_json(raw_b)
             if not isinstance(existing_b, dict): raise ValueError(f"{dst_b} is not a JSON object")
@@ -497,7 +556,11 @@ def main(argv):
     if cmd == "keychain-read" and len(a) in (1, 2): return keychain_read(*a)
     if cmd == "kc-delete" and len(a) == 2: return kc_delete(*a)
     if cmd == "kc-exec-locked" and a[2:3] == ["--"]: return kc_exec_locked(*a[:2], a[3:])
-    if cmd == "commit" and len(a) == 2: return commit(*a)
+    if cmd == "commit":
+        if len(a) == 2: return commit(*a)
+        if len(a) == 5 and a[2] == "--jwt" and a[3] and a[4]: return commit(a[0], a[1], lambda d: jwt_claim(d, a[3], a[4]))
+        if len(a) == 4 and a[2] == "--json" and a[3]: return commit(a[0], a[1], lambda d: follow(d, a[3]))
+        if len(a) == 4 and a[2] == "--entry" and a[3]: return commit(a[0], a[1], lambda d: entry_email(d, a[3]))
     if cmd == "commit-pair" and (len(a) == 6 or (len(a) in (8, 10) and a[6] == "--delete-keychain" and a[7]
             and (len(a) == 8 or (a[8] == "--delete-keychain-acct" and a[9])))):
         return commit_pair(*a[:6], *a[7::2])

@@ -2651,12 +2651,25 @@ def seat_first(record):
     return (record or {}).get("seat_first") is True
 
 
+def seat_paused(record):
+    """Whether the owner paused the seat, read from its record as `seat_first` is."""
+    return (record or {}).get("seat_paused") is True
+
+
 def set_seat_first(name, first):
+    return _mark_seat(name, "seat_first", first)
+
+
+def set_seat_paused(name, paused):
+    return _mark_seat(name, "seat_paused", paused)
+
+
+def _mark_seat(name, mark, on):
     def change(record, cfg):
-        if first:
-            record["seat_first"] = True
+        if on:
+            record[mark] = True
         else:
-            record.pop("seat_first", None)
+            record.pop(mark, None)
         return record
     return change_session(name, change)
 
