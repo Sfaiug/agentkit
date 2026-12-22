@@ -55,12 +55,14 @@ class SubscriptionMenuWindows(SubscriptionProbe):
 
         # Session rollover (before and after cache cleanup) still never draws the retained week.
         after = NOW + SESSION + 1
-        for row in (stored, self.roundtrip(usage._without_past(stored, after, "the cache"))):
+        for row, why in ((stored, "no weekly meter"),
+                         (usage._without_past(stored, after, "the cache"), "no reading yet")):
+            self.roundtrip(row)
             self.assertEqual([m["name"] for m in row["meters"] if m["name"] != "session"],
                              ["weekly_all", "weekly_scoped"])
             cell, grid, detail = self.view(after)
             self.assertEqual((cell, "10% left" in grid, detail),
-                             ("—  no reading yet", False, "Acme no reading yet"))
+                             (f"—  {why}", False, f"Acme {why}"))
 
         # A new measured week restores the bar without leaking the still-retained scoped cap.
         self.assertTrue(usage.record_turn_meters(
@@ -84,10 +86,12 @@ class SubscriptionMenuWindows(SubscriptionProbe):
 
         # Rolling over the spent session still hides the retained week after cleanup.
         after = NOW + 3601
-        for _ in (merged, self.roundtrip(usage._without_past(merged, after, "the cache"))):
+        for row, why in ((merged, "no weekly meter"),
+                         (usage._without_past(merged, after, "the cache"), "no reading yet")):
+            self.roundtrip(row)
             cell, grid, detail = self.view(after)
             self.assertEqual((cell, "10% left" in grid, detail),
-                             ("—  no reading yet", False, "Acme no reading yet"))
+                             (f"—  {why}", False, f"Acme {why}"))
 
         # A spent week merged beside a retained older session uses the week's own age, not NOW.
         spent_week = self.roundtrip(usage._kept(
@@ -155,18 +159,28 @@ class SubscriptionMenuWindows(SubscriptionProbe):
         self.assertTrue(self.view(NOW)[0].startswith("empty until "))
 
         # Existing diagnostics for absent, reset, malformed, and scoped-only windows.
+        refused_reset = usage._kept(
+            self.ask([self.meter("weekly_all", 40, resets_at=NOW - 1)], NOW - 60),
+            self.ask([], NOW - 10, error="HTTP 429"), NOW - 10)
         for prov, why in (({}, "no reading yet"),
                           ({"meters": [self.meter("weekly_all", 40, resets_at=NOW - 1)]}, "window reset"),
+                          (refused_reset, "window reset"),
+                          ({"meters": [self.meter("session", 20, SESSION, resets_at=NOW - 1)]},
+                           "no weekly meter"),
                           ({"meters": [self.meter("weekly_all", "bad")]}, "bad reading"),
                           ({"meters": [None]}, "bad reading"),
                           ({"meters": 1}, "bad reading"),
-                          ({"meters": [self.meter("weekly_scoped", 30, scope="Alpha")]}, "no shared week")):
+                          ({"meters": [self.meter("weekly_scoped", 30, None,
+                                                  resets_at=NOW + WEEK, scope="Alpha")]},
+                           "no shared week")):
             self.roundtrip(prov)
             self.assertEqual(self.view(NOW)[0], f"—  {why}")
             if why == "no shared week":
                 self.assertEqual(self.view(NOW)[2], "Acme no shared week · Alpha 70% left")
 
-        # Invalid pace or unusable duration on a sibling never hides a valid current week.
+        # A sole measured week with null duration still draws, and bad siblings never hide a week.
+        self.roundtrip(self.ask([self.meter("gemini", 40, None, resets_at=NOW + 90000)], NOW))
+        self.assertEqual(self.view(NOW)[0], "60% left")
         week = self.meter("weekly_all", 40, WEEK, resets_at=NOW + WEEK, pace=-10.0)
         for sibling in (self.meter("session", 20, SESSION, resets_at=NOW + 3600, pace="bad"),
                         self.meter("weekly_scoped", 20, WEEK, scope="Alpha", pace={}),

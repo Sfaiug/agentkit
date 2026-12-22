@@ -3540,12 +3540,12 @@ def usage_summary(cfg, width, most=None, rows=None, cells=None):
     return ["  " + " · ".join(line) for line in lines]
 
 
-def _bad_window(meter):
-    """True when `meter` carries a duration that cannot name a positive window length."""
+def _usable_window(meter):
+    """True when `meter` omits `window_secs` or names a positive window length."""
     if "window_secs" not in meter:
-        return False
+        return True
     secs = usage._number(meter["window_secs"])
-    return secs is None or secs <= 0
+    return secs is not None and secs > 0
 
 
 def reading(cfg, name, prov, now):
@@ -3557,20 +3557,27 @@ def reading(cfg, name, prov, now):
         if raw is not None and not isinstance(raw, list):
             return None, "bad reading", [], ""
         raw = raw or []
-        # Strip non-numeric pace and unusable sibling durations so display_reading and
-        # shared_week never fail or pick a malformed sibling over a valid current week.
+        # Normalize pace so display_reading never fails on a malformed sibling; prefer
+        # usable durations for the shared week while keeping other measured windows.
         clean = {**prov, "meters": [
-            {**m, "pace": usage._number(m.get("pace"))} for m in raw
-            if isinstance(m, dict) and not _bad_window(m)]}
+            {**m, "pace": usage._number(m.get("pace"))} if isinstance(m, dict) else m
+            for m in raw]}
         view = usage.display_reading(clean, now)
         readable = usage.readable(view, now)
-        week = usage.shared_week(cfg, name, view, now)
+        usable = {**view, "meters": [m for m in view["meters"] if _usable_window(m)]}
+        week = usage.shared_week(cfg, name, usable, now) or usage.shared_week(cfg, name, view, now)
         if week is not None:
             return week, False, readable, usage.as_of(view, now)
-        weekly = ([] if usage._windows_hidden(view) else [
-            m for m in raw if not isinstance(m, dict)
-            or (not m.get("retained") and m.get("window_secs") != usage.SESSION_SECS)])
-        return None, unread(view, weekly, readable, now), readable, ""
+        raw_weekly = [m for m in raw
+                      if not isinstance(m, dict) or m.get("window_secs") != usage.SESSION_SECS]
+        live = ([] if usage._windows_hidden(view) else
+                [m for m in raw if not (isinstance(m, dict) and m.get("retained"))])
+        weekly = [m for m in live
+                  if not isinstance(m, dict) or m.get("window_secs") != usage.SESSION_SECS]
+        if (not weekly and view.get("logged_in") is not False and raw_weekly
+                and all(isinstance(m, dict) and usage._past(m, now) for m in raw_weekly)):
+            weekly = raw_weekly
+        return None, unread({**prov, "meters": live}, weekly, readable, now), readable, ""
     except (AttributeError, KeyError, TypeError, ValueError):
         return None, "bad reading", [], ""
 
