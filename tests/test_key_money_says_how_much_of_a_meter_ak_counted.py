@@ -32,6 +32,8 @@ class MoneyCountsMeters(WeekMeters):
         self.read(96, 0, plan="past")
         self.turn(95.5, (1_000_000, 0, 0, 0), model=None)
         self.read(95, 10, plan="past")     # a rise but no rates: its one row names no model
+        for ago, used in ((50, 30), (40, 32)):     # and readings that name no plan
+            self.read(ago, used, plan=None, provider="brine")
         return self.week_meters(run_usage.TABLES)["acme"]
 
     def test_share_of_the_whole_rise_or_null_without_a_rise_or_rates(self):
@@ -45,11 +47,13 @@ class MoneyCountsMeters(WeekMeters):
     def test_a_plan_whose_meter_rose_says_its_share_or_none_after_its_price(self):
         paid = {"EUR": {"acme": {"max": 180}}}
         akconfig.write(self.home, {"anvil": {"harness": "echo", "provider": "acme"}},
-                       providers={"acme": {"mode": "subscription", "accounts": LOGINS["acme"]}},
+                       providers={provider: {"mode": "subscription", "accounts": accounts}
+                                  for provider, accounts in LOGINS.items()},
                        settings={"money": {"currency": "EUR", "paid": paid}})
         self.home.write(".agentkit/state/logins.json", {"acme": {
             account: {"email": None, "ends": None, "plan": plan, "checked_at": NOW}
-            for account, plan in (("default", "max"), ("second", "flat"))}})
+            for account, plan in (("default", "max"), ("second", "flat"))},
+            "brine": {"default": {"email": None, "ends": None, "plan": "Plus", "checked_at": NOW}}})
         self.meters()
         self.enter_money("Anvil")
         self.term.wait(money.page(
@@ -57,8 +61,9 @@ class MoneyCountsMeters(WeekMeters):
             ("VAT", "none"),
             ("Acme · max", "€180 a month · your price · counts 60% of its meter"),
             ("Acme · flat", "no price in euros"),
+            ("Brine · Plus", "no price in euros · counts none of its meter"),
             ("Acme · past", "no price in euros · no login now · counts none of its meter"),
-            ("In all", "€180 a month · 1 login not counted")))
+            ("In all", "€180 a month · 2 logins not counted")))
         # A redraw reads prices again but keeps the comparison the page opened with.
         (self.home.path / ".agentkit/history.db").unlink()
         self.term.keys("Space")
