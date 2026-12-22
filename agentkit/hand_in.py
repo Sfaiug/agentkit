@@ -320,16 +320,28 @@ def start(out_dir, workspace, previous=None, role="reviewer", findings=None, che
     return str(path)
 
 
-def checked_site(site, workspace, quote=None):
+def checked_site(site, workspace, quote=None, masked=(), commit=None):
+    """The checkout, file and line `site` names.  A path in `masked`, or below one, is a file ak
+    left out of the reviewer's checkout: it is read at the reviewed `commit` alone, whatever
+    HEAD or the checkout holds there later."""
     name, colon, line = site.rpartition(":")
     if not colon or not name or not line.isdecimal():
         raise config.Error("name the location as path:line with a numeric line")
     root = Path(workspace).resolve()
-    path = (root / name).resolve()
-    if not path.is_relative_to(root) or not path.is_file():
-        raise config.Error("name a file that exists inside this checkout")
-    with path.open(errors="replace", newline="") as fh:
-        content = fh.read()
+    path = Path(os.path.normpath(root / name))
+    if any(path.is_relative_to(root / omitted) for omitted in masked):
+        from . import gitcall
+        try:
+            content = gitcall.tracked_file(root, str(path.relative_to(root)), commit)[1].decode(
+                errors="replace")
+        except (ValueError, subprocess.CalledProcessError):
+            raise config.Error("name a regular file of the reviewed commit") from None
+    else:
+        path = (root / name).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            raise config.Error("name a file that exists inside this checkout")
+        with path.open(errors="replace", newline="") as fh:
+            content = fh.read()
     line = int(line)
     if not 1 <= line <= len(content.splitlines()):
         raise config.Error(f"choose a line from 1 to {len(content.splitlines())} in {path.relative_to(root)}")
@@ -396,7 +408,7 @@ def owner_check(role, shared_quote_dir):
 
 
 def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=(), *,
-            shared_quote_dir=None):
+            shared_quote_dir=None, masked=(), commit=None):
     # bytes a shell passed that are not UTF-8 reach Python as lone surrogates, which the
     # channel keeps but no report can write
     if not all(word.encode(errors="replace").decode() == word for word in argv):
@@ -460,7 +472,10 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
     if requirement is not None and (not requirement.strip() or requirement.splitlines() != [requirement]):
         raise config.Error("--requirement takes one nonblank line of the task's own words")
     try:
-        root, path, line = checked_site(site, workspace, flags.get("--quote"))
+        root, path, line = checked_site(
+            site, workspace, flags.get("--quote"),
+            # only these two read a private checkout (`turns.call_retrying`)
+            masked if role in ("reviewer", "reviewer-pr") else (), commit)
     except config.Error:
         listed = finding if kind == "dispute" else next(
             (row for row in findings if site == f"{row['path']}:{row['line']}"), None)
@@ -673,15 +688,17 @@ def main(argv):
                 raise config.Error("the worker turn's record file is invalid; ask the loop to retry")
             if any(row.get("kind") in CLOSING for row in rows):
                 raise config.Error("this turn is already closed; hand in records before done, blocked or not-needed")
+            checks = rows[0].get("checks", {})
             row = checked(argv, rows[0]["workspace"], rows[0].get("role", "reviewer"),
                           rows[0].get("findings", []), rows[0].get("disputes", []), rows[1:],
-                          shared_quote_dir=rows[0].get("checks", {}).get("shared_quote_dir"))
+                          shared_quote_dir=checks.get("shared_quote_dir"),
+                          masked=checks.get("masked", ()), commit=checks.get("commit"))
             if row["kind"] == "done" and rows[0].get("role", "reviewer").startswith("reviewer"):
                 check_disputes(rows[0], rows[1:])
             if row["kind"] == "done" and not rows[0].get("role", "reviewer").startswith("reviewer"):
                 check_workspace(channel, rows)
                 failed = failed_checks(rows[0], [(f"$ {cmd}", cmd)
-                                               for cmd in rows[0].get("checks", {}).get("commands", [])])
+                                               for cmd in checks.get("commands", [])])
                 if failed:
                     raise config.Error("done refused: task checks still fail:\n" + "\n".join(failed)
                                        + '\nFix the cause or hand in `ak hand-in blocked "why"`.')

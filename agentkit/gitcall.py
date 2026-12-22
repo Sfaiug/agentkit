@@ -13,6 +13,7 @@ import fcntl
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -430,6 +431,18 @@ LOCAL_ENV = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAM
              "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE",
              "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
              "GIT_COMMON_DIR")
+
+
+def tracked_file(cwd, path, ref="HEAD"):
+    """(mode, bytes) of the file `ref` has at `path`; ValueError: none there, or a link."""
+    entry = subprocess.run(["git", "-C", str(cwd), "ls-tree", "-z", ref, "--", path],
+                           capture_output=True, text=True).stdout
+    info, _, name = entry.partition("\t")
+    mode, _, blob = info.partition(" blob ")
+    if name != posixpath.normpath(path) + "\0" or mode not in ("100644", "100755"):
+        raise ValueError(f"{path} is not a file {ref} tracks")
+    return int(mode[3:], 8), subprocess.run(["git", "-C", str(cwd), "cat-file", "blob", blob],
+                                            capture_output=True, check=True).stdout
 
 
 def agents_text(repo, ref):
