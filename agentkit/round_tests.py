@@ -149,6 +149,7 @@ def repair_observations(lp):
             return ""
         turn = deliver.turn_path(lp, upstream)
         if (not isinstance(turn, Path) or turn.name != wait_line
+                or gitcall.in_progress(wt, *gitcall.STOPS)
                 or gitcall.declared_suite(wt, upstream, ref=target) != line):
             return ""
         tree = gitcall.git(wt, "rev-parse", f"{target}^{{tree}}")
@@ -173,8 +174,7 @@ def repair_observations(lp):
         candidate = "\n".join("    " + row for row in json.dumps(shown + [name], indent=2).splitlines())
         if len(candidate.encode()) > landing_history._TEST_BYTES:
             break
-        shown.append(name)
-        block = candidate
+        shown, block = shown + [name], candidate
     return "" if not shown else (
         "\n\n## Other batch alerts (observations only)\n"
         "Other tests also alerted in the same failed landing batch; they are not assigned "

@@ -138,11 +138,9 @@ class PathMatches(evidence.SelectionEvidence):
             read.assert_called_once_with("queue", "edit", evidence.SHARDED, evidence.NOW)
             self.assertTrue(got.startswith(base + "\n\n"))
             self.assertEqual(json.loads(got[got.index("    ["):]), ["folder/good.py", "part.py"])
-            for skipped in ("recent.py", "dot_edit.py", "whole_edit.py", "link", "bad$name.py", "limit.py"):
-                self.assertNotIn(skipped, got)
+            self.assertTrue(all(n not in got for n in ("recent.py", "dot_edit.py", "whole_edit.py", "link", "bad$name.py", "limit.py")))
             with patch.object(landing_history, "_TEST_BYTES", 36):
-                short = handoff()
-                self.assertEqual(json.loads(short[short.index("    ["):]), ["folder/good.py"])
+                self.assertEqual(json.loads((s := handoff())[s.index("    ["):]), ["folder/good.py"])
             with patch.object(verification_delta, "LIMIT", 1):
                 self.assertEqual(handoff(), base)
             for change in (dict(fixed=True), dict(fixed=0), dict(line="other"),
@@ -158,6 +156,10 @@ class PathMatches(evidence.SelectionEvidence):
                 read.side_effect = stop("stop")
                 with self.assertRaises(stop):
                     handoff()
+            read.side_effect = None
+            self.edit(self.repo, "whole_edit.py", 1, "target", commit=True)
+            self.assertEqual(round_tests.gitcall.git_out(self.wt, "rebase", self.git(self.repo, "rev-parse", "HEAD"))[0], 1)
+            self.assertEqual(handoff(), base)
 
     def test_no_selection_real_edit_extensions_missing_files_and_common_dir(self):
         self.commit_file("pkg/sync_128bit.ts", "export const x = 1\n")
