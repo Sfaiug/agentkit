@@ -1825,6 +1825,20 @@ def continue_submission(name, expected, *args, **kwargs):
     return queue_submission(name, expected, *args, goal=goal, **kwargs)
 
 
+def goal_goes_on(path, thread, log):
+    """Sets the goal Codex stopped when its login's usage ran out active again, before the seat's
+    screen opens: left so, Codex 0.179.0 asks `Resume paused goal?` over the composer, and the line
+    that goes on with the cut turn lands nowhere.  Rehearsed 22 Dec 2026 on a spent week come back:
+    three tries, then the seat stood still.  A goal its owner paused stays paused, and asks."""
+    try:
+        with contextlib.closing(Client(path)) as client:
+            goal = client.call("thread/goal/get", {"threadId": thread}).get("goal") or {}
+            if goal.get("status") == "usageLimited":
+                client.call("thread/goal/set", {"threadId": thread, "status": "active", "origin": "automatic"})
+    except (OSError, ValueError, config.Error) as exc:
+        print(f"Codex goal: {exc}", file=log, flush=True)
+
+
 def read_result_seen(name, expected, line, message_id, deadline=None, offered_at=None):
     """True only when a turn's userMessage matches `message_id` and `line`: one of the two most
     recent, or, given the `time.time()` it was offered at and a finite deadline, one on the older

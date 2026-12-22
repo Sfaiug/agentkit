@@ -917,12 +917,13 @@ class Harness:
         return bool(hook(cwd, conversation, account)) if hook else True
 
     def hold_history(self, cwd, conversation, source, target, *, continuing):
-        """Hold the source history across a login move. Yield a final check that the target
-        reads it, or None where `opened` alone decides."""
+        """Hold the source history across a login move. Yield `(held, check)`: whether source or
+        retained history already exists, and a final check for `resumed` (or None where `opened`
+        alone decides)."""
         hook = self._hook("hold_history")
         if hook:
             return hook(cwd, conversation, source, target, continuing=continuing)
-        return contextlib.nullcontext()
+        return contextlib.nullcontext((False, None))
 
     def transcript(self, record, cwd, conversation):
         """Where that conversation's transcript is, for a model taking the seat over.

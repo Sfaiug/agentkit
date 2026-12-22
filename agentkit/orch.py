@@ -2848,11 +2848,10 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
         if guarded:
             source, target = guarded
             try:
-                same_history = stack.enter_context(
+                held_history, same_history = stack.enter_context(
                     harness_plugin(harness).hold_history(ran_in, recorded, source, target,
                                                         continuing=continuing))
-                needs_resume = (continuing or any((opened_on(source), opened_on(target)))
-                                or same_history is not None)
+                needs_resume = continuing or any((opened_on(source), opened_on(target))) or held_history
             except Exception as exc:
                 raise Kept(f"{name}: could not check {harness} conversation history: {exc}") from exc
         with scratch(dry_run):
@@ -2878,9 +2877,8 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
                 if not caller_still(pane):
                     return False
                 try:
-                    if resumed:
-                        return opened_on(target) and (same_history is None or same_history())
-                    return not (opened_on(source) or opened_on(target))
+                    ok = opened_on(target) if resumed else not (opened_on(source) or opened_on(target))
+                    return ok and (same_history is None or same_history(resumed))
                 except Exception:
                     return False
         where = "in the same window" if session else f"in {cwd}"
@@ -6188,9 +6186,7 @@ def ensure(cfg, name, log=print, saved=False, roles=None, repo=None):
     providers = usage.collect(cfg)
     if roles:
         model, reason, workers = roles["orchestrator"], "its setting", list(roles["workers"])
-        # its setting's marks, so none of what new seats continue with (config.new_session)
-        new_seats = {key: value for key, value in cfg["defaults"].items() if key != "continue_with"}
-        cfg = {**cfg, "defaults": {**new_seats, "reviewers": list(roles["reviewers"])}}
+        cfg = {**cfg, "defaults": roles}
     else:
         model, reason, workers = select(cfg, providers, prompting=False)
     # The usual login when none answers, as this seat always opened: it has a question to take.

@@ -19,7 +19,6 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akline import READINGS, Line, rules
-from fixtures.garbage import ROOM
 
 HELD = """cd "$(git rev-parse --git-common-dir)" && touch started
 until [ -e release ]; do sleep 0.1; done
@@ -67,7 +66,7 @@ class AKilledProcessSRunScratchGoes(unittest.TestCase):
         self.assertTrue(all(path.is_dir() for path in left))
         living, own = self.check(self.two)
 
-        done = self.one.home.ak("run", "gc", boxed=True, env=ROOM)
+        done = self.one.home.ak("run", "gc", boxed=True)
         self.assertEqual(done.code, 0, done.err)
         self.assertFalse(any(path.exists() for path in left))
         self.assertTrue(all(path.is_dir() for path in own))

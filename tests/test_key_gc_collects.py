@@ -21,7 +21,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import boxable, Home, owner
-from fixtures.garbage import branches, checkout, Leftovers, planted, ROOM, run
+from fixtures.garbage import branches, checkout, Leftovers, planted, run
 
 NONE = "gc: no eligible artifacts\n"
 
@@ -124,7 +124,7 @@ class Kept(unittest.TestCase):
         with Home() as home:
             run(home, "acme-going", 40, state="running", finished_at=None, **owner(os.getpid()))
             before = home.tree()
-            self.assertEqual(home.ak("run", "gc", boxed=True, env=ROOM), (0, NONE, ""))
+            self.assertEqual(home.ak("run", "gc", boxed=True), (0, NONE, ""))
             self.assertEqual(home.tree(), before)
 
 

@@ -249,14 +249,14 @@ class Refresh(unittest.TestCase):
         self.cfg["providers"]["anthropic"]["accounts"] = ["default"]   # and drops second
         tick_asks, release, asked, ask = threading.Event(), threading.Event(), [], logins._ask
 
-        def asking(harness, account):
+        def asking(harness, account, provider=None):
             asked.append((threading.current_thread().name, account))
             if threading.current_thread().name == "tick":
-                answer = ask(harness, account)          # from before the login
+                answer = ask(harness, account, provider)          # from before the login
                 tick_asks.set()
                 release.wait(10)
                 return answer
-            return ask(harness, account)
+            return ask(harness, account, provider)
         clock = Clock(time.sleep)
         clock.time = lambda: 1003     # when the renewal's answer came, after it waited
         with patch.object(logins, "_ask", side_effect=asking), patch.object(logins, "time", clock):

@@ -52,9 +52,12 @@ class ANewerReleaseIsSaid(unittest.TestCase):
         # Mark Nova 3 for all three roles before taking Nova 2 out.
         term.keys("Escape", "Escape")
         term.wait(lambda s: key_line(s) == OPEN_KEYS and "› Models" in s)
-        term.keys("Up", "Space", "Right", "Right", "Space", "Right", "Right", "Space")
-        term.wait(lambda s: any("› Nova 3" in row and "●" in row and row.count("■") == 2
-                                for row in s.splitlines()))
+        # Each mark is saved at once, and a save that takes a while lets go the keys typed over
+        # it (menu._saving), so the next is pressed once the last shows.
+        for marked, keys in enumerate((["Up"], ["Right", "Right"], ["Right", "Right"])):
+            term.keys(*keys, "Space")
+            term.wait(lambda s: any("› Nova 3" in row and "●" in row
+                                    and row.count("■") == marked for row in s.splitlines()))
         term.keys("Down", "Enter", "Enter")
         term.wait(lambda s: on_list(s) and "›   ■ Nova 2" in s)
         term.keys("Space")

@@ -26,7 +26,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import AK, boxable, Home
-from fixtures.garbage import DAY, ROOM
+from fixtures.garbage import DAY
 
 AGE = 40 * DAY
 BOX = ("bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp", "--unshare-pid", "--proc", "/proc")
@@ -112,7 +112,7 @@ class SeatConversations(unittest.TestCase):
         home.fake("grok", '#!/bin/sh\nrm -r "$GROK_HOME"/sessions/*/"$3"\n')
 
     def gc(self, *args):
-        done = self.home.run(*self.home.box(BOX), AK, "run", "gc", *args, env=ROOM)
+        done = self.home.run(*self.home.box(BOX), AK, "run", "gc", *args)
         self.assertEqual((done.code, done.err), (0, ""))
         return done.out
 

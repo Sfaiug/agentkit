@@ -46,6 +46,7 @@ import tempfile
 import termios
 import threading
 import time
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -4301,8 +4302,8 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     """
     from . import status as status_mod    # status imports run, which imports this module
     from . import plan as plan_mod
-    # Runs it could not read are no evidence of an empty seat: `work_live` and `done_unprompted`
-    # never decide on them.
+    # Runs it could not read are no evidence of an empty seat: `work_live`, `done_unprompted` and
+    # the word `done` never decide on them.
     unread = mine is None and records is None
     if records is None and (mine is None or index is None):
         for _ in range(2):      # a scan that failed may read on a second try
@@ -4580,6 +4581,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # A wait alert can ask for its seat to be reopened (4) or speak for itself (5).
     source = ({"wait_origin": last["wait_origin"]}
               if card and last and last.get("watcher") and last.get("wait_origin") else {})
+    finished = None if unread else plan_mod.finished(name)
     # 4. nobody is in it: its number is the way back into the conversation.  A seat the
     # owner closed is `idle`: he ended it, so nothing in it is his to unblock, and a hand-back
     # waiting on it waits for him to want it back; one that went on its own is the owner's
@@ -4613,7 +4615,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         reason = closed(f"session closed: press {where} to reopen")
         if owes_work(name, mine, index, at):
             return {"word": "needs you", "since": None, "reason": reason, **source}
-        if not plan_mod.finished(name):
+        if not finished:
             return {"word": "idle", "since": None, "reason": reason}
     # 5. at its prompt with nothing running: a watcher's alert, a question on its screen, or
     # nothing at all
@@ -4642,7 +4644,6 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             return {"word": "working", "since": found.get("began"),
                     "reason": f"going back to its open work: {line}"}
         return {"word": "needs you", "since": found.get("began"), "reason": owed}
-    finished = plan_mod.finished(name)
     if finished:
         # a run still undecided waits on him: the stop hook's third stop stands on it
         if index is None:
@@ -7925,6 +7926,63 @@ def _announce_health(session, cfg, state, records, harness=None, *, look=False):
                    token_out=state.get("worker_tokens"), stalls=state["stalls"], records=records)
 
 
+def safety_continued(cfg, session, harness, dry_run, log):
+    """Whether that seat, stopped by its provider's safety check, goes on through its own server
+    (`Harness.continue_main`), so nothing is typed into it.  The owner, 21 Dec 2026: "I want an
+    automatic system inside of AK, which always when when this happens, the sessions get
+    continued"; and of how long: "every hour or so just send again".
+
+    Its record and its server decide, never its screen.  The seat's `safety_pause` says when ak's
+    tries at this pause began and when the last one went.  A refusal later than the wait after
+    that try begins a new pause, so a seat refused seconds into every turn stays in one.
+    """
+    try:
+        if session.get("legacy") or session.get("exited") or not config.continue_safety_pause(cfg):
+            return False
+    except config.Error as exc:     # a mistyped switch stops no other recovery
+        log(f"WARN {exc}")
+        return False
+    plugin = orch.harness_plugin(harness)
+
+    def refusal(name):
+        """(conversation, when) of the refusal that seat's record ends on, or None: none, or its
+        owner closed the seat or has a question to answer."""
+        record = config.session_record(name) or {}
+        cwd, main = record.get("cwd"), plugin.queues_on(record)
+        with suppress(OSError):
+            if (main and plugin.safety_paused(record, cwd, main)
+                    and not (seat_closed_by_owner(name) or owner_question(notify.last(name)))):
+                return main, plugin.error_at(record, cwd, main)[1]
+        return None
+
+    name, now = session["name"], time.time()
+    found = refusal(name)
+    if not found:
+        return False
+    since = now
+    if pause := seat_read(name).get("safety_pause"):
+        due = pause["tried"] + min(GIVE_UP, max(NUDGE_EVERY, (pause["tried"] - pause["since"]) / 10))
+        if found[1] is None or found[1] <= due:
+            if now < due:
+                return True
+            since = pause["since"]
+    if dry_run:
+        log(f"would continue {name} through its own server: a safety check stopped it")
+        return True
+    with notify.session_lock(name) as held:
+        sent = plugin.continue_main(held, found[0], CONTINUE_LINE, str(uuid.uuid4()),
+                                    # the switch as it stands now: this pass read it earlier
+                                    lambda: config.continue_safety_pause(config.load())
+                                    and refusal(held) == found,
+                                    deadline=time.monotonic() + SENT_WAIT)
+        if sent == "unsent":
+            return False
+        seat_write(held, safety_pause={"since": since, "tried": now})
+    log(f"{held}: a safety check stopped it; continued it through its own server"
+        + (", which did not confirm it" if sent == "uncertain" else ""))
+    return True
+
+
 def health(cfg, state, dry_run, log, names=None):
     """One pass over the toolkit's seats: nudge the stalled ones, leave the working ones be.
     With `names`, the seat loop covers only seats so named; everything outside it runs over every
@@ -8026,6 +8084,7 @@ def health(cfg, state, dry_run, log, names=None):
                     follow_model(cfg, name, asked)
                     harness, provider = seat_model(cfg, name)   # a harness can span providers
                 ask_kept_back(name, harness, live)
+            continued = safety_continued(cfg, session, harness, dry_run, log)
             at_prompt = (live or seat_read(name)).get("state") == "at_prompt"
             # Whether a login is expired is the `auth` verb's answer and never the pane's: a
             # pane showing that harness's own logout words is a trigger, and makes the verb
@@ -8137,7 +8196,7 @@ def health(cfg, state, dry_run, log, names=None):
             if signature and logged_in(harness, state.get("auth_out")):
                 if entry.get("kind") != "login":
                     entry = stalls[name] = {"kind": "login", "signature": signature, "since": now}
-                if entry.get("nudged_at") or now - entry["since"] < STALL_WAIT:
+                if continued or entry.get("nudged_at") or now - entry["since"] < STALL_WAIT:
                     continue
                 with nullcontext() if dry_run else state_lock():
                     if (name in sync_seen(state, load_state()) or not _same_pane(session) or
@@ -8159,7 +8218,8 @@ def health(cfg, state, dry_run, log, names=None):
                     log(f"{name}: moving again")
                 if not stuck_on(harness, tail, name):
                     stalls.pop(name, None)
-                    stop_nudge(session, harness, pane, notice, records, dry_run, log)
+                    if not continued:
+                        stop_nudge(session, harness, pane, notice, records, dry_run, log)
                     continue
                 if entry.get("pane") != pane:
                     entry = stalls[name] = {"kind": "quiet", "pane": pane, "since": now}
@@ -8249,7 +8309,7 @@ def health(cfg, state, dry_run, log, names=None):
                         entry["told"] = now
                     log(f"{name}: stalled on {mark} for {orch.span(stood)}; asked the user")
                     continue
-                if ((entry.get("reset_nudged_at") and not after_reset) or
+                if (continued or (entry.get("reset_nudged_at") and not after_reset) or
                         now - entry.get("nudged_at", 0) < NUDGE_EVERY):
                     continue
                 if dry_run:

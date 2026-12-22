@@ -10,7 +10,8 @@ What a model's tokens take of them, each plan's `rates`, has its own key
   it from its own readings (tests/test_key_a_login_that_cannot_be_read_now_keeps_its_weeks.py).
 - A step is two of a login's readings next to each other.  It counts where both name one plan and
   the second holds no less than the first, its points the difference; across two plans, with a
-  reading naming none (none or an empty text), or downward, it counts for nothing.
+  reading naming none (none or an empty text), or downward, it counts for nothing.  A login
+  none of whose readings names one is read as on the plan it is on now.
 - A step's tokens are the login's rows after its first reading and by its second: `seat_usage`
   rows whose event's harness runs the provider's models alone, and `turn_usage` rows whose turn's
   `harness` receipt does, one that is no text naming none; a seat row's `tokens`, a turn row's
@@ -175,6 +176,16 @@ class ModelsJsonWeekMeters(WeekMeters):
         self.assertEqual(self.week_meters(), {
             "acme": {"Pro": {"points": 30, "tokens": {"anvil-1": {"output": 0, "other": 1_000_010}}},
                      "Ultra": {"points": 10, "tokens": {}}}})
+
+    def test_a_login_none_of_whose_readings_names_a_plan_counts_on_the_one_it_is_on_now(self):
+        self.home.write(".agentkit/state/logins.json", {provider: {account: {
+            "email": None, "ends": None, "plan": "Plus", "checked_at": NOW}}
+            for provider, account in (("brine", "default"), ("acme", "second"))})
+        for ago, used, plan in ((50, 30, None), (40, 32, "")):
+            self.read(ago, used, plan, provider="brine")
+            self.read(ago, used, plan, account="second")
+        self.read(30, 40, "Flat", account="second")     # it names one, so the others stay none's
+        self.assertEqual(self.week_meters(), {"brine": {"Plus": {"points": 2, "tokens": {}}}})
 
     def test_a_plan_s_points_are_its_steps_summed_once_across_logins_and_days(self):
         # 10 and 0.1 on one login's day, 0.00025 on another's: 10.10025, to six digits 10.1003,
