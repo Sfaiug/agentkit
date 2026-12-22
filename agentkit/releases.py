@@ -56,7 +56,8 @@ def newest(models, extras=()):
 
 
 def newer(models, running):
-    """{id: (current label, newest listed label)} for releases behind on this harness.
+    """{id: (current label, newest listed label, every id listing that release)} for releases
+    behind on this harness.
 
     The listing names both releases, unless the running id is unlisted, when its config
     label stands in just as it does on Models. Only a listed release can be news.
@@ -68,5 +69,6 @@ def newer(models, running):
         label = labels.get(model, label)
         entry = _line_release(label)
         if entry and (top := best.get(entry[0])) and top[0] > entry[1]:
-            found[model] = label, top[1]
+            found[model] = label, top[1], [one["id"] for one in models if _line_release(
+                one["label"]) == (entry[0], top[0])]
     return found

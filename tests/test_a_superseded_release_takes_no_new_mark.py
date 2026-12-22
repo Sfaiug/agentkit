@@ -83,9 +83,24 @@ class ASupersededReleaseTakesNoNewMark(Sandbox):
 
     def test_with_the_newest_on_models_too_it_says_to_mark_that_one(self):
         self.cfg["models"]["fable-2"] = {**self.cfg["models"]["fable"], "model": "claude-fable-5-2"}
-        for key in ("space", "w"):
-            self.assertEqual(self.press("fable", 1, key=key)[0], "Fable 5.2 is out: mark it instead")
-        self.assertEqual(self.press("fable-2", 1)[0], "")
+        for label, shown in ((None, "Fable 5.2"), ("Fable 5.2 Preview", "Fable 5.2 Preview")):
+            self.cfg["models"]["fable-2"]["label"] = label
+            for key in ("space", "w"):
+                self.assertEqual(self.press("fable", 1, key=key)[0], f"{shown} is out: mark it instead")
+        del self.cfg["models"]["fable-2"]["label"]
+        for key in ("space", "w"):      # marked there, the same press on it could unmark it
+            note, selected = self.press("fable-2", 1, key=key)
+            self.assertEqual(note, "")
+            for again in ("space", "w"):
+                self.assertEqual(self.press("fable", 1, selected=selected, key=again),
+                                 ("Fable 5.2 is out: it is marked already", selected))
+            self.assertEqual(self.press("fable", 2, key=key)[0], "Fable 5.2 is out: mark it instead")
+
+    def test_another_model_shown_by_the_newest_s_name_is_not_it(self):
+        for name in ("fable", "astra"):     # its own row, then another harness's
+            with self.subTest(name), patch.dict(self.cfg["models"][name], label="Fable 5.2"):
+                for key in ("space", "w"):
+                    self.assertEqual(self.press("fable", 1, key=key)[0], LINE)
 
     def test_with_no_listing_kept_it_marks_as_today(self):
         self.listing.unlink()
