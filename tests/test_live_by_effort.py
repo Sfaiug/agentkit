@@ -217,6 +217,7 @@ class LiveByEffort(Sandbox):
         (repo / "AGENTS.md").write_text("---\nusers: none\ntests: none\nhealth: none\n---\n")
         subprocess.run(["git", "-C", str(repo), "add", "AGENTS.md"], check=True)
         subprocess.run(["git", "-C", str(repo), "commit", "-qm", "Base"], check=True)
+        subprocess.run(["git", "-C", str(repo), "update-ref", config.RULES_REF, "HEAD"], check=True)
         subprocess.run(["git", "-C", str(repo), "branch", "ak/original"], check=True)
         original = config.RUNS / "original"
         original.mkdir()

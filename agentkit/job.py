@@ -1202,7 +1202,7 @@ def job_start_task(cfg, job_dir, task, opts, log):
     if "repo" in receipt:
         receipt["scratch"] = checkout is None
     run.prepare(run_dir, run_opts, gitcall.logger(run_dir), cfg, job_id=job_dir.name,
-                task_file=task_path, receipt=receipt)
+                task_file=task_path, receipt=receipt, contract_checked="repo" in receipt)
     log(f"{task['name']} start: {run_dir.name}")
     return run_dir, run_opts
 

@@ -75,6 +75,7 @@ class FromRunTakesTheTarget(unittest.TestCase):
                             + (f"target: {target}\n" if target else "")
                             + "from: ak/previous\n---\n# Fix the API\n\n"
                             "## Done when\n```bash\ntrue\n```\n")
+            record.save_state(directory, {"repo": str(self.repo), "scratch": False, "contract": "checked"})  # settled by preflight
         else:
             directory = config.RUNS / prior["run_id"]
             task = directory / "task.md"

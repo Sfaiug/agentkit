@@ -144,10 +144,12 @@ class NewSession(Sandbox):
     def checkout(self, name, root=None):
         checkout = (root or config.CODE) / name
         checkout.mkdir(parents=True)
+        (checkout / "AGENTS.md").write_text("---\ntests: none\nhealth: none\n---\n")
         subprocess.run(["git", "init", "-q", "-b", "main", str(checkout)], check=True)
+        subprocess.run(["git", "-C", str(checkout), "add", "AGENTS.md"], check=True)
         subprocess.run(["git", "-C", str(checkout), "-c", "user.name=Fixture", "-c",
-                        "user.email=fixture@localhost", "commit", "-q", "--allow-empty", "-m", "fixture"],
-                       check=True)
+                        "user.email=fixture@localhost", "commit", "-q", "-m", "fixture"], check=True)
+        subprocess.run(["git", "-C", str(checkout), "update-ref", config.RULES_REF, "HEAD"], check=True)
         return checkout
 
     def run_repo(self, repo, expected, name, task_file=None):

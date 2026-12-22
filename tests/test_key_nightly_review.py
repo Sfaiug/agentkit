@@ -69,7 +69,7 @@ class NightReview(unittest.TestCase):
         akconfig.write(home, MODELS)
         self.fakes = reaching(fakeadapter.install(home, claude="not-needed", codex="not-needed"))
         GitHub(home)
-        self.rig = Rig(home, "api", files={"AGENTS.md": "---\ntests: true\n---\n# api\n"})
+        self.rig = Rig(home, "api", files={"AGENTS.md": "---\ntests: true\nhealth: none\n---\n# api\n"})
         self.first, self.last = self.rig.head(), self.rig.commit({"api.py": "value = 1\n"})
         self.yesterday = time.time() // DAY * DAY - DAY
         day = time.strftime("%Y-%m-%d", time.gmtime(self.yesterday))
@@ -171,7 +171,7 @@ class NightReview(unittest.TestCase):
 
     def test_each_repository_gets_its_own_run(self):
         self.seed()
-        other = Rig(self.home, "web", files={"AGENTS.md": "---\ntests: true\n---\n"})
+        other = Rig(self.home, "web", files={"AGENTS.md": "---\ntests: true\nhealth: none\n---\n"})
         self.home.write(".agentkit/state/session-web.json", {
             "orchestrator": "opus", "workers": ["opus"], "reviewers": ["astra"],
             "repo": str(other.path), "cwd": str(other.path)})

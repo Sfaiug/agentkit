@@ -257,9 +257,10 @@ class RoundsPerPr(Sandbox):
         self.git(repo, "init", "-q", "-b", "main")
         self.git(repo, "config", "user.name", "Fixture")
         self.git(repo, "config", "user.email", "fixture@localhost")
-        (repo / "AGENTS.md").write_text("---\nusers: none\n---\n# acme\n")
+        (repo / "AGENTS.md").write_text("---\nusers: none\ntests: none\nhealth: none\n---\n# acme\n")
         self.git(repo, "add", ".")
         self.git(repo, "commit", "-qm", "Base")
+        self.git(repo, "update-ref", config.RULES_REF, "HEAD")
         self.git(repo, "branch", "ak/fix-parser")
         self.earlier("20260101-0900-fix-parser", 2, branch="ak/fix-parser", **self.own(repo, 1))
         self.earlier("20260101-0800-fix-parser", 1, branch="ak/fix-parser-2", **self.own(repo, 2),

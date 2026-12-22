@@ -40,7 +40,7 @@ class Project:
         self.rig = Rig(home, name, files={"AGENTS.md": self.rules(tests)})
 
     def rules(self, tests):
-        return f"---\n{'tests: ' + tests if tests else ''}\nnightly: {self.read}\n---\n# acme\n"
+        return f"---\n{'tests: ' + tests if tests else ''}\nhealth: none\nnightly: {self.read}\n---\n# acme\n"
 
     def says(self, answer, code=0):
         text = answer if isinstance(answer, str) else json.dumps(answer)

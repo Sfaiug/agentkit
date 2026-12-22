@@ -37,12 +37,15 @@ class QueuedRunFilesSeat(Sandbox):
         self.stack.enter_context(patch.object(orch, "sessions", return_value=[self.seat]))
 
     def checkout(self, name):
+        """A checkout whose default tip declares the project contract, as a launch's must."""
         checkout = config.CODE / name
         checkout.mkdir(parents=True)
+        (checkout / "AGENTS.md").write_text("---\ntests: none\nhealth: none\n---\n")
         subprocess.run(["git", "init", "-q", "-b", "main", str(checkout)], check=True)
+        subprocess.run(["git", "-C", str(checkout), "add", "AGENTS.md"], check=True)
         subprocess.run(["git", "-C", str(checkout), "-c", "user.name=Fixture", "-c",
-                        "user.email=fixture@localhost", "commit", "-q", "--allow-empty", "-m",
-                        "fixture"], check=True)
+                        "user.email=fixture@localhost", "commit", "-q", "-m", "fixture"], check=True)
+        subprocess.run(["git", "-C", str(checkout), "update-ref", config.RULES_REF, "HEAD"], check=True)
         return checkout
 
     def task(self, name, repo):

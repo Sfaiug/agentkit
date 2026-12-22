@@ -45,9 +45,10 @@ class Lessons(unittest.TestCase):
         self.git("config", "user.name", "Lessons test")
         self.git("config", "user.email", "lessons@localhost")
         self.git("commit", "-q", "--allow-empty", "-m", "fixture")
-        (self.repo / "AGENTS.md").write_text(f"# Project\n\n{FACT}\n")
+        (self.repo / "AGENTS.md").write_text(f"---\ntests: none\nhealth: none\n---\n# Project\n\n{FACT}\n")
         self.git("add", "AGENTS.md")
         self.git("commit", "-q", "-m", "facts")
+        self.git("update-ref", config.RULES_REF, "HEAD")
         lessons = config.HOME / "lessons" / "project.md"
         lessons.parent.mkdir(parents=True, exist_ok=True)
         lessons.write_text(f"{LESSON}\n")
