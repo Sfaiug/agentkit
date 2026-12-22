@@ -364,16 +364,23 @@ def _own(scratch, clean, cwd, writable, hidden):
     return binds
 
 
-def _bind(own, writable, homes=()):
-    """Mount HOME overlays, private and writable places, parents first so deeper mounts win;
-    and say whether HOME overlays alone show a path and all beneath it, so that what is written
-    through it goes when the box ends."""
+def _readonly():
+    """ak's own checkout and its Git storage, read-only even beneath a place the command writes."""
     from . import config, retention
     readonly = {config.REPO} if config.REPO.is_dir() else set()
     try:
         readonly.update((retention.git_directory(config.REPO), retention.common_directory(config.REPO)))
     except (OSError, ValueError):
         pass
+    return readonly
+
+
+def _bind(own, writable, homes=(), view=None):
+    """Mount HOME overlays, private and writable places, parents first so deeper mounts win,
+    then a worktree `view`; and say whether HOME overlays alone show a path and all beneath it,
+    so that what is written through it goes when the box ends."""
+    from . import config
+    readonly = _readonly()
     clash = sorted(own.keys() & writable)
     if clash:
         raise config.Error(f"{clash[0]} is a place the box keeps empty and one it writes through "
@@ -397,6 +404,12 @@ def _bind(own, writable, homes=()):
               or binds[parent] / path.relative_to(parent) != binds[path]):
             args.extend(["--ro-bind" if path in readonly - writable else "--bind",
                          str(binds[path]), str(path)])
+    if view:
+        root, workspace = view
+        binds[root] = workspace
+        shown = str(root / workspace.name)
+        args.extend(["--tmpfs", str(root), "--bind", str(workspace), shown,
+                     "--remount-ro", str(root), "--chdir", shown])
 
     def overlaid(path):
         # The deepest place mounted at or above path shows it, and a place mounted beneath shows
@@ -450,9 +463,49 @@ def _frozen_times(data, scratch, run_source):
                (fd,), str(frozen_path), fh.close)
 
 
+def _view(cwd, before=None):
+    """The real worktree root and checkout of a worktree view, refused unless both are there
+    and, given what they were `before`, still are the same."""
+    from . import config
+    try:
+        view = root, workspace = tuple(Path(path).resolve(strict=True) for path in (config.WT, cwd))
+        if (Path(config.WT).is_absolute() and root.is_dir() and workspace.is_dir()
+                and before in (None, view)):
+            return view
+        why = f"{root} or {workspace} moved, or is no directory named in full"
+    except (OSError, RuntimeError, ValueError) as exc:
+        why = exc
+    raise config.Error(f"worktree view unavailable: {why}")
+
+
+def _view_apart(view, clean, cwd, writable, targets, homes):
+    """Refuse a worktree view that would cover a place the box needs, or show one it covers: the
+    checkout's second path has none of the mounts and masks beneath its first."""
+    from . import config
+    root, workspace = _view(cwd, view)
+    if not Path(clean.get("HOME") or "/").is_absolute():
+        # From the view's own directory it would name another home than the one the box masks.
+        raise config.Error("worktree view needs HOME named in full")
+    own = {path.resolve() for path in (
+        *TRANSIENT, *config.manifest_paths(("$XDG_RUNTIME_DIR",), clean, cwd)) if path.is_dir()}
+    system = {Path(path).resolve() for path in (
+        "/bin", "/dev", "/etc", "/lib", "/lib64", "/proc", "/run", "/sbin", "/sys", "/usr",
+        sys.executable, sys.prefix, sys.base_prefix)}
+
+    def meet(one, others):
+        return {path for path in others if path.is_relative_to(one) or one.is_relative_to(path)}
+
+    clash = (own & writable | meet(root, system | writable | targets) | meet(workspace, targets)
+             | {path for path in own | homes if path.is_relative_to(root)}
+             | {path for path in (own | homes | _readonly()) - writable
+                if path.is_relative_to(workspace)})
+    if clash:
+        raise config.Error(f"worktree view of {workspace} in {root} conflicts with {min(clash)}")
+
+
 @contextmanager
 def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=(), hidden=(),
-            home_overlay=False, drain=False, offline=False, frozen_times=None):
+            home_overlay=False, drain=False, offline=False, frozen_times=None, worktree_view=False):
     """Yield spawn arguments; wait for teardown, and with drain, a check's, for its output EOF.
 
     `state` names a manifest's paths, expanded from the environment; `places` are literal
@@ -464,10 +517,22 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
     the box a network of its own, holding only loopback. `frozen_times`, with `offline=True` and
     an out dir, mounts those exact UTF-8 bytes read-only at a box-controlled `AK_TIMES` path. A
     sync to disk returns at once (`syncs`), so spawn with the `pass_fds` yielded.
+    `worktree_view`, for an offline check given no state, places or logins, starts it in `cwd`
+    shown alone under `config.WT`, as landing's checkouts are; the host's stays where it is.
     """
     frozen = _frozen_bytes(frozen_times, offline)
     if frozen is not None and out_dir is None:
         raise ValueError("frozen_times requires out_dir")
+    if not isinstance(worktree_view, bool):
+        raise TypeError("worktree_view must be bool")
+    view = None
+    if worktree_view:
+        from . import config
+        if not (offline is True and home_overlay is True and out_dir and cwd):
+            raise ValueError("worktree_view requires offline, home_overlay, out_dir and cwd")
+        if [*state, *places, *logins]:
+            raise config.Error("a worktree view takes no state, places or logins")
+        view = _view(cwd)
     clean = {key: value for key, value in env.items() if key not in TOKENS}
     # The network stays the host's, as a harness reaches its model's API from here: /run copied
     # without its sockets keeps host services out of reach, but a socket elsewhere (under HOME)
@@ -516,6 +581,8 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
         with syncs.ignored() as (filtered, fds):
             yield [*cmd, *filtered, "--", *argv], clean, {"pass_fds": fds}
         return
+    if view:
+        _view_apart(view, clean, cwd, writable, targets, homes)
     report = Path(out_dir).resolve() / PROCESSES
     report.unlink(missing_ok=True)
     # PID 1 records children before exiting; its exit makes the kernel kill
@@ -580,7 +647,7 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
         try:
             # Short aliases allow Unix sockets even when out has a long run id.
             own = _own(scratch, clean, cwd, writable, targets)
-            mounts, overlaid = _bind(own, writable, homes)
+            mounts, overlaid = _bind(own, writable, homes, view)
             clean["TMPDIR"] = "/var/tmp"
             if not home_overlay:
                 # Go caches builds under HOME, read-only here: a turn's build failed (5 Nov 2026).
@@ -603,6 +670,8 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
                          "began": report.exists, "declared": declared}
                 if close_frozen is not None:
                     spawn["on_spawn"] = close_frozen
+                if view:
+                    _view(cwd, view)
                 yield ([*cmd, *frozen_args, *filtered, "--info-fd", str(write), "--", *argv],
                        clean, spawn)
         finally:
