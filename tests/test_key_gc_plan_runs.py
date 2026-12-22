@@ -18,13 +18,13 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import boxable, Home, owner
-from fixtures.garbage import checkout, git, planted, ROOM, run
+from fixtures.garbage import checkout, git, planted, run
 
 NONE = "gc: no eligible artifacts\n"
 
 
 def dry_run(home):
-    done = home.ak("run", "gc", "--dry-run", boxed=True, env=ROOM)
+    done = home.ak("run", "gc", "--dry-run", boxed=True)
     assert done.code == 0, done.err
     return done.out
 

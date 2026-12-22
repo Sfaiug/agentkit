@@ -15,7 +15,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import boxable, Home
 from fixtures.fakegh import GitHub, OFFLINE
-from fixtures.garbage import DAY, ROOM
+from fixtures.garbage import DAY
 from fixtures.gitrig import Rig
 
 CONDITION = "if its pull request is closed unmerged and origin still holds it as pushed"
@@ -94,7 +94,7 @@ class ClosedPullRequestBranches(unittest.TestCase):
         cls.before_main = {b: rig.head(b) for b in rig.branches()}
         cls.before_push = {b: push_rig.head(b) for b in push_rig.branches()}
 
-        cls.dry = home.ak("run", "gc", "--dry-run", boxed=True, env=ROOM)
+        cls.dry = home.ak("run", "gc", "--dry-run", boxed=True)
         cls.dry_gh_calls = home.calls("gh")
         cls.dry_hook_touched = dry_hook_mark.exists()
         cls.after_dry_main = {b: rig.head(b) for b in rig.branches()}
@@ -103,7 +103,7 @@ class ClosedPullRequestBranches(unittest.TestCase):
         cls.push_hook_log = home.root / "pre-push.log"
         hook.unlink()
         install_pre_push_hook(rig.path, f'cat >>"{cls.push_hook_log}"\nexit 0\n')
-        cls.collected = home.ak("run", "gc", boxed=True, env=ROOM)
+        cls.collected = home.ak("run", "gc", boxed=True)
         cls.gc_gh_calls = home.calls("gh")
 
     def test_dry_run_prints_conditional_line_calls_no_gh_or_hook_and_leaves_origin(self):
@@ -171,7 +171,7 @@ class ClosedPullRequestBranches(unittest.TestCase):
             gh.reply(f"pr view {url_a}", err=OFFLINE, code=1)
             install_pre_push_hook(rig_b.path, 'echo "policy refuses delete" >&2\nexit 1\n')
 
-            done = home.ak("run", "gc", boxed=True, env=ROOM)
+            done = home.ak("run", "gc", boxed=True)
             self.assertEqual((done.code, done.err), (0, ""))
             for wt in (wt_a, wt_b, wt_gone, wt_c):
                 self.assertFalse(wt.exists(), wt)
@@ -193,7 +193,7 @@ class ClosedPullRequestBranches(unittest.TestCase):
             wt_open, branch_open, sha_open, _ = plant_run(home, rig, gh, "tick-open", 8,
                                                           pr_state="OPEN")
 
-            done = home.tick(env=ROOM)
+            done = home.tick()
             self.assertEqual(done.code, 0, done.err)
             for wt in (wt_fail, wt_pass, wt_open):
                 self.assertFalse(wt.exists(), wt)

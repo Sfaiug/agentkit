@@ -40,9 +40,14 @@ class Runner(unittest.TestCase):
                    "TMUX_PANE": "%1", "CLAUDE_CONFIG_DIR": "/tmp/claude"}
         with patch.dict(os.environ, planted):
             done = self.home.run("env")
-        names = {line.partition("=")[0] for line in done.out.splitlines()}
+        lines = done.out.splitlines()
+        names = {line.partition("=")[0] for line in lines}
         self.assertFalse(names & set(planted), done.out)
-        self.assertIn(f"HOME={self.home.path}", done.out.splitlines())
+        self.assertIn(f"HOME={self.home.path}", lines)
+        self.assertIn("AGENTKIT_GC_DISK_PERCENT=100", lines)
+        unset = self.home.run("env", env={"AGENTKIT_GC_DISK_PERCENT": None})
+        self.assertNotIn("AGENTKIT_GC_DISK_PERCENT",
+                         {line.partition("=")[0] for line in unset.out.splitlines()})
 
     def test_a_host_tool_is_logged_and_refused(self):
         done = self.home.run("gh", "pr", "merge", "1")

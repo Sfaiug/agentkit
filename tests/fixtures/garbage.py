@@ -16,8 +16,6 @@ DAY = 86400
 # the box's first process, so the box and its holders end with it.
 HOLD = ('until [ "$1" = -- ]; do exec 3<"$1"; sleep 600 & shift; done; shift; exec 3<&-; '
         '"$0" "$@"')
-# a full disk shortens retention to a day: the ages here are those of a disk with room
-ROOM = {"AGENTKIT_GC_DISK_PERCENT": "100"}
 
 
 def git(home, *args):
@@ -162,8 +160,7 @@ class Leftovers:
         box = ("bwrap", "--dev-bind", "/", "/", "--bind", str(self.tmp), "/tmp",
                "--bind", str(self.var), "/var/tmp", "--unshare-pid", "--as-pid-1",
                "--proc", "/proc")
-        return self.home.run(*self.home.box(box), "sh", "-c", HOLD, AK, *self.held, "--", *args,
-                             env=ROOM)
+        return self.home.run(*self.home.box(box), "sh", "-c", HOLD, AK, *self.held, "--", *args)
 
     def seen(self):
         """Every file and folder planted, its bytes and when it last changed."""
