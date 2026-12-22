@@ -2452,12 +2452,54 @@ def locked_session_name(name, *, wait=True):
         name = current
 
 
+def _read_marker(path):
+    try:
+        return read_regular(path, 128)      # bounded opaque token in STATE/seats-moved
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        return object()
+
+
+def _replaces_alias(path, data):
+    if path.parent != _self.STATE or not _seat_files("session", [path.name]):
+        return False
+    try:
+        return _rename_pointer(data) or _rename_pointer(_json(path))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, RecursionError):
+        return True     # unreadable before replace: err on the side of marking
+
+
+def _mark_alias_change(path):
+    """Publish an opaque token in seats-moved after a rename pointer changes in STATE."""
+    from . import live_sync
+    kept, marker = look.once("aliases now", dict) if look.passing() else None, live_sync.seats_moved_path()
+    try:
+        with _record_lock(marker):
+            before = _read_marker(marker)
+            _write_json(marker, os.urandom(16).hex(), prepare=False)
+            after = _read_marker(marker)
+            if kept and "stamp" in kept and kept["stamp"][1] == before and isinstance(after, bytes):
+                kept.setdefault("changed", set()).add(path)
+                kept["stamp"] = kept["stamp"][0], after
+                return
+    except OSError:
+        pass
+    if kept:
+        kept.clear()
+
+
 def _write_json(path, data, prepare=True):
     if prepare:
         ensure_dirs()
+    moved = _replaces_alias(path, data)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n")
     tmp.replace(path)
+    if moved:
+        _mark_alias_change(path)
 
 
 def new_session(cfg, name, orchestrator, workers, extra=None):
@@ -2789,6 +2831,48 @@ def session_aliases():
                 found[name] = name
         return found
     return look.once("session aliases", follow)
+
+
+def destination(name):
+    """Where the session file named `name`, never a slug of it, leads in this pass; None if unknown."""
+    try:
+        return _lookup_session(name, _strict_session_json, slug=False)[0]
+    except Error:
+        return None
+
+
+def aliases_of(name):
+    """The old names whose session files lead to seat `name` on the disk now, whatever this thread's
+    pass read: relisted only when STATE or the alias marker changed or this pass wrote a pointer,
+    reusing unchanged unlinked files while the marker matches; unlisted, its last aliases stand."""
+    from . import live_sync
+    kept = look.once("aliases now", dict)
+    try:
+        info = os.stat(_self.STATE)
+        stamp = (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns), _read_marker(live_sync.seats_moved_path())
+        if stamp != kept.get("stamp") or kept.get("changed"):
+            with os.scandir(_self.STATE) as it:
+                seen = {entry.name: entry for entry in it}
+                entries = tuple((each, path, seen[path.name].inode(), seen[path.name].is_symlink())
+                                for each, path in _seat_files("session", seen))
+            found = {}
+            if "stamp" in kept and stamp[1] == kept["stamp"][1]:
+                plain = {(p, ino) for _, p, ino, lnk in kept.get("entries", ()) if not lnk}
+                same = {p for _, p, ino, lnk in entries if not lnk and (p, ino) in plain} - kept.get("changed", set())
+                found = {key: was for key, was in kept.get("found", {}).items() if key[1] in same}
+            with look.aside(), look.one_look(found):
+                aliases = {each: destination(each) for each, path, _, linked in entries
+                           if linked or _session_file(path, record=True) is None}
+            kept.update(stamp=stamp, entries=entries, found=found, aliases=aliases,
+                        linked=any(linked for *_, linked in entries), changed=set())
+    except OSError:     # a pointer no chain resolves leads to itself in the pass's own aliases
+        kept.setdefault("aliases", {old: None if now == old else now for old, now in session_aliases().items()})
+    aliases = kept["aliases"]
+    targets = {name, None, aliases.get(name)}
+    with look.aside():
+        aliases.update({old: destination(old) for old, now in aliases.items()
+                        if kept.get("linked") or now in targets})
+    return [old for old, now in aliases.items() if old != name and now == name]
 
 
 def load_session(cfg, name, required=True):
