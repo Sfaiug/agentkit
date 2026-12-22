@@ -3,13 +3,14 @@
 import hashlib, itertools, json
 import os
 from pathlib import Path
-import shlex, shutil, subprocess, tempfile, unittest
+import shlex, shutil, subprocess, tempfile, tracemalloc, unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import (config, delivery_latency, gate, gitcall, landing_history, record, verification_checkout as vc,
-                      verification_patterns, verification_service as vs, verification_worker as vw, worker)
+                      verification_delta, verification_patterns, verification_result, verification_service as vs,
+                      verification_worker as vw, worker)
 from agentkit.suite_maintenance import expensive
 
 
@@ -476,6 +477,120 @@ class LocalObjects(Sandbox):
         self.assertEqual(vw.check(self.source, whole, "origin/main", inherited)["kind"], "whole")
         with patch.object(worker, "boxed", side_effect=gitcall.Stopped("stop")), self.assertRaises(gitcall.Stopped):
             vw.selected(self.source, ok, "origin/main", inherited, files)
+        self.assertEqual((list(config.TMP.iterdir()), (self.source / "x").exists()), ([], False))
+
+    def test_verification_worker_piece_runs_one_pinned_share_on_frozen_times(self):
+        def version(command):
+            (self.source / "AGENTS.md").write_text(f"---\ntests: {command}\n---\n")
+            git(self.source, "add", "AGENTS.md"); git(self.source, "commit", "-qm", "rule", env=gitcall.STAMP)
+            return git(self.source, "rev-parse", "HEAD")
+
+        sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
+        times = json.dumps({"dir/tést": 2, "[case]": 3}, ensure_ascii=False) + "\r\n"
+        (self.source / "times").write_bytes(times.encode()); git(self.source, "add", "times")
+        (start := self.root / "start").write_text("exit 3\n")
+        inherited = {**gate.suite_env(), "AK_HEAVY_TURN": "1", "AK_SHARD": "9/9", "GIT_DIR": str(self.source / ".git"),
+                     **dict.fromkeys(("AK_ONLY", "AK_TIMES", "AK_RAN", "AK_FAILED", "AK_FLAKY", "AK_NOT_THERE",
+                                      "BASH_ENV", "ENV"), str(start))}
+        # Replacing the times and restoring them on exit, as a suite refreshing its cache does,
+        # changes nothing the share reads.
+        own = (f'touch {shlex.quote(str(self.source))}/x 2>/dev/null; test -z "$AK_ONLY$GIT_DIR"'
+               ' && test -n "$AK_SHARD" && test "$AK_HEAVY_TURN" = 1 || exit 127; if mv "$AK_TIMES" "$AK_TIMES.old" 2>/dev/null; then'
+               ' trap \'mv -f "$AK_TIMES.old" "$AK_TIMES"\' EXIT; fi; (chmod +w "$AK_TIMES"; echo "{}" > "$AK_TIMES") 2>/dev/null; ')
+        same = own + 'cmp "$AK_TIMES" times || exit 127; '
+        split = version(same + 'case "$AK_SHARD" in '
+                        '1/2) printf "[case]\\r\\n \\f\\ndir/test\\r\\n" > "$AK_RAN";; '
+                        '2/2) printf "dir/test\\ndir/test::case\\n" > "$AK_RAN"; '
+                        'echo dir/test::case > "$AK_FAILED"; exit 1;; *) exit 127;; esac')
+        empty = version(own + 'test ! -s "$AK_TIMES" && echo dir/test > "$AK_RAN"')
+        one = same + 'test "$AK_SHARD" = 1/2 && echo dir/test > "$AK_RAN"'
+        (fixture := self.root / "fixture").write_bytes(b"x" * (1 << 20))
+        cut = f"git cat-file blob {git(self.source, 'hash-object', '-w', str(fixture))} | head -c 1 >/dev/null"
+        flaky, absent, *unknowns = [version(command) for command in (
+            one + '; echo dir/test > "$AK_FLAKY"',
+            one + '; echo dir/test > "$AK_NOT_THERE"',
+            same + "true",
+            one + '; echo dir/test > "$AK_FAILED"',
+            one + "; exit 1",
+            one + '; printf "dir/test\\nother\\n" > "$AK_FAILED"; exit 1',
+            one + f'; echo dir/test > "$AK_FAILED"; exit {gate.SUITE_BUSY}',
+            one + '; echo dir/test | tee "$AK_FLAKY" > "$AK_FAILED"; exit 1',
+            one + "; echo x > dir/test",
+            one + '; echo x > dir/test; echo dir/test > "$AK_FAILED"; exit 1',
+            one + "; git ls-tree HEAD~99 >/dev/null 2>&1; true",
+            one + '; rm -f "$GIT_TRACE2_EVENT"',
+            one + f"; {cut}")]
+        bad_reports = [version(command) for command in (
+            one + '; echo dir/test >> "$AK_RAN"',
+            one + '; echo dir/test | tee -a "$AK_RAN" > "$AK_FAILED"; exit 1',
+            one + '; printf "dir/test\\ndir/test\\n" > "$AK_FAILED"; exit 1',
+            one + '; printf "a\\342\\200\\250b\\n" >> "$AK_RAN"',
+            one + '; printf "a\\rb\\n" >> "$AK_RAN"',
+            one + '; printf "a\\000b\\n" >> "$AK_RAN"',
+            one + '; printf "a\\377\\n" >> "$AK_RAN"',
+            one + '; ln -sf /dev/null "$AK_FAILED"',
+            one + '; seq 257 | tee -a "$AK_RAN" > "$AK_FAILED"; exit 1',
+            one + f'; seq {verification_patterns.MAX_TESTS} >> "$AK_RAN"')]
+        slow, whole, wrong_var = version(one + "; sleep 30"), version("true"), version("FOO_AK_SHARD=1 true")
+        (self.source / "times").write_text("different")
+
+        def piece(oid, index=1, total=2, text=times, limit=40):
+            return vw.piece(self.source, oid, "origin/main", inherited, index, total, text, limit)
+
+        passed, failed, blank = piece(split), piece(split, 2), piece(empty, text="")
+        command = git(self.source, "show", f"{split}:AGENTS.md").splitlines()[1].removeprefix("tests: ")
+        used = {key: passed.pop(key) for key in ("seconds", "box_cpu_seconds", "peak_mb")}
+        self.assertIsInstance(used["seconds"], float)
+        self.assertEqual(passed, {
+            "kind": "piece", "share": "1/2", "times_sha256": sha(times), "outcome": "pass",
+            "ran": sorted(map(sha, ("dir/test", "[case]"))), "labels": [], "flaky": [], "absent": [],
+            "commit": split, "rules": git(self.source, "rev-parse", f"{split}:AGENTS.md"),
+            "tree": git(self.source, "rev-parse", f"{split}^{{tree}}"),
+            "command_sha256": sha(json.dumps([command], separators=(",", ":")))})
+        self.assertEqual([failed[key] for key in ("kind", "share", "outcome", "ran", "labels")],
+                         ["piece", "2/2", "fail", sorted(map(sha, ("dir/test", "dir/test::case"))), [sha("dir/test::case")]])
+        self.assertEqual((blank["outcome"], blank["times_sha256"]), ("pass", sha("")))
+        # A share is never accepted as a whole observation or paid coverage.
+        for reply in (passed, failed):
+            obs, cov = vs.observe(self.source, None, split, None, lambda *_, r=reply: r)
+            self.assertEqual((obs["outcome"], obs["unanswered"], cov["unanswered"]),
+                             ("unknown", [[split, reply["tree"]]], [[split, reply["tree"]]]))
+
+        for oid, want in ((flaky, ([sha("dir/test")], [])), (absent, ([], [sha("dir/test")]))):
+            got = piece(oid)
+            self.assertEqual((got["outcome"], got["flaky"], got["absent"]), ("unknown", *want))
+        for oid in unknowns:
+            self.assertEqual(piece(oid)["outcome"], "unknown", git(self.source, "show", f"{oid}:AGENTS.md"))
+        for oid in bad_reports:
+            self.assertIsNone(piece(oid), git(self.source, "show", f"{oid}:AGENTS.md"))
+
+        # A share's own limit can pass the whole and selected budget, which stays; silence and a
+        # stop end it as they end those.
+        ceiling = 3600 * record.CEILING_HOURS
+        with patch.object(delivery_latency, "TARGETS", (1,)), patch.object(worker, "boxed", wraps=worker.boxed) as runs:
+            self.assertEqual(piece(split, limit=ceiling)["outcome"], "pass")
+            vw.check(self.source, whole, "origin/main", inherited)
+            vw.selected(self.source, empty, "origin/main", inherited, ["dir/test"])
+        self.assertEqual([run.args[1] for run in runs.call_args_list], [ceiling, 1, 1])
+        self.assertEqual(piece(slow, limit=1)["outcome"], "unknown")
+        with patch.object(record, "SILENCE_MINUTES", 1 / 60):
+            self.assertEqual(piece(slow)["outcome"], "unknown")
+        with patch.object(worker, "boxed", side_effect=gitcall.Stopped("stop")), self.assertRaises(gitcall.Stopped):
+            piece(split)
+
+        # Invalid requests and non-split suites are declined before opening a checkout or box.
+        bad = [dict(index=index) for index in (True, False, 0, -1, 3, 1.0, "1", None)]
+        bad += [dict(total=total) for total in (True, 1, 0, 2.0, verification_result.PIECES + 1)]
+        bad += [dict(text=text) for text in (None, b"{}", "\ud800", "é" * (verification_delta.LIMIT // 2 + 1))]
+        bad += [dict(limit=limit) for limit in (True, 0, -1, float("nan"), float("inf"), 10**400, ceiling + 1, "40", None)]
+        with patch.object(vc, "opened", wraps=vc.opened) as opened, patch.object(worker, "boxed", wraps=worker.boxed) as runs:
+            declined = [piece(split, **request) for request in bad] + [piece(whole), piece(wrong_var)]
+        self.assertEqual((declined, opened.call_count, runs.call_count), ([None] * (len(bad) + 2), 0, 0))
+        # Oversized text is declined without a copy of it, which could exhaust a capped worker.
+        huge = "x" * (4 * verification_delta.LIMIT)
+        tracemalloc.start(); self.addCleanup(tracemalloc.stop)
+        self.assertIsNone(piece(split, text=huge))
+        self.assertLess(tracemalloc.get_traced_memory()[1], verification_delta.LIMIT)
         self.assertEqual((list(config.TMP.iterdir()), (self.source / "x").exists()), ([], False))
 
 
