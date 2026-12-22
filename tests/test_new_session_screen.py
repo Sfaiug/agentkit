@@ -371,53 +371,70 @@ class NewSessionScreen(unittest.TestCase):
         self.assertIn("would start new: opus, workers opus astra", screen.text())
         self.assertNotIn("Traceback", screen.text())
 
-    def test_the_new_row_reads_out_of_usage_on_a_spent_orchestrator(self):
+    def new_row(self, cfg, cached, model="opus", number=1, cols=100, rows=30, was=None):
+        """The new row, `number`th on the screen, and what is under it, drawn once: `cached` and
+        `cfg` as they are now, over a row opened on `was`, the config and the readings then."""
+        opened, read = was or (cfg, cached)
+        seats = [{"name": f"discussion-{n}", "count": "idle", "word": "idle",
+                  "orchestrator": "Opus 5.5 xhigh", "model": "Opus 5.5"} for n in range(1, number)]
+        groups = menu.born_groups(
+            ([{"name": menu.UNFILED, "seats": seats, "checkout": None}], seats, 0, False),
+            {"cfg": opened, "typed": "feature-x", "name": "demo", "taken": set(), "providers": read,
+             "selected": {"orchestrator": model, "workers": ["opus"], "reviewers": ["astra"]}})
+        with tempfile.TemporaryDirectory() as state, \
+                patch.object(config, "STATE", Path(state)), \
+                patch.object(menu.staffing, "_cached_providers", return_value=cached), \
+                patch.object(menu, "release_notice",
+                             return_value="Opus 5.5  newer: Opus 5.6  c then Models"), \
+                patch.object(terminal, "width", return_value=cols), \
+                patch.object(terminal, "height", return_value=rows), \
+                patch.object(terminal, "written") as written:
+            menu.draw(cfg, [], menu.BORN_KEYS, cursor=menu.BORN, drawn={}, look=False,
+                      groups=groups)
+        text = "\n".join(map(terminal.plain, written.call_args.args[0]))
+        self.assertIn(f"› {number} ", text)
+        return text[text.index("›"):]
+
+    def test_the_new_row_reads_out_of_usage_as_the_meters_over_it_do(self):
         screen = Screen(self, providers=SPENT, dry_run=True, cols=40)
         screen.menu()
         screen.send(b"n")
         self.assertRegex(highlighted(screen.born()), full("opus") + ".*  ○ out of usage *$")
+        # a refill while the row is open, over fixed readings: the child's probe writes its cache
+        left = {"anthropic": {"meters": [{"name": "weekly_all", "used": 40}]}}
+        self.assertRegex(self.new_row(SHIPPED, left, was=(SHIPPED, SPENT)), r"^.* new\n")
+        self.assertRegex(self.new_row(SHIPPED, SPENT, was=(SHIPPED, left)), r"^.* ○ out of usage\n")
 
     def test_a_login_with_usage_left_or_unread_is_not_out_of_usage(self):
+        def signed_in(*logins):
+            held = {str(number): login for number, login in enumerate(logins)}
+            return {**SHIPPED, "providers": {**SHIPPED["providers"], "anthropic": {
+                **SHIPPED["providers"]["anthropic"], "accounts": list(held)}}}, {
+                "anthropic": {"accounts": held}}
         spent, left, past = ({"meters": [{"name": "weekly_all", "used": used, "resets_at": at}]}
                              for used, at in ((100, None), (40, None), (100, 1)))
         parked, bad = {**left, "exhausted_until": time.time() + 60}, {"meters": [{"used": 100}]}
         for logins, none in (([spent], True), ([spent, parked], True), ([spent, left], False),
                              ([past], False), ([spent, {}], False), ([bad], False), ([{}], False)):
-            held = {str(number): login for number, login in enumerate(logins)}
-            cfg = {**SHIPPED, "providers": {**SHIPPED["providers"], "anthropic": {
-                **SHIPPED["providers"]["anthropic"], "accounts": list(held)}}}
-            self.assertIs(menu.none_left(cfg, "opus", {"anthropic": {"accounts": held}},
-                                         time.time()), none, logins)
+            cfg, cached = signed_in(*logins)
+            self.assertIs(menu.none_left(cfg, "opus", cached, time.time()), none, logins)
+        self.assertFalse(menu.none_left({**cfg, "models": {}}, "opus", cached, time.time()))
+        # a login added, then removed, while the row is open
+        one, two = signed_in(spent), signed_in(spent, left)
+        self.assertRegex(self.new_row(*two, was=one), r"^.* new\n")
+        self.assertRegex(self.new_row(*one, was=two), r"^.* ○ out of usage\n")
 
-    def test_a_free_providers_refusal_shows_on_a_one_line_row_while_it_is_held(self):
-        now = time.time()
+    def test_a_free_providers_refusal_shows_on_a_short_screen(self):
         cfg = {**SHIPPED, "providers": {**SHIPPED["providers"], "acme": {"mode": "free"}},
                "models": {**SHIPPED["models"], "acme-flash-free": {
                    "provider": "acme", "harness": "opencode", "model": "opencode/acme-flash-free",
                    "effort": "high"}}}
-        providers = {"acme": usage.with_refusal(cfg, "acme", {}, until=now + 60,
-                                                model="acme-flash-free", now=now)}
-        seats = [{"name": f"discussion-{number}", "count": "idle", "word": "idle",
-                  "orchestrator": "Opus 5.5 xhigh", "model": "Opus 5.5"} for number in range(99)]
-        born = {"cfg": cfg, "typed": "feature-x", "name": "demo", "taken": set(),
-                "providers": providers, "selected": {
-                    "orchestrator": "acme-flash-free", "workers": ["opus"], "reviewers": ["astra"]}}
-        with tempfile.TemporaryDirectory() as state, \
-                patch.object(config, "STATE", Path(state)), \
-                patch.object(menu, "release_notice",
-                             return_value="Opus 5.5  newer: Opus 5.6  c then Models"), \
-                patch.object(terminal, "width", return_value=40), \
-                patch.object(terminal, "height", return_value=8):
-            for cached, word in ((providers, "○ out of usage"), ({}, "new")):
-                groups = menu.born_groups(([{"name": menu.UNFILED, "seats": seats,
-                                             "checkout": None}], seats, 0, False), born)
-                with patch.object(menu.staffing, "_cached_providers", return_value=cached), \
-                        patch.object(terminal, "written") as written:
-                    menu.draw(cfg, [], menu.BORN_KEYS, cursor=menu.BORN, drawn={}, look=False,
-                              groups=groups)
-                row = next(line for line in map(terminal.plain, written.call_args.args[0])
-                           if "100" in line)
-                self.assertRegex(row, f"▏.* {word}$")
+        now = time.time()
+        cached = {"acme": usage.with_refusal(cfg, "acme", {}, until=now + 60,
+                                             model="acme-flash-free", now=now)}
+        for number in (1, 100, 1000):     # beside the row, then under it
+            self.assertIn("○ out of usage", self.new_row(cfg, cached, "acme-flash-free", number,
+                                                         cols=40, rows=8))
 
 
 if __name__ == "__main__":

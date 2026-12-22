@@ -2118,12 +2118,10 @@ def v5o_column_widths(infos, term_width):
                   for info in infos] + [0])
     count_w = max([terminal.cells(terminal.state_text(info["count"]))
                    for info in infos] + [1])
-    # Keep the state beside the row where eight cells of the name and seven of the orchestrator
-    # fit with it; otherwise it goes below the row so they can use its space.  Seven, as at 40
-    # columns the longest state then stands beside a number of three digits: a page with one
-    # line for a row keeps its state.
+    # Keep up to eight cells of each label beside the state; otherwise it goes below the
+    # row so the name and orchestrator can use its space.
     state_w = 2 + count_w
-    if 2 + num_w + 2 + min(name_w, 8) + 2 + min(orch_w, 7) + state_w > room:
+    if 2 + num_w + 2 + min(name_w, 8) + 2 + min(orch_w, 8) + state_w > room:
         count_w = state_w = 0
     # The return-to name gives way first, then the running model's effort (`_orchestrator`).
     fits = room - (2 + num_w + 2 + name_w + 2 + state_w)
@@ -2306,8 +2304,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     for info in infos:
         # The owner picked on 17 Dec 2026: "A new session opens on your marked orchestrator even
         # when it is used up, with a warning … and you switch if you want to."
-        if "born" in info and none_left(info["born"]["cfg"],
-                                        info["born"]["selected"]["orchestrator"], providers, now):
+        if "born" in info and none_left(cfg, info["born"]["selected"]["orchestrator"],
+                                        providers, now):
             info["count"] = "out of usage"
     # Seat columns are sized once per draw from every row on screen, so the
     # sentence column starts at the same column under every project.
@@ -2413,6 +2411,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                            in ((block, False), (summary, False), (summary, True))
                            if compact or _room(meters, True, compact, OPENS) >= least)
     if compact:
+        if newrow:
+            notice = []     # `c` types a letter there, and the row's state may need the line
         # the readings a turning page leaves a seat under its heading, with a line under it, by
         # the screen's size too; else what leaves one row
         spare = _room(meters, True, True, 0) - 3
@@ -3417,15 +3417,16 @@ def none_left(cfg, model, providers, now):
     """Whether no login of `model`'s provider, a free one's too, has usage left for it, off
     `providers`, the cached meters: each holds a refusal in force that parks it, or a full meter
     gating it and no credits.  One that cannot be read is not known to be spent."""
-    provider = config.model(cfg, model)["provider"]
-    logins = [usage.account_reading(providers.get(provider), account)
-              for account in config.accounts(cfg, provider) or [None]]
     try:
+        provider = config.model(cfg, model)["provider"]
+        logins = [usage.account_reading(providers.get(provider), account)
+                  for account in config.accounts(cfg, provider) or [None]]
         return all(
             usage.parked_until(cfg, model, prov, now) is not None or usage.spent_meter(
                 cfg, model, {provider: {**prov, "meters": usage.legible(prov, now)}})
             for prov in logins)
-    except (AttributeError, KeyError, TypeError, ValueError):     # as `reading` takes a bad one
+    # as `reading` takes a bad one, and a model config.toml dropped while the row was open
+    except (config.Error, AttributeError, KeyError, TypeError, ValueError):
         return False
 
 
