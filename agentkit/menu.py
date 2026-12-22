@@ -9366,8 +9366,8 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                 stop_behind(cursor, dry_run)
                 if cursor == own:
                     return 0                  # the popup over it goes first
-                # on to the seat that takes its place on the page, or the last one's neighbour
-                names = list(shown["leaving"])
+                # on to the seat that takes its place, or the last one's neighbour
+                names = [name for _, name in shown["seats"]]
                 at = names.index(cursor)
                 cursor = (names[at + 1:at + 2] or names[at - 1:at] or [cursor])[0]
                 pointing, option = False, None
