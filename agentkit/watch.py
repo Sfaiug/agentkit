@@ -7488,12 +7488,15 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             seat_write(name, usage_refusal=observed)
         wait = {"since": waiting["since"] if waiting else now, "continue": continuing}
         if target is not None:
+            checked = False
             try:
                 if owned:
                     # the last look, its keys frozen: text typed since keeps the seat too, as do
                     # keys its terminals hold unread (`nothing_to_lose`), over a put-back prompt
                     # asked again once its screen is read
                     def still(at):
+                        nonlocal checked
+                        checked = True
                         bound = restored[0]["pane"] if restored else current_seat.get("pane")
                         target_seat = dict(current_seat, pane=at)
                         ok = (not config.paused(name)
@@ -7517,6 +7520,11 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                 reason = f"{provider} account reopen failed: {exc}"
                 if not waiting or waiting["reason"] != reason:
                     log(f"WARN {name}: {reason}")
+                if (owned and waiting and not checked and target != current
+                        and current not in (accounts or [config.DEFAULT_ACCOUNT])):
+                    # Before the frozen last look no respawn ran: keep the wait on disk intact
+                    # so a failed preparation off a removed login never drops its reason or until.
+                    return True
                 seat_write(name, usage_wait={**wait, "reason": reason})
                 return True
             seat_write(name, usage_wait=None, usage_refusal=observed or None)
