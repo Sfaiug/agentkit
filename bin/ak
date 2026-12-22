@@ -27,16 +27,16 @@ SUBS = ("usage", "models", "worker", "run", "notify", "wait", "orch", "attach", 
         "standby")
 # shown by no list or help: a check's own, lending its HOME this host's logins (agentkit/lend.py),
 # a check's own proving each harness's adapter (agentkit/contract.py), the split run's check of
-# its branch's pieces (gate.check_suite_pieces), the way back from a move (agentkit/back.py) and
-# the home's lease (agentkit/lease.py), both run by ak itself
-UNLISTED = ("lend", "contract", "pieces", "back", "lease")
+# its branch's pieces (gate.check_suite_pieces), the way back from a move (agentkit/back.py),
+# the home's lease (agentkit/lease.py), and prefix-arrow seat switching (agentkit/seat_switch.py)
+UNLISTED = ("lend", "contract", "pieces", "back", "lease", "seat-switch")
 # `ak attach` is the menu under the name the phone key uses; a bare `ak` is the menu too, and
 # `ak doctor` is the tick's own check-up, which is where the tick lives, and so is `ak wait`,
 # beside the ladder that reads it
 ENTRY = {"attach": ("menu", "main"), "fetch": ("macbridge", "fetch_main"),
          "doctor": ("watch", "doctor"), "wait": ("watch", "wait_main"),
          "hand-in": ("hand_in", "main"), "models": ("matrix", "main"),
-         "pieces": ("gate", "check_suite_pieces")}
+         "pieces": ("gate", "check_suite_pieces"), "seat-switch": ("seat_switch", "main")}
 INTERRUPT_GRACE = 1     # seconds Ctrl-C leaves stdout and stderr to take what ak still holds
 
 
@@ -82,7 +82,7 @@ def main():
         # pass, which writes nothing but what it copies (agentkit/standby.py, agentkit/move.py),
         # nor the menu, its help aside, which renames past its check of a frozen slice
         # (agentkit/menu.py)
-        if sub not in ("watch", "standby", "move") and not menu:
+        if sub not in ("watch", "standby", "move", "seat-switch") and not menu:
             config.migrate_policy()
         if sub not in SUBS + UNLISTED:
             print(f"ak: unknown subcommand {sub!r}; expected one of {', '.join(SUBS)}", file=sys.stderr)

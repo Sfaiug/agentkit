@@ -1721,7 +1721,7 @@ def server_sessions(socket, marked_only, legacy, finding=None):
             created = int(time.time())
         found.append({"name": name, "path": path, "created": created,
                       "attached": attached not in ("", "0"), "exited": False,
-                      "legacy": legacy, "resumable": False})
+                      "legacy": legacy, "resumable": False, "id": sid})
         listed[name] = (sid, mark)
     seats = seated(socket, listed, finding)
     found = [session for session in found if session["name"] in seats]
@@ -2355,6 +2355,7 @@ def server_conf():
         small, large = (
             "run-shell -C " + tmux_word(f"{popup} {command}")
             for popup in (small, large))
+    from . import seat_switch   # here, not at the top: seat_switch imports this module
     return ("set -g mouse on\n"
             "set -g history-limit 50000\n"
             "set -g remain-on-exit on\n"
@@ -2363,7 +2364,8 @@ def server_conf():
                       for option, value in {**hook_options(), **look_options()}.items()) +
             "set -g allow-passthrough on\n"
             f"bind-key {POPUP_KEY} if-shell -F {tmux_word(SMALL_CLIENT)} "
-            f"{tmux_word(small)} {tmux_word(large)}\n")
+            f"{tmux_word(small)} {tmux_word(large)}\n"
+            + seat_switch.bindings())
 
 
 def hook_options():
@@ -2393,7 +2395,7 @@ def hook_options():
     only when no window option is set, without applying cached manual dimensions), or setting its
     explicit value back so policies like `smallest` are preserved.
     """
-    from . import watch   # here, not at the top: watch imports this module
+    from . import seat_switch, watch   # here, not at the top: both import this module
     ak = shlex.join([sys.executable, str(versions.live() / "bin" / "ak"), "orch"])
     log = shlex.quote(str(watch.log_path()))
     width, height = SEAT_SIZE.split("x")
@@ -2442,7 +2444,7 @@ def hook_options():
     return {"pane-died": job("ended #{q:session_name} #{pane_dead_time}"),
             "remain-on-exit-format": WAY_BACK,
             "client-attached": front,
-            "client-detached": left,
+            "client-detached": f"{seat_switch.detach_cleanup()} ; {left}",
             "client-session-changed": left,
             **dict.fromkeys(("session-created", "session-closed", "session-renamed"), moved)}
 
