@@ -48,7 +48,6 @@ VERSION = re.compile(r"\d+\.\d+\.\d+[^\s()]*")
 PINS = {"DISABLE_AUTOUPDATER": "1", "MUSE_NO_AUTO_UPDATE": "1", "MUSE_LAUNCHER_INSTALL": "0"}
 STEP_CAP = 30 * 60          # an upgrade that is not done in half an hour is not going to be
 LIVE_CAP = 2 * 60 * 60      # the gate makes real model calls and waits out two retry backoffs
-WATCH_INTERVAL = 3 * 60     # install.sh's */3 cron line
 E2E_CAP = 90 * 60           # a fresh account, three harness installs and one real merged run
 FETCH_CAP = 60              # the tick's look at origin, a client's at its home: one not back
                             # by then is offline
@@ -1455,7 +1454,7 @@ def live_tick(log, now, fetched):
     measured = _batch_measurement(now) if pushes and not done else None
     if measured and (failed := _failed(strict=True)) is not None and tip not in failed:
         can_wait = release_batch.wait_budget(agentkit_dir(), "origin/main", tip, measured[1],
-                                             WATCH_INTERVAL, now)
+                                             config.WATCH_INTERVAL, now)
     need_margin = margin("live")
     if _waits_for_login("live", "tests/live.sh", need_margin, log, now):
         return
