@@ -105,10 +105,7 @@ def marked(cfg, record, role):
     return out
 
 
-def _check_new(cfg, marks, role, name, levels, prior, path):
-    offered = config.offered(cfg)
-    if name not in (offered if role == "orchestrator" else set(offered) & set(names(marks, role))):
-        raise config.Error(f"{path} needs a configured model marked for that role")
+def _check_efforts(cfg, name, levels, prior, path):
     if added := [word for word in levels if word not in prior]:
         # words accepted once stay accepted when a later listing drops them
         entry = config.launch_model(cfg, name)
@@ -125,8 +122,11 @@ def has_choices(record):
 
 
 def _bindings(cfg):
-    bindings = {}
-    for name in config.offered(cfg):
+    """Keep unresolved names so an unchanged broken entry is distinct from an addition."""
+    if not all(isinstance(cfg.get(key), dict) for key in ("models", "providers")):
+        return {}
+    bindings = dict.fromkeys(config.offered(cfg))
+    for name in bindings:
         try:
             entry = config.model(cfg, name)
         except config.Error:
@@ -137,30 +137,13 @@ def _bindings(cfg):
     return bindings
 
 
-def _same(source, cfg):
-    """Keys that still run the same model."""
-    old = _bindings(source)
-    return {name for name, binding in _bindings(cfg).items() if old.get(name) == binding}
-
-
-def inherited(source, cfg):
-    """Previous choices for keys that still run the same model on a first personal save."""
-    if not all(isinstance(source.get(key), dict) for key in ("models", "providers")):
-        return None
-    same = _same(source, cfg)
-    defaults = source.get("defaults")
-    return {FIELD: {role: {name: levels for name, levels in _table(defaults, role).items() if name in same}
-                    for role in config.ROLE_EFFORTS}}
-
-
 def checked(record, where, cfg=None, *, marks=None, previous=None, prior_record=None,
             prior_cfg=None, explicit=()):
     """`record` with its choices' shape checked and empty roles dropped, read as written: a
     model unmarked since keeps its choices for when it is marked again.  Written over `cfg`,
-    a pair differing from `previous`, or any in an `explicit` role, also needs a model `marks`
-    give that role, and an effort it adds needs that model's kept listing, short of the one
-    `prior_record` showed it at in that role with no pair, over `prior_cfg` while it runs the
-    same model there, else over `cfg`."""
+    a new or changed pair, or any in an `explicit` role, also needs a model `marks` give that
+    role. Efforts need that model's kept listing unless `previous` held them or `prior_record`
+    showed them without a pair. Both count only for the same model across configs."""
     if FIELD not in record:
         return record
     record, where = dict(record), f"{where}.{FIELD}"
@@ -168,28 +151,39 @@ def checked(record, where, cfg=None, *, marks=None, previous=None, prior_record=
     if not isinstance(table, dict):
         raise config.Error(f"{where} must be a table of roles")
     marks = record if marks is None else marks
-    offered = set(config.offered(cfg)) if cfg is not None else None
-    # a record read over another config showed its efforts for the models offered and run there
-    source, same = (cfg, offered) if prior_cfg is None else (prior_cfg, _same(prior_cfg, cfg))
+    if prior_cfg is None:
+        offered = same = set(config.offered(cfg)) if cfg is not None else set()
+        replaced = set()
+    else:
+        old, new = _bindings(prior_cfg), _bindings(cfg)
+        offered = new.keys()
+        same = {name for name, binding in new.items() if binding is not None and old.get(name) == binding}
+        replaced = {name for name in new if name not in old or old[name] != new[name]}
+    inherited = previous is None and prior_cfg is not None
+    if inherited:
+        previous = prior_cfg.get("defaults")
     kept = {}
     for role, choices in table.items():
         _check_role(role)
         if not isinstance(choices, dict):
             raise config.Error(f"{where}.{role} must be a table of models")
         raw_prior = _table(previous, role)
-        # only a pair valid as stored was accepted: one mended from a malformed pair is new
-        prior = {name: levels for name, levels in raw_prior.items() if _valid(levels)}
-        shown = marked(source, prior_record, role) if prior_record is not None else {}
+        shown = marked(prior_cfg or cfg, prior_record, role) if prior_record is not None else {}
         for name, levels in choices.items():
             path = f"{where}.{role}.{name}"
             if not _valid(levels):
                 raise config.Error(f"{path} must list distinct nonblank efforts")
-            if cfg is not None and (role in explicit or levels != prior.get(name)):
-                accepted = prior.get(name, ())
-                if not accepted and name not in raw_prior and name in same:
-                    accepted = shown.get(name, ())
-                _check_new(cfg, marks, role, name, levels, accepted, path)
             kept.setdefault(role, {})[name] = list(levels)
+            if cfg is None:
+                continue
+            if role in explicit or levels != raw_prior.get(name) or (inherited and name not in same):
+                if name not in offered or (role != "orchestrator" and name not in names(marks, role)):
+                    raise config.Error(f"{path} needs a configured model marked for that role")
+            elif name not in replaced:
+                continue
+            # A replacement must support even a dormant pair, but need not be marked for it.
+            accepted = raw_prior.get(name, shown.get(name))
+            _check_efforts(cfg, name, levels, accepted if name in same and _valid(accepted) else (), path)
     return {**record, FIELD: kept} if kept else record
 
 

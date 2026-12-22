@@ -1621,22 +1621,18 @@ def save(cfg, defaults=None):
             defaults = {**base, **defaults}
         if isinstance(defaults, dict):
             marks = _effective(dict(defaults), offered(cfg), "[defaults]")
-            previous = held
-            if held is None and home is not None and role_choices.has_choices(defaults):
-                # A first save may be repairing an unrelated setting that load() refuses.
-                try:
+            source = before
+            if source is None and home is not None and role_choices.has_choices(defaults):
+                # A save may be repairing an unrelated setting that load() refuses.
+                with suppress(Error):
                     _, source = _with_models(home)
-                except Error:
-                    pass
-                else:
-                    previous = role_choices.inherited(source, cfg)
             shown = None    # as load() gave them: each effort their marks showed was accepted
             if before:
                 with suppress(Error):
                     shown = _as_loaded(dict(before["defaults"]), offered(before), "[defaults]")
             defaults = role_choices.checked(defaults, "[defaults]", cfg, marks=marks,
-                                            previous=previous, prior_record=shown,
-                                            prior_cfg=before, explicit=explicit)
+                                            previous=held, prior_record=shown,
+                                            prior_cfg=source, explicit=explicit)
         if mend:
             defaults = passed_over(defaults, cfg)
         text = dump(rename_policy(cfg if defaults is None else {**cfg, "defaults": defaults}))
