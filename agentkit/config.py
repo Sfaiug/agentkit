@@ -3537,6 +3537,8 @@ def lists(cfg, provider, account):
 # model sits under its harness's instead (menu.model_heading).
 NAMES = {"anthropic": "Claude", "openai": "ChatGPT", "meta": "Muse", "xai": "Grok",
          "google": "Gemini", "mimo": "MiMo"}
+COMPANIES = {"anthropic": "Anthropic", "openai": "OpenAI", "meta": "Meta", "xai": "xAI",
+             "google": "Google"}
 
 
 def provider_name(cfg, provider):

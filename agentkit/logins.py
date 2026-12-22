@@ -31,6 +31,7 @@ import time
 
 from . import config, notify, worker
 
+FORBID_EMAILS_ENV = "AGENTKIT_FORBID_EMAILS"
 ASK_EVERY = 3600    # seconds after an ask before the tick asks again
 ASK_TIMEOUT = 20    # the verb reads files on this machine; one that hangs answers nothing
 REMIND_WITHIN = 3 * 86400   # how near its end a login pages the owner, once a local day
@@ -77,14 +78,15 @@ def _alone():
         yield
 
 
-def _ask(harness, account):
+def _ask(harness, account, provider=None):
     """The adapter's {email, ends, plan} for that account's login, or None when it said nothing
     usable: no such verb, a failure, a timeout, or anything but that object."""
     try:
         with subprocess.Popen([str(config.adapter(harness)), "login-end"],
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace",
-                              env={**os.environ, **config.account_env(account)},
+                              env={**os.environ, **config.account_env(account),
+                                   **config.provider_env([provider] if provider else [])},
                               start_new_session=True) as proc:
             try:
                 out = proc.communicate(timeout=ASK_TIMEOUT)[0]
@@ -119,6 +121,53 @@ def harness(cfg, provider):
     the shipped default runs it on, so a login whose models were all removed is still asked;
     None where neither names one."""
     return next(iter(config.provider_harnesses(cfg, provider)), None)
+
+
+def _clean_email(raw):
+    if isinstance(raw, str) and raw.isprintable():
+        return raw.strip(" ") or None
+
+
+def _clean_text(raw):
+    if isinstance(raw, str) and all(ch.isprintable() or ch.isspace() for ch in raw):
+        return " ".join(raw.split())
+    return ""
+
+
+def other_emails(cfg, provider, exclude=None, *, asker=None) -> dict[str, str]:
+    if not isinstance(cfg, dict) or not provider or provider not in (cfg.get("providers") or {}):
+        return {}
+    who = asker or harness(cfg, provider)
+    taken, cached = {}, None
+    for acc in config.accounts(cfg, provider) or [config.DEFAULT_ACCOUNT]:
+        if exclude is not None and acc == exclude:
+            continue
+        live = _ask(who, acc, provider) if who else None
+        if live is None:    # an explicit null email supersedes the last known owner
+            if cached is None:
+                cached = read()
+            live = _kept(cached, provider, acc)
+        if isinstance(live, dict) and (email := _clean_email(live.get("email"))):
+            taken.setdefault(email.casefold(), config.account_label(cfg, provider, acc))
+    return taken
+
+
+def forbid_env(others) -> dict[str, str]:
+    lines = [f"{email}\t{label}" if (label := _clean_text(name)) else email
+             for raw, name in others.items() if (email := _clean_email(raw))]
+    return {FORBID_EMAILS_ENV: "\n".join(lines)}
+
+
+def duplicate_of(cfg, provider, account=None, *, others=None, asker=None) -> tuple[str, str] | None:
+    slot = account or config.DEFAULT_ACCOUNT
+    taken = (other_emails(cfg, provider, exclude=slot, asker=asker) if others is None else
+             {email.casefold(): name for raw, name in others.items() if (email := _clean_email(raw))})
+    if not taken:
+        return None
+    live = _ask(asker or harness(cfg, provider), slot, provider)
+    email = _clean_email(live.get("email")) if isinstance(live, dict) else None
+    if email and email.casefold() in taken:
+        return email, taken[email.casefold()]
 
 
 def _number(value):
@@ -170,7 +219,7 @@ def refresh(cfg, now=None):
                          and not ending(last, now))
                 # the clock read once each ask answered: asks before it took their time
                 login = last if fresh else _answered(
-                    last, asker and _ask(asker, account), now, time.time())
+                    last, asker and _ask(asker, account, provider), now, time.time())
                 ok = (worker.auth_ok(asker, seat=True, account=account, provider=provider)[0]
                       if asker else None)
                 kept.setdefault(provider, {})[account] = _auth(login, ok, now)
@@ -186,7 +235,7 @@ def renewed(cfg, provider, account, now=None):
     time it runs."""
     asker = harness(cfg, provider)
     with _alone():
-        answer = asker and _ask(asker, account)
+        answer = asker and _ask(asker, account, provider)
         at = time.time()    # as it answered, before a read that can take its time
         kept = _read_for_update()
         if kept is None:
@@ -259,7 +308,7 @@ def _kept(logins, provider, account):
 
 def remind(cfg, now=None):
     """Refresh, then page the owner once per subscription and local calendar day while its
-    login ends within REMIND_WITHIN or has ended: `Claude II login owner@acme.test ends Mon 26
+    login ends within REMIND_WITHIN or has ended: `Acme II login owner@acme.test ends Mon 26
     Oct 04:47 (in 2 days). Log in again from ak.`  The day is in the page's key, so no tick or
     restart pages twice; a new login moves `ends` past the window, or to null, and it stops,
     a page the webhook has not taken yet with it, since only asking again retries one."""
