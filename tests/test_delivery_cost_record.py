@@ -1,5 +1,7 @@
 """A full landing saves only the costs of the suite its checked tree declares."""
 
+from decimal import Decimal
+from fractions import Fraction
 import hashlib
 import json
 import math
@@ -13,12 +15,14 @@ from test_delivery_local_objects import git
 from fixtures.akline import rules
 from fixtures.clock import Clock
 from fixtures.sandbox import Sandbox
-from agentkit import config, gate, gitcall, land, record, run, suite_maintenance, suite_times, verification, worker
-from agentkit.verification_admission import source
+from agentkit import (config, gate, gitcall, land, record, run, suite_maintenance,
+                      suite_times, verification, verification_history, worker)
+from agentkit.verification_admission import measured, source
 
 PROJECT = "abcd1234abcd"
 TARGET = """if [ "$AK_SHARD" = 1/2 ]; then echo 'PASS  base.txt (180.0s)'; fi"""
 NEW = TARGET.replace("180.0", "22.0")
+SUITE, OTHER, SPLIT = "sh suite.sh", "sh other.sh", 'sh suite.sh "$AK_SHARD"'
 
 
 class CostSource(Sandbox):
@@ -158,6 +162,147 @@ class CostSource(Sandbox):
                     verification._request(repo, env, None)
                 verification.publish({repo: env})
         self.assertEqual(json.loads((config.STATE / "verification.json").read_bytes()), {})
+
+
+class Admission(Sandbox):
+    def project(self, name, store=None):
+        git(self.root, "init", "-q", *(("--separate-git-dir", str(store)) if store else ()),
+            str(repo := self.root / name))
+        return repo, self.pin(repo, SUITE)
+
+    def pin(self, repo, suite, branch="main"):
+        (repo / "AGENTS.md").write_text(rules(suite))
+        [git(repo, *a, env=gitcall.STAMP) for a in (("add", "AGENTS.md"), ("commit", "-qm", "rules"),
+         ("update-ref", f"refs/remotes/origin/{branch}", "HEAD"),
+         ("symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{branch}"))]
+        return git(repo, "rev-parse", "HEAD")
+
+    def green(self, repo, seconds, cpus, command=SUITE):
+        path = gate.suite_cost(command, repo, None)[0]
+        gate.write_suite_cost(path, {"green_seconds": seconds, "green_cpus": cpus,
+                                     "green_source": source(repo, command, seconds, cpus)})
+        return path
+
+    def fits(self, repo, wall, cpu, target="origin/main", tip=None):
+        return measured(repo, target, tip or self.tip, wall, cpu)
+
+    def none_while(self, mod, name, change, args, restore=lambda: None):
+        read = getattr(mod, name)
+        def moved(*a, **kw):
+            change()
+            try: return read(*a, **kw)
+            finally: restore()
+        with patch.object(mod, name, side_effect=moved): self.assertIsNone(self.fits(*args))
+
+    def test_budgets_prices_and_default_tip_rules(self):
+        (r, self.tip), fit, R = self.project("acme"), self.fits, "refs/remotes/origin/"
+        self.assertIsNone(fit(r, 6, 12))
+        path = self.green(r, 6, 2)
+        cases = ((6, 12), (Fraction(6), 12.0), (Decimal(6), Decimal(12)), (5.9, 12), (6, 11.9), (True, 12),
+                 (6, -1), ("6", 12), (math.inf, 12), (6, math.nan), (Decimal("Infinity"), 12))
+        self.assertEqual([fit(r, w, c) for w, c in cases], [SUITE] * 3 + [None] * 8)
+        cost = gate.read_suite_cost(path)
+        raws = (json.dumps({**cost, "cpus": 10**400, "mem_mb": 10**400}),
+                '{"quiet":' + "[" * 10**5 + "]" * 10**5 + "}", *(json.dumps({**cost, **s}) for s in (
+                    {"green_seconds": 1}, {"green_cpus": 1}, {"green_source": None},
+                    {"green_seconds": True}, {"green_seconds": 10**400})))
+        self.assertEqual([(path.write_text(x), fit(r, 6, 12))[1] for x in raws], [SUITE] + [None] * 6)
+        self.green(r, 7, 7.7 / 7)
+        odd, _ = self.project(os.fsdecode(b"acme-\xff"))
+        self.assertEqual([fit(r, 7, c) for c in (7.7, Fraction(77, 10), 7.69)]
+                         + [fit(odd, 6, 12), (self.green(odd, 6, 2), fit(odd, 6, 12))[1],
+                            fit(os.fsencode(r), 6, 12)], [SUITE, SUITE, None, None, SUITE, None])
+        self.green(r, 4, 2)
+        [git(r, *a) for a in (("update-ref", f"{R}next", "HEAD"), ("symbolic-ref", f"{R}HEAD", f"{R}next"))]
+        self.assertEqual((fit(r, 4, 8), fit(r, 4, 8, "origin/next")), (None, SUITE))
+        self.none_while(gate, "read_suite_cost", lambda: git(r, "symbolic-ref", f"{R}HEAD", f"{R}main"),
+                        (r, 4, 8, "origin/next"))
+        changed = self.pin(r, OTHER, "next")
+        self.assertIsNone(fit(r, 4, 8, "origin/next", changed))
+        self.green(r, 4, 2, OTHER)
+        (r / "AGENTS.md").write_text(rules(SPLIT))
+        self.assertEqual((fit(r, 4, 8, "origin/next", changed), fit(r, 4, 8, "origin/next")), (OTHER, None))
+        self.green(r, 4, 2, SPLIT)
+        split = self.pin(r, SPLIT, "next")
+        git(r, "symbolic-ref", "HEAD", "refs/heads/unborn")
+        self.assertEqual((fit(r, 4, 8, "origin/next", split), fit(r, 6, 12)), (None, None))
+
+    def test_worktrees_refs_symlinks_stores_and_stops(self):
+        (r, self.tip), fit, R = self.project("acme"), self.fits, "refs/remotes/origin/"
+        sym = lambda x, a, b: git(x, "symbolic-ref", a, b)
+        put = lambda p, b: (p.unlink(missing_ok=True), p.write_bytes(b))
+        link = lambda p, d: (p.unlink(missing_ok=True), os.symlink(d, p))
+        race = lambda fn, args=(r, 4, 8), back=lambda: None: self.none_while(verification, "_request", fn, args, back)
+        linked, (other, _) = self.root / "linked", self.project("other")
+        git(r, "worktree", "add", "-q", "--detach", str(linked))
+        self.green(linked, 4, 2)
+        self.assertEqual((fit(r, 4, 8), fit(linked, 4, 8)), (SUITE, SUITE))
+        [git(x, "commit", "--allow-empty", "-qm", "next", env=gitcall.STAMP) for x in (r, other)]
+        later, l_own = git(r, "rev-parse", "HEAD"), gitcall.git_dir(linked)
+        ptr, init_ptr = l_own / "commondir", (l_own / "commondir").read_bytes()
+        [git(other, *a) for a in (("update-ref", f"{R}main", later), ("symbolic-ref", f"{R}HEAD", f"{R}main"))]
+        race(lambda: ptr.write_bytes(os.fsencode(other / ".git") + b"\n"),
+             (linked, 4, 8, "origin/main", later), lambda: ptr.write_bytes(init_ptr))
+        git(r, "update-ref", f"{R}next", later)
+        own, orig_head, D = r / ".git", (r / ".git/HEAD").read_bytes(), "DEFAULT_HEAD"
+        saved = [(p, p.stat().st_mode, p.chmod(m)) for od, k in ((own, 1), (l_own, 0))
+                 for p, m in ((od, 0o300), (od / "index", 0), *((od / "COMMIT_EDITMSG", 0),) * k)]
+        try:
+            for name in ("refs/worktree/default", D):
+                [sym(c, name, f"{R}{br}") for c, br in ((r, "main"), (linked, "next"))]
+                sym(r, f"{R}HEAD", name)
+                self.assertEqual((fit(r, 4, 8), fit(linked, 4, 8, "origin/next", later)), (SUITE, SUITE))
+        finally: [p.chmod(m) for p, m, _ in saved]
+        mref, nref = f"ref: {R}main".encode(), f"ref: {R}next\n".encode()
+        longs = ((D, 4070, None), (D, 5000, SUITE), ("HEAD", 5000, SUITE), ("HEAD", 70000, None))
+        self.assertEqual([(sym(r, f"{R}HEAD", n), put(own / n, mref + b" " * p + (b"bad\n" if p == 4070 else b"\n")),
+                           fit(r, 4, 8))[2] for n, p, _ in longs], [w for _, _, w in longs])
+        for n, fn in (("HEAD", lambda: (own / "HEAD").write_bytes(nref)),
+                      (D, lambda: sym(r, D, f"{R}next"))):
+            sym(r, f"{R}HEAD", n)
+            put(own / n, mref + b"\n")
+            race(fn)
+            if n == "HEAD": put(own / "HEAD", orig_head)
+        put(own / "OTHER_HEAD", mref + b"\n")
+        self.assertEqual([(link(own / D, d), fit(r, 4, 8))[1] for d in ("OTHER_HEAD", f"{R}main")]
+                         + [(bad(own / D), fit(r, 4, 8))[1] for bad in (
+                             lambda p: (put(p, mref + b"\n"), p.chmod(0)), lambda p: (p.unlink(), os.mkfifo(p)))],
+                         [SUITE, SUITE, None, None])
+        sw, sa, sb = self.root / "sw", self.root / "sa", self.root / "sb"
+        switch = lambda d, a, b, x: (link(sw, a), link(d, sw), race(lambda: link(sw, b), x, lambda: link(sw, a)))
+        [put(p, b) for p, b in ((sa, nref), (sb, mref + b"\n"),
+                                (own / os.fsdecode(b"DEFAULT_\xff"), mref + b"\n"))]
+        switch(own / D, sa, sb, (r, 4, 8))
+        (own / f"{R}HEAD").write_bytes(b"ref: DEFAULT_\xff\n")
+        self.assertEqual(fit(r, 4, 8), SUITE)
+        r_refs, f_refs = self.root / "r_refs", self.root / "f_refs"
+        sym(r, f"{R}HEAD", "refs/worktree/default")
+        (l_own / "refs").rename(r_refs)
+        (f_refs / "worktree").mkdir(parents=True)
+        put(f_refs / "worktree/default", mref + b"\n")
+        switch(l_own / "refs", r_refs, f_refs, (linked, 4, 8))
+        (own / "HEAD").unlink()
+        self.assertEqual(fit(linked, 4, 8, "origin/next", later), SUITE)
+        (alpha, _), (beta, _) = (self.project(n, self.root / f"{n}.git") for n in ("alpha", "beta"))
+        self.assertEqual((self.green(beta, 4, 2), SUITE, None),
+                         (gate.suite_cost(SUITE, alpha, None)[0], fit(beta, 4, 8), fit(alpha, 4, 8)))
+        self.green(alpha, 4, 2)
+        own_d, aside, own_ptr = self.root / "alpha.git", self.root / "aside.git", (alpha / ".git").read_bytes()
+        race(lambda: (own_d.rename(aside), aside.rename(own_d)), (alpha, 4, 8))
+        race(lambda: (alpha / ".git").write_bytes((beta / ".git").read_bytes()),
+             (alpha, 4, 8), lambda: (alpha / ".git").write_bytes(own_ptr))
+        orig, req, seen = gitcall.tool_run, verification._request, []
+        with patch.object(verification, "_request", side_effect=lambda *a, **kw: (
+                seen.append(gitcall.tool_run is orig), req(*a, **kw))[1]):
+            self.assertEqual((fit(alpha, 4, 8), seen, gitcall.tool_run is orig), (SUITE, [True], True))
+        with patch.object(verification_history, "subject", side_effect=gitcall.Stopped):
+            self.assertRaises(gitcall.Stopped, fit, alpha, 4, 8)
+        for sub in ("for-each-ref", "symbolic-ref"):
+            seen.clear()
+            with patch.object(gitcall, "tool_run", side_effect=lambda c, _s=sub, **kw:
+                              (seen.append(c), (None, "", "timeout"))[1] if _s in c else orig(c, **kw)):
+                self.assertRaises(gitcall.Stopped, fit, alpha, 4, 8)
+            self.assertEqual(len(seen), 1)
 
 
 class CostRecord(LandingHistoryFixture, unittest.TestCase):
