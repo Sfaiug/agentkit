@@ -98,20 +98,20 @@ class OpenLine(unittest.TestCase):
 
     def test_a_done_seat_opens_who_builds_and_reviews_never_what_got_done(self):
         row, line = self.screens["beta"]
-        self.assertRegex(row, r"✓ done +━+ 2 of 2$")
+        self.assertRegex(row, r"✓ done +━+ 2 of 2  ")       # then the row's options
         self.assertEqual(line, f"{UNDER}build and review: Opus 5.5 xhigh")
 
     def test_a_working_seat_opens_who_builds_and_who_reviews_never_its_tasks(self):
         row, line = self.screens["fix-api"]
         # building, waiting its turn, in review and in the landing line; the one that passed
         # ended
-        self.assertRegex(row, r"● working +─+ no plan yet · 4 tasks$")
+        self.assertRegex(row, r"● working +─+ no plan yet · 4 tasks  ")
         self.assertEqual(line, f"{UNDER}build: Spark 1.3 Contributor xhigh   review: Opus 5.5 "
                                "xhigh")
 
     def test_a_seat_at_rest_opens_each_role_with_the_models_in_it(self):
         row, line = self.screens["gamma"]
-        self.assertTrue(row.endswith("○ idle"), row)
+        self.assertRegex(row, r"xhigh  ○ idle   ")
         self.assertEqual(line, f"{UNDER}build: Spark 1.3 Contributor xhigh, Fable 5.1 xhigh   "
                                "review: Fable 5.1 xhigh")
 

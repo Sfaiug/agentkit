@@ -102,8 +102,8 @@ class SeatsTmuxLost(unittest.TestCase):
         self.assertTrue(ghost_b[0].startswith("› 2  ghost-b"), screen)
         self.assertEqual(ghost_b[1], CREW)
         menu.keys("k")
-        menu.wait(lambda screen: "› 1  ghost-a" in screen and screen.count(CREW) == 1 and row(
-            screen, "ghost-a") == ("› 1  ghost-a  Fable 5.1 xhigh  ○ idle", CREW))
+        menu.wait(lambda screen: "› 1  ghost-a  Fable 5.1 xhigh  ○ idle  " in screen
+                  and screen.count(CREW) == 1 and row(screen, "ghost-a")[1] == CREW)
         menu.keys("Escape")
         self.assertEqual(menu.exit_code(), 0)
 

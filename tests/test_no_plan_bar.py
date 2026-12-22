@@ -53,7 +53,7 @@ class NoPlanBar(Sandbox):
         clock, out = motion.Clock(), io.StringIO()
         out.isatty = lambda: True           # a terminal, as far as colour is concerned
         with redirect_stdout(out):
-            menu.draw(self.cfg, orch.listing(), drawn={}, clock=clock)
+            menu.draw(self.cfg, orch.listing(), drawn={}, clock=clock, pointing=False)
         screen = out.getvalue().partition("\033[H")[2].rpartition("\033[J")[0]
         return ([terminal.ANSI.sub("", line.replace("\033[K", "")) for line in screen.split("\n")],
                 clock)

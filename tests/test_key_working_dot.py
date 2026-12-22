@@ -104,7 +104,7 @@ class WorkingDot(unittest.TestCase):
             for drawn in lines(term.screen(colours=True)):
                 text = "".join(char for char, _ in drawn)
                 # a whole row: a redraw writes a line at a time, and a capture can land inside one
-                if text.rstrip().endswith((" working", " idle", " no plan yet")):
+                if text.rstrip().endswith((" working", " idle", " no plan yet", " first")):
                     rows.update((name, drawn) for name in (*WORKING, IDLE) if name in text.split())
             if len(rows) == 3:
                 frames.append(rows)

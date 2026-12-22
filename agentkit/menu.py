@@ -88,7 +88,8 @@ menu is typed on its keys (`terminal.field`), so Esc cancels it at once.  From a
 line or the end of input leaves, or goes back.
 On a terminal one seat row is highlighted as well: ↑/↓, k/j and the wheel move it, Enter or a
 click opens a seat, and a click on the key line does what its key does (`loop`,
-`terminal.Keyboard`).  `x` is
+`terminal.Keyboard`).  The row the owner points at ends in its options (`seat_options`), which
+← and → go along and Space, Enter or a click presses, the seat left closed.  `x` is
 only in the popup, and only its own seat's, whichever row is highlighted: a done one is closed at
 once, and any other is asked about under its row, `Keep` or `Stop` -- so the key line says
 `x close` while that seat is done.  A stopped
@@ -104,7 +105,7 @@ ended run is its orchestrator's business, so no row ever says `press r`.
 
 The screen is budgeted by height as well as width: the usage stays on top and the keys at the
 bottom, and a list of seats longer than the room between them is drawn a page at a time -- on a terminal the page the highlight is on, which ← and →
-turn, from a pipe the one `j` and `k` turn to -- and a row keeps the number it has in the whole list on whichever page
+turn, past the options of a row the owner points at, from a pipe the one `j` and `k` turn to -- and a row keeps the number it has in the whole list on whichever page
 it is drawn, so what a number opens never depends on the page that is up.
 
 `ak attach --overlay` is the same menu inside a seat, where `ak orch` binds it to `Ctrl-b m` as
@@ -142,7 +143,7 @@ from pathlib import Path
 
 from . import command_help, config, gitcall, handback, history, ledger, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
 from . import apply_panel, carried, done_check, effort_row, live_sync, logins, look, machines, money, open_runs, parsed
-from . import popup_swap, pty_relay, record, releases, role_choices, session_rosters, size_table, standby, takers, warm
+from . import popup_swap, pty_relay, record, releases, role_choices, seat_options, session_rosters, size_table, standby, takers, warm
 from .harness import load as harness_plugin
 
 KEYS = "n new   c config   esc leave"
@@ -553,6 +554,15 @@ class Live:
             now = CLOCK()
             self.slowest = max(now - began, self.slowest * 0.5 ** ((now - self.landed) / SLOW_HALF))
             self.landed, self.owed = now, None
+
+    def put(self, name, said):
+        """What the owner just had seat `name`'s row say, drawn at once: put on the rows in hand,
+        which no read begun before it lands over."""
+        with self.reading:
+            self.fresh_at = time.monotonic()
+            for info in self.last[1][1] if self.last[1] else ():
+                if info["name"] == name:
+                    info.update(said)
 
     def meet(self, look=False):
         """Start a pass over what the last read read with `look`, or for a seat it listed that no
@@ -1829,8 +1839,8 @@ def v5o_groups(cfg, found, records=None, now=None, look=True, kept=None, files=N
     it again while the stamp is the same and it is younger than `open_runs.CEILING`, so the
     seats whose inputs did not change cost a read next to nothing (the owner, 2 Nov 2026), and
     what the stamp misses -- the clock, other seats' runs, the meters -- is a minute late at most.
-    Ages are drawn from `since`, so a kept row still ages on screen; a row is never changed once
-    made, so every read's list is its own.
+    Ages are drawn from `since`, so a kept row still ages on screen; only `Live.put` changes a row
+    once made, so every read's list is its own.
     """
     at = time.time() if now is None else now
     records = run_records() if records is None else records
@@ -2170,10 +2180,28 @@ def _orchestrator(info, room):
     return running_for(said, info.get("main"), room)
 
 
-def _head(info, widths):
-    """A seat row's fixed columns -- number, name, orchestrator, state -- in `widths`.
-    Where even their narrowest do not fit, the number keeps its place behind the indent the
-    highlight's `›` takes. A zero state width puts that column below the row instead."""
+def beside(info, line, widths, room, folded):
+    """`line`, the last of the lit seat's row, in the `room` its options (`seat_options`) leave:
+    as it is where it fits, else each column that does, where every row has it, the name cut and
+    the progress line laid out in what is left; of a `folded` row, that alone, its count or none."""
+    if terminal.cells(line) <= room:
+        return line
+    row, columns, free = "  ", [], room - 4
+    if not folded:
+        number, name, *columns = _columns(info, {
+            **widths, "name": min(widths["name"], room - widths["num"] - 4)})
+        row, free = number + "  " + name, widths["free"] - max(0, widths["room"] - room)
+    if folded or not widths["under"]:
+        columns.append(_last_text(info, free, narrow=True))
+    for column in columns:
+        if terminal.cells(row) + 2 + terminal.cells(column.rstrip()) > room:
+            break
+        row += "  " + column
+    return row.rstrip()
+
+
+def _columns(info, widths):
+    """A seat row's fixed columns, each as wide as `widths` has it."""
     number = "  " + _styled_cell(info["number"], widths["num"], "dim", right=True)
     orchestrator = _orchestrator(info, widths["orch"])
     name, mark = terminal.cut(info["name"], widths["names"]) if "born" not in info else "", ""
@@ -2188,6 +2216,14 @@ def _head(info, widths):
     if widths["count"]:
         rest.append(_styled_cell(terminal.state_text(info["count"]), widths["count"],
                                   terminal.state_colour(info["count"])))
+    return number, *rest
+
+
+def _head(info, widths):
+    """A seat row's fixed columns -- number, name, orchestrator, state -- in `widths`.
+    Where even their narrowest do not fit, the number keeps its place behind the indent the
+    highlight's `›` takes. A zero state width puts that column below the row instead."""
+    number, *rest = _columns(info, widths)
     head = "  ".join([number, *rest])
     if terminal.cells(head) <= widths["room"]:
         return head
@@ -2246,7 +2282,7 @@ def v5o_seat_blocks(infos, term_width, widths=None, most=None, details=None):
 @look.one_look()
 def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=True,
          records=None, groups=None, clock=None, updating=None, pointing=True, doing=None,
-         fetched=None, came=()):
+         fetched=None, came=(), option=None):
     """The menu at rest, and (page, pages) as drawn.
 
     The frame is the header (`agentkit` at the left, the clock at the right),
@@ -2277,7 +2313,9 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     only while the owner points at it (`pointing`: the pointer on it, or ↑/↓ moved there since
     the pointer last was).  They close once the pointer is on no row (`terminal.away`) or the
     row moves from under it (`terminal.pointer`), and stay closed
-    until the pointer or ↑/↓ moves onto a row (`drawn["pointing"]`).
+    until the pointer or ↑/↓ moves onto a row (`drawn["pointing"]`).  Its options (`seat_options`)
+    show as long at the end of its last line (`beside`): `option` is the one ← and → have lit,
+    `drawn["option"]` the one lit as drawn, and `drawn["offers"]` the row that has them, if any.
 
     `p past` is on the key line while a seat the owner stopped is
     offered (`closed` on its row, `orch.ghost`), the past screen's.  `ask` is the seat `x` is
@@ -2436,8 +2474,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     reach = ([("usage", number) for number in range(1, len(rows) + 1)]
              if meters and meters is meters_full else [])
     if cursor not in order and cursor not in reach:
-        cursor = next((name for name in order if isinstance(name, str)),
-                      order[0] if order else None)      # a seat before any heading
+        cursor, option = next((name for name in order if isinstance(name, str)),
+                              order[0] if order else None), None    # a seat before any heading
     order = reach + order
     # a seat under its heading: its row and, where it has one, a line under it
     longest = max((len(block) for own in seat_blocks for block in own), default=0)
@@ -2498,7 +2536,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     newborn = selected is not None and "born" in selected  # open while it is typed
     pointer = terminal.pointer()
     if pointer and not newborn and pointer.row not in own_rows:
-        pointing = False    # a redraw moved the row from under the pointer
+        pointing, option = False, None    # a redraw moved the row from under the pointer
     at = max((number for number, (_, name) in enumerate(body, 1) if name == asking), default=0)
     if asked and at:
         # a screen too short for all of the new row's warning keeps the lines it has room for,
@@ -2514,17 +2552,28 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     usage_spots = meter_spots(layout, rows, grid) if grid else {}
     on = None if terminal.away() else terminal.pointer_spot(usage_spots).what or cursor
     pointed = on[1] if on in reach else None
+    # the options of the seat the owner points at, on its row's last line; none from a pipe
+    offers = selected if owned and selected and not newborn else None
+    stand = own_rows[-1] if (offers and own_rows and (pointing or option)
+                             and not terminal.away()) else None
+    options, places, option = seat_options.drawn(
+        offers, layout, option, pointer.col if pointer and pointer.row == stand else None
+    ) if stand else ("", {}, None)
     breaths = []    # what breathes while a model works: (cell, character, highlighted)
     bars = {}       # each progress line's screen row and slice of terminal.cell_texts
     for line, name in body:
         # a heading is flush left, so its mark goes in front of it
         lit = owned and name is not None and name == cursor and not terminal.away()
+        if len(out) + 1 == stand:
+            room = layout - seat_options.WIDTH
+            line = beside(offers, line, widths, room - 1, folded=len(own_rows) > 1)
+            line += " " * (room - terminal.cells(line)) + options
         text, word = terminal.ANSI.sub("", line), words.get(name)
         if word == "working":
             for tip in tips(line):
                 breaths.append(((len(out) + 1, terminal.cells(text[:tip]) + 1), text[tip], lit))
         out.append(terminal.highlight(("  " if isinstance(name, Path) else "") + line,
-                                      mark=name != above) if lit else line)
+                                      mark=name != above, band=not option) if lit else line)
         above = name
         info = seats.get(name)
         if info and name not in bars and (span := line_at(line)):
@@ -2536,6 +2585,9 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
             moves.append((("word", name), word, (len(out), first), lit))
             explains[len(out)] = [(first, first + terminal.cells(terminal.state_text(word)) - 1,
                                    ("state", word))]
+        if len(out) == stand:     # a click anywhere else on it opens the seat, as on every row
+            explains[len(out)] = [*((*place, cell) for cell, place in places.items()),
+                                  *explains.get(len(out), []), (1, layout, None)]
     if owned:
         # The reserved lines end just above the keys.  Unused lines stay blank and none
         # belong to the clickable rows in `body`.
@@ -2554,7 +2606,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     if not compact:
         out.append("")
     keys_top = len(out)
-    out += key_lines
+    out += [seat_options.keys(line, option) for line in key_lines] if option else key_lines
     if not owned:
         print("\n".join(out))
         return page, (len(pages) if ordered else 1)
@@ -2722,7 +2774,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         before.update(name for _, name in lines)
     drawn.update(order=order, cursor=cursor, pointing=pointing,
                  ask=top + at + 1 if at else None, spots=spots, turns=turns, titled=not compact,
-                 seats=listed_seats(ordered), leaving=leaving)
+                 seats=listed_seats(ordered), leaving=leaving, option=option, offers=offers)
     return page, (len(pages) if ordered else 1)
 
 
@@ -8916,6 +8968,7 @@ def pressed(key, drawn, found):
     Enter is the highlighted seat's number, and a click on any line of a seat is that seat's;
     on a project's heading either is that project's checkout, whose switches it opens, and on a
     meter that meter, ("usage", number).
+    A click on one of the row's options, or Space or Enter while it is lit, is that option.
     A click on the key line is the key of the item under it, `⏎ open` being Enter; Esc, a click
     on `esc leave` and a keyboard that is gone are ESC, which leaves; a character is itself;
     anything else is "", which asks for nothing.  `drawn` is the layout on the screen when the
@@ -8929,16 +8982,29 @@ def pressed(key, drawn, found):
     if key.name == "click":
         spot = terminal.under(key, drawn["spots"])
         if spot.what is not None:
-            return opens(spot.what)
+            return spot.cell if isinstance(spot.cell, str) else opens(spot.what)
         item = spot.cell or ""
-        if item not in ("⏎", "enter", "esc"):
+        if item not in ("⏎", "enter", "␣", "space", "esc"):
             return item if len(item) == 1 else ""
-        key = terminal.Key({"⏎": "enter"}.get(item, item))
+        key = terminal.Key({"⏎": "enter", "␣": "space"}.get(item, item))
+    if drawn.get("option") and key.name in ("enter", "space"):
+        return drawn["option"]
     if key.name == "enter":
         return opens(drawn["cursor"])
     if key.name in ("esc", "eof"):
         return terminal.ESC
     return key.char if key.name == "char" else ""
+
+
+def mark_seat(live, shown, option):
+    """That mark among the lit row's options turned: its seat's record written, and the row saying
+    so from the next draw on, its cells blinking as any press's do; else why it could not be."""
+    try:
+        live.put(shown["cursor"], seat_options.press(shown["offers"]))
+    except (config.Error, OSError) as exc:
+        return f"{option}: {exc}"
+    blink([(row, first, last) for row, (_, cells, *_) in shown["spots"].items()
+           for first, last, cell, *_ in cells if cell == option])
 
 
 def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
@@ -8988,7 +9054,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
     name, so it stays on its seat whatever comes or goes above it, and a meter's its
     subscription's.  A key that does nothing here is let go without a word, `i` among them, and
     every key that does something gives the terminal back
-    before it does it -- but `c`, `n` and `x`'s question, which are read with the keys on
+    before it does it -- but the row's option, `c`, `n` and `x`'s question, read with the keys on
     the screen the menu has: `x`, in a popup only, closes its own seat at once when done and
     otherwise asks `Keep` or `Stop` under that seat's row, Enter or a click answering and Esc keeping it; `p` opens the past
     screen (`show_past`) on the same keys, and is a key only while the key line offers it
@@ -9005,6 +9071,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                       cfg) or own
     page, ahead, look, updating, updated = 0, None, False, None, False
     pointing = False                      # the highlight is where the owner points (`draw`)
+    option = None                         # the lit row's option it is on, None the row itself
     updates = []                         # this loop's inbox, independent of the usage/read worker
     start_update = not (dry_run or overlay)
     last = [[], None]                     # what the last read left: the seats and their groups
@@ -9044,7 +9111,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                 keyboard.take()           # a notice is a sub-screen of the menu's (`pause`)
                 show_notices(messages)
                 clock.forget()            # and the menu it comes back to replays nothing
-                pointing = False
+                pointing, option = False, None
             # new code under an open menu, the tick's above all, draws it from here on, once
             # the menu's own update, whose install follows its swap, has said how it went; over a
             # frame the terminal holds till the next one, so back from a seat or a notice the
@@ -9091,7 +9158,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
             where = draw(cfg, found, listed, page, BORN if newborn else cursor, drawn,
                          look=False, groups=born_groups(groups, newborn) if newborn
                          else groups, clock=clock, updating=updating, pointing=pointing,
-                         came=came)
+                         came=came, option=option)
             # one off the page, gone or turned from, is no news again: its touch is stale, and it
             # is there at once whenever it is shown
             came &= {what for what, *_ in (drawn or {}).get("spots", {}).values()}
@@ -9099,6 +9166,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                 page, pages = where
                 if drawn:
                     cursor, pointing = drawn["cursor"], drawn["pointing"]
+                    option = drawn.get("option")
             if start_update:
                 update_first(live, updates=updates)    # detached, after the first frame
                 start_update, updated = False, None    # None until it says how it went
@@ -9168,7 +9236,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                 order = drawn["order"]
                 if key.name == "point":
                     spot = terminal.under(key, shown["spots"])
-                    cursor, pointing = spot.what or cursor, spot.what is not None
+                    cursor, pointing, option = spot.what or cursor, spot.what is not None, None
                     look = False          # the highlight moves over what is in hand
                     continue
                 if terminal.step(key):
@@ -9179,16 +9247,26 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                         at = (order.index(cursor) if cursor in order
                               else len(order)) + terminal.step(key)
                         cursor = order[min(max(at, 0), len(order) - 1)]
-                    look, pointing = False, True   # the highlight moves over what is in hand
+                    look, pointing, option = False, True, None   # it moves over what is in hand
                     continue
-                # ← and →, or a click on either arrow in front of the keys, turn the page
+                # ← and → go along the row's options, else turn the page, as a click on an arrow does
                 turn = ({"←": -1, "<": -1, "→": 1, ">": 1}.get(pressed(key, shown, found), 0)
                         if key.name == "click" else {"left": -1, "right": 1}.get(key.name, 0))
                 if turn:
-                    cursor = turned(shown.get("turns") or [], page, cursor, turn)
-                    look, pointing = False, False
+                    look, at = False, seat_options.ALONG.index(option) + turn
+                    if (key.name != "click" and shown["offers"] and (pointing or pages == 1)
+                            and 0 <= at < len(seat_options.ALONG)):
+                        option, pointing = seat_options.ALONG[at], True
+                    elif (there := turned(shown.get("turns") or [], page, cursor, turn)) != cursor:
+                        cursor, option, pointing = there, None, False
                     continue
                 typed, key = key, pressed(key, shown, found)
+                if key in seat_options.OPTIONS:
+                    cursor, option, pointing = shown["cursor"], key, True
+                    if not dry_run and (refused := mark_seat(live, shown, key)):
+                        clock.forget()
+                        pause(refused)
+                    continue
                 if (typed.name == "char" and len(key) == 1 and "1" <= key <= "9"
                         and int(key) * 10 <= len(found)):
                     # 1 then 2 within half a second is seat 12, whatever asks for a draw between
@@ -9244,6 +9322,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
             if terminal.is_sequence(key):
                 continue          # an arrow key is neither Esc nor a key: draw again, silently
             key = key.lower()
+            option = None             # what a key opens leaves none lit on the way back
             # its row is typed on the menu, which Esc gives back as it was, any line open
             if key == "n" and drawn is not None and cfg:
                 try:
