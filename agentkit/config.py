@@ -3366,7 +3366,7 @@ def seat_env_names():
 
 
 def state_env_names():
-    """State roots declared by any adapter follow the caller into a seat and its menu."""
+    """State roots declared by any adapter follow the caller into a seat."""
     names = set()
     for _, data in manifests():
         block = data.get("worker") or {}

@@ -2,8 +2,7 @@
 
 Over ssh a terminal's name (TERM) arrives and COLORTERM does not.  The menu in the whole window
 draws the look's own colours where the entry counts 256 or more, and the eight basic colours where
-it counts eight; so does the menu over a seat (Ctrl-b m), by the name of its client's terminal
-(tests/test_key_the_menu_over_a_seat_draws_in_its_clients_colours.py).  Black-box, through
+it counts eight; so does the menu a seat's client becomes at Ctrl-b m.  Black-box, through
 tests/fixtures/akterm.py: a seat ak opens, a fake `claude` in it, and both menus on
 xterm-256color, neither with a COLORTERM.
 """
@@ -36,13 +35,13 @@ class LooksOwn(unittest.TestCase):
         cls.home = Home()
         cls.addClassCleanup(cls.home.close)
         cls.home.fake("claude", "#!/bin/sh\nexec sleep 600\n")
-        # its tmux starts here, and what that starts with is its popup's: no NO_COLOR, which is
+        # its tmux starts here, and what that starts with is its seats': no NO_COLOR, which is
         # the Home's for a piped run
         opened = cls.home.ak("orch", "acme", "--model", "opus", "--workers", "opus", tty=True,
                              env={"NO_COLOR": None})
         assert opened.code == 0, opened.err
 
-    def test_the_menu_in_the_whole_window_and_the_one_over_a_seat_draw_the_looks_own(self):
+    def test_the_menu_ak_opens_and_the_one_ctrl_b_m_goes_to_draw_the_looks_own(self):
         whole = Terminal(self.home, env={"TERM": "xterm-256color"})
         seat = Terminal(self.home, "orch", "acme", env={"TERM": "xterm-256color"})
         seat.wait("Ctrl-b m")               # its bar is up: the seat has the keys

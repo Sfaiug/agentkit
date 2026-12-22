@@ -20,8 +20,8 @@ after a week. Live and attached seats, and seats with unfinished run evidence, s
 `ak orch stop` (the menu's `x`).
 
 Every seat agentkit starts is dressed on the way up: a two-line status bar (statusbar.py) saying
-who is in it, what it is doing, and the one key to the menu, and `Ctrl-b m` bound to that menu
-in a popup over whatever is running.
+who is in it, what it is doing, and the one key to the menu, and `Ctrl-b m` bound to go back to
+that menu (`menu_key`).
 """
 
 import atexit
@@ -90,54 +90,11 @@ CLOSED = ("exited", "resumable", "restart")
 NAME_CAP = 40              # a session name the menu, the status bar and a phone can all show
 SEEN_EVERY = 300           # how often a live seat's record is stamped with the time
 CANNOT_PIN = 3             # the adapter's answer when its TUI cannot be told a conversation id
-POPUP_KEY = "m"            # Ctrl-b m inside a seat: the menu, over whatever is running
+MENU_KEY = "m"             # Ctrl-b m inside a seat: back to the main screen (`menu_key`)
+MENU_ENV = "AK_MENU"       # set for a client a main screen attached, and for one that became one
+LEFT = "@ak_left"          # with a terminal's path: the seat the key was last pressed in there
 # The one line a seat's pane shows where it stays dead, in place of tmux's `Pane is dead`
-WAY_BACK = f"The harness ended. To open it again: Ctrl-b {POPUP_KEY}, then this seat's number."
-POPUP_SIZE = "-w 80% -h 70%"          # the popup on a screen with room to spare around it
-POPUP_FULL = "-w 100% -h 100%"        # ... and on a phone, where the border is all it spares
-POPUP_TITLE = " agentkit "            # set into the popup's top edge
-POPUP_PADDING = 1                     # ... the column and row it leaves blank inside its border
-FLOATS = (3, 3)            # the tmux that borders a popup its way, titles it, hands it variables
-# The tmux client a popup opened on, by name, handed to that popup alone: the window a seat
-# picked in it opens in (`attach`).  Nothing outside it holds the name (`tmux_env`, `warm.serve`).
-CLIENT_ENV = "AGENTKIT_CLIENT"
-# What `Ctrl-b m` runs in the background for a popup that floats (`tmux_conf`), `p` the pane it
-# opens over, `t` its client's terminal and `i` that client's process: `m` and `b`, the dim and
-# border styles, are asked as the key is pressed (`roles`, themes.py run bare), so the pane and
-# the popup's border are in the theme of the answer ak started that client with (`attach`), else
-# of the one a menu kept last then -- where the look reads on its colour, the border the look's on
-# that colour, a third word, which the popup is handed (`tmux_conf`) -- the border plain where that
-# terminal draws fewer than 256 colours
-# (`themes.depth`), while every client sees the pane alike; the first popup over it keeps each
-# style the pane has of its own, if it has one (`h`), every one counts itself in, the pane draws
-# in `m`, the popup is held until it is down, and the last one down puts back exactly what the
-# pane had.
-# Both styles go dim, because tmux draws the active pane in `window-active-style`'s colour over
-# `window-style`'s.  Each step holds the pane's own tmux lock, so two popups over one pane never
-# count, keep or put back over each other, and every lock is let go by a command of its own,
-# which a command failing before it cannot skip.  The pane goes dim beside the popup coming up,
-# not before it, and the popup down waits for it to have; every call is the real tmux
-# (`guard.real`), since the shim a seat's PATH starts with costs each a Python start, and the
-# key waited on all of them.  It ends in `true` whatever failed (a pane stopped under it),
-# because tmux shows a job that ends otherwise over the pane.
-FLOAT = ('tmux() { command %(tmux)s "$@"; }; '
-         'o() { tmux show-options -pqv -t "$p" "$1"; }; '
-         'h() { [ -n "$(tmux show-options -pq -t "$p" "$1")" ]; }; '
-         'l() { tmux wait-for "$1" "ak-float$p"; }; w=%(tmp)s/popup-swap-$$; '
-         'set -- $(%(roles)s); m=$1 b=$2; '
-         '{ l -L; n=$(o @ak_floats); '
-         'for s in window-style window-active-style; do '
-         'if [ -z "$n" ] && h $s; then tmux set-option -p -t "$p" @ak_was_$s "$(o $s)"; fi; '
-         'tmux set-option -p -t "$p" $s "$m"; done; '
-         'tmux set-option -p -t "$p" @ak_floats $((${n:-0} + 1)); l -U; } & d=$!; '
-         'tmux display-popup %(flags)s -c "$c" -t "$p" %(command)s; '
-         '[ -f "$w" ] && %(swap)s %(tmux)s "$p" "$c" "$w" %(reattach)s -- %(flags)s; wait $d; l -L; n=$(o @ak_floats); '
-         'if [ "${n:-1}" -gt 1 ]; then tmux set-option -p -t "$p" @ak_floats $((n - 1)); '
-         'else for s in window-style window-active-style; do '
-         'if h @ak_was_$s; then tmux set-option -p -t "$p" $s "$(o @ak_was_$s)" \\; '
-         'set-option -pu -t "$p" @ak_was_$s; else tmux set-option -pu -t "$p" $s; fi; done; '
-         'tmux set-option -pu -t "$p" @ak_floats; fi; l -U; true')
-SMALL_CLIENT = "#{||:#{e|<:#{client_width},60},#{e|<:#{client_height},25}}"
+WAY_BACK = f"The harness ended. To open it again: Ctrl-b {MENU_KEY}, then this seat's number."
 # The size a seat stays at while nobody is attached, where tmux's own is 80x24.  A harness's input
 # box can scroll a draft taller than it: one that shows half the pane's rows less five shows 7 of
 # the 11 rows ak's longest line (`watch.longest()`) takes on 80x24, and ak then has to know its
@@ -1177,13 +1134,14 @@ def tmux_env(client=False):
     and the server named on the command line is the only one that can be reached.  Only
     `switch-client` keeps it, because without it there is no client to switch.  The mark goes
     from every one (`owner`), and so does the version a run is pinned to (`versions.unpinned`),
-    and the popup's client (CLIENT_ENV), its terminal and process (`terminal.TERM_ENV`,
+    what says a main screen is behind a client (MENU_ENV, which `attach` sets), and the
+    popup's terminal and process (`terminal.TERM_ENV`,
     `terminal.PID_ENV`) and the colour it was handed (`terminal.BACKGROUND_ENV`): any may start a
     server, whose global environment is the starting client's, and a popup handed none takes it;
     a pane takes the PATH of the client that spawns it, and both outlive the caller.
     """
     return {k: v for k, v in versions.unpinned(owner.unmarked()).items()
-            if k not in (CLIENT_ENV, POPUP_SWAP_ENV, POPUP_REATTACH_ENV, warm.RELEASE_ENV,
+            if k not in (MENU_ENV, POPUP_SWAP_ENV, POPUP_REATTACH_ENV, warm.RELEASE_ENV,
                          warm.CLIENT_FD_ENV, terminal.TERM_ENV, terminal.PID_ENV, terminal.BACKGROUND_ENV)
             and (client or k != "TMUX")}
 
@@ -2245,38 +2203,35 @@ def tmux_folder(path):
     return tmux_literal(tmux_format_literal(str(path)))
 
 
-def popup_command():
-    """What `Ctrl-b m` runs: the live checkout's `ak attach --overlay` (`versions.live`), on the
-    interpreter it is installed against, from the warm server (`warm`), started bare: the client
-    imports only what the interpreter is built with.  By exec, as a shell like dash forks for a
-    lone command and keeps the popup's session: the client leads it, to hand the menu its
-    terminal (`warm._let_terminal_go`)."""
-    return "exec " + shlex.join([sys.executable, "-S", "-I", str(versions.live() / "agentkit" / "warm.py"),
-                                 "attach", "--overlay"])
+def menu_key():
+    """What Ctrl-b m does.  The owner, 21 Dec 2026: "When I am in a session and I do ctrl b m I go
+    back to the main menu, the menu window in a session I dont want anymore".
+
+    The client that pressed it ends.  The main screen that attached it (`attach`) is behind it in
+    the same terminal and draws itself again, the seat the client was in lit (`left_seat`); a
+    client with none behind it becomes one, through `sh`, as the server's own shell may be any."""
+    ak = shlex.join([sys.executable, str(versions.live() / "bin" / "ak")])
+    become = shlex.quote(f'test -n "${MENU_ENV}" || exec env {MENU_ENV}=1 {ak}')
+    return (f"set-option -sF '{LEFT}#{{client_tty}}' '#{{session_name}}' \\; detach-client -E "
+            + tmux_word(f"exec /bin/sh -c {become}"))
 
 
-def reattach_command():
-    """What a swapped popup runs: `warm.py reattach`, bare and by exec as `popup_command`,
-    connecting to the live menu's socket."""
-    return "exec " + shlex.join([sys.executable, "-S", "-I", str(versions.live() / "agentkit" / "warm.py"), "reattach"])
-
-
-def tmux_version():
-    """(major, minor) of the tmux here, or (0, 0) where it names no release."""
+def left_seat():
+    """The seat Ctrl-b m was last pressed in on this terminal, told once, or None."""
     try:
-        said = subprocess.run(tmux_argv("", "-V"), capture_output=True, text=True, timeout=5).stdout
-    except (OSError, subprocess.SubprocessError):
-        said = ""
-    found = re.search(r"(\d+)\.(\d+)", said)
-    return (int(found[1]), int(found[2])) if found else (0, 0)
+        option = LEFT + os.ttyname(0)
+    except OSError:
+        return None
+    rc, out = tmux_out("show-options", "-sqv", option, ";", "set-option", "-su", option)
+    return out.strip() or None if rc == 0 else None
 
 
 def tmux_conf():
     """Write agentkit's own tmux config file and return its path.
 
     Its own file, handed to tmux with `-f`, because the user's ~/.tmux.conf is theirs: nothing
-    here reads it and nothing here writes to it.  It holds the one binding a seat needs --
-    `Ctrl-b m`, the menu in a popup over whatever is running -- and nothing else, because
+    here reads it and nothing here writes to it.  It holds the bindings a seat needs --
+    `Ctrl-b m`, back to the menu, and the arrows to its neighbours -- and nothing else, because
     everything else a seat wants is a session option, set on the session itself.
 
     `-f` is only read when the tmux command is the one that starts the server, so `start` also
@@ -2286,7 +2241,7 @@ def tmux_conf():
     server -- where the legacy seats are -- they reach the user's own sessions too.
 
     `hyperlinks` hands a link a harness prints (OSC 8) on to the owner's terminal, so a login's,
-    wrapped over a popup's rows, is one thing to click; tmux reads it as a terminal attaches, so
+    wrapped over its rows, is one thing to click; tmux reads it as a terminal attaches, so
     one attached before this file was loaded gets the rows apart until it attaches again.
     """
     config.ensure_dirs()
@@ -2312,70 +2267,7 @@ def server_conf():
     exits in the moment it opens has to survive that too, and the file is read before it runs;
     so is what then brings it back (`hook_options`).  A session opens SEAT_SIZE, and returns to it
     once its last client leaves.
-
-    The popup is sized for the client that opens it, read when the key is pressed: on a
-    phone -- under sixty columns or twenty-five rows -- it takes the whole screen but the
-    border, because a popup of 80% by 70% of forty by twelve holds a key line and nothing to
-    press it on; anywhere larger it is the 80% by 70% it always was.  `display-popup` takes
-    no format for its size, so the choice is `if-shell -F`'s.  The name of the client's terminal
-    and the client's process ride in with it (`terminal.TERM_ENV`, `terminal.PID_ENV`), read as
-    the key is pressed, so the menu draws as many colours as ak draws in that terminal's whole
-    window, by its name and the NO_COLOR and COLORTERM that process was started with
-    (`themes.client_said`), where this server says every terminal takes true colour and its own
-    environment is whatever started it, and its first frame waits on no tmux call; and so does
-    the client's name (CLIENT_ENV), so a seat picked in it opens in that window, whichever window
-    tmux last heard a key from: a key pressed in a popup is none.
-
-    The popup floats, on a tmux that has what it takes (FLOATS; an older one draws the plain
-    popup, and says nothing): a rounded border in the theme's border with ` agentkit ` set into
-    its top edge, where the look reads on the colour ak started its client with (`attach`), else
-    on the one a menu kept, the look's border on that colour, which its menu is handed to draw in
-    (`terminal.BACKGROUND_ENV`), so frame and menu are of the key's one read; inside it the
-    terminal's own colours, whatever a person's `popup-style`, as the menu paints what it colours
-    itself and at eight colours or none paints nothing; a column and a row of padding inside it
-    -- the menu's to leave, since tmux pads nothing (`terminal.inset`) -- and none on a phone,
-    which spares no cell.  While it is up the pane it
-    opened over draws its default text dim (FLOAT).  The popup is opened from a
-    `run-shell` job rather than by the binding, because a binding's commands are its client's
-    and go with it: the job's `display-popup` returns once the popup is down, whatever took it
-    down -- its menu ending, a crash, a kill, `display-popup -C`, its client going -- and the
-    job then puts the pane's style back, when no other client's popup is still up over it.
     """
-    small, large = f"display-popup -E {POPUP_FULL}", f"display-popup -E {POPUP_SIZE}"
-    themes = [sys.executable, "-S", "-I", str(versions.live() / "agentkit" / "themes.py"),
-              str(config.HOME / config.CONFIG_NAME)]
-    if tmux_version() >= FLOATS:
-        border = (f'-b rounded -S "$b" -T {shlex.quote(POPUP_TITLE)} '   # FLOAT's border
-                  '-s fg=terminal,bg=terminal')
-        roles = shlex.join([*themes, "frame"]) + ' "$t" "$i"'
-        handed = (f'-e "{terminal.TERM_ENV}=$t" -e "{terminal.PID_ENV}=$i" -e "{CLIENT_ENV}=$c" '
-                  f'${{3:+-e {terminal.BACKGROUND_ENV}=$3}} -e "{POPUP_SWAP_ENV}=$w"')  # opts cold fallback into warm.cold's release fork
-        swap = shlex.join([sys.executable, "-S", "-I", str(versions.live() / "agentkit" / "popup_swap.py")])
-        small, large = (
-            "run-shell -b " + tmux_word("p='#{pane_id}' c='#{client_name}' "
-                                        "t=#{q:client_termname} i=#{client_pid}; " + tmux_text(
-                FLOAT % {"tmux": shlex.quote(guard.real("tmux")), "roles": roles,
-                         "tmp": shlex.quote(str(config.TMP)), "flags": flags,
-                         "command": shlex.quote(popup_command()), "swap": swap,
-                         "reattach": shlex.quote(reattach_command())}))
-            for flags in (f"-E {POPUP_FULL} {border} {handed}",
-                          f"-E {POPUP_SIZE} {border} {handed} -e {terminal.PAD_ENV}={POPUP_PADDING}"))
-    else:
-        # Before FLOATS `display-popup` has no `-e` and expands no formats in its command;
-        # `run-shell -C` expands the client's terminal and process inside tmux itself and hands
-        # them, with the colour as the key is pressed (themes.py `frame`'s third word), only to
-        # the popup's command, leaving tmux's and the session's environment untouched.  Inside
-        # tmux's `'...'`, each `'` in `client_termname` becomes `'\''` for the popup shell.
-        term = "#{s/'/'\"'\"'\\\\'\"''\"'/:client_termname}"
-        frame = shlex.join([*themes, "frame"]) + f' "${terminal.TERM_ENV}" "${terminal.PID_ENV}"'
-        body = (f'set -- $({frame}); unset {terminal.BACKGROUND_ENV}; '
-                f'[ -n "$3" ] && export {terminal.BACKGROUND_ENV}="$3"; {popup_command()}')
-        command = (f"'export {terminal.TERM_ENV}='\"'\"'{term}'\"'\"' "
-                   f"{terminal.PID_ENV}=#{{client_pid}}; '"
-                   + tmux_text(tmux_word(body)))
-        small, large = (
-            "run-shell -C " + tmux_word(f"{popup} {command}")
-            for popup in (small, large))
     from . import seat_switch   # here, not at the top: seat_switch imports this module
     return ("set -g mouse on\n"
             "set -g history-limit 50000\n"
@@ -2388,8 +2280,7 @@ def server_conf():
             + "".join(f"set -gq {option} {tmux_word(value)}\n"
                       for option, value in {**hook_options(), **look_options()}.items()) +
             "set -g allow-passthrough on\n"
-            f"bind-key {POPUP_KEY} if-shell -F {tmux_word(SMALL_CLIENT)} "
-            f"{tmux_word(small)} {tmux_word(large)}\n"
+            f"bind-key {MENU_KEY} {menu_key()}\n"
             + seat_switch.bindings())
 
 
@@ -2402,7 +2293,7 @@ def hook_options():
     never for `respawn-pane -k` or `kill-session`, the ways ak ends one: so the owner's `/exit`,
     a crash and a kill from outside run `ak orch ended` (`cmd_ended`), and no relaunch or stop
     of ak's does.  Server-wide, because tmux 3.5 holds the hook per window, not per seat.  ak is
-    named by its path, as in `popup_command`: the server's PATH may hold none.  `run-shell`
+    named by its path, as in `menu_key`: the server's PATH may hold none.  `run-shell`
     draws a job's output, and its failure, over the pane, so the tick's log takes all of it and
     the job always succeeds.  A pane left dead says how to open it again, where tmux would say
     `Pane is dead`; a tmux before 3.3 has no option for that, and `-q` keeps it quiet.
@@ -2495,7 +2386,7 @@ def look_options():
 
 def set_hook_options():
     """`server_conf` on ak's own server, which one started before it last changed lacks: the
-    hooks a seat comes back by, and the `Ctrl-b m` its popup takes the client's name from.  The
+    hooks a seat comes back by, and the keys that leave it.  The
     default server never gets it (`on_own_server`); a server that is not up gets nothing.
     `source-file` runs each line on its own, so one a tmux refuses leaves the rest set."""
     tmux_out("source-file", "-", input=server_conf())
@@ -2589,8 +2480,8 @@ def pane_env(values):
 
 
 def seat_environment(name, server, values, then=()):
-    """Keep future panes and Ctrl-b m in the same boundary as the harness: one tmux call, with
-    `then`, the commands the caller has for the session besides."""
+    """Keep future panes in the same boundary as the harness: one tmux call, with `then`, the
+    commands the caller has for the session besides."""
     rc, out = tmux_lists([*(["set-environment", "-t", f"={name}:",
                              *(["-r", key] if value is None else [key, tmux_literal(value)])]
                             for key, value in values.items()), *then], socket=server)
@@ -2727,12 +2618,8 @@ def attach(name, log=print, wait=False, session=None):
             f"`{shlex.join(tmux_argv(socket, 'attach', '-t', name))}`")
         return 0
     if inside(session):
-        # a client on this seat's own server: switch it, rather than nest one tmux in another --
-        # the popup's own, where it names one (CLIENT_ENV); else the one tmux finds, as for `ak`
-        # typed in a pane
-        named = os.environ.get(CLIENT_ENV)
-        rc, out = tmux_out("switch-client", *(("-c", named) if named else ()), "-t", f"={name}",
-                           socket=socket, client=True)
+        # a client on this seat's own server: switch it, rather than nest one tmux in another
+        rc, out = tmux_out("switch-client", "-t", f"={name}", socket=socket, client=True)
         if rc != 0:
             raise config.Error(f"cannot switch to the session {name}: {out}")
         seen_by_user(name, session)
@@ -2745,14 +2632,14 @@ def attach(name, log=print, wait=False, session=None):
     # a key typed while the answer is awaited is dropped: only the tick types into a seat
     # (tests/test_boundaries.py)
     if answer := terminal.answer():
-        # what this terminal answered, for Ctrl-b m on the client to paint, in the arguments of a
+        # what this terminal answered, for a menu over the client to paint, in the arguments of a
         # shell that starts it (`themes.client_said`): tmux copies of a client's environment into
         # its session what a person's `update-environment` names
         cmd = ["/bin/sh", "-c", terminal.HOLDER, answer, *cmd]
     seen_by_user(name, session)   # before the exec below, which never comes back here
     try:
         if wait:
-            return subprocess.run(cmd, env=env).returncode
+            return subprocess.run(cmd, env={**env, MENU_ENV: "1"}).returncode
         os.execvpe(cmd[0], cmd, env)
     except OSError as exc:
         raise config.Error(f"cannot attach the session {name}: {exc}")

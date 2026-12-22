@@ -426,8 +426,9 @@ class OneConfigScreen(unittest.TestCase):
         rows = roles(lines)
         self.assertEqual((rows["astra"], rows["fable"], rows["opus"]), ("●■■", "○■□", "○■■"))
         menu.press(ESC, born)                 # Esc on the selectors is back on the row
-        menu.press(ESC)
-        menu.leave()
+        menu.press(ESC)                       # and back from the seat, whether Ctrl-b m left it
+        left = f"@ak_left{os.ttyname(menu.slave)}"
+        menu.leave([f"-L agentkit-test show-options -sqv {left} ; set-option -su {left}"])
 
 
 if __name__ == "__main__":

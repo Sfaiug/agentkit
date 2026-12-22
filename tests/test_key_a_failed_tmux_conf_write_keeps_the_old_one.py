@@ -26,22 +26,19 @@ class FailedTmuxConfWrite(unittest.TestCase):
         home = Home()
         self.addCleanup(home.close)
         conf = home.write(CONF, old)
-        # Apply a one-byte file-size limit to ak right before it writes tmux.conf: ak queries
-        # `tmux -V` while composing the config, immediately before writing the file.
-        home.fake("tmux", (
+        # A file-size limit on ak from when the adapter composes the seat's command line with
+        # `jq`: of what ak writes after that, the config alone is larger.
+        pid = home.path / "ak.pid"
+        home.fake("jq", (
             "#!/bin/sh\n"
-            'for arg in "$@"; do\n'
-            '  if [ "$arg" = "-V" ]; then\n'
-            f'    {shlex.quote(PRLIMIT)} --fsize=1:1 --pid="$PPID" || exit 1\n'
-            '    printf "tmux 3.4\\n"\n'
-            '    exit 0\n'
-            '  fi\n'
-            'done\n'
-            f'exec {shlex.quote(REAL_TMUX)} "$@"\n'
+            'case "$*" in *claude-status*)\n'
+            f'  {shlex.quote(PRLIMIT)} --fsize=4096:4096 --pid="$(cat {shlex.quote(str(pid))})" || exit 1;;\n'
+            'esac\n'
+            f'exec {shlex.quote(shutil.which("jq"))} "$@"\n'
         ))
         cwd = home.path / "code" / "acme"
         cwd.mkdir(parents=True)
-        done = home.run("/bin/bash", "-c", 'trap "" XFSZ; exec "$@"', "_",
+        done = home.run("/bin/bash", "-c", 'echo $$ > "$0"; trap "" XFSZ; exec "$@"', str(pid),
                         home.program, "orch", "acme", "--model", "opus", "--workers", "opus",
                         tty=True, cwd=cwd)
         self.assertNotEqual(done.code, 0, done)
