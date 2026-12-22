@@ -921,8 +921,11 @@ def opened(cwd, conversation, account=None):
 def hold_history(cwd, conversation, source, target, *, continuing):
     from .. import config
     # Hold the file open so even removing its last name cannot free its inode for a replacement.
+    sources = read_by({"cwd": cwd, "account": source}, cwd, conversation) or []
+    destination = transcript_path({"cwd": cwd, "account": target}, conversation)
     with ExitStack() as files:
-        for path in read_by({"cwd": cwd, "account": source}, cwd, conversation):
+        original = None
+        for path in sources:
             with suppress(FileNotFoundError):
                 original = files.enter_context(config.open_regular(path))
                 break
@@ -930,16 +933,27 @@ def hold_history(cwd, conversation, source, target, *, continuing):
             # The usual login's fallback in opened() cannot identify a vanished login's file.
             if continuing:
                 raise FileNotFoundError(f"no source transcript for {conversation}")
-            yield None
-            return
 
-        def same_history():
+        def same_history(resumed):
+            if not resumed:
+                for path in (*sources, destination):
+                    with suppress(FileNotFoundError):
+                        os.lstat(path)
+                        return False
+                return True
             # Command preparation already ran `share`. The target's own path must work now.
-            destination = transcript_path({"cwd": cwd, "account": target}, conversation)
             with config.open_regular(destination) as current:
-                return os.path.sameopenfile(original.fileno(), current.fileno())
+                if original is not None and not os.path.sameopenfile(original.fileno(), current.fileno()):
+                    return False
+                # Re-check the live source (and retained link if none was held) so a file that
+                # appeared after preparation cannot be bypassed by an unrelated destination file.
+                for path in (sources[:1] if original is not None else sources):
+                    with suppress(FileNotFoundError):
+                        with config.open_regular(path) as live:
+                            return os.path.sameopenfile(live.fileno(), current.fileno())
+                return True
 
-        yield same_history
+        yield original is not None, same_history
 
 
 def _write(path, data):

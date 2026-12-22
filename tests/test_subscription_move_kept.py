@@ -48,6 +48,39 @@ class MoveKept(ClaudeMove):
         self.kept(continuing=True)
         self.resumed()
 
+    def test_idle_destination_only_rejects_directory_at_either_timing(self):
+        self.source.unlink()
+        self.target.mkdir()
+        self.kept()
+
+        self.target.rmdir()
+        self.seat._put("claude", "second")
+        with self.seat._in_rulebook(lambda: (self.target.unlink(), self.target.mkdir())):
+            self.kept()
+
+        self.target.rmdir()
+        self.seat._put("claude", "second")
+        self.kept(still=lambda _p: (self.target.unlink(), self.target.mkdir(), True)[2])
+
+    def test_idle_destination_only_rejects_live_source_appearing_before_respawn(self):
+        self.source.unlink()
+        self.seat._put("claude", "second")
+        self.kept(still=lambda _p: (self.source.write_text('{"message":"live"}\n'), True)[1])
+
+        self.source.unlink()
+        link = claude.kept(CONVERSATION)
+        link.parent.mkdir(exist_ok=True)
+        self.kept(still=lambda _p: (link.write_text('{"message":"retained"}\n'), True)[1])
+        link.unlink()
+
+        self.resumed(still=lambda _p: (self.source.hardlink_to(self.target), True)[1])
+
+    def test_retained_history_still_rejects_new_live_source_before_respawn(self):
+        link = self.retain()
+        self.source.unlink()
+        self.target.hardlink_to(link)
+        self.kept(still=lambda _p: (self.source.write_text('{"message":"live"}\n'), True)[1])
+
     def test_retained_history_prevents_a_fresh_launch(self):
         self.retain()
         self.source.unlink()
