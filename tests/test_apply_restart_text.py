@@ -54,7 +54,7 @@ class ApplyRestartText(Sandbox):
                 patch.object(menu, "_held", (self.cfg, menu.NOT_READ)), \
                 patch.object(terminal, "read_key", read_key), \
                 patch.object(menu, "moving", read_key), redirect_stdout(out):
-            self.assertEqual(menu.apply_defaults(self.cfg, lambda: None), {})
+            self.assertEqual(menu.apply_defaults(self.cfg, lambda _cfg: ([], [], []), lambda: None), {})
         self.assertEqual(list(keys), [])
         printed = out.buffer.getvalue()
         frames = [printed[a:b].decode(encoding) for a, b in zip(ends, ends[1:])]
@@ -71,7 +71,7 @@ class ApplyRestartText(Sandbox):
                           (UTF8, f"{LABEL} at {EFFORT}.")):
             for width in (40, 80):
                 with self.subTest(env=env, width=width):
-                    frame, = self.apply(env, width, (None, "esc"))
+                    frame, _ = self.apply(env, width, (None, "esc"), (None, "esc"))
                     self.assertIn(f"fix-api restarts on {said}", frame)
         self.assertEqual(files(), before)
         self.switch.assert_not_called()

@@ -159,8 +159,11 @@ def _status(included, count, changes):
     return f"{changes} of {count} sessions will change"
 
 
-def render(cfg, included, records, checked, changes, expanded=False, *, labels, at=None, width=None):
-    """Return matrix lines, places and ordered targets for the listed raw session records."""
+def render(cfg, included, records, checked, changes=None, expanded=False, *, labels, at=None, width=None):
+    """Return matrix lines, places and ordered targets for the listed raw session records.
+
+    With `included` None there are no roles to pick: the disclosure and its roster alone.
+    """
     room = terminal.layout_width(width)
     checked = records.keys() & checked
     utf8 = terminal.utf8()
@@ -191,11 +194,12 @@ def render(cfg, included, records, checked, changes, expanded=False, *, labels, 
         places[len(lines)] = (None, spans)
         lines.append(lead)
 
-    roles = []
-    for role, label in zip(config.ROLE_EFFORTS, orch.ROLE_HEADS):
-        mark = terminal.styled(on, "accent") if role in included else terminal.styled(off, "dim")
-        roles.append((("role", role), f"{mark} {label}"))
-    row(roles, "  " + terminal.styled("Apply to current sessions", "bold"))
+    if included is not None:
+        roles = []
+        for role, label in zip(config.ROLE_EFFORTS, orch.ROLE_HEADS):
+            mark = terminal.styled(on, "accent") if role in included else terminal.styled(off, "dim")
+            roles.append((("role", role), f"{mark} {label}"))
+        row(roles, "  " + terminal.styled("Apply to current sessions", "bold"))
 
     arrow = terminal.styled(opened if expanded else closed, "accent")
     row([(("choose",), f"{arrow} Choose sessions")])
@@ -213,6 +217,7 @@ def render(cfg, included, records, checked, changes, expanded=False, *, labels, 
         lines.extend(roster)
         targets.extend(buttons)
 
-    status = _status(included, len(checked), changes)
-    lines.extend("  " + terminal.styled(part, "muted") for part in terminal.wrap(status, room - 2))
+    if included is not None:
+        status = _status(included, len(checked), changes)
+        lines.extend("  " + terminal.styled(part, "muted") for part in terminal.wrap(status, room - 2))
     return lines, places, targets

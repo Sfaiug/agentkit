@@ -67,7 +67,7 @@ class ApplyToAllGivesWhatNewSeatsContinueWith(Sessions):
 
     def test_esc_on_the_page_leaves_each_seat_its_own(self):
         self.opened(LATER)
-        self.term.keys("Escape")
+        self.term.keys("Escape", "Escape")
         self.term.wait(lambda screen: key_line(screen) == KEYS)
         self.assertEqual(self.held(), {"acme-api": None, "acme-web": OWN})
         self.assertEqual(self.records(), self.before)
