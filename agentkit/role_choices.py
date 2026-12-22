@@ -6,6 +6,7 @@ seat runs just one model at one effort, possibly outside that pool.
 from . import config
 
 FIELD = "role_choices"
+REMOVED = "removed_choices"     # beside it in [defaults]: the model each removed name's choices are for
 
 
 def review_group(workers, reviewers):
@@ -147,8 +148,29 @@ def _bindings(cfg):
             continue
         # model_id also returns None for malformed ids, which cannot stand for the harness default.
         if isinstance(entry["model"], str):
-            bindings[name] = entry["provider"], entry["harness"], config.model_id(entry)
+            bindings[name] = [entry["provider"], entry["harness"], config.model_id(entry) or ""]
     return bindings
+
+
+def _removed(record):
+    held = record.get(REMOVED) if isinstance(record, dict) else None
+    return held if isinstance(held, dict) else {}
+
+
+def settled(cfg, defaults):
+    """`defaults` read against the models `cfg` has: a removed name configured again since gives
+    its choices back to the same model only. `checked` does so for a name a save brings back."""
+    if not (removed := _removed(defaults)):
+        return defaults
+    now = _bindings(cfg)
+    taken = {name for name in removed if name in now and now[name] != removed[name]}
+    defaults = {**defaults, REMOVED: {n: was for n, was in removed.items() if n not in now}}
+    if not defaults[REMOVED]:
+        del defaults[REMOVED]
+    if taken and isinstance(table := defaults.get(FIELD), dict):
+        defaults[FIELD] = {role: {n: levels for n, levels in choices.items() if n not in taken}
+                           if isinstance(choices, dict) else choices for role, choices in table.items()}
+    return defaults
 
 
 def checked(record, where, cfg=None, *, marks=None, previous=None, prior_record=None,
@@ -157,7 +179,9 @@ def checked(record, where, cfg=None, *, marks=None, previous=None, prior_record=
     model unmarked since keeps its choices for when it is marked again.  Written over `cfg`,
     a new or changed pair, or any in an `explicit` role, also needs a model `marks` give that
     role. Efforts need that model's kept listing unless `previous` held them or `prior_record`
-    showed them without a pair. Both count only for the same model across configs."""
+    showed them without a pair. Both count only for the same model across configs, REMOVED
+    naming the model of each pair whose name `cfg` lacks: another model taking that name gets
+    none of them."""
     if FIELD not in record:
         return record
     record, where = dict(record), f"{where}.{FIELD}"
@@ -167,12 +191,14 @@ def checked(record, where, cfg=None, *, marks=None, previous=None, prior_record=
     marks = record if marks is None else marks
     if prior_cfg is None:
         offered = same = set(config.offered(cfg)) if cfg is not None else set()
-        replaced = set()
+        replaced = taken = set()
     else:
-        old, new = _bindings(prior_cfg), _bindings(cfg)
+        removed = _removed(previous)
+        old, new = {**removed, **_bindings(prior_cfg)}, _bindings(cfg)
         offered = new.keys()
         same = {name for name, binding in new.items() if binding is not None and old.get(name) == binding}
         replaced = {name for name in new if name not in old or old[name] != new[name]}
+        taken = replaced & removed.keys()
     inherited = previous is None and prior_cfg is not None
     if inherited:
         previous = prior_cfg.get("defaults")
@@ -187,7 +213,8 @@ def checked(record, where, cfg=None, *, marks=None, previous=None, prior_record=
             path = f"{where}.{role}.{name}"
             if not _valid(levels):
                 raise config.Error(f"{path} must list distinct nonblank efforts")
-            kept.setdefault(role, {})[name] = list(levels)
+            if name not in taken or role in explicit or levels != raw_prior.get(name):
+                kept.setdefault(role, {})[name] = list(levels)
             if cfg is None:
                 continue
             if role in explicit or levels != raw_prior.get(name) or (inherited and name not in same):
@@ -198,6 +225,12 @@ def checked(record, where, cfg=None, *, marks=None, previous=None, prior_record=
             # A replacement must support even a dormant pair, but need not be marked for it.
             accepted = raw_prior.get(name, shown.get(name))
             _check_efforts(cfg, name, levels, accepted if name in same and _valid(accepted) else (), path)
+    if prior_cfg is not None:
+        record.pop(REMOVED, None)
+        # an entry too broken to name its model is no later one's: []
+        if gone := {name: old[name] or [] for choices in kept.values() for name in choices
+                    if name in old and name not in new}:
+            record[REMOVED] = gone
     return {**record, FIELD: kept} if kept else record
 
 
