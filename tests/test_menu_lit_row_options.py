@@ -80,11 +80,11 @@ class FirstOption(LitRow):
         self.menu.send(pty.DOWN + RIGHT * THERE)
         self.lit("seat-02", "□ first", "␣ mark")
         self.menu.set_seats(["seat-01", "seat-03"])
-        self.lit("seat-01", "□ first", "⏎ open")
+        self.lit("seat-03", "□ first", "⏎ open")
         self.menu.send(RIGHT * THERE + b"n")    # nor on the way back from what a key opens
         self.menu.frame(pty.born_row, tip="tab models")
         self.menu.send(pty.ESC)
-        self.lit("seat-01", "□ first", "⏎ open")
+        self.lit("seat-03", "□ first", "⏎ open")
 
     def test_a_press_that_cannot_be_written_says_why_and_marks_nothing(self):
         self.open()

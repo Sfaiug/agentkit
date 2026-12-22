@@ -1,4 +1,6 @@
-"""`stop` on the lit row stops its seat after the Keep or Stop card, and `close` a done one at once."""
+"""`stop` on the lit row stops its seat after the Keep or Stop card, and `close` a done one at once.
+A lit seat that ends by itself or is renamed leaves the highlight in its place.
+"""
 
 import unittest
 
@@ -18,8 +20,8 @@ class StopOption(LitRow):
 
     def rests(self, name):
         """The menu once the highlight is on `name`'s row, on none of its options."""
-        self.menu.frame(lambda lines: name in self.menu.highlighted(lines)
-                        and "⏎ open" in lines[-1])
+        self.menu.frame(lambda lines: "⏎ open" in lines[-1] and any(
+            line.startswith("›") and name in line for line in lines))   # none as a lit row fades
 
     def test_it_asks_first_unless_the_seat_is_done_and_the_highlight_goes_on(self):
         self.open(["acme-api", "done-docs"])
@@ -59,6 +61,15 @@ class StopOption(LitRow):
         self.menu.send(pty.DOWN + pty.ENTER)
         self.menu.saw("<closed seat-05>")
         self.rests("seat-06")
+
+    def test_the_highlight_keeps_its_place_when_its_seat_is_renamed_or_ends(self):
+        names = [f"done-{n:02}" for n in range(30)]
+        self.open(names, rows=14)
+        self.menu.send(pty.DOWN * 20)
+        self.rests("done-20")
+        for there, lit in ((["docs"] + names[21:], "docs"), (names[21:], "done-21"), ([], "done-19")):
+            self.menu.set_seats(names[:20] + there)
+            self.rests(lit)
 
 
 if __name__ == "__main__":

@@ -9125,6 +9125,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
         newborn = None                    # the seat `n` is typing the name of (`born`)
         framed = False                    # the last wait read no key: its frame is still up
         came = set()                      # the seats that arrived alone, while on the page
+        stood = []                        # the seats in screen order, as drawn last
         while True:
             live.configure()              # what `c` here saved, drawn at once
             was, cfg = cfg, live.cfg
@@ -9181,6 +9182,11 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
             drawn = {} if keyboard.take() else None
             if drawn is not None and terminal.follow(ask=framed):
                 clock.forget()
+            names = [name for _, name in listed_seats(groups[0])] if groups else stood
+            if names and cursor in stood and cursor not in names:
+                # its seat ended or took another name: on what stands in its place, never the top
+                cursor, option = names[min(stood.index(cursor), len(names) - 1)], None
+            stood = names
             if (framed and shown and groups and drawn is not None and not messages
                     and not newborn and clock.up):
                 drew, seats = shown["seats"], listed_seats(groups[0])
