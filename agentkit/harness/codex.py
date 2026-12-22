@@ -174,11 +174,13 @@ def read(record, *, blocking=True, load=json.load):
     return _with_receipt(record, blocking=blocking, load=load) or {}
 
 
-def receipts(*, blocking=True):
-    """Every launch's receipt, whichever seat's."""
-    head = "codex-launch-"
-    return [read({"codex_launch": path.stem.removeprefix(head)}, blocking=blocking)
-            for path in config.STATE.glob(f"{head}*.json")]
+def receipts():
+    """Every launch's receipt that reads now, whichever seat's: no lock is taken, as one seat
+    never waits on another's writer, so one caught half written is passed over."""
+    for path in config.STATE.glob("codex-launch-*.json"):
+        with contextlib.suppress(OSError, ValueError, RecursionError):
+            if isinstance(data := json.loads(config.read_regular(path)), dict):
+                yield data
 
 
 def _with_receipt(record, use=None, *, blocking=True, load=json.load):

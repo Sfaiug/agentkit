@@ -37,16 +37,17 @@ class ARenamedSeatsQuestion(Sandbox):
         with notify.session_lock("build"):
             self.assertIsNone(notify.last("build"))     # taken down once the record reads
 
-    def test_a_card_the_owner_skipped_stays_skipped_where_the_record_cannot_be_read(self):
+    def test_a_card_the_owner_skipped_stays_skipped_where_the_record_names_no_launch(self):
         skipped, asked = (codex.question_id("call-1", n) for n in range(2))
         turn_end.keep("build", "Which parser?", question_id=skipped)
         turn_end.keep("build", "Which format?", question_id=asked)
         with codex._locked_receipt(self.receipt) as data:
             data["skipped_questions"] = [skipped]
-        self.damage()
-        said = self.stop()
-        self.assertIn("Which format?", said)
-        self.assertNotIn("Which parser?", said)
+        for damage in (lambda: config.update_session("build", codex_launch="truncated"),
+                       lambda: config.update_session("build", codex_launch=None), self.damage):
+            damage()
+            with patch.object(codex, "fcntl", None):    # no lock another seat's writer may hold
+                self.assertEqual(turn_end.asked_as("acme"), ("build", ["Which format?"]))
 
     def test_as_its_new_name_is_published(self):
         for ask in (turn_end.keep, lambda name, text: notify.record(name, "needs", text)):
