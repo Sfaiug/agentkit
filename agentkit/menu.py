@@ -1691,7 +1691,7 @@ def v5o_seat_info(cfg, number, session, records, silent_map, jobs_cache, now, in
     word = found["word"]
     back = found.get("resumes_at") if word == "out of usage" else None
     return {"number": str(number), "name": name, "session": session, "back": back,
-            "crew": seat_crew(cfg, selection),
+            "crew": seat_crew(cfg, selection), "first": config.seat_first(selection),
             "tasks": own_tasks(own, now),
             "count": word, "orchestrator": shown, "worker": shown,
             "model": config.model_name(cfg, orchestrator),
@@ -2136,10 +2136,18 @@ def v5o_column_widths(infos, term_width):
     # on a phone, or where that room would not hold some row's count or mark -- every row's
     # goes under it: never some rows one way and some the other (the owner, 29 Oct 2026).
     least = max([10] + [terminal.cells(_last_text(info, None, narrow=True)) for info in infos])
-    return {"room": room, "narrow": term_width < 60, "num": num_w, "name": name_w,
-            "orch": orch_w, "count": count_w, "worker": orch_w,
-            "under": term_width < 60 or room - fixed < least,
-            "sent": max(10, room - fixed), "free": room - fixed}
+    free, under = room - fixed, term_width < 60 or room - fixed < least
+    # `■ first` ends the names' column (`_head`), which grows for it, on every page as for a longer
+    # name, by cells no row's words beside it take: its progress line alone gives way.
+    said = [0 if under else terminal.cells(terminal.ANSI.sub("", _last_text(info, free, True))
+                                           .lstrip("━╸─=- ")) for info in infos]
+    wants = [terminal.cells(terminal.cut(info["name"], name_w)) + len("  ■ first") - name_w
+             for info in infos if info.get("first")]
+    grow = max([0] + [cells for cells in wants
+                      if cells <= (free - max(said) if any(said) else free + 2)])
+    return {"room": room, "narrow": term_width < 60, "num": num_w, "name": name_w + grow,
+            "names": name_w, "orch": orch_w, "count": count_w, "worker": orch_w, "under": under,
+            "sent": max(10, free - grow), "free": free - grow}
 
 
 def _orchestrator(info, room):
@@ -2156,8 +2164,14 @@ def _head(info, widths):
     highlight's `›` takes. A zero state width puts that column below the row instead."""
     number = "  " + _styled_cell(info["number"], widths["num"], "dim", right=True)
     orchestrator = _orchestrator(info, widths["orch"])
+    name, mark = terminal.cut(info["name"], widths["names"]) if "born" not in info else "", ""
+    # The owner, 21 Dec 2026, of a seat put first: "some kind of visual indication int he menu so
+    # the user understands what is priority", that "just subtly idicates" it.
+    if info.get("first") and terminal.cells(name) + len("  ■ first") <= widths["name"]:
+        mark = (terminal.styled("■" if terminal.utf8() else "#", "accent")
+                + terminal.styled(" first", "muted"))
     rest = [born_name(info["born"], widths["name"]) if "born" in info else
-            terminal.pad(terminal.cut(info["name"], widths["name"]), widths["name"]),
+            terminal.pad(name, widths["name"] - terminal.cells(mark)) + mark,
             _styled_cell(orchestrator, widths["orch"], "muted")]
     if widths["count"]:
         rest.append(_styled_cell(terminal.state_text(info["count"]), widths["count"],
