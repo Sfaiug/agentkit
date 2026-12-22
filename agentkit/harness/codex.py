@@ -728,7 +728,7 @@ def _error_entry(saved, thread, turn):
     return last_entry(saved, turn)
 
 
-def error_at(record, cwd, conversation):
+def error_at(record, cwd, conversation, field="message"):
     """(error, moment) from the same `task_complete` entry `error` reads; the moment is the
     entry's own `timestamp`, or None where no error ends the record or that entry names none."""
     # Codex 0.172.0 writes `completed_at` in whole seconds and `timestamp` to the millisecond.
@@ -752,9 +752,14 @@ def error_at(record, cwd, conversation):
     entry = _error_entry(path, conversation, turn)
     payload = entry.get("payload") if entry and entry.get("type") == "event_msg" else None
     failed = payload.get("error") if payload and payload.get("type") == "task_complete" else None
-    message = failed.get("message") if isinstance(failed, dict) else None
+    message = failed.get(field) if isinstance(failed, dict) else None
     text = message.strip() if isinstance(message, str) else ""
     return text, moment(entry.get("timestamp")) if text else None
+
+
+def error_kind(record, cwd, conversation):
+    """`error_at`'s error's kind (`codex_error_info`): "" where it typed none, None, no rollout."""
+    return error_at(record, cwd, conversation, "codex_error_info")[0]
 
 
 def running(record, cwd, conversation):
@@ -1402,7 +1407,8 @@ class Client:
     def call(self, method, params=None, *, write_window=None):
         with self._budget():
             self.serial += 1
-            self.send({"id": self.serial, "method": method, "params": params}, write_window=write_window)
+            request = self.serial   # a call inside `write_window` advances `self.serial`
+            self.send({"id": request, "method": method, "params": params}, write_window=write_window)
             while True:
                 message = self.receive()
                 if (isinstance(message.get("method"), str)
@@ -1410,7 +1416,7 @@ class Client:
                     continue
                 if "method" in message or type(message.get("id")) is not int:
                     raise config.Error("Invalid Codex app server reply")
-                if message["id"] == self.serial:
+                if message["id"] == request:
                     break
             error = message.get("error")
             if isinstance(error, dict) and isinstance(error.get("message"), str):
@@ -1437,7 +1443,8 @@ class Client:
                 kind = status.get("type") if isinstance(status, dict) else None
                 path = info.get("path") if isinstance(info, dict) else None
                 if (not isinstance(info, dict) or info.get("id") != thread
-                        or info.get("ephemeral") is not False or kind not in ("idle", "active")
+                        or info.get("ephemeral") is not False
+                        or kind not in ("idle", "active", "systemError")
                         or not isinstance(path, str) or not os.path.isabs(path)):
                     return None
                 # Stat the raw string before Path() normalizes trailing `/` or `/.` away.
@@ -1448,7 +1455,8 @@ class Client:
                         or not stat.S_ISREG(target.st_mode) or not os.path.samestat(raw, target)):
                     return None
                 _remaining(self.deadline)
-                return kind
+                # `systemError` stands from a failed turn's end until the next one starts
+                return "idle" if kind == "systemError" else kind
         except (OSError, ValueError, RuntimeError, struct.error, config.Error):
             return None
 
@@ -1707,13 +1715,19 @@ def _result_content(line):
     return [item], [item | {"text_elements": []}]
 
 
-def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None):
+def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None, goal=None):
+    """Queue `line` on the idle main thread, or write what `goal`, asked first and again after
+    `allow`, gives instead: a method and its params, False for nothing at all, or None for the
+    line.  Where the second answer differs, nothing is written."""
     outcome = "unsent"
     accepted = _result_content(line)
     params = {"threadId": expected, "clientUserMessageId": message_id, "input": accepted[0]}
 
     def offer(client, target):
         nonlocal outcome
+        instead = goal(client) if goal else None
+        if instead is False:
+            return
         # A dead server can leave its socket pathname behind.
         peer = select.poll()
         peer.register(client.socket, select.POLLRDHUP)
@@ -1729,10 +1743,13 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
             nonlocal outcome
             _remaining(client.deadline)
             with contextlib.ExitStack() as cleanup:
-                retract = cleanup.enter_context(receipt())
+                # only a line is a prompt whose sender its receipt has to tell
+                retract = cleanup.enter_context(
+                    contextlib.nullcontext(lambda: None) if instead else receipt())
                 try:
                     verified = Client.main_target(name, expected, deadline=client.deadline, confirm=confirm)
-                    if verified is None or peer.poll(0):
+                    if (verified is None or peer.poll(0)
+                            or (goal and (goal(client) != instead or peer.poll(0)))):
                         raise config.Error("Codex queue offer withdrawn")
                     with client._exchange():
                         # Even the same clientUserMessageId can enqueue twice after a lost reply.
@@ -1746,9 +1763,11 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
                         cleanup.close()
                     raise
 
-        reply = client.call("thread/queue/add", params, write_window=write_window)
+        method, sent = instead or ("thread/queue/add", params)
+        reply = client.call(method, sent, write_window=write_window)
         submission = reply.get("queuedSubmission")
-        if (isinstance(submission, dict) and isinstance(submission.get("id"), str)
+        if instead or (
+                isinstance(submission, dict) and isinstance(submission.get("id"), str)
                 and submission["id"].strip() and submission.get("clientUserMessageId") == message_id
                 and submission.get("input") in accepted):
             _remaining(deadline)
@@ -1756,6 +1775,19 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
 
     _with_main(name, expected, deadline, offer)
     return outcome
+
+
+def continue_submission(name, expected, *args, **kwargs):
+    # Measured on Codex 0.179.0, 22 Dec 2026: a safety refusal leaves a goal `blocked`, a queued
+    # line then runs one turn and leaves it so, and setting it `active` goes on turn after turn.
+    def goal(client):
+        found = client.call("thread/goal/get", {"threadId": expected})["goal"]
+        status = "complete" if found is None else found["status"]
+        if status in ("blocked", "active"):
+            return "thread/goal/set", {"threadId": expected, "status": "active", "origin": "automatic"}
+        return None if status == "complete" else False
+
+    return queue_submission(name, expected, *args, goal=goal, **kwargs)
 
 
 def read_result_seen(name, expected, line, message_id, deadline=None, offered_at=None):

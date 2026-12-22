@@ -1113,6 +1113,14 @@ class Harness:
         return hook(record, cwd, conversation) if hook else (
             self.error(record, cwd, conversation), None)
 
+    def safety_paused(self, record, cwd, conversation):
+        """Whether that conversation's last turn ended on its provider's safety check refusing it:
+        its error's kind (`error_kind`) is one of `[stall] safety_kinds`.  False where it lists or
+        reads none; None where no record exists, OSError where one cannot be read, as `error`."""
+        kinds, hook = self._section("stall", {}).get("safety_kinds"), self._hook("error_kind")
+        kind = hook(record, cwd, conversation) if isinstance(kinds, list) and kinds and hook else ""
+        return None if kind is None else bool(kind) and kind in kinds
+
     def interrupted(self, record, cwd, conversation):
         """When the owner interrupted that conversation's turn, where the harness recorded it as
         the last event -- an end it reports by no hook -- or None.  OSError where a record
@@ -1192,11 +1200,19 @@ class Harness:
         """Offer one result to the idle main conversation. 'accepted' confirms queueing only.
         Only 'unsent' rules out delivery. Never retry an 'uncertain' offer. The caller holds
         the seat's session lock."""
+        return self._to_main("queue_submission", name, expected, line, message_id, allow, deadline)
+
+    def continue_main(self, name, expected, line, message_id, allow, deadline=None):
+        """Start the idle main conversation again, as `queue_result` offers a result and with its
+        answers: its unfinished goal, else `line`. A goal its owner stopped stays: 'unsent'."""
+        return self._to_main("continue_submission", name, expected, line, message_id, allow, deadline)
+
+    def _to_main(self, hook, name, expected, line, message_id, allow, deadline):
         def receipt():
             return input_receipt(name, {"at": time.time(), "source": "ak", "harness": self.name,
                                         "conversation": expected, "text": line, "message_id": message_id})
 
-        hook = self._hook("queue_submission")
+        hook = self._hook(hook)
         return hook(name, expected, line, message_id, allow, receipt, deadline=deadline) if hook else "unsent"
 
     def result_seen(self, name, expected, line, message_id, deadline=None, **hint):
