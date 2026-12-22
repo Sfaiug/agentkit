@@ -47,7 +47,7 @@ class SubscriptionProbe(Sandbox):
         payload = {"meters": meters, "error": error, **extra}
         proc = subprocess.CompletedProcess(["fake.sh", "usage"], 0, json.dumps(payload), "")
         with patch.object(config, "run_adapter", return_value=proc), \
-                patch.object(usage.worker, "auth_ok", return_value=auth_ok):
+                patch.object(usage.worker, "auth_ok", return_value=auth_ok) as self.auth:
             return usage._ask_probe(self.cfg, "acme", now)
 
     def roundtrip(self, record):
@@ -122,6 +122,7 @@ class SubscriptionMeasuredWindows(SubscriptionProbe):
                       "unknown: fake.sh usage timed out after 30s"):
             with self.subTest(error=error):
                 failed = self.ask([week], at, error=error)
+                self.auth.assert_not_called()
                 self.assertEqual(failed["meters"], [])
                 with patch.object(usage.history, "keep_readings") as kept_readings:
                     self.assertIs(usage._keep_probed("acme", None, first, failed), failed)

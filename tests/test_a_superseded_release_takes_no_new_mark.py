@@ -8,7 +8,7 @@ from unittest.mock import patch
 from fixtures.sandbox import Sandbox
 from agentkit import config, menu
 
-LINE = "Fable 5.2 is out: add it on Models"
+LINE = "Fable 5.2 is out: no new mark here"
 
 
 class ASupersededReleaseTakesNoNewMark(Sandbox):

@@ -226,14 +226,13 @@ def _probe(cfg, provider, now, account=None):
         # something recognises this response, it is not a response with an age
         out["fetched_at"] = None
         harness_plugin(harness).usage_extra(out, data, config.STATE)
-    if probe_refused(said) is None:
-        # A refused probe (`429`, `5xx`, timeout) did not measure current windows: ignore any
-        # meters the adapter repeated beside the refusal so cache and history keep the prior
-        # reading instead of treating them as freshly measured.
+    # An adapter error can accompany cached windows. Our own diagnostic below affects
+    # only the malformed meter.
+    if not said:
         out["meters"], odd = _reported(data.get("meters"), now)
         if odd:
-            out["error"] = out["error"] or (f"unknown: {adapter.name} reported a meter without "
-                                            "a name and a numeric used%")
+            out["error"] = (f"unknown: {adapter.name} reported a meter without "
+                            "a name and a numeric used%")
     out["pace"] = max((meter["pace"] for meter in out["meters"] if meter["pace"] is not None),
                       default=None)
     if facts.get("none") and not out["error"] and not out["meters"]:
@@ -246,9 +245,7 @@ def _probe(cfg, provider, now, account=None):
         out["none_reason"] = why if isinstance(why, str) and why else "no meter"
     if not out["meters"] and not out["error"] and not out.get("none"):
         out["error"] = "unknown: adapter returned no meters"
-    if said and not out["meters"] and probe_refused(said) is None:
-        # The question only arises where there is nothing to show: a row with a meter on it never
-        # says `no login` whatever went wrong beside the reading.
+    if said and probe_refused(said) is None:
         # Only one party can say whether the credentials are the problem, and it is not the error
         # text: `token`, `401` and `login` turn up in lines a perfectly logged-in seat produces
         # too -- `HTTP 429 ...; token may be expired` is the one that read as a logout for an
