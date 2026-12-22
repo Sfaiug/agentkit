@@ -170,15 +170,15 @@ def diverted(line):
     A test aiming at the owner's webhook is the failure rule 6 is about, so it may not be a
     warning nobody reads: `$AK_NOTIFY_SINK_LOG` is the file `tests/acceptance.sh` checks.
     """
-    print(f"notify: {line}", file=sys.stderr)
+    # A broken diagnostic stream must not suppress the log or lose a delivery receipt.
+    with suppress(OSError, ValueError):
+        print(f"notify: {line}", file=sys.stderr)
     path = os.environ.get(SINK_LOG_ENV)
     if not path:
         return
-    try:
+    with suppress(OSError, ValueError):
         with open(path, "a") as fh:
             fh.write(line + "\n")
-    except OSError:
-        pass
 
 
 def webhook(report=False):
@@ -304,7 +304,7 @@ def _post(url, payload, message, receipt, *, current=None, report=False):
                                      headers={"Content-Type": "application/json", "User-Agent": UA})
     except ValueError as exc:
         return unsent(f"webhook POST failed ({type(exc).__name__})", type(exc).__name__)
-    # Configuration can change during the call. Only reporting waits for the receipt.
+    # Configuration can change during the call. Report the attempt even if its receipt is lost.
     diversion = _diversion(url) if report else None
     if current and not current():
         return 0
@@ -337,7 +337,7 @@ def _post(url, payload, message, receipt, *, current=None, report=False):
         return 1
     finally:
         if diversion:
-            result["diversion"] = diversion
+            diverted(diversion)
     return 0
 
 
@@ -1237,8 +1237,6 @@ def _attempt(event, *, session=None, after=None):
     else:
         event["next_attempt"] = None
     _write_event(event)
-    if line := receipt.get("diversion"):
-        diverted(line)
     if paged_at is not None:
         # Persist the receipt first (and defer past outbox_lock when asked) so a history lookup
         # waiting on a harness lock cannot leave a delivered event pending on disk.

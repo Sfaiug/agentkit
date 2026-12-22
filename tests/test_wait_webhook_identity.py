@@ -48,6 +48,9 @@ class WaitWebhookIdentity(Sandbox):
             self.assertNotIn(secret, json.dumps(event))
         return event
 
+    def diversions(self):
+        return len(self.log.read_text().splitlines()) if self.log.exists() else 0
+
     def test_wait_changes_during_destination_lookup(self):
         for change in ("unreadable", "cleared", "replaced"):
             for url in ("off", "ftp://sink.invalid", "https://sink.invalid:bad", SINK, None):
@@ -161,8 +164,7 @@ class WaitWebhookIdentity(Sandbox):
                 choose.assert_called_once()
                 self.urlopen.assert_called_once()
                 self.assertEqual(self.event()["status"], "pending")
-                lines = self.log.read_text().splitlines() if self.log.exists() else []
-                self.assertEqual(len(lines), int(configured))
+                self.assertEqual(self.diversions(), int(configured))
 
     def test_unreadable_owner_webhook_cannot_lose_a_sink_receipt(self):
         os.environ[notify.WEBHOOK_ENV] = ""
@@ -174,6 +176,30 @@ class WaitWebhookIdentity(Sandbox):
             notify.retry_pending(log=QUIET)
         self.urlopen.assert_called_once()
 
+    def test_diversion_survives_failure_to_save_the_request_result(self):
+        write = notify._write_event
+
+        def persist(event):
+            if self.urlopen.called:
+                raise OSError("outbox full")
+            write(event)
+
+        for outcome in (io.BytesIO(b'{"id":"123"}'), TimeoutError()):
+            with self.subTest(outcome=outcome), patch.object(notify, "_write_event", persist):
+                self.urlopen.side_effect = [outcome]
+                with self.assertRaisesRegex(OSError, "outbox full"):
+                    self.send_card()
+                self.urlopen.assert_called_once()
+                self.assertEqual(self.event()["status"], "pending")
+                self.assertEqual(self.diversions(), 1)
+
+    def test_closed_stderr_loses_neither_diversion_nor_receipt(self):
+        with redirect_stderr(io.StringIO()) as stream:
+            stream.close()
+            self.send_card()
+        self.assertEqual(self.diversions(), 1)
+        self.assertEqual(self.event()["receipt"]["message_id"], "123")
+
     def test_page_in_backoff_does_not_report_another_diversion(self):
         self.urlopen.side_effect = TimeoutError()
         with patch.object(notify, "_seat_read_strict") as read:
@@ -181,7 +207,7 @@ class WaitWebhookIdentity(Sandbox):
                 self.assertEqual(notify.page("acme", "acme", "Which parser?"), 1)
         read.assert_not_called()
         self.urlopen.assert_called_once()
-        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+        self.assertEqual(self.diversions(), 1)
 
 
 if __name__ == "__main__":
