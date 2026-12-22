@@ -134,7 +134,7 @@ def dumped(value, at="\n"):
 def plans(cfg, until=None):
     """{(provider, plan): share counted} over the ledger's window, in order of first use: 0 where
     a meter rose and no fitted rate counts any of it, None where none rose.  A provider whose
-    readings name no plan has no entry, there being no plan to hold its rise against."""
+    readings and logins name no plan has no entry, there being none to hold its rise against."""
     from . import ledger, week_meters
     until = time.time() if until is None else until
     days = week_meters.days(cfg, until - ledger.WINDOW, until)

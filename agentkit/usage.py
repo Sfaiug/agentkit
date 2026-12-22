@@ -599,7 +599,8 @@ def _keep_probed(provider, account, cached, fresh):
     if not meters or at is None or (stood is not None and at < stood):
         return fresh
     if stood is None or at > stood:
-        return {**fresh, "meters": _keep(provider, account, meters, at, "probe")}
+        named = {**_record(cached), **fresh}.get("plan")      # as `_kept` leaves it
+        return {**fresh, "meters": _keep(provider, account, meters, at, "probe", plan=named)}
     if _holding_week(meters) is None:
         return fresh
     held = {_as_read(m): m["held"] for m in cached.get("meters") or []
@@ -623,14 +624,14 @@ def _holding_week(meters, now=None):
                  and not m.get("scope") and not _past(m, now)), None)
 
 
-def _keep(provider, account, meters, at, source, beside=()):
+def _keep(provider, account, meters, at, source, beside=(), plan=None):
     """One fresh reading's meters, each a row of history.db's `meter_readings`, with the plan
-    its login is on as state/logins.json names it now and the scope its provider names; and
+    its login is on now by state/logins.json, else `plan`, and the scope its provider names; and
     returned as the snapshot holds them: where they and the login's meters they stand `beside`
     hold its shared week (`_holding_week`), each model's own cap of them with the part of that
     week held for it (`cap_share.held`)."""
     account = account or config.DEFAULT_ACCOUNT
-    plan = logins.whose(provider, account)[1]
+    plan = logins.whose(provider, account)[1] or _text(plan)
     history.keep_readings([(provider, account, meter["name"], meter["used"],
                             _number(meter.get("resets_at")), _number(meter.get("window_secs")),
                             at, source, plan, _text(meter.get("scope"))) for meter in meters])
