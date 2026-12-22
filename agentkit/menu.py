@@ -2141,7 +2141,7 @@ def v5o_column_widths(infos, term_width):
     # name, by cells no row's words beside it take: its progress line alone gives way.
     said = [0 if under else terminal.cells(terminal.ANSI.sub("", _last_text(info, free, True))
                                            .lstrip("━╸─=- ")) for info in infos]
-    wants = [min(terminal.cells(info["name"]), name_w) + len("  ■ first") - name_w
+    wants = [terminal.cells(terminal.cut(info["name"], name_w)) + len("  ■ first") - name_w
              for info in infos if info.get("first")]
     grow = max([0] + [cells for cells in wants
                       if cells <= (free - max(said) if any(said) else free + 2)])

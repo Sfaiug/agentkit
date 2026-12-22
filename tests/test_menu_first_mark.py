@@ -22,6 +22,16 @@ class FirstMark(Sandbox):
             with self.subTest(utf8=utf8, width=width), patch.object(terminal, "utf8", return_value=utf8):
                 self.assertEqual(terminal.plain(menu.v5o_seat_blocks(rows, width)[0][0], True), drawn)
 
+    def test_a_name_cut_at_a_word_is_measured_as_drawn(self):
+        name = "acme-integration-api checklist"
+        config.save_session(self.cfg, name, "opus", ["opus"])
+        config.set_seat_first(name, True)
+        info = menu.v5o_seat_info(self.cfg, 1, {"name": name, "created": 1}, [], {}, {}, 1)
+        info.update(word="working", count="working", bar=(1, 8))
+        with patch.object(terminal, "utf8", return_value=True):
+            self.assertEqual(terminal.plain(menu.v5o_seat_blocks([info], 70)[0][0], True),
+                             "  1  acme-integration-api…  ■ first  Opus 5.5 xhigh  ● working  1 of 8")
+
 
 if __name__ == "__main__":
     unittest.main()
