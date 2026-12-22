@@ -564,6 +564,21 @@ class Live:
                 if info["name"] == name:
                     info.update(said)
 
+    def decide(self, name):
+        """Look at seat `name` alone, off the draw, and put its row as it then stands: a pass over
+        every seat takes seconds on a busy host, and one going may be past it already."""
+        def run():
+            try:
+                (found, records), now = self.read_from, time.time()
+                index, mine, silent = FOLDS.of(records, now)
+                self.put(name, next(v5o_seat_info(self.cfg, number, seat, records, silent, {}, now,
+                                                  index, mine=mine)
+                                    for number, seat in enumerate(found, 1) if seat["name"] == name))
+            except (StopIteration, config.Error, OSError, ValueError, TypeError, KeyError):
+                pass    # its row keeps what its record says, as after a pass (`_look`)
+            self._wake()
+        threading.Thread(target=run, daemon=True).start()
+
     def meet(self, look=False):
         """Start a pass over what the last read read with `look`, or for a seat it listed that no
         pass has looked at."""
@@ -9038,6 +9053,7 @@ def mark_seat(live, shown, option):
         live.put(shown["cursor"], seat_options.press(shown["offers"], option))
     except (config.Error, OSError) as exc:
         return f"{option}: {exc}"
+    live.decide(shown["cursor"])      # its word follows the mark
     blink([(row, first, last) for row, (_, cells, *_) in shown["spots"].items()
            for first, last, cell, *_ in cells if cell == option])
 

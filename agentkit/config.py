@@ -2701,9 +2701,11 @@ def seat_paused(record):
 
 def paused(name):
     """Whether the owner paused that seat, by the record its renames lead to now: one renamed since
-    its name was resolved is still paused.  A record that cannot be read says nothing of a pause."""
+    its name was resolved is still paused.  A record that cannot be read says nothing of a pause.
+    Read anew in a pass too: one begun before the owner pressed takes nothing back."""
     try:
-        return seat_paused(resolved_record(name))
+        with look.aside():
+            return seat_paused(resolved_record(name))
     except Error:
         return False
 
