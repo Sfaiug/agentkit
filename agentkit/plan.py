@@ -664,6 +664,9 @@ def fails(tree, cmd, env):
 _TEST_PATH = r"\w[\w.-]*(?:/\w[\w.-]*)+"
 NAMED_TEST = re.compile(rf"test +-[ef] +({_TEST_PATH})(?: +&& +.+)?|\w[\w.+-]* +({_TEST_PATH})",
                         re.ASCII)
+# of those, the ones that fail for certain without that path: another tool may do without it (a
+# target `make` builds, a name `node` completes), and so may what follows a guard but by `&&`
+NEEDS_TEST = re.compile(r"(?:python3|test +-[ef]) [^;|&]+(?:&&[^;|&]+)*")
 # fixed words: what the check named was seen only as missing, never as new
 NEW_TEST = ("This check's checkout lacked its test path. If the test is new, consider ak plan "
             "check with a temporary behavior probe, or extend existing coverage. Keep all "
@@ -962,7 +965,7 @@ def _verify_held(name):
             continue
         written = project_.rpartition("#")[2] if "#" in project_ else None
         with default_branch(repo) as (commit, env, checkout):
-            lacking = ()    # the lines naming a test that commit lacks: they fail on it unrun
+            lacking = ()    # the lines needing a test that commit lacks: they fail on it unrun
             for bare, found in group.items():
                 # a verdict is its check's exit alone: without a checkout, a tree proven the
                 # line's repository or a finished check the line has none, and deliveries stay owed
@@ -975,7 +978,8 @@ def _verify_held(name):
                                 # looked for once: a plan of 42 lines whose tests were still to be
                                 # written took 42 checkouts, over a minute a listing (22 Dec 2026)
                                 lacking = lacking or {line for line, other in group.items()
-                                                      if lacks(tree, other["check"])}
+                                                      if NEEDS_TEST.fullmatch(other["check"])
+                                                      and lacks(tree, other["check"])}
                                 passed = (bare not in lacking
                                           and not fails(tree, found["check"], env))
                 except config.Error:

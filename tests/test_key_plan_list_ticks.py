@@ -79,6 +79,12 @@ class PlanTicks(unittest.TestCase):
         # one that shows what every checkout of that commit lacks, and one for the check that runs
         self.assertEqual(trace.read_text().count(" worktree add "), 2)
 
+    def test_a_check_that_passes_without_the_test_it_names_is_ticked(self):
+        lines = [f"the target is built · check: `{check}`" for check in
+                 ("true tests/test_new", "test -f tests/test_new && false || true")]
+        _, stored = self.listed(*(self.line(" ", line) for line in lines))
+        self.assertEqual(stored, [self.line("x", line, f" · {self.done}") for line in lines])
+
     def test_a_hand_ticked_line_whose_check_fails_is_open_again(self):
         schema = "the schema loads · check: `test -f schema.json`"
         out, stored = self.listed(self.line("x", PARSER, f" on {self.root}"),
