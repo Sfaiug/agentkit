@@ -1,5 +1,6 @@
 """A CPU-starved ordinary launch at the front rechecks at most once per SLOT_POLL when
-`host.idle_reading` averages at least a tenth of nominal CPU idle across one probe step.
+`host.idle_reading` averages at least a tenth of nominal CPU idle across one probe step, and one
+refused for load above a pinned maximum when `os.getloadavg` reads at or below that maximum.
 Offline: fake clocks, temporary Sandbox home, real gate admission and history accounting."""
 
 import json, os, sqlite3, sys, unittest
@@ -14,6 +15,7 @@ SMALL = {"free_mb": 1433.6, "mem_total_mb": 2048, "cpus": 2, "load": 0.2, "slice
 LARGE = {"free_mb": 50_000.0, "mem_total_mb": 65_536, "cpus": 64, "load": 4.0, "slice_memory_pressure": 0}
 HOST = {"free_mb": 8192.0, "mem_total_mb": 16_384, "cpus": 8, "load": 1.0, "slice_memory_pressure": 0}
 STARVED = {**HOST, "building_cpu_used": 1, "building_cpu_waited": 4}
+LOADED = {**HOST, "load": 10.0}
 FAST = lambda c, s: c.advance(s, idle_ticks=int(s * TICKS * 4))
 
 
@@ -60,12 +62,16 @@ class CapacityCpuWake(Sandbox):
             return db.execute("SELECT started_at, ended_at, wait_kind FROM phases "
                               "WHERE run_id=? AND phase='slot wait' ORDER BY started_at", (run_id,)).fetchall()
 
-    def run_wait(self, directory, clock, readings, *, idle=None, between=..., validate=None, done=True):
+    def run_wait(self, directory, clock, readings, *, idle=None, between=..., validate=None, done=True,
+                 load=lambda _: 0.0):
         polls, pickups, idles = [], [], []
+        self.looks = []     # when the cheap load was read; it reads calm unless a test says otherwise
         cb = (lambda b: pickups.append((clock.mono - START, b))) if between is ... else between
         with patch.object(gate, "time", clock), patch.object(history, "time", clock), \
                 patch.object(host, "host_readings", side_effect=lambda *_, **__: (
                     polls.append(clock.mono - START), readings(clock) if callable(readings) else readings)[1]), \
+                patch.object(os, "getloadavg", side_effect=lambda: (
+                    self.looks.append(clock.mono - START), (load(clock), 0.0, 0.0))[1]), \
                 patch.object(host, "idle_reading", side_effect=lambda: (
                     idles.append(clock.mono - START), idle(clock, len(idles)) if callable(idle) else clock.reading())[1]):
             state = gate.wait_for_slot(directory, between=cb, validate=validate)
@@ -154,7 +160,12 @@ class CapacityCpuWake(Sandbox):
     def test_ordinary_timing_and_damaged_readings(self):
         for name, env, hold, extra, between, validate, holder, steady in (
             ("count", {"AK_MAX_RUNS": "1"}, HOST, {}, ..., None, True, False),
-            ("load", {"AK_MAX_LOAD": "4"}, {**HOST, "load": 10.0}, {}, ..., None, False, False),
+            ("load-injected", {"AK_MAX_LOAD": "4", "AK_HOST_READINGS": "{}"}, LOADED, {}, ..., None, False, False),
+            ("load-frozen", {"AK_MAX_LOAD": "4"}, {**HOST, "load": 4.0}, {}, ..., None, True, False),
+            ("load-no-between", {"AK_MAX_LOAD": "4"}, LOADED, {}, None, None, False, False),
+            ("load-validate", {"AK_MAX_LOAD": "4"}, LOADED, {}, ..., lambda _s: None, False, False),
+            ("load-and-memory", {"AK_MAX_LOAD": "4"}, {**LOADED, "free_mb": 256.0}, {}, ..., None, False, False),
+            ("stale-load", {"AK_MAX_LOAD": "4"}, HOST, {"slot_wait_kind": "load", "slot_wait_reason": "waiting for the host to calm"}, ..., None, False, True),
             ("memory", {}, {**SMALL, "free_mb": 256.0}, {}, ..., None, False, False),
             ("unit-mem", {}, {**HOST, "unit_memory_current_mb": 950.0, "unit_memory_high_mb": 1000.0}, {}, ..., None, False, False),
             ("stale-cpu", {}, HOST, {"slot_wait_kind": "cpu", "slot_wait_reason": "waiting for the runs' CPU"}, ..., None, False, True),
@@ -169,10 +180,11 @@ class CapacityCpuWake(Sandbox):
                     holder_dir = self.queued(f"hold-{name}", clock, state="running", slot_waiting=False)
                 if steady:
                     (config.RUNS / ".slots.queue").write_text(json.dumps({"at": clock.wall, "running": 0, "queue": [], "since": 0, "took": [], "last_in": clock.wall, "turns": []}))
-                with patch.object(history, "recent_peak_rss_mb", return_value=None if steady else 200.0):
+                with patch.object(history, "recent_peak_rss_mb", return_value=None if steady else 200.0), \
+                        patch.object(host, "frozen_cgroup", return_value=name == "load-frozen"):
                     _, _, _, idles = self.run_wait(self.queued(f"ord-{name}", clock, **extra), clock,
                                                    lambda c, h=hold: h if c.mono == START else HOST, between=between, validate=validate)
-                self.assertEqual((clock.sleeps, idles), ([30.0], []))
+                self.assertEqual((clock.sleeps, idles, self.looks), ([30.0], [], []))
         for name, reader, expected in (
             ("missing-before", lambda c, n: None, [30.0]),
             ("missing-after", lambda c, n: c.reading() if n == 1 else None, [6.0, 24.0]),
@@ -204,6 +216,101 @@ class CapacityCpuWake(Sandbox):
                 clock = FakeClock(lambda c, s, t=extra_ticks: c.advance(s + 0.004, idle_ticks=t))
                 _, polls, _, _ = self.run_wait(self.queued(f"round-{tag}", clock), clock, lambda c: {**SMALL, "building_cpu_used": 1, "building_cpu_waited": 3} if c.mono == START else SMALL)
                 self.assertEqual([round(p, 3) for p in polls], expected_polls)
+
+    def load_wait(self, name, calm_at, *, load=None, readings=None, on_sleep=FAST, **kw):
+        """A wait under a pinned maximum of 4, its load 10 until `calm_at` and exactly 4 from then."""
+        clock = FakeClock(on_sleep)
+        level = lambda c: 10.0 if c.mono < START + calm_at else 4.0
+        with patch.dict(os.environ, {"AK_MAX_LOAD": "4"}):
+            _, polls, pickups, idles = self.run_wait(
+                self.queued(name, clock), clock, readings or (lambda c: {**HOST, "load": level(c)}),
+                load=load or level, **kw)
+        self.assertEqual(idles, [])
+        return clock, polls, pickups
+
+    def test_a_real_load_wait_rechecks_on_relief(self):
+        clock, polls, pickups = self.load_wait("relief", 7.0)
+        self.assertEqual((clock.sleeps, self.looks, polls, pickups),
+                         ([6.0, 6.0], [6.0, 12.0], [0.0, 12.0], [(12.0, None)]))
+        self.assertEqual(history.get("relief")["slot_wait_seconds"], 12.0)
+        self.assertEqual(self.wait_kinds("relief"), [(START, START + 12.0, "load")])
+        for poll in (0.5, 3.0, 30.0, 125.0):
+            for part in (0.05, 0.3, 0.5, 0.75, 0.95, 1.3):
+                with self.subTest(poll=poll, part=part), patch.object(gate, "SLOT_POLL", poll):
+                    _, polls, _ = self.load_wait(f"scale-{poll}-{part}", poll * part)
+                    self.assertLessEqual(polls[-1] - poll * part, poll / 5 + 1e-6)
+                    # Nothing is fully read again before the relief, but at each poll's end.
+                    self.assertEqual(len(polls), 2 if part < 1 else 3)
+
+    def test_a_steady_or_unread_load_waits_the_full_poll(self):
+        def unread(_clock):
+            raise OSError("no load average")
+
+        for name, load, sleeps in (("steady", lambda _: 10.0, [6.0] * 5),
+                                   ("just-over", lambda _: 4.01, [6.0] * 5),
+                                   ("unread", unread, [6.0, 24.0]),
+                                   ("nan", lambda _: float("nan"), [6.0, 24.0]),
+                                   ("infinite", lambda _: float("-inf"), [6.0, 24.0]),
+                                   ("negative", lambda _: -1.0, [6.0, 24.0])):
+            with self.subTest(load=name):
+                clock, polls, _ = self.load_wait(f"full-{name}", 30.0, load=load)
+                self.assertEqual((clock.sleeps, polls), (sleeps, [0.0, 30.0]))
+        clock, polls, _ = self.load_wait("zero", 6.0, load=lambda _: 0.0)
+        self.assertEqual((clock.sleeps, polls), ([6.0], [0.0, 6.0]))
+        # Past the deadline, in its sleep or in the look itself, the full poll decides.
+        clock, polls, _ = self.load_wait("overslept", 30.0, on_sleep=lambda c, _s: c.advance(35.0))
+        self.assertEqual((clock.sleeps, self.looks, polls), ([6.0], [], [0.0, 35.0]))
+        clock, polls, _ = self.load_wait("slow-look", 30.0, load=lambda c: (c.advance(26.0), 0.0)[1])
+        self.assertEqual((clock.sleeps, self.looks, polls), ([6.0], [6.0], [0.0, 32.0]))
+
+    def test_a_load_wake_grants_nothing_and_keeps_the_deadline(self):
+        clock, polls, _ = self.load_wait("false-calm", 36.0, load=lambda _: 0.0)
+        self.assertEqual((clock.sleeps, self.looks, polls),
+                         ([6.0, 24.0, 6.0], [6.0, 36.0], [0.0, 6.0, 30.0, 36.0]))
+        self.assertEqual(self.wait_kinds("false-calm"), [(START, START + 36.0, "load")])
+
+        scarce = lambda c: (LOADED if c.mono == START else
+                            {**HOST, "free_mb": 256.0} if c.mono < START + 60.0 else HOST)
+        clock, polls, _ = self.load_wait("scarce", 6.0, readings=scarce)
+        self.assertEqual((clock.sleeps, polls), ([6.0, 24.0, 30.0], [0.0, 6.0, 30.0, 60.0]))
+        self.assertEqual(self.wait_kinds("scarce"), [(START, START + 6.0, "load"),
+                                                     (START + 6.0, START + 60.0, "memory")])
+
+        # A pickup's exec carries the deadline: the new process gets no early attempt of its own.
+        clock, directory = FakeClock(), self.queued("picked", FakeClock())
+        busy = lambda c: LOADED if c.mono < START + 30.0 else HOST
+        with patch.dict(os.environ, {"AK_MAX_LOAD": "4"}):
+            with self.assertRaises(EOFError):
+                self.run_wait(directory, clock, busy, done=False,
+                              between=lambda _: (_ for _ in ()).throw(EOFError))
+            _, polls, _, _ = self.run_wait(directory, clock, busy)
+        self.assertEqual((clock.sleeps, self.looks, polls), ([6.0, 24.0], [], [6.0, 30.0]))
+        self.assertEqual(self.wait_kinds("picked"), [(START, START + 30.0, "load")])
+
+    def test_a_load_wake_that_lost_its_launch_or_place_claims_nothing(self):
+        for tag, change in (("stopped", {"state": "stopped", "slot_waiting": False}),
+                            ("replaced", {"pid": os.getpid() + 99})):
+            with self.subTest(owner=tag):
+                directory = config.RUNS / f"load-{tag}"
+
+                def taken(clock, seconds):
+                    clock.advance(seconds)
+                    record.save_state(directory, {**record.read_state(directory), **change})
+
+                with self.assertRaises(record.StopRequested):
+                    self.load_wait(directory.name, 6.0, on_sleep=taken, done=False)
+                self.assertEqual(self.looks, [6.0])
+                self.assertEqual(history.get(directory.name)["slot_wait_seconds"], 6.0)
+                self.assertLessEqual(change.items(), record.read_state(directory).items())
+
+        def demoted(clock, seconds):
+            clock.advance(seconds)
+            queue = ["other", "load-demoted"] if clock.mono < START + 30.0 else ["load-demoted"]
+            (config.RUNS / ".slots.queue").write_text(json.dumps({"at": clock.wall, "queue": queue}))
+
+        clock, polls, pickups = self.load_wait("load-demoted", 6.0, on_sleep=demoted)
+        self.assertEqual((clock.sleeps, self.looks, polls), ([6.0, 24.0], [6.0], [0.0, 30.0]))
+        self.assertEqual(pickups, [(6.0, (START, START + 6.0)), (30.0, None)])
 
 
 if __name__ == "__main__":
