@@ -3297,7 +3297,7 @@ def unread(prov, weekly, readable, now):
         return "no shared week"
     if prov.get("none") and not prov.get("error"):
         return "no meter"
-    if weekly and all(usage._past(m, now) for m in weekly):
+    if weekly and all(isinstance(m, dict) and usage._past(m, now) for m in weekly):
         return "window reset"
     if weekly:
         return "bad reading"
@@ -3540,15 +3540,39 @@ def usage_summary(cfg, width, most=None, rows=None, cells=None):
     return ["  " + " · ".join(line) for line in lines]
 
 
+def _bad_window(meter):
+    """True when `meter` carries a duration that cannot name a positive window length."""
+    if "window_secs" not in meter:
+        return False
+    secs = usage._number(meter["window_secs"])
+    return secs is None or secs <= 0
+
+
 def reading(cfg, name, prov, now):
-    """(shared week or None, why it has none (`unread`), readable meters) of reading `prov`."""
+    """(shared week or None, why it has none (`unread`), readable meters, age) of `prov`."""
     try:
-        weekly = [m for m in prov.get("meters") or [] if m.get("window_secs") != usage.SESSION_SECS]
-        readable = usage.readable(prov, now)
-        week = usage.shared_week(cfg, name, prov, now)
-        return week, week is None and unread(prov, weekly, readable, now), readable
+        if not isinstance(prov, dict):
+            return None, "bad reading", [], ""
+        raw = prov.get("meters")
+        if raw is not None and not isinstance(raw, list):
+            return None, "bad reading", [], ""
+        raw = raw or []
+        # Strip non-numeric pace and unusable sibling durations so display_reading and
+        # shared_week never fail or pick a malformed sibling over a valid current week.
+        clean = {**prov, "meters": [
+            {**m, "pace": usage._number(m.get("pace"))} for m in raw
+            if isinstance(m, dict) and not _bad_window(m)]}
+        view = usage.display_reading(clean, now)
+        readable = usage.readable(view, now)
+        week = usage.shared_week(cfg, name, view, now)
+        if week is not None:
+            return week, False, readable, usage.as_of(view, now)
+        weekly = ([] if usage._windows_hidden(view) else [
+            m for m in raw if not isinstance(m, dict)
+            or (not m.get("retained") and m.get("window_secs") != usage.SESSION_SECS)])
+        return None, unread(view, weekly, readable, now), readable, ""
     except (AttributeError, KeyError, TypeError, ValueError):
-        return None, "bad reading", []
+        return None, "bad reading", [], ""
 
 
 def usage_cells(cfg, now=None, rows=None):
@@ -3559,7 +3583,7 @@ def usage_cells(cfg, now=None, rows=None):
     now = time.time() if now is None else now
     found = []
     for name, label, prov, _ in usage_rows(cfg) if rows is None else rows:
-        week, why, _ = reading(cfg, name, prov, now)
+        week, why, _, _ = reading(cfg, name, prov, now)
         if week is None:
             found.append((name, label, None, f"—  {why}"))
             continue
@@ -3806,7 +3830,7 @@ def limit_notes(cfg, name, prov, now):
     week to draw, why (`unread`), what each cap its provider names has left and its 5-hour
     window, read apart from any week.  The line under the usage grid says them (usage_detail),
     and so does the one under Subscriptions' lit row."""
-    week, why, readable = reading(cfg, name, prov, now)
+    week, why, readable, age = reading(cfg, name, prov, now)
     named, claimed = scoped_notes(cfg, name, readable, week)
     # a cap its provider names is one note with the reset time, or with why there is no week to
     # reset: it gives way only with it
@@ -3815,7 +3839,7 @@ def limit_notes(cfg, name, prov, now):
     notes = [first, session] if week is None else [
         (-1, usage.credits_note(prov)), first, (1, in_hand(prov)),
         *((3, note) for note in claimed),
-        session, (1, fault(prov)), (1, usage.as_of(prov, now))]
+        session, (1, fault(prov)), (1, age)]
     # each on one line a screen can draw, whatever a model's or cap's name or an error holds
     return [(worth, shown) for worth, note in notes if (shown := terminal.plain(note))]
 
@@ -6229,7 +6253,7 @@ def config_spend_reset(cfg, picked, kind, on_spent):
     rows = usage_rows(cfg)
     prov, said = next((row[2], cell[3]) for row, cell in zip(rows, usage_cells(cfg, rows=rows))
                       if cell[:2] == (name, label))
-    week, _, readable = reading(cfg, name, prov, time.time())
+    week, _, readable, _ = reading(cfg, name, prov, time.time())
     return " · ".join(filter(None, (label, said, *scoped_notes(cfg, name, readable, week)[0],
                                     in_hand(prov))))
 

@@ -464,10 +464,10 @@ with tempfile.TemporaryDirectory(prefix=".ak-test-usage-fresh-", dir=config.REPO
     meters["claude"] = [meter("weekly_scoped", 9)]
     tick()
     assert lines()[1].split() == ["Claude", "—", "no", "shared", "week"], lines()
-    # A failed free read keeps the previous allowance, with the failure recorded beside it.
+    # A failed free read hides the retained window in the menu while recording the failure.
     meters["claude"] = []
     tick()
-    assert lines()[1].endswith("—  no shared week") and "57% left" in lines()[2], lines()
+    assert lines()[1].endswith("—  no reading yet") and "57% left" in lines()[2], lines()
     assert "returned no meters" in json.loads(cache.read_text())["providers"]["anthropic"]["probe_error"]
     assert paid.call_count == 1
 
