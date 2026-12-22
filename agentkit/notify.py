@@ -634,12 +634,10 @@ def _answered_kept(name, replies, at, renewed, renewed_at, *, after=None):
         found = [q for q in kept if q in found or lead(q) is first]
         if not found:
             return []
-        remaining = [q for q in kept if q not in found]
-        watch._seat_put(name, data, {"unasked": watch._kept(remaining)})
+        watch._seat_put(name, data, {"unasked": watch._kept([q for q in kept if q not in found])})
     removed = {qid for q in found if isinstance(qid := q.get("id"), str) and qid}
-    still = [q for q in remaining if isinstance(qid := q.get("id"), str) and qid in removed]
-    if _prune_delivered(name, removed, still) and after is not None:
-        after.callback(_prune_delivered, name, removed, still, recheck=True)
+    if _prune_delivered(name, removed) and after is not None:
+        after.callback(_prune_delivered, name, removed)
     notice = last(name)
     noticed = [reply for reply in replies if notice and card_answered(
         notice, [reply], at, renewed, before if first and answers(reply, first) else -math.inf, renewed_at)]
@@ -654,26 +652,22 @@ def _answered_kept(name, replies, at, renewed, renewed_at, *, after=None):
     return found
 
 
-def _prune_delivered(session, removed, still=None, *, recheck=False):
+def _prune_delivered(session, removed):
     """Forget answered delivery ids unless still pending or noticed."""
     with suppress(OSError, ValueError, RecursionError, config.Error), ExitStack() as locks:
         card = _card_read(session) if removed else {}
         delivered = card.get("delivered_question_ids")
         if not isinstance(delivered, list) or not any(isinstance(q, str) and q in removed for q in delivered):
             return False
-        if still is None or (recheck and still):
-            from . import watch
-            if still is None:
-                # The notice is already written. A replay can't retry this answer.
-                try:
-                    locks.enter_context(watch.seat_lock(session))
-                except OSError:
-                    locks.enter_context(watch.seat_lock(session))
-            seat = config._read_json(config.seat_state_path(session))
-            bare = lambda q: {k: v for k, v in q.items() if k != "ended"}
-            current = [bare(q) for q in watch.questions_kept(seat.get("unasked") if isinstance(seat, dict) else None)]
-            still = current if still is None else [q for q in still if bare(q) in current]
-        open_ids = ({q["id"] for q in still if isinstance(q["id"], str)}
+        from . import watch
+        # The answer is already written. A replay can't retry it.
+        try:
+            locks.enter_context(watch.seat_lock(session))
+        except OSError:
+            locks.enter_context(watch.seat_lock(session))
+        seat = config._read_json(config.seat_state_path(session))
+        current = watch.questions_kept(seat.get("unasked") if isinstance(seat, dict) else None)
+        open_ids = ({q["id"] for q in current if isinstance(q["id"], str)}
                     | set(notice_question_ids(config._read_json(config.notify_path(session), shared=True))))
         kept = [q for q in delivered if not (isinstance(q, str) and q in removed - open_ids)]
         if kept != delivered:
