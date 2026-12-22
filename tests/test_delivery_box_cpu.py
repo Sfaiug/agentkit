@@ -221,8 +221,8 @@ class DeliveryBoxCpu(Sandbox):
                     os.path.relpath(self.tree), self.gone, linked / ".git", file, file / "..",
                     self.root, self.root / ".ssh", *self.outs[2:]))),
                 (config.Error, "cwd", self.gone, file / "..", linked),
-                (config.Error, "env", {"HOME": "../home"}, *(
-                    {name: str(path)} for name in ("HOME", "XDG_RUNTIME_DIR", "GH_CONFIG_DIR")
+                (config.Error, "env", {"HOME": "../home"}, {"XDG_RUNTIME_DIR": str(self.inside)}, *(
+                    {name: str(path)} for name in ("HOME", "GH_CONFIG_DIR")
                     for path in (self.inside, self.other))),
                 (config.Error, "REPO", self.tree, self.other),
                 (config.Error, "out_dir", self.gone, file, *self.outs[1:]),
