@@ -15,8 +15,8 @@ Exhaustion is the one hard exclusion of usage, and it is not a knob: a meter is 
 used and not one point earlier, because a subscription is bought to be used to the end.
 The worker
 pick (`pick_order`) takes whatever is left in an order drawn per run among the role's marks;
-the orchestrator choice (`ak orch`) ignores every number and takes the default orchestrator
-while it still has something to spend.
+the orchestrator choice (`ak orch`) ignores every number and draws one of the models marked
+for it, one that still has something to spend where there is one.
 
 Credits an adapter reports (`"credits": <number left>`) are usage left past a spent window:
 such a provider is not spent, only ranked after every one with a window left (`on_credits`),
