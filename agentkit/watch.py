@@ -3745,14 +3745,15 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
     # `since` is the beginning of this run of this word, the way the classifier carries
     # `began`: unchanged, it keeps counting from where it started; changed, it starts now,
     # because a fact older than the change is not when the word began.  Only the first
-    # sight of a seat takes the rung's own evidence, having nothing better to go on.
+    # sight of a seat takes the rung's own evidence, having nothing better to go on.  `paused`
+    # has no time beside it.
     if previous is None:
         previous = seat_read(name)
     if previous.get("word") == answer["word"]:
         restarted = token_episode_restarted(answer, token_out, previous.get("word_since"))
         answer["since"] = (restarted if restarted is not None
                            else previous.get("word_since", answer["since"]))
-    elif previous.get("word") is not None:
+    elif previous.get("word") is not None and answer["word"] != "paused":
         answer["since"] = at
     draft = "" if card else unsent(name, harness, live, session, cfg)
     if draft:
@@ -4386,10 +4387,12 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         # the classifier's reading (6 Dec 2026) -- an unlocked typing preflight overwrote it;
         # `word` and `word_from` deciding (6 Dec 2026) -- a login's `needs you` passed to an
         # untried menu, and telling readings apart grew a pane id in every reading.
+        # Paused, no tick sends that key until play, so at any age the menu is no question of his.
         began, key = _stamp(found.get("began")), found.get("rule_key")
         stood = key is not None and began is not None and record.get("stood") == [key, began]
-        if (found.get("answerable") and not session.get("legacy")
-                and began is not None and not stood and at - began < TICK_HUNG):
+        closes = (found.get("answerable") and not session.get("legacy")
+                  and began is not None and not stood)
+        if closes and not paused and at - began < TICK_HUNG:
             return {"word": "working", "reason": "closing a menu ak answers itself",
                     "since": began}
         asked = " ".join(str(found.get("evidence") or "").split())
@@ -4397,12 +4400,13 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         source = (screen_question(harness, session, found) if card and found.get("authority") == "screen"
                   else _current_question(name, harness, found, asked)
                   if card and found.get("authority") == "hook" else {})
-        if source is not None:
+        if source is not None and not (closes and paused):
             return {"word": "needs you", "since": found.get("began"), "question": True,
                     **source, "reason": source.get("reason", asked) or "waiting for you"}
         # Every form the look saw has closed since: the turn that asked them runs on, as
         # `classify` reads an answered question.
-        found = {**found, "state": "working", "hooked": "working"}
+        if source is None:
+            found = {**found, "state": "working", "hooked": "working"}
     if harness and not gone and (hidden := _hidden_question(name, harness, found)):
         return {"word": "needs you", "reason": hidden[0] or "waiting for you",
                 "since": hidden[1], "question": True, **(hidden[2] if card else {})}
