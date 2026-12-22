@@ -210,7 +210,7 @@ def _probe(cfg, provider, now, account=None):
         # the plan the frame it read names, null included; an answer that read no frame has no
         # key, and keeps the reading's (`_kept`)
         out["plan"] = _text(data["plan"])
-    credits = "unlimited" if data.get("credits") == "unlimited" else _number(data.get("credits"))
+    credits = _balance_value(data.get("credits"))
     if credits is not None:
         out["credits"] = credits
         if isinstance(data.get("currency"), str) and data["currency"]:
@@ -226,8 +226,13 @@ def _probe(cfg, provider, now, account=None):
         # something recognises this response, it is not a response with an age
         out["fetched_at"] = None
         harness_plugin(harness).usage_extra(out, data, config.STATE)
-    # An adapter error can accompany cached windows. Our own diagnostic below affects
-    # only the malformed meter.
+    # An adapter error can accompany cached windows or a cached balance. Our own diagnostics
+    # below affect only missing or malformed meters, not a genuine balance measurement.
+    if not data.get("error"):
+        if credits is not None:
+            out["credits_at"] = _taken(out)
+    elif credits is not None:
+        out["probed_credits"] = None
     if not said:
         out["meters"], odd = _reported(data.get("meters"), now)
         if odd:
@@ -417,6 +422,16 @@ def _kept(cached, fresh, now):
     kept["fetched_at"] = _taken(cached)
     out = {**fresh, **kept, "probe_error": fresh.get("error"), "probe_failed_at": now,
            "stale_since": now if since is None else since}
+    if "credits_at" in fresh and "credits" in fresh:
+        out.pop("credits_at", None)
+        out["probed_credits"] = {
+            "credits": fresh["credits"],
+            **({"currency": fresh["currency"]} if "currency" in fresh else {}),
+            "at": fresh["credits_at"],
+        }
+    elif "credits" in out:
+        out.pop("credits_at", None)
+        out["probed_credits"] = None
     fresh_at = _number(fresh.get("logged_out_at"))
     if fresh.get("logged_in") is False:
         at = now if fresh_at is None else max(now, fresh_at)
@@ -2025,25 +2040,60 @@ def _windows_hidden(row):
                 or row.get("logged_in") is False)
 
 
+def _balance_value(value):
+    return "unlimited" if value == "unlimited" else _number(value)
+
+
 def display_reading(record, now=None):
     """The human view of one account's reading at `now`, without mutating `record`.
 
-    Only windows this probe actually measured are shown: a failed probe or confirmed logout
-    yields none, and a window `_beside` kept for scheduling (`retained`) stays hidden even after
-    the measured window beside it rolls over.  Where `_beside` merged a spent reading with
-    retained windows, `fetched_at` is restored to the fresh probe's own `measured_at` so `as_of`
-    reports its age rather than the retained window's.
+    Only windows and balances this probe actually established are shown: a failed probe or
+    confirmed logout hides old windows and balances, a window `_beside` kept for scheduling
+    (`retained`) stays hidden even after the measured window beside it rolls over, and a
+    genuine balance from a probe with no usable meters stays valid at its own measurement time
+    across later session-only turns, rollovers and resets.  Where `_beside` merged a spent
+    reading with retained windows, `fetched_at` is restored to the fresh probe's own
+    `measured_at` so `as_of` reports its age rather than the retained window's.
     """
     now = time.time() if now is None else now
     out = dict(_record(record))
-    meters = ([] if _windows_hidden(out)
+    hidden = _windows_hidden(out)
+    meters = ([] if hidden
               else [dict(m) for m in legible(out, now) if not m.get("retained")])
     out["meters"] = meters
     out["pace"] = max((m["pace"] for m in meters if m.get("pace") is not None), default=None)
+    has_probed = "probed_credits" in out
+    probed = out.pop("probed_credits", None)
+    if (out.get("logged_in") is False or (has_probed and not isinstance(probed, dict))
+            or (not has_probed and hidden)):
+        out.pop("credits", None)
+        out.pop("currency", None)
+        out.pop("credits_at", None)
+    elif has_probed:
+        credits = _balance_value(probed.get("credits"))
+        out.pop("currency", None)
+        if credits is None:
+            out.pop("credits", None)
+            out.pop("credits_at", None)
+        else:
+            out["credits"] = credits
+            if isinstance(probed.get("currency"), str) and probed["currency"]:
+                out["currency"] = probed["currency"]
+            out["credits_at"] = _number(probed.get("at"))
+    elif _balance_value(out.get("credits")) is None:
+        out.pop("credits", None)
+        out.pop("currency", None)
+        out.pop("credits_at", None)
     has_measured = "measured_at" in out
     measured = _number(out.pop("measured_at", None))
     if not meters:
-        out["fetched_at"] = None
+        if "credits" in out:
+            if "credits_at" in out:
+                out["fetched_at"] = _number(out["credits_at"])
+            elif has_measured:
+                out["fetched_at"] = measured
+        else:
+            out["fetched_at"] = None
     elif has_measured:
         out["fetched_at"] = measured
     return out
@@ -2866,8 +2916,8 @@ def render(cfg, providers, order, *, repo=None):
     # a reset the owner spent, for as long as the meters it went and re-read stay cached
     lines += [f"{config.provider_name(cfg, name)}: {note}" for name, prov in providers.items()
               for note in prov.get("notes") or []]
-    lines += [f"{name}: {credits_note(prov)}" for name, _, prov, _ in _accounts(cfg, providers)
-              if credits_note(prov)]
+    lines += [f"{name}: {note}" for name, _, prov, _ in _accounts(cfg, providers)
+              if (note := credits_note(display_reading(prov, now)))]
     lines.append("drawn per run among: "
                  + (", ".join(order) if order else "(none: every worker's provider is exhausted)"))
     pair = review_pair(cfg, providers)
