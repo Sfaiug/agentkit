@@ -158,6 +158,35 @@ class GateInventoryFailure(unittest.TestCase):
         state["artifacts"] = sorted(artifacts)
         self.assert_preserved_drafts(wt, state, excluded=artifacts)
 
+    def test_nested_artifact_over_draft(self):
+        (self.repo / "report").mkdir()
+        (self.repo / "report" / "old.txt").write_text("old\n")
+        self.git(self.repo, "add", ".")
+        self.git(self.repo, "commit", "-qm", "Report")
+        commit = ("git -C sandbox add -A && git -C sandbox -c user.name=Fixture "
+                  "-c user.email=fixture@localhost commit -qm Inner")
+        cases = (   # label, file on disk before the gate, its labels then, command, labels it adds
+            ("deep-draft-empty-repo", b"sandbox/deep/dr\xffaft.txt", set(), "git init -q sandbox", set()),
+            ("nested-commit", b"sandbox/draft.txt", set(), f"git init -q sandbox && {commit}", set()),
+            ("stale-label", b"sandbox/draft.txt", {"sandbox/"}, "git init -q sandbox", set()),
+            ("prior-generated", b"sandbox/out.txt", {"sandbox/out.txt"}, "git init -q sandbox",
+             {"sandbox/out.txt", "sandbox/"}),
+            ("unrelated-output", b"sandbox/draft.txt", set(),
+             "git init -q sandbox && git init -q sand && printf r > report && printf s > sandbox.txt",
+             {"sand/", "report", "sandbox.txt"}),
+        )
+        for label, name, labels, cmd, added in cases:
+            with self.subTest(label=label):
+                directory, wt, _ = self.checkout(f"nested-{label}")
+                (wt / "report" / "old.txt").unlink()
+                (wt / "report").rmdir()
+                (draft := wt / os.fsdecode(name)).parent.mkdir(parents=True)
+                draft.write_text("draft\n")
+                artifacts = {"earlier.out", *labels}
+                ok, text = gate.run_done_when([cmd], wt, directory / "donewhen.log", artifacts)
+                self.assertTrue(ok, text)
+                self.assertEqual(artifacts, {"earlier.out", *added})
+
     def test_plain_and_ceiling_isolated_workspaces_skip_both_reads(self):
         scratch, launcher, link = self.repo / "scratch", self.repo / "bin" / "check", self.repo / "check-link"
         launcher.parent.mkdir()
