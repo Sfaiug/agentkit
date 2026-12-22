@@ -135,6 +135,44 @@ class MainTarget(FreshStart):
         self.connection.write_text(old)
         self.assertIsNone(target("acme", "main"))
 
+    def test_a_continued_thread_is_found_where_it_goes_on(self):
+        day = self.link / "2026/12/17"
+        day.mkdir(parents=True)
+
+        def rollout(minute, own="", **header):
+            path = day / f"rollout-2026-12-17T17-{minute}-00-main{own}.jsonl"
+            path.write_text(json.dumps({"type": "session_meta", "payload": {
+                "id": "main", "cwd": str(self.root), "thread_source": "user", **header}}) + "\n")
+            os.utime(path, (minute, minute))
+            return path
+
+        def found():
+            seen = target("acme", "main")
+            return seen and seen.rollout
+
+        def started(path, **fields):
+            with codex._locked_receipt(receipt) as launch:
+                launch["event"] = self.event | {"transcript_path": str(path), **fields}
+
+        first, receipt = rollout(10), self.receipt
+        started(first)
+        self.assertEqual(found(), first.resolve())
+        edited = rollout(11, "_edit")
+        self.assertEqual(found(), edited.resolve())     # edited since the seat's start
+
+        config.update_session("acme", conversation="main", id_source=codex.SOURCE,
+                              transcript=str(first.resolve()))
+        receipt = codex.prepare("acme", self.root, "main")
+        launch = json.loads(receipt.read_text())["launch"]
+        self.connection.write_text(json.dumps({"socket": self.sock, "launch": launch}))
+        codex.capture(receipt, self.event | {"source": "resume", "transcript_path": str(edited)})
+        self.assertEqual(found(), edited.resolve())     # reopened: its start names that one
+        self.assertEqual(config.session_record("acme")["transcript"], str(first.resolve()))
+        self.assertEqual((again := rollout(12, "_again")) and found(), again.resolve())
+        for header in ({"id": "other"}, {"thread_source": "subagent"}, {"cwd": "/other"}):
+            rollout(13, "_not", **header)
+            self.assertIsNone(found(), header)
+
     def test_result_route(self):
         def route(name="codex"):
             return harness.load(name).queues_on(config.session_record("acme"))
