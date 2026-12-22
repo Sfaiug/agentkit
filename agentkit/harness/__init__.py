@@ -966,9 +966,10 @@ class Harness:
         return hook(record, cwd, conversation, after) if hook else []
 
     def read_by(self, record, cwd, conversation):
-        """The names of the one file that conversation's messages and answers are read from, in
-        the order its readers try them (`entries`), none where it has no file yet.  None where
-        its harness keeps it in no file of its own, as in a database, or names none."""
+        """The names of the file that conversation's messages and answers are read from, in the
+        order its readers try them (`entries`), or of its files, oldest first, where its harness
+        goes on in another; none where it has no file yet.  None where its harness keeps it in
+        no file of its own, as in a database, or names none."""
         hook = self._hook("read_by")
         if not hook:
             return None
