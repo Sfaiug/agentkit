@@ -1,7 +1,8 @@
 """Every harness reads a seat's conversation back from its own store as plain turns: what the
 user side typed and the model's visible answers, oldest first.  Each fixture is that harness's
 own store format with invented content -- a tool call, its result and a thinking block among
-the turns -- placed where the harness keeps it under a temporary HOME."""
+the turns -- placed where the harness keeps it under a temporary HOME.  Left, that store is where
+a model taking the seat over is told its commands and their output are."""
 
 from contextlib import closing
 import json
@@ -18,7 +19,7 @@ from urllib.parse import quote
 REPO = Path(__file__).resolve().parents[1]
 FIXTURES = REPO / "tests" / "fixtures"
 sys.path.insert(0, str(REPO))
-from agentkit import config, harness
+from agentkit import config, harness, notify
 from agentkit.harness import claude
 
 SAID = [{"who": "user", "text": "Rename the acme report to fix-api."},
@@ -52,7 +53,8 @@ class Said(unittest.TestCase):
 
     def test_each_harness_gives_the_turns_and_nothing_else(self):
         token = "0" * 32
-        rollout = self.home / ".codex/sessions/2026/10/20/rollout-acme.jsonl"
+        rollout = self.home / ".codex/sessions/2026/10/20/rollout-2026-10-20T10-00-00-thread.jsonl"
+        later = rollout.with_name("rollout-2026-10-20T11-00-00-thread_1.jsonl")
         stores = {
             "claude": ("said-claude.jsonl", {"cwd": CWD, "account": "default"}, "c0ffee",
                        claude.transcript_path({"cwd": CWD}, "c0ffee")),
@@ -78,6 +80,14 @@ class Said(unittest.TestCase):
                                  [] if name == "claude" else None, "before its store is")
                 self.place(fixture, path)
                 self.assertEqual(plugin.said(record, CWD, conversation), SAID)
+                if name == "codex":      # it goes on there once the owner edits a message
+                    later.write_text(json.dumps({"type": "session_meta",
+                                                 "payload": {"id": conversation}}) + "\n")
+                plugin.keep({"cwd": CWD}, CWD, conversation)     # a second name, of the same file
+                self.assertEqual(
+                    plugin.raw(notify.left({"cwd": CWD, **record}, name, conversation)[-1]),
+                    {"codex": [str(rollout), str(later)],
+                     "opencode": [f"{path} (session {conversation})"]}.get(name, [str(path)]))
 
 
 if __name__ == "__main__":

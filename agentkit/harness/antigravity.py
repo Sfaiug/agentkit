@@ -581,6 +581,11 @@ def store(conversation):
     return conversation_stores()[0]["root"] / f"{conversation}.db"
 
 
+def transcript(record, cwd, conversation):
+    path = store(conversation)
+    return str(path) if path and path.is_file() else None
+
+
 def words(kind, payload):
     """The words a step of that kind keeps in its payload, or ''."""
     _who, step, text = WORDS[kind]

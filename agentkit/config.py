@@ -3602,7 +3602,7 @@ def seat_rulebook(session, new=None):
     instruction to name itself; and, last, where the conversations it moved from are
     (`orch.handover`).  Each as its record says, or `new` -- a new or moved seat's record, which it
     is saved as once it opens (`orch.create`): one under its name is then the seat's before it."""
-    from . import gitcall     # here, not at the top: gitcall imports this module
+    from . import gitcall, harness     # here, not at the top: each imports this module
     with look.one_look():     # its project and its builders as one read of its record found them
         record = session_records().get(session, {}) if new is None else new
         repo = record.get("repo")
@@ -3623,8 +3623,8 @@ def seat_rulebook(session, new=None):
     if handed and handed.is_file():
         # where, not what: a harness may take its rulebook as one argument, which Linux caps
         # at 128 KiB, and a conversation has no such bound
-        raw = [was["transcript"] for was in record.get("left", ())
-               if was.get("transcript") and Path(was["transcript"]).is_file()]
+        raw = [name for was in record.get("left", ())
+               for name in harness.load(was["harness"]).raw(was)]
         body = (f"{body.rstrip()}\n\n# Where this seat's work stands\n\nThis seat moved to you "
                 "from another model under the same name. Its runs go on and report to you (`ak "
                 "run status`), and its plan is `ak plan`. What was said, oldest first, is in "
