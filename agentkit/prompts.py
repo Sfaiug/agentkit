@@ -515,9 +515,11 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None):
         head, branch, before = gitcall.checkout_state(lp.wt, short=True, inventory=gitcall.probe_paths)
         paths = changed_test_paths(lp, tests_from) if tests_from else []
         gitcall.save_probe_checkout(lp, head, branch, before, f"proof on {revision}")
+    prepared = False
     try:
         if not lp.scratch:
-            gitcall.reset_checkout(lp.wt, head, before, inventory=gitcall.probe_paths)
+            gitcall.reset_checkout(lp.wt, head, before, check=True, inventory=gitcall.probe_paths)
+            prepared = True
             gitcall.git(lp.wt, "checkout", "--quiet", "--detach", revision)
             if paths:
                 # git refuses the whole restore for a path that matches nothing in the index nor
@@ -560,7 +562,7 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None):
         try:
             worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log)
         finally:
-            if not lp.scratch:
+            if prepared:
                 gitcall.restore_probe_checkout(lp, inventory=gitcall.probe_paths)
 
 
