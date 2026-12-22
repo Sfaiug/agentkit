@@ -53,7 +53,7 @@ from urllib.parse import urlsplit
 from . import (aside_editor, box, browser, change_rules, command_help, config, front, gitcall,
                hand_back, handback, history, host, lease, login_refusals, logins, look,
                machine_turn, notify, orch, owner, parsed, pause, questions, release_history,
-               seat_pass, seat_tokens, staffing,
+               seat_pass, seat_switch, seat_tokens, staffing,
                standby, statusbar, step_down, transitions, turns, update, usage, versions, warm, worker)
 from . import record as run_record
 from . import terminal as terminal_mod
@@ -11556,6 +11556,7 @@ def local_passes(state, dry_run, log):
         ("seat revival", lambda: revive_seats(config.load(), log), False),
         # A client's hook that was lost, or a weight systemd reset, heals here.
         ("seat weights", front.once, False),
+        ("seat order", seat_switch.keep, False),
         ("git housekeeping", lambda: gc.git_housekeeping(log), False),
         # Expensive collection runs detached; malformed retention metadata cannot stop a tick.
         ("collection", lambda: gc.schedule_gc(log), False),

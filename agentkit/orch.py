@@ -2410,7 +2410,7 @@ def hook_options():
     only when no window option is set, without applying cached manual dimensions), or setting its
     explicit value back so policies like `smallest` are preserved.
     """
-    from . import seat_switch, watch   # here, not at the top: both import this module
+    from . import watch   # here, not at the top: watch imports this module
     ak = shlex.join([sys.executable, str(versions.live() / "bin" / "ak"), "orch"])
     log = shlex.quote(str(watch.log_path()))
     width, height = SEAT_SIZE.split("x")
@@ -2459,8 +2459,7 @@ def hook_options():
     return {"pane-died": job("ended #{q:session_name} #{pane_dead_time}"),
             "remain-on-exit-format": WAY_BACK,
             "client-attached": front,
-            "client-detached": f"{seat_switch.detach_cleanup()} ; {left}",
-            "client-session-changed": left,
+            **dict.fromkeys(("client-detached", "client-session-changed"), left),
             **dict.fromkeys(("session-created", "session-closed", "session-renamed"), moved)}
 
 
@@ -6272,8 +6271,9 @@ def main(argv):
     if argv[:1] == ["ended"]:
         return cmd_ended(argv[1:])
     if argv[:1] == ["front"]:
-        from . import front   # here, not at the top: front imports this module
+        from . import front, seat_switch   # here, not at the top: both import this module
         front.once()
+        seat_switch.keep()
         return 0
     if argv[:1] == ["rename"]:
         return cmd_rename(argv[1:])
