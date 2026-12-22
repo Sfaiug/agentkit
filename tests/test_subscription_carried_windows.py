@@ -8,6 +8,20 @@ from agentkit import usage
 
 
 class CarriedWindows(SubscriptionProbe):
+    def test_spent_session_keeps_its_age_through_another_probe(self):
+        week = self.ask([self.meter("weekly_all", 90)], NOW)
+        at = NOW + 900
+        spent = self.ask([self.meter("session", 100, SESSION)], at)
+        merged = self.roundtrip(usage._kept(week, spent, at))
+        later = at + 900
+        session = [self.meter("session", 20, SESSION)]
+        for probe in (self.ask([], later, error="HTTP 429"),
+                      self.ask([self.meter("weekly_all", 100)], later)):
+            with self.subTest(error=probe["error"]):
+                self.roundtrip(usage._kept(merged, probe, later))
+                self.assertFalse(usage.record_turn_meters(self.cfg, "acme", session, now=at - 10))
+                self.assertTrue(usage.record_turn_meters(self.cfg, "acme", session, now=at + 10))
+
     def test_session_after_probe(self):
         week = self.meter("weekly_all", 90)
         for meters, reply in (([], {"error": "HTTP 429"}), ([], {"credits": 42}),
