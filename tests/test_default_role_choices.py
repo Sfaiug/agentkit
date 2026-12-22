@@ -1,6 +1,7 @@
 """[defaults]' effort choices are checked against the marks new seats take and each model's
 kept listing, in real config files under a throwaway HOME. Offline."""
 
+import copy
 import json
 import tomllib
 import unittest
@@ -8,7 +9,7 @@ from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import config, menu
-from agentkit.role_choices import FIELD, marked, set_choices
+from agentkit.role_choices import FIELD, REMOVED, marked, set_choices
 
 A, B = {"a": ["high", "xhigh"]}, {"b": ["balanced", "deep"]}
 
@@ -37,6 +38,9 @@ class ChoiceFiles(Sandbox):
     def reopened(self, role=None):
         cfg = config.load()
         return cfg if role is None else marked(cfg, cfg["defaults"], role)
+
+    def marked_everywhere(self):
+        return {role: self.reopened(role) for role in config.ROLE_EFFORTS}
 
     def refused(self, operation, *args, message=FIELD):
         before = self.path.read_bytes() if self.path.exists() else None
@@ -195,6 +199,97 @@ class DefaultRoleChoices(ChoiceFiles):
         self.assertEqual(restored["models"]["a"], entry)
         self.assertEqual(restored["defaults"][FIELD], {"executor": A})
         self.assertEqual(restored["defaults"]["workers"], ["b"])
+
+    def test_removed_alias(self):
+        both, left = {role: A | B for role in config.ROLE_EFFORTS}, dict.fromkeys(config.ROLE_EFFORTS, A)
+        kept = config._kept("echo") / f"{config.DEFAULT_ACCOUNT}.json"
+        listing = json.loads(kept.read_text())["models"]    # the replacement offers b's words and more
+        kept.write_text(json.dumps({"models": [*listing, {"id": "acme-new", "efforts": [*B["b"], "max"]}]}))
+        models = {**self.cfg["models"], "b": {**self.cfg["models"]["b"], "provider": "bolt"}}
+        models["c"] = {**models["b"], "model": "acme-c"}
+        original = {"providers": {"acme": {}, "bolt": {}}, "models": models, "custom": {"held": [1]}}
+        other = {**models["b"], "model": "acme-new"}
+
+        def removed(remove=config.remove_model, name="b", choices=both):
+            self.write({**self.marks, "reviewers": ["a", "b"], FIELD: choices}, **original)
+            config.save(remove(config.load(), name))
+            config.save({**config.load(), "max_runs": 3})   # b stays absent over a settings save
+            self.assertEqual(self.marked_everywhere(), left)
+            return config.load()
+
+        def adding(cfg, entry, name="b"):
+            return {**cfg, "providers": original["providers"], "models": {**cfg["models"], name: entry}}
+
+        for entry in (other, {**models["b"], "harness": "other"}, {**models["b"], "provider": "acme"}):
+            with self.subTest(entry=entry), patch.object(config, "efforts", return_value=[*B["b"], "max"]):
+                gap = removed()
+                new = adding(gap, entry)
+                config.save(new)
+                for _ in range(2):
+                    self.assertEqual(self.marked_everywhere(), left)
+                    stored = tomllib.loads(self.path.read_text())
+                    self.assertEqual((stored["defaults"][FIELD], stored["custom"]), (left, {"held": [1]}))
+                    self.assertNotIn(REMOVED, stored["defaults"])
+                    config.save({**config.load(), "max_runs": 4})
+                # selected on a page still holding what it read while b was absent
+                config.save(new, {**gap["defaults"], "workers": ["a", "b"], "reviewers": ["a", "b"]})
+                picked = {**A, "b": ["high"]}   # its own effort
+                self.assertEqual(self.marked_everywhere(), {**left, "executor": picked, "reviewer": picked})
+
+        # one config page removes b, takes another in and marks it
+        self.write({**self.marks, "reviewers": ["a", "b"], FIELD: both}, **original)
+        cfg = config.load()
+        with patch.object(menu, "_saving", side_effect=lambda work, _doing: work()):
+            for edit in (lambda: config.remove_model(cfg, "b"), lambda: cfg["models"].update(b=other)):
+                before = copy.deepcopy(cfg)
+                edit()
+                self.assertEqual(menu._saved(cfg, cfg, before), "")
+            self.assertEqual(menu.defaults_mark(cfg, cfg["defaults"], "b", 1), "")
+        self.assertEqual(self.marked_everywhere(), {**left, "executor": {**A, "b": ["high"]}})
+
+        for wrote in (lambda cfg: self.path.write_text(config.dump(cfg)), config.save):  # by hand, or saved
+            wrote(adding(removed(), other))
+            self.assertEqual(self.marked_everywhere(), left)
+            removed()
+            wrote(adding(config.load(), models["b"]))       # the same model returns
+            config.save({**config.load(), "max_runs": 5})
+            defaults = config.load()["defaults"]
+            self.assertEqual(defaults[FIELD], both)
+            self.assertNotIn(REMOVED, defaults)
+
+        # b returning must still offer its words, and while its entry is half written they wait
+        gap, listed = removed(), kept.read_text()
+        kept.write_text(listed.replace(', "deep"', "", 1))
+        self.refused(config.save, adding(gap, models["b"]), message="unknown effort 'deep'")
+        kept.write_text(listed)
+        for missing in ("effort", "model"):
+            for entry, expected in ((models["b"], both), (other, left)):
+                with self.subTest(missing=missing, entry=entry):
+                    half = {key: value for key, value in entry.items() if key != missing}
+                    self.path.write_text(config.dump(adding(removed(), half)))
+                    config.save({**config.load(), "max_runs": 5})
+                    config.save(adding(config.load(), entry))
+                    defaults = config.load()["defaults"]
+                    self.assertEqual((defaults[FIELD], REMOVED in defaults), (expected, False))
+
+        gap = removed()     # choices made for the replacement as it is added are its own
+        chosen = {**both, "executor": {**A, "b": ["max"]}}
+        config.save(adding(gap, other), {**gap["defaults"], "workers": ["a", "b"], FIELD: chosen})
+        self.assertEqual(config.load()["defaults"][FIELD], {**left, "executor": {**A, "b": ["max"]}})
+
+        # one provider takes both names: only the one another model takes loses its choices
+        gap = removed(config.remove_provider, "bolt", {**both, "orchestrator": {**A, **B, "c": ["high"]}})
+        self.assertEqual(gap["defaults"][REMOVED].keys(), {"b", "c"})
+        config.save(adding(gap, other))
+        self.assertEqual(config.load()["defaults"][REMOVED].keys(), {"c"})
+        config.save(adding(config.load(), models["c"], "c"))
+        self.assertEqual(config.load()["defaults"][FIELD], {**left, "orchestrator": {**A, "c": ["high"]}})
+
+        # an unticked configured model keeps its choices with nothing beside them
+        self.write({**self.marks, "workers": ["a"], FIELD: {"executor": A | B}}, **original)
+        config.save({**config.load(), "max_runs": 6})
+        stored = tomllib.loads(self.path.read_text())["defaults"]
+        self.assertEqual((stored[FIELD], REMOVED in stored), ({"executor": A | B}, False))
 
     def test_settings_save_leaves_an_unresolvable_model_and_its_choices_alone(self):
         models = self.cfg["models"]

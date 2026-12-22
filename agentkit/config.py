@@ -768,8 +768,9 @@ def load():
 
 
 def _stored_defaults(source, fallback=None):
-    """`source`'s [defaults] as written, else its legacy tiers as seats take them: the first of
-    A orchestrating for B without it, kept to the models `source` itself offers (_effective).
+    """`source`'s [defaults] as written, less a replaced model's choices (role_choices.settled),
+    else its legacy tiers as seats take them: the first of A orchestrating for B without it, kept
+    to the models `source` itself offers (_effective).
     Those names are the ones a save writes, so a model reinstalled later does not return.  Each
     role is resolved alone: one _effective refuses stays as written, for load and save to refuse
     until an edit replaces it, and never holds back the other's."""
@@ -784,7 +785,7 @@ def _stored_defaults(source, fallback=None):
                         defaults[key] = _effective({key: defaults[key]}, offered(source),
                                                    "[defaults]")[key]
             return defaults
-    return source.get("defaults", fallback)
+    return role_choices.settled(source, source.get("defaults", fallback))
 
 
 def _load(check_defaults=True):
@@ -1596,6 +1597,7 @@ def save(cfg, defaults=None):
         if defaults is None:
             defaults = cfg.get("defaults") if held is None else held
         elif isinstance(defaults, dict):
+            defaults = role_choices.settled(before or {}, defaults)     # as read before a name was taken
             choices_only = defaults.keys() == {field}
             if choices_only:
                 explicit = defaults[field]

@@ -15,7 +15,7 @@ NAME, CONVERSATION = seats.NAME, seats.CONVERSATION
 
 
 class RemovedLoginMoveRetry(unittest.TestCase):
-    def _removed_seat(self, *, wait=None):
+    def _removed_seat(self, *, wait=None, history=False):
         case = quiet.RemovedSubscription("test_only_listed_login_is_spent")
         self.addCleanup(case.doCleanups)
         case.setUp()
@@ -25,9 +25,10 @@ class RemovedLoginMoveRetry(unittest.TestCase):
         if wait is not None:
             watch.seat_write(NAME, usage_wait=dict(wait))
         transcript = claude.transcript_path({"cwd": str(seat.root)}, CONVERSATION)
-        transcript.unlink()
-        self.assertFalse(orch.opened("claude", seat.root, CONVERSATION, "second"))
-        self.assertFalse(orch.opened("claude", seat.root, CONVERSATION, "default"))
+        if not history:
+            transcript.unlink()
+            self.assertFalse(orch.opened("claude", seat.root, CONVERSATION, "second"))
+            self.assertFalse(orch.opened("claude", seat.root, CONVERSATION, "default"))
         return seat, transcript
 
     def test_interrupted_turn_waits_for_history_and_resumes_once_restored(self):
@@ -103,6 +104,93 @@ class RemovedLoginMoveRetry(unittest.TestCase):
         self.assertEqual(len(seat.commands), 1)
         self.assertEqual(seat.commands[0][seat.commands[0].index("--session-id") + 1], CONVERSATION)
         self.assertEqual(config.session_record(NAME)["account"], "default")
+
+    def test_pre_still_reopen_errors_preserve_removed_login_wait_and_resume_once_cleared(self):
+        for exc in (config.Error("store unavailable"), OSError("disk full")):
+            with self.subTest(error=type(exc).__name__):
+                wait = {"since": 1_799_999_980, "reason": "usage", "continue": True,
+                        "until": 1_800_000_120}
+                seat, _ = self._removed_seat(wait=wait, history=True)
+                watch.seat_write(NAME, state="at_prompt", usage_wait=dict(wait))
+                with patch.object(orch, "command", side_effect=exc):
+                    seat.tick()
+                self.assertEqual(watch.seat_read(NAME)["usage_wait"], wait)
+                self.assertEqual(seat.commands, [])
+                self.assertEqual(config.session_record(NAME)["account"], "second")
+                self.assertTrue(any(f"anthropic account reopen failed: {exc}" in line
+                                    for line in seat.logs))
+
+                seat.tick()
+                seat.tick()
+                self.assertEqual(len(seat.commands), 1)
+                cmd = seat.commands[0]
+                self.assertEqual(cmd[cmd.index("--resume") + 1], CONVERSATION)
+                self.assertEqual(config.session_record(NAME)["account"], "default")
+                self.assertEqual(config.session_record(NAME)["home_account"], "default")
+                self.assertIsNone(watch.seat_read(NAME).get("usage_wait"))
+
+    def test_pre_still_reopen_error_keeps_newer_wait_written_during_preparation(self):
+        wait = {"since": 1_799_999_980, "reason": "usage", "continue": True,
+                "until": 1_800_000_120}
+        newer = {"since": 1_799_999_995, "reason": "newer usage wait", "continue": True,
+                 "until": 1_800_000_300}
+        seat, _ = self._removed_seat(wait=wait, history=True)
+        watch.seat_write(NAME, state="at_prompt", usage_wait=dict(wait))
+
+        def fail(*_args, **_kwargs):
+            watch.seat_write(NAME, usage_wait=dict(newer))
+            raise config.Error("store unavailable")
+
+        with patch.object(orch, "command", side_effect=fail):
+            seat.tick()
+        self.assertEqual(watch.seat_read(NAME)["usage_wait"], newer)
+        self.assertEqual(seat.commands, [])
+        self.assertTrue(any("anthropic account reopen failed: store unavailable" in line
+                            for line in seat.logs))
+
+        seat.tick()
+        seat.tick()
+        self.assertEqual(len(seat.commands), 1)
+        self.assertEqual(seat.commands[0][seat.commands[0].index("--resume") + 1], CONVERSATION)
+        self.assertEqual(config.session_record(NAME)["account"], "default")
+        self.assertIsNone(watch.seat_read(NAME).get("usage_wait"))
+
+    def test_refused_respawn_after_still_records_ordinary_reopen_error(self):
+        wait = {"since": 1_799_999_980, "reason": "usage", "continue": True,
+                "until": 1_800_000_120}
+        seat, _ = self._removed_seat(wait=wait, history=True)
+        watch.seat_write(NAME, state="at_prompt", usage_wait=dict(wait))
+
+        def refused_tmux(*args, **kwargs):
+            if "respawn-pane" in args:
+                return 1, "respawn refused"
+            return seat.tmux(*args, **kwargs)
+
+        with patch.object(orch, "tmux_out", side_effect=refused_tmux), \
+                patch.object(watch, "nothing_to_lose", wraps=watch.nothing_to_lose) as checked:
+            seat.tick()
+        self.assertTrue(checked.called)
+        self.assertEqual(seat.commands, [])
+        expected = f"anthropic account reopen failed: cannot resume the session {NAME}: respawn refused"
+        self.assertEqual(watch.seat_read(NAME)["usage_wait"],
+                         {"since": wait["since"], "continue": True, "reason": expected})
+        self.assertTrue(any(expected in line for line in seat.logs))
+
+    def test_listed_login_reopen_error_before_still_keeps_ordinary_error_wait(self):
+        wait = {"since": 1_799_999_980, "reason": "usage", "continue": True,
+                "until": 1_800_000_120}
+        seat, _ = self._removed_seat(wait=wait, history=True)
+        watch.seat_write(NAME, state="at_prompt", usage_wait=dict(wait))
+        seat.cfg["providers"]["anthropic"]["accounts"] = ["default", "second"]
+        config.save(seat.cfg)
+        seat.meters(30, 100)
+        with patch.object(orch, "command", side_effect=config.Error("store unavailable")):
+            seat.tick()
+        expected = "anthropic account reopen failed: store unavailable"
+        self.assertEqual(watch.seat_read(NAME)["usage_wait"],
+                         {"since": wait["since"], "continue": True, "reason": expected})
+        self.assertEqual(seat.commands, [])
+        self.assertTrue(any(expected in line for line in seat.logs))
 
 
 if __name__ == "__main__":
