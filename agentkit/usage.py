@@ -43,7 +43,7 @@ from pathlib import Path
 
 from . import (cap_share, command_help, config, gitcall, history, logins, money,
                staffing, terminal, turns, usage_probe, usage_turn, worker)
-from .harness import limited, load as harness_plugin
+from .harness import UNPAID, limited, load as harness_plugin, says
 
 CACHE_TTL = 300
 # A usage endpoint has a rate limit of its own, and everything here wants the same answer: the
@@ -1424,6 +1424,12 @@ def _dated_reset(meters, words, now):
 
 def _refusal_mark(cfg, provider, prov, until, model, words, now):
     """The refusal mark `mark_exhausted` books on reading `prov` for a failed turn of `model`."""
+    # A subscription that ended or is unpaid runs no model, and what it had left is gone until a
+    # reading says otherwise.  The owner, 14 Dec 2026: "it is still showing as that it has some
+    # usage left, even though it doesn't".
+    ended = any(says(words or "", word) for word in UNPAID)
+    if ended:
+        prov, model = {**prov, "meters": []}, None
     meters = [meter for meter in prov.get("meters") or []
               if isinstance(meter, dict) and isinstance(meter.get("name"), str)]
     said = _number(until) is not None and until > now
@@ -1463,6 +1469,7 @@ def _refusal_mark(cfg, provider, prov, until, model, words, now):
     return {"exhausted_until": float(until),
             "exhausted_at": float(now), "exhausted_ends": ends,
             "exhausted_used": levels, "exhausted_by": by,
+            **({"meters": [], "credits": None} if ended else {}),
             "exhausted_meters": named if (scoped or model) else None,
             **({"exhausted_model": model} if model and not named else {})}
 

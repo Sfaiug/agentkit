@@ -60,10 +60,13 @@ UPDATE = {"version": None, "upgrade": None, "revert": None, "latest": None, "env
 # and None where the manifest names none, which is the host's usual minute.
 USAGE = {"capture": False, "strips_timestamp": False, "reset": False, "none": False,
          "probe_every": None}
+# A subscription that has ended or is unpaid, as a harness or its provider types it.  Never in the
+# words shown: Claude Code reworded them (2.1.352, 17 Dec 2026), and its seats stood where they were.
+UNPAID = ("billing_error", "oauth_not_allowed_for_organization")
 # `[stall]`: the words no one harness owns, read for every harness beside its manifest's own:
 # HTTP's, the shell's, a command line's, a login's and a model name's, which any harness may
 # pass on.  An outage's status code counts only beside HTTP, a status or an API error.
-STALL = {"quotas": ("402", "billing_error", "payment required"),
+STALL = {"quotas": ("402", *UNPAID, "payment required"),
          "refusals": ("API Error", "529", "unexpected status"),
          "outages": ("overloaded", "at capacity", "Internal server error", "Bad Gateway",
                      "Gateway Timeout", "Service unavailable", "The service is busy",
