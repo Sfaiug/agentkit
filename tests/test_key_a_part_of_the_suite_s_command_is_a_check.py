@@ -49,7 +49,7 @@ class PartOfSuiteIsACheckInPlan(unittest.TestCase):
     def test_plan_add_accepts_a_part_of_the_suite_and_refuses_the_declared_line(self):
         for label, suite, focused, extra in CASES:
             with self.subTest(case=label):
-                with Home() as home:
+                with Home(outside_tmp=True) as home:
                     rig = Rig(home, "acme", files={
                         "AGENTS.md": f"---\ntests: {suite}\nhealth: none\nusers: none\n---\n",
                         **extra,

@@ -44,7 +44,7 @@ def line(**entry):     # a conversation's line written now
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class AHandoverEndsOnWhatItsOwnerSaid(unittest.TestCase):
     def setUp(self):
-        self.home = home = Home()
+        self.home = home = Home(outside_tmp=True)
         self.addCleanup(home.close)
         grok = fakeadapter.install(home, claude="pass", grokbuild="pass")["grokbuild"]
         screen = home.write("grok.txt", (FIXTURES / "grok-prompt-pane.txt").read_text())

@@ -21,7 +21,7 @@ class SeatLaunch(unittest.TestCase):
     planned = (API,)
 
     def setUp(self):
-        self.home = Home()
+        self.home = Home(outside_tmp=True)
         self.addCleanup(self.home.close)
         self.rig = Rig(self.home, "acme")
         akconfig.write(self.home, ["opus", "astra"], workers=["opus"], reviewers=["astra"])

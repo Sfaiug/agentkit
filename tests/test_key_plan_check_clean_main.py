@@ -32,7 +32,7 @@ class PlanHome(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.home = Home()
+        cls.home = Home(outside_tmp=True)
         cls.addClassCleanup(cls.home.close)
 
     @classmethod

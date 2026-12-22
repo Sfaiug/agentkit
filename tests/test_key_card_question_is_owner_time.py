@@ -50,7 +50,7 @@ def card(*asked, answered=False):
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class CardQuestionIsOwnerTime(unittest.TestCase):
     def setUp(self):
-        self.home = Home()
+        self.home = Home(outside_tmp=True)
         self.addCleanup(self.home.close)
         self.hooks = hookdrive.Hooks(self.home)
 

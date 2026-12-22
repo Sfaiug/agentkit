@@ -32,7 +32,7 @@ RAN = 'touch "$HOME/ran"; '
 class PlanAddRefusals(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.home = Home()
+        cls.home = Home(outside_tmp=True)
         cls.addClassCleanup(cls.home.close)
         cls.rig = Rig(cls.home, "acme", files={"done.txt": "done\n",
                                               "tests/test_parser.py": "import sys; sys.exit(1)\n"})

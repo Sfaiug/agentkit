@@ -43,7 +43,7 @@ def made(name):
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class EndingWaitsForNoVerification(unittest.TestCase):
     def setUp(self):
-        self.home = Home()
+        self.home = Home(outside_tmp=True)
         self.addCleanup(self.home.close)
         self.rig = Rig(self.home, "app")
         GitHub(self.home).grant(self.rig.slug, "WRITE")

@@ -24,7 +24,7 @@ RUNS = {part: f"20261104-0900-acme-{part}" for part in ("api", "web")}
 @unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
 class MergeWakesOnlyWhenOwed(unittest.TestCase):
     def case(self, part, passes, model, linked=True):
-        home = Home()
+        home = Home(outside_tmp=True)
         self.addCleanup(home.close)
         akconfig.write(home, ["opus", "astra", "grok"])
         fakeadapter.install(home, claude="pass", codex="pass", grokbuild="pass")

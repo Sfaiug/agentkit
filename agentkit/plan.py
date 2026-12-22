@@ -15,8 +15,10 @@ file the menu's bar counts, and a line names its outcome, its check, the project
     - [ ] each session sees its project · check: `python3 tests/test_x.py` · agentkit · written 2026-10-02 12:40 on 0123456789ab
 """
 
+import codecs
 import fcntl
 import json
+import marshal
 import os
 import re
 import shutil
@@ -32,7 +34,7 @@ from contextlib import ExitStack, contextmanager
 from functools import cache
 from pathlib import Path
 
-from . import box, command_help, config, gitcall, guard, history, look, parsed, task, terminal
+from . import box, command_help, config, gitcall, guard, history, look, parsed, retention, task, terminal
 
 CHECK_LIMIT = 600    # an unfinished check proves nothing
 # an eye line, from before every line had a check, reads done: how a change looks is the
@@ -427,12 +429,20 @@ def default_branch(repo):
 # after starting Bash can supply one. Keep the environment out of both launchers
 # (even Python startup can add LC_CTYPE).
 _CHECK = r"""
+import marshal
 import os
 import subprocess
 import sys
 
-entries = sys.stdin.buffer.read().split(b"\0")
-env = dict(entry.split(b"=", 1) for entry in entries if entry)
+env, inputs = marshal.load(sys.stdin.buffer)
+for path, dev, ino in inputs:
+    try:
+        info = os.stat(path)
+    except OSError:
+        info = None
+    if not info or (info.st_dev, info.st_ino) != (dev, ino):
+        os.write(1, b"!" + path)
+        sys.exit(1)
 status = subprocess.call(sys.argv[2:], cwd=sys.argv[1], env=env, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 if status >= 0:
@@ -447,10 +457,98 @@ def _check_env(tree, env):
         if not key or b"=" in key or b"\0" in key or b"\0" in value or key in entries:
             raise config.Error("invalid environment for a plan check")
         entries[key] = value
+    entries.update(dict.fromkeys((b"TMPDIR", b"TMP", b"TEMP"), b"/tmp"))
     bin_dir = tree.parent / "node_modules" / ".bin"
     if bin_dir.is_dir():
         entries[b"PATH"] = entries.get(b"PATH", os.fsencode(os.defpath)) + b":" + os.fsencode(bin_dir)
-    return b"\0".join(key + b"=" + value for key, value in entries.items())
+    return entries
+
+
+def _alternate(name):
+    if name.startswith(b'"'):
+        if not re.fullmatch(rb'"(?:[^"\\]|\\(?:[abtnvfr"\\]|[0-3][0-7]{2}))*"', name):
+            raise config.Error("invalid quoted Git alternate")
+        name = codecs.escape_decode(name[1:-1])[0]
+    return os.fsdecode(name)
+
+
+def _keep_git(tree, directory):
+    own = retention.git_directory(tree, follow_links=True, resolve=directory)
+    directory(own)
+    common = retention.shared_directory(own, resolve=directory)
+    pending = [common / "objects"]
+    seen = set()
+    while pending:
+        objects = directory(pending.pop())
+        alternates = objects / "info/alternates"
+        if objects in seen or not os.path.lexists(alternates):
+            continue
+        seen.add(objects)
+        for line in retention.read_bytes(alternates).split(b"\n"):
+            if line and not line.startswith(b"#"):
+                store = objects / _alternate(line)
+                if os.path.isdir(store):
+                    pending.append(store)
+
+
+def _check_mounts(tree, entries):
+    roots = (Path("/tmp"), Path("/var/tmp"))
+    targets = {}
+
+    def keep(path, real):
+        if real in roots:
+            raise config.Error(f"cannot share {real} with a plan check")
+        targets[path] = targets[real] = real
+        return real
+
+    def directory(path):
+        return keep(path, retention.resolved_directory(path))
+
+    checkout = directory(tree)
+    if os.path.lexists(checkout / ".git"):
+        try:
+            _keep_git(checkout, directory)
+        except (ValueError, OSError) as exc:
+            raise config.Error(f"cannot read Git metadata for {checkout}: {exc}") from None
+    modules = tree.parent / "node_modules"
+    if modules.is_dir():
+        directory(modules)
+    if pwd := entries.get(b"PWD"):
+        logical = Path(os.fsdecode(pwd))
+        if logical.is_absolute() and logical.resolve() == checkout:
+            keep(logical, checkout)
+
+    # Check the same names inside the mounts before running Bash. Even when both
+    # ends of a link chain survive, losing a link can silently select another tool.
+    agent = checkout / os.fsdecode(entries.get(b"SSH_AUTH_SOCK", b""))
+    required = set(targets) | {checkout / ".git", agent}
+    for name in entries.get(b"PATH", b"").split(b":"):
+        required.add(checkout / os.fsdecode(name))
+    for name in entries.get(b"GIT_ALTERNATE_OBJECT_DIRECTORIES", b"").split(b":"):
+        required.add(checkout / _alternate(name))
+    for key in (b"BASH_ENV", b"GIT_INDEX_FILE", b"GIT_CONFIG", b"GIT_CONFIG_GLOBAL",
+                b"GIT_CONFIG_SYSTEM", b"GIT_DIR", b"GIT_COMMON_DIR", b"GIT_WORK_TREE",
+                b"GIT_OBJECT_DIRECTORY", b"GIT_EXEC_PATH", b"GIT_SHALLOW_FILE", b"GIT_GRAFT_FILE"):
+        if name := entries.get(key):
+            required.add(checkout / os.fsdecode(name))
+    inputs = []
+    for path in required:
+        try:
+            info = path.stat()
+        except OSError:
+            continue
+        if path == agent and stat.S_ISSOCK(info.st_mode):
+            keep(path, path.resolve(strict=True))
+        inputs.append((os.fsencode(path), info.st_dev, info.st_ino))
+
+    # Recreate just the names the tmpfs hides, never their containing directories.
+    args = [arg for root in roots for arg in ("--tmpfs", root)]
+    for path, real in targets.items():
+        if ".." in path.parts or not any(root in path.parents for root in roots):
+            continue
+        if targets.keys().isdisjoint(path.parents):
+            args.extend(["--bind" if path == real else "--symlink", real, path])
+    return args, inputs
 
 
 def _wait_check(proc):
@@ -479,13 +577,16 @@ def fails(tree, cmd, env):
         bwrap = box._ours("bwrap")
         if not bwrap or not sys.executable:
             raise config.Error("plan checks need bwrap and Python")
-        args = [bwrap, "--dev-bind", "/", "/", "--", sys.executable, "-I", "-S", "-c",
-                _CHECK, tree.absolute(), "bash", "-c", cmd]
+        cwd = tree.absolute()
+        entries = _check_env(cwd, env)
+        mounts, inputs = _check_mounts(cwd, entries)
+        args = [bwrap, "--dev-bind", "/", "/", *mounts, "--", sys.executable, "-I", "-S", "-c",
+                _CHECK, cwd, "bash", "-c", cmd]
         # A signal on the main thread could interrupt allocation before we own the fd.
         output = os.memfd_create("plan-verdict")
         files.callback(os.close, output)
         with os.fdopen(os.memfd_create("plan-env"), "w+b") as source:
-            source.write(_check_env(tree, env))
+            marshal.dump((entries, inputs), source)
             source.seek(0)
             proc = subprocess.Popen(args, cwd="/", env={}, stdin=source, stdout=output,
                                     stderr=subprocess.DEVNULL, start_new_session=True)
@@ -526,7 +627,9 @@ def fails(tree, cmd, env):
             try:
                 output = pool.submit(spawn).result()
                 status = _wait_check(proc)
-                verdict = os.pread(output, 2, 0)
+                verdict = os.pread(output, 4096, 0)
+                if verdict.startswith(b"!"):
+                    raise config.Error(f"private temporary storage would hide plan input {os.fsdecode(verdict[1:])}")
                 if status != 0 or verdict not in (b"P", b"F"):
                     raise config.Error("the plan check launcher did not return a valid result")
                 return verdict == b"F"

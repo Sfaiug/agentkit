@@ -56,7 +56,7 @@ def work(name):
 class SettledRuns(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.home = home = Home()
+        cls.home = home = Home(outside_tmp=True)
         cls.addClassCleanup(home.close)
         akconfig.write(home, ["opus", "astra"])
         cls.fakes = fakeadapter.install(home, claude="work", codex="pass")
