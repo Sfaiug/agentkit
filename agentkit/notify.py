@@ -143,11 +143,11 @@ def _secret(env_var, filename):
     if value:
         return value.strip()
     path = config.SECRETS / filename
-    if not path.exists():
-        return None
     try:
+        if not path.exists():
+            return None
         return path.read_text().strip() or None
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         if filename == "discord_webhook":
             raise config.Error("notify: cannot read the configured webhook") from None
         print(f"notify: cannot read {path} ({exc})", file=sys.stderr)
@@ -170,15 +170,12 @@ def diverted(line):
     A test aiming at the owner's webhook is the failure rule 6 is about, so it may not be a
     warning nobody reads: `$AK_NOTIFY_SINK_LOG` is the file `tests/acceptance.sh` checks.
     """
-    print(f"notify: {line}", file=sys.stderr)
-    path = os.environ.get(SINK_LOG_ENV)
-    if not path:
-        return
-    try:
-        with open(path, "a") as fh:
+    # The acceptance gate needs the log even if stderr stalls.
+    if path := os.environ.get(SINK_LOG_ENV):
+        with suppress(OSError, ValueError), open(path, "a") as fh:
             fh.write(line + "\n")
-    except OSError:
-        pass
+    with suppress(OSError, ValueError):
+        print(f"notify: {line}", file=sys.stderr)
 
 
 def webhook(report=False):
@@ -191,15 +188,17 @@ def webhook(report=False):
     if marker is None:
         return _secret(WEBHOOK_ENV, "discord_webhook")
     target = marker if marker.startswith(("https://", "http://")) else "off"
-    if report:
-        try:
-            configured = _secret(WEBHOOK_ENV, "discord_webhook")
-        except config.Error:
-            configured = None
-        if configured and configured != target:
-            diverted(f"{SINK_ENV} is set; this notification went to the test sink and not to "
-                     "the configured webhook")
+    if report and (line := _diversion(target)):
+        diverted(line)
     return target
+
+
+def _diversion(target):
+    with suppress(config.Error):
+        configured = _secret(WEBHOOK_ENV, "discord_webhook")
+        if configured and configured != target:
+            return (f"{SINK_ENV} is set; this notification went to the test sink and not to "
+                    "the configured webhook")
 
 
 def _scrub(exc, url):
@@ -269,30 +268,44 @@ def _check_url(url):
 
 def post(payload, files, message, receipt=None):
     """POST; optionally collect a message id without putting the webhook secret in state."""
+    return _post(webhook(report=True), payload, message, receipt)
+
+
+def _post(url, payload, message, receipt, *, current=None, report=False):
+    """POST, leaving the receipt empty if the prepared request is vetoed."""
     result = receipt if receipt is not None else {}
-    url = webhook(report=True)
-    if not url or url.lower() == "off":
-        result["status"] = "disabled"
-        print(f"notify: no webhook configured; message: {message}", file=sys.stderr)
-        return 0
-    if not url.startswith(("https://", "http://")):
-        result.update(status="blocked", error="webhook is not an http(s) URL")
-        print("notify: the configured webhook is not an http(s) URL", file=sys.stderr)
+
+    def unsent(reason, error=None):
+        print(f"notify: {reason}", file=sys.stderr)
+        if current and not current():
+            return 0
+        if error is None:
+            result["status"] = "disabled"
+            return 0
+        result.update(status="blocked", error=error)
         return 1
+
+    if not url or url.lower() == "off":
+        return unsent(f"no webhook configured; message: {message}")
+    if not url.startswith(("https://", "http://")):
+        return unsent("the configured webhook is not an http(s) URL", "webhook is not an http(s) URL")
     try:
         _check_url(url)
         target = webhook_url(url) if receipt is not None else url
+        # Load the HTTP client only when a post goes out; short-lived commands pay none.
+        from http.client import HTTPException
+        import urllib.request
+        req = urllib.request.Request(target, data=json.dumps(payload).encode(),
+                                     headers={"Content-Type": "application/json", "User-Agent": UA})
     except ValueError as exc:
-        result.update(status="blocked", error=type(exc).__name__)
-        print(f"notify: webhook POST failed ({type(exc).__name__})", file=sys.stderr)
-        return 1
-    # Load the HTTP client only when a post goes out; short-lived commands pay none.
-    from http.client import HTTPException
-    import urllib.request
-    body, ctype = json.dumps(payload).encode(), "application/json"
+        return unsent(f"webhook POST failed ({type(exc).__name__})", type(exc).__name__)
+    # Capture the configuration before the call, but only report an attempted request.
+    diversion = _diversion(url) if report else None
+    if current and not current():
+        return 0
+    if diversion:
+        result["diversion"] = diversion
     try:
-        req = urllib.request.Request(target, data=body,
-                                     headers={"Content-Type": ctype, "User-Agent": UA})
         with urllib.request.urlopen(req, timeout=15) as resp:
             reply = resp.read()
         result["status"] = "delivered"
@@ -311,15 +324,18 @@ def post(payload, files, message, receipt=None):
                       error=f"HTTP {exc.code}")
         if exc.code == 429:
             result["retry_after"] = retry_after(exc)
-        print(f"notify: webhook POST failed (HTTP {exc.code})", file=sys.stderr)
-        return 1
     except (urllib.error.URLError, OSError, ValueError, HTTPException) as exc:
         # Exception text can contain tokens or query parameters even without the full URL.
         result.update(status="blocked" if isinstance(exc, ValueError) else "pending",
                       error=type(exc).__name__)
-        print(f"notify: webhook POST failed ({type(exc).__name__})", file=sys.stderr)
-        return 1
-    return 0
+    else:
+        return 0
+    line = f"notify: webhook POST failed ({result['error']})"
+    if current:
+        result["diagnostic"] = line
+    else:
+        print(line, file=sys.stderr)
+    return 1
 
 
 def _learn(mentions):
@@ -1164,6 +1180,16 @@ def _attempt(event, *, session=None, after=None):
     try:
         url = webhook() or ""
     except config.Error:
+        url = None
+
+    def current():
+        return _dropped(event, session, wait_only=True) is False
+
+    # Even a failed lookup can outlive the wait that authorized it.
+    guarded = event.get("wait_origin")
+    if guarded and not current():
+        return 0
+    if url is None:
         event.update(status="blocked", error="cannot read the configured webhook", next_attempt=None)
         event.pop("webhook", None)
         _write_event(event)
@@ -1190,7 +1216,27 @@ def _attempt(event, *, session=None, after=None):
     # A killed sender leaves a scheduled event, even if it dies inside urlopen.
     _write_event(event)
     receipt = {}
-    post(event["payload"], [], event["message"], receipt)
+    try:
+        if guarded:
+            _post(url, event["payload"], event["message"], receipt, current=current, report=testing)
+            if not receipt:
+                return 0
+        else:
+            post(event["payload"], [], event["message"], receipt)
+        _finish_attempt(event, receipt, delay, session, after)
+    finally:
+        # A stalled log must not delay the receipt, nor a failed save hide the attempt.
+        if line := receipt.get("diversion"):
+            diverted(line)
+    if line := receipt.get("diagnostic"):
+        print(line, file=sys.stderr)
+    if event["status"] == "pending":
+        print(f"notify: event {event['id']} queued; retry after {event['next_attempt']:.0f}",
+              file=sys.stderr)
+    return 1 if event["status"] == "blocked" else 0
+
+
+def _finish_attempt(event, receipt, delay, session, after):
     event["status"] = receipt["status"]
     paged_at = time.time() if event["status"] == "delivered" else None
     event["receipt"] = {k: receipt[k] for k in ("message_id", "webhook") if k in receipt}
@@ -1210,10 +1256,6 @@ def _attempt(event, *, session=None, after=None):
             after(history.owner_time, "paged", paged_at, session=session)
         else:
             history.owner_time("paged", paged_at, session=session)
-    if event["status"] == "pending":
-        print(f"notify: event {event['id']} queued; retry after {event['next_attempt']:.0f}",
-              file=sys.stderr)
-    return 1 if event["status"] == "blocked" else 0
 
 
 def _remember(event):

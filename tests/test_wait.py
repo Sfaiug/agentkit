@@ -67,10 +67,10 @@ class Wait(Sandbox):
         # Discord, faked: the title of every card it took, which `ak wait` never sends
         self.posts = []
 
-        def post(payload, files, message, receipt):
+        def post(url, payload, message, receipt, **_kw):
             self.posts.append(payload["content"])
             receipt.update(status="delivered", message_id=str(len(self.posts)), webhook="sink")
-        self.stack.enter_context(patch.object(notify, "post", side_effect=post))
+        self.stack.enter_context(patch.object(notify, "_post", side_effect=post))
         # the seat owes work, so a stop with nothing recorded is sent back
         config.plan_path(SEAT).write_text('- [ ] the parser parses · check: `false` · acme · written 2026-10-09 12:00\n')
 
