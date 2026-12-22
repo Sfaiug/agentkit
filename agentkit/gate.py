@@ -695,7 +695,11 @@ def claim_slot(state, limit, readings=None, launch=False):
     is_first = not slot_order(state)[0]
     if ahead is None:
         state["queued_at"] = time.time()    # it queues on play, and waits for a slot from then on
-        return _held(state, slot_line(running, ahead, limit), "paused")
+        state.pop("slot_waited", None)
+        state["slot_wait_reason"], state["slot_wait_kind"] = slot_line(running, ahead, limit), "paused"
+        return False
+    if state.get("slot_wait_kind") == "paused":
+        state.pop("slot_wait_kind", None)
     # A green delivery only merges a tree its line already checked: it spends no headroom a
     # gate guards, every member behind it in the line waits on it, and the queue's one admission
     # a poll has nothing to pace for it: 47 taking turns there held every other run back for half
@@ -950,7 +954,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
             if between is None or validate is not None:
                 bound = None
             # Admission clears the kind, so the receipt below reads this copy.
-            wait_kind = state.get("slot_wait_kind") or wait_kind
+            wait_kind = state.get("slot_wait_kind") or (None if wait_kind == "paused" else wait_kind)
             run_record.save_state(run_dir, state)
         if not announced:
             print(slot_note(state), flush=True)
@@ -960,7 +964,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
             if (between is not None and refusal == "count" and state.get("process_identity")
                     and behind_first(run_dir.name)):
                 pick_up(True)
-    if counted:
+    if counted and wait_kind != "paused":
         count_wait(run_dir.name, "slot", counted, kind=wait_kind or "")
     if state.get("slot_waited"):
         minutes = max(0, int((time.time() - state["queued_at"]) / 60))

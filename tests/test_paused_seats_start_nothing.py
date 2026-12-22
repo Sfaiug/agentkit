@@ -24,6 +24,38 @@ class PausedSeatsStartNothing(AdmissionFixture, unittest.TestCase):
         config.set_seat_paused("acme", False)
         self.assert_order(["started", "other", "fresh"])
 
+    def test_playing_a_paused_seat_counts_no_slot_wait_for_the_hold(self):
+        config.save_session(config.load(), "acme", "opus", ["opus"])
+        self.queued("fresh", 1, "acme", pid=os.getpid())
+        (config.RUNS / "fresh" / "log.txt").write_text("launch\n")
+        config.set_seat_paused("acme", True)
+        with patch.object(gate, "_sleep_poll",
+                          side_effect=lambda *_a: config.set_seat_paused("acme", False) and None), \
+                patch.object(history, "add_wait") as waited:
+            state = gate.wait_for_slot(config.RUNS / "fresh")
+        self.assertEqual(state["state"], "running")
+        self.assertFalse(waited.called)
+        self.assertEqual((config.RUNS / "fresh" / "log.txt").read_text(), "launch\n")
+
+    def test_renames_exceptions_and_missing_or_unreadable_records(self):
+        config.save_session(config.load(), "acme", "opus", ["opus"])
+        config.rename_session("acme", "build")
+        config.set_seat_paused("build", True)
+        self.queued("renamed", 1, "acme")
+        self.assertFalse(self.claim("renamed"))
+        self.assertIsNotNone(gate.seat_full("build", 1))
+        self.queued("first", 2, "acme", first=True)
+        self.queued("land", 3, "acme", waiting_on={"land": "tree"})
+        self.queued("fix", 4, "acme", waiting_on={"fix": {}})
+        self.queued("seatless", 5)
+        self.queued("missing", 6, "no-such-seat")
+        self.assert_order(["land", "first", "fix", "seatless", "missing"])
+        self.assertTrue(gate.claim_slot({"run_id": "nested", "run_depth": 1, "launched_session": "acme"}, 1))
+        with patch.dict(os.environ, {"AK_MAX_RUNS": "0"}):
+            self.assertTrue(gate.claim_slot({"run_id": "ungated", "run_depth": 0, "launched_session": "acme"}, 1))
+        config.session_path("build").write_text("{")
+        self.assert_order(["land", "first", "fix", "seatless", "missing", "renamed"])
+
 
 if __name__ == "__main__":
     unittest.main()
