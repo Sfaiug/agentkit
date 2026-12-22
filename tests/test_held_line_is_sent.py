@@ -10,6 +10,7 @@ from contextlib import redirect_stdout
 import io
 import json
 from pathlib import Path
+from textwrap import wrap
 import unittest
 from unittest.mock import patch
 
@@ -304,26 +305,47 @@ class HeldLineIsSent(Seats):
                 self.assertEqual((self.keys, self.pane), (["Enter"] * 2, self.base))
                 self.assertEqual(self.mark() is None, joins)
 
-    def test_recovery_left_in_the_composer_keeps_its_mark(self):
-        """After the joined Enter: not taken, the owner deleting only the job's line; or taken,
-        the owner's next draft quoting the recovery."""
-        recovery = watch.MIDTURN_LINE
-        for at, (draft, left) in enumerate(((recovery, True), (f"{recovery} {OWNER}", True),
-                                            (f'Why did the prompt say "{recovery}"?', False))):
-            with self.subTest(draft=draft):
-                _, texts = self.held_with_recovery(f"left-{at}", "recovery")
-                mark = self.mark()
-                self.draw(texts[1])
-                self.finish(2, *texts, enter=lambda: self.draw(draft))
-                self.assertEqual((self.keys, self.mark()), (["Enter"], mark if left else None))
-                if draft == recovery:
-                    self.finish()
-                    self.assertEqual((self.keys, self.pane), (["Enter"] * 2, self.base))
-                    self.assertIsNone(self.mark())
-                self.pane = self.base       # the owner clears their draft
-                if not left:
+    def test_joined_enter_not_taken_keeps_the_mark_whatever_is_drafted_since(self):
+        recovery, base = watch.MIDTURN_LINE, self.base
+        line, _ = self.held_with_recovery("drafted")
+        self.draw(line)
+        last = self.finish()
+        edited = "Hold off on job-drafted. "
+        cropped = "".join(f"  {row}\n" for row in wrap(recovery, 35)) + "\n".join(
+            base.splitlines()[-2:])
+        for at, (first, echoed, taken, draft) in enumerate((
+                ("recovery", False, False, recovery),
+                ("recovery", False, False, f"{recovery} {OWNER}"),
+                ("job", False, False, edited + recovery),
+                ("job", True, False, edited + recovery),    # the echo is an earlier delivery's
+                ("job", False, False, None),                # the pane shrinks to the draft's end
+                ("recovery", False, True, f'Why did the prompt say "{recovery}"?'),
+                ("recovery", False, True, f"{recovery}\n  What triggered it?"),
+                ("job", True, True, f"{recovery}\n  What triggered it?"))):
+            with self.subTest(first=first, echoed=echoed, taken=taken, draft=draft):
+                self.base = base
+                line, texts = self.held_with_recovery(f"drafted-{at}", first)
+                mark, echo = self.mark(), "❯ " + "".join(texts) + "\n\n"
+                self.base = echo * echoed + base
+                self.draw(line)
+
+                def since():
+                    self.base = echo * (echoed + taken) + base
+                    self.draw(draft or "")
+                    self.pane = self.pane if draft else cropped
+
+                self.finish(last, *texts, enter=since)
+                self.assertEqual((self.keys, self.mark()), (["Enter"], None if taken else mark))
+                if taken:
+                    self.pane = self.base       # the owner clears their draft
                     self.recover()
                     self.assertEqual(self.typed, texts)
+                else:
+                    self.draw(*texts)           # ... or puts the lines back as they were
+                    notify.record(SEAT, "needs", "Which branch should fix-api land on?")
+                    self.finish()
+                    self.assertEqual((self.keys, self.mark()), (["Enter"] * 2, None))
+                    notify.record(SEAT, "done", "It landed.")
 
     def test_recovery_mark_kept(self):
         line, _ = self.held_with_recovery("probe")

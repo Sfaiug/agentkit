@@ -5184,9 +5184,8 @@ def _holds_text(pane, text):
     return needle in re.sub(r"\s+", "", "\n".join(region[at:]))
 
 
-def _pane_sent(session, harness, pane, text, lines):
-    """The typed line left the composer, and so did `lines`, all it held as its Enter went, or a
-    dialog took over the screen."""
+def _pane_sent(session, harness, pane, text):
+    """The typed line left the composer, or a dialog took over the screen."""
     state = (_decided_state(session["name"], harness, pane)
              if harness is not None else None)
     if state == "asking":
@@ -5197,14 +5196,11 @@ def _pane_sent(session, harness, pane, text, lines):
     # scrolled top rule shows only the line's last rows
     rows = _composer_rows(harness, pane) if harness is not None else None
     if rows is not None:
-        chrome, raws = screen(harness), _content_rows(pane)
-        held, whole, *group = (re.sub(r"\s+", "", part) for part in ("".join(rows), text, *lines))
+        chrome, whole, raws = screen(harness), re.sub(r"\s+", "", text), _content_rows(pane)
         at, _ = ruled_composer(chrome, raws[-PANE_LINES:])
         shown = at is not None and _scrolled_top(chrome, raws[-PANE_LINES:][at])
-        # the composer held nothing else, so a joined line not taken still begins it, whatever the
-        # owner deleted before it or typed after; further in, it is a new draft quoting the line
-        return whole not in held and not any(
-            held.startswith(line) or shown and _shows_end(rows, line) for line in group)
+        return (whole not in re.sub(r"\s+", "", "".join(rows))
+                and not (shown and _shows_end(rows, whole)))
     return not _holds_text(pane, text)
 
 
@@ -5234,11 +5230,23 @@ def _wait_alone(alone, held, text, log):
     return False
 
 
-def _wait_sent(session, harness, text, lines):
-    """Poll the pane for SENT_WAIT; True where the typed line, and those its Enter went on with
-    it, left its composer in time."""
+def _echoes(harness, pane, lines):
+    """How often `lines` stand joined on that pane outside its composer, where a harness echoes
+    what it took; none where the composer cannot be told from the rest."""
+    draft, group = composer_draft(harness, pane), re.sub(r"\s+", "", "".join(lines))
+    return 0 if draft is None else max(
+        0, re.sub(r"\s+", "", strip_sgr(pane)).count(group) - draft.count(group))
+
+
+def _wait_sent(session, harness, lines, checked):
+    """Poll the pane for SENT_WAIT; True where the lines an Enter went on, read off the capture
+    `checked`, left its composer in time.  Joined lines did too once their harness echoes them:
+    the owner's next draft can quote one, as a draft they edited can still hold one not taken."""
     for _ in range(int(SENT_WAIT / SENT_POLL)):
-        if _pane_sent(session, harness, pane_text(session), text, lines):
+        pane = pane_text(session)
+        if (all(_pane_sent(session, harness, pane, line) for line in lines)
+                or len(lines) > 1
+                and _echoes(harness, pane, lines) > _echoes(harness, checked, lines)):
             return True
         time.sleep(SENT_POLL)
     return False
@@ -5404,10 +5412,10 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     exactly once.
 
     Text, a KEY_GAP pause, then Enter; within SENT_WAIT the typed text, and each line joined
-    with it, has to be gone from the bottom region and the whole composer. A working seat
-    can still hold unsent text. A dialog counts as landed, never as a reason for another
-    Enter.  Still held: one more Enter and one more wait.  Still held after that, log and
-    return False, leaving the composer alone.
+    with it, has to be gone from the bottom region and the whole composer (`_wait_sent`). A
+    working seat can still hold unsent text. A dialog counts as landed, never as a reason for
+    another Enter.  Still held: one more Enter and one more wait.  Still held after that, log
+    and return False, leaving the composer alone.
     `guard` covers text, gap and first Enter, with `veto` read once before typing, so
     another sender cannot join the line and a later veto cannot strand it. Confirmation
     waits release the guard; a retry Enter checks the veto under it again. `typed` is
@@ -5445,11 +5453,12 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     if not pending and (harness is None or composer_draft(harness, pane_text(seat)) != ""):
         return None
 
-    lines = None        # what the composer held at the check an Enter goes on
+    checked = lines = None      # the capture an Enter goes on, and what its composer held
 
     def alone(held):
-        nonlocal lines
-        lines = composer_lines(held, seat, text, exact=pending, harness=harness)
+        nonlocal checked, lines
+        checked = pane_text(seat)
+        lines = composer_lines(held, seat, text, exact=pending, harness=harness, pane=checked)
         return bool(lines)
 
     with guard() as held:
@@ -5469,7 +5478,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
                 or not _send_enter(seat, log)):
             return False
         entered(lines)
-    if _wait_sent(seat, harness, text, lines):
+    if _wait_sent(seat, harness, lines, checked):
         return True
     with guard() as held:
         if (veto(held if held is not None else name)
@@ -5478,7 +5487,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
         if not _send_enter(seat, log):
             return False
         entered(lines)
-    if _wait_sent(seat, harness, text, lines):
+    if _wait_sent(seat, harness, lines, checked):
         return True
     log(f"WARN {name}: typed text sits unsent in its composer: {_shown(text)}")
     return False
