@@ -2838,7 +2838,8 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
             source, target = guarded
             try:
                 same_history = stack.enter_context(
-                    harness_plugin(harness).hold_history(ran_in, recorded, source, target))
+                    harness_plugin(harness).hold_history(ran_in, recorded, source, target,
+                                                        continuing=continuing))
                 needs_resume = (continuing or any((opened_on(source), opened_on(target)))
                                 or same_history is not None)
             except Exception as exc:
