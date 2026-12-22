@@ -3,9 +3,11 @@
 The owner, 10 Dec 2026, of a seat a tick moved from Fable onto Opus: "its just opus is selected,
 but its not that shown that we have fable actually"; 11 Dec 2026, "Marks stay true": the marks
 what the owner chose, the words what runs now.  Its main (`back_to`) reads `●`, the model it runs
-`▒` and `in use` after its row, Space and `w` on either changing nothing; a seat never moved
-draws as before.  Black-box, the program `AK_BIN` names as the popup over a seat
-(tests/fixtures/akterm.py, tests/fixtures/akseat.py); fails against `/bin/false`.
+`▒` and `in use` after its row, `w` on either changing nothing, nor Space on its main; a seat
+never moved draws as before.  Space on the model it runs makes that its main where it stands: the
+owner, 22 Dec 2026, of seats off a spent model, "don't make them continue with" it, "Just switch
+fully".  Black-box, the program `AK_BIN` names as the popup over a seat (tests/fixtures/akterm.py,
+tests/fixtures/akseat.py); fails against `/bin/false`.
 """
 
 import json
@@ -21,6 +23,7 @@ from fixtures.akterm import models_page
 
 SEAT = "acme-fix"
 ORCH_KEYS = "  ↑↓←→ move   esc back"     # on the orchestrator in use, or its main
+MAIN_KEYS = "  ↑↓←→ move   ␣ main   esc back"     # on the one a moved seat runs
 MODELS = {"fable": "claude", "opus": "claude", "astra": "codex"}
 LATER = {"orchestrator": ["opus"]}
 
@@ -65,13 +68,23 @@ class AMovedSeatsMain(unittest.TestCase):
         given = self.record()
         self.term.keys("Space", "w", "Down")        # on Fable 5.1's orch mark, then Opus 5.5's
         screen = self.term.wait(lambda screen: row(screen, "Opus 5.5")[:1] == ["[▒]"])
-        self.assertEqual(key_line(screen), ORCH_KEYS)
+        self.assertEqual(key_line(screen), MAIN_KEYS)
         self.assertEqual(row(screen, "Fable 5.1")[0], "●")
-        self.term.keys("Space", "w", "Up")
+        self.term.keys("w", "Up")
         screen = self.term.wait(lambda screen: row(screen, "Fable 5.1")[:1] == ["[●]"])
         self.assertEqual(row(screen, "Opus 5.5")[0], "▒")
         self.assertEqual(row(screen, "Opus 5.5")[-2:], ["in", "use"])
         self.assertEqual(self.record(), given)
+
+    def test_space_on_the_model_it_runs_makes_it_its_main(self):
+        self.opened("opus", back_to="fable")
+        given = self.record()
+        self.term.keys("Down", "Space")
+        screen = self.term.wait(lambda screen: row(screen, "Opus 5.5")[:1] == ["[●]"])
+        self.assertEqual(key_line(screen), ORCH_KEYS)
+        self.assertEqual(row(screen, "Fable 5.1")[0], "○")
+        self.assertEqual(self.record(),     # the same launch and conversation: nothing restarted
+                         {key: value for key, value in given.items() if key != "back_to"})
 
     def test_a_seat_never_moved_draws_as_before(self):
         screen = self.opened("fable")
