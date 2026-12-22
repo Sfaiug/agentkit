@@ -1,7 +1,9 @@
 """A seat launched with the old shell Stop hook can still prove its own bare socket."""
+import base64
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,7 +15,7 @@ from unittest.mock import patch
 
 TESTS = Path(__file__).resolve().parent
 sys.path[:0] = [str(TESTS.parent), str(TESTS)]
-from agentkit import config
+from agentkit import config, lifecycle
 from agentkit.harness import codex
 import test_codex_guard_launch
 
@@ -54,9 +56,13 @@ class PlainStopConnection(unittest.TestCase):
         self.assertEqual(actual, event)
 
     def assert_no_connection(self):
+        timeout = self.server.gettimeout()
         self.server.setblocking(False)
-        with self.assertRaises(BlockingIOError):
-            self.server.accept()
+        try:
+            with self.assertRaises(BlockingIOError):
+                self.server.accept()
+        finally:
+            self.server.settimeout(timeout)
 
     def assert_unproven(self):
         self.assertEqual(self.receipt.read_bytes(), self.before)
@@ -113,6 +119,68 @@ sys.stdin.read()
             served.result()
         self.assert_no_connection()
         self.assert_unproven()
+
+    def serve_websocket(self):
+        conn, _ = self.server.accept()
+        with conn, conn.makefile("rb") as wire:
+            conn.settimeout(4)
+            headers = {}
+            self.assertTrue(wire.readline().startswith(b"GET "))
+            while line := wire.readline().strip():
+                key, value = line.split(b":", 1)
+                headers[key.lower()] = value.strip()
+            accept = base64.b64encode(hashlib.sha1(
+                headers[b"sec-websocket-key"] + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
+            conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: "
+                         + accept + b"\r\n\r\n")
+            while head := wire.read(2):
+                size = head[1] & 127
+                if size == 126:
+                    size = int.from_bytes(wire.read(2), "big")
+                mask = wire.read(4)
+                msg = json.loads(bytes(b ^ mask[i % 4] for i, b in enumerate(wire.read(size))))
+                if "id" in msg:
+                    raw = json.dumps({"id": msg["id"], "result": {"data": []}}).encode()
+                    conn.sendall(bytes([129, len(raw)]) + raw)
+
+    def test_wrapped_only_proves_a_main_seat_stop(self):
+        for marker in ({"agent_id": "acme-child"}, {"agentId": "acme-child"},
+                       {"agent_type": "worker"}, {"agentType": "worker"},
+                       {"subagentType": "worker"}, {"subagent_type": "worker"},
+                       {"agent_id": ""}, {"agent_id": 0}, {"subagent_type": False}):
+            with self.subTest(marker=marker):
+                self.stop(WRAPPED, event=None, **marker)
+        for override in ({"AK_RUN_ROLE": "worker"}, {"AGENTKIT_SESSION": ""},
+                         {"AGENTKIT_SESSION": ".."}, {"AGENTKIT_SESSION": "a/b"}):
+            with self.subTest(override=override):
+                saved = self.env.copy()
+                self.env.update(override)
+                try:
+                    self.stop(WRAPPED, event=None)
+                finally:
+                    self.env = saved
+        self.assert_no_connection()
+        self.assert_unproven()
+
+        # Explicit null agent_id is the seat's own Stop, matching hooks/sub-agent.jq.
+        with ThreadPoolExecutor(1) as pool:
+            served = pool.submit(self.serve_websocket)
+            self.stop(WRAPPED, agent_id=None)
+            served.result()
+        self.assertEqual(codex.connection_socket(self.record), self.sock)
+
+    def test_subagent_matches_jq_rule(self):
+        rule = str(TESTS.parent / "hooks/sub-agent.jq")
+        samples = [{}, {"agent_id": None}, {"agent_id": False}, {"subagent_type": False},
+                   {"agent_id": ""}, {"agent_id": 0}, {"agent_id": "acme-child"},
+                   {"agentId": "c"}, {"agent_type": "w"}, {"agentType": "w"},
+                   {"subagentType": "w"}, {"subagent_type": "w"},
+                   {"agent_id": False, "agentType": "w"}]
+        for sample in samples:
+            with self.subTest(sample=sample):
+                jq = subprocess.run(["jq", "-e", "-f", rule], input=json.dumps(sample), text=True,
+                                    capture_output=True, timeout=5)
+                self.assertEqual(lifecycle.subagent(sample), jq.returncode == 0)
 
     def test_an_adopted_hook_does_not_prove_its_new_parent(self):
         # Release the script only after the old server has exited. Even bash's

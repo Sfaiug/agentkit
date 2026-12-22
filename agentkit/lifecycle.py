@@ -9,6 +9,19 @@ import math
 from . import config
 
 LIVE = ("asking", "working", "at_prompt", "draft")
+SUBAGENT_KEYS = ("agent_id", "agentId", "agent_type", "agentType", "subagentType", "subagent_type")
+
+
+def subagent(event):
+    """Is that hook's event a sub-agent's own, by the rule hooks/sub-agent.jq gives the shell
+    hooks?"""
+    if not isinstance(event, dict):
+        return False
+    value = None
+    for key in SUBAGENT_KEYS:
+        if value is None or value is False:
+            value = event.get(key)
+    return value is not None
 
 
 def facts(name):
