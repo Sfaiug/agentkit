@@ -1089,8 +1089,9 @@ def finish_own_lines(cfg, log):
 
     The screen decides, without a mark: only that line alone gets its locked Enter.  A seat's
     `continue_turns` mark is the one exception: its line, a handover's too, was typed past an
-    open question, so its Enter is too, and once it lands the mark comes off, as that pass's
-    own send takes it; its composer holding that line defers `continue_turns` until then.
+    open question, so its Enter is too, and once it lands, alone or drawn late beside the line
+    seen here, the mark comes off, as that pass's own send takes it; its composer holding that
+    line defers `continue_turns` until then.
     Delivery remains at least once, as it does for every line ak types.
     """
     for session in orch.sessions():
@@ -1102,14 +1103,16 @@ def finish_own_lines(cfg, log):
             continue
         mark = seat_read(name).get("midturn")
         marked = (mark.get("line") or MIDTURN_LINE) if isinstance(mark, dict) else None
-        if (line := _held_own_line(name, harness, session, cfg, mark=mark)) and (
-                type_checked(session, line, log, harness, pending=True,
-                             guard=lambda: notify.session_lock(name),
-                             veto=lambda held: line != marked
-                             and (owner_question(notify.last(held))
-                                  # read again under the lock: the seat may have changed conversation
-                                  or line not in _own_lines(held, harness, session, mark=mark)))
-                and line == marked):
+        line = _held_own_line(name, harness, session, cfg, mark=mark)
+        sent = []       # the lines each Enter went on: the last is the one confirmed
+        if line and type_checked(
+                session, line, log, harness, pending=True, entered=sent.append,
+                guard=lambda: notify.session_lock(name),
+                veto=lambda held: line != marked
+                and (owner_question(notify.last(held))
+                     # read again under the lock: the seat may have changed conversation
+                     or line not in _own_lines(held, harness, session, mark=mark))
+        ) and marked and terminal_mod.keyed(marked) in sent[-1]:
             replace_midturn(name, mark)
 
 
@@ -5388,7 +5391,7 @@ def kept_asked_first(session, harness=None, held=True):
 
 def type_checked(session, text, log, harness=None, guard=nullcontext,
                  veto=lambda name: False, typed=lambda: None, pending=False, *, source="ak",
-                 entered=lambda: None, receipt_fields=None, prepare=None):
+                 entered=lambda lines: None, receipt_fields=None, prepare=None):
     """Type one line with a gap before Enter, and confirm it left the composer's line.
 
     Delivery is at least once: no mark, receipt or transcript read closes every crash window
@@ -5403,11 +5406,12 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     `guard` covers text, gap and first Enter, with `veto` read once before typing, so
     another sender cannot join the line and a later veto cannot strand it. Confirmation
     waits release the guard; a retry Enter checks the veto under it again. `typed` is
-    told the moment the text is in the composer, `entered` each time tmux takes its Enter;
+    told the moment the text is in the composer, `entered` each time tmux takes its Enter, with
+    the lines the composer held at the check that Enter went on (`composer_lines`);
     `prepare`, when given, prepares before the final `veto` and literal send and yields its
     `typed` callback.
     `pending` sends only its locked Enter.
-    The owner can type in the seat: each Enter goes only while `composer_holds`, under the
+    The owner can type in the seat: each Enter goes only while `composer_lines`, under the
     guard right after the gap, reads the composer as the line -- whitespace never compared, and
     whole where the line is `pending`: no key of this call is proof it is ak's -- and the
     first waits up to SENT_WAIT for that.  Read as anything else, the line gets no Enter and
@@ -5436,8 +5440,12 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     if not pending and (harness is None or composer_draft(harness, pane_text(seat)) != ""):
         return None
 
+    lines = None        # what the composer held at the check an Enter goes on
+
     def alone(held):
-        return composer_holds(held, seat, text, exact=pending, harness=harness) == "line"
+        nonlocal lines
+        lines = composer_lines(held, seat, text, exact=pending, harness=harness)
+        return bool(lines)
 
     with guard() as held:
         who = held if held is not None else name
@@ -5455,7 +5463,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
         if (not _wait_alone(alone, who, text, log)
                 or not _send_enter(seat, log)):
             return False
-        entered()
+        entered(lines)
     if _wait_sent(seat, harness, text):
         return True
     with guard() as held:
@@ -5464,7 +5472,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
             return False
         if not _send_enter(seat, log):
             return False
-        entered()
+        entered(lines)
     if _wait_sent(seat, harness, text):
         return True
     log(f"WARN {name}: typed text sits unsent in its composer: {_shown(text)}")
@@ -5673,9 +5681,16 @@ def _cropped_composer_rows(harness, pane):
     return _unscrolled(chrome, [_inside_box(row) for row in tail])
 
 
-def composer_holds(name, session, line, cfg=None, *, exact=False, end=False, harness=None, pane=None,
+def composer_holds(*args, **kwargs):
+    """What `composer_lines` reads, in a word: "line", "empty" or "other"."""
+    lines = composer_lines(*args, **kwargs)
+    return "other" if lines is None else "line" if lines else "empty"
+
+
+def composer_lines(name, session, line, cfg=None, *, exact=False, end=False, harness=None, pane=None,
                    owner=True):
-    """What that seat's composer holds now, off one capture: "line", "empty", or "other" --
+    """What that seat's composer holds now, off one capture: "line", as the lines it is, `line`
+    alone or all of those joined with it; "empty", as none; or "other", as None --
     anything else, nothing read, or a question to the owner on the screen, as a dialog that
     keeps the composer drawn is.
 
@@ -5697,13 +5712,13 @@ def composer_holds(name, session, line, cfg=None, *, exact=False, end=False, har
         name = config.resolve_session(name)
         harness = harness or seat_model(config.load() if cfg is None else cfg, name)[0]
     except (config.Error, OSError):
-        return "other"
+        return None
     pane = pane_text(session) if pane is None else pane
     if not harness or not pane.strip() or asking(name, harness, pane):
-        return "other"
+        return None
     rows = _composer_rows(harness, pane, exact=exact)
     if rows is not None and not re.sub(r"\s+", "", "".join(rows)):
-        return "empty"
+        return []
     chrome = screen(harness)
     if not exact and rows is None and (_shaded_composer(chrome, pane) is not None
                                        or len(_content_rows(pane)) > PANE_LINES):
@@ -5714,12 +5729,12 @@ def composer_holds(name, session, line, cfg=None, *, exact=False, end=False, har
     # lines drawn joined and owner-receipt checks read a composer whole: owner text can sit above a crop
     read = held if exact else re.sub(r"\s+", "", "".join(_composer_rows(harness, pane, exact=True, _whole=False) or ()))
     if not owner and read and _joined(name, read, owner=False) is None:
-        return "other"
+        return None
     if held and (held == whole or (end or not exact) and _shows_end(rows, whole)
                  or not exact and folded and chrome["folded"].fullmatch(held)):
-        return "line"
-    return "line" if read and whole in [re.sub(r"\s+", "", typed)
-                                        for typed in _joined(name, read, owner=owner) or ()] else "other"
+        return [line]
+    lines = read and _joined(name, read, owner=owner) or ()
+    return lines if whole in [re.sub(r"\s+", "", typed) for typed in lines] else None
 
 
 def _shows_end(rows, whole):
@@ -6409,7 +6424,7 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=lambda mark
 
     return (type_checked(session, text, log, None,
                          guard=lambda: notify.session_lock(session["name"]), veto=veto,
-                         typed=lambda: receipt(mark), source=source, entered=entered,
+                         typed=lambda: receipt(mark), source=source, entered=lambda _lines: entered(),
                          receipt_fields=receipt_fields, prepare=prepare(mark) if prepare else None)
             and composer_holds(session["name"], session, text, cfg) == "empty"
             and not pane_unread(session))

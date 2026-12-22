@@ -13,8 +13,8 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from fixtures.seats import SEAT, Seats
-from agentkit import config, job as jobs, orch, watch
+from fixtures.seats import NOW, SEAT, Seats
+from agentkit import config, job as jobs, notify, orch, watch
 
 FIRST = "run 20261022-1750-acme-parser ended PASS, merged. Decide the next step."
 SECOND = "run 20261022-1740-acme-docs ended PASS, merged; your wait is over."
@@ -223,6 +223,131 @@ class HeldLineIsSent(Seats):
         done = jobs.read_job(directory)
         self.assertEqual(done["card_sent"]["kind"], "handback")
         self.assertFalse(set(jobs.LINE_STRUCK) & set(done))
+
+    def held_with_recovery(self, name, first="job", told=""):
+        """A pending job's line and a marked recovery line, both typed undrawn, `first` first."""
+        self.enterContext(self.jobs_home(f"jobs-{name}"))
+        self.pane, self.keys, self.typed, self.undrawn = self.base, [], [], []
+        watch.relaunched(SEAT, "claude", watch.MIDTURN_LINE, NOW, launched=False)
+        job_dir = config.JOBS / f"job-{name}"
+        job_dir.mkdir()
+        line = f"job {job_dir.name}: all 1 tasks finished. {told}Decide the next step."
+        jobs.save_job(job_dir, {"job_id": job_dir.name, "seat": SEAT, "finished_at": 9990,
+                                "tasks": [], "handback_pending": line})
+        passes = [lambda: jobs.deliver_job_handbacks(lambda _: None), self.recover]
+        for step in passes if first == "job" else reversed(passes):
+            step()
+        self.assertEqual((sorted(self.undrawn), self.keys), (sorted([line, watch.MIDTURN_LINE]), []))
+        return line, list(self.undrawn)
+
+    def recover(self):
+        watch.continue_turns(self.cfg, lambda _: None)
+
+    def mark(self):
+        return watch.seat_read(SEAT).get("midturn")
+
+    def finish(self, at=None, *texts, enter=None):
+        """Run `finish_own_lines`, drawing `texts` just before its read `at` of the pane; the
+        reads made before its first Enter."""
+        reads, before = 0, None
+
+        def read(*_args, **_kwargs):
+            nonlocal reads
+            reads += 1
+            if reads == at:
+                self.draw(*texts)
+            return self.pane
+
+        def tmux(*args, **kwargs):
+            nonlocal before
+            if args[-1] == "Enter" and before is None:
+                before = reads
+            sent = self.tmux(*args, **kwargs)
+            if args[-1] == "Enter" and enter:
+                enter()
+            return sent
+
+        with patch.object(watch, "pane_text", side_effect=read), \
+                patch.object(orch, "tmux_out", side_effect=tmux):
+            watch.finish_own_lines(self.cfg, lambda _: None)
+        return before
+
+    def test_recovery_joins_job(self):
+        for first in ("job", "recovery"):
+            line, _ = self.held_with_recovery(f"alone-{first}", first)
+            self.draw(line)
+            last = self.finish()        # its last read before Enter is the last composer check
+            self.assertGreater(last, 1)
+            self.assertEqual(self.keys, ["Enter"])
+            self.assertIsNotNone(self.mark(), "the job line alone went: the recovery is still owed")
+            for at in range(1, last + 1):
+                with self.subTest(first=first, at=at, last=last):
+                    line, texts = self.held_with_recovery(f"{first}-{at}", first)
+                    self.draw(line)
+                    self.finish(at, *texts)
+                    if at == last:
+                        self.assertEqual(self.keys, ["Enter"])
+                    self.finish()       # a group read changed under the lock waits for this pass
+                    self.recover()
+                    self.assertEqual((self.keys, self.pane), (["Enter"], self.base))
+                    self.assertIsNone(self.mark())
+                    self.assertEqual(self.typed, texts)
+
+    def test_recovery_joins_job_before_the_retry_enter(self):
+        for joins in (False, True):
+            with self.subTest(joins=joins):
+                line, texts = self.held_with_recovery(f"retry-{joins}", "recovery")
+                self.draw(line)
+                # the first Enter is not taken: the retry goes on what its own check read
+                shown = [lambda: self.draw(*(texts if joins else [line])), lambda: None]
+                self.finish(enter=lambda: shown.pop(0)())
+                self.assertEqual((self.keys, self.pane), (["Enter"] * 2, self.base))
+                self.assertEqual(self.mark() is None, joins)
+
+    def test_recovery_mark_kept(self):
+        line, _ = self.held_with_recovery("probe")
+        self.draw(line)
+        last = self.finish()
+
+        with self.subTest("the recovery draws once the job's Enter went"):
+            line, _ = self.held_with_recovery("after")
+            mark = self.mark()
+            self.draw(line)
+            self.finish(enter=lambda: self.draw(watch.MIDTURN_LINE))
+            self.assertEqual((self.keys, self.mark()), (["Enter"], mark))
+            self.finish()
+            self.assertEqual((self.keys, self.mark()), (["Enter"] * 2, None))
+
+        with self.subTest("the job's own line quotes the recovery"):
+            line, _ = self.held_with_recovery("quote", told=watch.MIDTURN_LINE + " ")
+            mark = self.mark()
+            self.draw(line)
+            self.finish()
+            self.assertEqual((self.keys, self.mark()), (["Enter"], mark))
+
+        for at in (1, last):
+            with self.subTest("the owner's words join", at=at):
+                line, texts = self.held_with_recovery(f"owner-{at}")
+                mark = self.mark()
+                self.draw(line)
+                self.finish(at, *texts, OWNER)
+                self.assertEqual((self.keys, self.mark()), ([], mark))
+                self.assertIn(OWNER, self.pane)
+
+        with self.subTest("a newer mark is saved as the Enter goes"):
+            line, texts = self.held_with_recovery("newer")
+            newer = {**self.mark(), "at": NOW + 1}
+            self.draw(line)
+            self.finish(last, *texts, enter=lambda: watch.seat_write(SEAT, midturn=newer))
+            self.assertEqual((self.keys, self.mark()), (["Enter"], newer))
+
+        with self.subTest("a question to the owner holds the job line"):
+            line, texts = self.held_with_recovery("question")
+            mark = self.mark()
+            self.draw(line)
+            notify.record(SEAT, "needs", "Which branch should fix-api land on?")
+            self.finish(last, *texts)
+            self.assertEqual((self.keys, self.mark()), ([], mark))
 
     def test_withdrawn_job(self):
         withdrawn = "job job-withdrawn: a.md: BLOCKED: fix needed. Result: x. Decide the next step."

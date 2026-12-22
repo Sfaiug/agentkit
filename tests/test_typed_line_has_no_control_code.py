@@ -40,11 +40,11 @@ class TypedLineHasNoControlCode(unittest.TestCase):
 
         def holds(name, session, line, cfg=None, **_kw):
             self.compared.append(line)
-            return "empty" if self.entered else "line"
+            return [] if self.entered else [line]
 
         fakes = [(watch, {
             "_send_line": send_line, "_send_enter": send_enter,
-            "composer_holds": holds, "kept_asked_first": lambda *_a, **_kw: None,
+            "composer_lines": holds, "kept_asked_first": lambda *_a, **_kw: None,
             "seat_model": lambda *_a: ("claude", None), "pane_text": lambda *_a: "",
             "composer_draft": lambda *_a: "", "_wait_sent": lambda *_a: True,
             "owner_question": lambda *_a: False,
