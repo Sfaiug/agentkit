@@ -22,6 +22,7 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.aklooks import plain
 from fixtures.akseat import Seat
+from fixtures.akterm import models_page
 from fixtures.measured import measured_menu
 from test_key_one_highlight import BLACK, click, grounds, lit_rows, point, starts
 from test_key_the_orchestrator_in_use_offers_no_press_on_c import calm, last_line, row_of
@@ -56,12 +57,11 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
             "efforts": {"opus": OPUS_EFFORTS, "haiku": HAIKU_EFFORTS}})
         self.record = self.home.path / f".agentkit/state/session-{SEAT}.json"
 
-    def open_term(self, *args, **env):
-        return measured_menu(self, self.home, *args, size=(100, 30),
-                             env={"COLORTERM": "truecolor", **env})
+    def open_term(self):
+        return measured_menu(self, self.home, size=(100, 30), env={"COLORTERM": "truecolor"})
 
-    def open_c(self, *args, **env):
-        term = self.open_term(*args, **env)
+    def open_c(self):
+        term = self.open_term()
         term.keys("c")
         term.wait("Your runs")
         return term
@@ -184,7 +184,8 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
                         self.config.read_text)
 
     def test_seat_c(self):
-        term = self.open_c("attach", "--overlay", AGENTKIT_SESSION=SEAT)
+        term = models_page(self, self.home, SEAT, env={"COLORTERM": "truecolor"})
+        term.wait("Your runs")
         self.check_grid(term, SEAT_TAIL, (self.config, self.record))
         term.keys("Escape")
         term.wait("esc leave")

@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.measured import measured_menu
+from fixtures.akterm import models_page
 from test_key_c_shows_a_moved_seat_s_main import LATER, MODELS, SEAT, row
 
 
@@ -42,9 +42,7 @@ class AMovedSeatsMainReadsOutOfUsage(unittest.TestCase):
             "anthropic": {"meters": [week]}, "openai": {"meters": [], "error": "unknown: fake"}}})
         Seat(home, SEAT, model=model, record={
             "workers": ["astra"], "reviewers": ["astra"], "continue_with": LATER, **record})
-        term = measured_menu(self, home, "attach", "--overlay", size=(100, 30),
-                             env={"NO_COLOR": "1", "AGENTKIT_SESSION": SEAT})
-        term.keys("c")
+        term = models_page(self, home, SEAT, env={"NO_COLOR": "1"})
         screen = term.wait(lambda screen: "› Fable 5.1" in screen and row(screen, "Astra"))
         return row(screen, "Fable 5.1")
 

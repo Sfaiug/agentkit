@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import models_page
+from fixtures.akterm import SERVER, Terminal
 
 
 def stamp(at):
@@ -42,13 +42,18 @@ class EffortFollowedFromInside(unittest.TestCase):
         home.write(f".claude/projects/{project}/{seat.record['conversation']}.jsonl",
                    json.dumps({"type": "assistant", "timestamp": stamp(now - 60), "effort": "low",
                                "message": {"model": "claude-opus-5-5"}}) + "\n")
-        term = models_page(self, home, "acme-fix", env={"NO_COLOR": "1"})
+        term = Terminal(home, "attach", "--overlay", size=(100, 30),
+                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": "acme-fix"})
+        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
+                        server=SERVER)
+        term.wait("esc leave")
         path = home.path / ".agentkit/state/session-acme-fix.json"
         deadline = time.monotonic() + 30
         while (json.loads(path.read_text()).get("efforts") or {}).get("opus", {}).get(
                 "effort") != "low":
             self.assertLess(time.monotonic(), deadline, path.read_text())
             time.sleep(0.05)
+        term.keys("c")
         term.wait(lambda screen: "esc back" in screen and opus_effort(screen) == "low")
 
 
