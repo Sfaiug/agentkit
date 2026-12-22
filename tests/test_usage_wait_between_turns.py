@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import test_seat_account as seats
 from agentkit import usage, watch
+from test_subscription_opening_login import failed
 
 NAME = seats.NAME
 
@@ -42,6 +43,19 @@ class UsageWaitBetweenTurns(unittest.TestCase):
         self.assertEqual((self.commands, self.typed), ([], []))
         self.assertIsNone(watch.seat_read(NAME)["usage_wait"])
         self.assertFalse(watch.seat_read(NAME).get("midturn"))
+
+    def test_the_owner_s_turn_on_an_account_that_cannot_be_read_just_ends_the_wait(self):
+        self.meters(20, 20)
+        seats.SeatAccount.cached(self, lambda providers: providers["anthropic"]["accounts"].update(
+            default=failed({}, at=self.now - 60)))
+        flight = self.waiting(began=60)
+        watch.seat_write(NAME, usage_wait={**watch.seat_read(NAME)["usage_wait"],
+                                           "continue": True})
+        self.tick()
+        self.assertIsNone(watch.seat_read(NAME)["usage_wait"])
+        flight.return_value = (False, None)
+        self.tick()
+        self.assertEqual((self.commands, self.typed), ([], []))
 
     def test_a_refusal_while_the_meters_are_read_keeps_the_wait(self):
         self.meters(20, 20)

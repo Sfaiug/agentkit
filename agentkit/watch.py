@@ -7388,11 +7388,17 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     eligible = {a: readings[a] for a in (accounts or [current]) if a in readings
                 and not spent(a) and (owned or a == current)
                 and (a != current or waiting or not refusal)}
+    # A turn begun since the wait and not refused is the owner's, answered by its account:
+    # no limit cut it, so it is never continued, reopened under or typed into.
+    flight, began = _turn_in_flight(harness, live)
+    own_turn = (flight and not refusal and waiting is not None
+                and isinstance(began, (int, float)) and began > waiting["since"])
     # Keep the existing login when it has room again, or on its credits when no window takes
-    # the seat. Probe only possible moves, in order, before the owner-action check: a slow
-    # adapter must not undo a stop or typing.
+    # the seat; one answering the owner's turn needs no reading to show it works. Probe only
+    # possible moves, in order, before the owner-action check: a slow adapter must not undo a
+    # stop or typing.
     order = sorted(orch.account_order(cfg, model, eligible, home),
-                   key=lambda a: (not window(a), unread(a), a != current))
+                   key=lambda a: (not window(a), not own_turn and unread(a), a != current))
     target = next((a for a in order if a == current
                    or orch.harness_plugin(harness).seat_auth(a, provider)[0] is True), None)
     moving = None   # the model it reopens on instead of its own
@@ -7437,11 +7443,6 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         # dim suggestion the owner accepts says the same words as their draft.
         return strip_sgr(text), screen_state(harness, text)
 
-    # A turn begun since the wait and not refused is the owner's, answered by its account:
-    # no limit cut it, so it is never continued, reopened under or typed into.
-    flight, began = _turn_in_flight(harness, live)
-    own_turn = (flight and not refusal and waiting is not None
-                and isinstance(began, (int, float)) and began > waiting["since"])
     with state_lock():
         # Slow meters must not undo a stop, rename, manual open or another launch.
         # `orch.stamp` writes only sighting dates (`orch.STAMP_KEYS`) that no decision here reads;
