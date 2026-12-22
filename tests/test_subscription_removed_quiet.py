@@ -45,7 +45,11 @@ class RemovedSubscription(unittest.TestCase):
         cmd = seat.commands[0]
         self.assertEqual(cmd[cmd.index("--resume") + 1], seats.CONVERSATION)
         self.assertEqual(config.session_record(NAME)["account"], "default")
+        # the refused turn goes on there, and that refusal, drawn again, is not charged to it
+        self.assertIn(watch.ACCOUNT_LINE, cmd)
+        seat.pane = seats.LIMIT
         seat.tick()
+        self.assertFalse(usage.held(seat.cfg)["anthropic"]["accounts"]["default"]["exhausted"])
         self.assertEqual(len(seat.commands), 1)
         self.assertEqual(seat.typed, [])
         self.assertEqual({call.kwargs["account"] for call in seat.auth.call_args_list}, {"default"})
@@ -63,6 +67,18 @@ class RemovedSubscription(unittest.TestCase):
         self.default_used(30)
         self.seat.pane = (seats.REPO / "tests/fixtures/claude-draft-pane.txt").read_text()
         self.stays_then_moves()
+
+    def test_a_late_reading_brings_no_removed_login_back(self):
+        self.default_used(30)
+        cfg = self.seat.cfg
+        listed = {**cfg, "providers": {**cfg["providers"], "anthropic": {
+            **cfg["providers"]["anthropic"], "accounts": ["default", "second"]}}}
+        usage.record_turn_meters(listed, "anthropic", [{
+            "name": "weekly_all", "used": 77, "window_secs": 604800,
+            "resets_at": self.seat.now + 3600}], account="second")
+        read = usage.held(cfg)["anthropic"]
+        self.assertEqual(([m["used"] for m in read["meters"]], list(read["accounts"])),
+                         ([30], ["default"]))
 
     def test_listed_login_still_retries_an_ordinary_stall(self):
         config.update_session(NAME, account="default", home_account="default")

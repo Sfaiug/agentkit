@@ -7297,18 +7297,16 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             if not still():
                 return True
             try:
-                _resume_on(cfg, name, log, target, limit_ended(harness, name), still)
+                # the turn a login since removed refused goes on here, and is not charged here
+                cut = refusal and not (handled or done)
+                _resume_on(cfg, name, log, target, cut, still)
+                if cut:
+                    seat_write(name, usage_refusal={"line": line, "at": now, "handled": True})
             except orch.Kept:
                 pass    # kept at its last look, as at its first: nothing failed
             except (config.Error, OSError) as exc:
                 log(f"WARN {name}: {provider} account reopen failed: {exc}")
             return True
-
-    if not waiting and not config.lists(cfg, provider, current):
-        # A removed login is signed out. If no move is safe, the next tick tries again
-        # without letting stall recovery type into the old pane.
-        between(lambda a: not spent(a))
-        return True
 
     failed = moved
     if failed is None and not orch.harness_plugin(harness).keeps_errors:
@@ -7339,11 +7337,12 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         ended = limit_ended(harness, name)
         if ended:
             refusal, outcome, line = True, SPENT, f"wrap_up {ended}"
-    now = time.time()
-    if done_unprompted(name, records, cfg=cfg, harness=harness, found=live):
+    now, listed = time.time(), config.lists(cfg, provider, current)
+    done = done_unprompted(name, records, cfg=cfg, harness=harness, found=live)
+    if done:
         if waiting and not dry_run:
             seat_write(name, usage_wait=None)
-        if waiting or refusal or spent(current):
+        if waiting or listed and (refusal or spent(current)):
             return True
         # Nothing to continue and no wait to suppress: the between-turns move
         # home below still applies, and starts no turn.
@@ -7360,6 +7359,11 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         observed = {}
     until = turns.try_again_at(line) if refusal else None
     handled = observed.get("line") == line and observed.get("handled")
+    if not waiting and not listed:
+        # A removed login is signed out. If no move is safe, the next tick tries again
+        # without letting stall recovery type into the old pane.
+        between(lambda a: not spent(a))
+        return True
     if handled and not waiting and not spent(current):
         return True       # a consumed refusal is still history when its transcript is redrawn
     if refusal and not waiting and not spent(current) and outcome == LIMITED:
