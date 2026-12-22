@@ -43,8 +43,7 @@ class KeptThere(unittest.TestCase):
         self.enterContext(patch.object(helper, "_parcel", lambda *args: parcel(
             *args[:3], {**args[3], **PINNED}, *args[4:])))
         self.assertEqual(self.prepare("kept")[0], 0)
-        (self.fake / "keep").write_text(shlex.join(helper._remote("acme-mac", "keep", "kept",
-                                                                  "acme")))
+        (self.fake / "keep").write_text(shlex.join(helper._remote("acme-mac", "keep", "kept", "acme")))
 
     def keep(self, kind="Darwin"):
         return subprocess.run(["bash", self.fake / "keep"], stderr=subprocess.DEVNULL,
@@ -77,10 +76,8 @@ class KeptThere(unittest.TestCase):
                     f'done\nexec {rm} "$@"\n')
                 (self.fake / "rm").chmod(0o755)
                 self.assertEqual(self.prepare(f"other-{gone[:4]}", "other")[0], 0)
-                self.assertEqual((self.fake / "kept").read_text(),
-                                 f"{helper.BROKEN}\n{helper.BROKEN}\n")
-                self.assertEqual((self.keep(), os.path.lexists(self.root / gone)),
-                                 (helper.BROKEN, False))
+                self.assertEqual((self.fake / "kept").read_text(), f"{helper.BROKEN}\n" * 2)
+                self.assertEqual((self.keep(), os.path.lexists(self.root / gone)), (helper.BROKEN, False))
                 (self.fake / "rm").unlink()
 
     def test_keep_refuses_a_tree_without_what_a_piece_reads(self):
@@ -102,6 +99,15 @@ class KeptThere(unittest.TestCase):
                     path.write_bytes(left)
                 self.assertEqual((self.keep(), path.read_bytes() if path.is_file()
                                   else path.exists()), (helper.BROKEN, left))
+        # Symlinked inputs and FIFOs are refused promptly before reading.
+        out = self.fake / "outside-piece.sh"
+        for part, make in (("piece.sh", lambda p: (p.rename(out), p.symlink_to(out))),
+                           ("AK_TIMES", lambda p: (p.unlink(), os.mkfifo(p)))):
+            with self.subTest(part=part, how="special"):
+                self.assertEqual(self.prepare("kept")[0], 0)
+                make(self.root / "kept" / part)
+                self.assertEqual(self.keep("Linux"), helper.BROKEN)
+                (self.root / "kept" / part).unlink()
 
     def test_keep_refuses_a_history_without_the_suite_s_commits(self):
         # An expired history comes back empty, or with another suite's refs alone, whose next
@@ -119,6 +125,12 @@ class KeptThere(unittest.TestCase):
             by()
             return mirror / "refs/suites/kept", False
 
+        def borrow(ref):
+            self.assertEqual(self.prepare("donor")[0], 0)
+            pin = f"refs/suites/kept/{ref}"
+            self.git("-C", str(mirror), "symbolic-ref", pin, f"refs/suites/donor/{ref}")
+            return mirror / pin, (mirror / pin).read_bytes()
+
         def lose(spec, cut=None):
             # Its packs unpacked, one object goes, a commit-graph still naming every commit.
             for pack in (mirror / "objects/pack").glob("*.pack"):
@@ -135,22 +147,18 @@ class KeptThere(unittest.TestCase):
                 path.write_bytes(left)
             return path, left
 
+        half, empty = lambda data: data[:len(data) // 2], lambda _data: b""
         for case, damage in {
                 "empty": lambda: replaced(lambda: self.git("init", "-q", "--bare", str(mirror))),
-                "another suite's": lambda: replaced(
-                    lambda: self.assertEqual(self.prepare("other")[0], 0)),
+                "another suite's": lambda: replaced(lambda: self.assertEqual(self.prepare("other")[0], 0)),
+                **{f"borrowed {r}": lambda r=r: borrow(r) for r in ("tree", "base")},
                 "no objects": lambda: gone(mirror / "objects"),
                 **{spec: lambda spec=spec: lose(spec) for spec in (
                     "HEAD^{tree}", "HEAD:t.sh", "HEAD~1", "HEAD~1^{tree}", "HEAD~1:t.sh",
                     "origin/main:fixture")},
-                "HEAD:t.sh halved": lambda: lose("HEAD:t.sh", lambda data: data[:len(data) // 2]),
-                "HEAD~1:t.sh halved": lambda: lose("HEAD~1:t.sh",
-                                                   lambda data: data[:len(data) // 2]),
-                "HEAD~1:t.sh emptied": lambda: lose("HEAD~1:t.sh", lambda data: b""),
-                "origin/main:fixture halved": lambda: lose(
-                    "origin/main:fixture", lambda data: data[:len(data) // 2]),
-                "origin/main:fixture emptied": lambda: lose(
-                    "origin/main:fixture", lambda data: b"")}.items():
+                **{f"{spec} {how}": lambda s=spec, c=cut: lose(s, c)
+                   for spec in ("HEAD:t.sh", "HEAD~1:t.sh", "origin/main:fixture")
+                   for how, cut in (("halved", half), ("emptied", empty))}}.items():
             with self.subTest(case):
                 shutil.rmtree(mirror, ignore_errors=True)
                 self.assertEqual(self.prepare("kept")[0], 0)
@@ -162,25 +170,28 @@ class KeptThere(unittest.TestCase):
     def test_keep_accepts_a_healthy_collected_history(self):
         mirror = self.root / "mirrors/acme"
         self.git("-C", str(mirror), "gc", "-q", "--prune=now")
-        self.assertEqual(self.keep(), 0)
-        self.assertEqual(self.keep(), 0)
+        self.assertEqual((self.keep(), self.keep()), (0, 0))
         self.assertEqual(self.git("-C", str(mirror), "show", "refs/suites/kept/base:fixture"),
                          "old contents")
 
     def test_keep_refuses_inputs_that_vanish_at_renewal(self):
-        # An older helper deletes an expired tree unlocked during `touch -c` or after `cksum`.
-        touch, cksum = shutil.which("touch"), shutil.which("cksum")
+        # An older helper deletes an expired tree unlocked during `touch -c` or `cksum`.
+        touch, cksum = shutil.which("touch"), shlex.quote(shutil.which("cksum"))
+        pairs = (("kept", "kept"), ("kept", "kept/image"), ("kept", "kept/piece.sh"),
+                 ("kept", "kept/heads"), ("mirrors/acme", "mirrors/acme"),
+                 ("mirrors/acme", "mirrors/acme/objects"), ("mirrors/acme", "kept/image/name"))
         hooks = [(vanish, "touch", f'for arg; do [ "$arg" != {shlex.quote(str(self.root / hit))} ]'
                   f' || rm -rf {shlex.quote(str(self.root / vanish))}; done\nexec {touch} "$@"')
-                 for hit, vanish in (("kept", "kept"), ("kept", "kept/image"),
-                                     ("kept", "kept/piece.sh"), ("kept", "kept/heads"),
-                                     ("mirrors/acme", "mirrors/acme"),
-                                     ("mirrors/acme", "mirrors/acme/objects"),
-                                     ("mirrors/acme", "kept/image/name"))]
-        hooks.append(("kept/image/name", "cksum", f'{shlex.quote(cksum)} "$@" || exit\n'
-                      '[ "$PWD" != "$ROOT/kept" ] || rm -f "$ROOT/kept/image/name"'))
+                 for hit, vanish in pairs] + [
+            ("kept/image/name", "cksum", f'{cksum} "$@" || exit\n'
+             '[ "$PWD" != "$ROOT/kept" ] || rm -f "$ROOT/kept/image/name"'),
+            ("kept/image/name", "cksum",
+             f'if [ "$PWD" = "$ROOT/kept" ] && [ -e "$FAKE/once" ]; then\n'
+             f'  {cksum} "$1" "$2" "$3" || exit; rm -f image/name; shift 3\n'
+             f'elif [ "$PWD" = "$ROOT/kept" ]; then : >"$FAKE/once"; fi\nexec {cksum} "$@"')]
         for vanish, tool, body in hooks:
             with self.subTest(vanish=vanish, tool=tool):
+                (self.fake / "once").unlink(missing_ok=True)
                 shutil.rmtree(self.root / "mirrors/acme", ignore_errors=True)
                 self.assertEqual(self.prepare("kept")[0], 0)
                 (self.fake / tool).write_text(f"#!/bin/bash\n{body}\n")
@@ -196,27 +207,23 @@ class KeptThere(unittest.TestCase):
         for lock_name in (".expiring-kept.lock", "mirrors/acme.lock"):
             with self.subTest(lock=lock_name), (self.root / lock_name).open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-                for kind in ("Darwin", "Linux"):
-                    self.assertEqual(self.keep(kind), helper.BROKEN)
+                self.assertEqual([self.keep(k) for k in ("Darwin", "Linux")], [helper.BROKEN] * 2)
                 if lock_name == ".expiring-kept.lock":
                     self.assertEqual(int((self.root / "kept").stat().st_mtime), 0)
         (self.root / ".expiring-kept.lock").unlink()
-        touch = shutil.which("touch")
         (self.fake / "touch").write_text(
             f'#!/bin/bash\n[ "${{!#}}" != "$MIRRORS/acme" ] || '
-            f'{{ : >"$FAKE/in-mirror"; flock "$FAKE/pause" true; }}\nexec {touch} "$@"\n')
+            f'{{ : >"$FAKE/in-mirror"; flock "$FAKE/pause" true; }}\nexec {shutil.which("touch")} "$@"\n')
         (self.fake / "touch").chmod(0o755)
-        try:
-            with ThreadPoolExecutor(2) as pool, (self.fake / "pause").open("a") as pause:
-                fcntl.flock(pause, fcntl.LOCK_EX)
-                renew = pool.submit(self.keep, "Linux")
-                while not (self.fake / "in-mirror").exists() and not renew.done():
-                    time.sleep(0.01)
-                self.assertTrue((self.fake / "in-mirror").exists())
-                self.assertEqual(pool.submit(self.prepare, "unrelated", "other").result(30)[0], 0)
-            self.assertEqual(renew.result(30), 0)
-        finally:
-            (self.fake / "touch").unlink()
+        self.addCleanup(lambda: (self.fake / "touch").unlink(missing_ok=True))
+        with ThreadPoolExecutor(2) as pool, (self.fake / "pause").open("a") as pause:
+            fcntl.flock(pause, fcntl.LOCK_EX)
+            renew = pool.submit(self.keep, "Linux")
+            while not (self.fake / "in-mirror").exists() and not renew.done():
+                time.sleep(0.01)
+            self.assertTrue((self.fake / "in-mirror").exists())
+            self.assertEqual(pool.submit(self.prepare, "unrelated", "other").result(30)[0], 0)
+        self.assertEqual(renew.result(30), 0)
 
     def test_a_piece_on_a_kept_tree_exits_as_it_ran_not_as_one_lost_before_it(self):
         (self.root / "kept/ak-kept-1-2.lost").write_text(f"{helper.BROKEN}\n")

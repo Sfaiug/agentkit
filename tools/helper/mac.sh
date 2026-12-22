@@ -369,8 +369,13 @@ expire_mirrors() {
 }
 # sealed TREE: what `run` and a piece (piece.sh) read of the suite's TREE, each file's checksum,
 # size and name, its AK_ files by the variables piece.sh names them in: `prepare` keeps it as
-# `seal`, which `keep` finds unchanged.
-sealed() ( export LC_ALL=C; shopt -s nullglob; cd "$1" && cksum piece.sh heads image/name AK_* )
+# `seal`, which `keep` finds unchanged. Inputs stay local regular files across cksum.
+sealed() (
+  export LC_ALL=C; shopt -s nullglob
+  regular() { [ ! -L image ] && [ -d image ] &&
+    for f; do [ -f "$f" ] && [ ! -L "$f" ] || return; done; }
+  cd "$1" && set -- piece.sh heads image/name AK_* && regular "$@" && cksum "$@" && regular "$@"
+)
 # Even init can write outside the copy through Git's inherited paths.
 local_paths() {
   [ ! -L "$MIRRORS" ] && [ ! -L "$1" ] &&
@@ -526,33 +531,35 @@ keep)      # KEY REPO: a list's next command runs on the suite's tree, so the tr
   # while whole; else 253, and neither is made anew. An older ak deletes a tree unlocked, so
   # `touch -c` comes first, then the directory, files and suite refs are verified under the lock,
   # and the suite files are checked again after mirror renewal.
-  not_expiring() {
-    [ ! -e "$ROOT/.expiring-${1##*/}.lock" ] || trylock "$ROOT/.expiring-${1##*/}.lock" true
-  }
+  not_expiring() { [ ! -e "$ROOT/.expiring-${1##*/}.lock" ] ||
+    trylock "$ROOT/.expiring-${1##*/}.lock" true; }
   intact() {
     [ ! -L "$1" ] && [ -d "$1" ] && not_expiring "$1" &&
       [ -f "$1/seal" ] && [ ! -L "$1/seal" ] && [ -s "$1/seal" ] &&
-      (set -o pipefail; sealed "$1" | cmp -s - "$1/seal")
+      (set -o pipefail; sealed "$1" | cmp -s - "$1/seal") &&
+      [ ! -L "$1" ] && [ -d "$1" ] && [ -f "$1/seal" ] && [ ! -L "$1/seal" ]
   }
   whole() { [ ! -L "$1" ] && [ -d "$1" ] && not_expiring "$1" && touch -c "$1" && intact "$1"; }
+  direct_ref() { [ "$(git --git-dir="$1" for-each-ref \
+    --format='%(refname) %(symref) %(objecttype) %(objectname)' "$2")" = "$2  commit $3" ]; }
   # pinned COPY KEY TREE BASE: mark the copy in use first, then verify the local store and its
-  # suite refs still under the copy's lock.
+  # own direct suite refs still under the copy's lock.
   pinned() {
     local_paths "$1" && [ -d "$1" ] && touch -c "$1" &&
       healthy "$1" >/dev/null && [ -n "$3" ] &&
-      [ "$(git --git-dir="$1" rev-parse -q --verify "refs/suites/$2/tree^{commit}")" = "$3" ] &&
+      direct_ref "$1" "refs/suites/$2/tree" "$3" &&
       if [ -n "$4" ]; then
-        [ "$(git --git-dir="$1" rev-parse -q --verify "refs/suites/$2/base^{commit}")" = "$4" ]
+        direct_ref "$1" "refs/suites/$2/base" "$4"
       else
-        git --git-dir="$1" rev-parse -q --verify "refs/suites/$2/base" >/dev/null
-        [ "$?" = 1 ]
+        git --git-dir="$1" rev-parse -q --verify "refs/suites/$2/base" >/dev/null; [ "$?" = 1 ] &&
+          { git --git-dir="$1" symbolic-ref -q "refs/suites/$2/base" >/dev/null; [ "$?" = 1 ]; }
       fi
   }
   M=$MIRRORS/$3
   { case $2 in ""|.|..|*/*|mirrors|harness) false ;; esac &&
     case $3 in ""|.|..|*/*) false ;; esac &&
-    [ ! -L "$ROOT/$2" ] && [ -d "$ROOT/$2" ] &&
-    locked "$ROOT/suites.lock" whole "$ROOT/$2" &&
+    [ ! -L "$ROOT/$2" ] && [ -d "$ROOT/$2" ] && locked "$ROOT/suites.lock" whole "$ROOT/$2" &&
+    [ -f "$ROOT/$2/heads" ] && [ ! -L "$ROOT/$2/heads" ] &&
     read -r tree base <"$ROOT/$2/heads" && [ -n "$tree" ] &&
     local_paths "$M" && [ -d "$M" ] && try_locked "$M.lock" pinned "$M" "$2" "$tree" "$base" &&
     locked "$ROOT/suites.lock" intact "$ROOT/$2"
