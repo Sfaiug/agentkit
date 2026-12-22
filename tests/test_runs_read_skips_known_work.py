@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, handback, menu, orch, record, watch  # noqa: E402
+from agentkit import config, menu, orch, record, watch  # noqa: E402
 
 NOW = 100000
 
@@ -99,7 +99,6 @@ class SkipsKnownWork(Sandbox):
                 for name in ("acme-api", "acme-docs") * 15]
         follows = self.stack.enter_context(patch.object(config, "resolve_session",
                                                         wraps=config.resolve_session))
-        self.stack.enter_context(patch.object(handback, "session_vote", return_value=False))
         orch.file_projectless([{"name": "acme-api"}], runs)
         self.assertEqual(sorted(call.args[0] for call in follows.call_args_list),
                          ["acme-api", "acme-docs"])

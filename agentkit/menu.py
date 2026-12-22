@@ -133,6 +133,7 @@ import select
 import shlex
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -360,6 +361,31 @@ def _recorded_extra(state):
                 continue
             found.append((name, info.st_ino, info.st_mtime_ns))
     return tuple(sorted(found))
+
+
+def _seat_stamp(path):
+    """(name, inode, mtime, bytes) of one regular seat record in a single non-blocking open, or
+    None where it is gone or not regular.  Reading its bytes catches a rewrite whose stat matched
+    the last round's without rebuilding paths or parsing JSON four times a second."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        data = os.read(fd, info.st_size + 1)
+        if len(data) > info.st_size:
+            chunks = [data]
+            while chunk := os.read(fd, 65536):
+                chunks.append(chunk)
+            data = b"".join(chunks)
+        return path.name, info.st_ino, info.st_mtime_ns, data
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
 
 
 class Live:
@@ -713,19 +739,20 @@ class Live:
         too; and, once one is due again (`switches_due`), when the one it follows was asked: only a
         read asks for it, so a quiet reader's (`warm`) would else never come, and a throttled one
         that missed a whole cycle still sees the next as news."""
-        from . import watch   # here, not at the top: watch imports this module
-        found, seats = [], config.seat_files("seat")
-        for path in [config.STATE / "usage.json", config.runs_moved_path(),
-                     live_sync.seats_moved_path(), config.STATE / "watch.json", config.STATE /
-                     terminal.KEPT, *(path for _, path in seats)]:
+        found = []
+        for path in (config.STATE / "usage.json", config.runs_moved_path(),
+                     live_sync.seats_moved_path(), config.STATE / "watch.json",
+                     config.STATE / terminal.KEPT):
             try:
-                stat = path.stat()
+                info = path.stat()
             except OSError:
                 continue
-            found.append((path.name, stat.st_ino, stat.st_mtime_ns))
-        # what each seat record holds too, read as its row reads it: its stat can stand while its
-        # words move (`watch.seat_read`)
-        found += [(path.name, watch.seat_read(seat)) for seat, path in seats]
+            found.append((path.name, info.st_ino, info.st_mtime_ns))
+        # Each seat record's stat and bytes in one open: its stat can stand while its words move.
+        for _, path in config.seat_files("seat"):
+            stamp = _seat_stamp(path)
+            if stamp is not None:
+                found.append(stamp)
         with suppress(OSError):         # one that cannot be read now is read at the next round
             found += parsed.read(config.STATE, _recorded_extra)
         with _SWITCHES_LOCK:

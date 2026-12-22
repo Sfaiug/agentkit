@@ -3007,10 +3007,7 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
             "interrupted": stopped or event in marked_events(harness, "interrupt")}
 
 
-def seat_read(name):
-    """The seat's persisted live state, or {} where it has none yet, read whole each time: never a
-    parse its stat vouches for (`parsed`), as a look writes it twice and two replaces in one tick
-    of the filesystem's clock can leave its stat as it was, whatever the clocks say after."""
+def _seat_read(name):
     try:
         data = config._read_json(config.seat_state_path(name))
     except config.Error:
@@ -3018,11 +3015,29 @@ def seat_read(name):
     return data if isinstance(data, dict) else {}
 
 
+def seat_read(name):
+    """The seat's persisted live state, or {} where it has none yet, read whole each time: never a
+    parse its stat vouches for (`parsed`), as a look writes it twice and two replaces in one tick
+    of the filesystem's clock can leave its stat as it was, whatever the clocks say after.  In a
+    pass (`look.one_look`), read once until a lock or write refreshes it."""
+    return look.once(("seat state", config.normalize_session(name)), lambda: _seat_read(name))
+
+
+@contextmanager
 def seat_lock(name, wait=True):
     """Serialize the classifier's write against the one an interactive open makes."""
-    return config.seat_file_lock(config.seat_state_path(name).with_suffix(".lock"), wait)
+    key = ("seat state", config.normalize_session(name))
+    with config.seat_file_lock(config.seat_state_path(name).with_suffix(".lock"), wait) as locked:
+        if locked:
+            look.forget(key)
+        try:
+            yield locked
+        finally:
+            if locked:
+                look.forget(key)
 
 
+@contextmanager
 def announcing(name):
     """One look, decision and publication of that seat at a time, whoever makes it.
 
@@ -3030,7 +3045,9 @@ def announcing(name):
     the last to publish is the last to have looked, and an older answer can never land on the
     bar after a newer one has been written to the record.
     """
-    return config.seat_file_lock(config.seat_state_path(name).with_suffix(".announce"))
+    with config.seat_file_lock(config.seat_state_path(name).with_suffix(".announce")):
+        look.forget(("seat state", config.normalize_session(name)))
+        yield
 
 
 def seat_write(name, **fields):
@@ -3053,6 +3070,7 @@ def _seat_put(name, data, fields):
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data) + "\n")
     tmp.replace(path)
+    look.forget(("seat state", config.normalize_session(name)))
     return data
 
 
@@ -3847,7 +3865,8 @@ def announce_state(session, cfg=None, look=False, **facts):
             facts["harness"], facts["live"] = look_at(session, cfg=cfg, held=held, **({"saw": on_look} if on_look is not None else {}))
             if dismissed:
                 _mark_stood(name, facts["live"], dismissed)
-            follow_model(config.load() if cfg is None else cfg, name)
+            if not any(session.get(key) for key in orch.CLOSED):
+                follow_model(config.load() if cfg is None else cfg, name)
         previous = seat_read(name)
         if facts.get("live") is None:
             facts["live"] = previous

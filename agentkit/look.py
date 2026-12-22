@@ -53,6 +53,13 @@ def keep(key, value):
         found[key] = value
 
 
+def forget(key):
+    """Drop `key` from this thread's pass so its next ask reads again."""
+    found = getattr(_FOUND, "by", None)
+    if found is not None:
+        found.pop(key, None)
+
+
 def passing():
     """Whether this thread is in a pass."""
     return hasattr(_FOUND, "by")

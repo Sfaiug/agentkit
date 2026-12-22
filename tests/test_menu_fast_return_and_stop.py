@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, menu, parsed, warm
+from agentkit import config, menu, parsed, warm, watch
 from fixtures.sandbox import Sandbox
 
 SEAT = "fix-api"
@@ -123,17 +123,29 @@ class Recorded(Live):
         # a look's two writes in one tick of the filesystem's clock, the second on the inode the
         # first freed, can leave all a stat says of the record as the last round saw it, and a
         # parse cache that trusts a stat at once, as any does on some clock, trusts this one
-        seat, stat = config.STATE / f"seat-{SEAT}.json", os.stat
+        seat, stat, fstat = config.STATE / f"seat-{SEAT}.json", os.stat, os.fstat
         replace(seat, '{"word": "working"}')
         before = stat(seat)
 
-        def same(path, *args, **kw):
+        def same_stat(path, *args, **kw):
             return before if os.path.basename(path) == seat.name else stat(path, *args, **kw)
 
-        with patch.object(os, "stat", same), patch.object(parsed, "FRESH", 0):
+        def same_fstat(fd):
+            info = fstat(fd)
+            return before if info.st_ino == stat(seat).st_ino else info
+
+        with patch.object(os, "stat", same_stat), patch.object(os, "fstat", same_fstat), \
+                patch.object(parsed, "FRESH", 0), \
+                patch.object(watch, "seat_read", side_effect=AssertionError("parsed json")):
             was = self.live.recorded()
             replace(seat, '{"word": "needs you"}')
             self.assertNotEqual(self.live.recorded(), was)
+
+    def test_recorded_skips_a_non_regular_seat_file_without_blocking(self):
+        fifo = config.STATE / "seat-fifo.json"
+        os.mkfifo(fifo)
+        seen = self.live.recorded()
+        self.assertFalse(any(entry[0] == fifo.name for entry in seen))
 
     def test_a_hooks_word_and_any_other_file_are_no_news(self):
         was = self.live.recorded()

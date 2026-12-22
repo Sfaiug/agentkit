@@ -2083,9 +2083,8 @@ def file_projectless(found, runs):
     with no record is left alone.
     """
     from . import handback
-    orphans = {session["name"]: [] for session in found if not session.get("repo")}
+    orphans, resolved = {session["name"]: [] for session in found if not session.get("repo")}, {}
     if orphans and runs:
-        resolved = {}                 # each seat the runs name, its renames followed once
         for state in runs:
             try:
                 orphans.get(transitions.launched_session(state, resolved), []).append(state)
@@ -2094,7 +2093,7 @@ def file_projectless(found, runs):
     filed = False
     for session in found:
         states = orphans.get(session["name"])
-        if states and handback.session_vote(session["name"], states):
+        if states and handback.session_vote(session["name"], states, resolved=resolved):
             session["repo"] = handback.join_session_project(session["name"], states)
             filed = True
     if filed:                     # a seat filed takes its number from its place in its project
