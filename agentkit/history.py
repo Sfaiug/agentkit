@@ -9,6 +9,7 @@ import os
 import re
 import socket
 import sqlite3
+import stat
 import threading
 import time
 from pathlib import Path
@@ -95,9 +96,12 @@ MIGRATIONS = (("repo", "TEXT"), ("finished_at", "REAL"),
               ("reviewer_effort", "TEXT"), ("reviewer_harness", "TEXT"),
               ("reviewer_model", "TEXT"), ("first_approved_at", "REAL"),
               ("first_approved_head", "TEXT"), ("has_shards", "INTEGER DEFAULT 0"),
-              ("merge_observed_at", "REAL"))
-# Columns of runs kept only to measure delivery, left out of a run's status.
-MEASURES = ("first_approved_at", "first_approved_head", "merge_observed_at")
+              ("merge_observed_at", "REAL"), ("executor_start_mb", "REAL"),
+              ("reviewer_start_mb", "REAL"), ("start_boot", "TEXT"))
+# Columns of runs kept only to measure, left out of a run's status: its delivery, and the most
+# its unit held while each kind of worker was starting (`_start_reading`) on boot `start_boot`.
+MEASURES = ("first_approved_at", "first_approved_head", "merge_observed_at",
+            "executor_start_mb", "reviewer_start_mb", "start_boot")
 REWRITE_WINDOW = 14 * 86400     # how long after going live `ak plan check` counts as a rewrite
 # Columns of runs an older agentkit made for a suite's measures and nothing wrote, dropped where a
 # history still holds them: each check is a `checks` row now.  `suite_wait_seconds` stays, the
@@ -1927,17 +1931,67 @@ def _rss_pids(pid):
     return walk(table)
 
 
+def _start_reading(run_id, pid):
+    """{step: MiB its unit holds, "boot": id} while `run_id`'s executor or reviewer is starting
+    under the loop `pid`, else {}.
+
+    Admission takes a missing launch stamp for a start (`gate._shows_nothing_yet`); a measurement
+    needs proof of one, read again after the memory so nothing it names changed meanwhile.
+    """
+    def evidence():
+        # here, not at the top: these import history
+        from . import gate, orch, turns, worker
+        run_dir = config.RUNS / run_id
+        state = json.loads(host._read_regular(run_dir / "run.json", None, os.O_NOFOLLOW, "utf-8")
+                           or "{}")
+        # The stamp names no step: one from before `step_at` is the previous step's worker.
+        step, since = state.get("step"), (state.get("slot_started_at"), state.get("step_at"))
+        if (state.get("run_id") != run_id or state.get("pid") != pid
+                or step not in ("executor", "reviewer") or gate.slot_place(state) != "holding"
+                or not all(map(record.finite_number, since))):
+            return None
+        birth, saved = host.process_identity(pid), state["process_identity"]
+        if any(saved[key] != birth[key] for key in ("boot", "ticks")):
+            return None
+        launched = os.lstat(run_dir / worker.LAUNCHED)
+        if (not stat.S_ISREG(launched.st_mode) or launched.st_mtime < max(since)
+                or not 0 <= time.time() - launched.st_mtime < gate.STARTING):
+            return None
+        unit = host.cgroup_path(host.process_cgroup(pid))
+        if (unit.parent != orch.run_slice_cgroup() or unit.name not in turns._scope_units(state["scope"])
+                or not re.fullmatch(rf"agentkit-run-{re.escape(run_id)}(-\d+)?\.(scope|service)", unit.name)):
+            return None
+        return (step, birth["boot"], unit, os.lstat(unit).st_ino, since,
+                launched.st_ino, launched.st_mtime_ns)
+
+    with contextlib.suppress(Exception):    # a lost measurement must not cost the RSS sample
+        if found := evidence():
+            step, boot, unit, *_ = found
+            mb = host.held_mb(unit, swap=True)
+            if record.finite_number(mb) and mb > 0 and evidence() == found:
+                return {step: mb, "boot": boot}
+    return {}
+
+
 def sample_rss(run_id, pid=None, *, log=None):
-    """Sample the loop process tree from procfs and retain the largest RSS."""
+    """Sample the loop process tree from procfs and retain the largest RSS, and the most its unit
+    held while a worker was starting."""
     pid = os.getpid() if pid is None else int(pid)
     try:
         pids = _rss_pids(pid)
         mb = sum(host.resident_bytes(current) or 0 for current in pids) / (1024 * 1024)
     except (OSError, ValueError, TypeError):
         return None
+    values = {"mb": mb, "run_id": run_id, "boot": None, "executor": None, "reviewer": None,
+              **_start_reading(run_id, pid)}
+    # Another boot's first reading replaces both maxima; no reading keeps them.
+    starts = ", ".join(
+        f"{role}_start_mb=CASE WHEN COALESCE(:boot, start_boot) IS start_boot "
+        f"THEN MAX(COALESCE({role}_start_mb, :{role}), COALESCE(:{role}, {role}_start_mb)) "
+        f"ELSE :{role} END" for role in ("executor", "reviewer"))
     _write(lambda connection: connection.execute(
-        "UPDATE runs SET peak_rss_mb=MAX(COALESCE(peak_rss_mb,0), ?) WHERE run_id=?",
-        (mb, run_id)), log)
+        f"UPDATE runs SET peak_rss_mb=MAX(COALESCE(peak_rss_mb,0), :mb), {starts}, "
+        "start_boot=COALESCE(:boot, start_boot) WHERE run_id=:run_id", values), log)
     return mb
 
 
