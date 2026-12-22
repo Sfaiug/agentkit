@@ -298,8 +298,12 @@ signatures = [
 # `Google AI Ultra`, so the owner was asked what that login costs, 19 Nov 2026: "$99.99 (Ultra
 # 5x)".
 [plans]
+"Gemini Code Assist for individuals" = 0
 "Google AI Pro" = 19.99
 "Google AI Ultra" = 99.99
+
+[plans_eur]
+"Gemini Code Assist for individuals" = 0
 
 # The effort words this harness takes, in the order the menu's `c` screen cycles them.
 # `suffixed_ids`: a legacy `<model>-<effort>` full id at effort `none` still runs that effort.

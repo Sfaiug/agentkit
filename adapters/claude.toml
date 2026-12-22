@@ -78,6 +78,7 @@ reset = true
 
 # Each plan `login-end` names, at its list price in US dollars a month as read in November 2026.
 [plans]
+free = 0
 pro = 20
 "max 5x" = 100
 "max 20x" = 200
@@ -85,6 +86,7 @@ pro = 20
 # The same plans at their list price in euros a month before tax, as read in November 2026; the
 # owner, 24 Nov 2026: "for claude I pay 180 euro net per month".
 [plans_eur]
+free = 0
 pro = 18
 "max 5x" = 90
 "max 20x" = 180

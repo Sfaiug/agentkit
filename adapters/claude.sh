@@ -588,21 +588,29 @@ login-end)
   # Claude Code renews the hour-long access token itself, but the refresh token it renews it
   # with dies on the day `refreshTokenExpiresAt` names (epoch milliseconds), some thirty days
   # after the login was made, and no renewal moves that day: past it only a new login serves.
-  # Read, never renewed: the answer is the login as it stands.  The plan is the login's own
-  # word for it, with the multiple its rate-limit tier ends in: `max 20x`, `pro`.
+  # Read, never renewed: the answer is the login as it stands.  The plan has the multiple its
+  # rate-limit tier ends in: `max 20x`, `pro`.  The credentials keep the one signed in on, so an
+  # upgrade shows first in the profile beside them, which Claude Code asks for again once a day.
+  # A cancelled Max went on naming its tier there, billed `none` (20 Dec 2026): that is `free`.
   command -v jq >/dev/null || { echo "claude.sh login-end: jq is required" >&2; exit 2; }
   blob=$(keychain_read) \
     || blob=$(cat "$CREDS" 2>/dev/null) || blob=
   [ -n "$blob" ] || blob='{}'
   email=$(who); email=${email#; logged in as }
-  printf '%s' "$blob" | jq -c --arg email "$email" '
+  profile=$(jq -c '.oauthAccount | objects' "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" 2>/dev/null)
+  [ -n "$profile" ] || profile='{}'
+  printf '%s' "$blob" | jq -c --arg email "$email" --argjson profile "$profile" '
+      def named($type; $tier): $type | strings | select(. != "")
+        | [ltrimstr("claude_"), ($tier | strings | capture("_(?<x>[0-9]+x)$").x)] | join(" ");
       .claudeAiOauth as $login | $login.refreshTokenExpiresAt as $end
+      | ($profile | select(.organizationUuid == ($login.organizationUuid // .organizationUuid))
+         // {}) as $now
       | {email: (if $email == "" then null else $email end),
          ends: (if ($end | type) != "number" then null
                 elif $end > 99999999999 then ($end / 1000 | floor) else $end end),
-         plan: (($login.subscriptionType | strings | select(. != "")
-                 | [., ($login.rateLimitTier | strings | capture("_(?<x>[0-9]+x)$").x)]
-                 | join(" ")) // null)}' 2>/dev/null \
+         plan: (if $now.billingType == "none" and $now.planDisplayName == null then "free"
+                else named($now.organizationType; $now.organizationRateLimitTier)
+                     // named($login.subscriptionType; $login.rateLimitTier) // null end)}' 2>/dev/null \
     || jq -nc --arg email "$email" '{email: (if $email == "" then null else $email end), ends: null,
                                      plan: null}' ;;
 lend)
