@@ -1157,7 +1157,7 @@ def _read_event(event_id):
         return None
 
 
-def _attempt(event, *, session=None, after=None):
+def _attempt(event, *, session=None, after=None, log=print):
     """Return success only for a delivered, disabled, or durably retryable event."""
     if event["status"] in ("delivered", "disabled"):
         return 0
@@ -1209,12 +1209,18 @@ def _attempt(event, *, session=None, after=None):
             return 1
         if time.time() < event["next_attempt"]:
             return 0
-    now = time.time()
-    event["attempts"] += 1
-    delay = RETRY_BACKOFF[min(event["attempts"] - 1, len(RETRY_BACKOFF) - 1)]
-    event.update(status="pending", webhook=fingerprint, next_attempt=now + delay)
+    delay = RETRY_BACKOFF[min(event["attempts"], len(RETRY_BACKOFF) - 1)]
+    attempt = dict(status="pending", webhook=fingerprint, attempts=event["attempts"] + 1,
+                   next_attempt=time.time() + delay)
     # A killed sender leaves a scheduled event, even if it dies inside urlopen.
-    _write_event(event)
+    _write_event({**event, **attempt})
+    # The wait can change during fsync. A skipped POST costs no attempt or backoff.
+    dropped = _dropped(event, session, log, wait_only=True)
+    if dropped is not False:
+        if dropped is None:
+            _write_event(event)
+        return 0
+    event.update(attempt)
     receipt = {}
     try:
         if guarded:
@@ -1382,7 +1388,7 @@ def retry_pending(dry_run=False, log=print):
                             session and event.get("episode") and event["kind"] == "needs"
                             and watch.session_state(session)["word"] != "needs you"):
                         continue    # no longer needing you (working, or a result awaiting delivery)
-                    _attempt(event, session=session, after=after.callback)
+                    _attempt(event, session=session, after=after.callback, log=log)
                     _remember_retry(event, session)
         except (OSError, ValueError, config.Error) as exc:
             log(f"WARN notification {path.stem} could not be retried ({type(exc).__name__})")

@@ -1,4 +1,4 @@
-"""A queued wait alert belongs only to its original wait at send and retry entry."""
+"""A queued wait alert belongs only to its original wait through delivery."""
 
 from contextlib import contextmanager
 import json
@@ -104,6 +104,38 @@ class WaitAlertIdentity(WaitAlertOrigin):
                 if case == "renamed_replaced":
                     config.seat_state_path(renamed).unlink(missing_ok=True)
                     config.session_path(renamed).unlink(missing_ok=True)
+
+    def test_wait_changes_while_saving_the_next_attempt(self):
+        save = notify._write_event
+        for case in ("retry", "recover", "unreadable"):
+            with self.subTest(case=case):
+                key = self.queue_pending()
+                before = notify._read_event(key)
+                if case == "recover":
+                    notify._card_write(SEAT, dict(notify._card_read(SEAT), sent=False))
+                mutate = self.damage_wait_at if case == "unreadable" else self.replace_same_target
+                changed = []
+
+                def write(event):
+                    save(event)
+                    if event["id"] == key and event["status"] == "pending" and event["attempts"] == 2:
+                        changed.append(mutate())
+
+                with patch.object(notify, "_write_event", side_effect=write):
+                    if case == "recover":
+                        notify.transition(SEAT, wait=0, log=QUIET)
+                    else:
+                        notify.retry_pending(log=QUIET)
+                change, = changed
+                saved = notify._read_event(key)
+                self.assertEqual(self.posts, [])
+                if case == "unreadable":
+                    self.assertEqual(saved, before)
+                    self.restore_and_deliver(key, *change)
+                else:
+                    self.assertEqual((saved["status"], saved["next_attempt"], saved["attempts"],
+                                      saved["wait_origin"], watch.seat_read(SEAT)["wait"]),
+                                     ("disabled", None, 1, ORIGIN, change))
 
     def test_unreadable_seat_keeps_event_pending_until_healthy_retry(self):
         path = config.seat_state_path(SEAT)
