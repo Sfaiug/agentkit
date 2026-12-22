@@ -9183,9 +9183,16 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
             if drawn is not None and terminal.follow(ask=framed):
                 clock.forget()
             names = [name for _, name in listed_seats(groups[0])] if groups else stood
-            if names and cursor in stood and cursor not in names:
-                # its seat ended or took another name: on what stands in its place, never the top
-                cursor, option = names[min(stood.index(cursor), len(names) - 1)], None
+            if isinstance(cursor, str) and cursor not in names:
+                try:
+                    now = config.resolve_session(cursor)
+                except config.Error:
+                    now = None            # no record says it was renamed: it ended
+                if now in names:
+                    cursor = now          # the same seat under its new name, wherever it stands
+                elif names and cursor in stood:
+                    # its seat ended: on what stands in its place, never the top
+                    cursor, option = names[min(stood.index(cursor), len(names) - 1)], None
             stood = names
             if (framed and shown and groups and drawn is not None and not messages
                     and not newborn and clock.up):
