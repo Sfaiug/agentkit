@@ -21,6 +21,8 @@ class LiveBreaksPassAPausedSeat(Sandbox):
             self.assertEqual(watch.after_merge_seat(*broke, None), seats[0])
             config.set_seat_paused("acme", True)
             self.assertEqual(watch.after_merge_seat(*broke, None), seats[1])
+            config.update_session("acme", asleep=20, launched=10)
+            self.assertEqual(watch.after_merge_seat(*broke, None), seats[1])
             self.assertEqual(watch.after_merge_seat(*broke, {"seat": 2}), seats[0])
             config.set_seat_paused("fix-api", True)
             self.assertIsNone(watch.after_merge_seat(*broke, None))

@@ -7200,7 +7200,8 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             # The last look, the old harness taking no keys from it on (the owner's choice
             # of 21 Oct 2026: a prompt from the phone in that instant may be lost), and
             # still holding no background work a turn ended on since the first.
-            return (between_turns(name, harness, record, live.get("opened_at"), pane)
+            return (not config.paused(name)
+                    and between_turns(name, harness, record, live.get("opened_at"), pane)
                     and not holding(cfg, name, hook_facts(name), harness, record)
                     and moved_failed(seat_read(name).get("midturn")))
         with state_lock():
@@ -7489,7 +7490,8 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                     def still(at):
                         bound = restored[0]["pane"] if restored else current_seat.get("pane")
                         target_seat = dict(current_seat, pane=at)
-                        ok = ((not bound or at == bound)
+                        ok = (not config.paused(name)
+                              and (not bound or at == bound)
                               and (bool(_holds_refused_prompt(target_seat, name, harness, cfg,
                                                               prompt=restored[1], end=True))
                                    and not pane_unread(target_seat)
@@ -7651,7 +7653,8 @@ def settle_account(cfg, session, log, records=None):
     until, first = time.monotonic() + RECORD_WAIT, True
     while True:
         seat = _harness_session(session)
-        dismiss(seat, harness)
+        if not config.paused(seat["name"]):
+            dismiss(seat, harness)
         with announcing(seat["name"]):
             pane = pane_text(seat)
             look_at(seat, cfg=cfg, pane=pane)
@@ -7879,6 +7882,8 @@ def restart_elsewhere(cfg, name, log, waiting=True):
     # replaces a harness on unasked (`orch.launch`), listing no server: a stalled one would
     # outlast the freeze (FROZEN_MOST), refusing the respawn
     def still(at, said):
+        if config.paused(name):
+            return False
         if not waiting:
             return paused(at)
         return nothing_to_lose({"name": name, "pane": at}, harness, lambda: _last_prompt(said))
@@ -7905,7 +7910,7 @@ def restart_elsewhere(cfg, name, log, waiting=True):
         # main has usage."  The owner's move, asking nothing; one onto its main keeps none.
         # And approved, 8 Dec 2026, that one waiting for nothing "moves back only between turns,
         # so nothing is cut": a waiting one's turn is cut already.
-        if not (waiting or paused()):
+        if config.paused(name) or not (waiting or paused()):
             return False
         try:
             said = orch.switch_orchestrator(
@@ -7984,6 +7989,14 @@ def health(cfg, state, dry_run, log, names=None):
     only = None if names is None else set(names)
     clients = {}
     asked = {}      # each harness's listings, which this pass asks once at most (follow_model)
+
+    def clear_stall(who, entry):
+        if entry.get("told") and not dry_run:
+            forget(who, acknowledge=False, notice=entry.get("notice"))
+            sync_seen(state, load_state())
+        else:
+            stalls.pop(who, None)       # no stall while it stands paused: play begins anew
+
     for session in seats:
         name = session["name"]
         if only is not None and name not in only:
@@ -8014,7 +8027,7 @@ def health(cfg, state, dry_run, log, names=None):
                 except (config.Error, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                     log(f"WARN {name}: title update did not finish: {exc}")
             session = _harness_session(session)
-            if not dry_run:
+            if not dry_run and not config.paused(name):
                 dismissed = dismiss(session, harness)
             # captured, read and written down under the lock every publisher takes, so a look
             # the seat's own hook makes meanwhile lands wholly before this one or after it
@@ -8037,6 +8050,9 @@ def health(cfg, state, dry_run, log, names=None):
                     follow_model(cfg, name, asked)
                     harness, provider = seat_model(cfg, name)   # a harness can span providers
                 ask_kept_back(name, harness, live)
+            if config.paused(name):
+                clear_stall(name, stalls.get(name, {}))
+                continue
             at_prompt = (live or seat_read(name)).get("state") == "at_prompt"
             # Whether a login is expired is the `auth` verb's answer and never the pane's: a
             # pane showing that harness's own logout words is a trigger, and makes the verb
@@ -8122,7 +8138,7 @@ def health(cfg, state, dry_run, log, names=None):
             # Account recovery, like other capacity recovery, leaves closed seats alone.
             account = seat_account(cfg, session, harness, provider, pane, dry_run, log)
             if account == "paused":
-                stalls.pop(name, None)      # no stall while it stands paused: play begins anew
+                clear_stall(name, entry)
             if account:
                 continue
             if blank:
@@ -8630,6 +8646,8 @@ def tell_parked(run_id, step, seat, log):
                     return True
             except (config.Error, OSError):
                 pass
+        if config.paused(seat):
+            return False
     event_id = f"stalled:{run_id}:{step}"[:200]
     if (notify.shaped("needs", line, session=seat, event_id=event_id) if seat
             else notify.page(event_id, f"ak run resume {run_id}", line)) == 0:
@@ -10736,14 +10754,14 @@ def after_merge_seat(run_state, repo_key, typed):
         session = transitions.launched_session(run_state)
     except config.Error:
         session = None
-    if session:
+    if session and not config.paused(session):
         if slept(session):
             return None     # the notice is owed it, and the tick reopens it first
         try:
             seat = orch.find(session)
         except (config.Error, OSError, ValueError, AttributeError):
             seat = None
-        if after_merge_live(seat) and not config.paused(session):
+        if after_merge_live(seat):
             return seat
     return after_merge_fallback(repo_key)
 
