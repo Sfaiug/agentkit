@@ -1333,11 +1333,11 @@ def stop_ended_logins(log):
             continue
 
 
-def before_run(log):
-    """A run's collection before it adds a checkout: the owner's saved words always, so an
-    install taking this removes them at its first run, and the rest on a full disk."""
+def before_run(log, *, reuse):
+    """Forget saved words on every start. On a full disk, collect before adding a checkout,
+    without holding up a run that already has one."""
     jobs.forget_owner_words(log)
-    if disk_pressure():
+    if not reuse and disk_pressure():
         gc(log)
 
 
