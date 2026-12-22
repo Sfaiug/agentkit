@@ -645,10 +645,11 @@ def policy(checkout=None):
         return host_policy()
     from . import gitcall     # here, not at the top: gitcall imports this module
     try:
+        # Ignore an inherited GIT_DIR while keeping the caller's safe.directory settings.
+        env = {key: None for key in gitcall.LOCAL_ENV if not key.startswith("GIT_CONFIG")}
         # one read for every number: each prompt of every seat asks (`orch.rulebook_due`), and
         # no fetch can land between reads to mix two commits' numbers
-        text = gitcall.git(checkout, "show", f"{RULES_REF}:AGENTS.md", check=False,
-                           env=dict.fromkeys(gitcall.LOCAL_ENV))
+        text = gitcall.git(checkout, "show", f"{RULES_REF}:AGENTS.md", check=False, env=env)
     except Exception:
         text = ""
     return declared_policy(checkout, text)
