@@ -504,10 +504,11 @@ def capped(lp, diff):
     return diff
 
 
-def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None):
+def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, cited=None):
     """Replay evidence with the regression probe's overlay and crash-safe checkout recovery,
     leaving the round's `replay` row in history. `env` changes the command's environment, None
-    dropping a variable."""
+    dropping a variable. `cited` asks whether that exact path was among those restored from
+    `tests_from`."""
     from . import gate  # here, not at the top: gate reaches run
     asked = time.time()
     run_record.stop_check(lp.run_dir)
@@ -557,7 +558,8 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None):
             output = hand_in.output_excerpt(progress, start)
             progress.write(f"\n[{'did not finish' if killed or code < 0 else f'exit {code}'}]\n".encode())
         turns.memory_cap_note(lp.run_dir, lp.log)
-        return {"returncode": code, "output": output, "killed": killed}
+        return {"returncode": code, "output": output, "killed": killed,
+                **({} if cited is None else {"cited_path_restored": cited in paths})}
     finally:
         try:
             worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log)
@@ -774,7 +776,8 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                 submission_excerpts[len(records)] = same_submission
             if not lp.scratch:
                 evidence["base"] = {"sha": lp.base_sha, **proof_on(
-                    lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head)}
+                    lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head,
+                    cited=row["path"])}
             if not hand_in.fails_as(evidence, row["evidence"]):
                 kind = "note"
             elif not lp.scratch and not changed_line(lp, row, head):
