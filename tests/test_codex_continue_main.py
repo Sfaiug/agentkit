@@ -86,9 +86,10 @@ class OverTheServer(wire.MainResult):
 
     def test_safety_paused_reads_the_recorded_error_kind(self):
         plugin, record = harness.load("codex"), config.session_record("acme")
-        self.assertEqual((plugin.safety_paused(record, self.root, "main"),
-                          harness.load("claude").safety_paused(record, self.root, "main"),
-                          plugin.safety_paused({}, self.root, "missing")), (False, False, None))
+        for got, want in ((plugin.safety_paused(record, self.root, "main"), False),
+                          (harness.load("claude").safety_paused(record, self.root, "main"), False),
+                          (plugin.safety_paused({}, self.root, "missing"), None)):
+            self.assertIs(got, want)
         for kind, want in (("server_overloaded", False), ("cyber_policy", True)):
             with self.path.open("a") as out:
                 out.write(json.dumps({"timestamp": "2026-12-22T00:00:00Z", "type": "event_msg", "payload": {
