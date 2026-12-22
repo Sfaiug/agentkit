@@ -65,8 +65,28 @@ def seat():
 def names(name):
     """The names a seat's plan is read under: the one it goes by now, then every name whose
     rename pointer leads there."""
-    current, _ = config.followed_session(name)
-    return [current, *(old for old, now in config.session_aliases().items() if now == current)]
+    while True:
+        current = _current(name)
+        every = [current, *config.aliases_of(current)]
+        if _current(name) == current:
+            return every
+
+
+def _current(name):
+    """The name the seat goes by on the disk now, in a pass of its own: a loop repaired takes its retry."""
+    with look.aside(), look.one_look():
+        return config.followed_session(name)[0]
+
+
+def _newest(name, stamp, none):
+    """The newest `stamp(each)`, (key, each, what) or None, of the seat's names, else `none(current)`;
+    again until `name` and its name lead there now: a pointer moving takes its files to another seat."""
+    while True:
+        current, *_ = every = names(name)
+        latest = max(filter(None, map(stamp, every)), default=none(current))
+        with look.aside():
+            if _current(name) == current and config.destination(latest[1] or current) == current:
+                return latest
 
 
 def forget(name):
@@ -80,19 +100,15 @@ def path(name):
     """The session's plan file: of its name and the names it was renamed from, the one
     written last -- a seat renamed still writes under the name it was launched with.  Read
     for the name the seat goes by now, and looked for again if a rename lands meanwhile."""
-    while True:
-        current, *_ = every = names(name)
-        found = []
-        for each in every:
-            try:
-                plan = config.plan_path(each)
-                found.append((plan.stat().st_mtime, plan))
-            except (FileNotFoundError, config.Error):
-                continue
-            except OSError as exc:      # a plan nothing can look at proves nothing done
-                raise UnreadablePlan(f"cannot read the plan {plan}: {exc}") from None
-        if config.resolve_session(name) == current:
-            return max(found)[1] if found else config.plan_path(current)
+    def stamp(each):
+        try:
+            plan = config.plan_path(each)
+            return plan.stat().st_mtime, each, plan
+        except (FileNotFoundError, config.Error):
+            return None
+        except OSError as exc:      # a plan nothing can look at proves nothing done
+            raise UnreadablePlan(f"cannot read the plan {plan}: {exc}") from None
+    return _newest(name, stamp, lambda current: (0, current, config.plan_path(current)))[2]
 
 
 def prompted(name):
@@ -106,20 +122,17 @@ def prompted(name):
 
 def prompt_latch(name):
     """(turn, launched, record) from the newest stop latch of `name` across renames, or (0, None, {})."""
-    found = []
-    try:
-        every = names(name)
-    except config.Error:
-        every = []
-    for each in every:
+    def stamp(each):
         try:
             data = json.loads(config.stop_path(each).read_text(encoding="utf-8"))
             turn = data.get("turn")
         except (OSError, ValueError, AttributeError, config.Error):
-            continue
-        if isinstance(turn, (int, float)) and not isinstance(turn, bool):
-            found.append((turn, each, data))
-    return max(found, key=lambda item: item[:2], default=(0, None, {}))
+            return None
+        return (turn, each, data) if isinstance(turn, (int, float)) and not isinstance(turn, bool) else None
+    try:
+        return _newest(name, stamp, lambda current: (0, None, {}))
+    except config.Error:
+        return 0, None, {}
 
 
 _HELD = threading.local()

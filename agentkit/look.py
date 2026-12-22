@@ -10,13 +10,14 @@ _HOLDING = threading.Lock()     # around computing, so two threads asking at onc
 
 
 @contextmanager
-def one_look():
+def one_look(found=None):
     """A pass: every ask on its thread gets what the first found (`once`), and the next pass
-    looks again.  One opened inside it is part of it; another thread looks for itself."""
+    looks again.  One opened inside it is part of it; another thread looks for itself.  One
+    given `found`, what an earlier pass found, goes on from there."""
     if hasattr(_FOUND, "by"):
         yield
         return
-    _FOUND.by = {}
+    _FOUND.by = {} if found is None else found
     try:
         yield
     finally:
