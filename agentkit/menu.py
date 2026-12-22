@@ -5016,11 +5016,11 @@ def marked_releases(cfg, harness, listed=None):
             and (model := config.model_id(entry)) in newer}
 
 
-def _superseded_note(cfg, record, model, column):
-    """What a press adding `record`'s mark `column` to `model` says where it has a newer release
-    (newer_releases), asking no harness: "" where it has none.  One the config runs, whatever its
-    label, goes by its row's name, and where that row is marked there already it says so, as the
-    same press on it could take the mark off.
+def _superseded_note(cfg, model):
+    """What a press adding a mark to `model` says where it has a newer release (newer_releases),
+    asking no harness: "" where it has none.  One the config runs, whatever its label, goes by
+    its row's name, and the line sends to that row and names no key: only the row, as drawn,
+    says whether a press there adds the mark, takes one off or does nothing.
 
     The owner, 24 Nov 2026, of a release and the one before it: "only ever 5.5 should be chosen
     and available."  Asked on 11 Dec 2026 about a model already in use when a newer one comes
@@ -5031,15 +5031,11 @@ def _superseded_note(cfg, record, model, column):
     release = newer_releases(cfg, entry["harness"]).get(config.model_id(entry))
     if not release:
         return ""
-    offered = config.offered(cfg)
-    rows = {name: orch.role_texts(record, name, ROLE_MARKS[0], offered)[column] not in "○□"
-            for name in offered if cfg["models"][name]["harness"] == entry["harness"]
-            and config.model_id(cfg["models"][name]) in release[2]}
-    if not rows:
-        return f"{release[1]} is out: add it on Models"
-    name = max(rows, key=rows.get)      # a marked one, else the first
-    said = "it is marked already" if rows[name] else "mark it instead"
-    return f"{config.model_name(cfg, name)} is out: {said}"
+    row = next((name for name in config.offered(cfg)
+                if cfg["models"][name]["harness"] == entry["harness"]
+                and config.model_id(cfg["models"][name]) in release[2]), None)
+    return (f"{config.model_name(cfg, row)} is out: see its row" if row
+            else f"{release[1]} is out: add it on Models")
 
 
 def release_notice(cfg):
@@ -7864,7 +7860,7 @@ def _check_mark(cfg, drawn, model, column, *, after_wait=False):
     # Selecting a member of the orchestrator pool also leaves a standing mark in place.
     if model in role_choices.names(drawn, list(config.ROLE_EFFORTS)[column]):
         return cfg, ""
-    return cfg, _superseded_note(cfg, drawn, model, column)
+    return cfg, _superseded_note(cfg, model)
 
 
 def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=False):
@@ -7923,7 +7919,7 @@ def continue_mark(cfg, session, selected, model, column, providers):
     role = ("orchestrator", "workers", "reviewers")[column]     # the record's, in that order
     shown = (selected.get("continue_with") or {}).get(role, ())     # the list the page draws
     # Say so before a seat that moved to this model since the draw can silence the press.
-    if model not in shown and (note := _superseded_note(cfg, selected, model, column)):
+    if model not in shown and (note := _superseded_note(cfg, model)):
         return note
 
     def change(record, now):
@@ -7933,8 +7929,7 @@ def continue_mark(cfg, session, selected, model, column, providers):
         names = later.get(role, [])
         # a release with a newer one, as the page's `cfg` names it, goes into no list, as drawn
         # or as saved since: `w` acts on it only where both hold it there already
-        if not (model in shown and model in names) and (
-                note := _superseded_note(cfg, record, model, column)):
+        if not (model in shown and model in names) and (note := _superseded_note(cfg, model)):
             return record, note
         mark = orch.role_texts(record, model, ROLE_MARKS[0], config.offered(now))[column]
         if column == 2 and mark != "▒":

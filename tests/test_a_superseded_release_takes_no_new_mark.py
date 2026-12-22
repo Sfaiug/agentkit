@@ -81,20 +81,21 @@ class ASupersededReleaseTakesNoNewMark(Sandbox):
         self.assertEqual((note, selected["orchestrator"]), ("", "fable"))
         self.assertEqual(config.load()["defaults"]["workers"], ["astra", "opus"])
 
-    def test_with_the_newest_on_models_too_it_says_to_mark_that_one(self):
+    def test_with_the_newest_on_models_too_it_sends_to_that_row_however_it_is_marked(self):
         self.cfg["models"]["fable-2"] = {**self.cfg["models"]["fable"], "model": "claude-fable-5-2"}
-        for label, shown in ((None, "Fable 5.2"), ("Fable 5.2 Preview", "Fable 5.2 Preview")):
-            self.cfg["models"]["fable-2"]["label"] = label
-            for key in ("space", "w"):
-                self.assertEqual(self.press("fable", 1, key=key)[0], f"{shown} is out: mark it instead")
-        del self.cfg["models"]["fable-2"]["label"]
-        for key in ("space", "w"):      # marked there, the same press on it could unmark it
-            note, selected = self.press("fable-2", 1, key=key)
-            self.assertEqual(note, "")
-            for again in ("space", "w"):
-                self.assertEqual(self.press("fable", 1, selected=selected, key=again),
-                                 ("Fable 5.2 is out: it is marked already", selected))
-            self.assertEqual(self.press("fable", 2, key=key)[0], "Fable 5.2 is out: mark it instead")
+        clean = copy.deepcopy(self.cfg["defaults"])
+        for column in (0, 1, 2):
+            for marked in (None, "space", "w"):
+                selected = copy.deepcopy(clean)
+                if marked:
+                    self.assertEqual(self.press("fable-2", column, selected=selected, key=marked)[0], "")
+                    self.assertNotEqual(selected, clean)
+                for key in ("space", "w"):
+                    with self.subTest(column=column, marked=marked, key=key):
+                        self.assertEqual(self.press("fable", column, selected=selected, key=key)[0],
+                                         "Fable 5.2 is out: see its row")
+        self.cfg["models"]["fable-2"]["label"] = "Fable 5.2 Preview"        # as its row names it
+        self.assertEqual(self.press("fable", 1)[0], "Fable 5.2 Preview is out: see its row")
 
     def test_another_model_shown_by_the_newest_s_name_is_not_it(self):
         for name in ("fable", "astra"):     # its own row, then another harness's
