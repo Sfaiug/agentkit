@@ -61,10 +61,26 @@ def reading(path, directory=False):
         os.close(fd)
 
 
-def children(path):
+def _maybe_dir(entry):
+    try:
+        return entry.is_dir(follow_symlinks=False)
+    except OSError:
+        # Uncertain type: keep the entry so one failure never suppresses sibling folders.
+        return True
+
+
+def children(path, *, directories=False):
     try:
         with reading(path, directory=True) as fd:
-            return sorted(Path(path) / name for name in os.listdir(fd))
+            if directories:
+                try:
+                    with os.scandir(fd) as entries:
+                        names = [entry.name for entry in entries if _maybe_dir(entry)]
+                except (OSError, NotImplementedError, TypeError):
+                    names = os.listdir(fd)
+            else:
+                names = os.listdir(fd)
+            return sorted(Path(path) / name for name in names)
     except OSError:
         return []
 
