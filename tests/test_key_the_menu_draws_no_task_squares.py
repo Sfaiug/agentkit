@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home, owner
 from fixtures.akseat import Seat
+from fixtures.akscreen import seat_line
 from fixtures.akterm import Terminal
 
 OPENS = 60      # a loaded host makes a first draw slow
@@ -31,10 +32,10 @@ COLOURS = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def opened(screen, name):
-    """The row of `name` and the line under it, in the last draw on `screen`, or None."""
+    """The row of `name` and its detail, in the last draw on `screen`, or None."""
     lines = [line.rstrip() for line in COLOURS.sub("", screen).splitlines()] + [""]
     at = [n for n, line in enumerate(lines) if re.match(rf"[›> ] \d+  {name} ", line)]
-    return (lines[at[-1]], lines[at[-1] + 1]) if at else None
+    return (lines[at[-1]], seat_line(lines) or lines[at[-1] + 1]) if at else None
 
 
 def bar(name):

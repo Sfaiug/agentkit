@@ -88,11 +88,10 @@ class OneTime(Screens):
         return seen
 
     def test_what_comes_up_takes_150_ms(self):
-        with self.subTest("the line under a row the highlight comes to"):
+        with self.subTest("the crew line when the highlight moves"):
             seen = self.seen([None, Key("down"), *self.moments(0.14, 0.15, REST)])
-            row = self.cells(seen(REST)[0], " web-portal ", "web-portal")[0][0] + 1
-            self.assert_takes(seen, [cell for cell in self.under(seen) if cell[0] == row],
-                              0.14, 0.15)
+            crew = self.cells(seen(REST)[0], "build and review:", ".+")
+            self.assert_takes(seen, crew, 0.14, 0.15)
         with self.subTest("the rows of a page `c` opens"):
             seen = self.seen(self.moments(0.14, 0.15, REST),
                              lambda: menu.models_page(self.cfg, Keyboard()))

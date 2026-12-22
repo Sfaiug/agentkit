@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, REPO, Home
 from fixtures.akseat import Seat
+from fixtures.akscreen import seat_line
 from fixtures.akterm import Terminal
 
 ROW_KEYS = "  ⏎ start   tab models   esc back"
@@ -145,7 +146,8 @@ class NewRow(unittest.TestCase):
         # the row's line names the picks: astra only reviews
         name = "› 2  fix-api▏  Fable 5.1 xhigh  new"
         crew = "     build: Fable 5.1 xhigh   review: Fable 5.1 xhigh, 6 Astra high"
-        self.menu.wait(lambda screen: ROW_KEYS in rows(screen) and under(rows(screen), name) == crew)
+        self.menu.wait(lambda screen: ROW_KEYS in rows(screen) and name in rows(screen)
+                       and seat_line(rows(screen)) == crew)
         self.menu.keys("Enter")
         record = self.opened("fix-api")
         self.assertEqual((record["orchestrator"], record["workers"], record["reviewers"]),

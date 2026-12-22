@@ -730,7 +730,7 @@ class Screens(Sandbox):
 
 class MainMenu(unittest.TestCase):
     def test_the_main_list_and_its_key_line_follow_the_pointer_and_the_terminal_comes_back(self):
-        menu = Menu(self, ["seat-a", "seat-b", "seat-c"])
+        menu = Menu(self, ["seat-a", "seat-b", "seat-c"], drafts={"seat-b": "Deploy?"})
         lines = menu.frame()
         self.assertIn("\x1b[?1003h\x1b[?1006h", menu.text())     # every move, in SGR form
         row = next(number for number, line in enumerate(lines, 1) if "seat-c" in line)
@@ -747,7 +747,8 @@ class MainMenu(unittest.TestCase):
         def seat_b_alone(text):         # its row lit to its end, and nothing else
             grid = played(text)
             rows = highlighted(grid)
-            return list(marked(grid, "lit").values()) == rows and "seat-b" in "".join(rows)
+            return (list(marked(grid, "lit").values()) == rows and "seat-b" in "".join(rows)
+                    and texts(grid)[keyline[1] - 3] == "     ¶ Deploy?")
         menu.until(seat_b_alone, "seat-b alone lit")
         top = next(number for number, line in enumerate(lines, 1) if "seat-a" in line)
         menu.send(move(20, top))
