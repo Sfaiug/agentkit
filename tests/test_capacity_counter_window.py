@@ -92,7 +92,7 @@ class CounterWindow(unittest.TestCase):
         sleep = Mock(side_effect=lambda _: self.tree(CASES, 1))
         with patch.object(host.time, "sleep", sleep), \
                 patch.object(host.time, "monotonic_ns",
-                             side_effect=[10_000_000_000, 12_000_000_000]):
+                             side_effect=lambda: 12_000_000_000 if sleep.called else 10_000_000_000):
             rates = host._cpu_rates(list(groups), delay=0.1)
         sleep.assert_called_once_with(0.1)
         # One read of each counter at each end, and none after an unread first.

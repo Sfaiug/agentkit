@@ -1,5 +1,5 @@
 """Every page comes up as a page `c` opens does (motion.Clock.rise): `Your runs`, `why`, the
-list a harness adds a model from, a card, a new seat's row, its caret, and the line under it, a
+list a harness adds a model from, a card, a new seat's row, caret and crew above the keys, a
 working seat's plan line beside them, are each written, as they open, a frame whose text is part
 way from the background, or the highlight it is on, to its colour before the one at rest; a key
 that changes nothing read half way is answered at rest, and one read at rest or a resize draws it
@@ -203,10 +203,10 @@ class EveryScreenComesUp(Screens):
     def test_a_new_seats_row_comes_up(self):
         Seat(self.home, "acme", model="mid", screen="claude-working-pane.txt", planned=True)
         self.term.wait("0 of 1")      # its plan's line on screen, set up again on every draw
-        # the row `n` makes, and the line it opens, on the highlight
+        # the row `n` makes, on the highlight and its crew above the keys
         for text in ("▏", "build and review"):
             with self.subTest(text=text):
-                self.comes_up(["n"], text, "Down", lit=True)
+                self.comes_up(["n"], text, "Down", lit=text == "▏")
                 since = self.raw.stat().st_size
                 self.term.keys("Escape")    # the row fades out, for `n` to make it again
                 # advance past its fade once Esc lands, so the next `n` is not dropped by it

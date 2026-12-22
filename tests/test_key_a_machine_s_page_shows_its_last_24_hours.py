@@ -31,7 +31,7 @@ class AMachinesPageShowsItsLast24Hours(unittest.TestCase):
             file.write(("\n" + json.dumps({"at": at, **tag, **SAID, "load": load}) + "\n").encode())
 
     def open_machine(self, *expect):
-        self.term = Terminal(self.home, "attach", "--overlay", size=(120, 40), env={"NO_COLOR": "1"})
+        self.term = Terminal(self.home, size=(120, 40), env={"NO_COLOR": "1"})
         for wait, keys in (("esc leave", ("c",)),
                            (lambda s: "agentkit · config " in s and "Machines" in s, ("Down",) * 5),
                            ("› Machines", ("Enter",)), ("config · machines", ("Down",)), ("› acme-linux", ("Enter",))):

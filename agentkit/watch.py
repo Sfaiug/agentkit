@@ -1143,7 +1143,33 @@ def _pattern(source, path, flags=0):
         raise config.Error(f"{path}: {exc}")
 
 
-def _rule(entry, path):
+def _read_home_config(path):
+    return config._read_toml(path) or {}
+
+
+def _home_config():
+    """Home config.toml as a dict, {} when missing or unreadable; read once per look pass."""
+    path = config.HOME / config.CONFIG_NAME
+
+    def read():
+        try:
+            return parsed.read(path, _read_home_config)
+        except (OSError, config.Error):
+            return {}
+    return look.once(("home_config", os.fspath(path)), read)
+
+
+def _answer_on(name, path, cfg=None):
+    """Whether the config switch reader a rule's `answer_if` names is on (off on a bad value)."""
+    if not isinstance(name, str) or name not in config.SWITCHES:
+        raise config.Error(f"{path}: unknown answer_if {name!r}")
+    try:
+        return bool(getattr(config, name)(_home_config() if cfg is None else cfg))
+    except config.Error:
+        return False
+
+
+def _rule(entry, path, cfg=None):
     """One [[rule]] table, with its marks folded and its patterns compiled."""
     if not isinstance(entry, dict) or entry.get("state") not in LIVE:
         raise config.Error(f"{path}: every [[rule]] needs state = one of {', '.join(LIVE)}")
@@ -1152,6 +1178,9 @@ def _rule(entry, path):
         return tuple(str(m).lower() for m in entry.get(key) or ())
     if entry.get("whole") and not entry.get("rows"):
         raise config.Error(f"{path}: a [[rule]] with whole = true needs rows")
+    answer = str(entry.get("answer") or "")
+    if (gate := entry.get("answer_if")) is not None and not _answer_on(gate, path, cfg):
+        answer = ""
     return {"id": str(entry.get("id") or entry["state"]), "state": entry["state"],
             "lines": max(1, int(entry.get("lines", 8))), "all": marks("all"),
             "any": marks("any"), "none": marks("none"), "row": _pattern(entry.get("row"), path),
@@ -1165,17 +1194,23 @@ def _rule(entry, path):
             "raw_rows": _pattern(entry.get("raw_rows"), path, re.M),
             "newest": _pattern(entry.get("newest"), path), "chrome": bool(entry.get("at_composer")),
             "picker": bool(entry.get("picker")),
-            # the key that puts away what it reads, sent before a look (`dismiss`)
-            "answer": str(entry.get("answer") or "")}
+            # the key that puts away what it reads, sent before a look (`dismiss`); cleared while
+            # `answer_if`'s config reader is off so every reader of `answer` sees one truth
+            "answer": answer}
 
 
 def screen(harness):
     """The compiled `[screen]` chrome and `[[rule]]` list of that harness's adapter manifest."""
     data = config.manifest(harness)
-    cached = _SCREEN.get(harness)
-    if cached is not None and cached[0] is data:
-        return cached[1]
     path = f"adapters/{harness}.toml"
+    rules = data.get("rule") or ()
+    gates = [entry["answer_if"] for entry in rules
+             if isinstance(entry, dict) and entry.get("answer_if") is not None]
+    cfg = _home_config() if gates else None
+    key = tuple((gate, _answer_on(gate, path, cfg)) for gate in gates)
+    cached = _SCREEN.get(harness)
+    if cached is not None and cached[0] is data and cached[1] == key:
+        return cached[2]
     block = data.get("screen") if isinstance(data.get("screen"), dict) else {}
     footer = "|".join(f"(?:{part})" for part in block.get("footer") or ())
     built = {"composer": _pattern(block.get("composer"), path),
@@ -1215,8 +1250,8 @@ def screen(harness):
                                    if isinstance(shown, str) and shown),
              # a paste that editor would lose or never takes (`_may_paste`)
              "pasted": _pattern(block.get("pasted"), path),
-             "rules": [_rule(entry, path) for entry in data.get("rule") or ()]}
-    _SCREEN[harness] = (data, built)
+             "rules": [_rule(entry, path, cfg) for entry in rules]}
+    _SCREEN[harness] = (data, key, built)
     return built
 
 
@@ -3004,11 +3039,11 @@ def same_wait(wait, other):
         wait.get(key) == other.get(key) for key in WAIT_ORIGIN_KEYS)
 
 
-def wait_mark(name, wait, **marks):
+def wait_mark(name, wait, *, expected_typed=None, **marks):
     """Put marks on that seat's wait, only while it is still that wait; True where it was.
 
-    The tick's one write about a wait: `typed` while the line is in the composer, `told` once
-    the confirmed send took it.  A wait the seat replaced meanwhile -- a newer `ak wait` is a
+    The tick's one write about a wait: `typed` for a line in the composer or offered directly,
+    `told` once confirmed. A wait the seat replaced meanwhile -- a newer `ak wait` is a
     new wait, and `ak notify` ends one -- is left as the seat wrote it, so the compare and the
     write are one stretch under the seat's lock.
     """
@@ -3017,6 +3052,9 @@ def wait_mark(name, wait, **marks):
             data = seat_read(name)
             current = data.get("wait")
             if not same_wait(current, wait):
+                return False
+            if expected_typed is not None and (
+                    current.get("told") or current.get("typed") != expected_typed):
                 return False
             _seat_put(name, data, {"wait": dict(current, **marks)})
             return True
@@ -4166,25 +4204,28 @@ def runs_owe(mine, index, at):
                        for _, state in mine))
 
 
-def work_live(name, records=None):
+def work_live(name, records=None, mine=None, index=None):
     """The line saying that seat's work is done, else None: its plan is finished
     (`plan.finished`), and no run of its own owes work (`runs_owe`) or awaits its live check
     (`awaiting_live`).  Nothing a wait names can bring it more: its wait is over
     (`wait_over`), a new one is refused (`wait_main`), and a gone seat is not reopened to hear
     so (17 Oct).  A merge whose health window ran out, or whose project has no `health:`, holds
-    nothing, so the line calls live only what each merge's `live_at` confirms.  Run records,
-    the caller's where it read them, are read only once the plan is finished."""
+    nothing, so the line calls live only what each merge's `live_at` confirms.  Its own runs
+    (`mine`) and their supersession `index` are the caller's where it has them, else come from
+    run records, the caller's where it read them, read only once the plan is finished."""
     from . import menu as menu_mod    # the menu imports this module
     from . import plan as plan_mod
     if not plan_mod.finished(name):
         return None
-    try:
-        records = menu_mod.run_records() if records is None else records
-    except (config.Error, OSError, ValueError):
-        return None
-    mine, at = own_runs(name, records), time.time()
-    if runs_owe(mine, transitions.supersession_index(records), at) or any(
-            awaiting_live(state, now=at) for _, state in mine):
+    if mine is None or index is None:
+        try:
+            records = menu_mod.run_records() if records is None else records
+        except (config.Error, OSError, ValueError):
+            return None
+        mine = own_runs(name, records) if mine is None else mine
+        index = transitions.supersession_index(records) if index is None else index
+    at = time.time()
+    if runs_owe(mine, index, at) or any(awaiting_live(state, now=at) for _, state in mine):
         return None
     merged = [state for _, state in mine if state.get("merged")]
     if not merged:
@@ -4195,7 +4236,7 @@ def work_live(name, records=None):
     return "your plan is done and its merged changes are live"
 
 
-def done_unprompted(name, records=None, mine=None, cfg=None, harness=None, found=None):
+def done_unprompted(name, records=None, mine=None, cfg=None, harness=None, found=None, index=None):
     from . import plan as plan_mod
     done_at = plan_mod.path(name).stat().st_mtime if plan_mod.finished(name) else None
     if (done_at is None or config.name_owed(name) or waiting_on(name)
@@ -4225,8 +4266,9 @@ def done_unprompted(name, records=None, mine=None, cfg=None, harness=None, found
                 or looked.get("hooked") == "asking"):
             return False
     census = run_record.runs() if records is None and mine is None else records
-    return not runs_owe(own_runs(name, census) if mine is None else mine,
-                        transitions.supersession_index(census) if census is not None else None, time.time())
+    if index is None and census is not None:
+        index = transitions.supersession_index(census)
+    return not runs_owe(own_runs(name, census) if mine is None else mine, index, time.time())
 
 
 def refusing_login(run_dir, state):
@@ -4259,12 +4301,16 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     """
     from . import status as status_mod    # status imports run, which imports this module
     from . import plan as plan_mod
-    census = records      # None while unread: what reads it then reads for itself, and fails
-    if records is None:
-        try:
-            records = census = menu_mod.run_records()
-        except (config.Error, OSError, ValueError):
-            records = []
+    # Runs it could not read are no evidence of an empty seat: `work_live` and `done_unprompted`
+    # never decide on them.
+    unread = mine is None and records is None
+    if records is None and (mine is None or index is None):
+        for _ in range(2):      # a scan that failed may read on a second try
+            try:
+                records, unread = menu_mod.run_records(), False
+                break
+            except (config.Error, OSError, ValueError):
+                records = []
     if mine is None:
         mine = own_runs(name, records)
     # 1. a login expired: the seat cannot move and only he can move it.  What decides it for
@@ -4316,7 +4362,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # usage would continue, so it keeps its own word.  The owner, 2 Nov 2026: "Out of usage should
     # be when there is no more usage from the provider to continue."
     if (waiting and waiting.get("until") and not waiting.get("continue")
-            and work_live(name, census)
+            and not unread and work_live(name, records, mine, index)
             and not _news_owed(name, mine, bool(found.get("authority")), record)[1]):
         waiting = None
     if harness and not gone and found.get("state") == "asking":
@@ -4407,9 +4453,13 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             return {"word": "working", "since": began, "reason":
                     f"turn running {terminal_mod.format_age(at - began)}" if long else ""}
 
+    def done():
+        """`done_unprompted`, which runs it could not read never prove"""
+        return not unread and done_unprompted(name, records, mine, cfg, harness, found, index)
+
     def usage():
         """3b. its subscription ran out and ak resumes it, or moves it to another account"""
-        if waiting and not done_unprompted(name, records, mine, cfg, harness, found):
+        if waiting and not done():
             until = waiting.get("until")
             return {"word": "out of usage" if until else "working", "reason": waiting["reason"],
                     "since": waiting["since"], "resumes_at": until}
@@ -4423,7 +4473,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         if (error and not gone and not session.get("legacy")
                 and not seat_closed_by_owner(name) and not stall.get("told")
                 and not (seat_read(name).get("usage_refusal") or {}).get("told")
-                and not done_unprompted(name, records, mine, cfg, harness, found)):
+                and not done()):
             return {"word": "working", "reason": f"retrying: {error}",
                     "since": found.get("began")}
 
@@ -4756,6 +4806,7 @@ def wait_over(cfg, log):
     own run or job hands back to the seat is that line already: none is typed
     for it, and the wait is told once the hand-back is in.
     """
+    from . import job as jobs
     waiting = {}
     for name in config.session_records():
         wait = seat_read(name).get("wait")
@@ -4769,15 +4820,8 @@ def wait_over(cfg, log):
     for name, wait in waiting.items():
         session = live.get(name)
         closed = session is None or any(session.get(key) for key in orch.CLOSED)
-        if wait.get("kind") not in WAIT_KINDS:
-            # the record `ak wait <session>` wrote before waits named a pull request or run:
-            # no fact can end it, so it is over, and there is nothing to type
-            if wait_mark(name, wait, over="a wait on a session, from before ak wait named a "
-                         "pull request or run", told=time.time()):
-                log(f"{name}: its wait on {wait['on']} named a session; ended, as ak waits only "
-                    "on a pull request or run")
-            continue
-        if not wait.get("over"):
+        known_kind = wait.get("kind") in WAIT_KINDS
+        if known_kind and not wait.get("over"):
             over, reason, run = wait_fact(wait)
             if not over and (done := work_live(name)):
                 # a stray wait no longer holds a seat whose own work is done (24 Oct)
@@ -4808,8 +4852,26 @@ def wait_over(cfg, log):
             if not same_wait(marked, wait) or marked.get("told") or not marked.get("over"):
                 continue
             wait = marked
+        typed = wait.get("typed")
+        if jobs._direct(typed):
+            # Even a damaged offer rules out a second send. Only its own turn can confirm it.
+            if not (wait.get("over") and 0 < (_stamp(typed.get("at")) or 0) < math.inf
+                    and all(isinstance(typed.get(key), str) and typed[key].strip()
+                            for key in ("harness", "conversation", "text", "message_id"))):
+                continue
+            if (jobs.job_hand_back(name, typed["text"], log, typed=typed) == "sent"
+                    and wait_mark(name, wait, expected_typed=typed, told=time.time())):
+                log(f"{name}: told that {wait['over']}; its wait is over")
+            continue
+        if not known_kind:
+            # the record `ak wait <session>` wrote before waits named a pull request or run:
+            # no fact can end it, so it is over, and there is nothing to type
+            if wait_mark(name, wait, over="a wait on a session, from before ak wait named a "
+                         "pull request or run", told=time.time()):
+                log(f"{name}: its wait on {wait['on']} named a session; ended, as ak waits only "
+                    "on a pull request or run")
+            continue
         if wait.get("kind") == "job":
-            from . import job as jobs
             job = jobs.read_job(config.JOBS / wait["on"])
             if job and transitions.launched_session({"launched_session": job.get("seat")}) == name:
                 if job.get("handback_pending"):
@@ -4859,7 +4921,7 @@ def wait_over(cfg, log):
                                wait_origin={key: wait.get(key) for key in WAIT_ORIGIN_KEYS}) != 0:
                 log(f"WARN {name}: could not be reopened ({why}), and the owner was not told")
             continue
-        if type_at_prompt(session, line, log, cfg=cfg, typed=wait.get("typed"),
+        if type_at_prompt(session, line, log, cfg=cfg, typed=typed,
                           receipt=lambda mark, name=name, wait=wait:
                           wait_mark(name, wait, typed=mark)):
             if wait_mark(name, wait, told=time.time()):
@@ -10984,7 +11046,7 @@ def runs_health(runs, now):
         took = tick["ended_at"] - tick["started_at"]
     except (KeyError, TypeError):
         took = 0
-    grace = max(180, 2 * took)   # cron's three-minute interval is the floor
+    grace = max(config.WATCH_INTERVAL, 2 * took)
     started = ended = 0
     owed, lost = [], []
     for run_dir, state in runs:

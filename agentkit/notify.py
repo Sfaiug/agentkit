@@ -41,7 +41,7 @@ import sys
 import threading
 import time
 import urllib.error
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -143,11 +143,11 @@ def _secret(env_var, filename):
     if value:
         return value.strip()
     path = config.SECRETS / filename
-    if not path.exists():
-        return None
     try:
+        if not path.exists():
+            return None
         return path.read_text().strip() or None
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         if filename == "discord_webhook":
             raise config.Error("notify: cannot read the configured webhook") from None
         print(f"notify: cannot read {path} ({exc})", file=sys.stderr)
@@ -170,15 +170,12 @@ def diverted(line):
     A test aiming at the owner's webhook is the failure rule 6 is about, so it may not be a
     warning nobody reads: `$AK_NOTIFY_SINK_LOG` is the file `tests/acceptance.sh` checks.
     """
-    print(f"notify: {line}", file=sys.stderr)
-    path = os.environ.get(SINK_LOG_ENV)
-    if not path:
-        return
-    try:
-        with open(path, "a") as fh:
+    # The acceptance gate needs the log even if stderr stalls.
+    if path := os.environ.get(SINK_LOG_ENV):
+        with suppress(OSError, ValueError), open(path, "a") as fh:
             fh.write(line + "\n")
-    except OSError:
-        pass
+    with suppress(OSError, ValueError):
+        print(f"notify: {line}", file=sys.stderr)
 
 
 def webhook(report=False):
@@ -191,15 +188,17 @@ def webhook(report=False):
     if marker is None:
         return _secret(WEBHOOK_ENV, "discord_webhook")
     target = marker if marker.startswith(("https://", "http://")) else "off"
-    if report:
-        try:
-            configured = _secret(WEBHOOK_ENV, "discord_webhook")
-        except config.Error:
-            configured = None
-        if configured and configured != target:
-            diverted(f"{SINK_ENV} is set; this notification went to the test sink and not to "
-                     "the configured webhook")
+    if report and (line := _diversion(target)):
+        diverted(line)
     return target
+
+
+def _diversion(target):
+    with suppress(config.Error):
+        configured = _secret(WEBHOOK_ENV, "discord_webhook")
+        if configured and configured != target:
+            return (f"{SINK_ENV} is set; this notification went to the test sink and not to "
+                    "the configured webhook")
 
 
 def _scrub(exc, url):
@@ -269,30 +268,44 @@ def _check_url(url):
 
 def post(payload, files, message, receipt=None):
     """POST; optionally collect a message id without putting the webhook secret in state."""
+    return _post(webhook(report=True), payload, message, receipt)
+
+
+def _post(url, payload, message, receipt, *, current=None, report=False):
+    """POST, leaving the receipt empty if the prepared request is vetoed."""
     result = receipt if receipt is not None else {}
-    url = webhook(report=True)
-    if not url or url.lower() == "off":
-        result["status"] = "disabled"
-        print(f"notify: no webhook configured; message: {message}", file=sys.stderr)
-        return 0
-    if not url.startswith(("https://", "http://")):
-        result.update(status="blocked", error="webhook is not an http(s) URL")
-        print("notify: the configured webhook is not an http(s) URL", file=sys.stderr)
+
+    def unsent(reason, error=None):
+        print(f"notify: {reason}", file=sys.stderr)
+        if current and not current():
+            return 0
+        if error is None:
+            result["status"] = "disabled"
+            return 0
+        result.update(status="blocked", error=error)
         return 1
+
+    if not url or url.lower() == "off":
+        return unsent(f"no webhook configured; message: {message}")
+    if not url.startswith(("https://", "http://")):
+        return unsent("the configured webhook is not an http(s) URL", "webhook is not an http(s) URL")
     try:
         _check_url(url)
         target = webhook_url(url) if receipt is not None else url
+        # Load the HTTP client only when a post goes out; short-lived commands pay none.
+        from http.client import HTTPException
+        import urllib.request
+        req = urllib.request.Request(target, data=json.dumps(payload).encode(),
+                                     headers={"Content-Type": "application/json", "User-Agent": UA})
     except ValueError as exc:
-        result.update(status="blocked", error=type(exc).__name__)
-        print(f"notify: webhook POST failed ({type(exc).__name__})", file=sys.stderr)
-        return 1
-    # Load the HTTP client only when a post goes out; short-lived commands pay none.
-    from http.client import HTTPException
-    import urllib.request
-    body, ctype = json.dumps(payload).encode(), "application/json"
+        return unsent(f"webhook POST failed ({type(exc).__name__})", type(exc).__name__)
+    # Capture the configuration before the call, but only report an attempted request.
+    diversion = _diversion(url) if report else None
+    if current and not current():
+        return 0
+    if diversion:
+        result["diversion"] = diversion
     try:
-        req = urllib.request.Request(target, data=body,
-                                     headers={"Content-Type": ctype, "User-Agent": UA})
         with urllib.request.urlopen(req, timeout=15) as resp:
             reply = resp.read()
         result["status"] = "delivered"
@@ -311,15 +324,18 @@ def post(payload, files, message, receipt=None):
                       error=f"HTTP {exc.code}")
         if exc.code == 429:
             result["retry_after"] = retry_after(exc)
-        print(f"notify: webhook POST failed (HTTP {exc.code})", file=sys.stderr)
-        return 1
     except (urllib.error.URLError, OSError, ValueError, HTTPException) as exc:
         # Exception text can contain tokens or query parameters even without the full URL.
         result.update(status="blocked" if isinstance(exc, ValueError) else "pending",
                       error=type(exc).__name__)
-        print(f"notify: webhook POST failed ({type(exc).__name__})", file=sys.stderr)
-        return 1
-    return 0
+    else:
+        return 0
+    line = f"notify: webhook POST failed ({result['error']})"
+    if current:
+        result["diagnostic"] = line
+    else:
+        print(line, file=sys.stderr)
+    return 1
 
 
 def _learn(mentions):
@@ -473,13 +489,51 @@ def name_lock(name, wait=True):
     return config.seat_file_lock(config.notify_path(name).with_suffix(".lock"), wait)
 
 
-def record(session, kind, text, **extra):
+class _PublishAborted(Exception):
+    """A pre-publication hook declined to publish the staged notice."""
+
+
+class _BeforePublishError(Exception):
+    """Carries a pre-publication hook error past `shaped`'s persistence catch."""
+
+
+def _run_before_publish(before_publish, on_abort=None):
+    if before_publish is None:
+        return
+    try:
+        proceed = before_publish()
+    except BaseException as exc:
+        if on_abort is not None:
+            on_abort()
+        raise _BeforePublishError() from exc
+    if proceed is False:
+        if on_abort is not None:
+            on_abort()
+        raise _PublishAborted()
+
+
+def record(session, kind, text, *, _before_publish=None, _on_temp_write_error=None, **extra):
     """Remember the last thing a session said, so the menu can show it as the session's state."""
     config.ensure_dirs()
     path = config.notify_path(session)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"session": session, "kind": kind, "text": text,
-                               "time": time.time(), **extra}) + "\n")
+    payload = json.dumps({"session": session, "kind": kind, "text": text,
+                          "time": time.time(), **extra}) + "\n"
+
+    def discard():
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    try:
+        tmp.write_text(payload)
+    except OSError as exc:
+        discard()
+        if _on_temp_write_error is not None:
+            _on_temp_write_error(exc)
+        raise
+    _run_before_publish(_before_publish, discard)
     tmp.replace(path)
 
 
@@ -580,12 +634,10 @@ def _answered_kept(name, replies, at, renewed, renewed_at, *, after=None):
         found = [q for q in kept if q in found or lead(q) is first]
         if not found:
             return []
-        remaining = [q for q in kept if q not in found]
-        watch._seat_put(name, data, {"unasked": watch._kept(remaining)})
+        watch._seat_put(name, data, {"unasked": watch._kept([q for q in kept if q not in found])})
     removed = {qid for q in found if isinstance(qid := q.get("id"), str) and qid}
-    still = [q for q in remaining if isinstance(qid := q.get("id"), str) and qid in removed]
-    if _prune_delivered(name, removed, still) and after is not None:
-        after.callback(_prune_delivered, name, removed, still, recheck=True)
+    if _prune_delivered(name, removed) and after is not None:
+        after.callback(_prune_delivered, name, removed)
     notice = last(name)
     noticed = [reply for reply in replies if notice and card_answered(
         notice, [reply], at, renewed, before if first and answers(reply, first) else -math.inf, renewed_at)]
@@ -600,28 +652,29 @@ def _answered_kept(name, replies, at, renewed, renewed_at, *, after=None):
     return found
 
 
-def _prune_delivered(session, removed, still, *, recheck=False):
-    """Forget carried delivery ids `_answered_kept` removed unless still pending or noticed."""
-    try:
+def _prune_delivered(session, removed):
+    """Forget answered delivery ids unless still pending or noticed."""
+    with suppress(OSError, ValueError, RecursionError, config.Error), ExitStack() as locks:
         card = _card_read(session) if removed else {}
         delivered = card.get("delivered_question_ids")
         if not isinstance(delivered, list) or not any(isinstance(q, str) and q in removed for q in delivered):
             return False
-        if recheck and still:
-            from . import watch
-            seat = config._read_json(config.seat_state_path(session))
-            bare = lambda q: {k: v for k, v in q.items() if k != "ended"}
-            current = [bare(q) for q in watch.questions_kept(seat.get("unasked") if isinstance(seat, dict) else None)]
-            still = [q for q in still if bare(q) in current]
-        open_ids = ({q["id"] for q in still}
+        from . import watch
+        # The answer is already written. A replay can't retry it.
+        try:
+            locks.enter_context(watch.seat_lock(session))
+        except OSError:
+            locks.enter_context(watch.seat_lock(session))
+        seat = config._read_json(config.seat_state_path(session))
+        current = watch.questions_kept(seat.get("unasked") if isinstance(seat, dict) else None)
+        open_ids = ({q["id"] for q in current if isinstance(q["id"], str)}
                     | set(notice_question_ids(config._read_json(config.notify_path(session), shared=True))))
         kept = [q for q in delivered if not (isinstance(q, str) and q in removed - open_ids)]
         if kept != delivered:
             _card_write(session, {**card, "delivered_question_ids": kept} if kept
                         else {k: v for k, v in card.items() if k != "delivered_question_ids"})
         return bool(removed & open_ids)
-    except (OSError, ValueError, RecursionError, config.Error):
-        return False
+    return False
 
 
 def answered(session, at, typed=None, replies=None):
@@ -663,10 +716,19 @@ def answered(session, at, typed=None, replies=None):
             return
         if previous and previous.get("watcher") is True:
             return
+        notice_ids = set()
+
+        def record_answer():
+            record(session, previous["kind"], previous["text"],
+                   **{k: v for k, v in previous.items() if k not in ("session", "kind", "text")})
+            if notice_ids:
+                _prune_delivered(session, notice_ids)
+
         if replies is not None and previous:
             matched = card_answered(previous, replies, reply_at, renewed, again(took), renewed_at)
             if not matched:
                 return partial
+            notice_ids = set(notice_question_ids(previous))
             remaining = [q for q in questions(previous) if q not in matched]
             if remaining:
                 matched_keys = {question_key(q) for q in matched}
@@ -677,8 +739,7 @@ def answered(session, at, typed=None, replies=None):
                     if field in previous:
                         previous[field] = {k: v for k, v in (previous.get(field) or {}).items()
                                            if k not in matched_keys}
-                record(session, previous["kind"], previous["text"],
-                       **{k: v for k, v in previous.items() if k not in ("session", "kind", "text")})
+                record_answer()
                 return True
         if replies is not None and typed is not None and not previous:
             return partial      # a reply read again from the conversation: its question is gone
@@ -696,8 +757,7 @@ def answered(session, at, typed=None, replies=None):
         if at > card.get("since", math.inf) and not _queue_card_open(session, card):
             _retire(card)
         waited(session, previous, at)
-        record(session, previous["kind"], previous["text"],
-               **{k: v for k, v in previous.items() if k not in ("session", "kind", "text")})
+        record_answer()
     watch.forget(session, acknowledge=False)    # after the notice lock: forget takes the state lock
     return True
 
@@ -1091,7 +1151,7 @@ def _read_event(event_id):
         return None
 
 
-def _attempt(event, *, session=None, after=None):
+def _attempt(event, *, session=None, after=None, log=print):
     """Return success only for a delivered, disabled, or durably retryable event."""
     if event["status"] in ("delivered", "disabled"):
         return 0
@@ -1114,6 +1174,16 @@ def _attempt(event, *, session=None, after=None):
     try:
         url = webhook() or ""
     except config.Error:
+        url = None
+
+    def current():
+        return _dropped(event, session, wait_only=True) is False
+
+    # Even a failed lookup can outlive the wait that authorized it.
+    guarded = event.get("wait_origin")
+    if guarded and not current():
+        return 0
+    if url is None:
         event.update(status="blocked", error="cannot read the configured webhook", next_attempt=None)
         event.pop("webhook", None)
         _write_event(event)
@@ -1133,14 +1203,40 @@ def _attempt(event, *, session=None, after=None):
             return 1
         if time.time() < event["next_attempt"]:
             return 0
-    now = time.time()
-    event["attempts"] += 1
-    delay = RETRY_BACKOFF[min(event["attempts"] - 1, len(RETRY_BACKOFF) - 1)]
-    event.update(status="pending", webhook=fingerprint, next_attempt=now + delay)
+    delay = RETRY_BACKOFF[min(event["attempts"], len(RETRY_BACKOFF) - 1)]
+    attempt = dict(status="pending", webhook=fingerprint, attempts=event["attempts"] + 1,
+                   next_attempt=time.time() + delay)
     # A killed sender leaves a scheduled event, even if it dies inside urlopen.
-    _write_event(event)
+    _write_event({**event, **attempt})
+    # The wait can change during fsync. A skipped POST costs no attempt or backoff.
+    dropped = _dropped(event, session, log, wait_only=True)
+    if dropped is not False:
+        if dropped is None:
+            _write_event(event)
+        return 0
+    event.update(attempt)
     receipt = {}
-    post(event["payload"], [], event["message"], receipt)
+    try:
+        if guarded:
+            _post(url, event["payload"], event["message"], receipt, current=current, report=testing)
+            if not receipt:
+                return 0
+        else:
+            post(event["payload"], [], event["message"], receipt)
+        _finish_attempt(event, receipt, delay, session, after)
+    finally:
+        # A stalled log must not delay the receipt, nor a failed save hide the attempt.
+        if line := receipt.get("diversion"):
+            diverted(line)
+    if line := receipt.get("diagnostic"):
+        print(line, file=sys.stderr)
+    if event["status"] == "pending":
+        print(f"notify: event {event['id']} queued; retry after {event['next_attempt']:.0f}",
+              file=sys.stderr)
+    return 1 if event["status"] == "blocked" else 0
+
+
+def _finish_attempt(event, receipt, delay, session, after):
     event["status"] = receipt["status"]
     paged_at = time.time() if event["status"] == "delivered" else None
     event["receipt"] = {k: receipt[k] for k in ("message_id", "webhook") if k in receipt}
@@ -1160,10 +1256,6 @@ def _attempt(event, *, session=None, after=None):
             after(history.owner_time, "paged", paged_at, session=session)
         else:
             history.owner_time("paged", paged_at, session=session)
-    if event["status"] == "pending":
-        print(f"notify: event {event['id']} queued; retry after {event['next_attempt']:.0f}",
-              file=sys.stderr)
-    return 1 if event["status"] == "blocked" else 0
 
 
 def _remember(event):
@@ -1290,7 +1382,7 @@ def retry_pending(dry_run=False, log=print):
                             session and event.get("episode") and event["kind"] == "needs"
                             and watch.session_state(session)["word"] != "needs you"):
                         continue    # no longer needing you (working, or a result awaiting delivery)
-                    _attempt(event, session=session, after=after.callback)
+                    _attempt(event, session=session, after=after.callback, log=log)
                     _remember_retry(event, session)
         except (OSError, ValueError, config.Error) as exc:
             log(f"WARN notification {path.stem} could not be retried ({type(exc).__name__})")
@@ -2167,13 +2259,15 @@ def keep_back(name, text, question_id=None):
 
 
 def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, wait_origin=None,
-           ask_origin=None):
+           ask_origin=None, *, before_publish=None, on_temp_write_error=None):
     """Record a line or a batch of validated (question, id) pairs, then evaluate the latch.
 
     A question the seat itself asks waits for its turn's end where `watch.keeps_back` says so:
     nothing is recorded here but the question, in the seat's record, which `ask_kept` turns
     into this notice when that turn has ended."""
     if worker_blocked(kind, dry_run):
+        if before_publish is not None:
+            before_publish()
         return 0
     if paths:
         raise config.Error("--file was removed: notification cards carry no attachments")
@@ -2196,7 +2290,8 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, wai
             ids = {question_key(q): qid for q, qid in text}
             text = [q for q, _ in text]
         with session_lock(name) as name:
-            _said(name, kind, text, event_id, question_ids=ids, wait_origin=wait_origin)
+            _said(name, kind, text, event_id, question_ids=ids, wait_origin=wait_origin,
+                  before_publish=before_publish, on_temp_write_error=on_temp_write_error)
             if event_id is None:
                 # the seat's newer word ends its `ak wait`; a question it kept back waits for
                 # its own turn's end, and is asked beside this one then (`ask_kept`)
@@ -2227,13 +2322,18 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, wai
         # lands on has stood; a watcher's own notice is dated by the word.
         return transition(name, answer=answer, now=stamp, wait=0,
                           began=stamp if event_id is None else None)
+    except _PublishAborted:
+        return 0
+    except _BeforePublishError as exc:
+        raise exc.__cause__
     except (OSError, ValueError, config.Error) as exc:
         print(f"notify: record could not be persisted ({type(exc).__name__}); retry required", file=sys.stderr)
         return 1
 
 
 def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times=None,
-          question_ids=None, replaces=-math.inf, since=None, wait_origin=None):
+          question_ids=None, replaces=-math.inf, since=None, wait_origin=None, *,
+          before_publish=None, on_temp_write_error=None):
     """Record what that session said, under its notice lock, which the caller holds; the
     notice it replaced, or None.  A watcher's repeated event re-records nothing, nor does its
     alert while the seat's own question stands unanswered.  A question -- `text` one, or the
@@ -2248,12 +2348,14 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
     # Two waits started at the same instant share an event id even on different targets.
     if (event_id and previous and previous.get("source") == event_id
             and (wait_origin is None or watch.same_wait(wait_origin, previous.get("wait_origin")))):
+        _run_before_publish(before_publish)
         return previous
     extra = {"source": event_id, "watcher": _watcher_source(event_id)}
     if extra["watcher"] and watch.owner_question(previous) and not resolved(previous):
         # The seat's own question outranks a watcher's alert: its owner is asked already, and
         # the seat's screen says what the alert would.  Taken in its place, the question was
         # lost once the alert was retracted, though nobody had answered it.
+        _run_before_publish(before_publish)
         return previous
     if wait_origin is not None:
         extra["wait_origin"] = wait_origin
@@ -2324,7 +2426,8 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
         extra["earlier_answer_at"] = earlier
     if at is not None:
         extra["time"] = at
-    record(name, kind, text, **extra)
+    record(name, kind, text, _before_publish=before_publish,
+           _on_temp_write_error=on_temp_write_error, **extra)
     for moment in fresh:
         history.owner_time("asked", moment, session=name)
     return previous

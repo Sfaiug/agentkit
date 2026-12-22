@@ -224,6 +224,10 @@ class DeliveryOwnWorktree(unittest.TestCase):
 
     def test_nested_launch_succeeds_only_in_the_named_checkout(self):
         before = self._snapshot(self.outer)
+        (self.inner / "AGENTS.md").write_text("---\ntests: none\nhealth: none\n---\n")
+        self._git(self.inner, "add", "AGENTS.md")
+        self._git(self.inner, "-c", "user.name=Acme", "-c", "user.email=acme@example.test",
+                  "commit", "-qm", "rules")
         self._with_origin(self.inner)
         run_dir = config.RUNS / "20261218-1616-fix-api"
         run_dir.mkdir()

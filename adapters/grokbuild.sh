@@ -370,7 +370,7 @@ login)
     [ -s "$stage/auth.json" ] || exit 1
     python3 -I "$stage_py" check-entry grok "$stage/auth.json" email || exit 1
     share || exit 2
-    python3 -I "$stage_py" commit "$stage/auth.json" "$AUTH"
+    python3 -I "$stage_py" commit "$stage/auth.json" "$AUTH" --entry email
     exit $?
   fi
   if [ "${1:-}" != again ] && grep -q '[^[:space:]]' "$AUTH" 2>/dev/null; then echo "grok: already logged in"; exit 0; fi

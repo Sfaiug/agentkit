@@ -27,7 +27,7 @@ PLAN = ".agentkit/state/plan-fix-api.md"
 class PlanCheck(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.home = Home()
+        cls.home = Home(outside_tmp=True)
         cls.addClassCleanup(cls.home.close)
         rig = Rig(cls.home, "acme")
         cls.root = rig.head()[:12]

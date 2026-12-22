@@ -26,7 +26,7 @@ WRITTEN = r"written \d{4}-\d\d-\d\d \d\d:\d\d"
 class PlanAdd(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.home = Home()
+        cls.home = Home(outside_tmp=True)
         cls.addClassCleanup(cls.home.close)
         cls.rig = Rig(cls.home, "acme",
                       files={"tests/test_parser.py": "import sys; sys.exit(1)\n"})

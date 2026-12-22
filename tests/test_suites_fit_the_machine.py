@@ -18,7 +18,7 @@ import subprocess
 import sys
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -153,8 +153,8 @@ class SuitesFitTheMachine(unittest.TestCase):
                 (part / "cpu.max").write_text(quota)
                 for directory in (root, part):
                     (directory / "cpu.stat").write_text("usage_usec 0\n")
-                clock = Clock(sleep)
-                clock.monotonic_ns = iter([100_000_000_000, 101_000_000_000]).__next__
+                clock = Clock(Mock(side_effect=sleep))
+                clock.monotonic_ns = lambda: 101_000_000_000 if clock.sleep.called else 100_000_000_000
                 with patch.dict(os.environ, {"AK_HOST_READINGS": ""}), \
                         patch.object(host, "time", clock), patch.object(host, "PROC", proc), \
                         patch.object(host, "cpu_count", return_value=8):

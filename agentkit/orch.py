@@ -1182,11 +1182,12 @@ def tmux_env(client=False):
 
 
 def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shim=False,
-             rows=False, utf8=False, input=None):
+             rows=False, utf8=False, input=None, errors="replace"):
     """(exit code, output) of one tmux command; 127 when there is no tmux to ask.  The output is
     stripped, unless `rows` keeps a capture's leading blank rows, where each row's place counts.
     `utf8` asks as a UTF-8 client, for what must come back as it is: tmux shows a client outside
-    a UTF-8 locale every other letter as `_`.  `input` is what the command reads on stdin.
+    a UTF-8 locale every other letter as `_`.  `input` is what the command reads on stdin, and
+    `errors` how a byte of the output that is no UTF-8 is read.
 
     `unit` names the transient scope a command that starts a server runs in, so that the
     server -- and every pane it ever opens -- lives in agentkit's slice.  Where the scope
@@ -1210,7 +1211,7 @@ def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shi
         argv, env = in_slice(argv, unit, socket, env)
     timeout = TMUX_CEILING if timeout is None else timeout
     try:
-        proc = subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace",
+        proc = subprocess.run(argv, capture_output=True, encoding="utf-8", errors=errors,
                               env=env, timeout=timeout, input=input)
     except OSError as exc:
         return 127, str(exc)
@@ -1219,7 +1220,7 @@ def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shi
         return 124, f"tmux did not answer {next(iter(args), '')} within {timeout:g} s"
     if proc.returncode != 0 and argv != plain:
         return tmux_out(*args, socket=socket, client=client, timeout=timeout, path_shim=path_shim,
-                        rows=rows, utf8=utf8, input=input)
+                        rows=rows, utf8=utf8, input=input, errors=errors)
     out = proc.stdout + proc.stderr
     return proc.returncode, out.rstrip() if rows else out.strip()
 
@@ -1700,15 +1701,22 @@ def seated(socket, sessions, finding=None):
     return seats
 
 
+# A path is any bytes but NUL.  tmux prints them as they are, or some (3.5a) as `\r` and `\351`
+# but a backslash, a tab and a newline as they are; and text output reads a CR as a newline.
+# Those four escaped too, a session's path comes back in its row, byte for byte.
+SESSION_PATH = "#{s/\\\\/\\\\\\\\/;s/\t/\\\\t/;s/\n/\\\\n/;s/\r/\\\\r/:session_path}"
+
+
 def server_sessions(socket, marked_only, legacy, finding=None):
     """The seats one tmux server is holding (`seated`): name, path, created, attached, exited."""
     rc, out = tmux_out("list-sessions", "-F",
-                       f"#{{session_name}}\t#{{session_path}}\t#{{session_created}}\t"
-                       f"#{{session_attached}}\t#{{{MARK}}}\t#{{session_id}}", socket=socket)
+                       f"#{{session_name}}\t{SESSION_PATH}\t#{{session_created}}\t"
+                       f"#{{session_attached}}\t#{{{MARK}}}\t#{{session_id}}", socket=socket,
+                       errors="surrogateescape")
     if rc != 0:
         return []
     found, listed = [], {}
-    for line in out.splitlines():
+    for line in out.split("\n"):
         parts = line.split("\t")
         if len(parts) != 6:
             continue
@@ -1719,9 +1727,12 @@ def server_sessions(socket, marked_only, legacy, finding=None):
             created = int(created)
         except ValueError:
             created = int(time.time())
+        # back to tmux's bytes as they were read (UTF-8), then a path as this process names one
+        path = os.fsdecode(path.encode(errors="surrogateescape").decode("unicode_escape")
+                           .encode("latin-1"))
         found.append({"name": name, "path": path, "created": created,
                       "attached": attached not in ("", "0"), "exited": False,
-                      "legacy": legacy, "resumable": False})
+                      "legacy": legacy, "resumable": False, "id": sid})
         listed[name] = (sid, mark)
     seats = seated(socket, listed, finding)
     found = [session for session in found if session["name"] in seats]
@@ -2355,6 +2366,7 @@ def server_conf():
         small, large = (
             "run-shell -C " + tmux_word(f"{popup} {command}")
             for popup in (small, large))
+    from . import seat_switch   # here, not at the top: seat_switch imports this module
     return ("set -g mouse on\n"
             "set -g history-limit 50000\n"
             "set -g remain-on-exit on\n"
@@ -2363,7 +2375,8 @@ def server_conf():
                       for option, value in {**hook_options(), **look_options()}.items()) +
             "set -g allow-passthrough on\n"
             f"bind-key {POPUP_KEY} if-shell -F {tmux_word(SMALL_CLIENT)} "
-            f"{tmux_word(small)} {tmux_word(large)}\n")
+            f"{tmux_word(small)} {tmux_word(large)}\n"
+            + seat_switch.bindings())
 
 
 def hook_options():
@@ -2393,7 +2406,7 @@ def hook_options():
     only when no window option is set, without applying cached manual dimensions), or setting its
     explicit value back so policies like `smallest` are preserved.
     """
-    from . import watch   # here, not at the top: watch imports this module
+    from . import seat_switch, watch   # here, not at the top: both import this module
     ak = shlex.join([sys.executable, str(versions.live() / "bin" / "ak"), "orch"])
     log = shlex.quote(str(watch.log_path()))
     width, height = SEAT_SIZE.split("x")
@@ -2442,7 +2455,7 @@ def hook_options():
     return {"pane-died": job("ended #{q:session_name} #{pane_dead_time}"),
             "remain-on-exit-format": WAY_BACK,
             "client-attached": front,
-            "client-detached": left,
+            "client-detached": f"{seat_switch.detach_cleanup()} ; {left}",
             "client-session-changed": left,
             **dict.fromkeys(("session-created", "session-closed", "session-renamed"), moved)}
 
@@ -2836,7 +2849,8 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
             source, target = guarded
             try:
                 same_history = stack.enter_context(
-                    harness_plugin(harness).hold_history(ran_in, recorded, source, target))
+                    harness_plugin(harness).hold_history(ran_in, recorded, source, target,
+                                                        continuing=continuing))
                 needs_resume = (continuing or any((opened_on(source), opened_on(target)))
                                 or same_history is not None)
             except Exception as exc:

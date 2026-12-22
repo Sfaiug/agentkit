@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import Terminal
+from fixtures.akterm import Terminal, models_page
 
 SEAT = "acme-fix"
 SONNET = "claude-sonnet-5-5"      # the shipped table names it; the config here runs no entry of it
@@ -53,12 +53,14 @@ class OpenSettingsFollowTheConfig(unittest.TestCase):
         self.settings = json.loads(words[words.index("--settings") + 1])
         self.seat.start()
 
-    def open(self, env):
-        """`c` open in the popup, its highlight on Opus's orchestrator mark."""
-        term = Terminal(self.home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", **env})
-        term.wait("esc leave")
-        term.keys("c")
+    def open(self, seat=None):
+        """`c` open, over `seat` where one is named, its highlight on Opus's orchestrator mark."""
+        if seat:
+            term = models_page(self, self.home, seat, env={"NO_COLOR": "1"})
+        else:
+            term = Terminal(self.home, size=(100, 30), env={"NO_COLOR": "1"})
+            term.wait("esc leave")
+            term.keys("c")
         term.wait(lambda screen: "› Opus 5.5" in screen and "esc back" in screen)
         return term
 
@@ -93,7 +95,7 @@ class OpenSettingsFollowTheConfig(unittest.TestCase):
         self.assertEqual(term.exit_code(), 0)
 
     def test_over_the_seat_the_added_model_has_its_row_and_the_orchestrator_mark(self):
-        term = self.open({"AGENTKIT_SESSION": SEAT})
+        term = self.open(SEAT)
         self.assertTrue(orchestrates(term.screen(), "Opus 5.5"))
         self.add_sonnet()
         term.wait(lambda screen: orchestrates(screen, "Sonnet 5.5")
@@ -101,7 +103,7 @@ class OpenSettingsFollowTheConfig(unittest.TestCase):
         self.leave(term)
 
     def test_over_no_seat_the_added_entry_has_its_row(self):
-        term = self.open({})
+        term = self.open()
         self.assertIsNone(row(term.screen(), "Sonnet 5.5"))
         self.add_sonnet()
         term.wait(lambda screen: row(screen, "Sonnet 5.5") is not None

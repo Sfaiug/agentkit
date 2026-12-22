@@ -33,7 +33,7 @@ OPEN = "- [ ] the parser parses · check: `false` · acme · written 2026-10-09 
 class LiveWork(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.home = Home()
+        cls.home = Home(outside_tmp=True)
         cls.addClassCleanup(cls.home.close)
         cls.shims = Shims(cls.home)
         cls.rig = Rig(cls.home, "acme", files={"done.txt": "done\n"})

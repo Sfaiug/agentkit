@@ -33,9 +33,9 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.aklooks import SGR, looks, plain
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER
+from fixtures.akterm import SERVER, models_page
 from fixtures.draws import draws
-from fixtures.measured import measured_menu
+from fixtures.measured import measured, measured_menu
 from test_key_models_own_tables import MODELS
 
 SELECTION, BLACK = "48;2;8;48;93", "48;2;0;0;0"     # the black theme's selection, background
@@ -144,10 +144,7 @@ class OneHighlight(unittest.TestCase):
         self.term.type(point(number + 3, beta))     # on its name
         shown = self.rest(lambda shown: starts(shown, "› 2  beta", beta))
         self.assertTrue(plain(shown[acme - 1]).startswith("  1  acme"))
-        rows = lit_rows(shown)
-        self.assertEqual(min(rows), beta)           # beta's row, and any line it opens under it
-        self.assertEqual(sorted(rows), list(range(beta, beta + len(rows))))
-        self.assertEqual(set(map(tuple, rows.values())), {tuple(range(1, WIDTH + 1))})
+        self.assertEqual(lit_rows(shown), {beta: list(range(1, WIDTH + 1))})
         self.assertLessEqual(grounds(shown), {None, BLACK, SELECTION})
 
     def test_on_c_a_mark_is_lit_over_its_column_alike_by_keys_and_pointer(self):
@@ -496,9 +493,8 @@ class OneHighlight(unittest.TestCase):
         # Space on 6 Astra's orchestrator mark on acme's own `c` asks before acme restarts on
         # it: the pointer on ChatGPT's meter is off its card's answers, as on a row there, so
         # Enter only lights Restart again
-        self.term = measured_menu(self, self.home, "attach", "--overlay", size=(WIDTH, 40),
-                                  env={"AGENTKIT_SESSION": "acme", "COLORTERM": "truecolor"})
-        self.term.keys("c")
+        self.term = models_page(self, self.home, "acme", size=(WIDTH, 40),
+                                env={"COLORTERM": "truecolor"}, menu=measured(self.home))
         self.term.wait("› Fable 5.1")
         self.term.keys("Down", "Space")
         self.term.wait("› ✓ Keep")

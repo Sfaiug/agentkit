@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import Terminal
+from fixtures.akterm import Terminal, models_page
 
 KEY = "Ctrl-b m  menu"
 
@@ -43,10 +43,7 @@ class BarNamesEffort(unittest.TestCase):
     def test_the_bar_names_the_recorded_effort_and_follows_a_step_on_c(self):
         seat, term = self.terminal()
         self.assertRegex(bar(term.screen())[0], r" +acme-fix +Opus 5\.5 xhigh$")
-        settings = Terminal(self.home, "attach", "--overlay", size=(100, 30),
-                            env={"NO_COLOR": "1", "AGENTKIT_SESSION": seat.name})
-        settings.wait("esc leave")
-        settings.keys("c")
+        settings = models_page(self, self.home, seat.name, env={"NO_COLOR": "1"})
         settings.wait(lambda screen: "› Opus 5.5" in screen and "esc back" in screen)
         settings.keys("Right", "Space")     # xhigh -> max
         settings.wait(lambda screen: any(line.lstrip("› ").startswith("Opus 5.5")

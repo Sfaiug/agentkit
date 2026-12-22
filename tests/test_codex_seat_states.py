@@ -170,6 +170,23 @@ class CodexSeatStates(Sandbox):
     def test_the_hook_review_asks(self):
         self.assertEqual(self.read("hooks-review-0160"), ("asking", "screen", "asking.chooser"))
 
+    def test_daybreak_answer_follows_setting_flips_in_process(self):
+        pane = "  Turn on Daybreak for your next request?\n\n› 1. Enable Daybreak\n  2. Not now\n\n  enter select · esc back\n"
+        path = config.HOME / config.CONFIG_NAME
+        for body, want in (None, False), ("continue_safety_pause = true\n", True), (
+                "continue_safety_pause = false\n", False), ('continue_safety_pause = "true"\n', False):
+            if body is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_text(body)
+            found = watch.classify("codex", pane, {"event": "UserPromptSubmit", "at": 1.0}, None, {}, 2.0)
+            self.assertEqual((found["state"], found["authority"], found["rule"], found["answerable"]),
+                             ("asking", "screen", "asking.daybreak", want), body)
+        for bad in ("no_such_setting", "save", ["continue_safety_pause"]):
+            with self.assertRaises(config.Error):
+                watch._rule({"state": "asking", "answer": "Escape", "answer_if": bad},
+                            "adapters/acme.toml")
+
 
 if __name__ == "__main__":
     unittest.main()

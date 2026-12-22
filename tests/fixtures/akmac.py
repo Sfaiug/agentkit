@@ -80,7 +80,8 @@ def install(home):
                           'while [ "${1#-}" != "$1" ]; do shift; done\nexec "$@"\n',
             "sleep": f'#!/bin/sh\n[ "$1" != 60 ] && exec {shutil.which("sleep")} "$@"\n'
                      f'while [ -d "{mac}" ] && [ ! -e "{mac}/wake" ]; do {shutil.which("sleep")} 0.05; done\n',
-            "lockf": '#!/bin/sh\n[ "$1" != -k ] || shift\nexec flock "$@"\n',
+            "lockf": '#!/bin/sh\n[ "$1" != -k ] || shift\n'
+                     '[ "$1 $2" != "-t 0" ] || { shift 2; set -- -n "$@"; }\nexec flock "$@"\n',
             "curl": "#!/bin/sh\nexit 7\n", "mv": MV,
             "tail": TAIL, "tar": TAR, "container": f"#!{sys.executable}\n{CONTAINER}"}.items():
         path = mac / "bin" / name; path.write_text(text); path.chmod(0o755)

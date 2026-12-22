@@ -63,7 +63,7 @@ class NoAgentNoSeat(Sandbox):
         if args[:2] == ("list-sessions", "-F"):   # each field it was asked for, and no other
             return 0, "\n".join(re.sub(r"#\{[^}]*\}", lambda field: {
                 "#{session_id}": sid, "#{session_name}": name, f"#{{{orch.MARK}}}": mark,
-                "#{session_path}": str(self.root), "#{session_created}": "100",
+                orch.SESSION_PATH: str(self.root), "#{session_created}": "100",
                 "#{session_attached}": "0", "#{HOME}": str(self.root),
                 f"#{{{statusbar.TOLD}}}": "", f"#{{{statusbar.TOLD_END}}}": ""}[field[0]], args[2])
                 for name, (sid, mark) in self.sessions.items())

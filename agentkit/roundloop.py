@@ -996,7 +996,7 @@ def target_fails(lp, upstream, dw_log):
     target the missing file alone would fail it, so the fixer rounds run as today and the
     log names the file the target lacks.
 
-    "" when the check names no failing command, when the tree is dirty, and when the tip
+    "" when the check names no failing command, when the tree or index is dirty, and when the tip
     or old base cannot be resolved or checked out: those run the fixer
     rounds as today.  A stop propagates, after the worktree is put back on the branch head,
     clean.  A probe of a `# once` command takes a heavy-suite turn; any other probe runs
@@ -1015,11 +1015,16 @@ def target_fails(lp, upstream, dw_log):
     try:
         tip = lp.state.get("target_sha") or gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}")
         head, branch, before = gitcall.checkout_state(lp.wt, short=True, inventory=gitcall.probe_paths)
+        # `diff HEAD` compares disk to HEAD and misses drafts staged only in the index.
+        staged = gitcall._listing(
+            lp.wt, "-c", "core.warnAmbiguousRefs=false", "diff", "--cached",
+            "--ignore-submodules=none", "--no-renames", "--name-only", "-z", "--",
+            check=True, decode=gitcall.probe_decode)
     except gitcall.Stopped:
         raise
     except config.Error:
         return ""
-    if gitcall.git_out(lp.wt, "diff", "--quiet", "HEAD", "--")[0] != 0:
+    if staged or gitcall.git_out(lp.wt, "diff", "--quiet", "HEAD", "--")[0] != 0:
         return ""
     missing = _branch_only_path(lp.wt, cmd, head, tip)
     if missing is not None:

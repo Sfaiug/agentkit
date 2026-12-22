@@ -94,6 +94,7 @@ CODE = Path.home() / "code"                # where the checkouts live, and where
 RENAME_HOPS = 8                            # how many renames a session name is followed through
 DEFAULT_MODEL = "default"                  # config.toml: the harness runs its own model, no -m
 SESSION_STALE = 7 * 86400                  # a record whose session has been gone this long goes
+WATCH_INTERVAL = 3 * 60                    # install.sh's */3 cron line
 RUN_DEFAULTS = {"max_runs": 0}
 CONFIG_NAME = "config.toml"                # the one config file, under HOME: never in the checkout
 DEFAULT_CONFIG_NAME = "config.default.toml"   # ... whose shipped default install.sh copies there
@@ -1620,22 +1621,18 @@ def save(cfg, defaults=None):
             defaults = {**base, **defaults}
         if isinstance(defaults, dict):
             marks = _effective(dict(defaults), offered(cfg), "[defaults]")
-            previous = held
-            if held is None and home is not None and role_choices.has_choices(defaults):
-                # A first save may be repairing an unrelated setting that load() refuses.
-                try:
+            source = before
+            if source is None and home is not None and role_choices.has_choices(defaults):
+                # A save may be repairing an unrelated setting that load() refuses.
+                with suppress(Error):
                     _, source = _with_models(home)
-                except Error:
-                    pass
-                else:
-                    previous = role_choices.inherited(source, cfg)
             shown = None    # as load() gave them: each effort their marks showed was accepted
             if before:
                 with suppress(Error):
                     shown = _as_loaded(dict(before["defaults"]), offered(before), "[defaults]")
             defaults = role_choices.checked(defaults, "[defaults]", cfg, marks=marks,
-                                            previous=previous, prior_record=shown,
-                                            prior_cfg=before, explicit=explicit)
+                                            previous=held, prior_record=shown,
+                                            prior_cfg=source, explicit=explicit)
         if mend:
             defaults = passed_over(defaults, cfg)
         text = dump(rename_policy(cfg if defaults is None else {**cfg, "defaults": defaults}))
@@ -2650,12 +2647,25 @@ def seat_first(record):
     return (record or {}).get("seat_first") is True
 
 
+def seat_paused(record):
+    """Whether the owner paused the seat, read from its record as `seat_first` is."""
+    return (record or {}).get("seat_paused") is True
+
+
 def set_seat_first(name, first):
+    return _mark_seat(name, "seat_first", first)
+
+
+def set_seat_paused(name, paused):
+    return _mark_seat(name, "seat_paused", paused)
+
+
+def _mark_seat(name, mark, on):
     def change(record, cfg):
-        if first:
-            record["seat_first"] = True
+        if on:
+            record[mark] = True
         else:
-            record.pop("seat_first", None)
+            record.pop(mark, None)
         return record
     return change_session(name, change)
 
@@ -3589,6 +3599,10 @@ def _switch(cfg, key, default):
         # the key alone: a number too long to write in decimal cannot be shown
         raise Error(f"~/.agentkit/{CONFIG_NAME}: {key} must be true or false")
     return value
+
+
+# The boolean switch readers of config.toml (`watch._answer_on` accepts only these, never a writer).
+SWITCHES = frozenset(("remote_control", "continue_safety_pause"))
 
 
 def provider_env(providers):

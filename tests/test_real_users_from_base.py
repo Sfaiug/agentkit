@@ -100,7 +100,7 @@ class RealUsersFromBase(unittest.TestCase):
         origin, repo = case / "origin.git", case / "acme"
         self.git(self.root, "init", "-q", "--bare", "-b", "main", str(origin))
         self.git(self.root, "clone", "-q", str(origin), str(repo))
-        (repo / "AGENTS.md").write_text(f"---\nusers: {origin_users}\n---\n# acme\n")
+        (repo / "AGENTS.md").write_text(f"---\nusers: {origin_users}\ntests: none\nhealth: none\n---\n# acme\n")
         (self.root / "branch.md").write_text(f"---\nusers: {branch_users}\n---\n# acme\n")
         self.git(repo, "add", ".")
         self.git(repo, "commit", "-qm", "acme base")

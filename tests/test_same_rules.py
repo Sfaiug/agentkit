@@ -106,6 +106,7 @@ class SameRules(unittest.TestCase):
         opts = {"--rounds": None, "--exec": None, "--review": None,
                 "--no-worktree": False, "--no-merge": True}
         logs = []
+        run.run_record.save_state(directory, {"repo": str(self.repo), "scratch": False, "contract": "checked"})  # settled by preflight
         state = run.loop(self.cfg, directory, task, opts, logs.append, None)
         self.assertEqual(state["state"], "pass", logs)
         self.state = state

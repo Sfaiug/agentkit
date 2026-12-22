@@ -57,7 +57,7 @@ class AMacTakesBuildsWhenItsMarkSaysSo(unittest.TestCase):
         return sorted(places), self.rig.origin("show", "main:executor.txt")
 
     def test_the_mac_s_builds_mark_sends_it_turns(self):
-        term = Terminal(self.home, "attach", "--overlay", size=(120, 35), env={"NO_COLOR": "1"})
+        term = Terminal(self.home, size=(120, 35), env={"NO_COLOR": "1"})
         term.wait("esc leave")
         term.keys("c")
         term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen)

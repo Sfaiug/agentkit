@@ -122,7 +122,8 @@ class NewSession(Sandbox):
         # adapters, and a usage cache every provider was asked for just now
         calls, tmux = self.root / "tmux-calls", self.root / "bin" / "tmux"
         tmux.parent.mkdir()
-        tmux.write_text(f'#!/bin/sh\necho "$*" >> "{calls}"\nexit 1\n')
+        # each call ended by a NUL, as a format's own newline does not end one
+        tmux.write_text(f'#!/bin/sh\nprintf "%s\\0" "$*" >> "{calls}"\nexit 1\n')
         tmux.chmod(0o755)
         now = time.time()
         for name in self.cfg["providers"]:
@@ -138,16 +139,18 @@ class NewSession(Sandbox):
         self.assertIn("would start new: astra, workers opus astra", out.getvalue())
         self.assertEqual(list(config.STATE.glob("session-*.json")), [])
         self.assertTrue(calls.read_text())          # the real listing asked, and only listed
-        self.assertEqual([call for call in calls.read_text().splitlines()
+        self.assertEqual([call for call in calls.read_text().split("\0")[:-1]
                           if "list-sessions" not in call.split()], [])
 
     def checkout(self, name, root=None):
         checkout = (root or config.CODE) / name
         checkout.mkdir(parents=True)
+        (checkout / "AGENTS.md").write_text("---\ntests: none\nhealth: none\n---\n")
         subprocess.run(["git", "init", "-q", "-b", "main", str(checkout)], check=True)
+        subprocess.run(["git", "-C", str(checkout), "add", "AGENTS.md"], check=True)
         subprocess.run(["git", "-C", str(checkout), "-c", "user.name=Fixture", "-c",
-                        "user.email=fixture@localhost", "commit", "-q", "--allow-empty", "-m", "fixture"],
-                       check=True)
+                        "user.email=fixture@localhost", "commit", "-q", "-m", "fixture"], check=True)
+        subprocess.run(["git", "-C", str(checkout), "update-ref", config.RULES_REF, "HEAD"], check=True)
         return checkout
 
     def run_repo(self, repo, expected, name, task_file=None):

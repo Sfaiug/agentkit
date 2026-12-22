@@ -263,6 +263,22 @@ def _report_text(text):
     return re.sub(rf"^{NOTICE_HEADING}(?=\n$)", rf"\\{NOTICE_HEADING}", _as_saved(text), flags=re.M)
 
 
+def _stale_interruption(run_dir, state):
+    """Whether an interrupted snapshot has lost authority to replace result.md.
+
+    Must run under `delivery_lock`. Other states may publish before their final record
+    is saved; an interrupted snapshot comes from outside the loop and only replaces
+    result.md while a readable record still names the same interrupted attempt.
+    """
+    if state.get("state") != "interrupted":
+        return False
+    current = run_record.read_state(run_dir)
+    return (current is None
+            or current.get("state") != "interrupted"
+            or current.get("process_identity") != state.get("process_identity")
+            or not same_attempt(state, current))
+
+
 def save_result(run_dir, text=None, *, notices=(), opening=None):
     """Publish a report or save its full notices without a rebuild losing them.
 
@@ -385,6 +401,8 @@ def write_result(run_dir, state, cmds, log=None, cfg=None, relaunch=None):
     if state.get("disputes"):
         parts += ["## Disputes", "", *("- " + item.replace("\n", "\n  ") for item in state["disputes"]), ""]
     with delivery_lock(run_dir):
+        if _stale_interruption(run_dir, state):
+            return
         gone = _worktree_gone(state)
         way = _way_on(state, run_dir, gone)
         if gone and relaunch:
@@ -1015,6 +1033,14 @@ def same_attempt(state, record):
                for key in ("pid", "finished_at", "interrupted_at"))
 
 
+def _apply_marks(state, marks):
+    for key, value in marks.items():
+        if value is None:
+            state.pop(key, None)
+        else:
+            state[key] = value
+
+
 def mark_delivery(run_dir, state, **marks):
     """Write what a run still owes somebody onto the record as it stands, and nothing else.
 
@@ -1033,12 +1059,8 @@ def mark_delivery(run_dir, state, **marks):
             current = dict(state)
         elif not same_attempt(state, current):
             return None
-        for key, value in marks.items():
-            if value is None:
-                current.pop(key, None)
-                state.pop(key, None)
-            else:
-                current[key] = state[key] = value
+        _apply_marks(current, marks)
+        _apply_marks(state, marks)
         return current
 
     with delivery_lock(run_dir):
@@ -1734,10 +1756,42 @@ def handback_line(state, run_dir, cfg=None, save=True, live=False):
     return seat_notice(line, state, run_dir, f"run {run_dir.name} {ending}.", action, save)
 
 
+def _finish_hand_back(state, run_dir, log, session, *, live=False, offer=None):
+    """Under delivery_lock, strike only the offer whose turn we saw, including any
+    live notice it carried. A later notice still has to go out on its own."""
+    from . import worktrees
+    now = time.time()
+    marks = dict(handed_back=now, reported=True, handback_pending=None, handback_typed=None,
+                 handback_note=None, handback_wait_reason=None, notification_pending=None)
+    if offer is not None:
+        def onto(current):
+            if (current is None or not same_attempt(state, current)
+                    or current.get("handback_typed") != offer):
+                return None
+            if current.get("live_typed") == offer:
+                marks.update(live_notified=now, live_typed=None)
+            _apply_marks(current, marks)
+            return current
+
+        if not run_record._write_state(run_dir, state, run_record.DELIVERY_TEMP, onto=onto):
+            return False
+        _apply_marks(state, marks)
+    else:
+        if live:
+            marks.update(live_notified=now, live_typed=None)
+        if not mark_delivery(run_dir, state, **marks):
+            return False
+    log(f"handed run {run_dir.name} back to the {session} seat")
+    # The seat was told. It reads result.md, not the checkout.
+    worktrees._drop_told(run_record.read_state(run_dir) or state, log, run_dir)
+    return True
+
+
 def hand_back(state, run_dir, log, cfg=None, busy=None, records=None):
     """Give the ending back to the live seat that launched it.  True when it was told.
 
-    Typed into the seat's composer through the confirmed send, and only while its harness sits
+    An offer already queued directly can only be confirmed by its own turn.
+    Otherwise typed into the seat's composer through the confirmed send, only while its harness sits
     at its own prompt: a line typed into a turn in flight is swallowed.  Otherwise the record
     keeps `handback_pending` and the `ak watch` tick types it at the next quiet prompt, once,
     unless a prompt starting a turn there carries it first (`riding`);
@@ -1755,20 +1809,34 @@ def hand_back(state, run_dir, log, cfg=None, busy=None, records=None):
     orphan notice left pending from a death the seat has since come back from is over,
     because the thing it was pending about has just been said.
     """
-    from . import watch, worktrees  # here, not at the top: they reach run
-    session = transitions.launched_session(state)
-    seat = orch.find(session) or {"name": session}
+    from . import harness, job as jobs, watch, worktrees  # here, not at the top: they reach run
     with delivery_lock(run_dir):
-        said = run_record.read_state(run_dir) or state
+        said = run_record.read_state(run_dir)
+        if said is None:
+            return False
         if not same_attempt(state, said):
             # the run was resumed since this ending: nobody is waiting on it any more, and
             # the attempt running now will hand back an ending of its own
             log(f"run {run_dir.name} has moved on since this ending; nothing to hand back")
             return False
+        try:
+            session = transitions.launched_session(said)
+        except (OSError, config.Error):
+            return False
         if already_handed_back(said):
             state["handed_back"] = said["handed_back"]
             log(f"run {run_dir.name} was already handed back to the {session} seat")
             return True
+        typed = said.get("handback_typed")
+        if jobs._direct(typed):
+            try:
+                seen = session and harness.load(typed.get("harness")).result_seen(
+                    session, typed.get("conversation"), typed.get("text"),
+                    typed.get("message_id"), deadline=time.monotonic() + watch.SENT_WAIT,
+                    offered_at=typed.get("at"))
+            except (OSError, config.Error):
+                return False
+            return seen is True and _finish_hand_back(state, run_dir, log, session, offer=typed)
         if (said.get("state") in run_record.ENDED and not said.get("handback_pending")
                 and not said.get("notification_pending") and watch.is_preexisting(said)):
             mark_delivery(run_dir, state, handed_back=time.time(),
@@ -1778,23 +1846,16 @@ def hand_back(state, run_dir, log, cfg=None, busy=None, records=None):
             # The seat is not going to read the tree: the ending is history.
             worktrees._drop_told(run_record.read_state(run_dir) or state, log, run_dir)
             return True
+        seat = orch.find(session) or {"name": session}
         live = carries_live(said, records)
         line = handback_line(state, run_dir, cfg, live=live)
         busy = {} if busy is None else busy
-        read = session not in busy or said.get("handback_typed")
-        if read and watch.type_at_prompt(seat, line, log, cfg=cfg,
-                                         typed=said.get("handback_typed"),
+        read = session not in busy or typed
+        if read and watch.type_at_prompt(seat, line, log, cfg=cfg, typed=typed,
                                          receipt=lambda mark: mark_delivery(
                                              run_dir, state, handback_typed=mark,
                                              **({"live_typed": mark} if live else {}))):
-            mark_delivery(run_dir, state, handed_back=time.time(), reported=True,
-                          handback_pending=None, handback_typed=None, handback_note=None,
-                          handback_wait_reason=None, notification_pending=None,
-                          **({"live_notified": time.time(), "live_typed": None} if live else {}))
-            log(f"handed run {run_dir.name} back to the {session} seat")
-            # The seat was told. It reads result.md, not the checkout.
-            worktrees._drop_told(run_record.read_state(run_dir) or state, log, run_dir)
-            return True
+            return _finish_hand_back(state, run_dir, log, session, live=live)
         first = not said.get("handback_pending") or state.get("handed_back")
         if first:
             # an ending is either said or waiting to be, never both: a mark the attempt
@@ -2394,6 +2455,8 @@ def record_result(run_dir, state, log=None, cfg=None):
         suffix = ""
     try:
         with delivery_lock(run_dir):
+            if _stale_interruption(run_dir, state):
+                return
             save_result(run_dir, "\n".join([
                 result_opening(run_dir, state, cfg), "", f"VERDICT: {state.get('verdict') or 'none'}",
                 "", *findings_sat(state), "## Why this run stopped", "",

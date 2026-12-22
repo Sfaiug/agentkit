@@ -89,7 +89,9 @@ class Screen:
         self.tmux_calls = self.home / "tmux-calls"
         tmux = self.home / "bin" / "tmux"
         tmux.parent.mkdir()
-        tmux.write_text(f'#!/bin/sh\necho "$*" >> {shlex.quote(str(self.tmux_calls))}\nexit 1\n')
+        # each call ended by a NUL, as a format's own newline does not end one
+        tmux.write_text(f'#!/bin/sh\nprintf "%s\\0" "$*" >> {shlex.quote(str(self.tmux_calls))}\n'
+                        'exit 1\n')
         tmux.chmod(0o755)
         (self.home / "adapters").mkdir()
         (self.home / ".agentkit" / "state").mkdir(parents=True)
@@ -364,7 +366,7 @@ class NewSessionScreen(unittest.TestCase):
         screen.menu(after=text.index("would attach new"))
         screen.leave()
         self.assertEqual(list(screen.home.rglob("session-*.json")), [])
-        calls = screen.tmux_calls.read_text().splitlines()
+        calls = screen.tmux_calls.read_text().split("\0")[:-1]
         self.assertTrue(calls)                      # the real listing asked, and only listed
         self.assertEqual([call for call in calls if "list-sessions" not in call.split()], [])
         self.assertIn("would start new: opus, workers opus astra", screen.text())

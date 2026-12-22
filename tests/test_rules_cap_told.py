@@ -88,6 +88,8 @@ class RulesCapTold(unittest.TestCase):
         task.write_text(f"---\nrepo: {self.repo}\nbase: main\n---\n{TASK}")
         opts = {"--rounds": None, "--exec": None, "--review": None,
                 "--no-worktree": False, "--no-merge": True}
+        if prior is None:   # as a launch's preflight settles it, its contract read (`run.run_repo`)
+            record.save_state(directory, {"repo": str(self.repo), "scratch": False, "contract": "checked"})
         state = run.loop(self.cfg, directory, task, opts, self.logs.append, prior)
         self.assertEqual(state["state"], "pass", self.logs)
         return record.read_state(directory), directory

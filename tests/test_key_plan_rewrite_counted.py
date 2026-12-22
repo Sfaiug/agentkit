@@ -38,7 +38,7 @@ LINES = (("the parser works", "test -f parser.txt", 3),
 
 class PlanRewriteCounted(unittest.TestCase):
     def setUp(self):
-        self.home = Home()
+        self.home = Home(outside_tmp=True)
         self.addCleanup(self.home.close)
         self.home.env["AK_HOST_READINGS"] = ROOMY
         rig = Rig(self.home, "acme")

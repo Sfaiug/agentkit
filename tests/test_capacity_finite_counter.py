@@ -70,10 +70,11 @@ class FiniteCpuCounter(unittest.TestCase):
         return proc, cg, parent, runs, run_ok, run_bad, membership
 
     def _sample_host(self, proc, cg, parent, runs, membership, advance, *,
-                     pressure_window=None, ticks=(100_000_000_000, 101_000_000_000)):
+                     pressure_window=None):
         with patch.object(host, "PROC", proc), patch.object(host, "cpu_count", return_value=8), \
-                patch.object(host.time, "sleep", side_effect=advance), \
-                patch.object(host.time, "monotonic_ns", side_effect=list(ticks)):
+                patch.object(host.time, "sleep", side_effect=advance) as sleep, \
+                patch.object(host.time, "monotonic_ns",
+                             side_effect=lambda: 101_000_000_000 if sleep.called else 100_000_000_000):
             return host.host_readings(
                 cgroup_file=membership, cgroup_root=cg, slice_dir=parent, cpu_dir=runs,
                 pressure_window=pressure_window)
@@ -94,8 +95,7 @@ class FiniteCpuCounter(unittest.TestCase):
 
                 readings = self._sample_host(
                     proc, cg, parent, runs, membership, advance,
-                    pressure_window=0.1,
-                    ticks=(100_000_000_000, 100_000_000_000, 101_000_000_000, 101_000_000_000))
+                    pressure_window=0.1)
                 self.assertEqual((readings["building_cpu_used"], readings["building_cpu_waited"],
                                   readings["slice_cpu_used"], readings["outside_cpu_used"],
                                   readings["free_mb"], readings["cpu_pressure"]),
@@ -109,9 +109,9 @@ class FiniteCpuCounter(unittest.TestCase):
                         patch.object(host, "cpu_count", return_value=8), \
                         patch.object(orch, "slice_cgroup", return_value=parent), \
                         patch.object(orch, "run_slice_cgroup", return_value=runs), \
-                        patch.object(host.time, "sleep", side_effect=advance), \
+                        patch.object(host.time, "sleep", side_effect=advance) as sleep, \
                         patch.object(host.time, "monotonic_ns",
-                                     side_effect=[100_000_000_000, 101_000_000_000]), \
+                                     side_effect=lambda: 101_000_000_000 if sleep.called else 100_000_000_000), \
                         patch.object(gate.time, "time", return_value=1_800_000_000.0):
                     self.assertTrue(gate.claim_slot(state, 1), state)
                 self.assertEqual((state["state"], "slot_wait_kind" in state), ("running", False))
@@ -148,10 +148,11 @@ class FiniteCpuCounter(unittest.TestCase):
             self.assertEqual(host._usec_read(bad_full / "cpu.pressure", "some"), (None, None))
         for body, want in (("usage_usec 2e6\n", 2e6), ("usage_usec -2000000\n", -2e6),
                            ("usage_usec 2_000_000\n", 2e6), (f"usage_usec {2 ** 64}\n", float(2 ** 64)),
-                           (f"usage_usec {'0' * 5000}1\n", 1.0)):
+                           (f"usage_usec {'0' * 5000}1\n", 1.0), ("usage_usec 1e-400\n", 0.0)):
             legacy.mkdir(parents=True, exist_ok=True)
             (legacy / "cpu.stat").write_text(body)
             self.assertEqual(host._usec_read(legacy), (want, None))
+            self.assertEqual(host._usec_read(legacy, stamped=[]), (want, None))
         write_stat(exact, 2_000_000)
         self.assertEqual(host._usec_read(exact), (2_000_000.0, 2_000_000))
 
@@ -173,9 +174,9 @@ class FiniteCpuCounter(unittest.TestCase):
             write_pressure(peer_ok, some=150_000)
             write_pressure(peer_bad, some=BIG)
 
-        with patch.object(host.time, "sleep", side_effect=step), \
+        with patch.object(host.time, "sleep", side_effect=step) as sleep, \
                 patch.object(host.time, "monotonic_ns",
-                             side_effect=[10_000_000_000, 10_000_000_000, 11_000_000_000, 11_000_000_000]):
+                             side_effect=lambda: 11_000_000_000 if sleep.called else 10_000_000_000):
             rates, stalled = host._sample_cpu(
                 [exact, legacy, bad_start, bad_end, bad_full / "cpu.pressure"],
                 [peer_ok, peer_bad], delay=0.1)

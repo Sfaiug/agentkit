@@ -55,7 +55,7 @@ class PlanUnderTheOldName(unittest.TestCase):
     """fix-api renamed parser-fix, its plan still under fix-api, as a seat renamed writes it."""
 
     def setUp(self):
-        self.home = Home()
+        self.home = Home(outside_tmp=True)
         self.addCleanup(self.home.close)
         self.rig = Rig(self.home, "widgets")
         self.lines = plan(self.rig)
@@ -86,7 +86,7 @@ class PlanUnderTheOldName(unittest.TestCase):
 class PlanThroughOrchRename(unittest.TestCase):
     def setUp(self):
         # each case its own: a listing takes the deferred line out of the plan as moved
-        self.home = Home()
+        self.home = Home(outside_tmp=True)
         self.addCleanup(self.home.close)
         self.lines = plan(Rig(self.home, "widgets"))
         Seat(self.home, "alpha")

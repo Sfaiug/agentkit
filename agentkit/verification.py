@@ -18,6 +18,10 @@ REPORT_BYTES = 1 << 16  # one JSON report, enough for a full window of unanswere
 _STORAGE_ERRORS = (OSError, ValueError, RecursionError, MemoryError)
 
 
+class Deferred(Exception):
+    """The checkout's format is temporarily unavailable."""
+
+
 def _positive(value):
     return record.finite_number(value) and value > 0
 
@@ -255,6 +259,8 @@ def _offer(state, eligible, rows):
 
 def consume(registered, eligible, turn, visit):
     """Offer one current default. A reservation spends its wait even if the visit never returns."""
+    from . import verification_service
+
     path = config.STATE / "verification-ledger.json"
     with ExitStack() as stack:
         try:
@@ -286,13 +292,23 @@ def consume(registered, eligible, turn, visit):
                 if slot is None or _requests({key}) != {key: row}:
                     return
                 prior = state["attempts"].get(key)
+                prior = prior and {k: v for k, v in prior.items() if k != "history"}
+                # An interrupted read leaves the same window eligible for the next poll.
+                try:
+                    result = verification_service.reconcile(repo, row, prior)
+                except Deferred:
+                    return
                 state["waiting"].pop(key, None)  # A new wait may not have fit.
                 entry = dict(target=target, tip=tip, completed=False, report=prior and prior["report"],
                              history=_history(row))
                 state["attempts"][key] = entry
-                if not _save(path, state):
+                if result is None:  # Persist rejection before releasing the turn.
+                    _save(path, state)
                     return
-                result = visit(repo, row, prior and {k: v for k, v in prior.items() if k != "history"}, slot)
+                if result is NotImplemented:
+                    if not _save(path, state):
+                        return
+                    result = visit(repo, row, prior, slot)
             except BaseException as exc:
                 failure = exc
                 raise

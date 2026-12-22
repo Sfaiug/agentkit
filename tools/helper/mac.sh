@@ -21,13 +21,14 @@ darwin() {
     esac
   }
   lock() { lockf -k "$@"; }
-  # A separate volume can start at any directory, including the copy itself. Compare each
-  # directory's device with the parent of the copy, without descending into mounted volumes.
+  trylock() { lockf -k -t 0 "$@"; }
+  # A separate volume can start at any directory, including the tree itself. Compare each
+  # directory's device with the tree's parent, without descending into mounted volumes.
   unmounted() (
     local device format=-f    # BSD stat, or GNU stat on PATH
-    if device=$(stat -c %d "$MIRRORS" 2>/dev/null); then format=-c
-    else device=$(stat -f %d "$MIRRORS") || exit 1; fi
-    [ "$(stat "$format" %d "$1")" = "$device" ] || exit 1
+    if device=$(stat -c %d "${1%/*}" 2>/dev/null); then format=-c
+    else device=$(stat -f %d "${1%/*}") || exit 1; fi
+    [ -n "$device" ] && [ "$(stat "$format" %d "$1")" = "$device" ] || exit 1
     set -o pipefail
     find "$1" -xdev -type d -exec stat "$format" %d {} + |
       awk -v device="$device" '$0 != device {exit 1} END {if (!NR) exit 1}'
@@ -131,7 +132,7 @@ darwin() {
     { [ "$built" != 0 ] || tags "${2%:*}" | grep -vxF "$2"; echo "$base"; } | drop
     container builder delete >/dev/null 2>&1
     [ "$built" = 0 ] || exit 253
-    expire
+    return 0
   }
   # awake, from `run`, `turn` and `collect`: keeps the Mac awake from the verb's start until 60s
   # after it ends, detached with no open file of the verb so ssh ends with the verb.
@@ -210,8 +211,11 @@ darwin() {
 }
 # locked FILE COMMAND...: COMMAND, a program or a function here, runs holding FILE's lock, which
 # the kernel drops when its holder dies; suites preparing at once share the machine by these locks.
-locked() { lock "$1" bash -c "$(declare -f)"'
-  "$@"' mac.sh "${@:2}"; }
+# try_locked runs nothing while another holds FILE.
+locked() { holding lock "$@"; }
+try_locked() { holding trylock "$@"; }
+holding() { "$1" "$2" bash -c "$(declare -f)"'
+  "$@"' mac.sh "${@:3}"; }
 # held FLAG PID, under a lock: says it holds the lock by deleting FLAG, then keeps it until FLAG
 # is back or PID has ended.
 held() { rm "$1"; until [ -e "$1" ] || ! kill -0 "$2"; do sleep 0.1; done; rm -f "$1"; }
@@ -308,20 +312,58 @@ image_pins() (
     [ "${#names[@]}" = 0 ] || cat "${names[@]}"
   }
 )
-# expire_copy COPY, under its lock: its images go first, as its name is how they are found, and
-# it stays unless they could. Never remove files through a mount, even one that came meanwhile.
-expire_copy() {
-  local images
-  [ -n "$(find "$1" -maxdepth 0 -mtime +7)" ] && images=$(tags "ak-helper-${1##*/}") &&
-    drop <<<"$images" && unmounted "$1" && rm -rf "$1"
+# removable TREE: rm -rf can take every directory of TREE. Paths are read as bytes, so even an
+# incomplete multibyte character cannot hide a NUL; only a walk that ended adds the empty record.
+removable() {
+  local dir seen=
+  while LC_ALL=C IFS= read -r -d '' dir; do
+    if [ -z "$dir" ]; then [ -n "$seen" ]; return; fi
+    [ -r "$dir" ] && [ -w "$dir" ] && [ -x "$dir" ] || return 1
+    seen=1
+  done < <(
+    # Root's access checks alone would accept even a mode-000 directory.
+    set -- "$1" -xdev -type d -print0
+    [ "$EUID" != 0 ] || set -- "$@" ! -perm -700 -exec false {} +
+    find "$@" && printf '\0')
+  return 1
 }
-# expire, from `images` under the build lock: a repository's history unused for a week
-# goes, under its own lock, and its images with it.
-expire() {
-  find "$MIRRORS" -mindepth 1 -maxdepth 1 -type d -mtime +7 2>/dev/null | while read -r old; do
-    locked "$old.lock" expire_copy "$old"
-  done
-  return 0
+# remove_tree TREE [COMMAND...]: TREE goes after COMMAND, unless rm -rf could stop partway and
+# leave it without its pins. Never through a mount, even one that came meanwhile.
+remove_tree() {
+  [ -w "${1%/*}" ] && [ -x "${1%/*}" ] && unmounted "$1" && removable "$1" && "${@:2}" &&
+    unmounted "$1" && rm -rf -- "$1"
+}
+# expired TREE AGE: TREE is a directory, unchanged for AGE as `find -mtime` reads it.
+expired() {
+  local found
+  found=$(find "$1" -maxdepth 0 -type d -mtime "$2") && [ -n "$found" ]
+}
+expire_suite() { locked "$ROOT/suites.lock" expired "$@" && remove_tree "$1"; }
+# expire_suites, from `prepare`: dead callers' trees go after a day; the locks and harness programs
+# stay. Only this sweeper can create a key's lock. Release it before removing its name.
+expire_suites() {
+  local age=+1
+  find "$ROOT" -mindepth 1 -maxdepth 1 -type d ! -name mirrors ! -name harness -mtime "$age" \
+    -print0 | while LC_ALL=C IFS= read -r -d '' old; do
+      keylock="$ROOT/.expiring-${old##*/}.lock"
+      locked "$keylock" expire_suite "$old" "$age"
+      rm -f "$keylock"
+    done
+}
+# copy_images COPY, under the build lock and the copy's: its images go, found by its name; a
+# failed listing fails too, so the copy stays for the next sweep.
+copy_images() {
+  local images
+  images=$(tags "ak-helper-${1##*/}") && drop <<<"$images"
+}
+# expire_copy COPY AGE, under its lock, so no prepare can make the copy again before it went. The
+# build lock is only tried: an older mac.sh, still sent, holds it while it waits for this one.
+expire_copy() { expired "$@" && remove_tree "$1" try_locked "$ROOT/build.lock" copy_images "$1"; }
+# expire_mirrors, from `prepare`: a repository's history unused for a week goes, its images first.
+expire_mirrors() {
+  local age=+7
+  find "$MIRRORS" -mindepth 1 -maxdepth 1 -type d -mtime "$age" -print0 |
+    while LC_ALL=C IFS= read -r -d '' old; do try_locked "$old.lock" expire_copy "$old" "$age"; done
 }
 # Even init can write outside the copy through Git's inherited paths.
 local_paths() {
@@ -331,7 +373,7 @@ local_paths() {
 }
 init_copy() {
   local_paths "$1" || return 1
-  # Image collection can expire even this copy before history takes its lock again.
+  # Another prepare can expire even this copy before history takes its lock again.
   if [ -d "$1" ]; then unmounted "$1" && touch -c "$1"
   else git init -q --bare "$1"; fi
 }
@@ -488,14 +530,14 @@ prepare)   # KEY IMAGE REPO [CPUS a turn holds [CAP]], the parcel on stdin
     [ "$arch" != arm64 ] || arch=aarch64
     mkdir -p "${version%/*}" && locked "$version.lock" fetch "$program" "$ROOT/$2/fetch/$arch"
   } || exit 253
-  # Dead callers' trees go after a day; the locks and harness programs stay.
-  find "$ROOT" -mindepth 1 -maxdepth 1 -type d ! -name mirrors ! -name harness -mtime +1 \
-    -exec rm -rf {} + 2>/dev/null
+  # Each sweep runs outside the admission and build locks, and skips what another holds.
+  try_locked "$ROOT/.sweep.lock" expire_suites 2>/dev/null
   # The repository's copy, empty at first, comes before its image, so the collection finds an
   # image whose suite then failed.
   M="$MIRRORS/$4"
   mkdir -p "$MIRRORS" && locked "$M.lock" init_copy "$M" || exit 253
   locked "$ROOT/build.lock" images "$2" "$image" || exit
+  try_locked "$ROOT/.mirrors.lock" expire_mirrors 2>/dev/null
   building "$2" "$image" || exit
   locked "$M.lock" history "$2" "$M" ;;
 run)       # KEY _ NAME CPUS MEMORY_MB REPO, then piece.sh's arguments

@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home, boxable
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import SERVER, Terminal, models_page
 
 SEAT, RENAMED = "acme-fix", "acme-renamed"
 MODEL, EFFORT = "/model claude-fable-5-1", "/effort xhigh"
@@ -54,8 +54,8 @@ class AMoveIsInWithoutATick(unittest.TestCase):
         self.addCleanup(self.home.close)
         fakeadapter.install(self.home, claude="pass")
 
-    def terminal(self, *argv, **env):
-        term = Terminal(self.home, *argv, size=(100, 30), env={"NO_COLOR": "1", **OFFLINE, **env})
+    def terminal(self):
+        term = Terminal(self.home, size=(100, 30), env={"NO_COLOR": "1", **OFFLINE})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         return term
@@ -64,9 +64,7 @@ class AMoveIsInWithoutATick(unittest.TestCase):
         """`SEAT`, on Opus 5.5 and asking `asks`, moved to Fable 5.1 on its popup's `c`."""
         akconfig.write(self.home, ["opus", "fable"], workers=["opus"])
         seat = Seat(self.home, SEAT, model="opus", asks=asks)
-        term = self.terminal("attach", "--overlay", AGENTKIT_SESSION=SEAT)
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, self.home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
         term.wait(lambda screen: "esc back" in key_line(screen) and "› Opus 5.5" in screen)
         term.keys("Down", "Space")     # Fable 5.1's orchestrator mark
         term.wait("  × Switch")

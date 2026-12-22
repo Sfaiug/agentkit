@@ -35,7 +35,7 @@ ASKED = {"tool_name": "AskUserQuestion", "tool_input": {"questions": [
 class DoneSeatQuestionRefused(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.home = Home()
+        cls.home = Home(outside_tmp=True)
         cls.addClassCleanup(cls.home.close)
         config = cls.home.path / ".agentkit" / "config.toml"
         config.write_text(config.read_text() + "\n[done_check]\non = false\n")

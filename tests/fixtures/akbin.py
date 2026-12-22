@@ -184,8 +184,12 @@ class Home:
 
     program = AK    # what `ak`, `tick` and `spawn` run: a machine's is its install's
 
-    def __init__(self, tmux_log=False, at=None):
-        self.root = Path(tempfile.mkdtemp(prefix="akbin-", dir=at)).resolve()
+    def __init__(self, tmux_log=False, at=None, *, outside_tmp=False):
+        # Plan checks get private temp directories. Keep the fixture's PATH and HOME visible.
+        if outside_tmp:
+            self.root = Path(tempfile.mkdtemp(prefix=".ak-test-home-", dir=REPO))
+        else:
+            self.root = Path(tempfile.mkdtemp(prefix="akbin-", dir=at)).resolve()
         self.at = Path(at or self.root)
         self.path = self.root / "home"
         self.bin = self.root / "bin"

@@ -33,8 +33,7 @@ class TheMachinesPagesKeysDoWhatTheGuideSays(unittest.TestCase):
                 done = home.ak("standby", "--copied", host, *began.out.split(), takes)
                 self.assertEqual((began.code, done.code), (0, 0), began.err + done.err)
 
-            term = Terminal(home, "attach", "--overlay", size=(160, 40),
-                            env={"NO_COLOR": "1", "AK_NOW": LATER})
+            term = Terminal(home, size=(160, 40), env={"NO_COLOR": "1", "AK_NOW": LATER})
             for want, pressed in (("esc leave", ("c",)),
                                   (lambda s: "Machines" in s and "esc back" in s, ("Down",) * 5),
                                   ("› Machines", ("Enter",))):

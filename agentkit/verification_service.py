@@ -5,19 +5,25 @@ records unpaid revisions through `verification_coverage.outstanding`. A pass obs
 that bounded window: it never authorizes release or certifies history before `checkpoint`.
 """
 
+import errno
 import hashlib
 import json
 import math
 import os
+from pathlib import Path
 import re
+import subprocess
+import tempfile
 
-from . import (gate, landing_history, local_objects, verification, verification_coverage,
-               verification_history)
+from . import (gate, gitcall, landing_history, local_objects, retention, verification,
+               verification_coverage, verification_history)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _SUITE = "whole"
 _OBSERVED = ("commit", "tree", "command_sha256", "seconds", "outcome")
 _COSTS = ("box_cpu_seconds", "peak_mb")
+_TRANSIENT_ERRNOS = {errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR, errno.EMFILE, errno.ENFILE,
+                     errno.ENOMEM, errno.ENOSPC, getattr(errno, "EDQUOT", -1)}
 
 
 def _amount(value):
@@ -27,6 +33,84 @@ def _amount(value):
 def _pairs(value, width):
     return type(value) in (list, tuple) and all(type(pair) in (list, tuple) and len(pair) == 2 and all(
         local_objects._oid(oid, width) for oid in pair) for pair in value)
+
+
+def _target(name):
+    """Git remote branch target `origin/<branch>` accepted by `git check-ref-format`, never `origin/HEAD`."""
+    if type(name) is not str or not name.startswith("origin/"):
+        return False
+    branch = name.removeprefix("origin/")
+    try:
+        os.fsencode(branch)
+    except UnicodeEncodeError:
+        return False
+    if (branch == "HEAD" or branch.startswith("HEAD/") or branch.endswith(".")
+            or ".." in branch or "@{" in branch
+            or any(ord(ch) < 32 or ord(ch) == 127 or ch in " ~^:?*[\\" for ch in branch)):
+        return False
+    return all(part and not part.startswith(".") and not part.endswith(".lock") for part in branch.split("/"))
+
+
+def _answered(out):
+    if out.returncode < 0:
+        raise verification.Deferred("Git metadata read interrupted")
+    return out
+
+
+def _consistent(repo, report, trees, later):
+    """Check a repeat without losing resource errors to the history readers' missing-object fallback."""
+    algorithm = "sha1" if len(report["commit"]) == 40 else "sha256"
+    try:
+        own = retention.git_directory(retention.resolved_directory(repo), follow_links=True)
+        common = retention.shared_directory(own)
+        if not local_objects._valid_head(own / "HEAD") or not (common / "refs").is_dir():
+            return False
+        retention.resolved_directory(common / "objects")
+        env = {k: v for k, v in gitcall.tool_env().items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, HOME=os.devnull,
+                   XDG_CONFIG_HOME=os.devnull, GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1")
+        out = subprocess.run(["git", "--git-dir", str(own), "rev-parse", "--show-object-format"],
+                             cwd=own, env=env, capture_output=True, timeout=gitcall.local_cap())
+        if _answered(out).returncode or out.stderr or out.stdout != f"{algorithm}\n".encode():
+            return False
+        if not later:
+            return True
+        # Borrow the same store even if the checkout's gitfile changes during the read.
+        with tempfile.TemporaryDirectory() as pinned:
+            (Path(pinned) / ".git").symlink_to(own, target_is_directory=True)
+            with local_objects.reader(pinned, algorithm) as (read, _):
+                def git(*args, **kw):
+                    return _answered(read(*args, **kw))
+                return _matches(git, report, trees, later)
+    except subprocess.TimeoutExpired as exc:
+        error = gitcall.Stopped if later else verification.Deferred
+        raise error(f"reading Git metadata timed out in {repo}") from exc
+    except OSError as exc:
+        if exc.errno in _TRANSIENT_ERRNOS:
+            raise verification.Deferred(f"Git metadata unavailable in {repo}") from exc
+        return False
+    except ValueError:
+        return False
+
+
+def _matches(git, report, trees, later):
+    tip = report["commit"]
+    required = {tip, *(c for c, _ in later)}
+    present = []
+    for commit, line in verification_history._batch(git, list(trees)):
+        if line == f"{commit} commit\n":
+            present.append(commit)
+        elif commit in required or line != f"{commit} missing\n":
+            return False
+    for commit, line in verification_history._batch(git, present, "^{tree}"):
+        if line != f"{trees[commit]} tree\n":
+            return False
+    listing = verification_history._checked(git, "ls-tree", "-z", tip, "--", "AGENTS.md")
+    if report["command_sha256"] is None:
+        return True
+    rule = verification_history._rule(git, trees[tip], listing)
+    commands = gitcall.front_values(rule[2], "tests") if rule else []
+    return len(commands) != 1 or not commands[0] or report["command_sha256"] == _digest(commands[0])
 
 
 def _usable(reply, pin):
@@ -59,9 +143,9 @@ def observe(repo, checkpoint, tip, previous, probe, owed=(), paid=(), *, targets
     """(observation, coverage) of tip's whole check over the revisions after checkpoint, carried
     from `previous` as `verification_coverage.carry` keeps it, or None.
 
-    None before `probe` runs on invalid input, an unchanged window owing nothing new or a tip
-    whose `verification_history.root` does not read. Back at report's commit, `probe` never
-    runs: report's observation stands and coverage turns incomplete, owing the pairs in `owed`
+    Back at report's commit, keep its observation without a probe. A duplicate needs only
+    the checkout format and raises `verification.Deferred` if temporarily unavailable.
+    New debt makes coverage incomplete, owing the pairs in `owed`
     it neither owes nor credits. `probe(repo, tip)` runs only once
     `verification_history.subject` reads tip, and pays only as a whole run of that rule blob,
     command and tree. Unknown leaves any earlier pass intact. Without checkpoint's whole
@@ -71,7 +155,8 @@ def observe(repo, checkpoint, tip, previous, probe, owed=(), paid=(), *, targets
     """
     limit = verification.MAX_PENDING
     gap = verification_coverage.carry(previous, None, limit)
-    if not (gap and isinstance(repo, (str, os.PathLike)) and callable(probe) and local_objects._oid(tip)
+    if not (gap and isinstance(repo, (str, os.PathLike)) and local_objects._oid(tip)
+            and (callable(probe) or checkpoint == tip and probe is None)
             and (checkpoint is None or local_objects._oid(checkpoint, len(tip)))):
         return None
     # Git can tell nothing new about the reported tip, so neither can a failing read send it to the worker.
@@ -86,8 +171,11 @@ def observe(repo, checkpoint, tip, previous, probe, owed=(), paid=(), *, targets
         observation = report and report["commit"] == tip and dict({key: report[key] for key in _OBSERVED}, unanswered=[])
         pairs = [list(pair) for pair in _unpaid(observation, owed, paid).items()] if observation else []
         later = [pair for pair in pairs if pair not in gap["unanswered"]]
-        if not later:
+        if not observation or not all(map(_target, targets)) or not _consistent(repo, report, trees, later):
             return None
+        if not later and previous:
+            gap["incomplete"] = previous["incomplete"]
+        return dict(observation, unanswered=pairs), _owe(gap, later, limit)
     tree, rules, digest = _binding(repo, tip)
     if tree is None or trees.setdefault(tip, tree) != tree:
         return None
@@ -104,8 +192,6 @@ def observe(repo, checkpoint, tip, previous, probe, owed=(), paid=(), *, targets
         root, _, past_digest = _binding(repo, report["commit"])
         if root not in (None, report["tree"]) or past_digest and report["command_sha256"] not in (None, past_digest):
             return None
-    if not revisions:
-        return dict(observation, unanswered=pairs), _owe(gap, later, limit)
     observation = _account(repo, revisions, probe if digest else lambda *_: None,
                            (("tree", tree), ("kind", _SUITE), ("rules", rules), ("command_sha256", digest)))
     if observation is None:
@@ -143,12 +229,30 @@ def _binding(repo, commit):
     if pinned is None:
         return verification_history.root(repo, commit), None, None
     tree, rules, command = pinned
-    return tree, rules, hashlib.sha256(json.dumps([command], separators=(",", ":")).encode()).hexdigest()
+    return tree, rules, _digest(command)
+
+
+def _digest(command):
+    return hashlib.sha256(json.dumps([command], separators=(",", ":")).encode()).hexdigest()
+
+
+def reconcile(path, row, prior):
+    """Return a reconciled report, None for rejection or NotImplemented for a reserved visit."""
+    if not (type(prior) is dict and prior.get("completed") is True
+            and type(row) is dict and verification._same(prior, row.get("target"), row.get("tip"))):
+        return NotImplemented
+    return _visit(path, row, prior)
 
 
 def visit(path, row, prior, slot, *, check):
     """Observe a published default with at most one check(path, commit, target, slot)."""
-    if type(row) is not dict or not callable(check):
+    if not callable(check):
+        return None
+    return _visit(path, row, prior, slot, check)
+
+
+def _visit(path, row, prior, slot=None, check=None):
+    if type(row) is not dict:
         return None
     target, tip, pending = map(row.get, ("target", "tip", "pending"))
     if not (local_objects._oid(tip) and _pairs(pending, len(tip))
@@ -162,7 +266,7 @@ def visit(path, row, prior, slot, *, check):
             # A finished attempt reported its own tip; an unfinished one kept the report before it.
             and (prior["completed"] is False or prior["completed"] is True and report is not None
                  and [report["target"], report["commit"]] == [prior["target"], prior["tip"]])):
-        return None
+        return NotImplemented if check is None else None
     checkpoint = report["commit"] if report and report["target"] == target else None
     passed = _passes(report["passed"], report) if checkpoint and prior["target"] == target else []
     targets = [target, *(part["target"] for part in (prior, report) if part)]
@@ -174,8 +278,8 @@ def visit(path, row, prior, slot, *, check):
         replies.append(check(repo, commit, target, slot))
         return replies[0]
 
-    observed = observe(path, checkpoint, tip, report and report["coverage"], probe, pending, passed,
-                       targets=targets, report=report, interrupted=interrupted)
+    observed = observe(path, checkpoint, tip, report and report["coverage"], probe if check is not None else None,
+                       pending, passed, targets=targets, report=report, interrupted=interrupted)
     if observed is None:
         return None
     if checkpoint == tip and report["invoked"]:  # No new check: the reported one and its costs stand.

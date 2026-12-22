@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import FIXTURES, PANE, Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 from test_key_an_answered_opencode_turn_unparks_its_login import SCHEMA
 from test_key_seat_switches_in_place import KEYS, OFFLINE, key_line, rows
 
@@ -69,12 +69,7 @@ class AnOpencodeAnswerKeptInItsPartsTableIsRead(unittest.TestCase):
         akconfig.write(home, ["mimo", "grok"], workers=["mimo"])
         Seat(home, SEAT, model="mimo", screen="opencode-prompt-pane.txt",
              composer="┃  Ask anything…", record={"conversation": SESSION})
-        term = Terminal(home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": SEAT, **OFFLINE})
-        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
         term.wait(lambda screen: key_line(screen) == KEYS)
         term.keys("Down", "Space")
         term.wait(lambda screen: "  × Restart" in rows(screen))

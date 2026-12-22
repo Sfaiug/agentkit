@@ -10,15 +10,17 @@ import json
 import os
 import re
 import unittest
+from contextlib import ExitStack
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, menu, orch, run, statusbar, terminal, watch
+from agentkit import config, menu, orch, run, statusbar, terminal, transitions, watch
 from agentkit.guard import commands  # noqa: E402
 from agentkit import record
 
 NOW = 1_800_000_000
 DAY = 86400
+WAIT = {"reason": "spent", "since": NOW - 10, "until": NOW + 60, "continue": False}
 
 
 class SeatBar(Sandbox):
@@ -51,7 +53,7 @@ class SeatBar(Sandbox):
         self.stack.enter_context(patch.object(orch, "sessions", return_value=[seat]))
         return seat
 
-    def going(self, run_id, owner):
+    def going(self, run_id, owner, **changes):
         """A run the seat launched, still going: what keeps a seat working."""
         directory = config.RUNS / run_id
         directory.mkdir(parents=True)
@@ -59,7 +61,8 @@ class SeatBar(Sandbox):
                                    "verdict": None, "launched_session": owner, "reported": False,
                                    "repo": self.repo, "executor": "opus", "reviewer": "astra",
                                    "rounds": 2, "round_summaries": [], "finished_at": None,
-                                   "started_at": NOW - 600})
+                                   "started_at": NOW - 600, **changes})
+        return directory
 
     def plan(self, name, done, total, at=None):
         path = config.plan_path(name)
@@ -81,6 +84,36 @@ class SeatBar(Sandbox):
         row = "\n".join(terminal.plain(line) for line in menu.v5o_seat_blocks([info], 100)[0])
         last = menu._last_text(info, menu.v5o_column_widths([info], 100)["sent"])
         return info["word"], last, row, re.sub(r"#\[[^\]]*\]", "", self.options[statusbar.TOP])
+
+    def reading(self, seat, **facts):
+        """The word announced on those facts, and which run readings deciding it made itself."""
+        with ExitStack() as stack:
+            spies = {name: stack.enter_context(patch.object(module, name, wraps=getattr(module, name)))
+                     for module, name in ((record, "runs"), (watch, "own_runs"),
+                                          (transitions, "supersession_index"))}
+            word = watch.announce_state(seat, cfg=self.cfg, **facts)["word"]
+        return word, {name for name, spy in spies.items() if spy.called}
+
+    def test_usage_wait_reuses_the_owned_reading_and_replacement_index(self):
+        seat = self.seat("fix-api", was="api-fix")
+        self.plan("fix-api", 1, 1)
+        watch.seat_write("fix-api", usage_wait=WAIT)
+        own = self.going("work", "api-fix")
+        self.going("redo", "peer", state="pass", title="Task work", merged=True, finished_at=NOW - 5)
+        # the peer's merge replaced a stalled run, so the wait has nothing to continue
+        for state, word in (("stalled", "done"), ("running", "out of usage")):
+            record.save_state(own, dict(record.read_state(own), state=state))
+            records = menu.run_records()
+            mine, index = watch.own_runs("fix-api", records), transitions.supersession_index(records)
+            for facts, reads in ((dict(records=records, mine=mine, index=index), set()),
+                                 (dict(mine=mine, index=index), set()),
+                                 (dict(mine=mine), {"runs", "supersession_index"}),
+                                 (dict(index=index), {"runs", "own_runs"})):
+                self.assertEqual(self.reading(seat, **facts), (word, reads))
+            # a second scan's runs decide it, and no scan is no evidence the wait is over
+            for facts, failures, after in (({}, 1, word), (dict(mine=mine), 1, word), ({}, 2, "out of usage")):
+                with patch.object(menu, "run_records", side_effect=[OSError] * failures + [records]):
+                    self.assertEqual(watch.announce_state(seat, cfg=self.cfg, **facts)["word"], after)
 
     def test_a_renamed_seats_plan_under_its_old_name_draws_its_bar(self):
         seat = self.seat("fix-api", was="api-fix")

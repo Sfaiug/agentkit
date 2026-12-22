@@ -38,7 +38,7 @@ def plan(where):
 class ADeferredLineLeavesItsPlan(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.home = Home()
+        cls.home = Home(outside_tmp=True)
         cls.addClassCleanup(cls.home.close)
         rigs = {name: Rig(cls.home, name) for name in ("acme", "widgets")}
         cls.where = {name: f"~/code/{name}#{rig.git('rev-list', '--max-parents=0', 'HEAD')[:12]}"

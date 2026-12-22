@@ -181,6 +181,25 @@ lines = 6
 rows = '^  Usage limit reached\n  Request a limit increase from your owner.*(?:\n  .*)?increase\?\n(?:› |  )1\. Yes \(y\)\n(?:› |  )2\. No \(default\) \(n\)\n  enter select · esc back\Z'
 answer = "Escape"
 
+# The `Turn on Daybreak?` picker Codex draws in its composer's place after a safety refusal
+# (`codex_error_info: cyber_policy`; 0.179.0, captured 21 Dec 2026 at 171 cols, and its second
+# shape when the current model already supports it): ahead of `asking.chooser` and
+# `draft.picker`, which otherwise read it as the owner typing and leave the seat standing.
+# `Not now` only closes the picker with no action and the picker has no `on_cancel`, so
+# `answer = "Escape"` (`watch.dismiss`) closes it without depending on which row `Not now` is
+# and types nothing into the composer if the dialog has gone meanwhile.  The owner, 21 Dec
+# 2026: "those models are not as good as the ones not available for daybreak, so we actually
+# don't want to switch"; and on gating it behind `continue_safety_pause` (off by default):
+# "it shouldn't always be there, and I actually wanted to be off for now".
+[[rule]]
+id = "asking.daybreak"
+state = "asking"
+lines = 6
+all = ["enable daybreak"]
+rows = '^(?:› |  )\d+\. (?:.+ )?[Ee]nable Daybreak\n(?:(?:› |  )\d+\. .+\n)*(?:› |  )\d+\. Not now\n  enter select · esc back\Z'
+answer = "Escape"
+answer_if = "continue_safety_pause"
+
 # Every screen Codex stops on and waits -- the directory-trust prompt, the hook review, a
 # permission request -- is the same numbered chooser, so one rule covers them: the selected
 # option, a second option, and the key hint, in the last few lines with the hint newest.
@@ -337,6 +356,9 @@ terminal = "turn.failed"
 # one's `• stream error: ...`): a seat's `Goal stalled` names no failure of its own, and reads the
 # line above it only when drawn so; a last line behind another mark, as its answer's `• `, names none.
 error_marks = ["■ ", "• stream error: "]
+# The kind Codex types on a turn its provider's safety check refused (`codex_error_info`), never
+# its words, which came three ways in two days (19-21 Dec 2026): `Harness.safety_paused` reads it.
+safety_kinds = ["cyber_policy"]
 
 # Codex in goal mode resumes its goal rather than the turn.
 [resume]

@@ -571,11 +571,11 @@ def _slice_pressure(slice_dir, resource):
     return _pressure_avg(_read_counter(slice_dir / f"{resource}.pressure") or "")
 
 
-def _pressure_total(path):
+def _pressure_total(path, *, stamped=None):
     """Cumulative `some` CPU stall microseconds from a PSI file, or None where unread."""
     total = None
     try:
-        for line in (_read_counter(path) or "").splitlines():
+        for line in (_stamp(_read_counter(path), stamped) or "").splitlines():
             if line.startswith("some "):
                 for field in line.split():
                     if field.startswith("total="):
@@ -682,6 +682,14 @@ def _read_cgroup_file(dir_fd, name, limit=-1):
 
 def _read_counter(path, encoding=None):
     return _read_regular(path, None, 0, encoding or locale.getpreferredencoding(False))
+
+
+def _stamp(text, stamped):
+    """`text`, noting in `stamped` when it was read: parsing or checks after must not
+    stretch its counter's interval."""
+    if stamped is not None and text is not None:
+        stamped.append(time.monotonic_ns())
+    return text
 
 
 def _slice_cpu_quota(cgroup):
@@ -918,16 +926,16 @@ def _cpu_usec(path, stalled="full"):
     return _usec_read(path, stalled)[0]
 
 
-def _group_text(file, verify=False, *, identities=None, within=None, root=None):
+def _group_text(file, verify=False, *, identities=None, within=None, root=None, stamped=None):
     """Linked files still supply legacy readings. Only a direct file verifies its group."""
     if root is not None:
         for fd in _direct_group(file.parent, root):
-            return _read_cgroup_file(fd, file.name), _cpu_identity(file.parent, fd)
+            return _stamp(_read_cgroup_file(fd, file.name), stamped), _cpu_identity(file.parent, fd)
         return None, None
     if not verify and identities is None:
-        return _read_counter(file), None
+        return _stamp(_read_counter(file), stamped), None
     if file.is_symlink():
-        return _read_counter(file, "utf-8"), None
+        return _stamp(_read_counter(file, "utf-8"), stamped), None
     if within is None:
         root, parts = file.parent, ()
     else:
@@ -935,7 +943,7 @@ def _group_text(file, verify=False, *, identities=None, within=None, root=None):
     parent = root.joinpath(*parts)
     for group, fd, _ in _cpu_path(root, parts):
         if within is None:
-            return _read_cgroup_file(fd, file.name), _cpu_identity(group, fd)
+            return _stamp(_read_cgroup_file(fd, file.name), stamped), _cpu_identity(group, fd)
         # A slice alias can change between listing siblings, reading the total and this walk.
         if group == root and not (expected == identities.get(root) == _cpu_identity(root, fd)):
             break
@@ -946,14 +954,14 @@ def _group_text(file, verify=False, *, identities=None, within=None, root=None):
                 break
             # Either scope can change priority during this counter read.
             before = _still_yielding(child, fd, caller, cgroup_file, own)
-            text = _read_cgroup_file(child, file.name)
+            text = _stamp(_read_cgroup_file(child, file.name), stamped)
             if before and _still_yielding(child, fd, caller, cgroup_file, own):
                 return text, _cpu_identity(file.parent, child)
             return text, None
-    return _read_counter(file, "utf-8"), None
+    return _stamp(_read_counter(file, "utf-8"), stamped), None
 
 
-def _usec_read(path, stalled="full", identities=None, *, hold=False, within=None, sample=False):
+def _usec_read(path, stalled="full", identities=None, *, hold=False, within=None, stamped=None):
     """`_cpu_usec` and, from the same read, the kernel's whole count where it is unambiguous,
     else None: every row in the kernel's own form and ending in a newline, the counter's row
     once, its count below 2**64.  Samples retain legacy decimals without making them kernel counts;
@@ -965,7 +973,7 @@ def _usec_read(path, stalled="full", identities=None, *, hold=False, within=None
                        if pressure else ("usage_usec", "[a-z0-9_.]+", " ([0-9]{1,20})"))
     try:
         file = path if pressure else path / "cpu.stat"
-        text, identity = _group_text(file, identities=identities, within=within)
+        text, identity = _group_text(file, identities=identities, within=within, stamped=stamped)
         if hold and identity is not None:
             identities.setdefault(file.parent, identity)
         same = identities is None or (identity is not None
@@ -984,7 +992,7 @@ def _usec_read(path, stalled="full", identities=None, *, hold=False, within=None
         whole = None
     if whole is not None and 0 <= whole < 2 ** 64:
         value = whole
-    elif sample:
+    elif stamped is not None:
         from decimal import Decimal
         from fractions import Fraction
 
@@ -998,10 +1006,9 @@ def _usec_read(path, stalled="full", identities=None, *, hold=False, within=None
 class _Rates(dict):
     """Each cgroup's CPU use in cores over one window; `steady` names those whose count read exact
     at both ends (`_usec_read`) and did not step back, as one made again in the window does.
-    `deltas` holds each cgroup's microsecond gain over `elapsed_ns` so sums and differences across
-    scopes divide once rather than accumulating per-scope floating-point roundoff."""
+    `deltas` holds each counter's gain over its own interval as an exact integer ratio, so sums and
+    differences across intervals divide once rather than accumulating floating-point roundoff."""
     steady = frozenset()
-    elapsed_ns = 0
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -1023,18 +1030,22 @@ def _rate_from_delta(delta, elapsed_ns):
 
 
 def _combine_rates(rates, plus, minus=(), *, clamp=False):
-    """Sum `plus` less `minus` in cores, combining microsecond deltas before dividing once when
-    `rates` comes from `_sample_cpu`."""
-    if isinstance(rates, _Rates) and rates.elapsed_ns > 0:
-        plus_d = [rates.deltas[p] for p in plus if p in rates.deltas]
-        minus_d = [rates.deltas[p] for p in minus if p in rates.deltas]
-        if len(plus_d) == len(plus) and len(minus_d) == len(minus):
-            delta = sum(plus_d) - sum(minus_d)
-            if clamp and delta <= 0:
-                return 0.0
-            combined = _rate_from_delta(delta, rates.elapsed_ns)
-            if math.isfinite(combined):
-                return max(0.0, combined) if clamp else combined
+    """Sum `plus` less `minus` in cores. From `_sample_cpu`, each counter's exact gain over its own
+    interval (`_Rates`) adds in adjacent pairs to keep terms small and divides once, so equal use
+    reads as equal however its parts split: float sums make 0.4 + 0.8 exceed 1.2."""
+    if isinstance(rates, _Rates) and all(key in rates.deltas for key in (*plus, *minus)):
+        terms = [rates.deltas[key] for key in plus]
+        terms += [(-num, den) for num, den in (rates.deltas[key] for key in minus)]
+        while len(terms) > 1:
+            carry = terms[-1:] if len(terms) % 2 else []
+            pairs = zip(terms[::2], terms[1::2])
+            terms = [(a * d + c * b, b * d) for (a, b), (c, d) in pairs] + carry
+        num, den = terms[0] if terms else (0, 1)
+        if clamp and num <= 0:
+            return 0.0
+        value = _rate_from_delta(num, den)
+        if math.isfinite(value):
+            return value
     value = sum(rates[p] for p in plus) - sum(rates[p] for p in minus)
     return max(0.0, value) if clamp else value
 
@@ -1042,56 +1053,67 @@ def _combine_rates(rates, plus, minus=(), *, clamp=False):
 def _sample_cpu(cgroups=(), pressure_paths=(), delay=0.1, identities=None, paths=None, *, during=None):
     """Sample CPU use rates (`_cpu_usec`) and live `some` CPU stall percentage over one window.
 
-    Each group keeps its own start/end timestamps so read latency in one cannot skew the other.
+    Each counter stamps `monotonic_ns` right after its read so slow reads cannot skew peers.
     A counter that stepped back reads as no use, and only `steady` ones (`_Rates`) as exact.
     """
-    def read_group(group, hold=False):
-        return _usec_read(group, identities=identities, hold=hold, sample=True,
-                          within=paths.get(group) if paths else None)
+    def read_groups(groups, hold=False):
+        found = {}
+        for group in groups:
+            stamped = []
+            read = _usec_read(group, identities=identities, hold=hold, stamped=stamped,
+                              within=paths.get(group) if paths else None)
+            if read[0] is not None:
+                found[group] = read, stamped[0]
+        return found
+
+    def read_stalls(paths):
+        found = {}
+        for path in paths:
+            stamped = []
+            value = _pressure_total(path, stamped=stamped)
+            if value is not None:
+                found[path] = value, stamped[0]
+        return found
+
+    def intervals(first, second):
+        for key, (end, end_ns) in second.items():
+            value, start_ns = first[key]
+            # Subtract integer nanoseconds before converting so long uptimes keep precision.
+            elapsed_ns = end_ns - start_ns
+            if _number(elapsed_ns) is not None and elapsed_ns > 0:
+                yield key, value, end, elapsed_ns
 
     # A group none named is held to the directory its first read finds.
-    first_rates = {cgroup: read for cgroup in cgroups
-                   if (read := read_group(cgroup, hold=True))[0] is not None}
-    # Subtract integer nanoseconds before converting so long uptimes keep subsecond precision.
-    rates_start = time.monotonic_ns() if first_rates else None
-    first_stalls = {path: value for path in pressure_paths
-                    if (value := _pressure_total(path)) is not None}
-    stalls_start = time.monotonic_ns() if first_stalls else None
+    first_rates = read_groups(cgroups, hold=True)
+    first_stalls = read_stalls(pressure_paths)
     # A caller's measurement must run exactly once, even without a single readable counter.
     if during is not None:
         during()
     elif first_rates or first_stalls:
         time.sleep(delay)
-    second_rates = {cgroup: read_group(cgroup) for cgroup in first_rates}
-    rates_ns = time.monotonic_ns() - rates_start if first_rates else 0
-    second_stalls = {path: _pressure_total(path) for path in first_stalls}
-    stalls_elapsed = (time.monotonic_ns() - stalls_start) / 1_000_000_000 if first_stalls else 0
-    rates = _Rates()
-    if rates_ns > 0 and math.isfinite(rates_ns) and rates_ns / 1000 > 0:
-        rates.elapsed_ns = rates_ns
-        for cgroup, (value, _) in first_rates.items():
-            end = second_rates[cgroup][0]
-            if end is not None:
-                delta = 0 if end <= value else end - value
-                rate = _rate_from_delta(delta, rates_ns)
-                if math.isfinite(rate):
-                    rates[cgroup] = rate
-                    rates.deltas[cgroup] = delta
-    rates.steady = frozenset(
-        cgroup for cgroup in rates if (start := first_rates[cgroup][1]) is not None
-        and (end := second_rates[cgroup][1]) is not None and start <= end)
+    second_rates = read_groups(first_rates)
+    second_stalls = read_stalls(first_stalls)
+
+    rates, steady = _Rates(), set()
+    for group, (value, start), (end, finish), ns in intervals(first_rates, second_rates):
+        if ns / 1000 <= 0:
+            continue
+        delta = 0 if end <= value else end - value
+        rate = _rate_from_delta(delta, ns)
+        if math.isfinite(rate):
+            rates[group] = rate
+            num, den = delta.as_integer_ratio()
+            rates.deltas[group] = num, den * ns
+            if start is not None and finish is not None and start <= finish:
+                steady.add(group)
+    rates.steady = frozenset(steady)
     stalls = []
-    if stalls_elapsed > 0 and math.isfinite(stalls_elapsed):
-        for path, value in first_stalls.items():
-            end = second_stalls[path]
-            if end is not None and end >= value:
-                try:
-                    stall = (end - value) / (stalls_elapsed * 10000)
-                except OverflowError:
-                    continue
-                if math.isfinite(stall):
-                    stalls.append(stall)
-    return rates, (max(stalls) if stalls else None)
+    for _, value, end, ns in intervals(first_stalls, second_stalls):
+        if end >= value and ns / 1_000_000_000 > 0:
+            stall = _rate_from_delta((end - value) * 100, ns)
+            if math.isfinite(stall):
+                stalls.append(stall)
+    return rates, max(stalls, default=None)
 
 
 def _cpu_rates(cgroups, delay=0.1, identities=None, paths=None):

@@ -79,6 +79,7 @@ class SuiteInRound(unittest.TestCase):
         task.write_text(f"---\nrepo: {repo}\nbase: main\nrounds: {rounds}\n---\n# Suite round\n\n"
                         "## Goal\nShip it.\n\n## Done when\n```bash\n"
                         + "\n".join(checks) + "\n```\n")
+        run_record.save_state(directory, {"repo": None if scratch else str(self.repo), "scratch": scratch, "contract": "checked"})  # settled by preflight
         real = suite_gate.run_done_when
 
         def record(cmds, cwd, log_path, *args, **kwargs):

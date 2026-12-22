@@ -656,7 +656,8 @@ class RunStop(Sandbox):
         run.prepare(run_dir, {"--rounds": None, "--exec": None, "--review": None,
                               "--review-pr": None, "--no-merge": True,
                               "--no-worktree": False, "--anyway": True, "--bg": False},
-                    lambda _: None, job_id="20260101-090000-stop-job")
+                    lambda _: None, job_id="20260101-090000-stop-job",
+                    receipt={"repo": str(repo), "scratch": False, "contract": "checked"})    # as a job's step settles it
         state = record.read_state(run_dir)
         self.assertEqual(state.get("job_id"), "20260101-090000-stop-job")
         self.assertEqual(state.get("pid"), os.getpid())

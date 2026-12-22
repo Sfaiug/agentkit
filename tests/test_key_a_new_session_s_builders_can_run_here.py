@@ -19,6 +19,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
+from fixtures.akscreen import seat_line
 from fixtures.akterm import Terminal
 
 ROW_KEYS = "  ⏎ start   tab models   esc back"
@@ -43,13 +44,13 @@ class BuildersCanRunHere(unittest.TestCase):
             manifest.write_text(text.replace(named, f"version = [{gone}, "))
 
     def new_row(self):
-        """The highlighted new row, the crew line under it, and the menu."""
+        """The highlighted new row, the crew line above the keys, and the menu."""
         menu = Terminal(self.home, size=(100, 40), env={"NO_COLOR": "1"})
         menu.wait("esc leave")
         menu.keys("n")
         rows = menu.wait(ROW_KEYS).splitlines()
         at = next(n for n, row in enumerate(rows) if row.startswith("›"))
-        return rows[at], rows[at + 1], menu
+        return rows[at], seat_line(rows), menu
 
     def test_with_one_marked_program_missing_n_keeps_both_marks(self):
         self.uninstall("codex")

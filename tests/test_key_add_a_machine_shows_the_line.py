@@ -131,7 +131,7 @@ class AddAMachineShowsTheLine(unittest.TestCase):
         self.config.write_text(CONFIG.format(key=self.own_key))
         home.fake("ssh", SSH.format(python=sys.executable, ssh=REAL_SSH, config=str(self.config),
                                     asked=str(self.ssh_log)))
-        self.term = Terminal(home, "attach", "--overlay", size=(80, 40), env={"NO_COLOR": "1"})
+        self.term = Terminal(home, size=(80, 40), env={"NO_COLOR": "1"})
         self.term.wait("esc leave")
         self.term.keys("c")
         self.term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen)

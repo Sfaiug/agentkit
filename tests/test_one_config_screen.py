@@ -139,7 +139,9 @@ class Menu:
         self.tmux_calls = self.home / "tmux-calls"
         tmux = self.home / "bin" / "tmux"
         tmux.parent.mkdir()
-        tmux.write_text(f'#!/bin/sh\necho "$*" >> {shlex.quote(str(self.tmux_calls))}\nexit 1\n')
+        # each call ended by a NUL, as a format's own newline does not end one
+        tmux.write_text(f'#!/bin/sh\nprintf "%s\\0" "$*" >> {shlex.quote(str(self.tmux_calls))}\n'
+                        'exit 1\n')
         tmux.chmod(0o755)
         (self.home / "adapters").mkdir()
         self.master, self.slave = os.openpty()
@@ -246,7 +248,7 @@ class Menu:
     def leave(self, extra=()):
         os.write(self.master, ESC)
         self.case.assertEqual(self.proc.wait(15), 0, self.text()[-3000:])
-        calls = self.tmux_calls.read_text().split("\n") if self.tmux_calls.exists() else []
+        calls = self.tmux_calls.read_text().split("\0") if self.tmux_calls.exists() else []
         self.case.assertEqual([call for call in calls if call and "list-sessions" not in call],
                               list(extra))     # tmux was asked what it holds, and nothing else
 

@@ -470,16 +470,17 @@ class Matrix(unittest.TestCase):
 
     def test_a_mark_flips_as_drawn_whatever_another_window_saved_as_the_page_applied(self):
         racing = ("apply = menu.apply_held\nmenu.apply_held = lambda cfg, seat, held, *rest: ("
-                  "held and config.update_session(seat[0], workers=['opus', 'fable']),"
-                  " apply(cfg, seat, held, *rest))[1]\nusage.collect =")   # Fable drawn unmarked
+                  "held and config.update_session(seat[0], workers=['opus', 'astra']),"
+                  " apply(cfg, seat, held, *rest))[1]\nusage.collect =")   # Astra drawn unmarked
         screen = Screen(self, workers=["opus"], child=CHILD.replace("usage.collect =", racing))
         screen.frame()
         screen.press(DOWN + RIGHT * 3 + SPACE, lambda lines: "max" in row(lines, "opus")[1])
         # Wait for the redraw after Space: apply_held runs a non-leavable wait that drops keys
-        # queued while it runs, so Esc sent on Up's frame is lost.
-        screen.press(UP + SPACE, lambda lines: "■" in row(lines, "fable")[1])
+        # queued while it runs, so Esc sent on Down's frame is lost.  Not Fable: the step asked
+        # Claude's listing, so Fable 5.2 is out and Fable 5.1 takes no new mark.
+        screen.press(DOWN * 2 + SPACE, lambda lines: "■" in row(lines, "astra")[1])
         screen.leave()
-        self.assertEqual(screen.record()["workers"], ["opus", "fable"])
+        self.assertEqual(screen.record()["workers"], ["opus", "astra"])
 
     def test_a_click_on_an_effort_s_cell_takes_that_level(self):
         screen = Screen(self)

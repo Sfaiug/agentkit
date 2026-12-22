@@ -106,6 +106,15 @@ def resolve(name):
         return name
 
 
+def paused(launched):
+    """Whether the owner paused that seat, by the record its renames lead to now: one renamed since
+    its name was resolved is still paused.  A record that cannot be read says nothing of a pause."""
+    try:
+        return config.seat_paused(config.resolved_record(launched))
+    except config.Error:
+        return False
+
+
 def spoken(entry):
     """The assistant text one transcript line holds, in whichever shape its harness writes.
 
@@ -319,7 +328,7 @@ def held(launched, payload, records=None):
     """The reason to send this stop back with, or "" where the stop stands.
 
     At most LIMIT blocks in one turn, which the latch counts: a question, `ak notify needs`,
-    background work and the third stop stand past a parked run as they always did, while a
+    background work, the owner's pause and the third stop stand past a parked run, while a
     finished plan, a run going, a merged run not yet live or an `ak wait` ends the turn only with none
     of this seat's runs parked and undecided, and nothing at all is owed with no open line in
     the seat's plan.  A turn that ends so on a question in prose alone goes back once to ask it,
@@ -368,7 +377,9 @@ def held(launched, payload, records=None):
             return ""    # still stuck: the owner was asked once, and nothing has changed
     owed = [q for q in latest if not q.startswith(STUCK)]
     delivery = questions.reminder(seat, said, owed=owed)
-    if not delivery and lifecycle.waits_on(payload):
+    # The owner, 17 Dec 2026, of the seats they paused: "let them finish their work, btu then not
+    # continue".  Sent back to work at each stop, one of them ran on for four days.
+    if not delivery and (lifecycle.waits_on(payload) or paused(launched)):
         return ""
     if not delivery and last_message(payload) is None:
         return ""    # nothing it said can be read; nothing here can judge the turn

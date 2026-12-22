@@ -1,7 +1,7 @@
 """Local Git object and parent-chain proof for candidate merge evidence."""
 
 from contextlib import contextmanager
-import copy, hashlib, json, os, shlex, shutil, subprocess, sys, unittest, zlib
+import copy, errno, hashlib, json, os, shlex, shutil, subprocess, sys, tempfile, unittest, zlib
 from types import MappingProxyType
 from unittest.mock import patch
 
@@ -548,9 +548,24 @@ class ObjectProof(Sandbox):
         self.assertEqual([back, visit(row(b, a, b, c), at(b, failing)), calls],
                          [dict(repaired, coverage=cover(b, c, d, other, failed=b, incomplete=True)),
                           dict(failing, coverage=cover(b, c, failed=b, incomplete=True)), []])
-        # Owing nothing new reads nothing, and a later real visit carries what came back.
-        with patch.object(verification_history, "subject", side_effect=gitcall.Stopped("x")):
-            self.assertIsNone(visit(row(e, a, other, e), at(e, back)))
+        # A duplicate needs only the checkout's format, even without space for a scratch directory.
+        real_run = subprocess.run
+        def only_format(argv, *args, **kw):
+            if "--show-object-format" not in argv:
+                raise AssertionError(f"unexpected git call: {argv}")
+            return real_run(argv, *args, **kw)
+        with patch.object(subprocess, "run", only_format), \
+             patch.object(tempfile, "mkdtemp", side_effect=OSError(errno.ENOSPC, "full")):
+            self.assertEqual([visit(row(e, a, other, e), at(e, back)), visit(row(b, a, b), at(b, failing)), calls],
+                             [back, failing, []])
+        for exc in (subprocess.TimeoutExpired("git", 1), OSError(errno.EAGAIN, "busy"), OSError(errno.EDQUOT, "quota")):
+            with patch.object(subprocess, "run", side_effect=exc), self.assertRaises(verification.Deferred):
+                visit(row(e, a, other, e), at(e, back))
+        for bad_format in (subprocess.CompletedProcess(["git"], 0, b"sha256\n", b""),
+                           subprocess.CompletedProcess(["git"], 128, b"", b"fatal\n"),
+                           OSError(errno.EACCES, "denied")):
+            with patch.object(subprocess, "run", side_effect=[bad_format]):
+                self.assertIsNone(visit(row(e, a, other, e), at(e, back)))
         self.assertEqual(visit(row(quiet, a, b, c, d, e, other, quiet), at(e, back))["coverage"], cover(b, c, d, other, quiet, failed=b, incomplete=True))
         # Over the byte bound older credits go first, and only then the newest debt.
         lean, kept, thin = (dict(repaired, coverage=cover(*owed, failed=b, incomplete=True), passed=[e]) for owed in ([b, c, d, other], [b, c, d], [b]))
@@ -646,10 +661,13 @@ class ObjectProof(Sandbox):
                  (row(e, e), at(a, dict(clean, tree=b[1], passed=[[a[0], b[1]]]))), (dict(good, pending=[[a[1], b[1]], *good["pending"]]), prior),
                  (dict(good, pending=[[bogus, a[1]], *good["pending"]]), prior),
                  (row(e, target="origin/trunk"), at([wide := "1" * 64], report([wide, "2" * 64], "pass", cover(), [[wide, "2" * 64]]))),
-                 (dict(good, tip="f" * 40), prior), (row(b, a, b), prior), (good, []), (good, {}), (good, dict(prior, slot=1)),
+                 (dict(good, tip="f" * 40), prior), (good, []), (good, {}), (good, dict(prior, slot=1)),
                  (good, dict(at(c, failing, False), tip="HEAD")), (row(e, ["f" * 40, a[1]], ["f" * 40, b[1]]), prior),
                  (good, dict(prior, completed=1)), (good, dict(at(c, failing, False), tip="1" * 64)), (good, at(c, failing)), (good, at(b, None)),
-                 (row(b, a, [c[0], a[1]]), prior)]
+                 (row(b, a, [c[0], a[1]]), prior), (row(b, ["f" * 40, c[1]]), prior),
+                 (row(b, c), at(b, dict(failing, command_sha256="1" * 64)))]
+        for name in (*names, "origin/HEAD", "origin/acme\ud800"):
+            cases.append((row(b, a, b, target=name), dict(prior, target=name, report=dict(failing, target=name))))
         for bad in (dict(failing, v=2), dict(failing, v=True), dict(failing, command_sha256=hashlib.sha256(b'["bin/check --only"]').hexdigest()),
                     dict(failing, argv=["bin/check"]), dict(failing, invoked=1), report(b, "fail", cover(b, failed=b), invoked=False),
                     dict(failing, invoked=False, outcome="unknown", command_sha256=None, seconds=None), dict(failing, seconds=None), dict(failing, command_sha256=None),
@@ -678,7 +696,8 @@ class ObjectProof(Sandbox):
                 self.assertIsNone(visit(row(c), at(a, clean)))
         tree, settled = loose(c[1]), at(c, report(c, "pass", cover(), [a, c]))
         tree.rename(hidden)
-        self.assertEqual([visit(row(e), prior), visit(row(c, a, d), settled)], [None, None])
+        self.assertEqual([visit(row(e), prior), visit(row(c, a, d), settled), visit(row(c, a, c), settled)],
+                         [None, None, settled["report"]])
         hidden.rename(tree)
         self.assertEqual([visit(row(c, a, d), settled)["coverage"], calls], [cover(d, incomplete=True), []])
 

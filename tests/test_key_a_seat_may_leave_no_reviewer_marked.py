@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import Terminal, models_page
 
 SEAT = "acme-fix"
 MODELS = {"opus": {"effort": "high"}, "astra": {"harness": "codex", "effort": "high"}}
@@ -60,12 +60,7 @@ class ASeatMayLeaveNoReviewerMarked(unittest.TestCase):
     def test_a_seat_with_no_builder_unmarks_its_last_reviewer(self):
         akconfig.write(self.home, MODELS)
         Seat(self.home, SEAT, model="opus", record={"workers": [], "reviewers": ["astra"]})
-        term = Terminal(self.home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": SEAT})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
+        term = models_page(self, self.home, SEAT, env={"NO_COLOR": "1"})
         term.wait(lambda screen: "esc back" in screen and cells(screen, "6 Astra")[:3] == [
             "○", "□", "■"])
         term.keys("Down", "Right", "Right")          # Astra's review mark

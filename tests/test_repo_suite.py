@@ -108,6 +108,7 @@ class RepoSuiteFixture:
         task.write_text(f"---\nrepo: {self.repo}\n{front}from: {from_branch}\nrounds: 1\n---\n# Suite once\n\n"
                         "## Goal\nShip it.\n\n## Done when\n```bash\n"
                         + "\n".join(checks) + "\n```\n")
+        run.run_record.save_state(directory, {"repo": str(self.repo), "scratch": False, "contract": "checked"})  # settled by preflight
         state = run.loop(self.cfg, directory, task, self.opts, self.logs.append)
         self.assertEqual(state["state"], expected, self.logs)
         return state

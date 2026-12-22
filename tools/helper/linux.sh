@@ -5,6 +5,7 @@ linux() {
   export LC_ALL=C    # `free` says what it reads in English
   on_power() { local battery power; linux_power; }    # tools/machine.sh's power-supply read
   lock() { flock "$@"; }
+  trylock() { flock -n "$@"; }
   # A bind mount can share the copy's device and change no link count. Check mount points at
   # and below its physical path, undoing mountinfo's escapes (literal backslashes last).
   unmounted() (
@@ -16,9 +17,14 @@ linux() {
   )
   # given FIELD: the sum of HostConfig's FIELD over ak's running containers.
   given() {
+    local ids readings
     ids=$(docker ps -q --filter name=ak-) || return
-    docker inspect --format "{{.HostConfig.$1}}" $ids 2>/dev/null |
-      awk '{sum += $1} END {printf "%.0f\n", sum}'
+    if [ -z "$ids" ]; then echo 0; return; fi
+    # A container can disappear between ps and inspect. A partial sum would promise its room.
+    readings=$(docker inspect --format "{{.HostConfig.$1}}" $ids 2>/dev/null) || return
+    set -- $ids
+    awk -v n="$#" '$0 !~ /^[0-9]+$/ {bad = 1} {sum += $1}
+      END {if (bad || NR != n) exit 1; printf "%.0f\n", sum}' <<<"$readings"
   }
   # cpus: what ak's containers may be given together: twice the machine's CPUs, as a piece holds
   # half what it is given for its bursts (36 given two each kept 72 cores 48% busy, on a machine
@@ -121,7 +127,7 @@ linux() {
   # names them.
   images() {
     tags "${2%:*}" | grep -vxF "$2" | drop
-    expire
+    return 0
   }
   # start, from `run`, with piece.sh's arguments: the piece's container, with no network beyond
   # loopback and no swap. Its sandboxes need user namespaces and an unmasked /proc, and a fresh

@@ -1,4 +1,4 @@
-"""Text the owner left unsent is whole under its row, and a page keeps room for it.
+"""Text the owner left unsent is whole above the keys, and a page keeps room for it.
 
 A seat's bar shows only that text is unsent, and the seat's own screen holds it in a composer
 its harness may cut, under what its model put there.  So the one place every word of it can be
@@ -92,7 +92,7 @@ class UnsentTextWhole(Sandbox):
         for width in (100, 44):
             for keyboard in (True, False):
                 with self.subTest(width=width, keyboard=keyboard):
-                    # with the keyboard it opens under its row once that row is highlighted
+                    # with the keyboard it appears only for the highlighted seat
                     screen, _, _ = self.draw("fix-api", width, 60, keyboard)
                     self.assertIn(f"¶ {TEXT}", screen)
                     screen, _, _ = self.draw("acme-web", width, 60, keyboard)
@@ -102,9 +102,9 @@ class UnsentTextWhole(Sandbox):
         # the popup over an 80x27 terminal: 80% by 70%, less its border
         screen, _, _ = self.draw("fix-api", 62, 19)
         self.assertNotIn(TEXT, screen)
-        # its lines under the row are half the screen at most, the last ending in `…`,
+        # its lines above the keys are half the screen at most, the last ending in `…`,
         # and the rows after it stay on the page
-        self.assertIn("Reason 5: the parser… 2 acme-web", screen)
+        self.assertIn("the legacy fields the importer needs. Reason… ←", screen)
         self.assertIn("2 acme-web opus ! needs you", screen)
         self.assertTrue(screen.endswith("← 1 / 3 → n new c config esc leave"), screen)
 
@@ -155,12 +155,11 @@ class UnsentTextWhole(Sandbox):
         for width in (44, 62, 100):
             for height in (*range(8, 24), 50):
                 with self.subTest(width=width, height=height):
-                    # the rows under the highlighted one move down for its lines, but every seat
-                    # keeps its page: a page holds the most lines any seat on it opens
+                    # Every seat keeps its page and its screen rows.
                     drawn = {}
                     for row in ROWS:
                         _, (page, pages), rows = self.draw(row["name"], width, height)
-                        seats = {what for what in rows.values() if what}
+                        seats = {row: what for row, what in rows.items() if what}
                         self.assertEqual(drawn.setdefault(page, (pages, seats)), (pages, seats))
 
 

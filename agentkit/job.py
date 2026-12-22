@@ -675,22 +675,54 @@ def _offer_owner_notice(job_dir, job, seat, card, log, *, clear_before=False):
 
     Re-checks under both locks before calling the notifier, so a job removed, unreadable,
     superseded or already answered during `job_hand_back` gets no call and stays untouched.
-    The launcher clears the pending seat line before offering (`clear_before`) and saves
-    `card_pending` before logging a refusal; the tick keeps the line pending until the
-    notifier and refusal log finish so a transient error retries on the next pass.
-    Returns False only when a notice was offered and refused.
+    The launcher defers clearing the pending seat line until the temporary notice file is
+    written, right before publication (`clear_before`), and saves `card_pending` before
+    logging a refusal; the tick keeps the line pending until the notifier and refusal log
+    finish so a transient error retries on the next pass.  If writing that temporary notice
+    file fails before publication begins, both callers leave the pending handback intact for
+    the next tick.  Returns False only when a notice was offered and refused.
     """
-    if not _write_job_delivery(job_dir, job, LINE_STRUCK if clear_before else {}, pending=True):
+    if not _write_job_delivery(job_dir, job, {}, pending=True):
         return True
-    if notify.shaped("needs", card, session=seat,
-                     event_id=f"job:{job.get('job_id')}:{job.get('finished_at')}") == 0:
+    cleared = False
+    aborted = False
+    temp_write_failed = False
+
+    def clear_pending():
+        nonlocal cleared, aborted
+        if _write_job_delivery(job_dir, job, LINE_STRUCK, pending=True):
+            cleared = True
+            return True
+        aborted = True
+        return False
+
+    def temp_write_error(_exc):
+        nonlocal temp_write_failed
+        temp_write_failed = True
+
+    extra = {"on_temp_write_error": temp_write_error}
+    if clear_before:
+        extra["before_publish"] = clear_pending
+    rc = notify.shaped("needs", card, session=seat,
+                       event_id=f"job:{job.get('job_id')}:{job.get('finished_at')}",
+                       **extra)
+    if aborted:
+        return True
+    if rc == 0:
+        if clear_before and not cleared:
+            mark_job_delivery(job_dir, job, **LINE_STRUCK)
         mark_job_delivery(job_dir, job, card_sent={"kind": "needs",
                                                    "at": job.get("finished_at")},
                           **({} if clear_before else LINE_STRUCK))
         return True
     warning = ("WARN job card was not accepted; retry required" if clear_before
                else f"WARN job {Path(job_dir).name}: its card was not accepted; retry required")
+    if temp_write_failed:
+        log(warning)
+        return False
     if clear_before:
+        if not cleared:
+            mark_job_delivery(job_dir, job, **LINE_STRUCK)
         mark_job_delivery(job_dir, job, card_pending=True)
         log(warning)
     else:
@@ -1202,7 +1234,7 @@ def job_start_task(cfg, job_dir, task, opts, log):
     if "repo" in receipt:
         receipt["scratch"] = checkout is None
     run.prepare(run_dir, run_opts, gitcall.logger(run_dir), cfg, job_id=job_dir.name,
-                task_file=task_path, receipt=receipt)
+                task_file=task_path, receipt=receipt, contract_checked="repo" in receipt)
     log(f"{task['name']} start: {run_dir.name}")
     return run_dir, run_opts
 

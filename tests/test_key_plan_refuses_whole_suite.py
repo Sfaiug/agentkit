@@ -14,7 +14,7 @@ DECLARATION = f"---\ntests: {SUITE}\n---\n"
 
 class PlanRefusesWholeSuite(unittest.TestCase):
     def setUp(self):
-        self.home = Home()
+        self.home = Home(outside_tmp=True)
         self.addCleanup(self.home.close)
         self.rig = Rig(self.home, "acme", files={
             "AGENTS.md": DECLARATION,

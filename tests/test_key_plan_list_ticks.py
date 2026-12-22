@@ -25,7 +25,7 @@ FOLLOW_UP = "the follow-up is fixed · check: `test -f fixed.txt`"
 class PlanTicks(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.home = Home()
+        cls.home = Home(outside_tmp=True)
         cls.addClassCleanup(cls.home.close)
         cls.rig = Rig(cls.home, "acme")
         cls.root = cls.rig.git("rev-list", "--max-parents=0", "HEAD")[:12]

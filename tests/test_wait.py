@@ -17,11 +17,12 @@ import os
 from pathlib import Path
 import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from fixtures.sandbox import REPO, Sandbox
-from agentkit import config, menu, notify, orch, run, watch, worker
+from agentkit import config, harness, menu, notify, orch, run, watch, worker
 from agentkit import record
+from agentkit.harness import codex
 
 NOW = 1_800_000_000
 SEAT, OTHER = "acme-api", "fix-api"
@@ -66,10 +67,10 @@ class Wait(Sandbox):
         # Discord, faked: the title of every card it took, which `ak wait` never sends
         self.posts = []
 
-        def post(payload, files, message, receipt):
+        def post(url, payload, message, receipt, **_kw):
             self.posts.append(payload["content"])
             receipt.update(status="delivered", message_id=str(len(self.posts)), webhook="sink")
-        self.stack.enter_context(patch.object(notify, "post", side_effect=post))
+        self.stack.enter_context(patch.object(notify, "_post", side_effect=post))
         # the seat owes work, so a stop with nothing recorded is sent back
         config.plan_path(SEAT).write_text('- [ ] the parser parses · check: `false` · acme · written 2026-10-09 12:00\n')
 
@@ -315,6 +316,67 @@ class Wait(Sandbox):
         self.turn(SEAT, "Stop")
         self.assertEqual(self.tick(), [ENDED])
         self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
+
+    def test_direct_wait_confirmation(self):
+        """Only the offered line's own turn counts, even with no input receipt and the seat
+        gone or now on Claude. A reply is for the mark that was read before asking."""
+        self.seats.pop(SEAT)
+        mark = {"harness": "codex", "conversation": "main", "message_id": "message-1",
+                "text": "the original line", "at": NOW - 10}
+        wait = {"kind": "until", "on": "approval", "at": NOW - 60, "until": "2026-01-01",
+                "over": "the date came", "typed": mark}
+        later = wait | {"typed": mark | {"message_id": "message-2"}}
+        recovered = wait.copy()
+        del recovered["kind"]     # losing the kind cannot turn an offer into a legacy wait
+        first = call(SEAT, "main", mark["text"], "message-1", deadline=50 + watch.SENT_WAIT,
+                     offered_at=mark["at"])
+        second = call(OTHER, "main", mark["text"], "message-2", deadline=50 + watch.SENT_WAIT,
+                      offered_at=mark["at"])
+        with patch.object(watch.time, "monotonic", return_value=50), \
+                patch.object(codex, "read_result_seen") as seen, \
+                patch.object(watch, "type_at_prompt", return_value=True) as typed, \
+                patch.object(watch, "revive", return_value=None) as revive, \
+                patch.object(harness.Harness, "queue_result") as offer:
+            for pending in (wait, recovered):
+                with self.subTest(kind=pending.get("kind")):
+                    watch.seat_write(SEAT, wait=pending)
+                    watch.seat_write(OTHER, wait=later)
+                    seen.reset_mock()
+                    seen.side_effect = [None, None, OSError(), True, True]
+                    self.tick()
+                    self.assertEqual(seen.call_args_list, [first, second])
+                    self.assertEqual(watch.seat_read(SEAT)["wait"], pending)
+                    self.assertEqual(watch.seat_read(OTHER)["wait"], later)
+                    self.tick()     # a failed lookup leaves the next seat its turn
+                    self.assertEqual(watch.seat_read(SEAT)["wait"], pending)
+                    self.assertTrue(watch.seat_read(OTHER)["wait"]["told"])
+                    self.tick()
+                    self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
+                    self.tick()
+                    self.assertEqual(seen.call_args_list, [first, second, first, second, first])
+
+            def replace(*_args, **_kw):
+                watch.seat_write(SEAT, wait=newer)
+                return True
+
+            seen.side_effect = replace
+            for newer in (wait | {"at": NOW}, later, wait | {"told": NOW - 1}):
+                with self.subTest(newer=newer):
+                    watch.seat_write(SEAT, wait=wait)
+                    self.tick()
+                    self.assertEqual(watch.seat_read(SEAT)["wait"], newer)
+
+            seen.side_effect = None
+            seen.return_value = True
+            for damage in ({"message_id": None}, {"harness": "codex" * 60}, {"at": "torn"}):
+                damaged = wait | {"typed": mark | damage}
+                watch.seat_write(SEAT, wait=damaged)
+                self.tick()
+                self.assertEqual(watch.seat_read(SEAT)["wait"], damaged)
+            typed.assert_not_called()
+            revive.assert_not_called()
+            offer.assert_not_called()
+            self.assertEqual(self.posts, [])
 
     def test_i_once_told_only_a_new_wait_is_a_new_wait(self):
         self.receipt(THEIRS, OTHER)

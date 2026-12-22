@@ -25,7 +25,7 @@ QUEUED = {"state": "queued", "slot_waiting": True, "pid": None}
 
 class Ticked(unittest.TestCase):
     def setUp(self):
-        self.home = Home()
+        self.home = Home(outside_tmp=True)
         self.addCleanup(self.home.close)
         self.rig = Rig(self.home, "acme")
         Seat(self.home, SEAT, alive=False, cwd=self.rig.path,

@@ -23,7 +23,7 @@ PLAN = ".agentkit/state/plan-fix-api.md"
 class PlanListing(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.home = Home()
+        cls.home = Home(outside_tmp=True)
         cls.addClassCleanup(cls.home.close)
         cls.rig = Rig(cls.home, "acme")
         cls.root = cls.rig.git("rev-list", "--max-parents=0", "HEAD")[:12]

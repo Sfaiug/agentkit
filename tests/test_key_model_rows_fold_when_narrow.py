@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 
 EFFORTS = {"effort": "medium", "exec_effort": "medium", "review_effort": "medium"}
 FOLDED = ["› Opus 5.5",
@@ -44,12 +44,7 @@ class ModelRowsFold(unittest.TestCase):
         akconfig.write(self.home, ["opus", "astra"], workers=["opus"])
         fakeadapter.install(self.home, claude="pass", codex="pass")
         Seat(self.home, "acme-fix", record={"reviewers": ["opus"], "efforts": {"opus": EFFORTS}})
-        self.term = Terminal(self.home, "attach", "--overlay", size=(32, 60),
-                             env={"NO_COLOR": "1", "AGENTKIT_SESSION": "acme-fix"})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
-                        "sleep 86400", server=SERVER)
-        self.term.wait("esc leave")
-        self.term.keys("c")
+        self.term = models_page(self, self.home, "acme-fix", size=(32, 60), env={"NO_COLOR": "1"})
         self.term.wait(lambda screen: opus(screen)[0] == FOLDED)
 
     def stepped_to(self, **efforts):

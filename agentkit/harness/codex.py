@@ -728,7 +728,7 @@ def _error_entry(saved, thread, turn):
     return last_entry(saved, turn)
 
 
-def error_at(record, cwd, conversation):
+def error_at(record, cwd, conversation, field="message"):
     """(error, moment) from the same `task_complete` entry `error` reads; the moment is the
     entry's own `timestamp`, or None where no error ends the record or that entry names none."""
     # Codex 0.172.0 writes `completed_at` in whole seconds and `timestamp` to the millisecond.
@@ -752,9 +752,14 @@ def error_at(record, cwd, conversation):
     entry = _error_entry(path, conversation, turn)
     payload = entry.get("payload") if entry and entry.get("type") == "event_msg" else None
     failed = payload.get("error") if payload and payload.get("type") == "task_complete" else None
-    message = failed.get("message") if isinstance(failed, dict) else None
+    message = failed.get(field) if isinstance(failed, dict) else None
     text = message.strip() if isinstance(message, str) else ""
     return text, moment(entry.get("timestamp")) if text else None
+
+
+def error_kind(record, cwd, conversation):
+    """`error_at`'s error's kind (`codex_error_info`): "" where it typed none, None, no rollout."""
+    return error_at(record, cwd, conversation, "codex_error_info")[0]
 
 
 def running(record, cwd, conversation):
@@ -1036,14 +1041,14 @@ def side(event):
 
 
 @contextlib.contextmanager
-def _locked_receipt_file(path, *, blocking=True):
+def _locked_receipt_file(path, *, blocking=True, load=json.load):
     """Lock an existing launch receipt in place; never follow a symlink or recreate a removed one."""
     flags = getattr(os, "O_NOFOLLOW", 0) | (0 if blocking else os.O_NONBLOCK)
     with open(path, "r+", encoding="utf-8",
               opener=lambda name, mode: os.open(name, mode | flags)) as fh:
         fcntl.flock(fh, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
         info = os.fstat(fh.fileno())
-        receipt = json.load(fh) if info.st_nlink and stat.S_ISREG(info.st_mode) else None
+        receipt = load(fh) if info.st_nlink and stat.S_ISREG(info.st_mode) else None
         yield receipt if isinstance(receipt, dict) else None, fh
 
 
@@ -1292,6 +1297,7 @@ class Client:
         self.socket = socket.socket(socket.AF_UNIX)
         self.buffer = b""
         self.serial = 0
+        self.pending = {}
         try:
             timeout = self.socket.gettimeout()
             self.socket.settimeout(15 if timeout is None else min(15, timeout))
@@ -1400,18 +1406,22 @@ class Client:
             self.deadline = previous
 
     def call(self, method, params=None, *, write_window=None):
-        with self._budget():
+        with self._budget(), contextlib.ExitStack() as stack:
             self.serial += 1
-            self.send({"id": self.serial, "method": method, "params": params}, write_window=write_window)
-            while True:
+            request = self.serial   # a call inside `write_window` advances `self.serial`
+            self.pending[request] = None
+            stack.callback(self.pending.pop, request, None)
+            self.send({"id": request, "method": method, "params": params}, write_window=write_window)
+            while self.pending[request] is None:
                 message = self.receive()
                 if (isinstance(message.get("method"), str)
                         and "result" not in message and "error" not in message):
                     continue
                 if "method" in message or type(message.get("id")) is not int:
                     raise config.Error("Invalid Codex app server reply")
-                if message["id"] == self.serial:
-                    break
+                if message["id"] in self.pending and self.pending[message["id"]] is None:
+                    self.pending[message["id"]] = message
+            message = self.pending[request]
             error = message.get("error")
             if isinstance(error, dict) and isinstance(error.get("message"), str):
                 raise config.Error(error["message"])
@@ -1437,7 +1447,8 @@ class Client:
                 kind = status.get("type") if isinstance(status, dict) else None
                 path = info.get("path") if isinstance(info, dict) else None
                 if (not isinstance(info, dict) or info.get("id") != thread
-                        or info.get("ephemeral") is not False or kind not in ("idle", "active")
+                        or info.get("ephemeral") is not False
+                        or kind not in ("idle", "active", "systemError")
                         or not isinstance(path, str) or not os.path.isabs(path)):
                     return None
                 # Stat the raw string before Path() normalizes trailing `/` or `/.` away.
@@ -1448,7 +1459,8 @@ class Client:
                         or not stat.S_ISREG(target.st_mode) or not os.path.samestat(raw, target)):
                     return None
                 _remaining(self.deadline)
-                return kind
+                # `systemError` stands from a failed turn's end until the next one starts
+                return "idle" if kind == "systemError" else kind
         except (OSError, ValueError, RuntimeError, struct.error, config.Error):
             return None
 
@@ -1544,8 +1556,10 @@ def connection_file(home, *, read=Path.read_bytes):
     return data if _valid_socket(sock) else None
 
 
-def _peer_is_ancestor(conn):
-    """Whether `conn`'s same-user Unix peer is a live ancestor of this process."""
+def _peer_is_ancestor(conn, hook=None):
+    """For a plain hook require the script's original $PPID, still its direct parent.
+    Each guard starts its server in a separate session, so a replacement that adopted
+    the script before bash started cannot pass as its caller either."""
     if not hasattr(socket, "SO_PEERCRED"):
         return False
     try:
@@ -1556,6 +1570,10 @@ def _peer_is_ancestor(conn):
     if peer_pid <= 1 or peer_uid != os.geteuid():
         return False
     pid, seen, child_start = os.getpid(), set(), None
+    if hook is not None:
+        pid, caller = hook
+        if caller != peer_pid:
+            return False
     while pid > 1 and pid not in seen:
         seen.add(pid)
         stat = host.proc_stat(pid)
@@ -1563,22 +1581,26 @@ def _peer_is_ancestor(conn):
             return False
         if stat.ppid == peer_pid:
             peer = host.proc_stat(peer_pid)
-            return peer is not None and not peer.exited and peer.start <= stat.start
+            return (peer is not None and not peer.exited and peer.start <= stat.start
+                    and (hook is None or stat.session == peer.session))
+        if hook is not None:
+            return False
         pid, child_start = stat.ppid, stat.start
     return False
 
 
-def prove_connection(conn, sock, home, capture_path=None):
+def prove_connection(conn, sock, home, capture_path=None, *, hook=None):
     """Record `sock` on this hook's existing launch receipt when `conn`'s same-user peer is a
     live ancestor of this hook and the receipt matches its launch and `home`."""
     path = os.environ.get(CAPTURE_ENV) if capture_path is None else capture_path
     if not (isinstance(path, str) and path and "\x00" not in path
-            and _valid_socket(sock) and home and _peer_is_ancestor(conn)):
+            and _valid_socket(sock) and home and _peer_is_ancestor(conn, hook)):
         return False
     try:
         receipt_path = Path(path)
         want_parent, want_home = receipt_path.parent.resolve(), Path(home).resolve()
-        with _locked_receipt_file(receipt_path) as (receipt, fh):
+        load = json.load if hook is None else _bounded_receipt
+        with _locked_receipt_file(receipt_path, blocking=hook is None, load=load) as (receipt, fh):
             if receipt is None:
                 return False
             expected = path_for({"codex_launch": receipt.get("launch")})
@@ -1597,6 +1619,32 @@ def prove_connection(conn, sock, home, capture_path=None):
             return True
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError, RecursionError):
         return False
+
+
+def plain_stop(script, caller):
+    """Before the wrapper, the server ran the shell hook directly. A connect alone
+    identifies its peer, without asking a server waiting on its hook to reply."""
+    home = os.environ.get("CODEX_HOME")
+    if not home or not os.environ.get(CAPTURE_ENV):
+        return
+    age = host.process_age(script)
+    if age is None or age >= HOOK_TIMEOUT - 1:
+        return
+
+    def read(path):
+        with config.open_regular(path) as fh:
+            os.set_blocking(fh.fileno(), False)
+            return _bounded_read(fh)
+
+    try:
+        data = connection_file(home, read=read)
+        if data and set(data) == {"socket"}:
+            with socket.socket(socket.AF_UNIX) as conn:
+                conn.setblocking(False)
+                conn.connect(data["socket"])
+                prove_connection(conn, data["socket"], home, hook=(script, caller))
+    except (OSError, ValueError):
+        pass
 
 
 def _with_main(name, expected, deadline, on_idle=None, on_known=None):
@@ -1638,6 +1686,20 @@ def read_thread_status(name, expected, deadline=None):
     return _with_main(name, expected, deadline)
 
 
+def _bounded_read(fh):
+    limit = 1 << 20
+    if os.fstat(fh.fileno()).st_size > limit:
+        raise ValueError("oversized record")
+    raw = fh.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("oversized record")
+    return raw
+
+
+def _bounded_receipt(fh):
+    return json.loads(_bounded_read(fh), **STRICT_JSON)
+
+
 def result_thread(record):
     """The thread a result queues on (`Harness.queues_on`): this launch's first start as its
     receipt names it, None while the receipt is missing, held or doubtful, or False for a
@@ -1645,17 +1707,8 @@ def result_thread(record):
     if not record.get("codex_queues"):
         return False
 
-    def bounded(fh):
-        limit = 1 << 20
-        if os.fstat(fh.fileno()).st_size > limit:
-            raise ValueError("oversized receipt")
-        raw = fh.read(limit + 1)
-        if len(raw) > limit:
-            raise ValueError("oversized receipt")
-        return json.loads(raw, **STRICT_JSON)
-
     try:    # `read` raises inside `harness.strictly`; a route only waits
-        found = _first_start(record, read(record, blocking=False, load=bounded))
+        found = _first_start(record, read(record, blocking=False, load=_bounded_receipt))
     except (OSError, ValueError, RecursionError):
         return None
     return found[0] if found else None
@@ -1666,13 +1719,18 @@ def _result_content(line):
     return [item], [item | {"text_elements": []}]
 
 
-def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None):
+def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None, goal=None):
+    """Queue `line` on the idle main thread, or write what `goal`, asked first and again after
+    `allow`, gives instead (method and params, False for nothing, or None for `line`)."""
     outcome = "unsent"
     accepted = _result_content(line)
     params = {"threadId": expected, "clientUserMessageId": message_id, "input": accepted[0]}
 
     def offer(client, target):
         nonlocal outcome
+        instead = goal(client) if goal else None
+        if instead is False:
+            return
         # A dead server can leave its socket pathname behind.
         peer = select.poll()
         peer.register(client.socket, select.POLLRDHUP)
@@ -1681,14 +1739,16 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
             if current != target or peer.poll(0):
                 return False
             _remaining(client.deadline)
-            return allow() is True
+            return allow() is True and (not goal or (not peer.poll(0) and goal(client) == instead))
 
         @contextlib.contextmanager
         def write_window():
             nonlocal outcome
             _remaining(client.deadline)
             with contextlib.ExitStack() as cleanup:
-                retract = cleanup.enter_context(receipt())
+                # only a line is a prompt whose sender its receipt has to tell
+                retract = cleanup.enter_context(
+                    contextlib.nullcontext(lambda: None) if instead else receipt())
                 try:
                     verified = Client.main_target(name, expected, deadline=client.deadline, confirm=confirm)
                     if verified is None or peer.poll(0):
@@ -1705,9 +1765,11 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
                         cleanup.close()
                     raise
 
-        reply = client.call("thread/queue/add", params, write_window=write_window)
+        method, sent = instead or ("thread/queue/add", params)
+        reply = client.call(method, sent, write_window=write_window)
         submission = reply.get("queuedSubmission")
-        if (isinstance(submission, dict) and isinstance(submission.get("id"), str)
+        if instead or (
+                isinstance(submission, dict) and isinstance(submission.get("id"), str)
                 and submission["id"].strip() and submission.get("clientUserMessageId") == message_id
                 and submission.get("input") in accepted):
             _remaining(deadline)
@@ -1715,6 +1777,19 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
 
     _with_main(name, expected, deadline, offer)
     return outcome
+
+
+def continue_submission(name, expected, *args, **kwargs):
+    # Measured on Codex 0.179.0, 22 Dec 2026: a safety refusal leaves a goal `blocked`, a queued
+    # line then runs one turn and leaves it so, and setting it `active` goes on turn after turn.
+    def goal(client):
+        found = client.call("thread/goal/get", {"threadId": expected})["goal"]
+        status = "complete" if found is None else found["status"]
+        if status in ("blocked", "active"):
+            return "thread/goal/set", {"threadId": expected, "status": "active", "origin": "automatic"}
+        return None if status == "complete" else False
+
+    return queue_submission(name, expected, *args, goal=goal, **kwargs)
 
 
 def read_result_seen(name, expected, line, message_id, deadline=None, offered_at=None):

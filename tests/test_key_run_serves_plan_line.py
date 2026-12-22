@@ -27,7 +27,7 @@ READINGS = {"free_mb": 64000, "mem_total_mb": 128000, "cpus": 8, "load": 2,
 
 class RunServesPlanLine(unittest.TestCase):
     def setUp(self):
-        self.home = Home()
+        self.home = Home(outside_tmp=True)
         self.addCleanup(self.home.close)
         self.home.env.pop("AK_NOTIFY_SINK")
         self.home.env.pop("AK_MAX_RUNS")

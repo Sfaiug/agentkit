@@ -18,6 +18,7 @@ import shlex
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -28,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from . import config, guard, host, record as run_record, sentences, task as taskfile, worker
+from . import config, guard, host, record as run_record, retention, sentences, task as taskfile, worker
 
 
 # what a test run, a build or an editor drops next to the work, and no reviewer should ever see
@@ -652,6 +653,12 @@ def dirty_paths(wt, env=None, check=False, *, decode=None, refresh=False):
     return [p for p in f"{tracked}\0{untracked}".split("\0") if p]
 
 
+def nested_holds(entry, paths):
+    """Whether `entry` is a nested repository, which `dirty_paths` lists whole as `<dir>/`,
+    holding any of `paths`: Git names the directory and no longer the paths inside it."""
+    return entry.endswith("/") and any(path.startswith(entry) for path in paths)
+
+
 def head_branch(wt, *, short=False):
     """The checked-out branch (full ref, or short name when `short`), or `""` when detached.
 
@@ -678,10 +685,9 @@ def checkout_state(wt, *, short=False, inventory=dirty_paths):
 def reset_checkout(wt, head, before, check=False, *, inventory=dirty_paths):
     """Discard tracked changes and only paths created since the checkout was recorded."""
     git(wt, "reset", "--quiet", "--hard", head, "--", check=check)
-    # `-ff` takes a nested Git repository (`<dir>/` in `dirty_paths`) a check or proof left
-    # behind too, unless `before` holds a path inside `<dir>/`.
-    new = sorted(p for p in set(inventory(wt)) - before
-                 if not (p.endswith("/") and any(b.startswith(p) for b in before)))
+    # `-ff` takes a nested Git repository a check or proof left behind too, unless it holds
+    # a path `before` named.
+    new = sorted(p for p in set(inventory(wt)) - before if not nested_holds(p, before))
     if new:
         git(wt, "clean", "--quiet", "-ffd", "--", *(f":(literal){p}" for p in new), check=check)
 
@@ -1784,6 +1790,80 @@ def git_dir(repo, env=None):
 def common_dir(repo, env=None):
     """The absolute git directory the checkout at `repo` shares with its linked worktrees."""
     return _git_dir(repo, "--path-format=absolute", "--git-common-dir", env=env)
+
+
+METADATA_CAP = 1 << 20          # bytes of one Git layout file, Git's own .git file ceiling
+_GETVERSION = (2 << 30) | (struct.calcsize("l") << 16) | (ord("v") << 8) | 1
+
+
+def _stat_id(info, fd=None):
+    # Generation survives same-tick reuse without tripping on dir writes; ctime backs it up.
+    gen = None
+    if fd is not None and sys.platform == "linux":
+        with suppress(OSError):
+            gen = fcntl.ioctl(fd, _GETVERSION, bytes(struct.calcsize("l")))
+    return (info.st_dev, info.st_ino, gen, None if gen is not None else info.st_ctime_ns)
+
+
+def _dir_identity(path):
+    resolved = retention.resolved_directory(path)
+    try:
+        fd = os.open(resolved, os.O_RDONLY | os.O_DIRECTORY | os.O_NONBLOCK)
+    except PermissionError:
+        if not stat.S_ISDIR((info := os.stat(resolved)).st_mode):
+            raise ValueError(f"not a directory: {resolved}")
+        return resolved, _stat_id(info)
+    try:
+        return resolved, _stat_id(os.fstat(fd), fd)
+    finally:
+        os.close(fd)
+
+
+def _metadata_input(path):
+    linfo = os.lstat(path)
+    # nonblocking: a FIFO would otherwise wait for a writer
+    with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as fh:
+        info = os.fstat(fh.fileno())
+        data = fh.read(METADATA_CAP + 1) if stat.S_ISREG(info.st_mode) else None
+        if data is None or len(data) > METADATA_CAP:
+            raise ValueError(f"invalid layout file: {path}")
+        return _stat_id(linfo), _stat_id(info, fh.fileno()), data
+
+
+def checkout_layout(repo):
+    """Snapshot an absolute checkout's local layout without running Git: None if uncertain or any
+    required input is missing, oversized or special; else `(checkout, own, common, ...)`."""
+    if not isinstance(repo, (str, Path)) or not os.path.isabs(repo):
+        return None
+    try:
+        checkout, checkout_id = _dir_identity(repo)
+        dot_lstat = os.lstat(dot := checkout / ".git")
+        if stat.S_ISDIR(dot_lstat.st_mode):
+            own, own_id, dot_input = *_dir_identity(dot), ("dir",)
+        elif stat.S_ISLNK(dot_lstat.st_mode) and stat.S_ISDIR(os.stat(dot).st_mode):
+            own, own_id, dot_input = *_dir_identity(dot), ("link", _stat_id(dot_lstat), os.readlink(dot))
+        else:
+            dot_file = _metadata_input(dot)
+            own, own_id, dot_input = *_dir_identity(retention.git_pointer(checkout, dot_file[2])), ("file", dot_file)
+        try:
+            os.lstat(commondir := own / "commondir")
+        except FileNotFoundError:
+            common, common_id, commondir_input = own, own_id, None
+        else:
+            commondir_input = _metadata_input(commondir)
+            common, common_id = _dir_identity(retention.git_pointer(own, commondir_input[2], b""))
+        head_lstat = os.lstat(head := own / "HEAD")
+        if stat.S_ISLNK(head_lstat.st_mode):
+            if not (target := os.readlink(head)).startswith("refs/"):
+                raise ValueError(f"invalid HEAD symlink: {head}")
+            head_input = ("link", _stat_id(head_lstat), target)
+        else:
+            head_input = ("file", _metadata_input(head))
+        return (checkout, own, common, (checkout_id, own_id, common_id,
+                *_dir_identity(common / "objects"), *_dir_identity(common / "refs")),
+                (dot_input, head_input, commondir_input))
+    except (OSError, ValueError):
+        return None
 
 
 def patch_args(command, *args):

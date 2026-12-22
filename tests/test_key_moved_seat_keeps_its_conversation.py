@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import AK, REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import models_page
 
 SEAT = "acme"
 BEFORE = "5b8e2d14-7c3a-4f69-9e1d-2a6c8f0b4d37"
@@ -74,12 +74,7 @@ class MovedSeatKeepsItsConversation(unittest.TestCase):
             for n, turn in enumerate(turns)))
         home.write(f".agentkit/state/plan-{SEAT}.md", f"- [x] {PLANNED} · check: `true` · acme · "
                                                       "written 2026-11-05 10:05 · done 0123456789ab\n")
-        self.term = Terminal(home, "attach", "--overlay", size=(100, 30),
-                             env={"NO_COLOR": "1", "AGENTKIT_SESSION": SEAT, **OFFLINE})
-        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", self.term.pane, "sleep 86400",
-                        server=SERVER)
-        self.term.wait("esc leave")
-        self.term.keys("c")
+        self.term = models_page(self, home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
         self.term.wait(lambda screen: key_line(screen) == ORCH_KEYS and "› Opus 5.5" in screen)
 
     def record(self):

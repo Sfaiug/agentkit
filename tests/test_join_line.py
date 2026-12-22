@@ -312,7 +312,7 @@ class JoinLine(Sandbox):
         task = self.directory / "task.md"
         task.write_text(f"---\nrepo: {self.wt}\n---\n# Fix API\n\n## Done when\n```bash\ntrue\n```\n")
 
-        def preflight(directory, _opts, log):
+        def preflight(directory, _opts, log, **_kw):
             log("Preflight already shown")
             record.save_state(directory, {**self.saved(), "run_id": directory.name, "pid": None})
 

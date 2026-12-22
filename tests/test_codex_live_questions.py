@@ -1521,6 +1521,60 @@ class CodexLiveQuestions(Sandbox):
             self.assertEqual([r[0] for r in history.owner(0, self.now + 1) if r[1] == "paged"],
                              [at for _, at in seen])
 
+    def test_release_notice_ids(self):
+        self.status, ids = "delivered", [codex.question_id("call_one", i) for i in range(2)]
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(watch.time, "time", side_effect=lambda: self.now))
+
+        def ask(turn, text, posts):
+            native = ["acme", turn]
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": native})
+            questions = [(f"{text} {i}?", qid) for i, qid in enumerate(ids)]
+            self.assertTrue(watch.keep_questions(SEAT, questions, (native, False)))
+            self.assertEqual([self.looked("queued")[0] for _ in "ab"], ["needs you"] * 2)
+            self.assertEqual((len(self.posts), notify.terminal_notice.call_count), (posts, posts))
+            self.assertEqual(self.card_event()["question_ids"], ids)
+            self.assertEqual(self.looked("worked-on")[0], "working")
+            self.assertEqual(notify._card_read(SEAT)["delivered_question_ids"], ids)
+            watch.turn_ended(SEAT)
+            with notify.session_lock(SEAT):
+                self.assertTrue(notify.ask_kept(SEAT, ended=True))
+            self.assertEqual(notify.notice_question_ids(notify.last(SEAT)), ids)
+            self.assertEqual(notify._pending_question_ids(SEAT), [])
+
+        ask("first", "Which shape?", 1)
+        lock, failed = watch.seat_lock, []
+        def fail_first_lock_after_answer(name):
+            if not failed and notify.last(name) is None:
+                failed.append(True)
+                raise OSError("no locks available")
+            return lock(name)
+        with patch.object(watch, "seat_lock", side_effect=fail_first_lock_after_answer):
+            self.assertTrue(notify.answered(SEAT, self.now + 1, replies=ids))
+        self.assertIsNone(notify.last(SEAT))
+        self.assertNotIn("delivered_question_ids", notify._card_read(SEAT))
+        self.now += 2
+        ask("second", "Which size?", 2)
+        reply = self.now + 1
+        card = {**notify._card_read(SEAT), "since": reply + 10}
+        notify._card_write(SEAT, card)
+        with patch.object(notify, "record", side_effect=OSError("disk")), self.assertRaises(OSError):
+            notify.answered(SEAT, reply, replies=ids[:1])
+        self.assertEqual(notify._card_read(SEAT), card)
+        write = notify._card_write
+        def write_locked(name, data):
+            with config.seat_file_lock(config.seat_state_path(name).with_suffix(".lock"), wait=False) as free:
+                self.assertFalse(free)    # a hook could keep the same id after the pending check
+            write(name, data)
+        with patch.object(notify, "_card_write", side_effect=write_locked):
+            self.assertTrue(notify.answered(SEAT, reply + 1, typed=reply, replies=ids[:1]))
+        self.assertEqual(notify.notice_question_ids(notify.last(SEAT)), ids[1:])
+        self.assertEqual(notify._card_read(SEAT), {**card, "delivered_question_ids": ids[1:]})
+        self.now = reply + 2
+        self.assertTrue(watch.keep(SEAT, "Which port?", question_id=ids[1]))
+        self.assertTrue(notify.answered(SEAT, self.now, typed=reply, replies=ids[1:]))
+        self.assertEqual(notify._card_read(SEAT)["delivered_question_ids"], ids[1:])
+
     def test_release_answered_ids(self):
         self.status, ids, other = "delivered", [codex.question_id("call_one", i) for i in range(2)], codex.question_id("other", 0)
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
@@ -1587,6 +1641,78 @@ class CodexLiveQuestions(Sandbox):
         watch.keep(SEAT, "Corrupt?", question_id=other)
         config.card_path(SEAT).write_text("{")
         self.assertEqual((notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=[other]), notify._pending_question_ids(SEAT)), (True, []))
+
+    def test_keep_reused_id_during_kept_answer_prune(self):
+        self.status, qid = "delivered", codex.question_id("call_one", 0)
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(watch.time, "time", side_effect=lambda: self.now))
+
+        def start(stop):
+            notify.clear(SEAT), notify.forget_card(SEAT)
+            self.posts.clear(), notify.terminal_notice.reset_mock()
+            watch.seat_write(SEAT, unasked=None)
+            self.now += 1
+            self.assertTrue(watch.keep(SEAT, "Which shape?", question_id=qid))
+            self.assertEqual([self.looked("counting")[0] for _ in "ab"], ["needs you"] * 2)
+            self.assertEqual(self.card_event()["question_ids"], [qid])
+            self.assertEqual(self.looked("worked-on")[0], "working")
+            if stop:
+                watch.turn_ended(SEAT)
+                with notify.session_lock(SEAT):
+                    self.assertTrue(notify.ask_kept(SEAT, ended=True))
+                self.now += 1
+                self.assertTrue(watch.keep(SEAT, "Which size?", question_id=qid))
+
+        for path in ("initial", "callback"):
+            with self.subTest(path=path):
+                start(stop=path == "callback")
+                at, attempted, injected = self.now + 1, [], []
+                record_fn, card_read = notify.record, notify._card_read
+
+                def keep_when_free():
+                    with config.seat_file_lock(config.seat_state_path(SEAT).with_suffix(".lock"), wait=False) as free:
+                        pass
+                    if free and not injected and not notify._pending_question_ids(SEAT):
+                        self.now = at + 1
+                        self.assertTrue(watch.keep(SEAT, "Which shape?", question_id=qid))
+                        injected.append(True)
+
+                def record_and_keep(session, kind, text, **extra):
+                    keep_when_free()
+                    return record_fn(session, kind, text, **extra)
+
+                def read_and_keep(session):
+                    if (not attempted and notify.last(SEAT) is None
+                            and qid in (card_read(session).get("delivered_question_ids") or [])):
+                        attempted.append(True)
+                        keep_when_free()
+                    return card_read(session)
+
+                target, interleave = (("_card_read", read_and_keep) if path == "initial"
+                                      else ("record", record_and_keep))
+                with patch.object(notify, target, side_effect=interleave):
+                    self.assertTrue(notify.answered(SEAT, at, replies=[qid]))
+                self.assertTrue(injected)
+                self.assertIsNone(notify.last(SEAT))
+                self.assertEqual(notify._pending_question_ids(SEAT), [qid])
+                self.assertEqual(notify._card_read(SEAT).get("delivered_question_ids"), [qid])
+                self.assertEqual([self.looked("counting")[0] for _ in "ab"], ["needs you"] * 2)
+                self.assertEqual((len(self.posts), notify.terminal_notice.call_count), (1, 1))
+
+        # Kept-answer card pruning holds the seat lock while writing so a hook cannot race the check.
+        start(stop=False)
+        write, saw_write = notify._card_write, []
+
+        def write_locked(name, data):
+            with config.seat_file_lock(config.seat_state_path(name).with_suffix(".lock"), wait=False) as free:
+                self.assertFalse(free)
+            saw_write.append(True)
+            write(name, data)
+
+        with patch.object(notify, "_card_write", side_effect=write_locked):
+            self.assertTrue(notify.answered(SEAT, self.now + 1, replies=[qid]))
+        self.assertTrue(saw_write)
+        self.assertNotIn("delivered_question_ids", notify._card_read(SEAT))
 
 
 if __name__ == "__main__":
