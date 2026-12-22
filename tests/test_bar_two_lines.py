@@ -104,6 +104,8 @@ class TwoLines(Sandbox):
         self.assertEqual(self.options["status-style"], "default")
         self.assertEqual(self.options["mode-style"], "fg=#181c22,bg=#dcecff")
         self.assertIn("#[fg=#535962]Fable 5.1 xhigh#[default]", self.options[statusbar.TOP])
+        for option in (statusbar.KEY, *statusbar.MOVES):
+            self.assertIn("#[fg=#535962]  ", self.options[option])
 
     def test_b_a_working_seat_draws_its_word_its_line_and_who_builds_its_tasks(self):
         self.plan(2, 5)

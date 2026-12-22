@@ -11,11 +11,11 @@ the left part the line narrows, then it folds to `! 2 need you`, and only then i
 cut.  Line two is each task in flight as its squares, then who builds and who reviews -- or in
 their place what the seat needs you for where its chat cannot: an expired login, a parked run,
 a failed move (`whys`); its question is the chat's last message or card.  At its right end is
-`Ctrl-b m  menu`, after `Ctrl-b ↑↓  sessions` where there is room and the server has those keys
-(`moves`): the bar is in the seat, where `x` is a letter typed.  The seat is where the owner
-reads and types, so the bar moves at one moment alone, and only its right end: when a seat's word
-turns `needs you`, every other bar's right end on ak's server is lit twice, as that word's cell
-pulses on the `ak` screen (`retell`; the owner, 24 Nov 2026).
+`Ctrl-b m  menu`, after `Ctrl-b ↑↓  sessions` where there is room: the bar is in the seat, where
+`x` is a letter typed.  The seat is where the owner reads and types, so the bar moves at one
+moment alone, and only its right end: when a seat's word turns `needs you`, every other bar's
+right end on ak's server is lit twice, as that word's cell pulses on the `ak` screen (`retell`;
+the owner, 24 Nov 2026).
 
 The bar sets a background on its state's chip alone, never tmux's green: the rest of it stands on
 the terminal's own, as the pane where the harness draws does, and its plain text is in the
@@ -24,9 +24,9 @@ theme a menu kept last as it is drawn (`layout`, terminal.kept), so each write a
 another draws it in that one.
 
 The text is data: each write puts it in the session's own options (`@ak_top` at each bar
-width, `@ak_need` and `@ak_fold` and each lit, `@ak_why` and its folded versions, `@ak_key`), and
-two fixed formats draw them, so nothing a reason says is ever read as a format and each client
-picks what fits its own width.  Only ak's own tmux server is written to.
+width, `@ak_need` and `@ak_fold` and each lit, `@ak_why` and its folded versions, `@ak_key`,
+`MOVES`), and two fixed formats draw them, so nothing a reason says is ever read as a format and
+each client picks what fits its own width.  Only ak's own tmux server is written to.
 
 What a bar shows is named on the bar: each write sets a digest of what it told (`TOLD`, and
 `TOLD_END` for the right end, which `retell` tells apart), and one that would tell the same is
@@ -42,11 +42,11 @@ import fcntl
 import hashlib
 import os
 
-from . import config, look, motion, orch, terminal, update
+from . import config, look, motion, orch, seat_switch, terminal, update
 
 HINT = "Ctrl-b m  menu"            # line two's right end
 TOP, WHY, KEY = "@ak_top", "@ak_why", "@ak_key"   # line one, line two, and line two's key
-# The server's (`moves`): the hint before that key, as a UTF-8 client draws it and as any other can.
+# ... and the hint before that key, as a UTF-8 client draws it and as any other can.
 MOVES = {option: f"Ctrl-b {arrows[0]}  sessions"
          for option, arrows in zip(("@ak_move", "@ak_move_ascii"), terminal.ARROWS)}
 NEED, FOLD = "@ak_need", "@ak_fold"   # line one's right end: how many other seats need you,
@@ -170,12 +170,6 @@ def _hint(text):
     muted, dim = (terminal.colour(role, tmux=True) for role in ("muted", "dim"))
     key, verb = text.split("  ", 1)
     return f"#[fg=#{dim}]{key}#[fg=#{muted}]  {verb} #[default]"
-
-
-def moves():
-    """`MOVES` as tmux text, which the config that binds those keys sets server-wide
-    (`seat_switch.bindings`): no bar names them on a server that has not loaded it."""
-    return {option: _hint(text) + "  " for option, text in MOVES.items()}
 
 
 def whys(info):
@@ -344,9 +338,9 @@ def _own(own, listed):
 
 def _tell(only=None, own=()):
     """Write line one's right end on that seat's bar, or on every seat's, then the caller's
-    `own` options, each (target, option, text), and bind its click: one tmux call however many
-    seats there are, where a call per seat made every start and every changed word wait on each
-    open seat.
+    `own` options, each (target, option, text), and bind the arrow keys it names and its click:
+    one tmux call however many seats there are, where a call per seat made every start and every
+    changed word wait on each open seat.
 
     What the listing shows already told is left out, before the lock: with nothing left there is
     no write.  A pass lists once (`look.once`) and anyone else for each write: a listing older
@@ -354,8 +348,8 @@ def _tell(only=None, own=()):
 
     One lock across every bar's reading and writing: the seat words are read under it and
     written before it is let go, so whoever writes last has read last, and an older reading
-    never lands on a bar after a newer word.  The click is bound with every write, so a server
-    that was up before the names came gets it with the first bar that draws one.
+    never lands on a bar after a newer word.  Keys and click are bound with every write, so a
+    server that was up before they came gets them with the first bar that draws them.
 
     What tmux refuses for its length is told again in pieces (`orch.tmux_options`), so a bar
     does not keep what was said before because what is said now is longer than a message.  Code
@@ -373,7 +367,7 @@ def _tell(only=None, own=()):
         # a seat gone since it was listed fails its own list and no other's (`orch.tmux_lists`)
         told = [*_ends(listed or [], only), *mine]
         if told:
-            orch.tmux_options(told, [CLICK], socket=orch.socket_name())
+            orch.tmux_options(told, [*seat_switch.bindings(), CLICK], socket=orch.socket_name())
     return True
 
 
@@ -452,4 +446,5 @@ def _write(name, model, word=None, lasts=None, cfg=None, versions=(), every=Fals
     _tell(None if every else name,
           [(f"={name}:", option, value)
            for option, value in (*layout(), *zip(TOPS, tops), *zip(WHYS, whys_drawn), (KEY, key),
+                                 *((move, _hint(text) + "  ") for move, text in MOVES.items()),
                                  ("set-titles-string", title))])

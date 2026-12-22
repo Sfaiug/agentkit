@@ -2376,7 +2376,8 @@ def server_conf():
             "set -g allow-passthrough on\n"
             f"bind-key {POPUP_KEY} if-shell -F {tmux_word(SMALL_CLIENT)} "
             f"{tmux_word(small)} {tmux_word(large)}\n"
-            + seat_switch.bindings())
+            + "".join(" ".join(tmux_word(word) if " " in word else word for word in words) + "\n"
+                      for words in seat_switch.bindings()))
 
 
 def hook_options():

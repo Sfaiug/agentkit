@@ -1,7 +1,7 @@
 """Switch a tmux client to the previous or next open seat in main-screen order.
 
-Hides the repeatable prefix-arrow bindings (`Up`, `Down`) emitted into `orch.server_conf`, the
-live open-seat list on ak's own server in `menu.rows` (`orch.numbered` + reconciled project
+Hides the repeatable prefix-arrow bindings (`Up`, `Down`) that `orch.server_conf` and each bar's
+write set, the live open-seat list on ak's own server in `menu.rows` (`orch.numbered` + reconciled project
 filings) order skipping closed and exited seats, wrap-around neighbor selection, and the
 per-client-pid `if-shell` handoff by immutable `session_id` (with atomic target-alive and
 client-detach cleanup) that keeps `bind-key -r` repeatable for any valid tmux session name,
@@ -33,8 +33,8 @@ def detach_cleanup():
 
 
 def bindings():
-    """Repeatable prefix Up/Down bindings for `orch.server_conf`, then the hint naming them on
-    every seat's bar (`statusbar.moves`).
+    """Repeatable prefix Up/Down bindings, each the words of one tmux command: for
+    `orch.server_conf`, and for each write of a bar, which names them (`statusbar._tell`).
 
     Running `switch-client` from an external process resets tmux's key table to `root`, ending
     `bind-key -r` repeat mode after the first step.  Instead, `if-shell` queues each keypress on
@@ -53,14 +53,10 @@ def bindings():
     middle = (f"if-shell -F '{exists}' "
               f"{{ run-shell -C {tmux_word(do_switch)} }} "
               f"{{ set-option -squ {opt} }}")
-    switch = tmux_word("run-shell -C " + tmux_word(middle))
-    from . import statusbar   # here, not at the top: a keypress never needs it
-    return "".join(
-        f"bind-key -r {key} if-shell "
-        + tmux_word(f"{orch.tmux_text(ak)} {name} #{{q:session_id}} #{{q:client_name}} #{{client_pid}} >/dev/null 2>&1")
-        + f" {switch}\n"
-        for key, name, _ in STEPS) + "".join(
-        f"set -g {option} {tmux_word(hint)}\n" for option, hint in statusbar.moves().items())
+    switch = "run-shell -C " + tmux_word(middle)
+    return [("bind-key", "-r", key, "if-shell",
+             f"{orch.tmux_text(ak)} {name} #{{q:session_id}} #{{q:client_name}} #{{client_pid}} >/dev/null 2>&1",
+             switch) for key, name, _ in STEPS]
 
 
 def neighbor(ordered, current_id, step):

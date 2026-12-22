@@ -23,7 +23,7 @@ from fixtures.akterm import Terminal
 
 WIDTH = 160
 OPENS = 60      # a loaded host makes a first draw slow
-KEY = "Ctrl-b m  menu"
+KEY = "Ctrl-b ↑↓  sessions   Ctrl-b m  menu"
 C = {"LANG": "C", "LC_ALL": "C"}
 LINES = {"fix-api": "build: Vega low, Fable 5.1 low   review: Fable 5.1 low, Lyra low",
          "same": "build and review: Vega low, Fable 5.1 low",
