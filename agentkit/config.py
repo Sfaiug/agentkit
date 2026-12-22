@@ -2655,6 +2655,15 @@ def seat_paused(record):
     return (record or {}).get("seat_paused") is True
 
 
+def paused(name):
+    """Whether the owner paused that seat, by the record its renames lead to now: one renamed since
+    its name was resolved is still paused.  A record that cannot be read says nothing of a pause."""
+    try:
+        return seat_paused(resolved_record(name))
+    except Error:
+        return False
+
+
 def set_seat_first(name, first):
     return _mark_seat(name, "seat_first", first)
 

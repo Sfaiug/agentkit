@@ -106,15 +106,6 @@ def resolve(name):
         return name
 
 
-def paused(launched):
-    """Whether the owner paused that seat, by the record its renames lead to now: one renamed since
-    its name was resolved is still paused.  A record that cannot be read says nothing of a pause."""
-    try:
-        return config.seat_paused(config.resolved_record(launched))
-    except config.Error:
-        return False
-
-
 def spoken(entry):
     """The assistant text one transcript line holds, in whichever shape its harness writes.
 
@@ -379,7 +370,7 @@ def held(launched, payload, records=None):
     delivery = questions.reminder(seat, said, owed=owed)
     # The owner, 17 Dec 2026, of the seats they paused: "let them finish their work, btu then not
     # continue".  Sent back to work at each stop, one of them ran on for four days.
-    if not delivery and (lifecycle.waits_on(payload) or paused(launched)):
+    if not delivery and (lifecycle.waits_on(payload) or config.paused(launched)):
         return ""
     if not delivery and last_message(payload) is None:
         return ""    # nothing it said can be read; nothing here can judge the turn
