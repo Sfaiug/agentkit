@@ -48,14 +48,19 @@ class LineTwo(Sandbox):
                                                                    "workers": ["astra"]}):
             statusbar.redress({"name": "fix-api"}, {"word": "working", "reason": ""}, self.cfg)
 
-    def left(self, width):
-        """Line two on a client `width` cells wide, short of its key, which is whole."""
-        shown = statusbar.FORMATS[1].replace("#{client_width}", str(width))
+    def line(self, width, utf8=True):
+        """Line two on a client `width` cells wide, its key whole at its end."""
+        shown = (statusbar.FORMATS[1].replace("#{client_width}", str(width))
+                 .replace("#{client_utf8}", f"#{{==:{utf8},True}}"))
         rc, out = orch.tmux_out("display-message", "-p", "-t", "=fix-api:", shown)
         self.assertEqual(rc, 0, out)
         line = drawn(out).rstrip()
         self.assertTrue(line.endswith(statusbar.HINT) and len(line) <= width, (width, line))
-        return line.removesuffix(statusbar.HINT).strip()
+        return line
+
+    def left(self, width):
+        """That line short of its key."""
+        return self.line(width).removesuffix(statusbar.HINT).strip()
 
     def test_a_the_crew_is_cut_after_the_squares_and_the_cells_between_never_in_them(self):
         self.dress([(0, "moving"), (1, "moving")])
@@ -74,6 +79,15 @@ class LineTwo(Sandbox):
         every = "  ".join(["■□□"] * 15)
         self.assertTrue(self.left(100).startswith(f"{every}   b"), self.left(100))
         self.assertEqual(self.left(87), "  ".join(["■□□"] * 6 + ["+9"]) + f"   {CREW}")
+
+    def test_c_the_session_keys_are_named_where_the_rest_fits_whole_beside_both(self):
+        self.dress([(0, "moving"), (1, "moving")])
+        rest = f"  {TWO}   {CREW} "         # and the space before the keys
+        for utf8, arrows in ((True, "↑↓"), (False, "up/down")):
+            both = f"{rest}Ctrl-b {arrows}  sessions   {statusbar.HINT}"
+            room = len(both) + 2        # a second space before them, and one at the edge
+            self.assertEqual((self.line(room, utf8), self.line(room - 1, utf8)),
+                             (both, rest + statusbar.HINT))
 
 
 if __name__ == "__main__":
