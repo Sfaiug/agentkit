@@ -144,10 +144,7 @@ class OneHighlight(unittest.TestCase):
         self.term.type(point(number + 3, beta))     # on its name
         shown = self.rest(lambda shown: starts(shown, "› 2  beta", beta))
         self.assertTrue(plain(shown[acme - 1]).startswith("  1  acme"))
-        rows = lit_rows(shown)
-        self.assertEqual(min(rows), beta)           # beta's row, and any line it opens under it
-        self.assertEqual(sorted(rows), list(range(beta, beta + len(rows))))
-        self.assertEqual(set(map(tuple, rows.values())), {tuple(range(1, WIDTH + 1))})
+        self.assertEqual(lit_rows(shown), {beta: list(range(1, WIDTH + 1))})
         self.assertLessEqual(grounds(shown), {None, BLACK, SELECTION})
 
     def test_on_c_a_mark_is_lit_over_its_column_alike_by_keys_and_pointer(self):

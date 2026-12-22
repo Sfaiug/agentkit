@@ -1,5 +1,5 @@
 """Every role's model is named with the effort the seat runs it at, as line one of its bar names
-its orchestrator: on its menu row, on the line under it when highlighted, and on line two of its
+its orchestrator: on its menu row, above the keys when highlighted, and on line two of its
 bar.
 
 The seat's record runs its orchestrator, executor and reviewer each at an effort of its own,
@@ -19,18 +19,11 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
+from test_key_menu_open_line import opened
 
 OPENS = 60      # the first draw looks at every seat, which a loaded host makes slow
 KEY = "Ctrl-b m  menu"
-COLOURS = re.compile(r"\x1b\[[0-9;]*m")
 CREW = "build: Opus 5.5 medium, Fable 5.1 low   review: Fable 5.1 low, Opus 5.5 low, Haiku 4.5"
-
-
-def opened(screen, name):
-    """The row of `name` while highlighted and the line under it, or None."""
-    lines = [line.rstrip() for line in COLOURS.sub("", screen).splitlines()] + [""]
-    at = next((n for n, line in enumerate(lines) if re.match(rf"› \d+  {name} ", line)), None)
-    return None if at is None else (lines[at], lines[at + 1])
 
 
 # The owner, 5 Nov 2026: "For all roles I want the effort to be displayed just like we have it
@@ -67,7 +60,7 @@ class EveryRoleNamesItsEffort(unittest.TestCase):
     def test_the_menu_row_names_the_orchestrator_at_its_effort(self):
         self.assertRegex(self.row, r"^› \d+  fix-api +Opus 5\.5 xhigh  ")
 
-    def test_the_line_under_the_row_names_each_builder_and_reviewer_at_its_effort(self):
+    def test_the_line_above_the_keys_names_each_builder_and_reviewer_at_its_effort(self):
         self.assertEqual(self.under.strip(), CREW)
 
     def test_line_two_of_the_bar_names_each_builder_and_reviewer_at_its_effort(self):

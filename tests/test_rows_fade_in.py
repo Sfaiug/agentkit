@@ -1,7 +1,7 @@
 """What the highlight opens, and the page it turns to, come up out of the background.
 
-The owner's design (14 Oct 2026): pointing at a row, or moving to it with ↑/↓, opens the line
-under it, and turning a page fades its rows in, each over 150 ms.  Nothing
+The owner's design (14 Oct 2026): pointing at a row, or moving to it with ↑/↓, shows its line
+above the keys, and turning a page fades its rows in, each over 150 ms.  Nothing
 else moves for it, and the first draw draws them as they are.  Offline: a temporary HOME, fake
 seats, the motion clock read, no terminal.
 """
@@ -45,14 +45,14 @@ class FadeIn(Sandbox):
         lines = out.getvalue().split("\033[J")[0].replace("\033[K", "").split("\n")
         return [terminal.ANSI.sub("", line) for line in lines], drawn
 
-    def test_the_line_under_a_row_the_highlight_comes_to_fades_in(self):
+    def test_the_line_above_the_keys_fades_in_as_the_highlight_moves(self):
         # the clock stands still: a draw slower than the fade, as a garbage collection under
         # load makes one, would see it over before it starts
         self.stack.enter_context(patch.object(motion.time, "monotonic", return_value=10.0))
         self.draw("acme-01")
         self.assertFalse([cell for cell in self.clock.cells if cell[1] == 1])   # drawn as it is
         lines, _ = self.draw("acme-02")
-        row = next(n for n, line in enumerate(lines, 1) if " acme-02 " in line) + 1
+        row = len(lines) - 3
         builds = f"build and review: {config.model_at(self.cfg, None, 'astra', 'executor')}"
         self.assertIn(builds, lines[row - 1])
         # the line it opens, and no other, comes up out of the background

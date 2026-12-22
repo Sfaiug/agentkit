@@ -51,8 +51,8 @@ Words are plain and explain themselves.
 - **Over time:** hourly marks run oldest first in eighths (`▁`–`█`, full at 1 or more), `·` with
   no reading, else `no readings yet`.
 
-Nothing explains itself on hover. A highlighted row opens its models alone (owner, 9, 17 Nov
-2026).
+Nothing explains itself on hover. The lit row's models show above the keys, so none moves (owner,
+9, 17 Nov, 21 Dec 2026).
 
 ## Characters
 
@@ -68,7 +68,7 @@ carries the colour (`terminal.state_text`, `terminal.state_colour`).
 
 ## Keys
 
-Every screen reads one key at a time, no Enter.
+Every screen reads single keys, no Enter.
 
 - **Arrows, Space and Enter:** arrows move the highlight, on selection: a row whole, a cell
   over its width, its row bold (`terminal.highlight`, `terminal.selected`). Space marks; Enter
@@ -76,13 +76,13 @@ Every screen reads one key at a time, no Enter.
   highlight.
 - **Esc:** goes back; on main, leaves.
 - **A screen's own keys:** its key line names them after the shared ones.
-- **Digits:** a digit opens that seat.
+- **Digits:** open that seat.
 - **Pointer:** clicks do what keys do. The pointer lights what a click acts on, never a
   second highlight; a page whose body is the lit row's keeps one lit off its rows. A meter
   opens its subscription.
 
 An ignored key says nothing. Keys answer within 100 ms.
-From a pipe or file the menu reads a key, then Enter. Helpers:
+From a pipe the menu reads a key, then Enter. Helpers:
 `terminal.Keyboard`, `terminal.read_key`, `terminal.choose`, `terminal.field`,
 `terminal.under`.
 
