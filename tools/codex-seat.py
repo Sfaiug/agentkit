@@ -23,8 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agentkit import config, lifecycle
 from agentkit.harness.codex import (CAPTURE_ENV, SEAT_STATE, STOP_RULE, Client, claimed,
                                     connection_file, conversation, drop_closed_seat, first_prompt,
-                                    in_flight, main, pairing_home, prove_connection, remote_home,
-                                    seat_conversations, side)
+                                    goal_goes_on, in_flight, main, pairing_home,
+                                    prove_connection, remote_home, seat_conversations, side)
 
 
 CONVERSATIONS = ("sessions", "archived_sessions")
@@ -300,6 +300,8 @@ def connected(cmd, home, alive, launch):
                 json.dump({"socket": str(path), "launch": launch}, fh)
             part.replace(home / "connection.json")
             part = None
+            if "resume" in cmd:
+                goal_goes_on(str(path), cmd[cmd.index("resume") + 1], log)
             # --remote is global and must precede the resume subcommand. The server above
             # holds the seat's permissions; since 0.160 a remote resume whose TUI asks for
             # its own is refused.
