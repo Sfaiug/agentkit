@@ -143,11 +143,11 @@ def _secret(env_var, filename):
     if value:
         return value.strip()
     path = config.SECRETS / filename
-    if not path.exists():
-        return None
     try:
+        if not path.exists():
+            return None
         return path.read_text().strip() or None
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         if filename == "discord_webhook":
             raise config.Error("notify: cannot read the configured webhook") from None
         print(f"notify: cannot read {path} ({exc})", file=sys.stderr)
@@ -191,19 +191,19 @@ def webhook(report=False):
     if marker is None:
         return _secret(WEBHOOK_ENV, "discord_webhook")
     target = marker if marker.startswith(("https://", "http://")) else "off"
-    if report:
-        _report_diversion(target)
+    if report and (line := _diversion(target)):
+        diverted(line)
     return target
 
 
-def _report_diversion(target):
+def _diversion(target):
     try:
         configured = _secret(WEBHOOK_ENV, "discord_webhook")
     except config.Error:
         return
     if configured and configured != target:
-        diverted(f"{SINK_ENV} is set; this notification went to the test sink and not to "
-                 "the configured webhook")
+        return (f"{SINK_ENV} is set; this notification went to the test sink and not to "
+                "the configured webhook")
 
 
 def _scrub(exc, url):
@@ -281,9 +281,9 @@ def _post(url, payload, message, receipt, *, current=None, report=False):
     result = receipt if receipt is not None else {}
 
     def unsent(reason, error=None):
+        print(f"notify: {reason}", file=sys.stderr)
         if current and not current():
             return 0
-        print(f"notify: {reason}", file=sys.stderr)
         if error is None:
             result["status"] = "disabled"
             return 0
@@ -304,6 +304,8 @@ def _post(url, payload, message, receipt, *, current=None, report=False):
                                      headers={"Content-Type": "application/json", "User-Agent": UA})
     except ValueError as exc:
         return unsent(f"webhook POST failed ({type(exc).__name__})", type(exc).__name__)
+    # Configuration can change during the call. Only reporting waits for the receipt.
+    diversion = _diversion(url) if report else None
     if current and not current():
         return 0
     try:
@@ -334,8 +336,8 @@ def _post(url, payload, message, receipt, *, current=None, report=False):
         print(f"notify: webhook POST failed ({type(exc).__name__})", file=sys.stderr)
         return 1
     finally:
-        if report:
-            _report_diversion(url)
+        if diversion:
+            result["diversion"] = diversion
     return 0
 
 
@@ -1235,6 +1237,8 @@ def _attempt(event, *, session=None, after=None):
     else:
         event["next_attempt"] = None
     _write_event(event)
+    if line := receipt.get("diversion"):
+        diverted(line)
     if paged_at is not None:
         # Persist the receipt first (and defer past outbox_lock when asked) so a history lookup
         # waiting on a harness lock cannot leave a delivered event pending on disk.

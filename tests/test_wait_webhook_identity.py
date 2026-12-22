@@ -1,9 +1,11 @@
 """A wait must still own its card after webhook selection and at the HTTP request."""
 
+from contextlib import redirect_stderr
 import hashlib
 import io
 import json
 import os
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -24,7 +26,7 @@ class WaitWebhookIdentity(Sandbox):
             notify.SINK_ENV: SINK, notify.WEBHOOK_ENV: OWNER, notify.SINK_LOG_ENV: str(self.log)}))
         self.stack.enter_context(patch.object(notify, "terminal_notice"))
         self.stack.enter_context(patch.object(watch, "session_state", return_value={"word": "needs you"}))
-        self.key = notify._card_key("acme")
+        self.secret = config.SECRETS / "discord_webhook"
         self.path = config.seat_state_path(SEAT)
         watch.seat_write(SEAT, wait=ORIGIN)
         self.healthy = self.path.read_bytes()
@@ -32,6 +34,7 @@ class WaitWebhookIdentity(Sandbox):
         self.urlopen.side_effect = lambda *_a, **_kw: io.BytesIO(b'{"id":"123"}')
 
     def send_card(self):
+        self.key = notify._card_key("acme")
         self.path.write_bytes(self.healthy)
         (notify.outbox() / f"{self.key}.json").unlink(missing_ok=True)
         self.urlopen.reset_mock()
@@ -79,6 +82,48 @@ class WaitWebhookIdentity(Sandbox):
                                      ("delivered" if pending else "disabled", int(pending),
                                       int(pending), pending))
 
+    def test_replaced_during_failed_webhook_file_read(self):
+        os.environ[notify.SINK_ENV] = os.environ[notify.WEBHOOK_ENV] = ""
+        webhook = notify.webhook
+
+        def choose(**kw):
+            try:
+                return webhook(**kw)
+            finally:
+                watch.seat_write(SEAT, wait=REPLACED)
+
+        def stat(path, *args, real=Path.stat, **kw):
+            if denied and path == self.secret:
+                raise PermissionError()
+            return real(path, *args, **kw)
+
+        for denied in (False, True):
+            self.secret.write_bytes(OWNER.encode() if denied else b"\xff")
+            with self.subTest(denied=denied), patch.object(notify, "webhook", choose), \
+                    patch.object(Path, "stat", stat):
+                self.send_card()
+                event = self.event()
+                self.assertEqual((event["status"], event["attempts"], event["error"]),
+                                 ("disabled", 0, "its wait was cleared or replaced"))
+                self.urlopen.assert_not_called()
+
+    def test_unreadable_during_destination_diagnostic_leaves_a_retry(self):
+        class Diagnostic(io.StringIO):
+            def write(stream, text):
+                self.path.write_text("null")
+                return super().write(text)
+
+        for url in ("off", "ftp://sink.invalid", "https://sink.invalid:bad"):
+            with self.subTest(url=url):
+                with patch.object(notify, "webhook", return_value=url), redirect_stderr(Diagnostic()):
+                    self.send_card()
+                self.assertEqual(self.event()["status"], "pending")
+                self.urlopen.assert_not_called()
+                self.path.write_bytes(self.healthy)
+                notify.retry_pending(log=QUIET)
+                self.assertEqual(self.event()["status"], "delivered")
+                self.urlopen.assert_called_once()
+
     def test_replaced_during_request_preparation(self):
         for invalid in (False, True):
             with self.subTest(invalid=invalid):
@@ -104,15 +149,30 @@ class WaitWebhookIdentity(Sandbox):
             self.assertGreater(event["next_attempt"], notify.time.time())
             self.assertEqual(event["webhook"], hashlib.sha256(SINK.encode()).hexdigest())
             self.assertFalse(self.log.exists())
+            os.environ[notify.WEBHOOK_ENV] = "" if configured else OWNER
             raise OSError(SINK)
 
         self.urlopen.side_effect = send
-        with patch.object(notify, "webhook", wraps=notify.webhook) as choose:
-            self.send_card()
-        choose.assert_called_once()
+        for configured in (True, False):
+            with self.subTest(configured=configured):
+                os.environ[notify.WEBHOOK_ENV] = OWNER if configured else ""
+                with patch.object(notify, "webhook", wraps=notify.webhook) as choose:
+                    self.send_card()
+                choose.assert_called_once()
+                self.urlopen.assert_called_once()
+                self.assertEqual(self.event()["status"], "pending")
+                lines = self.log.read_text().splitlines() if self.log.exists() else []
+                self.assertEqual(len(lines), int(configured))
+
+    def test_unreadable_owner_webhook_cannot_lose_a_sink_receipt(self):
+        os.environ[notify.WEBHOOK_ENV] = ""
+        self.secret.write_bytes(b"\xff")
+        self.send_card()
+        event = self.event()
+        self.assertEqual((event["status"], event["receipt"]["message_id"]), ("delivered", "123"))
+        with patch.object(notify.time, "time", return_value=event["created_at"] + 3600):
+            notify.retry_pending(log=QUIET)
         self.urlopen.assert_called_once()
-        self.assertEqual(self.event()["status"], "pending")
-        self.assertEqual(len(self.log.read_text().splitlines()), 1)
 
     def test_page_in_backoff_does_not_report_another_diversion(self):
         self.urlopen.side_effect = TimeoutError()
