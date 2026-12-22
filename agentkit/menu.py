@@ -5027,7 +5027,10 @@ def _superseded_note(cfg, model):
     """
     entry = cfg["models"][model]
     release = newer_releases(cfg, entry["harness"]).get(config.model_id(entry))
-    return f"{release[1]} is out: add it on Models" if release else ""
+    if not release:
+        return ""
+    on = release[1] in {config.model_name(cfg, name) for name in config.offered(cfg)}
+    return f"{release[1]} is out: {'mark it instead' if on else 'add it on Models'}"
 
 
 def release_notice(cfg):

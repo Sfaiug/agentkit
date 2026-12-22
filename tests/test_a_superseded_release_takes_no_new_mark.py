@@ -81,6 +81,12 @@ class ASupersededReleaseTakesNoNewMark(Sandbox):
         self.assertEqual((note, selected["orchestrator"]), ("", "fable"))
         self.assertEqual(config.load()["defaults"]["workers"], ["astra", "opus"])
 
+    def test_with_the_newest_on_models_too_it_says_to_mark_that_one(self):
+        self.cfg["models"]["fable-2"] = {**self.cfg["models"]["fable"], "model": "claude-fable-5-2"}
+        for key in ("space", "w"):
+            self.assertEqual(self.press("fable", 1, key=key)[0], "Fable 5.2 is out: mark it instead")
+        self.assertEqual(self.press("fable-2", 1)[0], "")
+
     def test_with_no_listing_kept_it_marks_as_today(self):
         self.listing.unlink()
         self.assertEqual(self.press("fable", 1)[0], "")
