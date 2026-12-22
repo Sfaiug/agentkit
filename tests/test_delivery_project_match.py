@@ -534,6 +534,94 @@ class DeliveryProjectMatch(ProjectMatchFixture):
                 with self.assertRaisesRegex(config.Error, "already serves"):
                     self.capture(self.b_md)
 
+    def test_interrupted_capture_keeps_launch_checkout_and_unsettled_recovery_refuses_cwd(self):
+        interrupted = type("LaunchInterrupted", (Exception,), {})
+        real_capture = run.capture_launch
+
+        def use_slot(cfg, directory, opts, log, **_kw):
+            return run.loop(cfg, directory, directory / "task.md", opts, log)
+
+        def resume_from_alpha(directory, version):
+            with chdir(self.alpha), patch.object(run, "started_on", return_value=version), \
+                    patch.object(gitcall, "no_auto_gc", side_effect=config.Error("preparing")) as prep, \
+                    patch.object(run, "collect_usage", side_effect=config.Error("scratch work")):
+                try:
+                    outcome = run.main(["resume", directory.name])
+                except config.Error as exc:
+                    outcome = str(exc)
+            return outcome, [call.args[0] for call in prep.call_args_list]
+
+        with patch.object(run, "drive", side_effect=use_slot), patch.object(run, "place_here", return_value=None), \
+                patch.object(run.gc, "before_run"), patch.object(run, "history_start"), \
+                patch.dict(os.environ, {config.SESSION_ENV: "",
+                                        "GIT_CEILING_DIRECTORIES": str(self.root.parent)}):
+            # Capture interrupted before preflight pins inherited, relative and scratch launches.
+            for label, launch_cwd, rewritten, want_repo in (
+                ("inherited", self.beta, None, self.beta),
+                ("relative", self.beta, ".", self.beta),
+                ("scratch", self.root, None, None),
+            ):
+                for version in (None, "v1"):
+                    with self.subTest(case=label, version=version):
+                        self.clear()
+                        task = self.write_task("fix-api.md", self.alpha)
+
+                        def cut(*args, **kwargs):
+                            self.write_task(task.name, rewritten)
+                            real_capture(*args, **kwargs)
+                            raise interrupted
+
+                        with chdir(launch_cwd), patch.object(run, "capture_launch", side_effect=cut):
+                            with self.assertRaises(interrupted):
+                                run.main([str(task), "--bg", "--no-merge"])
+                        directory, = record.run_dirs()
+                        initial = record.read_state(directory)
+                        self.assertEqual((initial["repo"], initial["scratch"]),
+                                         (str(want_repo) if want_repo else None, want_repo is None))
+                        record.save_state(directory, run.interrupt(initial, "launch exited"))
+                        outcome, prepared = resume_from_alpha(directory, version)
+                        if want_repo is None:
+                            self.assertEqual((outcome, prepared), ("scratch work", []))
+                        else:
+                            self.assertEqual((outcome, prepared), ("preparing", [want_repo]))
+
+            # A partial receipt that never recorded its checkout refuses cwd inference on recovery,
+            # while explicit absolute repo, repo: none and task-folder tasks still resolve.
+            for label, task_repo, task_file, want_repo in (
+                ("unknown-inherited", None, None, "refused"),
+                ("unknown-relative", ".", None, "refused"),
+                ("explicit-beta", self.beta, None, self.beta),
+                ("explicit-scratch", "none", None, None),
+                ("task-folder", None, self.folder, self.beta),
+            ):
+                for version in (None, "v1"):
+                    with self.subTest(unsettled=label, version=version):
+                        self.clear()
+                        directory = config.RUNS / f"unsettled-{label}"
+                        directory.mkdir()
+                        if task_file is not None:
+                            (directory / "task.md").write_text(task_file.read_text())
+                        else:
+                            self.write_task("task.md", task_repo, folder=directory)
+                        state = run.interrupt({
+                            "run_id": directory.name, "state": "queued", "launched_session": "",
+                            "launch_opts": {"--no-merge": True, "--no-worktree": False},
+                            **({"task_file": str(task_file)} if task_file else {}),
+                            **record.process_owner()}, "launch exited")
+                        record.save_state(directory, state)
+                        outcome, prepared = resume_from_alpha(directory, version)
+                        if want_repo == "refused":
+                            self.assertEqual(prepared, [])
+                            if version:
+                                self.assertEqual(outcome, 2)
+                                self.assertEqual(record.read_state(directory)["state"], "error")
+                            else:
+                                self.assertIn("not recorded" if task_repo is None else "is relative", outcome)
+                        elif want_repo is None:
+                            self.assertEqual((outcome, prepared), ("scratch work", []))
+                        else:
+                            self.assertEqual((outcome, prepared), ("preparing", [want_repo]))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

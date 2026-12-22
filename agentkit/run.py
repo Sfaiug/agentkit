@@ -76,7 +76,7 @@ class _CheckoutLookupFailed(config.Error):
     """Git failed to identify a possible checkout. A later lookup cannot clear that failure."""
 
 
-def task_repo(meta, task_path, task_file=None):
+def task_repo(meta, task_path, task_file=None, *, inherit_cwd=True):
     """`repo:` if the task names one, else the checkout its task folder is named for,
     else the git repository the `ak run` was invoked from.
 
@@ -88,12 +88,22 @@ def task_repo(meta, task_path, task_file=None):
     checkouts such as ~/code.  None means there is no repository in this job at all -- `repo:
     none`, or a launch outside any checkout of a task filed under none -- and the run works in
     a scratch workspace instead.
+
+    With `inherit_cwd=False`, recovery refuses rather than inferring a relative `repo:` or
+    an inherited checkout from the resumer's working directory.
     """
     if meta.get("repo"):
         if meta["repo"].lower() == "none":
             return None
         try:
-            repo = repo_line(meta, task_path).resolve()
+            named = repo_line(meta, task_path)
+            if not inherit_cwd and not named.is_absolute():
+                raise Refused(
+                    f"{task_path}: repo {meta['repo']} is relative and this launch did not "
+                    "record its checkout; start a new run")
+            repo = named.resolve()
+        except Refused:
+            raise
         except (RuntimeError, ValueError) as exc:  # symlink loop on Python 3.11 or an invalid path
             raise config.Error(f"{task_path}: cannot resolve repo {meta['repo']}: {exc}") from exc
         if not (repo / ".git").exists():
@@ -102,6 +112,10 @@ def task_repo(meta, task_path, task_file=None):
     checkout = task_project(None, str(task_file or task_path))
     if checkout:
         return checkout.resolve()
+    if not inherit_cwd:
+        raise Refused(
+            f"{task_path}: launch checkout was not recorded before recovery; "
+            "cannot infer a repository from the current directory")
     code, out, err = tool_run(["git", "rev-parse", "--show-toplevel"], decode=os.fsdecode)
     if stopped(code, err):
         raise Stopped(f"git rev-parse --show-toplevel failed: {err.strip()}")
@@ -186,13 +200,14 @@ def require_project_contract(repo):
                       + "; ".join(missing) + ".")
 
 
-def run_repo(receipt, task_path, meta, task_file=None):
+def run_repo(receipt, task_path, meta, task_file=None, *, inherit_cwd=True):
     """The checkout a run works in: the one a launch settled on its receipt, else the one its
     task names, held to the project contract first -- a copy edited after `main` read the file,
     or a launch resumed after its preflight failed or was never judged, has it unread."""
     if "scratch" in receipt:
         return receipt_repo(receipt, task_path)
-    repo = task_repo(meta, task_path, task_file or receipt.get("task_file"))
+    repo = task_repo(meta, task_path, task_file or receipt.get("task_file"),
+                     inherit_cwd=inherit_cwd)
     require_project_contract(repo)
     return repo
 
@@ -282,7 +297,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
             if receipt.get("contract") != "checked":  # preflight never confirmed it, or legacy receipt
                 require_project_contract(repo)
         else:
-            repo = run_repo(receipt, task_path, meta)  # no preflight settled it: skipped, or its read failed
+            repo = run_repo(receipt, task_path, meta, inherit_cwd=False)  # no preflight settled it: skipped, or its read failed
         scratch = repo is None
         raw_rounds = opts["--rounds"] or meta.get("rounds") or run_record.policy_of(receipt)["review_rounds"]
         try:
@@ -1471,6 +1486,12 @@ def launch_lists(cfg):
     return {**groups, **config.run_marks(cfg, selection)}
 
 
+def _capture_matches_plan(receipt, opts, task_file):
+    return bool(task_file and "plan_line" not in receipt and from_seat()
+                and not seat_launch(receipt) and not (opts or {}).get("--review-pr")
+                and run_kind(receipt) == "task")
+
+
 def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, receipt=None):
     """The owner, and whether anybody owns this launch at all.
 
@@ -1508,14 +1529,25 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
     url = (opts or {}).get("--review-pr")
     plan_line = receipt.get("plan_line")
     path = run_dir / "task.md" if run_dir else (Path(task_file) if task_file else None)
-    match = (task_file and "plan_line" not in receipt and from_seat() and not bound
-             and not url and run_kind(receipt) == "task")
+    match = _capture_matches_plan(receipt, opts, task_file)
     if match or not run_dir:
         text = path.read_text()
         meta, body, title = taskfile.parse_task(path, text)
+    pinned = False
     if match:
         cmds = taskfile.done_when(body, path)
-        repo = run_repo(receipt, path, meta, task_file)
+        repo, pinned = run_repo(receipt, path, meta, task_file), True
+    elif not url and "scratch" not in receipt and path and path.is_file():
+        # Pin the launch checkout on the first receipt so an exit before preflight cannot
+        # lose an inherited checkout or relative `repo:` to a resumer's working directory.
+        if "repo" in receipt:
+            repo, pinned = receipt_repo(receipt), True
+        else:
+            try:
+                task_meta = meta if not run_dir else taskfile.parse_task(path)[0]
+                repo, pinned = task_repo(task_meta, path, task_file or receipt.get("task_file")), True
+            except (config.Error, Stopped, OSError):
+                pass
     fresh = run_dir is None and not job_id and not url
     with launch_admission(1 if fresh else 0):
         if match:
@@ -1550,9 +1582,10 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
                          # from the lander; a PR review's proof is its plan's lines
                          "base_proof": None if (opts or {}).get("--review-pr")
                                        else receipt.get("base_proof") or "owed"})
-        if match:
+        if pinned:
             state["repo"] = str(repo) if repo else None
             state["scratch"] = repo is None
+        if match:
             # Keep an explicit miss on single launches so a later plan edit cannot rescue it,
             # while leaving unmatched legacy job steps unrestricted.
             if plan_check is not None or job_id is None:
@@ -1696,7 +1729,7 @@ def launch_refusal(meta, cmds, task_path, cfg, checkout):
                                    reserved=False)[1]
 
 
-def settle_checkout(run_dir, opts, state=None, meta=None):
+def settle_checkout(run_dir, opts, state=None, meta=None, *, inherit_cwd=True):
     """Pin where a task run works on its receipt before policy, contract or check rules can fail:
     only the launching process stands in an inherited checkout or resolves a relative `repo:`."""
     state = run_record.read_state(run_dir) or {} if state is None else state
@@ -1707,7 +1740,7 @@ def settle_checkout(run_dir, opts, state=None, meta=None):
     if meta is None:
         meta = taskfile.parse_task(task_path)[0]
     repo = (receipt_repo(state, task_path) if settled
-            else task_repo(meta, task_path, state.get("task_file")))
+            else task_repo(meta, task_path, state.get("task_file"), inherit_cwd=inherit_cwd))
     checkout = task_project(repo if meta.get("repo") else None, state.get("task_file"))
     receipt = {**(run_record.read_state(run_dir) or {}),
                "repo": str(repo) if repo else None, "scratch": repo is None,
@@ -1720,8 +1753,8 @@ def settle_checkout(run_dir, opts, state=None, meta=None):
 def prepare(run_dir, opts, log, cfg=None, job_id=None, task_file=None, receipt=None,
             printed=False, *, contract_checked=False):
     fresh = run_dir is None
-    had_scratch = "scratch" in (receipt if receipt is not None
-                                else (run_record.read_state(run_dir) or {}) if run_dir else {})
+    initial = (receipt if receipt is not None
+               else (run_record.read_state(run_dir) or {}) if run_dir else {})
     run_dir, taken = capture_launch(run_dir, opts, job_id, cfg, task_file, receipt)
     log = log or logger(run_dir)
     try:
@@ -1735,7 +1768,9 @@ def prepare(run_dir, opts, log, cfg=None, job_id=None, task_file=None, receipt=N
         numbers = launch_policy(checkout, pr)
         with run_record.record(run_dir) as state:
             state["policy"] = numbers
-        checked = contract_checked or (not had_scratch and "scratch" in saved)
+        checked = contract_checked or (
+            "scratch" not in initial and "scratch" in saved
+            and _capture_matches_plan(initial, opts, task_file))
         preflight(run_dir, opts, log, contract_checked=checked)
     except run_record.StopRequested:
         if not fresh:
@@ -1770,7 +1805,7 @@ def judge_queued(run_dir, opts, log, cfg):
     if state.get("state") != "queued" or not now or state.get("judged_on") == now:
         return False
     try:
-        preflight(run_dir, opts, log)
+        preflight(run_dir, opts, log, inherit_cwd=False)
     except Refused as exc:
         refused(run_dir, exc, log, cfg)
         return True
@@ -1781,7 +1816,7 @@ def judge_queued(run_dir, opts, log, cfg):
     return False
 
 
-def preflight(run_dir, opts, log, *, contract_checked=False):
+def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True):
     """A compact launch receipt, also printed by the foreground parent of a background run."""
     # the agentkit whose refusals these are, read before they are: a version installed while
     # they run judges the launch again
@@ -1840,7 +1875,7 @@ def preflight(run_dir, opts, log, *, contract_checked=False):
         state = run_record.read_state(run_dir) or {}
         state["title"] = title
         run_record.save_state(run_dir, state)
-        repo, receipt = settle_checkout(run_dir, opts, state, meta)
+        repo, receipt = settle_checkout(run_dir, opts, state, meta, inherit_cwd=inherit_cwd)
         # The contract first, so that refusal comes before any other.  A read that fails refuses
         # nothing (`judge_queued`), and one that passes is recorded as checked only once every
         # check after it passes too: until then it is read again each time the run is judged in
