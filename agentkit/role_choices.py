@@ -105,6 +105,20 @@ def marked(cfg, record, role):
     return out
 
 
+def inherit(cfg, record, explicit):
+    """Add active default lists to a new seat after its own choices have been checked.
+    Even an empty explicit role replaces that whole role. Scalars stay in efforts."""
+    defaults = checked(cfg.get("defaults", {}), "[defaults]")
+    for role, choices in defaults.get(FIELD, {}).items():
+        if role in explicit:
+            continue
+        active = marked(cfg, defaults, role).keys()
+        if role != "orchestrator":
+            active &= names(record, role)
+        if taken := {name: levels for name, levels in choices.items() if name in active}:
+            record.setdefault(FIELD, {})[role] = taken
+
+
 def _check_efforts(cfg, name, levels, prior, path):
     if added := [word for word in levels if word not in prior]:
         # words accepted once stay accepted when a later listing drops them

@@ -6188,9 +6188,7 @@ def ensure(cfg, name, log=print, saved=False, roles=None, repo=None):
     providers = usage.collect(cfg)
     if roles:
         model, reason, workers = roles["orchestrator"], "its setting", list(roles["workers"])
-        # its setting's marks, so none of what new seats continue with (config.new_session)
-        new_seats = {key: value for key, value in cfg["defaults"].items() if key != "continue_with"}
-        cfg = {**cfg, "defaults": {**new_seats, "reviewers": list(roles["reviewers"])}}
+        cfg = {**cfg, "defaults": roles}
     else:
         model, reason, workers = select(cfg, providers, prompting=False)
     # The usual login when none answers, as this seat always opened: it has a question to take.
