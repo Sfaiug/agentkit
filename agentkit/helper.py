@@ -16,7 +16,6 @@ import fcntl
 import hashlib
 import io
 import os
-import posixpath
 import re
 import secrets
 import shlex
@@ -94,7 +93,7 @@ def _recipe(cwd, repo):
         if gitcall.git_out(cwd, "cat-file", "-e", f"HEAD:{RECIPE}")[0]:
             return None
         path = RECIPE
-    files = {"image/Containerfile": _tracked(cwd, path)}
+    files = {"image/Containerfile": gitcall.tracked_file(cwd, path)}
     for line in re.sub(r"\\\n", " ", files["image/Containerfile"][1].decode()).splitlines():
         words = line.split()
         if not words or words[0].upper() not in ("COPY", "ADD"):
@@ -104,24 +103,12 @@ def _recipe(cwd, repo):
                 word.startswith(("-", "/", "[")) or set(word) & set("*?[$<") or
                 ".." in word.split("/") for word in sources):
             raise ValueError(f"`{line.strip()}` copies something other than tracked files")
-        files.update((f"context/{source}", _tracked(cwd, source)) for source in sources)
+        files.update((f"context/{source}", gitcall.tracked_file(cwd, source)) for source in sources)
     digest = hashlib.sha256()
     for name in sorted(files):
         mode, data = files[name]
         digest.update(f"{name}\0{mode}\0{len(data)}\0".encode() + data)
     return f"ak-helper-{repo}:{digest.hexdigest()[:12]}", files
-
-
-def _tracked(cwd, path):
-    """(mode, bytes) of the file HEAD has at `path`; ValueError: none there, or a link."""
-    entry = subprocess.run(["git", "-C", str(cwd), "ls-tree", "-z", "HEAD", "--", path],
-                           capture_output=True, text=True).stdout
-    info, _, name = entry.partition("\t")
-    mode, _, blob = info.partition(" blob ")
-    if name != posixpath.normpath(path) + "\0" or mode not in ("100644", "100755"):
-        raise ValueError(f"{path} is not a file HEAD tracks")
-    return int(mode[3:], 8), subprocess.run(["git", "-C", str(cwd), "cat-file", "blob", blob],
-                                            capture_output=True, check=True).stdout
 
 
 def room(alias, piece_cpus, piece_mem_mb, least_mb=0, turns=False):
