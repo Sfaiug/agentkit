@@ -389,30 +389,28 @@ def _kept(cached, fresh, now):
         # Keep the past logout cutoff when the clock moved forward; drop it on clock step-back.
         if logout_at is not None and logout_at < now:
             fresh = {**fresh, "logged_out_at": logout_at}
-        meters = _beside(cached.get("meters"), fresh.get("meters"), now, mark_retained=True)
-        if meters is fresh.get("meters"):
+        retained = _beside(cached.get("meters"), fresh.get("meters"), now)
+        if not retained:
             return fresh
-        asked = {name: at for name, at in _meter_asked(cached).items()
-                 if any(m.get("name") == name for m in meters)}
-        asked.update(_meter_asked(fresh))
         # Clamp retained ages from a faster pre-step-back clock so corrected-time turns can win.
         kept_at = _taken(cached)
         if kept_at is not None and kept_at > now:
             kept_at = now
-        meters = [{**m, "measured_at": now}
-                  if m.get("retained") and (at := _number(m.get("measured_at"))) is not None
-                  and at > now else m for m in meters]
+        meters = fresh["meters"].copy()
+        for meter in retained:
+            at = _meter_time(meter, cached, kept_at)
+            meters.append({**meter, "retained": True,
+                           "measured_at": min(at, now) if at is not None else None})
+        asked = {name: at for name, at in _meter_asked(cached).items()
+                 if any(m.get("name") == name for m in meters)}
+        asked.update(_meter_asked(fresh))
         return {**fresh, "meters": meters, "fetched_at": kept_at,
                 "measured_at": _taken(fresh), "probed_meters": asked}
     since = _number(cached.get("stale_since")) if cached.get("probe_error") else None
-    keys = ("meters", "fetched_at", "probed_meters", "resets", "reset_kinds", "credits",
-            "currency", "error", "notes", "none", "none_reason")
-    if cached.get("none") or not cached.get("meters"):
-        # No reading to keep, so nothing overwrites the ask's own error: dropping none here
-        # is how a meterless row came to say `window reset`, and keeping an old error here
-        # is how a 429 came to still say 401.
-        keys = ("meters", "fetched_at", "resets", "reset_kinds", "credits", "currency", "notes",
-                "none", "none_reason")
+    keys = ("meters", "resets", "reset_kinds", "credits", "currency", "notes", "none", "none_reason")
+    if cached.get("meters") and not cached.get("none"):
+        # Only a reading with meters has an error of its own to keep over the failed ask's.
+        keys += ("measured_at", "probed_meters", "error")
     kept = {key: cached[key] for key in keys if key in cached}
     # The ask that follows is this moment's; the measurement is not, so it is written down
     # here rather than inferred from it.
@@ -428,8 +426,8 @@ def _kept(cached, fresh, now):
     return out
 
 
-def _beside(old, new, now, *, mark_retained=False):
-    """`new`, and where every meter of it is spent, each of `old` in a window it does not name.
+def _beside(old, new, now):
+    """The windows of `old` that stand beside `new` when every meter of it is spent.
 
     An answer that is all spent is a refusal: it says when the window it hit opens again and
     nothing about the others.  So the week a 5-hour refusal leaves out keeps the reading it
@@ -440,13 +438,20 @@ def _beside(old, new, now, *, mark_retained=False):
     window.
     """
     if not new or any(m["used"] < 100 for m in new):
-        return new
+        return []
     # list, not set: adapter JSON can put unhashable values in window_secs
     named = [m.get("window_secs") for m in new]
-    kept = [{**m, "retained": True} if mark_retained else m for m in old or []
+    return [m for m in old or []
             if isinstance(m, dict) and _number(m.get("used")) is not None
             and m.get("window_secs") not in named and not _past(m, now)]
-    return new + kept if kept else new
+
+
+def _meter_time(meter, record, stood):
+    """A mixed reading's measured_at belongs only to the windows that probe measured."""
+    at = _number(meter.get("measured_at"))
+    if at is not None:
+        return at
+    return stood if meter.get("retained") else _number(record.get("measured_at", stood))
 
 
 def _taken(prov):
@@ -768,7 +773,7 @@ def _gate_flags(providers, now, cfg, provider=None):
         if recorded:
             asked = _meter_asked(prov)
             fresh = [_normalized(meter, now) for meter in recorded]
-            meters = _beside(prov.get("meters"), fresh, now)
+            meters = fresh + _beside(prov.get("meters"), fresh, now)
             kept = {m.get("name") for m in meters} - {m.get("name") for m in fresh}
             prov.update(meters=meters, error=None,
                         probed_meters={k: v for k, v in asked.items() if k in kept})
@@ -1639,11 +1644,10 @@ def _record_turn_meters(cfg, provider, fresh, account, measured, asked):
     stood = _number(cached.get("fetched_at"))
     if stood is None:
         stood = _number(cached.get("probed_at"))
-    probed_at = _number(cached.get("measured_at")) if "measured_at" in cached else stood
+    probed_at = _number(cached.get("measured_at"))
     # Each meter is as old as the turn that wrote it, else as the reading, and one it lacks has
     # none: a turn newer on one window leaves another open to an older turn's reading of it.
-    old = [{**m, "measured_at": (at if (at := _number(m.get("measured_at"))) is not None
-                                 else stood if m.get("retained") else probed_at)}
+    old = [{**m, "measured_at": _meter_time(m, cached, stood)}
            for m in (cached.get("meters") if isinstance(cached.get("meters"), list) else [])
            if isinstance(m, dict) and isinstance(m.get("name"), str)]
     held = {_key(m): m["measured_at"] for m in old}
