@@ -6,7 +6,7 @@ record and history row agree it was not needed or merged.  Any other ending, or 
 cannot tell, keeps the request.
 """
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime
 import fcntl
 import json
@@ -32,26 +32,19 @@ def classify(db, key, child, now):
     `now`.  A history `db` inside a transaction may read an older history, so it gives None.  The
     staging is a folder of the private runs folder, reached through no link, each file of it
     by one name alone, and no older than the collector keeps a run (`gc.RUN_DIR_AGE`).  This only
-    reads.
+    reads, and leaves `db` never to wait on a busy history.
     """
     # Its every folder is looked at before any is entered: a link may lead anywhere, even a mount
     # that never answers, while the caller holds the watcher's lock.
     if not _named(key, child) or db.in_transaction or not retention.safe(config.RUNS):
         return None
     try:
-        # Only an index of run_id alone, byte for byte, finds the child's one row and reads no other.
-        if db.execute("SELECT name, coll FROM pragma_index_xinfo('sqlite_autoindex_runs_1') "
-                      "WHERE key").fetchall() != [("run_id", "BINARY")]:
-            return None
-        row = db.execute("SELECT final_state, started_at, finished_at FROM runs INDEXED BY "
-                         "sqlite_autoindex_runs_1 WHERE run_id=? COLLATE BINARY",
-                         (child,)).fetchone()
-        with _opened(config.RUNS) as (runs, top), _opened(child, runs) as (directory, found):
-            if top.st_mode & 0o077:
+        db.execute("PRAGMA busy_timeout=0")
+        with _reached(config.RUNS) as runs, _opened(child, runs) as (directory, found):
+            if not _private(runs):
                 return None
-            if row:
-                saved = _record(directory, child, found, top)
-                return "complete" if _delivered(saved, key, child, *row, now) else None
+            if _row(db, child):
+                return "complete" if _delivered(db, key, child, now, runs, directory) else None
             return "unused" if (
                 now - gc.RUN_DIR_AGE <= found.st_mtime <= now
                 and record.unwritten(directory) == _STAGED.keys()
@@ -60,13 +53,31 @@ def classify(db, key, child, now):
         return None
 
 
-def _delivered(saved, key, child, final, began, finished, now):
-    """Whether `key`'s `child` recorded in `saved` the delivery its history row (`final`, `began`,
-    `finished`) tells.  Neither ending is ever resumed (`transitions.needs_recovery`), whatever
-    mark an earlier resume left on the record."""
-    if not isinstance(saved, dict) or not isinstance(followup := saved.get("followup"), dict):
+def _delivered(db, key, child, now, runs, directory):
+    """Whether `child`'s record and history row tell, at one moment, the same delivery of `key`."""
+    path = config.RUNS / child / "run.json"
+    if any(os.lstat(ours).st_uid != os.getuid() for ours in (path.parent, path)):
         return False
-    started, ended = saved.get("started_at"), saved.get("finished_at")
+    fcntl.flock(directory, fcntl.LOCK_SH | fcntl.LOCK_NB)    # no writer: `record._write_lock`
+    # A handle that opens nothing: opening a pipe already wakes its writer.
+    with _opened("run.json", directory, os.O_PATH | os.O_NOFOLLOW) as (pinned, before):
+        if not (stat.S_ISREG(before.st_mode) and before.st_nlink == 1
+                and before.st_size <= _RECORD_BYTES):
+            return False
+        with _opened(f"/proc/self/fd/{pinned}", flags=os.O_RDONLY | os.O_NONBLOCK) as (fd, _):
+            text = os.read(fd, before.st_size)
+            # The row is read between two reads of the same record, so both stood when it was.
+            return (_agree(json.loads(text, object_pairs_hook=_once), _row(db, child), key, child, now)
+                    and len(text) == before.st_size and os.pread(fd, len(text) + 1, 0) == text
+                    and os.fstat(fd)[:stat.ST_SIZE] == before[:stat.ST_SIZE]    # nor another name
+                    and _private(runs) and _at(fd, path))
+
+
+def _agree(saved, row, key, child, now):
+    # Neither ending is ever resumed (`transitions.needs_recovery`), whatever mark a resume left.
+    if not (row and isinstance(saved, dict) and isinstance(followup := saved.get("followup"), dict)):
+        return False
+    (final, began, finished), started, ended = row, saved.get("started_at"), saved.get("finished_at")
     return (followup.get("care") == key and saved.get("run_id") == child
             and saved.get("state") == final
             and (final == "not_needed" or final == "pass" and saved.get("merged") is True)
@@ -75,33 +86,38 @@ def _delivered(saved, key, child, final, began, finished, now):
             and 0 < began <= started <= finished == ended <= now)
 
 
-def _record(directory, child, found, top):
-    """What the child's run.json holds, or None unless it is one regular file of one name, still
-    in place unchanged once read, as are its folder (`found`) and the runs folder (`top`)."""
-    fcntl.flock(directory, fcntl.LOCK_SH | fcntl.LOCK_NB)    # no writer: `record._write_lock`
-    # A handle that opens nothing: opening a pipe already wakes its writer.
-    with _opened("run.json", directory, os.O_PATH | os.O_NOFOLLOW) as (pinned, before):
-        if not (stat.S_ISREG(before.st_mode) and before.st_nlink == 1
-                and before.st_size <= _RECORD_BYTES):
-            return None
-        with _opened(f"/proc/self/fd/{pinned}", flags=os.O_RDONLY | os.O_NONBLOCK) as (fd, _):
-            text = os.read(fd, before.st_size)
-    # From the record up, so a folder exchanged for a link back meanwhile is still to be looked at.
-    path = config.RUNS / child / "run.json"
-    if (_version(os.lstat(path)) == _version(before)
-            and os.path.samestat(os.lstat(path.parent), found)
-            and os.path.samestat(os.lstat(config.RUNS), top) and retention.safe(config.RUNS)):
-        return json.loads(text, object_pairs_hook=_once)
+def _row(db, child):
+    # Only an index of run_id alone, byte for byte, finds the child's one row and reads no other.
+    if db.execute("SELECT name, coll FROM pragma_index_xinfo('sqlite_autoindex_runs_1') "
+                  "WHERE key").fetchall() != [("run_id", "BINARY")]:
+        raise sqlite3.OperationalError("runs has no index of run_id alone")
+    return db.execute("SELECT final_state, started_at, finished_at FROM runs INDEXED BY "
+                      "sqlite_autoindex_runs_1 WHERE run_id=? COLLATE BINARY", (child,)).fetchone()
 
 
-def _version(info):
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+@contextmanager
+def _reached(path):
+    """A handle on the folder `path`, each folder on its way entered by name through no link."""
+    with ExitStack() as held:
+        at = None
+        for name in path.parts:
+            at, _ = held.enter_context(_opened(name, at, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW))
+        yield at
+
+
+def _at(fd, path):
+    """Whether what `fd` holds is at `path` through no link: the kernel's one answer for it and
+    every folder above, so none is exchanged between two looks."""
+    return os.readlink(f"/proc/self/fd/{fd}") == str(path)
+
+
+def _private(runs):
+    return _at(runs, config.RUNS) and not os.fstat(runs).st_mode & 0o077
 
 
 def _once(pairs):
-    """An object of the record holding each key once: a repeated one has no one value."""
     if len(found := dict(pairs)) < len(pairs):
-        raise ValueError("a key recorded twice")
+        raise ValueError("a key recorded twice has no one value")
     return found
 
 
