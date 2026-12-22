@@ -8064,13 +8064,15 @@ def apply_defaults(cfg, back, clock=None):
                     if moving is True and not orch.switch_lines(cfg, name, lead, effort)]
         means, destination = "No session restarts.", None
         if restarts:
-            label = labels[lead]
+            # Names that look alike once escaped need telling apart as much as equal ones.
+            shown = [session_rosters._display(name) for name in labels.values()]
+            label = session_rosters._display(labels[lead])
             harness, model = config.worker_model(cfg, lead)
             destination = lead, harness, model
             # A live redraw can reuse a label even after the old snapshot leaves the config.
             seen = destinations.setdefault(label, set())
             seen.add(destination)
-            if len(seen) > 1 or list(labels.values()).count(label) > 1:
+            if len(seen) > 1 or shown.count(label) > 1:
                 label += f" [{lead}, {harness}, {model or config.DEFAULT_MODEL}]"
             means = (f"{', '.join(restarts)} restart{'s' * (len(restarts) == 1)} on "
                      f"{label} at {effort}.")
@@ -8096,6 +8098,8 @@ def apply_defaults(cfg, back, clock=None):
             over = []
             if asked:
                 _, prompt, meaning, _ = asked
+                # Escaped only as drawn: `asked` keeps the raw effort the live recheck compares.
+                meaning = session_rosters._display(terminal.plain(meaning))
                 width = terminal.layout_width() - 2
                 over = [*("  " + line for line in terminal.wrap(prompt, width)),
                         *(terminal.styled("  " + line, "dim") for line in terminal.wrap(meaning, width))]
