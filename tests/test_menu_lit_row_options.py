@@ -98,9 +98,10 @@ class Drawn(Sandbox):
     SEATS = {"acme-api": ("working", (3, 8)), "acme-billing-export-2": ("working", None),
              "checkout-redesign": ("needs you", None), "acme-web": ("out of usage", None)}
 
-    def row(self, width, name, pointing=True, utf8=True, names=tuple(SEATS)):
-        """The last line of seat `name`'s row, drawn `width` columns wide among `names`."""
-        infos = [dict(seat(n, each, self.SEATS[each][0], ""), bar=self.SEATS[each][1], first=False,
+    def row(self, width, name, pointing=True, utf8=True, names=tuple(SEATS), first=None):
+        """The last line of seat `name`'s row, drawn `width` columns wide among `names`, and
+        which line of the screen it is."""
+        infos = [dict(seat(n, each, self.SEATS[each][0], ""), bar=self.SEATS[each][1], first=each == first,
                       tasks=("t1",), orchestrator="Opus 5.5 xhigh") for n, each in enumerate(names, 1)]
         with patch.object(terminal, "written"), \
                 patch.object(terminal, "utf8", return_value=utf8), \
@@ -110,21 +111,23 @@ class Drawn(Sandbox):
             menu.draw(self.cfg, [], drawn=drawn, look=False, cursor=name, pointing=pointing,
                       groups=([{"name": "acme", "checkout": None, "seats": infos}], infos, 0, 0))
             last = max(at for at, (what, *_) in drawn["spots"].items() if what == name)
-            return terminal.plain(terminal.on_screen()[last - 1], spaced=True)
+            return terminal.plain(terminal.on_screen()[last - 1], spaced=True), last
 
     def test_it_stands_at_the_right_edge_and_takes_its_room_from_the_progress_line_alone(self):
         for names in (tuple(self.SEATS), ("checkout-redesign", "acme-web")):
             for width, name in itertools.product(range(40, 131), names):
                 with self.subTest(width=width, name=name, seats=len(names)):
-                    rest = self.row(width, name, pointing=False, names=names)
-                    lit = self.row(width, name, names=names)
+                    rest, at = self.row(width, name, pointing=False, names=names)
+                    lit, lit_at = self.row(width, name, names=names)
+                    self.assertEqual((lit_at, self.row(width, name, names=names, first=name)[1]),
+                                     (at, at))      # nor does a press move a row
                     self.assertEqual(terminal.cells(lit), min(width, 120))
                     self.assertTrue(lit.endswith(" □ first "))
                     line = re.search("[━╸─]|$", rest.rstrip()).start()      # where it starts
                     words, now = ((text[:line], text[line:].strip("━╸─ "))
                                   for text in (rest, lit[:-seat_options.WIDTH].ljust(line)))
                     self.assertEqual(now, words)
-        self.assertTrue(self.row(80, "acme-api", utf8=False).endswith("- first "))
+        self.assertTrue(self.row(80, "acme-api", utf8=False)[0].endswith("- first "))
 
 
 if __name__ == "__main__":

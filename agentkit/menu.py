@@ -2064,11 +2064,12 @@ def last_column(word, done, total, room=8, narrow=False, tmux=False, unsent="", 
     follows two cells after, in the needs-you colour.  The line keeps 8 cells at least; where
     `room` is all there is (`narrow`) -- a row's last column, each width of a seat's bar -- it
     takes that room and never more, the count alone where no cell of line fits, without its
-    tasks where they do not fit either, the mark alone where neither count does.
+    tasks where they do not fit either, the mark alone where neither count does; a `room` of
+    None, the fewest cells that hold the plan's count and mark both.
     `tmux` draws it for a seat's bar.  The row and the bar read this one function, so their
     progress can never disagree."""
     mark = unsent_mark() if unsent else ""
-    left = room - (terminal.cells(mark) + 2 if mark else 0)
+    left = (room or 0) - (terminal.cells(mark) + 2 if mark else 0)
     if word not in (None, "idle", "out of usage") and (total or word == "working"):
         text = terminal.plan_bar(done, total, left, 0, tasks=tasks)
         bar = terminal.plan_bar(done, total, left, 0 if narrow else 8, word, tmux, tasks)
@@ -2076,7 +2077,7 @@ def last_column(word, done, total, room=8, narrow=False, tmux=False, unsent="", 
         said = f"back {back_at(back)}" if word == "out of usage" and back_at(back) else ""
         text = terminal.with_tasks(said, tasks, left if narrow else None)
         bar = _paint(said, word, tmux) + _paint(text[len(said):], "muted", tmux)
-    if narrow and mark and terminal.cells(text) > left:
+    if narrow and mark and room is not None and terminal.cells(text) > left:
         bar = ""
     if not mark:
         return bar
@@ -2128,11 +2129,10 @@ def v5o_column_widths(infos, term_width, spare=0):
     Number, name, orchestrator, state and the last-column room come from all infos,
     so the table does not step sideways between projects. `widths` rides into
     `v5o_seat_blocks`; callers that draw one group alone pass nothing and get
-    widths sized from those rows.  The `spare` cells at the layout's edge, where the lit row's
-    options go (`beside`), hold a row's progress line and none of its words, lit or not.
+    widths sized from those rows.  The lit row's options take the `spare` cells at the layout's
+    edge: `clear` is where a row's words end for that, `marks` how much `■ first` may yet add.
     """
     room = terminal.content_width(term_width)
-    clear = min(room, terminal.layout_width(term_width) - spare)
     num_w = min(max([terminal.cells(info["number"]) for info in infos] + [1]), 4)
     name_w = min(max([born_cells(info["born"]) if "born" in info else terminal.cells(info["name"])
                       for info in infos] + [1]), 24)
@@ -2146,37 +2146,33 @@ def v5o_column_widths(infos, term_width, spare=0):
     state_w = 2 + count_w
     if 2 + num_w + 2 + min(name_w, 8) + 2 + min(orch_w, 8) + state_w > room:
         count_w = state_w = 0
-    # the widest words of a last column, its line aside; on a phone it goes under the row
-    said = 0 if term_width < 60 else max([0] + [
-        _least(_last_text(info, room, narrow=True)) for info in infos])
-    # The return-to name gives way first, then the running model's effort (`_orchestrator`): for
-    # those words, clear of the spare cells, where eight cells of it stay, else for the row alone.
+    # The return-to name gives way first, then the running model's effort (`_orchestrator`).
     fits = room - (2 + num_w + 2 + name_w + 2 + state_w)
-    least = fits - (room - clear) - (said and said + 2)
-    beside_them = least >= min(orch_w, 8)
-    fits = least if beside_them else fits
     orch_w = max([terminal.cells(_orchestrator(info, fits)) for info in infos] + [0])
-    orch_w = min(orch_w, fits) if beside_them else orch_w
     while 2 + num_w + 2 + name_w + 2 + orch_w + state_w > room and max(name_w, orch_w) > 1:
         if name_w >= orch_w:
             name_w -= 1
         else:
             orch_w -= 1
     fixed = 2 + num_w + 2 + name_w + 2 + orch_w + state_w + 2
-    # Every row's last column stands beside it, its line taking what its words leave, or --
-    # on a phone, or where that room would not hold some row's words -- every row's goes under
-    # it: never some rows one way and some the other (the owner, 29 Oct 2026).
-    free = clear - fixed
-    under = term_width < 60 or room - fixed < 10 or free < said
+    # Every row's last column stands beside it, its line taking what its count leaves, or --
+    # on a phone, or where that room would not hold some row's count or mark -- every row's
+    # goes under it: never some rows one way and some the other (the owner, 29 Oct 2026).
+    least = max([10] + [terminal.cells(_last_text(info, None, narrow=True)) for info in infos])
+    free, under = room - fixed, term_width < 60 or room - fixed < least
     # `■ first` ends the names' column (`_head`), which grows for it, on every page as for a longer
     # name, by cells no row's words beside it take: its progress line alone gives way.
-    wants = [terminal.cells(terminal.cut(info["name"], name_w)) + len("  ■ first") - name_w
-             for info in infos if info.get("first")]
-    grow = max([0] + [cells for cells in wants
-                      if cells <= (free - said if said and not under else free + 2)])
+    said = [0 if under else terminal.cells(terminal.ANSI.sub("", _last_text(info, free, True))
+                                           .lstrip("━╸─=- ")) for info in infos]
+    wants = [(terminal.cells(terminal.cut(info["name"], name_w)) + len("  ■ first") - name_w,
+              info.get("first")) for info in infos]
+    fit = [(0, True), *(want for want in wants
+                        if want[0] <= (free - max(said) if any(said) else free + 2))]
+    grow = max(cells for cells, first in fit if first)
     return {"room": room, "narrow": term_width < 60, "num": num_w, "name": name_w + grow,
             "names": name_w, "orch": orch_w, "count": count_w, "worker": orch_w, "under": under,
-            "clear": clear, "sent": max(10, room - fixed - grow), "free": room - fixed - grow}
+            "sent": max(10, free - grow), "free": free - grow,
+            "marks": max(cells for cells, _ in fit) - grow, "clear": min(room, terminal.layout_width(term_width) - spare)}
 
 
 def _orchestrator(info, room):
@@ -2189,12 +2185,12 @@ def _orchestrator(info, room):
 
 def _least(line):
     """The cells the words of a seat row's `line` take: all of it but its progress line."""
-    return terminal.cells(re.sub(r"(?<!\S)[━╸─=-]+ ", "", terminal.ANSI.sub("", line)))
+    return terminal.cells(re.sub(r"(?<!\S)[━╸─=-]+ ", "", terminal.ANSI.sub("", line)).rstrip())
 
 
 def beside(info, line, widths, folded):
     """`line`, the last of the lit seat's row, clear of the options at its end (`seat_options`):
-    its progress line as much shorter, every word where it was (`v5o_column_widths`)."""
+    its progress line as much shorter, every word where it was (`v5o_seat_blocks`)."""
     if terminal.cells(line) <= widths["clear"]:
         return line
     head = "    " if folded else _head(info, widths) + "  "
@@ -2263,8 +2259,10 @@ def v5o_seat_blocks(infos, term_width, widths=None, most=None, details=None):
         if not widths["count"]:
             block[1:1] = ["    " + terminal.styled(line, terminal.state_colour(info["count"]))
                           for line in terminal.wrap(terminal.state_text(info["count"]), room - 4)]
-        if _least(block[-1].rstrip()) > widths["clear"]:
-            block.append("")        # the lit row's options have no room but there
+        # The lit row's options go under words that leave them no room, or would once a seat is
+        # marked first: a line there lit or not, marked or not, so no row moves.
+        if _least(block[-1]) + widths["marks"] * (len(block) == 1) > widths["clear"]:
+            block.append("")
         block += [indent + line for line in (details or {}).get(info["name"], [])]
         if most is not None and len(block) > max(1, most):
             # the row itself always stays: what is under it is cut, the last line ending in `…`,
