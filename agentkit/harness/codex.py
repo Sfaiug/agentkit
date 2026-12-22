@@ -479,7 +479,7 @@ def said(record, cwd, conversation):
         return owner(record, cwd, conversation)[2]
     found = [part for path in read_by(record, cwd, conversation)
              if (part := turns(path, prompt, answer)) is not None]
-    return sum(found, []) if found else None
+    return [one for part in found for one in part] if found else None
 
 
 def compacted(record, cwd, conversation):
@@ -511,14 +511,15 @@ def owner(record, cwd, conversation):
     from . import objects, once, turn
 
     def parse():
-        paths = [path for path in read_by(record, cwd, conversation) if os.path.exists(path)]
-        if not paths:
-            return [], [], None
+        opened, asked = False, {}
+        def rows(path):
+            nonlocal opened
+            with contextlib.suppress(FileNotFoundError):
+                yield from lines(objects(path, check_lines=True), conversation, asked)
+                opened = True
         messages, answered, exchange = [], [], []
-        try:
-            for path, number, (entry, calls, kept, replies) in (
-                    (path, number, row) for path in paths for number, row in enumerate(
-                        lines(objects(path, check_lines=True), conversation), 1)):
+        for path in read_by(record, cwd, conversation):
+            for number, (entry, calls, kept, replies) in enumerate(rows(path), 1):
                 if kept:
                     messages.append(kept)
                 if one := turn(entry, prompt, answer):
@@ -529,9 +530,7 @@ def owner(record, cwd, conversation):
                     if card["at"] is None:
                         raise ValueError(f"{path}:{number}: invalid card answer timestamp")
                     answered.append(card)
-        except FileNotFoundError:
-            return [], [], None
-        return messages, answered, exchange
+        return (messages, answered, exchange) if opened else ([], [], None)
 
     # Closing the seat can remove both its sessions link and its launch receipt.
     return once((owner, conversation, saved_transcript(record), path_for(record)), parse)
@@ -601,16 +600,17 @@ def picked(entry, calls):
 
 
 def read_by(record, cwd, conversation):
-    """The rollouts that thread is in, oldest first: the one the seat names, then, since Codex
-    0.178, one more each time its owner went back to an earlier message and changed it.  Each is
-    read whole, as what going back left out was said all the same."""
+    """The rollouts that thread is in, oldest first: the seat's and each continuation Codex
+    0.178 began when its owner changed an earlier message, read whole."""
     from . import unread
     saved = transcript(record, cwd, conversation)
     found = [Path(saved)] if saved else []
     for _, path in _continued(Path(saved), conversation) if saved else ():
+        if path == found[0]:
+            continue
         try:
             with config.open_regular(path) as fh:
-                if path != found[0] and _heads(fh, conversation):
+                if _heads(fh, conversation):
                     found.append(path)
         except OSError as exc:
             unread(exc)
@@ -650,12 +650,12 @@ def calls(record, cwd, conversation, after=None):
     return made
 
 
-def lines(rollout, conversation):
+def lines(rollout, conversation, calls=None):
     """Each rollout line, beside the card calls asked up to it, by (tool, call id); the owner
     message it holds, or None; and the (call, index, question asked, answer) of each card
     question that message answers, or None where it is no card reply."""
     from . import user_message
-    calls = {}
+    calls = {} if calls is None else calls
     for entry in rollout:
         payload = entry.get("payload")
         name = str(payload.get("name", "")).split(".")[-1] if isinstance(payload, dict) else ""
@@ -707,9 +707,9 @@ def error(record, cwd, conversation):
     return error_at(record, cwd, conversation)[0]
 
 
-def _continued(path, thread):
+def _continued(path, thread, *, newer=False):
     """(When it was last written, the file) of each rollout Codex went on with that thread in,
-    beside the one at `path` (`read_by`)."""
+    beside the one at `path` (`read_by`), or only those written after `path` (`newer`)."""
     from glob import escape, iglob
 
     pair = "[0-9][0-9]"
@@ -718,13 +718,18 @@ def _continued(path, thread):
         return
     stamp = date.replace("/", "-") + f"T{pair}-{pair}-{pair}"
     pattern = f"{date}/rollout-{stamp}-{escape(thread)}_?*.jsonl"
+    saved = None
+    with contextlib.suppress(OSError):
+        info = path.stat() if newer else None
+        if info and stat.S_ISREG(info.st_mode):
+            saved = info.st_mtime_ns
     # Unlike Path.glob on 3.11, iglob skips a day removed during the scan.
     root = path.parents[3]
     for name in iglob(pattern, root_dir=root):
         candidate = root / name
         with contextlib.suppress(OSError):
             info = candidate.lstat()
-            if stat.S_ISREG(info.st_mode):
+            if stat.S_ISREG(info.st_mode) and (saved is None or info.st_mtime_ns > saved):
                 yield info.st_mtime_ns, candidate
 
 
@@ -743,20 +748,16 @@ def _heads(fh, thread):
 def _last_entry(saved, thread, pick):
     """The last line `pick` takes of the rollout Codex writes that thread in now."""
     from . import last_entry
-
-    since = -math.inf
-    with contextlib.suppress(OSError):
-        info = os.stat(saved)
-        if stat.S_ISREG(info.st_mode):
-            since = info.st_mtime_ns
-    for written, candidate in sorted(_continued(Path(saved), thread), reverse=True):
+    for _, candidate in sorted(_continued(Path(saved), thread, newer=True), reverse=True):
         try:
             with config.open_regular(candidate) as fh:
-                if written > since and _heads(fh, thread):
-                    # Keep reading the validated file even if archived. last_entry closes its fd.
-                    return last_entry(os.dup(fh.fileno()), pick)
+                if not _heads(fh, thread):
+                    continue
+                # Keep reading the validated file even if archived. last_entry closes its fd.
+                fd = os.dup(fh.fileno())
         except (OSError, *BAD_HEADER):
             continue
+        return last_entry(fd, pick)
     return last_entry(saved, pick)
 
 
