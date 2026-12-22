@@ -5038,7 +5038,8 @@ def marked_releases(cfg, harness, listed=None):
 
 def _superseded_note(cfg, model):
     """What a press adding a mark to `model` says where it has a newer release (newer_releases),
-    asking no harness: "" where it has none.
+    asking no harness: "" where it has none.  It says why nothing was marked and not what to do:
+    that turns on whether Models has the newer one and what is marked there by then.
 
     The owner, 24 Nov 2026, of a release and the one before it: "only ever 5.5 should be chosen
     and available."  Asked on 11 Dec 2026 about a model already in use when a newer one comes
@@ -5047,7 +5048,7 @@ def _superseded_note(cfg, model):
     """
     entry = cfg["models"][model]
     release = newer_releases(cfg, entry["harness"]).get(config.model_id(entry))
-    return f"{release[1]} is out: add it on Models" if release else ""
+    return f"{release[1]} is out: no new mark here" if release else ""
 
 
 def release_notice(cfg):
