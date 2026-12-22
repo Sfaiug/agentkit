@@ -12,8 +12,10 @@ builder.  A role continued goes back to the marks it left, before anything else,
 can run (tests/test_key_a_parked_run_goes_back_to_its_main_marks.py).  A job's run the tick
 leaves to its job (tests/test_key_a_job_s_run_continues_on_continue_with_marks.py); a role whose
 seat has no record or whose own marks a launch is refused on, removed or gone, is never rebound.  A
-`continue_with` naming a model twice is refused as `workers` naming one twice is.  Black-box,
-spent windows staged as tests/test_key_exhausted_resume.py stages them.
+`continue_with` naming a model twice is refused as `workers` naming one twice is.  Marks its seat
+was given since come first of all and are its own from then on (the owner, 22 Dec 2026, of a seat
+whose reviewer was out: "make it have the same models as the other sessions, so it can also
+continue").  Black-box, spent windows staged as tests/test_key_exhausted_resume.py stages them.
 """
 
 import json
@@ -147,11 +149,29 @@ class Reviewers(unittest.TestCase):
         self.assertEqual(self.state["review"]["reviewer"], "acme-two")
 
 
+@unittest.skipUnless(boxable(), "no bwrap able to box a tick here")
+class Replaced(unittest.TestCase):
+    def test_its_seat_s_reviewer_replaced_while_it_waits_reviews_it_and_is_its_own(self):
+        back = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 86400))
+        staged(self, {"claude": 10, "codex": 10}, claude="work",
+               codex={"final": f"{SPENT} Try again at {back}.", "exit": 1})
+        run = launch(self, "Add retry file", "fix-api", BARE)
+        seat(self, "fix-api", {**BARE, "reviewers": ["acme-two"]})
+        self.assertIn(f"resumed {run.name}: reviewers are now acme-two, as its session is marked",
+                      tick(self.home).splitlines())
+        wait_for(lambda: record(run).get("state") not in WAITING, "ended the resumed run")
+        state = record(run)
+        self.assertEqual((state["state"], state["reviewers"], state["review"]["reviewer"]),
+                         ("pass", ["acme-two"], "acme-two"))
+        self.assertFalse(state["continued"])
+
+
 class Staged(unittest.TestCase):
     """Runs of seat fix-api parked as tests/test_key_exhausted_resume.py's OwnPrParked parks its
     own, read by one dry tick: the acme models with room, beta-one spent, beta-two removed from
-    the config, beta-gone of a provider gone.  The seat continues building with beta-one, then
-    acme-one, and reviewing with acme-two; [defaults] continues building with acme-one."""
+    the config, beta-gone of a provider gone.  The seat builds with beta-one and continues with
+    it, then acme-one, and reviews and continues reviewing with acme-two; seat fix-ui is SEAT;
+    [defaults] continues building with acme-one."""
 
     @classmethod
     def setUpClass(cls):
@@ -159,9 +179,12 @@ class Staged(unittest.TestCase):
         akconfig.write(home, MODELS, workers=["acme-one"], reviewers=["beta-one"],
                        extra=TABLE.replace("beta-one", "acme-one") + '[models.beta-gone]\n'
                        'harness = "codex"\nprovider = "gone"\nmodel = "x"\neffort = "high"\n')
-        seat(cls, "fix-api", {**SEAT, "reviewers": ["acme-two"], "continue_with": {
-            "workers": ["beta-one", "acme-one"], "reviewers": ["acme-two"]}})
-        built = {"executor": "acme-one", "workers": ["acme-one"]}
+        seat(cls, "fix-api", {**SEAT, "workers": ["beta-one"], "reviewers": ["acme-two"],
+                              "continue_with": {"workers": ["beta-one", "acme-one"],
+                                                "reviewers": ["acme-two"]}})
+        seat(cls, "fix-ui", SEAT)
+        ui = {"launched_session": "fix-ui"}
+        built = {"executor": "acme-one", "workers": ["acme-one"], **ui}
         runs = {"continued": {"continued": {"workers": ["acme-one"]}}, "own": {},
                 "both-continued": {"reviewers": ["beta-one"], "continued": {
                     "workers": ["acme-one"], "reviewers": ["acme-two"]}},
@@ -171,7 +194,8 @@ class Staged(unittest.TestCase):
                 "reviewer-spent": {**built, "reviewers": ["beta-one"]},
                 "built-by-a-removed-one": {"step": "reviewer", "executor": "beta-two",
                                            "workers": ["beta-two"], "reviewers": ["beta-one"],
-                                           "review_pending": {"round": 1}},
+                                           "review_pending": {"round": 1}, **ui},
+                "builder-replaced": ui, "main-taken-off": {"continued": {"reviewers": ["beta-one"]}},
                 "reviewer-removed": {**built, "reviewers": ["beta-two"],
                                      "review_pending": {"round": 1}}}
         for name, held in runs.items():
@@ -188,6 +212,13 @@ class Staged(unittest.TestCase):
                       "them can run again", self.out.splitlines())
         self.assertIn("would resume 20261201-0000-own: workers continue with acme-one: none of "
                       "beta-one can run now", self.out.splitlines())
+
+    def test_its_seat_s_marks_since_come_first_where_one_can_run(self):
+        self.assertIn("would resume 20261201-0000-builder-replaced: workers are now acme-one, as "
+                      "its session is marked", self.out.splitlines())
+        self.assertIn("would resume 20261201-0000-main-taken-off: workers continue with acme-one: "
+                      "none of beta-one can run now; reviewers are now acme-two, as its session is "
+                      "marked", self.out.splitlines())
 
     def test_both_roles_continued_go_back_together(self):
         self.assertIn("would resume 20261201-0000-both-continued: workers go back to acme-one: "

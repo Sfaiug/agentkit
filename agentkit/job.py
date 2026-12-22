@@ -1879,6 +1879,8 @@ def run_job_loop(cfg, job_dir, job):
                 if resumed is None:
                     staffing.pick_models(cfg, providers, opts.get("--exec"), want_review,
                                          lambda _: None)
+                    if kept:    # that pair is of its seat's marks now: the run goes on with it
+                        job_parked_pick(kept, state, providers)
                 waits = resumed is False
             except RefusedTask as exc:
                 job_block_refused(task, exc)

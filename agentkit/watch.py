@@ -53,7 +53,7 @@ from urllib.parse import urlsplit
 from . import (aside_editor, box, browser, change_rules, command_help, config, front, gitcall,
                hand_back, handback, history, host, lease, login_refusals, logins, look,
                machine_turn, notify, orch, owner, parsed, pause, questions, release_history,
-               seat_pass, seat_switch, seat_tokens, staffing,
+               role_choices, seat_pass, seat_switch, seat_tokens, staffing,
                standby, statusbar, step_down, transitions, turns, update, usage, versions, warm, worker)
 from . import record as run_record
 from . import terminal as terminal_mod
@@ -9436,7 +9436,9 @@ def resume_waiting_login(dry_run=False, log=print, now=None):
 
 def _continue_with(cfg, providers, state, own, *roles):
     """(lists, why) run `state` may resume on, in turn: every pick of each of `roles` on its main
-    marks or on its fallback, all on their main first.  A role it continued (`continued`) has the
+    marks or on its fallback, all on their main first.  What the seat it was launched from is
+    marked with now, where that is not its main, comes ahead of both and is its main from then
+    on, so `continued` keeps nothing of that role.  A role it continued (`continued`) has the
     marks it left as its main and its own (`own`) as its fallback; any other its own, and the
     continue-with marks of the seat it was launched from, or of [defaults] for a run of none, as
     they stand now, less its own and any the config no longer offers.  The lists hold both roles,
@@ -9445,27 +9447,35 @@ def _continue_with(cfg, providers, state, own, *roles):
     (`staffing.pair_refusal`'s rule: unready, barred, gone, or none marked, as reviewers of a run
     reviewing nothing) waits on no usage, so has nothing to continue from; a seat with no record,
     or one that will not read, nothing to continue with."""
-    continued, table = state.get("continued") or {}, {}
+    continued, table, marked = state.get("continued") or {}, {}, {}
     try:
         seat = transitions.launched_session(state)
         held = config.load_session(cfg, seat, required=False) if seat else cfg["defaults"]
         table = (held or {}).get("continue_with") or {}
+        if seat and held:
+            marked = {"workers": held.get("workers"), "reviewers": role_choices.reviewers(held)}
     except config.Error:
         pass
     offered = config.offered(cfg)
     choices = []    # each role's (marks, what `continued` then keeps of it, why), main first
     for role in roles:
         stays = (own[role], continued.get(role), None)
+        # The owner, 22 Dec 2026, of a seat whose one reviewer was out for days: "make it have
+        # the same models as the other sessions, so it can also continue": its run already
+        # waiting stayed on the reviewer taken off it
+        now = [name for name in marked.get(role) or () if name in offered]
+        choices.append([(now, None, f"{role} are now {', '.join(now)}, as its session is marked")]
+                       if now and {*now} != {*continued.get(role, own[role])} else [])
         if role in continued:
             left = continued[role]
-            choices.append([(left, None, f"{role} go back to {', '.join(left)}: one of them can "
-                                         "run again"), stays])
+            choices[-1] += [(left, None, f"{role} go back to {', '.join(left)}: one of them can "
+                                         "run again"), stays]
             continue
         marks = [name for name in table.get(role, ()) if name in offered and name not in own[role]]
         waits = any(name in offered and not usage.unready(cfg, name, providers)
                     and not (role == "reviewers" and staffing.barred_reviewer(cfg, name))
                     for name in own[role])
-        choices.append([stays])
+        choices[-1].append(stays)
         if waits and marks:
             choices[-1].append((marks, own[role], f"{role} continue with {', '.join(marks)}: "
                                                   f"none of {', '.join(own[role])} can run now"))
