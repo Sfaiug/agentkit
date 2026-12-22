@@ -2,13 +2,15 @@
 
 import json
 import math
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
 from test_delivery_past_edits import BEFORE, SINCE
 import test_delivery_selection_evidence as evidence
-from agentkit import (config, delivery_latency, history, land, landing_history, record, round_tests,
-                      suite_times, verification_patterns, verification_repair)
+from agentkit import (config, deliver, delivery_latency, history, land, landing_history, record,
+                      round_tests, roundloop, suite_times, verification_delta,
+                      verification_patterns, verification_repair)
 
 
 class PathMatches(evidence.SelectionEvidence):
@@ -103,6 +105,59 @@ class PathMatches(evidence.SelectionEvidence):
                 read.side_effect = stop("stop")
                 with self.assertRaises(stop):
                     choose()
+
+    def test_first_landing_fixer_gets_filtered_batch_observations_and_denies_uncertainty(self):
+        self.commit_file("whole_edit.py")
+        (self.wt / "link").symlink_to("part.py")
+        (self.wt / "folder").mkdir()
+        for name in ("bad$name.py", "folder/good.py"):
+            (self.wt / name).touch()
+        times = {"recent.py": 1.0, "case_edit.py": 0.5, "dot_edit.py": 0.4, "whole_edit.py": 0.2,
+                 "link": 0.1, "bad$name.py": 0.2, "folder/good.py": 0.6, "part.py": 2.3, "limit.py": 61}
+        self.keep_times(times)
+        lp = self.loop()
+        fix = dict(command=evidence.SHARDED, tests=["recent.py::a"], excused=["case_edit.py::x"])
+        lp.state["waiting_on"] = dict(line="queue", fix=fix)
+        labels = landing_history._digests([*times, "recent.py::a"])
+
+        def handoff(lp_now=lp, red=("dot_edit.py",), suite=evidence.SHARDED, turn=Path("queue")):
+            seen = []
+            with (patch.object(round_tests.gitcall, "declared_suite", return_value=suite),
+                  patch.object(land, "red_tests", return_value=red),
+                  patch.object(deliver, "turn_path", return_value=turn),
+                  patch.object(roundloop, "execute", side_effect=lambda _l, _r, t, _n: (seen.append(t), (_ for _ in ()).throw(StopIteration))),
+                  self.assertRaises(StopIteration)):
+                roundloop.landing_fixer(lp_now, "Assigned log", "final-fixer")
+            return seen[0]
+
+        base = "Assigned log\n\nThe target itself fails case_edit.py::x: not this run's to mend."
+        self.assertEqual(handoff(), base)
+        self.assertFalse((config.STATE / "history.db").exists())
+        with patch.object(verification_repair, "labels", return_value=labels) as read:
+            got = handoff()
+            read.assert_called_once_with("queue", "edit", evidence.SHARDED, evidence.NOW)
+            self.assertTrue(got.startswith(base + "\n\n"))
+            self.assertEqual(json.loads(got[got.index("    ["):]), ["folder/good.py", "part.py"])
+            for skipped in ("recent.py", "dot_edit.py", "whole_edit.py", "link", "bad$name.py", "limit.py"):
+                self.assertNotIn(skipped, got)
+            with patch.object(landing_history, "_TEST_BYTES", 36):
+                short = handoff()
+                self.assertEqual(json.loads(short[short.index("    ["):]), ["folder/good.py"])
+            with patch.object(verification_delta, "LIMIT", 1):
+                self.assertEqual(handoff(), base)
+            for change in (dict(fixed=True), dict(fixed=0), dict(line="other"),
+                           dict(fix={**fix, "command": evidence.LINE}), dict(fix={**fix, "tests": ["other"]})):
+                lp.state["waiting_on"] = dict(line="queue", fixed=False, fix=fix) | change
+                self.assertEqual(handoff(), base)
+            lp.state["waiting_on"] = dict(line="queue", fixed=False, fix=fix)
+            self.assertEqual((handoff(suite=evidence.LINE), handoff(turn=Path("other")),
+                              handoff(lp_now=evidence.SimpleNamespace(state={}))), (base, base, "Assigned log"))
+            read.side_effect = RuntimeError("down")
+            self.assertEqual(handoff(), base)
+            for stop in (record.StopRequested, round_tests.gitcall.Stopped):
+                read.side_effect = stop("stop")
+                with self.assertRaises(stop):
+                    handoff()
 
     def test_no_selection_real_edit_extensions_missing_files_and_common_dir(self):
         self.commit_file("pkg/sync_128bit.ts", "export const x = 1\n")

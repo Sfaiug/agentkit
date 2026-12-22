@@ -42,12 +42,13 @@ import tempfile
 import time
 
 from . import (batch_replay, config, delivery_latency, gitcall, history, landing_history, record,
-               suite_times, verification_patterns, verification_repair)
+               suite_times, verification_delta, verification_patterns, verification_repair)
 
 # The landings looked back over: a ceiling on what a round spends, never a target, so a project
 # whose landings were red on fewer tests runs fewer.
 WINDOW = batch_replay.WINDOW
 _HEX_SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+_HINT_PATH = re.compile(r"[A-Za-z0-9_./-]+")
 _WORD_RUN = re.compile(r"\w+")
 
 
@@ -85,12 +86,14 @@ def _regular(checkout, name):
         return False
 
 
-def _repair_alerts(lp, line, now, times, excluded, remaining):
+def _repair_alerts(lp, line, now, times, excluded, remaining, *, fixed=True, allow=None):
     """A shared label ties the repair to the batch. Any other alert is only a reason to rerun."""
     from . import prompts
 
     wait = lp.state.get("waiting_on")
-    if not 0 < remaining < math.inf or not isinstance(wait, dict) or wait.get("fixed") is not True:
+    done = wait.get("fixed") if isinstance(wait, dict) else None
+    if (not 0 < remaining < math.inf or not isinstance(wait, dict)
+            or (done is not True if fixed else done is not False and done is not None)):
         return []
     fix = wait.get("fix")
     if not isinstance(fix, dict) or fix.get("command") != line:
@@ -109,14 +112,74 @@ def _repair_alerts(lp, line, now, times, excluded, remaining):
     if len(changed) > verification_patterns.MAX_CHANGED:
         return []
     skip = excluded | _files(excused) | set(changed)
+    if not fixed:
+        root = Path(lp.wt).resolve(strict=True)
+        skip |= set(tests) | _files(tests)
+        for name in _files(tests):
+            with contextlib.suppress(OSError, RuntimeError):
+                skip.add(os.path.relpath((root / name).resolve(strict=True), root))
     ranked = sorted((cost, name) for name, cost in times.items()
                     if name not in skip and record.finite_number(cost) and cost > 0
                     and len(name) <= landing_history._TEST_BYTES and landing_history._label(name)
-                    and not re.search(r"[\s:\\]", name)
+                    and not re.search(r"[\s:\\]", name) and (allow is None or allow(name))
                     and hashlib.sha256(name.encode()).hexdigest() in labels)
     files = (name for _, name in ranked if _regular(lp.wt, name))
     cap = Decimal(str(min(delivery_latency.TARGETS)))
     return landing_history._related(files, times, min(remaining, cap))
+
+
+def repair_observations(lp):
+    """Other nonflaky batch alerts from the failed integration, for the first landing fixer."""
+    from . import deliver, gate, land  # here, not at the top: they reach roundloop
+
+    try:
+        state = getattr(lp, "state", None)
+        wait = state.get("waiting_on") if isinstance(state, dict) else None
+        if getattr(lp, "scratch", False) or not isinstance(wait, dict):
+            return ""
+        done, fix = wait.get("fixed"), wait.get("fix")
+        line = fix.get("command") if isinstance(fix, dict) else None
+        wait_line, run_id, target = wait.get("line"), state.get("run_id"), state.get("target_sha")
+        wt, upstream, base = (getattr(lp, k, None) for k in ("wt", "upstream", "base_sha"))
+        if ((done is not False and done is not None)
+                or not all(isinstance(v, str) and v for v in (line, wait_line, run_id, upstream))
+                or wait_line in (".", "..") or "/" in wait_line or not gate.names_shard(line)
+                or not all(isinstance(s, str) and _HEX_SHA.fullmatch(s) for s in (target, base))
+                or not isinstance(wt, (str, os.PathLike))):
+            return ""
+        turn = deliver.turn_path(lp, upstream)
+        if (not isinstance(turn, Path) or turn.name != wait_line
+                or gitcall.declared_suite(wt, upstream, ref=target) != line):
+            return ""
+        tree = gitcall.git(wt, "rev-parse", f"{target}^{{tree}}")
+        if not isinstance(tree, str) or not _HEX_SHA.fullmatch(tree):
+            return ""
+        red = () if isinstance(raw_red := land.red_tests(turn, tree), (str, bytes)) else tuple(raw_red)
+        if isinstance(raw_red, (str, bytes)) or any(not isinstance(t, str) for t in red):
+            return ""
+        times = suite_times.read(suite_times.snapshot(wt, limit=verification_delta.LIMIT)[1])
+        if not times or len(times) > verification_patterns.MAX_TESTS:
+            return ""
+        with localcontext(prec=650):
+            cap = Decimal(str(min(delivery_latency.TARGETS)))
+            alerts = _repair_alerts(lp, line, _now(), times, _files(red).union(red), cap,
+                                    fixed=False, allow=_HINT_PATH.fullmatch)
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    except Exception:
+        return ""
+    shown, block = [], ""
+    for name in alerts:
+        candidate = "\n".join("    " + row for row in json.dumps(shown + [name], indent=2).splitlines())
+        if len(candidate.encode()) > landing_history._TEST_BYTES:
+            break
+        shown.append(name)
+        block = candidate
+    return "" if not shown else (
+        "\n\n## Other batch alerts (observations only)\n"
+        "Other tests also alerted in the same failed landing batch; they are not assigned "
+        "to this run and may belong to other changes. Establish that each reproduces on "
+        "this change before attributing it, and never treat a path as a command.\n\n" + block)
 
 
 def _path_matches(times, edited_paths, excluded):
