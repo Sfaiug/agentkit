@@ -170,6 +170,26 @@ class DefaultRoleChoices(ChoiceFiles):
         self.assertEqual(config.load_session(config.load(), "acme")["efforts"]["a"]["effort"], "high")
         self.assertEqual(self.reopened("executor"), {**A, "b": ["high"]})
 
+    def test_reassigning_an_alias_checks_every_effort_against_the_new_model(self):
+        self.write({**self.marks, FIELD: {"executor": A}})
+        self.listed(["xhigh"])
+        cfg = config.load()
+        cfg["models"]["a"]["model"] = "acme-b"
+        self.refused(config.save, cfg, message="unknown effort 'high'")
+        self.refused(config.save, cfg, {**self.marks, FIELD: {"executor": {"a": ["high", "balanced"]}}},
+                     message="unknown effort 'high'")
+        config.save(cfg, {**self.marks, FIELD: {"executor": {"a": B["b"]}}})
+        self.assertEqual(self.reopened("executor")["a"], B["b"])
+
+    def test_removed_model_choices_stay_dormant_until_the_name_is_reused(self):
+        self.write({**self.marks, "orchestrator": "b", FIELD: {"executor": A}})
+        cfg = config.load()
+        config.save(config.remove_model(cfg, "a"))
+        cfg = config.load()
+        self.assertEqual(cfg["defaults"][FIELD], {"executor": A})
+        cfg["models"]["a"] = cfg["models"]["b"]
+        self.refused(config.save, cfg, self.marks, message="unknown effort 'high'")
+
     def test_previous_scalar(self):
         marks = {"orchestrator": "a", "workers": ["a"], "reviewers": ["a", "b"]}
         (shipped := self.root / "shipped.toml").write_text(config.dump({**self.cfg, "defaults": marks}))
