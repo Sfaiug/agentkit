@@ -86,7 +86,8 @@ MAC_TOOLS = {
                  '  while [ -e "$FAKE/vm-$2" ]; do sleep 0.1; done;;\n'
                  '"stop "*) rm -f "$FAKE/stalls"; rm "$FAKE/vm-$2";; esac',
     "ssh": 'umask 077; exec bash -c "$2"',    # the strictest umask a Mac's shell may have
-    "lockf": '[ "$1" != -k ] || shift; exec flock "$@"',
+    "lockf": '[ "$1" != -k ] || shift; [ "$1 $2" != "-t 0" ] || { shift 2; set -- -n "$@"; }; '
+             'exec flock "$@"',
 }
 
 
