@@ -794,7 +794,7 @@ def _sleep_poll(kind, bound):
 
 
 def _take_cpu_handoff(run_id, eligible):
-    """The wait cursor and the poll's end a front pickup carried across its exec: that end is
+    """The wait cursor and the poll's end a pickup carried across its exec: that end is
     past unless a wake (`_sleep_poll`) cut the poll short."""
     if threading.current_thread() is not threading.main_thread():
         return None, None
@@ -839,6 +839,22 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
     def mine(state):
         return state.get("state") == "running" and state.get("pid") == os.getpid()
 
+    def pick_up(waiting_behind):
+        # A pickup at the front execs this launch again: what it waited so far and when the
+        # poll ends go along, or the time it spends picking up is counted by no process.
+        # The waiter counts by itself, but a load wake's poll still ends when it did.
+        handoff = (threading.current_thread() is threading.main_thread()
+                   and (not waiting_behind or (load_wake and retry_deadline is not None)))
+        if handoff:
+            ends = counted[1] if retry_deadline is None else retry_deadline
+            os.environ[_CPU_RETRY_ENV] = f"{run_dir.name} {os.getpid()} {ends} {counted[0]} {counted[1]}"
+        try:
+            between(counted if waiting_behind else None)
+        except run_record.StopRequested:
+            handoff and os.environ.pop(_CPU_RETRY_ENV, None)
+            raise
+        handoff and os.environ.pop(_CPU_RETRY_ENV, None)
+
     first_poll = True
     handed = os.environ.pop(waiter.SLOT_WAIT_ENV, "").split()
     # back from the waiter: it waited behind the first, uncounted since `counted`
@@ -848,11 +864,12 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
     announced = behind
     wait_kind = None
     refusal = bound = None
+    load_wake = behind      # whether load's relief set `retry_deadline`: the waiter carries no other
     retry_deadline, carried = _take_cpu_handoff(run_dir.name, between is not None)
     counted = tuple(map(float, handed)) if behind else carried
     if behind and between is not None and behind_first(run_dir.name):
         # back only as the install moved: back to the waiter, or every waiter polls under the lock
-        between(counted)
+        pick_up(True)
     while True:
         if not first_poll:
             wake_bound, bound = bound, None
@@ -861,22 +878,11 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                 if remaining > 0:
                     time.sleep(remaining)
             else:
-                retry_deadline = _sleep_poll(refusal, wake_bound)
+                retry_deadline, load_wake = _sleep_poll(refusal, wake_bound), refusal == "load"
             counted = count_wait(run_dir.name, "slot", counted, kind="count" if behind else wait_kind or "")
             waiting_behind = behind_first(run_dir.name)
             if between is not None:
-                # A pickup at the front execs this launch again: what it waited so far and when the
-                # poll ends go along, or the time it spends picking up is counted by no process.
-                handoff = not waiting_behind and threading.current_thread() is threading.main_thread()
-                if handoff:
-                    ends = counted[1] if retry_deadline is None else retry_deadline
-                    os.environ[_CPU_RETRY_ENV] = f"{run_dir.name} {os.getpid()} {ends} {counted[0]} {counted[1]}"
-                try:
-                    between(counted if waiting_behind else None)
-                except run_record.StopRequested:
-                    handoff and os.environ.pop(_CPU_RETRY_ENV, None)
-                    raise
-                handoff and os.environ.pop(_CPU_RETRY_ENV, None)
+                pick_up(waiting_behind)
             if waiting_behind:
                 behind = True
                 continue
@@ -910,6 +916,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
             if first_poll:
                 # what held the launch before this process took it up: its launcher, a pickup
                 wait_kind = state.get("slot_wait_kind")
+                load_wake = load_wake or wait_kind == "load"
             if behind:
                 # The polls it skipped were count waits.
                 state.update(slot_waited=True, slot_wait_kind="count")
@@ -937,7 +944,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
             counted = counted or (time.time(), time.monotonic())
             if (between is not None and refusal == "count" and state.get("process_identity")
                     and behind_first(run_dir.name)):
-                between(counted)
+                pick_up(True)
     if counted:
         count_wait(run_dir.name, "slot", counted, kind=wait_kind or "")
     if state.get("slot_waited"):

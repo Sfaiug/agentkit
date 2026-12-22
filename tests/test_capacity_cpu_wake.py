@@ -8,7 +8,7 @@ from contextlib import closing
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, gate, history, host, record, run
+from agentkit import config, gate, history, host, record, run, waiter
 
 START, TICKS, BOOT = 10_000.0, 100, 3600 * 10**9
 SMALL = {"free_mb": 1433.6, "mem_total_mb": 2048, "cpus": 2, "load": 0.2, "slice_memory_pressure": 0}
@@ -311,6 +311,54 @@ class CapacityCpuWake(Sandbox):
         clock, polls, pickups = self.load_wait("load-demoted", 6.0, on_sleep=demoted)
         self.assertEqual((clock.sleeps, self.looks, polls), ([6.0, 24.0], [6.0], [0.0, 30.0]))
         self.assertEqual(pickups, [(6.0, (START, START + 6.0)), (30.0, None)])
+
+    def waiter_trip(self, tag, busy, seen):
+        """Full checks' times where an early wake at 6 s of a 30 s poll meets another run first in
+        line until 12 s, `seen` before the wake's pickup or during it, on real execs' arguments."""
+        def exec_(_, argv):
+            raise EOFError(argv)
+
+        def step(clock, seconds):
+            before, _ = clock.mono - START, FAST(clock, seconds)
+            if seen == "before" and before < 6.0 <= clock.mono - START:
+                overtake()
+            if before < 12.0 <= clock.mono - START:
+                self.finish(config.RUNS / f"{tag}-peer")
+                gate._save_queue(0, [tag])
+
+        def overtake():
+            peer = self.queued(f"{tag}-peer", clock, first=True)
+            gate._save_queue(0, [peer.name, tag])
+
+        def pickup(cursor):
+            moved = seen == "during" and cursor is None and clock.mono == START + 6.0
+            moved and overtake()
+            run.pickup_while_queued(directory, cursor, execv=exec_, current="new" if moved else "old")
+
+        clock, polls = FakeClock(step), []
+        directory = self.queued(tag, clock)
+        with patch.object(waiter, "time", clock), patch.object(os, "execv", exec_), \
+                patch.object(run, "_PICKUP_START", "old"), patch.object(waiter, "head", return_value="old"), \
+                patch.object(sys, "argv", ["ak", "run", "task.md"]), \
+                patch.dict(os.environ, {"AK_MAX_LOAD": "4", config.RUN_DIR_ENV: str(directory)}):
+            while record.read_state(directory)["state"] == "queued":
+                try:
+                    self.run_wait(directory, clock, lambda c: (
+                        polls.append(c.mono - START), busy if c.mono < START + 30.0 else HOST)[1], between=pickup)
+                except EOFError as replaced:
+                    if waiter.__file__ in (argv := replaced.args[0]):
+                        with self.assertRaises(EOFError):
+                            waiter.main(argv[4:])
+        self.assertNotIn(gate._CPU_RETRY_ENV, os.environ)
+        self.assertEqual(history.get(tag)["slot_wait_seconds"], polls[-1])
+        return polls
+
+    def test_a_load_wake_keeps_its_deadline_through_the_waiter(self):
+        for seen in ("before", "during"):
+            with self.subTest(seen=seen):
+                self.assertEqual(self.waiter_trip(f"load-{seen}", LOADED, seen), [0.0, 12.0, 30.0])
+                # A CPU wake carries no deadline there: its next poll starts at the front.
+                self.assertEqual(self.waiter_trip(f"cpu-{seen}", STARVED, seen), [0.0, 12.0, 18.0, 42.0])
 
 
 if __name__ == "__main__":
