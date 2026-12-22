@@ -257,6 +257,21 @@ class DefaultRoleChoices(ChoiceFiles):
             self.assertEqual(defaults[FIELD], both)
             self.assertNotIn(REMOVED, defaults)
 
+        # b returning must still offer its words, and while its entry is half written they wait
+        gap, listed = removed(), kept.read_text()
+        kept.write_text(listed.replace(', "deep"', "", 1))
+        self.refused(config.save, adding(gap, models["b"]), message="unknown effort 'deep'")
+        kept.write_text(listed)
+        for missing in ("effort", "model"):
+            for entry, expected in ((models["b"], both), (other, left)):
+                with self.subTest(missing=missing, entry=entry):
+                    half = {key: value for key, value in entry.items() if key != missing}
+                    self.path.write_text(config.dump(adding(removed(), half)))
+                    config.save({**config.load(), "max_runs": 5})
+                    config.save(adding(config.load(), entry))
+                    defaults = config.load()["defaults"]
+                    self.assertEqual((defaults[FIELD], REMOVED in defaults), (expected, False))
+
         gap = removed()     # choices made for the replacement as it is added are its own
         chosen = {**both, "executor": {**A, "b": ["max"]}}
         config.save(adding(gap, other), {**gap["defaults"], "workers": ["a", "b"], FIELD: chosen})
