@@ -193,12 +193,17 @@ class WaitWebhookIdentity(Sandbox):
                 self.assertEqual(self.event()["status"], "pending")
                 self.assertEqual(self.diversions(), 1)
 
-    def test_closed_stderr_loses_neither_diversion_nor_receipt(self):
-        with redirect_stderr(io.StringIO()) as stream:
+    def test_receipt_is_saved_before_reporting_even_with_closed_stderr(self):
+        def report(line, log=notify.diverted):
+            event = self.event()
+            self.assertEqual(event["status"], "delivered")
+            self.assertEqual(event["receipt"]["message_id"], "123")
+            log(line)
+
+        with patch.object(notify, "diverted", report), redirect_stderr(io.StringIO()) as stream:
             stream.close()
             self.send_card()
         self.assertEqual(self.diversions(), 1)
-        self.assertEqual(self.event()["receipt"]["message_id"], "123")
 
     def test_page_in_backoff_does_not_report_another_diversion(self):
         self.urlopen.side_effect = TimeoutError()

@@ -170,15 +170,14 @@ def diverted(line):
     A test aiming at the owner's webhook is the failure rule 6 is about, so it may not be a
     warning nobody reads: `$AK_NOTIFY_SINK_LOG` is the file `tests/acceptance.sh` checks.
     """
-    # A broken diagnostic stream must not suppress the log or lose a delivery receipt.
+    # A broken diagnostic stream must not suppress the log.
     with suppress(OSError, ValueError):
         print(f"notify: {line}", file=sys.stderr)
     path = os.environ.get(SINK_LOG_ENV)
     if not path:
         return
-    with suppress(OSError, ValueError):
-        with open(path, "a") as fh:
-            fh.write(line + "\n")
+    with suppress(OSError, ValueError), open(path, "a") as fh:
+        fh.write(line + "\n")
 
 
 def webhook(report=False):
@@ -304,10 +303,12 @@ def _post(url, payload, message, receipt, *, current=None, report=False):
                                      headers={"Content-Type": "application/json", "User-Agent": UA})
     except ValueError as exc:
         return unsent(f"webhook POST failed ({type(exc).__name__})", type(exc).__name__)
-    # Configuration can change during the call. Report the attempt even if its receipt is lost.
+    # Capture the configuration before the call, but only report an attempted request.
     diversion = _diversion(url) if report else None
     if current and not current():
         return 0
+    if diversion:
+        result["diversion"] = diversion
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             reply = resp.read()
@@ -335,9 +336,6 @@ def _post(url, payload, message, receipt, *, current=None, report=False):
                       error=type(exc).__name__)
         print(f"notify: webhook POST failed ({type(exc).__name__})", file=sys.stderr)
         return 1
-    finally:
-        if diversion:
-            diverted(diversion)
     return 0
 
 
@@ -1219,12 +1217,21 @@ def _attempt(event, *, session=None, after=None):
     # A killed sender leaves a scheduled event, even if it dies inside urlopen.
     _write_event(event)
     receipt = {}
-    if guarded:
-        _post(url, event["payload"], event["message"], receipt, current=current, report=testing)
-        if not receipt:
-            return 0
-    else:
-        post(event["payload"], [], event["message"], receipt)
+    try:
+        if guarded:
+            _post(url, event["payload"], event["message"], receipt, current=current, report=testing)
+            if not receipt:
+                return 0
+        else:
+            post(event["payload"], [], event["message"], receipt)
+        return _finish_attempt(event, receipt, delay, session, after)
+    finally:
+        # A stalled log must not delay the receipt, nor a failed save hide the attempt.
+        if line := receipt.get("diversion"):
+            diverted(line)
+
+
+def _finish_attempt(event, receipt, delay, session, after):
     event["status"] = receipt["status"]
     paged_at = time.time() if event["status"] == "delivered" else None
     event["receipt"] = {k: receipt[k] for k in ("message_id", "webhook") if k in receipt}
