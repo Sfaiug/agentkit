@@ -298,6 +298,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                 require_project_contract(repo)
         else:
             repo = run_repo(receipt, task_path, meta, inherit_cwd=False)  # no preflight settled it: skipped, or its read failed
+        bind_policy(run_dir, receipt, repo)
         scratch = repo is None
         raw_rounds = opts["--rounds"] or meta.get("rounds") or run_record.policy_of(receipt)["review_rounds"]
         try:
@@ -1705,8 +1706,17 @@ def launch_policy(checkout, pr=None):
         rules_tip(checkout)
     numbers = config.policy(checkout)
     if not pr and numbers["executor_lines"] == 0:
-        raise config.Error(f"executor_lines = 0: {config.EXECUTORS_OFF}")
+        raise Refused(f"executor_lines = 0: {config.EXECUTORS_OFF}")
     return numbers
+
+
+def bind_policy(run_dir, receipt, checkout, pr=None):
+    """A launch can stop after pinning its checkout but before saving its limits."""
+    if not receipt.get("policy"):
+        numbers = launch_policy(checkout, pr)
+        with run_record.record(run_dir) as state:
+            state["policy"] = numbers
+        receipt["policy"] = numbers
 
 
 def launch_refusal(meta, cmds, task_path, cfg, checkout):
@@ -1765,9 +1775,7 @@ def prepare(run_dir, opts, log, cfg=None, job_id=None, task_file=None, receipt=N
         checkout = (launch_checkout(pr=pr) if pr
                     else settle_checkout(run_dir, opts, saved)[0] if (run_dir / "task.md").is_file()
                     else None)
-        numbers = launch_policy(checkout, pr)
-        with run_record.record(run_dir) as state:
-            state["policy"] = numbers
+        bind_policy(run_dir, saved, checkout, pr)
         checked = contract_checked or (
             "scratch" not in initial and "scratch" in saved
             and _capture_matches_plan(initial, opts, task_file))
@@ -1876,6 +1884,7 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True):
         state["title"] = title
         run_record.save_state(run_dir, state)
         repo, receipt = settle_checkout(run_dir, opts, state, meta, inherit_cwd=inherit_cwd)
+        bind_policy(run_dir, receipt, repo)
         # The contract first, so that refusal comes before any other.  A read that fails refuses
         # nothing (`judge_queued`), and one that passes is recorded as checked only once every
         # check after it passes too: until then it is read again each time the run is judged in

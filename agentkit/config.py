@@ -647,7 +647,8 @@ def policy(checkout=None):
     try:
         # one read for every number: each prompt of every seat asks (`orch.rulebook_due`), and
         # no fetch can land between reads to mix two commits' numbers
-        text = gitcall.git(checkout, "show", f"{RULES_REF}:AGENTS.md", check=False)
+        text = gitcall.git(checkout, "show", f"{RULES_REF}:AGENTS.md", check=False,
+                           env=dict.fromkeys(gitcall.LOCAL_ENV))
     except Exception:
         text = ""
     return declared_policy(checkout, text)

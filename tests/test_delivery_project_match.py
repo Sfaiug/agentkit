@@ -370,6 +370,25 @@ class DeliveryProjectMatch(ProjectMatchFixture):
         with self.assertRaisesRegex(run.Refused, missing):
             run.require_project_contract(self.beta)
         set_rules(tip)
+        # A refusal before the launch saved its limits still applies at rejudgment and at startup.
+        self.clear()
+        self.write_task("changing.md", self.alpha)
+        (self.beta / "AGENTS.md").write_text("---\ntests: none\nhealth: none\nexecutor_lines: 0\n---\n")
+        self.git(self.beta, *who, "commit", "-qam", "Disable executors")
+        set_rules("HEAD")
+        with chdir(self.alpha), patch.dict(os.environ, {config.SESSION_ENV: "", "GIT_DIR": str(self.alpha / ".git")}):
+            with patch.object(run, "capture_launch", side_effect=switch_before_capture), \
+                    self.assertRaisesRegex(config.Error, "executor_lines = 0"):
+                run.main([str(changing), "--bg", "--no-merge"])
+            run_dir, = record.run_dirs()
+            self.assertEqual(resume("v1"), (2, []))
+            self.assertIn("executor_lines = 0", record.read_state(run_dir)["error"])
+            ended, began = resume(None)
+            self.assertEqual(began, [])
+            self.assertIn("executor_lines = 0", ended)
+        set_rules(tip)
+        self.assertEqual(resume("v1"), ("at work", [self.beta]))
+        self.assertEqual(record.read_state(run_dir)["policy"], config.policy(self.beta))
         # an inherited checkout is pinned even when policy or done-when fails in prepare/preflight
         inherited = saved.split("---\n", 2)[2]
         for bad_policy in (False, True):
