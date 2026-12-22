@@ -2856,7 +2856,8 @@ def rename_session(old, new, *, publish=None):
     # Only chains at the limit need shortening before adding a hop. Move every
     # shorter alias just once, straight to the new name after publication.
     _redirect_aliases(old, old, min_hops=RENAME_HOPS)
-    # under both records' locks: a field written to the old one meanwhile moves with it
+    # under both records' locks: a field written to the old one meanwhile moves with it, and who
+    # waits for either finds the seat's files moved too (`turn_end.asked_as`)
     with _record_lock(session_path(old)), _record_lock(session_path(new)), look.aside():
         selection = _strict_session_json(session_path(old))
         if target == new:
@@ -2868,9 +2869,13 @@ def rename_session(old, new, *, publish=None):
             # A legacy seat has no selection to overwrite its former pointer with.
             session_path(new).unlink(missing_ok=True)
         _write_json(session_path(old), {"renamed": new}, prepare=False)
+        _move_seat_files(old, new, target == old)
     if publish:
         publish()
     _redirect_aliases(old, new)
+
+
+def _move_seat_files(old, new, back):
     # The running orchestrator keeps reading the rulebook it was started on, its hooks keep the
     # turn's latch and its ssh shim the turn's live reach under the name it was started with,
     # and a pane still starting reads the launch file it was given.  Back to a name it had, what the
@@ -2887,7 +2892,7 @@ def rename_session(old, new, *, publish=None):
             copied = now.with_name(f"{now.name}.{os.getpid()}.tmp")
             copied.write_bytes(was.read_bytes())
             copied.replace(now)
-        elif was.exists() and (kind == "verify" or not (target == old and now.exists())):
+        elif was.exists() and (kind == "verify" or not (back and now.exists())):
             was.replace(now)
 
 
