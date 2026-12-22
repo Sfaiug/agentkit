@@ -7998,9 +7998,8 @@ def _announce_health(session, cfg, state, records, harness=None, *, look=False):
 
 
 def safety_refusal(plugin, name, queues=False):
-    """(conversation, when) of the safety refusal that seat's record ends on, or None: of its main
-    conversation, or with `queues` of the one its server takes a line on (`Harness.queues_on`).
-    OSError where a record exists and cannot be read."""
+    """(conversation, when) of the safety refusal that seat's record ends on, or None; OSError where
+    it cannot be read.  With `queues`, of the one its server takes a line on (`queues_on`)."""
     record = config.session_record(name) or {}
     cwd = record.get("cwd")
     main = plugin.queues_on(record) if queues else plugin.conversation(record, cwd)
@@ -8009,10 +8008,9 @@ def safety_refusal(plugin, name, queues=False):
 
 
 def safety_held(cfg, session, harness, state, dry_run, log):
-    """Whether that seat, stopped by its provider's safety check, is its owner's to continue, as
-    `continue_safety_pause` is off.  The owner, 21 Dec 2026, asked whether off should also stop
-    the resume ak types after such a pause: "Off stops both".  They are told once, on a latch of
-    kind `safety`, which goes once the setting is on or the record ends otherwise."""
+    """Whether that seat, stopped by its provider's safety check, is left to its owner, told on a
+    latch of kind `safety`, as `continue_safety_pause` is off.  The owner, 21 Dec 2026, asked
+    whether off should also stop the resume ak types after such a pause: "Off stops both"."""
     if session.get("legacy") or session.get("exited"):
         return False
     name, on = session["name"], False
@@ -8031,17 +8029,17 @@ def safety_held(cfg, session, harness, state, dry_run, log):
         return False
     text = (f"{name} is paused by its provider's safety check and Continue after safety pause is "
             "off; press this session's number and get it going again, or turn that on (c).")
-    if told or dry_run:
-        if not told:
-            log(f"would notify needs: {text}")
+    if told and notify.last(name):      # none where a question now settled kept it out
+        return True
+    if dry_run:
+        log(f"would notify needs: {text}")
         return True
     with state_lock():
         if name in sync_seen(state, load_state()):
             return True     # opened or renamed meanwhile: the next look tells
-        since = found[1] or time.time()
-        if notify.shaped("needs", text, session=name, event_id=f"stall:{name}:{since}") == 0:
-            state["stalls"][name] = {"kind": "safety", "since": since, "told": time.time(),
-                                     "notice": text}
+        now = time.time()       # not the refusal's: a notice taken back is never said again
+        if notify.shaped("needs", text, session=name, event_id=f"stall:{name}:{now}") == 0:
+            state["stalls"][name] = {"kind": "safety", "since": now, "told": now, "notice": text}
             _write_state(state)     # replace an older told latch before the next sync
             log(f"{name}: a safety check stopped it; asked the user")
         else:

@@ -1,5 +1,4 @@
-"""With "Continue after safety pause" off, a seat its provider's safety check stopped is left to its
-owner: they are told once, and no line of ak's goes into it from any of the places that type one."""
+"""With "Continue after safety pause" off, a seat a safety check stopped is left to its owner."""
 import unittest
 from unittest.mock import patch
 
@@ -27,16 +26,15 @@ class SafetyPauseSetting(unittest.TestCase):
         return notify.last(self.name)
 
     def test_off_it_is_left_to_its_owner_who_is_told_once(self):
-        for text in "We take extra care.", "Not shown under the cybersecurity rate limit.":
-            self.refused(text=text)
-            first = self.look()
-            self.assertIn("Continue after safety pause is off", first["text"])
-            for after, on in (watch.STALL_WAIT, False), (watch.GIVE_UP, "yes"):     # or mistyped
-                self.assertEqual(self.look(after, on), first)
-            row = watch.session_state(self.name, stalls=self.state["stalls"])
-            self.assertEqual((self.typed, self.taken.called, row["word"]), ([], False, "needs you"))
+        self.refused("Not shown under the cybersecurity rate limit.")   # no quota
+        first = self.look()
+        self.assertIn("Continue after safety pause is off", first["text"])
+        for after, on in (watch.STALL_WAIT, False), (watch.GIVE_UP, "yes"):     # or mistyped
+            self.assertEqual(self.look(after, on), first)
+        row = watch.session_state(self.name, stalls=self.state["stalls"])
+        self.assertEqual((self.typed, self.taken.called, row["word"]), ([], False, "needs you"))
 
-    def test_switched_on_it_goes_on_and_the_notice_goes(self):
+    def test_switched_on_it_goes_on_and_the_notice_goes_until_it_is_off_again(self):
         for sent, typed in ("accepted", []), ("unsent", ["/goal resume"]):
             self.taken.return_value = sent
             self.refused()
@@ -44,15 +42,19 @@ class SafetyPauseSetting(unittest.TestCase):
             self.assertIsNone(self.look(60, on=True))
             self.look(watch.STALL_WAIT, on=True)
             self.assertEqual((self.taken.called, self.typed), (True, typed))
+            self.assertIn("for an hour", self.look(watch.GIVE_UP, on=True)["text"])
+            watch.save_state(self.state)
+            self.assertIn("safety check", self.look(60)["text"])
+            self.assertEqual(watch.load_state()["stalls"][self.name].get("kind"), "safety")
 
-    def test_switched_off_after_an_hour_long_stall_it_is_told_too(self):
-        self.taken.return_value = "unsent"
+    def test_told_anew_where_its_notice_is_gone(self):
         self.refused()
-        self.look(on=True)
-        self.assertIn("for an hour", self.look(watch.GIVE_UP, on=True)["text"])
-        watch.save_state(self.state)
-        self.assertIn("safety check", self.look(60)["text"])
-        self.assertEqual(watch.load_state()["stalls"][self.name]["kind"], "safety")
+        notify.record(self.name, "needs", "Which port?")    # stands before the notice
+        for gone in notify.clear, lambda name: watch.forget(name, opening=True):
+            self.look()
+            gone(self.name)
+            self.look(60)       # passed over right after an open
+            self.assertIn("safety check", self.look(60)["text"])
 
     def test_its_notice_goes_once_its_record_ends_otherwise_and_it_is_typed_at(self):
         self.refused()
