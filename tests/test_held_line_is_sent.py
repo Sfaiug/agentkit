@@ -304,6 +304,27 @@ class HeldLineIsSent(Seats):
                 self.assertEqual((self.keys, self.pane), (["Enter"] * 2, self.base))
                 self.assertEqual(self.mark() is None, joins)
 
+    def test_recovery_left_in_the_composer_keeps_its_mark(self):
+        """After the joined Enter: not taken, the owner deleting only the job's line; or taken,
+        the owner's next draft quoting the recovery."""
+        recovery = watch.MIDTURN_LINE
+        for at, (draft, left) in enumerate(((recovery, True), (f"{recovery} {OWNER}", True),
+                                            (f'Why did the prompt say "{recovery}"?', False))):
+            with self.subTest(draft=draft):
+                _, texts = self.held_with_recovery(f"left-{at}", "recovery")
+                mark = self.mark()
+                self.draw(texts[1])
+                self.finish(2, *texts, enter=lambda: self.draw(draft))
+                self.assertEqual((self.keys, self.mark()), (["Enter"], mark if left else None))
+                if draft == recovery:
+                    self.finish()
+                    self.assertEqual((self.keys, self.pane), (["Enter"] * 2, self.base))
+                    self.assertIsNone(self.mark())
+                self.pane = self.base       # the owner clears their draft
+                if not left:
+                    self.recover()
+                    self.assertEqual(self.typed, texts)
+
     def test_recovery_mark_kept(self):
         line, _ = self.held_with_recovery("probe")
         self.draw(line)
@@ -317,15 +338,6 @@ class HeldLineIsSent(Seats):
             self.assertEqual((self.keys, self.mark()), (["Enter"], mark))
             self.finish()
             self.assertEqual((self.keys, self.mark()), (["Enter"] * 2, None))
-
-        with self.subTest("the Enter is not taken and the owner deletes only the job's line"):
-            line, texts = self.held_with_recovery("deleted", "recovery")
-            mark = self.mark()
-            self.draw(line)
-            self.finish(last, *texts, enter=lambda: self.draw(watch.MIDTURN_LINE))
-            self.assertEqual((self.keys, self.mark()), (["Enter"], mark))
-            self.finish()
-            self.assertEqual((self.keys, self.pane, self.mark()), (["Enter"] * 2, self.base, None))
 
         with self.subTest("the job's own line quotes the recovery"):
             line, _ = self.held_with_recovery("quote", told=watch.MIDTURN_LINE + " ")

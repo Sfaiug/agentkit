@@ -5184,8 +5184,9 @@ def _holds_text(pane, text):
     return needle in re.sub(r"\s+", "", "\n".join(region[at:]))
 
 
-def _pane_sent(session, harness, pane, text):
-    """The typed line left the composer, or a dialog took over the screen."""
+def _pane_sent(session, harness, pane, text, lines):
+    """The typed line left the composer, and so did `lines`, all it held as its Enter went, or a
+    dialog took over the screen."""
     state = (_decided_state(session["name"], harness, pane)
              if harness is not None else None)
     if state == "asking":
@@ -5196,11 +5197,14 @@ def _pane_sent(session, harness, pane, text):
     # scrolled top rule shows only the line's last rows
     rows = _composer_rows(harness, pane) if harness is not None else None
     if rows is not None:
-        chrome, whole, raws = screen(harness), re.sub(r"\s+", "", text), _content_rows(pane)
+        chrome, raws = screen(harness), _content_rows(pane)
+        held, whole, *group = (re.sub(r"\s+", "", part) for part in ("".join(rows), text, *lines))
         at, _ = ruled_composer(chrome, raws[-PANE_LINES:])
         shown = at is not None and _scrolled_top(chrome, raws[-PANE_LINES:][at])
-        return (whole not in re.sub(r"\s+", "", "".join(rows))
-                and not (shown and _shows_end(rows, whole)))
+        # the composer held nothing else, so a joined line not taken still begins it, whatever the
+        # owner deleted before it or typed after; further in, it is a new draft quoting the line
+        return whole not in held and not any(
+            held.startswith(line) or shown and _shows_end(rows, line) for line in group)
     return not _holds_text(pane, text)
 
 
@@ -5230,12 +5234,11 @@ def _wait_alone(alone, held, text, log):
     return False
 
 
-def _wait_sent(session, harness, lines):
-    """Poll the pane for SENT_WAIT; True where every line an Enter went on left the composer in
-    time: one still there was not taken, whatever became of those beside it."""
+def _wait_sent(session, harness, text, lines):
+    """Poll the pane for SENT_WAIT; True where the typed line, and those its Enter went on with
+    it, left its composer in time."""
     for _ in range(int(SENT_WAIT / SENT_POLL)):
-        pane = pane_text(session)
-        if all(_pane_sent(session, harness, pane, line) for line in lines):
+        if _pane_sent(session, harness, pane_text(session), text, lines):
             return True
         time.sleep(SENT_POLL)
     return False
@@ -5466,7 +5469,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
                 or not _send_enter(seat, log)):
             return False
         entered(lines)
-    if _wait_sent(seat, harness, lines):
+    if _wait_sent(seat, harness, text, lines):
         return True
     with guard() as held:
         if (veto(held if held is not None else name)
@@ -5475,7 +5478,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
         if not _send_enter(seat, log):
             return False
         entered(lines)
-    if _wait_sent(seat, harness, lines):
+    if _wait_sent(seat, harness, text, lines):
         return True
     log(f"WARN {name}: typed text sits unsent in its composer: {_shown(text)}")
     return False
