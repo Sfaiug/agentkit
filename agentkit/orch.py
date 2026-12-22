@@ -1261,15 +1261,15 @@ def tmux_option(target, option, text, socket=None):
     return answer
 
 
-def tmux_options(told, then=(), socket=None):
-    """Set options on tmux, then run the command lists `then`, in as few calls as its message
+def tmux_options(told, before=(), socket=None):
+    """Run the command lists `before` on tmux, then set options, in as few calls as its message
     takes (`tmux_lists`).  `told` is what to set in the order it is said, each (first,
     options) of (target, option, text): the options are one command list, which tmux runs
     whole.  A list longer than a message is asked by itself where it stands, and where tmux
     refuses it `first` and then its options are told alone, to the first tmux refuses, a long
     text in pieces (`tmux_option`): what tmux would refuse only for its length is set all the
-    same.  The answer is `tmux_lists`' for what went with `then`."""
-    fitting = []
+    same.  The answer is `tmux_lists`' for what it sent last."""
+    fitting = [*before]
     for first, options in told:
         words = [word for option in options for word in (";", *tmux_set(*option))][1:]
         if tmux_size([words]) <= TMUX_MESSAGE:
@@ -1281,7 +1281,7 @@ def tmux_options(told, then=(), socket=None):
             for option in (*first, *options):
                 if tmux_option(*option, socket=socket)[0] != 0:
                     break
-    return tmux_lists([*fitting, *then], socket=socket)
+    return tmux_lists(fitting, socket=socket)
 
 
 def tmux_lists(lists, socket=None):

@@ -43,7 +43,7 @@ class BarInOneCall(Sandbox):
     def test_a_seat_opened_among_thirty_waits_on_one_listing_and_one_write(self):
         self.seats = ["acme", *(f"seat-{n}" for n in range(29))]
         statusbar.dress("acme", "opus")
-        self.assertEqual([args[0] for args in self.calls], ["list-sessions", "set-option"])
+        self.assertEqual([args[0] for args in self.calls], ["list-sessions", "bind-key"])
         # every seat's bar counts the new one again, and its own bar is whole, in that write
         told = {command[2] for command in commands(self.calls[-1])
                 if command[0] == "set-option" and command[3] == statusbar.NEED}
@@ -53,7 +53,7 @@ class BarInOneCall(Sandbox):
     def test_a_changed_word_tells_thirty_bars_in_one_write(self):
         self.seats = [f"seat-{n}" for n in range(30)]
         statusbar.retell({"name": "seat-0", "legacy": False})
-        self.assertEqual([args[0] for args in self.calls], ["list-sessions", "set-option"])
+        self.assertEqual([args[0] for args in self.calls], ["list-sessions", "bind-key"])
 
 
 class LongQuestion(Sandbox):

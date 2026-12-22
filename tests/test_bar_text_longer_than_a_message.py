@@ -64,7 +64,7 @@ class LongerThanAMessage(Sandbox):
         self.calls.clear()
         statusbar._write("acme", "opus", word="needs you",
                          versions=[question] * len(statusbar.WHYS))
-        self.assertEqual([args for args in self.calls if args[0] == "set-option"], [])
+        self.assertEqual([args for args in self.calls if "set-option" in args], [])
 
     def test_a_question_a_call_carries_is_told_as_it_was_before(self):
         # longer than what several lists are packed into, shorter than tmux's own limit

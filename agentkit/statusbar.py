@@ -338,7 +338,7 @@ def _own(own, listed):
 
 def _tell(only=None, own=()):
     """Write line one's right end on that seat's bar, or on every seat's, then the caller's
-    `own` options, each (target, option, text), and bind the arrow keys it names and its click:
+    `own` options, each (target, option, text), after binding the arrow keys it names and its click:
     one tmux call however many seats there are, where a call per seat made every start and every
     changed word wait on each open seat.
 
@@ -349,7 +349,7 @@ def _tell(only=None, own=()):
     One lock across every bar's reading and writing: the seat words are read under it and
     written before it is let go, so whoever writes last has read last, and an older reading
     never lands on a bar after a newer word.  Keys and click are bound with every write, so a
-    server that was up before they came gets them with the first bar that draws them.
+    server that was up before they came has them before the first bar that draws them.
 
     What tmux refuses for its length is told again in pieces (`orch.tmux_options`), so a bar
     does not keep what was said before because what is said now is longer than a message.  Code

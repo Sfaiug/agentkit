@@ -92,9 +92,10 @@ class TwoLines(Sandbox):
         # ak's own server and this seat's own options, never the server's or another's
         for args, socket in self.calls:
             self.assertEqual(socket, "agentkit-test")
-            # beside the read of the other seats it counts, and the click on their names
-            if args != statusbar.CLICK and args[0] != "list-sessions":
-                self.assertEqual(args[:3], ("set-option", "-t", "=fix-api:"))
+            # beside the read of the other seats it counts, and the keys and click it binds
+            for command in commands(args):
+                if command[0] not in ("bind-key", "list-sessions"):
+                    self.assertEqual(command[:3], ["set-option", "-t", "=fix-api:"])
 
     def test_a1_a_theme_chosen_since_is_the_next_write_s(self):
         statusbar.dress("fix-api", "fable")
@@ -174,7 +175,7 @@ class TwoLines(Sandbox):
         self.assertEqual(self.options["status-format[1]"], statusbar.FORMATS[1])
         self.calls.clear()
         watch.announce_state(dict(self.seat, legacy=True), cfg=self.cfg)
-        self.assertEqual([args for args, _ in self.calls if args[0] == "set-option"], [])
+        self.assertEqual([args for args, _ in self.calls if "set-option" in args], [])
 
     def test_g_each_line_is_cut_on_the_client_drawing_it_and_the_key_stays_whole(self):
         top, bottom = statusbar.FORMATS

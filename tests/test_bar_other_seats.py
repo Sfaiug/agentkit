@@ -30,7 +30,8 @@ from unittest.mock import patch
 
 from fixtures import akbin
 from fixtures.sandbox import Sandbox
-from agentkit import config, motion, notify, orch, statusbar, terminal, themes, update, watch
+from agentkit import (config, motion, notify, orch, seat_switch, statusbar, terminal, themes,
+                      update, watch)
 from agentkit.guard import commands
 
 IDS = {"fix-api": "$0", "orbit-proxies": "$1", "web": "$2", "zeta": "$3"}
@@ -144,14 +145,16 @@ class OtherSeats(Sandbox):
         for name in ("fix-api", "web", "zeta"):
             self.assertEqual(self.options[name][statusbar.NEED], "", name)
 
-    def test_e_every_bar_write_binds_the_click_on_a_name_and_nothing_else(self):
+    def test_e_every_bar_write_first_binds_the_keys_it_names_and_the_click_on_a_name(self):
         statusbar.dress("fix-api", "fable")
-        # on ak's own server, so one that was up before the names came gets it too
+        # on ak's own server, so one that was up before the names came gets them too, and first, as
+        # a long write takes several calls and tmux draws the bar between them
+        bound = [word for words in (*seat_switch.bindings(), statusbar.CLICK)
+                 for word in (*words, ";")]
         writes = [(args, socket) for args, socket in self.calls if args[0] != "list-sessions"]
         self.assertTrue(writes)
         for args, socket in writes:
-            self.assertEqual((args[-len(statusbar.CLICK):], socket),
-                             (statusbar.CLICK, "agentkit-test"))
+            self.assertEqual(([*args[:len(bound)]], socket), (bound, "agentkit-test"))
         self.assertEqual(statusbar.CLICK[:3], ("bind-key", "-n", "MouseDown1StatusRight"))
         self.assertEqual(statusbar.CLICK[5], f"#{{E:{statusbar.HIT}}}")   # only over the count
         self.assertEqual([line for line in orch.tmux_conf().read_text().splitlines()
@@ -169,7 +172,7 @@ class OtherSeats(Sandbox):
         def tmux(*args, **kw):
             # fix-api's own write, which read the seats before web came to need you, waits
             if (threading.current_thread().name == "older"
-                    and args[:4] == ("set-option", "-t", "=fix-api:", statusbar.TOLD_END)):
+                    and {"=fix-api:", statusbar.TOLD_END} <= {*args}):
                 paused.set()
                 go.wait(10)
             return self.tmux(*args, **kw)
