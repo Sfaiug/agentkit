@@ -5517,11 +5517,14 @@ def type_into(session, text, log, stale=lambda held: False, *, source="ak", aske
     seat goes by now, so what changed while the pane was read or the lock waited still counts.
     `asked` types it past an open question too: the line goes on with a turn it never stopped.
     """
+    def refused(held):
+        return (not asked and owner_question(notify.last(held))) or stale(held)
+
+    if _main_route(session["name"], None)[1] is not False:
+        return _offer_main(session, {"line": terminal_mod.keyed(text)}, None, refused, None) or None
     return type_checked(session, text, log, None,
                         guard=lambda: notify.session_lock(session["name"]),
-                        veto=lambda held: (not asked and owner_question(notify.last(held)))
-                        or stale(held),
-                        source=source)
+                        veto=refused, source=source)
 
 
 def title_record(name, record=None):
@@ -6365,11 +6368,13 @@ def _offer_seen(name, mark):
 def _offer_main(session, mark, receipt, stale, cfg):
     """Queue the line of that mark on the seat's main conversation: keys go to whichever chat its
     pane has open, a side chat too.  True once a turn there has it.  `receipt` keeps the mark
-    before the line goes, and is handed None where it did not."""
+    before the line goes, and is handed None where it did not; without one nothing can look for
+    the line later, so it is True unless the line cannot have gone."""
     text, kept = mark["line"], False
     try:
-        # it waits for no lock: a busy seat is tried again next pass, and holds up no other
-        with notify.session_lock(session["name"], wait=False) as held, look.aside():
+        # a line with a receipt waits for no lock: a busy seat is tried again next pass, and
+        # holds up no other.  One without is one seat's own, whose caller can hold it already.
+        with notify.session_lock(session["name"], wait=receipt is None) as held, look.aside():
             plugin, thread = _main_route(held, cfg) if held else (None, None)
             if not thread:
                 return False
@@ -6380,18 +6385,18 @@ def _offer_main(session, mark, receipt, stale, cfg):
                 nonlocal kept
                 if stale(held) or config.paused(held) or hook_may_ask(held, plugin.name):
                     return False
-                kept = receipt(mark) is not False
+                kept = receipt is None or receipt(mark) is not False
                 return kept
 
             kept_asked_first(dict(session, name=held), plugin.name)
             if plugin.queue_result(held, thread, text, mark["message_id"], allow,
                                    deadline=time.monotonic() + SENT_WAIT) == "unsent":
-                if kept:
+                if kept and receipt:
                     receipt(None)
                 return False
     except (OSError, config.Error):
         return False
-    return _wait_ready(lambda name: _offer_seen(name, mark), held)
+    return receipt is None or _wait_ready(lambda name: _offer_seen(name, mark), held)
 
 
 def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
