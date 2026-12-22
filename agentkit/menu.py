@@ -3406,13 +3406,31 @@ def resets_note(meter, now):
     return f"resets {when}" if when else ""
 
 
+def _visible_reading(prov, now):
+    """`prov` as `usage.display_reading` sees it, tolerating malformed sibling pace values."""
+    try:
+        if not isinstance(prov, dict):
+            return None
+        raw = prov.get("meters")
+        if raw is not None and not isinstance(raw, list):
+            return None
+        # Normalize pace so display_reading never fails on a malformed sibling.
+        clean = {**prov, "meters": [
+            {**m, "pace": usage._number(m.get("pace"))} if isinstance(m, dict) else m
+            for m in (raw or [])]}
+        return usage.display_reading(clean, now)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+
+
 def session_window(prov, now):
     """The 5h window this account reports that a note can be read from, or None.
 
-    The furthest along of its session meters with a numeric used% in a window that has not
-    rolled over; the week aside, this is what stops a turn first.
+    The furthest along of its visible session meters with a numeric used% in a window that has
+    not rolled over; the week aside, this is what stops a turn first.
     """
-    meters = [m for m in usage.legible(prov, now) if m.get("window_secs") == usage.SESSION_SECS]
+    view = _visible_reading(prov, now)
+    meters = [m for m in usage.legible(view, now) if m.get("window_secs") == usage.SESSION_SECS]
     return max(meters, key=lambda m: m["used"]) if meters else None
 
 
@@ -3599,19 +3617,12 @@ def _usable_window(meter):
 def reading(cfg, name, prov, now):
     """(shared week or None, why it has none (`unread`), readable meters, age) of `prov`."""
     try:
-        if not isinstance(prov, dict):
+        view = _visible_reading(prov, now)
+        if view is None:
             return None, "bad reading", [], ""
-        raw = prov.get("meters")
-        if raw is not None and not isinstance(raw, list):
-            return None, "bad reading", [], ""
-        raw = raw or []
-        # Normalize pace so display_reading never fails on a malformed sibling; prefer
-        # usable durations for the shared week while keeping other measured windows.
-        clean = {**prov, "meters": [
-            {**m, "pace": usage._number(m.get("pace"))} if isinstance(m, dict) else m
-            for m in raw]}
-        view = usage.display_reading(clean, now)
+        raw = prov.get("meters") or []
         readable = usage.readable(view, now)
+        # Prefer usable durations for the shared week while keeping other measured windows.
         usable = {**view, "meters": [m for m in view["meters"] if _usable_window(m)]}
         week = usage.shared_week(cfg, name, usable, now) or usage.shared_week(cfg, name, view, now)
         if week is not None:
