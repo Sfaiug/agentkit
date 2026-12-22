@@ -123,6 +123,12 @@ class CtrlBArrowsSwitchSeats(unittest.TestCase):
         first.keys("C-b", "Down")
         until(lambda: clients(self.home).get(mine) == "acme", "wrap first to acme")
 
+        # A second press while the first still looks for its seat steps on, and is typed nowhere.
+        first.keys("C-b", "Down", "C-b", "Down")
+        until(lambda: clients(self.home).get(mine) == "docs", "step first twice to docs")
+        first.keys("C-b", "Down")
+        until(lambda: clients(self.home).get(mine) == "acme", "wrap first to acme again")
+
         # Killing fix-api's pane leaves it exited; Down from acme skips it to docs.
         pid = int(self.home.tmux("display-message", "-p", "-t", self.fix.pane, "#{pane_pid}").out)
         os.kill(pid, signal.SIGKILL)
