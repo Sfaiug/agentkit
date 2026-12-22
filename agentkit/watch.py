@@ -5230,10 +5230,12 @@ def _wait_alone(alone, held, text, log):
     return False
 
 
-def _wait_sent(session, harness, text):
-    """Poll the pane for SENT_WAIT; True where the typed line left its composer in time."""
+def _wait_sent(session, harness, lines):
+    """Poll the pane for SENT_WAIT; True where every line an Enter went on left the composer in
+    time: one still there was not taken, whatever became of those beside it."""
     for _ in range(int(SENT_WAIT / SENT_POLL)):
-        if _pane_sent(session, harness, pane_text(session), text):
+        pane = pane_text(session)
+        if all(_pane_sent(session, harness, pane, line) for line in lines):
             return True
         time.sleep(SENT_POLL)
     return False
@@ -5398,11 +5400,11 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     between the Enter and the queue rewrite, so nothing that types through this promises
     exactly once.
 
-    Text, a KEY_GAP pause, then Enter; within SENT_WAIT the typed text has to be gone
-    from the bottom region and the whole composer. A working seat can still hold unsent
-    text. A dialog counts as landed, never as a reason for another Enter.  Still held:
-    one more Enter and one more wait.  Still held after that, log and return False,
-    leaving the composer alone.
+    Text, a KEY_GAP pause, then Enter; within SENT_WAIT the typed text, and each line joined
+    with it, has to be gone from the bottom region and the whole composer. A working seat
+    can still hold unsent text. A dialog counts as landed, never as a reason for another
+    Enter.  Still held: one more Enter and one more wait.  Still held after that, log and
+    return False, leaving the composer alone.
     `guard` covers text, gap and first Enter, with `veto` read once before typing, so
     another sender cannot join the line and a later veto cannot strand it. Confirmation
     waits release the guard; a retry Enter checks the veto under it again. `typed` is
@@ -5464,7 +5466,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
                 or not _send_enter(seat, log)):
             return False
         entered(lines)
-    if _wait_sent(seat, harness, text):
+    if _wait_sent(seat, harness, lines):
         return True
     with guard() as held:
         if (veto(held if held is not None else name)
@@ -5473,7 +5475,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
         if not _send_enter(seat, log):
             return False
         entered(lines)
-    if _wait_sent(seat, harness, text):
+    if _wait_sent(seat, harness, lines):
         return True
     log(f"WARN {name}: typed text sits unsent in its composer: {_shown(text)}")
     return False

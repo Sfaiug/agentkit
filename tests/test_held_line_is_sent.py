@@ -318,6 +318,15 @@ class HeldLineIsSent(Seats):
             self.finish()
             self.assertEqual((self.keys, self.mark()), (["Enter"] * 2, None))
 
+        with self.subTest("the Enter is not taken and the owner deletes only the job's line"):
+            line, texts = self.held_with_recovery("deleted", "recovery")
+            mark = self.mark()
+            self.draw(line)
+            self.finish(last, *texts, enter=lambda: self.draw(watch.MIDTURN_LINE))
+            self.assertEqual((self.keys, self.mark()), (["Enter"], mark))
+            self.finish()
+            self.assertEqual((self.keys, self.pane, self.mark()), (["Enter"] * 2, self.base, None))
+
         with self.subTest("the job's own line quotes the recovery"):
             line, _ = self.held_with_recovery("quote", told=watch.MIDTURN_LINE + " ")
             mark = self.mark()
