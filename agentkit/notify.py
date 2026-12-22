@@ -2192,8 +2192,10 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
             # a done covers the seat's verified work now
             completion = _completion(name) if word == "done" else None
             # A needs you whose question still stands keeps its episode through a turn a run's
-            # result opens: the same question, asked again at that turn's stop, is no news.
-            kept = card.get("word") == "needs you" and word == "working" and asked is not None
+            # result opens, paused or not: the same question, asked again at that turn's stop, is
+            # no news.
+            kept = (card.get("word") == "needs you" and word in ("working", "paused")
+                    and asked is not None)
             if (poll and not kept and card.get("word") == "needs you"
                     and word not in ("needs you", "done")
                     and not watch.seat_closed_by_owner(name)):

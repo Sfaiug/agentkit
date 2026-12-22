@@ -466,7 +466,7 @@ class V5oMenu(Sandbox):
         # The table is the single source, and it holds the whole vocabulary: every
         # word resolves through state_text and state_colour to its entry.
         self.assertEqual(list(terminal.STATES),
-                         ["working", "needs you", "done", "idle", "out of usage"])
+                         ["working", "needs you", "done", "idle", "out of usage", "paused"])
         for word, (mark, colour) in terminal.STATES.items():
             self.assertTrue(mark)
             self.assertIn(colour, ("attention", "good", "accent", "dim", "spent"))
