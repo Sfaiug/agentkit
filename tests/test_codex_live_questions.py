@@ -1735,6 +1735,63 @@ class CodexLiveQuestions(Sandbox):
         self.assertTrue(saw_write)
         self.assertNotIn("delivered_question_ids", notify._card_read(SEAT))
 
+    def test_terminal_distinct(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(watch.time, "time", side_effect=lambda: self.now))
+        ids = [codex.question_id("call_once", i) for i in range(2)]
+        other = codex.question_id("call_other", 0)
+
+        def ask(turn, qids=ids):
+            self.now += 2
+            native = ["acme", turn]
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": native})
+            self.assertTrue(watch.keep_questions(
+                SEAT, [(f"{turn} size {i}?", qid) for i, qid in enumerate(qids)], (native, False)))
+
+        def alert(pane="queued", *, toasts, posts, status=None):
+            self.assertEqual([self.looked(pane)[0] for _ in "ab"], ["needs you"] * 2)
+            self.assertEqual((notify.terminal_notice.call_count, len(self.posts)), (toasts, posts))
+            if status is not None:
+                self.assertEqual(self.card_event()["status"], status)
+
+        # Same identified queue after a gap with webhook pending sends one toast and retries Discord.
+        notify.terminal_notice.return_value, self.status = True, "pending"
+        ask("first"), alert(toasts=1, posts=1, status="pending")
+        self.assertEqual((self.looked("worked-on")[0], "terminal_queue" in notify._card_read(SEAT),
+                          "delivered_question_ids" in notify._card_read(SEAT)), ("working", True, False))
+        self.status = "delivered"
+        alert(toasts=1, posts=2, status="delivered")
+        self.assertTrue(notify.answered(SEAT, self.now + 1, replies=ids))
+        self.assertEqual((self.looked("worked-on")[0], "terminal_queue" in notify._card_read(SEAT)), ("working", False))
+
+        # Failed terminal write does not suppress a later toast; explicit wait=0 still toasts.
+        ask("retry_toast")
+        notify.terminal_notice.return_value, self.status = False, "pending"
+        alert(toasts=2, posts=3)
+        self.assertNotIn("terminal_queue", notify._card_read(SEAT))
+        self.looked("worked-on")
+        notify.terminal_notice.return_value = True
+        alert(toasts=3, posts=4)
+        self.looked("worked-on")
+        self.assertEqual((self.looked("queued", wait=0)[0], notify.terminal_notice.call_count, len(self.posts)),
+                         ("needs you", 4, 5))
+        self.looked("worked-on")
+        self.status = "delivered"
+        alert(toasts=4, posts=6)
+
+        # Fresh turn reusing the same ids and a newly kept different question both alert again.
+        self.assertTrue(notify.answered(SEAT, self.now + 1, replies=ids))
+        self.looked("worked-on")
+        self.status = "pending"
+        ask("fresh_a"), alert(toasts=5, posts=7)
+        self.assertTrue(notify.answered(SEAT, self.now + 1, replies=ids))
+        ask("fresh_b"), alert(toasts=6, posts=8)
+        self.looked("worked-on")
+        self.assertTrue(notify.answered(SEAT, self.now + 1, replies=ids))
+        ask("other", [other])
+        self.status = "delivered"
+        alert("counting", toasts=7, posts=9)
+
 
 if __name__ == "__main__":
     unittest.main()
