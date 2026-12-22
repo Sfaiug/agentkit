@@ -136,7 +136,9 @@ class SubscriptionsPage(unittest.TestCase):
                          ["default", "two"])
 
     def test_a_subscription_just_added_comes_back_pointed_at_with_its_login(self):
-        self.fakes["claude"].answer("login-end", '{"email": "new@acme.test", "ends": null}')
+        for account, owner in (("default", "owner"), ("two", "two"), (None, "new")):
+            self.fakes["claude"].answer("login-end", json.dumps({"email": f"{owner}@acme.test"}),
+                                        account=account)
         self.term.keys("Down", "Down", "Down")
         self.term.wait(PAGE_KEYS.format("open"))           # on `+ add a subscription`
         self.term.keys("Enter")

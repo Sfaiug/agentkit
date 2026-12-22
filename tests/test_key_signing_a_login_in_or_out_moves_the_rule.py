@@ -56,7 +56,8 @@ class SigningALoginInOrOutMovesTheRule(unittest.TestCase):
         script = self.home.root / "adapters/claude.sh"
         shebang, rest = script.read_text().split("\n", 1)
         new = script.with_suffix(".new")      # swapped whole: a verb run meanwhile reads all of it
-        new.write_text(f'{shebang}\n[ "$1" != {verb} ] || cat {shlex.quote(str(held))} '
+        new.write_text(f'{shebang}\n[ "$1" != {verb} ] || [ -z "$AGENTKIT_ACCOUNT" ] || '
+                       f'cat {shlex.quote(str(held))} '
                        f'>/dev/null\n{rest}')
         new.chmod(0o755)
         new.replace(script)

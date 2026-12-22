@@ -178,8 +178,9 @@ class AddOpenCodeProvider(unittest.TestCase):
         self.assertEqual((len(accounts), accounts[0]), (2, "default"))
         second = accounts[1]
         self.assertTrue(second and second != "default", accounts)
-        self.assertEqual(verbs(screen)[before_verbs:before_verbs + 2],
-                         [f"opencode login mimo {second}", f"opencode auth mimo {second}"])
+        self.assertEqual(verbs(screen)[before_verbs:before_verbs + 3],
+                         ["opencode login-end mimo", f"opencode login mimo {second}",
+                          f"opencode auth mimo {second}"])
         said = screen.text()[mark:]
         login = said.index("<opencode login on the terminal>")
         self.assertLess(said.index(GIVE), login)

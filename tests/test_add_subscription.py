@@ -97,13 +97,10 @@ class AddSubscription(unittest.TestCase):
         self.assertEqual(offered[0], "› Claude II")        # before the providers not added
         mark = len(screen.text())
         screen.press(ENTER, lambda lines: title(lines) == PAGE)
-        # its login, then whether it has that login now, then whose login it is, asked for the
-        # line its row opens
-        [(harness, verb, account), probed, asked] = [line.split() for line in
-                                                     (home / "verbs.log").read_text().splitlines()]
-        self.assertEqual((harness, verb, probed, asked),
-                         ("claude", "login", ["claude", "auth", account],
-                          ["claude", "login-end", account]))
+        account = screen.saved()["providers"]["anthropic"]["accounts"][-1]
+        self.assertEqual((home / "verbs.log").read_text().splitlines(), [
+            "claude login-end ", f"claude login {account}", f"claude auth {account}",
+            "claude login-end ", f"claude login-end {account}"])
         said = screen.text()[mark:]
         self.assertLess(said.index("\x1b[?1049l"), said.index("<claude login on the terminal>"))
         self.assertEqual(screen.saved()["providers"]["anthropic"],
@@ -137,9 +134,9 @@ class AddSubscription(unittest.TestCase):
         lines = screen.press(ENTER, lambda lines: title(lines) == PAGE)   # read, then back
         self.assertIn("Codex login did not finish; ChatGPT II is not added", lines[-3])
         self.assertEqual(screen.path.read_bytes(), before)
-        # its login, then what it left for that account forgotten
-        [(harness, verb, account), forgot] = [line.split() for line in
-                                              (home / "verbs.log").read_text().splitlines()]
+        check, (harness, verb, account), forgot = [
+            line.split() for line in (home / "verbs.log").read_text().splitlines()]
+        self.assertEqual(check, ["codex", "login-end"])
         self.assertEqual((harness, verb, forgot), ("codex", "login", ["codex", "forget", account]))
         back(screen)
         screen.leave()
