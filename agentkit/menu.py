@@ -141,7 +141,7 @@ from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 
 from . import command_help, config, gitcall, handback, history, ledger, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
-from . import carried, done_check, effort_row, live_sync, logins, look, machines, money, open_runs, parsed
+from . import apply_panel, carried, done_check, effort_row, live_sync, logins, look, machines, money, open_runs, parsed
 from . import popup_swap, pty_relay, record, releases, role_choices, session_rosters, size_table, standby, takers, warm
 from .harness import load as harness_plugin
 
@@ -2319,6 +2319,19 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
              + [info["name"] for info in project["seats"]]]
     if past_offered(found):
         keys = keys.replace("c config", "p past   c config", 1)
+    # one reading of the wall clock, cached meters and logins for the whole draw, so the grid
+    # the screen is laid out around, its news, the new row's state and every frame of a gliding
+    # meter are of those cells, and a click signs in what was drawn amber
+    now = time.time()
+    providers = staffing._cached_providers()
+    rows = usage_rows(cfg, providers=providers)
+    # The row `n` makes says where its orchestrator has no usage left.  The owner picked on 17 Dec
+    # 2026: "A new session opens on your marked orchestrator even when it is used up, with a
+    # warning … and you switch if you want to."
+    fresh = next((info for info in infos if "born" in info), None)
+    newrow = fresh and fresh["born"]
+    if newrow:
+        fresh["count"] = "out of usage" if none_left(cfg, newrow, providers, now) else "new"
     # Seat columns are sized once per draw from every row on screen, so the
     # sentence column starts at the same column under every project.
     widths = v5o_column_widths([seat for project in ordered
@@ -2327,7 +2340,6 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     indent = " " * (2 + widths["num"] + 2)     # under the name
     # why Enter on the new row makes nothing, or made nothing last (`start_born`): amber, its
     # card, budgeted with the keys as `x`'s question is, so no row's lines push it off
-    newrow = next((info["born"] for info in infos if "born" in info), None)
     warned = newrow and (born_refusal(newrow) or newrow.get("said"))
     refusal = warned if isinstance(warned, orch.RoleRefusal) else None
     if refusal is not None:
@@ -2335,11 +2347,6 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     asking, card = ask or ((BORN, [indent + terminal.styled(line, "amber") for line in
                                    terminal.wrap(warned, said_room)]) if warned else (None, ()))
     asked = list(card) if asking in words else []
-    # one reading of the wall clock, cached meters and logins for the whole draw, so the grid
-    # the screen is laid out around, its news and every frame of a gliding meter are of those
-    # cells, and a click signs in what was drawn amber
-    now = time.time()
-    rows = usage_rows(cfg)
     ending = login_notes(rows, now)
     cells = usage_cells(cfg, now, rows=rows)
     meters_full = usage_lines(cfg, layout, rows=rows, ending=ending, cells=cells)
@@ -3421,12 +3428,13 @@ def _note_styled(part):
     return terminal.styled(part, "dim")
 
 
-def usage_rows(cfg):
+def usage_rows(cfg, providers=None):
     """Each usage row `usage_lines` draws, in its order: the provider, the row's label, the
     reading it is drawn from, out of the cached meters, and its account, None for the
     provider's single row.  A provider whose table says `mode = "free"` is no subscription
-    and has no row; the rest run in the order config.toml names them."""
-    providers = staffing._cached_providers()
+    and has no row; the rest run in the order config.toml names them.  `providers` is the cached
+    meters already in hand, read here when they are not handed in."""
+    providers = staffing._cached_providers() if providers is None else providers
     rows = []
     for name in cfg["providers"]:
         if cfg["providers"][name].get("mode") == "free":
@@ -3435,6 +3443,24 @@ def usage_rows(cfg):
             rows.append((name, config.account_label(cfg, name, account),
                          usage.account_reading(providers.get(name), account), account))
     return rows
+
+
+def none_left(cfg, born, providers, now):
+    """Whether no login has usage left for the new row's orchestrator, by `providers`, the cached
+    meters: each holds a refusal in force that parks it (usage.parked_until), or a full meter
+    gating it and no credits (usage.spent_meter).  A login that cannot be read is not known to be
+    spent.  The logins are those `cfg` lists now, as the grid draws them; the model is the row's
+    own (`born["cfg"]`), as Enter starts it, whatever Models runs since."""
+    opened, model = born["cfg"], born["selected"]["orchestrator"]
+    provider = config.model(opened, model)["provider"]
+    logins = config.accounts(cfg if provider in cfg["providers"] else opened, provider)
+    try:
+        return all(usage.parked_until(opened, model, login, now) is not None or usage.spent_meter(
+                       opened, model, {provider: {**login, "meters": usage.legible(login, now)}})
+                   for login in (usage.account_reading(providers.get(provider), account)
+                                 for account in logins or [None]))
+    except (AttributeError, KeyError, TypeError, ValueError):     # as `reading` takes a bad one
+        return False
 
 
 def subscription(row):
@@ -7994,22 +8020,8 @@ def apply_defaults(cfg, back, clock=None):
     the order the seats are listed, a reason no seat holds said alone."""
     from . import audit, watch     # both import this module
 
-    def seat_token(record):
-        """What a seat keeps through a rename, and one made later under its name never has."""
-        created = record.get("created")
-        return (record.get("cwd"), record.get("session_title")) if created is None else created
-
-    def named(name, records):
-        """What the seat `name` goes by in `records`: only a rename's pointer is followed, as a
-        tmux session of no record may have any name, and none left since they were read."""
-        return name if name in records else config.session_aliases().get(name, name)
-
-    def same(pairs, records):
-        return [(now, records[now]) for name, was in pairs
-                if (now := named(name, records)) in records
-                and seat_token(records[now]) == seat_token(was)]
-
     listed, closed, labels = None, {}, None
+    selection = apply_panel.SessionSelection()
 
     def read_live(enter=False):
         """Read records after the listing to follow a seat renamed between the two."""
@@ -8039,8 +8051,9 @@ def apply_defaults(cfg, back, clock=None):
             closed = {s["name"]: s.get("closed") for s in orch.listing(reconcile=False)}
             before, records = records, config.session_records()
             listed = (cfg, records, stopped, missing) if before.keys() == records.keys() else None
-        names = dict.fromkeys(named(name, records) for name in closed if not closed[name])
-        names.pop(named(audit.NAME, records), None)
+        name_of = selection.namer(records)
+        names = dict.fromkeys(name_of(name) for name in closed if not closed[name])
+        names.pop(name_of(audit.NAME), None)
         return {name: {k: v for k, v in records[name].items() if k != "seen"}
                 for name in names if name in records and not closed.get(name)}, records
 
@@ -8052,17 +8065,12 @@ def apply_defaults(cfg, back, clock=None):
     def sessions(names):
         return f"{len(names)} session{'s' * (len(names) != 1)}"
 
-    # Start with every session ticked. Keep exclusions by seat so a rename carries them
-    # along and a new seat that takes an old name starts ticked.
-    kept, destinations = {}, {}
+    destinations = {}
     previous, question, moves = None, None, {}
 
     def ask(enter):
         nonlocal previous, question, moves
-        ticked = [(name, record) for name, record in seats.items() if name not in kept]
-        if enter:
-            live, _ = read_live(enter=True)
-            ticked = same(ticked, live)
+        ticked = selection.selected(read_live(enter=True)[0] if enter else None)
         # switch_lines asks tmux about every moving seat.  Enter always checks again.
         if not enter and previous == (cfg, ticked):
             return question
@@ -8106,11 +8114,9 @@ def apply_defaults(cfg, back, clock=None):
             seats, records = read_live()
             if not seats:
                 return {"no session to apply them to": []}
-            kept = dict(same(kept.items(), records))
-            if here[0] == "session":
-                here = ("session", named(here[1], records))
+            here = selection.refresh(seats, records, here=here)
             body, places, targets = session_rosters.render(
-                cfg, seats, seats.keys() - kept.keys(), labels=labels, at=None if terminal.away() else here)
+                cfg, seats, selection.checked, labels=labels, at=None if terminal.away() else here)
             if here not in targets:
                 here = targets[0]
                 continue
@@ -8140,19 +8146,7 @@ def apply_defaults(cfg, back, clock=None):
             if act in ("left", "right"):
                 here = session_rosters.adjacent(places, here, 1 if act == "right" else -1)
             elif act == "space":
-                if here[0] == "all":
-                    names = seats
-                elif here[0] == "session":
-                    names = [here[1]]
-                else:
-                    names = session_rosters.members(targets, here[1])
-                if here[0] == "only":
-                    kept = {n: seats[n] for n in seats if n not in names}
-                elif kept.keys().isdisjoint(names):
-                    kept.update((n, seats[n]) for n in names)
-                else:
-                    for n in names:
-                        kept.pop(n, None)
+                selection.mark(here, targets)
 
     defaults, (lead, effort) = cfg["defaults"], leads()
     runs = [lead, *defaults["workers"], *defaults.get("reviewers", defaults["workers"])]

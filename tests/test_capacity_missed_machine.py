@@ -46,6 +46,23 @@ class MissedMachine(Sandbox):
         self.places(["peer", "acme"])
         self.assertEqual(helper._takers("turns"), ["acme"])
 
+    def test_bad_history_does_not_hide_a_recovery(self):
+        path = config.STATE / "machines.json"
+        path.write_text(json.dumps({
+            machines.HERE: {"checks": None},
+            "peer": {"checks": [[], [80, True], ["old", True], [90, 0], [91.5, False]]},
+            "acme": {"checks": [[99, False]], "said": {"lid_closed": 1}},
+            "gone": {"checks": [None, [100 - machines.KEPT, True]]},
+        }))
+        self.tick(ANSWER)
+        record = json.loads(path.read_text())
+        self.assertEqual(record[machines.HERE]["checks"], [[100, True]])
+        self.assertEqual(record["peer"]["checks"], [[80, True], [91.5, False], [100, True]])
+        self.assertEqual(record["acme"]["checks"], [[99, False], [100, True]])
+        self.assertEqual(record["acme"]["said"]["at"], 100)
+        self.assertNotIn("gone", record)
+        self.assertEqual(machines.helpers(), ["peer", "acme"])
+
     def test_direct_probes_resume_when_the_next_tick_could_have_finished(self):
         self.tick(None)
         self.clock.return_value += 180 + machines.TIMEOUT - 0.5

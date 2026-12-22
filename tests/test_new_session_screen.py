@@ -7,9 +7,10 @@ it was handed.  The dry run keeps all of those real, the tmux listing and the us
 too, over a usage cache every provider was asked for just now; only the launch, the harness's
 command and whether its program is installed are faked.  No real tmux or adapter is asked anything -- a `tmux` on PATH
 writes down each call, and the adapters are an empty directory -- and nothing starts a session;
-the only process signalled is the test's own child.
+the only process signalled is the test's own child.  `NewRow` draws the row in this process.
 """
 
+import copy
 import fcntl
 import json
 import os
@@ -25,11 +26,13 @@ import threading
 import time
 import tomllib
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from fixtures.sandbox import Sandbox
 from tests.fixtures.draws import draws
-from agentkit import config, terminal
+from agentkit import config, menu, staffing, terminal, worker
 
 SHIPPED = tomllib.loads((REPO / "config.default.toml").read_text())
 CHILD = r"""
@@ -104,9 +107,7 @@ class Screen:
             now, state = time.time(), self.home / ".agentkit" / "state"
             for name in EVERYTHING_SPENT:
                 (state / f"{name}-probe.lock").write_text(repr(now))
-            (state / "usage.json").write_text(json.dumps({"fetched_at": now, "providers": {
-                name: {"meters": [], **(providers or {}).get(name, {}), "resets": 0}
-                for name in EVERYTHING_SPENT}}))
+            self.meters(providers or {})
         self.master, self.slave = os.openpty()
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         env = {key: value for key, value in os.environ.items()
@@ -124,6 +125,14 @@ class Screen:
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
         case.addCleanup(self.close)
+
+    def meters(self, providers):
+        """The usage cache as read just now: `providers`' readings, no meters for the rest."""
+        cache = self.home / ".agentkit" / "state" / "usage.json"
+        cache.with_suffix(".new").write_text(json.dumps({"fetched_at": time.time(), "providers": {
+            name: {"meters": [], **providers.get(name, {}), "resets": 0}
+            for name in EVERYTHING_SPENT}}))
+        cache.with_suffix(".new").replace(cache)
 
     def _read(self):
         while True:
@@ -371,6 +380,97 @@ class NewSessionScreen(unittest.TestCase):
         self.assertEqual([call for call in calls if "list-sessions" not in call.split()], [])
         self.assertIn("would start new: opus, workers opus astra", screen.text())
         self.assertNotIn("Traceback", screen.text())
+
+    def test_the_new_row_reads_out_of_usage_as_the_meters_over_it_do(self):
+        # its probe held: a read in the background would write over the meters put here
+        with patch(__name__ + ".CHILD", CHILD.replace(
+                "sys.exit(", "menu.Live.probe = lambda self, now=None: False\nsys.exit(")):
+            screen = Screen(self, providers=SPENT, dry_run=True, cols=40)
+        screen.menu()
+        screen.send(b"n")
+        self.assertRegex(highlighted(screen.born()), full("opus") + ".*  ○ out of usage *$")
+        for used, state in ((40, "  new"), (100, "  ○ out of usage")):
+            mark = len(screen.text())
+            screen.meters({"anthropic": {"meters": [{"name": "weekly_all", "used": used}]}})
+            screen.send(b"x")             # typed into its name, so it is drawn again
+            screen.drawn("tab models", lambda lines: highlighted(lines).rstrip().endswith(state), mark)
+        screen.start()
+        screen.saw("would start xx: opus")
+        screen.leave()
+
+
+def week(used, **extra):
+    """A login's reading: its shared week `used`% spent, with whatever else it holds."""
+    return {"meters": [{"name": "weekly_all", "used": used, "resets_at": 20000}], **extra}
+
+
+class NewRow(Sandbox):
+    """The row `n` makes, drawn at 10000 seconds (`Sandbox`) off the readings handed in."""
+
+    def setUp(self):
+        super().setUp()
+        for patched in (patch.dict(os.environ, {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}),
+                        patch.object(config, "harness_present", return_value=True),
+                        patch.object(worker, "auth_ok", side_effect=AssertionError("asked"))):
+            self.stack.enter_context(patched)
+        self.born = {"cfg": copy.deepcopy(self.cfg), "typed": "", "name": "fives",
+                     "taken": {"fix-api"}, "providers": {},
+                     "selected": {"orchestrator": "opus", "workers": ["opus"], "reviewers": ["astra"]}}
+
+    def reads(self, spent, reading):
+        with patch.object(staffing, "_cached_providers", return_value={"anthropic": reading}), \
+                patch.multiple(terminal, width=lambda: 100, height=lambda: 40), \
+                patch.object(terminal, "written") as written:
+            menu.draw(self.cfg, [], menu.BORN_KEYS, cursor=menu.BORN, drawn={}, look=False,
+                      groups=menu.born_groups(([], [], 0, {}), self.born))
+        lines = [terminal.ANSI.sub("", line).rstrip() for line in written.call_args.args[0]]
+        self.assertRegex(highlighted(lines), "  ○ out of usage$" if spent else "  new$")
+
+    def test_it_is_out_of_usage_where_each_login_is_known_to_be(self):
+        cap = {"name": "weekly_scoped", "scope": "Fable", "used": 100, "resets_at": 20000}
+        capped = {"meters": [*week(40)["meters"], cap]}
+        both = ["default", "second"]
+        for what, spent, reading, logins in (
+                ("spent", True, week(100), None),
+                ("no reset known", True, {"meters": [{"name": "weekly_all", "used": 100}]}, None),
+                ("its window over", False,
+                 {"meters": [{"name": "weekly_all", "used": 100, "resets_at": 9999}]}, None),
+                ("credits left", False, week(100, credits=5), None),
+                ("refused", True, week(40, exhausted_until=20000), None),
+                ("refused till a moment ago", False, week(40, exhausted_until=9999), None),
+                ("another model's cap", False, capped, None),
+                ("another model refused", False, {**capped, "exhausted_until": 20000,
+                 "exhausted_meters": [["weekly_scoped", "Fable"]]}, None),
+                ("never read", False, None, None),
+                ("no table", False, [week(100)], None),
+                ("no list of meters", False, {"meters": 5, "exhausted_until": 20000}, None),
+                ("both spent", True, {"accounts": dict.fromkeys(both, week(100))}, both),
+                ("one with room", False,
+                 {"accounts": {"default": week(100), "second": week(40)}}, both),
+                ("one never read", False, {"accounts": {"default": week(100)}}, both)):
+            with self.subTest(what):
+                self.cfg["providers"]["anthropic"].pop("accounts", None)
+                if logins:
+                    self.cfg["providers"]["anthropic"]["accounts"] = logins
+                self.reads(spent, reading)
+
+    def test_it_follows_config_toml_and_the_readings_while_it_is_open(self):
+        reading = {"accounts": {"default": week(100), "second": week(40)}}
+        self.reads(True, reading)
+        self.cfg["providers"]["anthropic"]["accounts"] = ["default", "second"]
+        self.reads(False, reading)
+        self.cfg["providers"]["anthropic"]["accounts"] = ["default"]
+        self.reads(True, reading)
+        del self.cfg["models"]["opus"]
+        self.reads(True, reading)
+        self.reads(True, week(40, exhausted_until=20000, exhausted_meters=[["weekly_all", None]]))
+        del self.cfg["models"]["fable"], self.cfg["providers"]["anthropic"]
+        self.reads(True, reading)          # by the login the row opened with
+        self.cfg = copy.deepcopy(self.born["cfg"])
+        for cfg in (self.cfg, self.born["cfg"]):
+            cfg["providers"]["anthropic"]["mode"] = "free"       # no cell of the grid
+        self.reads(True, {"meters": [], "exhausted_until": 20000})
+        self.reads(False, {"meters": []})
 
 
 if __name__ == "__main__":
