@@ -112,6 +112,48 @@ class ApplyLive(Sandbox):
                     for call in self.switch.call_args_list]
         self.assertEqual(switched, [("late", "claude-nova-7-1-20251202")] * 3)
 
+    def _set_in_place_default(self, orchestrator="fable", model="claude-sonnet-4-6",
+                              effort="high", **roles):
+        cfg = config.load()
+        cfg["models"]["sonnet"] = {**cfg["models"]["fable"], "model": model,
+                                   "label": "Sonnet 4.6", "effort": effort}
+        config.save(cfg, {**cfg["defaults"], "orchestrator": orchestrator, **roles})
+
+    def test_stale_enter_never_switches_in_place_to_a_new_orchestrator(self):
+        self.closed.update(("beta", "gamma"))
+        orch.switch_lines.return_value = [{"line": "/model"}]
+        self._set_in_place_default(orchestrator="fable")
+        before = config.session_records()["alpha"]
+        drawn, _, _ = self.apply(
+            (lambda: self._set_in_place_default(orchestrator="sonnet"), "enter"),
+            (None, "back"))
+        self.assertEqual(len(drawn), 2)
+        self.assertTrue(all("No session restarts." in p for p in self.prompts))
+        self.switch.assert_not_called()
+        self.assertEqual(config.session_records()["alpha"], before)
+
+    def test_enter_rechecks_in_place_destination_and_defaults_before_applying(self):
+        self.closed.update(("beta", "gamma"))
+        orch.switch_lines.return_value = [{"line": "/model"}]
+        self._set_in_place_default(orchestrator="fable")
+        drawn, _, _ = self.apply(
+            (lambda: self._set_in_place_default(orchestrator="sonnet"), "enter"),
+            (lambda: self._set_in_place_default(orchestrator="sonnet", effort="max"), "enter"),
+            (lambda: self._set_in_place_default(orchestrator="sonnet", model="claude-sonnet-4-6-2",
+                                                effort="max"), "enter"),
+            (lambda: self._set_in_place_default(orchestrator="sonnet", model="claude-sonnet-4-6-2",
+                                                effort="max", workers=["sonnet"],
+                                                reviewers=["fable"]), "enter"),
+            (self.switch.assert_not_called, "enter"))
+        self.assertEqual(len(drawn), 5)
+        self.assertTrue(all("No session restarts." in p for p in self.prompts))
+        self.switch.assert_called_once()
+        (cfg, name, target, _), kw = self.switch.call_args
+        self.assertEqual((name, target, config.worker_model(cfg, target)[1], kw["effort"]),
+                         ("alpha", "sonnet", "claude-sonnet-4-6-2", "max"))
+        updated = config.session_records()["alpha"]
+        self.assertEqual((updated["workers"], updated["reviewers"]), (["sonnet"], ["fable"]))
+
     def test_an_unticked_seat_stays_so_renamed_and_one_made_under_its_name_is_ticked(self):
         def meanwhile():
             config.rename_session("alpha", "omega")
