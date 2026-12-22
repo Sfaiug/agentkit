@@ -5530,7 +5530,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                 *[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * (continues and shown),
                 *([APPLY_KEY] if fresh else []), "esc back",
                 space="mark" if here == SAFETY_PAUSE else None if not (acts and shown) else
-                "step" if column >= 3 else "main" if continues or not column else "mark",
+                "step" if column >= 3 else "main" if continues or marks and not column else "mark",
                 enter="open" if opens(here) else "start" if born else None)
 
         keys, drawn_room = make_keys(True), terminal.layout_width()

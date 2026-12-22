@@ -5866,8 +5866,11 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         # The owner, 22 Dec 2026, of a seat a tick moved: "don't make them continue with" its old
         # main, "Just switch fully": its pick of the model it runs keeps it there
         if record.get("back_to") and not main:
-            config.update_session(name, lambda data: {
-                "back_to": None if data["orchestrator"] == model else data.get("back_to")})
+            try:
+                config.update_session(name, lambda data: {
+                    "back_to": None if data["orchestrator"] == model else data.get("back_to")})
+            except (config.Error, OSError) as exc:
+                return f"session: {_one_line(exc)}"
         return ""
     # A seat moved to another provider makes the account it moved on its home, as does one
     # restarted off a login its provider lists no more (below).  Within its provider a running

@@ -86,6 +86,18 @@ class AMovedSeatsMain(unittest.TestCase):
         self.assertEqual(self.record(),     # the same launch and conversation: nothing restarted
                          {key: value for key, value in given.items() if key != "back_to"})
 
+    def test_a_main_that_cannot_be_saved_is_said_under_the_rows(self):
+        self.opened("opus", back_to="fable")
+        given = self.record()
+        state = self.home.path / ".agentkit/state"
+        self.addCleanup(state.chmod, state.stat().st_mode)
+        state.chmod(0o555)
+        self.term.keys("Down", "Space")
+        screen = self.term.wait(lambda screen: "  session: " in screen)
+        self.assertEqual(row(screen, "Opus 5.5")[0], "[▒]")
+        self.assertEqual(row(screen, "Fable 5.1")[0], "●")
+        self.assertEqual(self.record(), given)
+
     def test_a_seat_never_moved_draws_as_before(self):
         screen = self.opened("fable")
         self.assertEqual(key_line(screen), ORCH_KEYS)
