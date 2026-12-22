@@ -2084,14 +2084,11 @@ def _last_text(info, room, narrow=False):
                        back=info.get("back"), tasks=len(info.get("tasks") or ()))
 
 
-def detail(info, room, label=""):
+def detail(info, room, name_width=0):
     """Below the list, in `room` cells, the highlighted seat shows `¶` and the whole text the
     owner left unsent in the needs-you colour, then who builds and who reviews (`crew`).
-    From a pipe every row shows these lines under itself.  The owner, 21 Dec 2026:
-    "when I look at the menu each session requires the same amount of space, then when I hover
-    above it andhave it selected, it takes more space thjam the others. Now this is not the best
-    experinec for somebody using a curosr and mouse you see. because it will be very hard to
-    select the row below for example with your cursor."
+    Include the name when measuring what can touch another seat, so a draft wrapping
+    after it never displaces the crew. From a pipe each row shows its lines under itself.
 
     The owner, 17 Nov 2026: "on the menu screen, we never show the task status but just
     have the 'x task' indicator, and then when we open the seat it shows the actual task
@@ -2101,14 +2098,19 @@ def detail(info, room, label=""):
     2026)."""
     if not info:
         return []
-    lines = []
-    if info.get("unsent"):
-        lines = [terminal.styled(line, "needs you") for line in
-                 terminal.wrap(label + unsent_mark(info["unsent"]), room)]
-        label = ""
-    if who := crew(info, room=room - terminal.cells(label)):
-        lines.append(label + who)
-    return lines
+    draft = unsent_mark(info["unsent"]) if info.get("unsent") else ""
+    who = crew(info, room=room)
+    if name_width and (draft or who):
+        # Use spare cells for the full name. A clipped name can match another row.
+        available = max(name_width, room - terminal.cells(draft or who) - 2)
+        name = info["name"]
+        if terminal.cells(name) > available:
+            name = terminal.cut(f"{info['number']} {name}", available)
+        if not draft:
+            return [name + "  " + crew(info, room=room - terminal.cells(name) - 2)]
+        draft = name + " " + draft
+    lines = [terminal.styled(line, "needs you") for line in terminal.wrap(draft, room)]
+    return lines + ([who] if who else [])
 
 
 def v5o_column_widths(infos, term_width):
@@ -2353,7 +2355,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     # A seat out of usage opens what any row opens and offers nothing: ak takes it on when its
     # usage is back.  The owner, 12 Nov 2026, of `Wait for` and `Go on now with` under it: "I
     # dont like either. I want both to be removed", "the same view as needs you and done".
-    said = {info["name"]: detail(info, said_room) for info in infos}
+    said = {info["name"]: detail(info, said_room, widths["name"] if owned else 0) for info in infos}
     piped = None if owned else said
 
     def _seat_blocks(most=None):
@@ -2520,13 +2522,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         limit = max(0, min(opens, space))
         lines = (said.get(cursor, []) if limit > 0 and own_rows and (pointing or newborn)
                  and not terminal.away() else [])
-        # A name separates details touching another seat. Its extra wrap must fit this page.
-        if lines and min(len(lines), limit) == space and body[-1][1] != cursor:
-            # Use spare cells for the full name. A clipped name can match another row.
-            available = max(widths["name"], said_room - terminal.cells(lines[0]) - 2)
-            label = (cursor if terminal.cells(cursor) <= available
-                     else f"{selected['number']} {cursor}")
-            lines = detail(selected, said_room, terminal.cut(label, available) + "  ")
+        if lines and (min(len(lines), limit) < space or body[-1][1] == cursor):
+            lines = detail(selected, said_room)
         if len(lines) > limit:
             last = terminal.cut(lines[limit - 1] + "…", said_room)
             lines = lines[:limit - 1] + [terminal.styled(last, "needs you")]

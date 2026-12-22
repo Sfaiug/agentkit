@@ -79,10 +79,13 @@ class Compact(Sandbox):
         names = ["billing-migration-reconcile-east", "billing-migration-reconcile-west"]
         self.assertEqual(self.screen(66, 8, 2, names=names)[-2], f"     {names[0]}  {self.CREW}")
         self.assertRegex(self.screen(62, 8, 2, names=names)[-2], f"^     1 .*…  {self.CREW}$")
-        # the name wrapping a draft stays in the page's room
+        # A name wrapping a draft leaves room for the crew, even on a full page.
+        draft = "word " * 17 + "end"
+        lines = self.screen(100, 30, 20, drafts=[draft])
+        self.assertEqual(" ".join(line.strip() for line in lines[-5:-3]), f"seat-01 ¶ {draft}")
+        self.assertEqual(lines[-3].strip(), self.CREW)
         lines = self.screen(62, 10, 3, drafts=["word " * 10, "", "more " * 80])
-        self.assertIn("seat-01 ¶ word", lines[-4])
-        self.assertTrue(lines[-3].endswith("…"))
+        self.assertEqual(lines[-4:-2], ["     ¶" + " word" * 10, f"     {self.CREW}"])
 
     def test_a_wider_page_count_moves_nothing_and_leaves_the_crew_its_line(self):
         nine, ten = [self.screen(66, 10, 30, n) for n in (27, 28)]
