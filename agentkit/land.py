@@ -857,6 +857,8 @@ def check_line(turn, log=lambda _: None):
         # tests of this suite by hard-coded rules in any repository (their ask of 24 Nov, "to
         # speed things up"): "Drop it (Recommended)".  Five such rules replayed on 3-16 Nov each
         # left out tests that then failed: the best 8 of 78 on one project, 10 of 189 on another.
+        # Read once, as each stack is built on those ahead of it: a name marked first, or a
+        # change that joins, during the pass orders the next one.
         members = copy.deepcopy(line(turn))     # its own: it writes its answers into them
         for index, (directory, state) in enumerate(members):
             with record.recovery_lock(directory):
