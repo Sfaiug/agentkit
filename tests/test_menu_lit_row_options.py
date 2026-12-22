@@ -1,7 +1,9 @@
 """The row the owner points at on the main screen ends in its seat's `first` option: the arrows and
 Space or Enter, or a click, turn it, its seat left closed and nothing else moved."""
 
+import itertools
 import json
+import re
 import unittest
 from unittest.mock import patch
 
@@ -93,29 +95,36 @@ class FirstOption(unittest.TestCase):
 
 
 class Drawn(Sandbox):
-    def row(self, width, pointing=True, utf8=True):
-        """The screen row the one seat's progress line is on, drawn `width` columns wide."""
-        info = dict(seat(1, "acme-api", "working"), bar=(3, 8), first=False)
+    SEATS = {"acme-api": ("working", (3, 8)), "acme-billing-export-2": ("working", None),
+             "checkout-redesign": ("needs you", None), "acme-web": ("out of usage", None)}
+
+    def row(self, width, name, pointing=True, utf8=True, names=tuple(SEATS)):
+        """The last line of seat `name`'s row, drawn `width` columns wide among `names`."""
+        infos = [dict(seat(n, each, self.SEATS[each][0], ""), bar=self.SEATS[each][1], first=False,
+                      tasks=("t1",), orchestrator="Opus 5.5 xhigh") for n, each in enumerate(names, 1)]
         with patch.object(terminal, "written"), \
                 patch.object(terminal, "utf8", return_value=utf8), \
                 patch.object(terminal, "width", return_value=width), \
-                patch.object(terminal, "height", return_value=30):
-            groups = [{"name": "acme", "checkout": None, "seats": [info]}], [info], 0, 0
-            menu.draw(self.cfg, [], drawn={}, look=False, cursor="acme-api", groups=groups,
-                      pointing=pointing)
-            return next(line for line in (terminal.plain(line, spaced=True)
-                                          for line in terminal.on_screen()) if "3 of 8" in line)
+                patch.object(terminal, "height", return_value=40):
+            drawn = {}
+            menu.draw(self.cfg, [], drawn=drawn, look=False, cursor=name, pointing=pointing,
+                      groups=([{"name": "acme", "checkout": None, "seats": infos}], infos, 0, 0))
+            last = max(at for at, (what, *_) in drawn["spots"].items() if what == name)
+            return terminal.plain(terminal.on_screen()[last - 1], spaced=True)
 
     def test_it_stands_at_the_right_edge_and_takes_its_room_from_the_progress_line_alone(self):
-        for width in (146, 100, 80, 50, 40):
-            rest, lit = self.row(width, pointing=False), self.row(width)
-            self.assertEqual(terminal.cells(lit), min(width, 120))
-            self.assertEqual(lit.index("━"), rest.index("━"))
-            said, now = ([part for part in line.split() if part[0] not in "━─"]
-                         for line in (rest, lit))
-            self.assertEqual(now, [*said, "□", "first"])
-        self.assertTrue(self.row(120).startswith(self.row(120, pointing=False).rstrip()))
-        self.assertTrue(self.row(80, utf8=False).endswith("- first "))
+        for names in (tuple(self.SEATS), ("checkout-redesign", "acme-web")):
+            for width, name in itertools.product(range(40, 131), names):
+                with self.subTest(width=width, name=name, seats=len(names)):
+                    rest = self.row(width, name, pointing=False, names=names)
+                    lit = self.row(width, name, names=names)
+                    self.assertEqual(terminal.cells(lit), min(width, 120))
+                    self.assertTrue(lit.endswith(" □ first "))
+                    line = re.search("[━╸─]|$", rest.rstrip()).start()      # where it starts
+                    words, now = ((text[:line], text[line:].strip("━╸─ "))
+                                  for text in (rest, lit[:-seat_options.WIDTH].ljust(line)))
+                    self.assertEqual(now, words)
+        self.assertTrue(self.row(80, "acme-api", utf8=False).endswith("- first "))
 
 
 if __name__ == "__main__":
