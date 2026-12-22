@@ -229,8 +229,11 @@ def _class(state):
     owner, 21 Dec 2026: "always the first session gets  all hardware requirements it needs"."""
     if state.get("repair") or update.first_place(state):
         return 0
-    first = config.seat_first(config.session_record(transitions.run_session(state)))
-    return 1 if first and state.get("landing_reds", 0) < 2 else 2
+    try:    # name and mark in one walk, so a rename meanwhile cannot split the two
+        _, seat = config.followed_session(transitions.launched_name(state))
+    except config.Error:
+        return 2
+    return 1 if config.seat_first(seat) and state.get("landing_reds", 0) < 2 else 2
 
 
 def line(turn):
