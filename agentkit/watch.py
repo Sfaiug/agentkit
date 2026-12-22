@@ -26,7 +26,7 @@ review counts only once its run has posted; one that died is retried with recove
 tick is running right now and how big the log it writes has grown.
 """
 
-from contextlib import contextmanager, nullcontext, redirect_stdout, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout, suppress
 import base64
 import codecs
 import fcntl
@@ -59,7 +59,8 @@ from . import record as run_record
 from . import terminal as terminal_mod
 from .harness import LIMITED, SPENT, _plugins, entries, input_receipt, load as harness_load, says
 from .host import boot_id     # `watch.boot_id`, which tests stand in for to play a reboot
-from .lifecycle import LIVE, WATCH, facts as hook_facts, held_work, state as hook_state
+from .lifecycle import (LIVE, WATCH, facts as hook_facts, held_work, may_ask as hook_may_ask,
+                        state as hook_state)
 
 INBOX_WARMUP = 10       # seconds a seat just started gets before it is typed into; `continue_turns`
                         # waits at most this long, going on once its prompt holds empty for SENT_POLL
@@ -2988,9 +2989,9 @@ def seat_read(name):
     return data if isinstance(data, dict) else {}
 
 
-def seat_lock(name):
+def seat_lock(name, wait=True):
     """Serialize the classifier's write against the one an interactive open makes."""
-    return config.seat_file_lock(config.seat_state_path(name).with_suffix(".lock"))
+    return config.seat_file_lock(config.seat_state_path(name).with_suffix(".lock"), wait)
 
 
 def announcing(name):
@@ -3047,18 +3048,39 @@ def wait_mark(name, wait, *, expected_typed=None, **marks):
     `told` once confirmed. A wait the seat replaced meanwhile -- a newer `ak wait` is a
     new wait, and `ak notify` ends one -- is left as the seat wrote it, so the compare and the
     write are one stretch under the seat's lock.
+
+    A new direct mark (`job._direct`) is the permission to offer the line, asked under the
+    caller's `notify.session_lock`: given once, on a completed wait, while nothing may be asking
+    the owner.  It waits for no lock, so a busy seat is tried again and holds up no other.  Once
+    given, only a caller naming that mark as `expected_typed` replaces it or takes it back.
     """
+    from . import job as jobs
+    offer = jobs._direct(marks.get("typed"))
     try:
-        with seat_lock(name):
+        with seat_lock(name, wait=not offer) as locked, ExitStack() as held:
+            if not locked:
+                return False
             data = seat_read(name)
             current = data.get("wait")
             if not same_wait(current, wait):
                 return False
-            if expected_typed is not None and (
-                    current.get("told") or current.get("typed") != expected_typed):
+            typed = current.get("typed")
+            if (expected_typed is not None or "typed" in marks and jobs._direct(typed)) and (
+                    current.get("told") or typed != expected_typed):
                 return False
+            if offer:
+                if (not current.get("over") or current.get("told") is not None
+                        or typed is not None or data.get("closed_by_owner")
+                        or data.get("unasked") or notify.may_ask(name)):
+                    return False
+                # held through the write: a question its hook hears meanwhile comes after it
+                held.enter_context(config._record_lock(config.hook_facts_path(name), wait=False))
+                if hook_may_ask(name, marks["typed"].get("harness")):
+                    return False
             _seat_put(name, data, {"wait": dict(current, **marks)})
             return True
+    except config.RecordBusy:
+        return False
     except (OSError, config.Error) as exc:
         print(f"WARN could not record what {name} is doing: {exc}", file=sys.stderr)
         return False
