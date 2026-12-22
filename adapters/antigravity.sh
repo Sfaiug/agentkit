@@ -334,8 +334,8 @@ rt = s.follow(d, "token.refresh_token")
 if not isinstance(rt, str) or not rt.strip(): sys.exit(1)
 print("json" if "id_token_email" in d else "jwt")' "$stage_py" "$1") || {
         echo "agy: cannot verify login email" >&2; return 1; }
-      if [ "$mode" = json ]; then python3 -I "$stage_py" check-json agy "$1" id_token_email
-      else python3 -I "$stage_py" check-jwt agy "$1" id_token email; fi
+      if [ "$mode" = json ]; then commit_extract=(--json id_token_email); python3 -I "$stage_py" check-json agy "$1" id_token_email
+      else commit_extract=(--jwt id_token email); python3 -I "$stage_py" check-jwt agy "$1" id_token email; fi
     }
     if ! { [ "${1:-}" = again ] && [ -n "$ACCOUNT" ]; } && logged_in; then
       verify_login "$TOKEN" || exit 1
@@ -366,7 +366,7 @@ print("json" if "id_token_email" in d else "jwt")' "$stage_py" "$1") || {
     wait "$pid"; rc=$?; pid=""
     [ "$stopped" -eq 1 ] || [ "$rc" -eq 0 ] || exit "$rc"
     verify_login "$stage_token" || exit 1
-    python3 -I "$stage_py" commit "$stage_token" "$TOKEN"
+    python3 -I "$stage_py" commit "$stage_token" "$TOKEN" "${commit_extract[@]}"
     exit $?
   fi
   # `again` sets a named account's token aside, so agy opens on its sign-in, and puts it back

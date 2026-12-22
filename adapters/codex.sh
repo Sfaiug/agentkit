@@ -439,7 +439,7 @@ login)
     [ -s "$stage/auth.json" ] || exit 1
     python3 -I "$stage_py" check-jwt codex "$stage/auth.json" tokens.id_token email || exit 1
     if [ -n "$ACCOUNT" ]; then home || exit 2; fi
-    python3 -I "$stage_py" commit "$stage/auth.json" "$AUTH" && rm -f -- "$REFUSED"
+    python3 -I "$stage_py" commit "$stage/auth.json" "$AUTH" --jwt tokens.id_token email && rm -f -- "$REFUSED"
     exit $?
   fi
   if [ "${1:-}" != again ] && [ -s "$AUTH" ]; then echo "codex: already logged in"; exit 0; fi
