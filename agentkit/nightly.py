@@ -14,10 +14,12 @@ read tries again.
 
 import hashlib
 import json
+import os
+from pathlib import Path
 import shlex
 import time
 
-from . import config, gitcall, handback, orch, run, task as taskfile
+from . import config, gate, gitcall, handback, orch, record, run, task as taskfile
 
 EVERY = 3600    # how often a checkout's night is read
 CEILING = 60    # a read still running then fails
@@ -96,6 +98,7 @@ def _start(checkout, started, names, tests):
     rivals = run.already_under_way(task, repo, title, commands)
     if refusal or rivals:
         raise config.Error(refusal or f"{rivals[0]['id']} is under way")
+    _seed_cost(checkout, commands, tests)
     defaults = config.run_defaults(cfg)
     workers = defaults["workers"] or [defaults["orchestrator"]]
     directory = handback.free_run_dir(gitcall.slugify(title))
@@ -107,6 +110,30 @@ def _start(checkout, started, names, tests):
                         {"night": started, "repo": str(checkout)}, cfg, task_file=task,
                         pick_first=True)
     return directory.name
+
+
+def _seed_cost(checkout, commands, tests):
+    """Give the fix's `AK_ONLY` command the suite's measured CPU and memory under the exact
+    receipt checkout, leaving `# once` alone where landing reads a different main checkout."""
+    if len(commands) != 1 or not isinstance(commands[0], str):
+        return
+    command, once = taskfile.split_once(commands[0])
+    target = checkout
+    if once:
+        try:
+            raw = os.fspath(checkout)
+            if not isinstance(raw, str) or not raw:
+                return
+            target = Path(raw).resolve()
+            main = gitcall._repository_paths(
+                target, env=gitcall.project_env(target))[0].resolve()
+        except (record.StopRequested, gitcall.Stopped):
+            raise
+        except (config.Error, OSError, RuntimeError, TypeError, ValueError):
+            return
+        if main != target:
+            return
+    gate.inherit_suite_cost(command, tests, target, exact=True)
 
 
 def _write_task(checkout, started, names, tests):

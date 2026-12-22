@@ -2556,13 +2556,17 @@ def ran_to_end(code):
     return code in range(worker.TIMEOUT) and code != SUITE_BUSY
 
 
+def _suite_cost_path(command, repo):
+    key = hashlib.sha256(f"{repo}\n{command}".encode("utf-8", "surrogateescape")).hexdigest()
+    return config.STATE / f"suite-{key}.json"
+
+
 def suite_cost(command, cwd, run_dir):
     """A repository and suite's measured scheduling cost, each part the initial estimate
     until a finished suite measured it."""
     state = run_record.read_state(run_dir) or {} if run_dir else {}
     repo = Path(state.get("repo") or gitcall.main_checkout(cwd)).resolve()
-    key = hashlib.sha256(f"{repo}\n{command}".encode("utf-8", "surrogateescape")).hexdigest()
-    path = config.STATE / f"suite-{key}.json"
+    path = _suite_cost_path(command, repo)
     cost = read_suite_cost(path)
     def measured(name, estimate):
         value = cost.get(name)
@@ -2655,20 +2659,36 @@ def write_suite_cost(path, updates):
     Path(saved.name).replace(path)
 
 
-def inherit_suite_cost(command, source, cwd):
+def inherit_suite_cost(command, source, cwd, *, exact=False):
     """`command` takes each part of `source`'s cost on record (`cpus`, `mem_mb`) it has no
     measure of its own for, `source` a suite of the same repository: a part `source` has none of
     stays the initial estimate, and `command`'s first measured pass replaces the rest as any
     measure.  The lander gives a rewritten `tests:` line the target's, as there ak first meets a
-    suite nobody measured, beside the one it replaces (`land._landing_checks`)."""
-    path = suite_cost(command, cwd, None)[0]
+    suite nobody measured, beside the one it replaces (`land._landing_checks`); a failed night's
+    fix seeds its `AK_ONLY` command under the exact checkout on its launch receipt (`exact=True`)."""
+    if (not isinstance(command, str) or not command.strip()
+            or not isinstance(source, str) or not source.strip()
+            or command == source):
+        return
+    try:
+        raw = os.fspath(cwd)
+        if not isinstance(raw, str) or not raw:
+            return
+        repo = Path(raw if exact else gitcall.main_checkout(raw)).resolve()
+        path, from_path = _suite_cost_path(command, repo), _suite_cost_path(source, repo)
+    except (run_record.StopRequested, gitcall.Stopped):
+        raise
+    except (config.Error, OSError, RuntimeError, TypeError, ValueError):
+        return
     try:
         with watch.state_lock():
-            own, given = read_suite_cost(path), read_suite_cost(suite_cost(source, cwd, None)[0])
+            own, given = read_suite_cost(path), read_suite_cost(from_path)
             given = {name: given[name] for name in ("cpus", "mem_mb")
                      if _a_cost(given.get(name)) and not _a_cost(own.get(name))}
             if given:
                 write_suite_cost(path, given)
+    except (run_record.StopRequested, gitcall.Stopped):
+        raise
     except OSError:
         pass    # a cost not given keeps the initial estimate
 
