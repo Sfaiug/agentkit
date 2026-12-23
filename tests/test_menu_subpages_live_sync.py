@@ -217,7 +217,7 @@ class Pages(Sandbox):
                 self.assertEqual((waits, ours.fileno()), ([(ours, False), (ours, False)], -1))
 
     def test_an_effort_saved_on_c_redraws_the_seats_bar(self):
-        config.session_path("fix-api").write_text('{"name": "fix-api"}')
+        config.save_session(self.cfg, "fix-api", "opus", ["opus"])
         with patch.object(handback, "redress_seat") as redress:
             self.assertEqual(menu.efforts_saved(self.cfg, "fix-api", {}, []), "")
             config.session_path("acme-docs").write_text("{")     # unreadable: said, not raised
