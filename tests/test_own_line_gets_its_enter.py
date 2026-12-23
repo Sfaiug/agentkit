@@ -37,6 +37,7 @@ class OwnLineGetsItsEnter(Sandbox):
         self.seat = {"name": SEAT, "created": 1, "legacy": False, "exited": False}
         self.stack.enter_context(patch.object(orch, "sessions", return_value=[self.seat]))
         self.stack.enter_context(patch.object(orch, "tmux_out", side_effect=self.tmux))
+        self.stack.enter_context(patch.object(orch, "harness_pane", return_value=None))
         self.stack.enter_context(patch.object(watch, "time", Clock(lambda _seconds: None)))
         self.stack.enter_context(patch.object(watch, "pane_text", side_effect=lambda *_a, **_kw: self.pane))
         self.stack.enter_context(patch.object(watch, "pane_unread", side_effect=AssertionError(

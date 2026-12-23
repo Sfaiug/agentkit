@@ -33,7 +33,8 @@ class ApplyToAllGivesWhatNewSeatsContinueWith(Sessions):
                        extra=extra and f"[defaults.continue_with]\n{extra}")
         self.up(SEATS)
         self.before = self.records()
-        self.asked()
+        self.term.keys("a", *(("Up", "Up", "Left", "Space", "Down", "Down", "Down") if later else ()))
+        self.term.wait("⏎ apply to " if later else "Already up to date")
 
     def held(self):
         """What each seat continues with as its record holds it, None for nothing."""
@@ -51,7 +52,7 @@ class ApplyToAllGivesWhatNewSeatsContinueWith(Sessions):
 
     def test_apply_gives_every_ticked_seat_the_table_in_place_of_its_own(self):
         self.opened(LATER)
-        self.applied({"acme-api": LATER, "acme-web": LATER})
+        self.applied({"acme-api": LATER, "acme-web": {**OWN, **LATER}})
 
     def test_a_seat_unticked_keeps_its_own(self):
         self.opened(LATER)
@@ -63,7 +64,9 @@ class ApplyToAllGivesWhatNewSeatsContinueWith(Sessions):
 
     def test_none_in_defaults_leaves_none_in_any_seat(self):
         self.opened({})
-        self.applied({"acme-api": None, "acme-web": None})
+        self.term.keys("Enter", "Escape", "Escape")
+        self.term.wait(lambda screen: key_line(screen) == KEYS)
+        self.assertEqual(self.held(), {"acme-api": None, "acme-web": OWN})
 
     def test_esc_on_the_page_leaves_each_seat_its_own(self):
         self.opened(LATER)

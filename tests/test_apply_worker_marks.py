@@ -89,7 +89,7 @@ class ApplyWorkerMarks(Sandbox):
                          (["opus", "astra"], ["opus", "fable"], False))
 
         # No-ops return the exact input record unchanged.
-        only_orch = current_roles.SessionChanges({"orchestrator": {"astra": ["xhigh"]}}, switch_orchestrator=True)
+        only_orch = current_roles.SessionChanges(switch_orchestrator=True)
         for noop in (current_roles.SessionChanges({}), only_orch):
             self.assertIs(self.apply_pure(self.cfg, legacy, noop), legacy)
 
@@ -104,8 +104,8 @@ class ApplyWorkerMarks(Sandbox):
                          (True, "fable", "opus", {"orchestrator": {"opus": ["xhigh"]}},
                           ["opus", "astra", "neon"], ["opus", "astra"]))
         left = current_roles.changes(self.cfg, workers_only, self.original, mixed_draft, ("orchestrator", "executor"))
-        self.assertEqual((list(left.roles), self.apply_pure(self.cfg, workers_only, left) is workers_only),
-                         (["orchestrator"], True))
+        self.assertEqual((left.roles, left.switch_orchestrator, self.apply_pure(self.cfg, workers_only, left) is workers_only),
+                         ({}, True, True))
 
         # Adding a model whose held effort differs from cfg writes role_choices so marked matches the proposal.
         held_neon = self.seat("acme-held", orchestrator="neon")

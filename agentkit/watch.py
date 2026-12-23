@@ -989,6 +989,7 @@ def continue_turns(cfg, log, accounts=False, names=None):
         at = mark.get("at") if isinstance(mark.get("at"), (int, float)) else 0
         line = mark.get("line") or MIDTURN_LINE
         session = orch.find(name) if mark.get("boot") == boot else None
+        session = session and _harness_session(session)
         if mark.get("launched"):
             waited = (mark.get("tries") or 0) + 1
             if session and not session.get("exited"):
@@ -1096,7 +1097,7 @@ def finish_own_lines(cfg, log):
     for session in orch.sessions():
         if session.get("legacy") or any(session.get(key) for key in orch.CLOSED):
             continue
-        name = session["name"]
+        name, session = session["name"], _harness_session(session)
         harness, _ = seat_model(cfg, name)
         if not harness:
             continue
@@ -1727,11 +1728,12 @@ def _same_pane(session):
 
 
 def pinned(session):
-    """That seat held to its pane (`_pane`), by id: what is read and typed for one line goes
-    to that pane, whichever pane the owner selects meanwhile; as it was where tmux cannot say.
+    """That seat held to its harness's pane (`_harness_session`), by id: what is read and typed for
+    one line goes to that pane, whichever pane the owner selects; as it was where tmux cannot say.
     With it, in the same ask, the pane's process (`pid`), where this ask has tmux say it: a
     harness started there since, respawned in place or its session made again within the second,
     runs under another, and so matches no mark of a line typed before (`type_at_prompt`)."""
+    session = _harness_session(session)
     rc, out = orch.tmux_out("display-message", "-p", "-t", _pane(session),
                             "#{pane_id}\t#{pane_pid}", socket=orch.seat_socket(session))
     pane, _, pid = out.partition("\t")
@@ -5526,7 +5528,7 @@ def type_into(session, text, log, stale=lambda held: False, *, source="ak", aske
     refused = lambda held: (not asked and owner_question(notify.last(held))) or stale(held)
     if _main_route(session["name"], None)[1] is not False:
         return _offer_main(session, {"line": terminal_mod.keyed(text)}, None, refused, None) or None
-    return type_checked(session, text, log, None,
+    return type_checked(_harness_session(session), text, log, None,
                         guard=lambda: notify.session_lock(session["name"]),
                         veto=refused, source=source)
 
