@@ -728,8 +728,10 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
         if first is not None:
             script = Path(out_dir) / "first.sh"
             script.write_text(first)
+            # Run as a child bash -e: bash ignores set -e inside $(...) || ...
             cmd = ["bash", "-c",
-                   's=$1; shift; out=$(. "$s" 2>&1) || { rc=$?; printf "%s" "$out" > "$0"; exit "$rc"; }; exec "$@"',
+                   's=$1; shift; out=$("$BASH" -e "$s" 2>&1); rc=$?; '
+                   'if [ "$rc" -ne 0 ]; then printf "%s" "$out" > "$0"; exit "$rc"; fi; exec "$@"',
                    str(said), str(script), *cmd]
         with box.command(cmd, env, out_dir, cwd=cwd, home_overlay=True, thrown=first is not None,
                          drain=True, offline=offline, frozen_times=frozen_times,

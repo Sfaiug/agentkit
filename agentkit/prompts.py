@@ -512,10 +512,34 @@ def at_commit(commit, source=None, paths=()):
     from . import box
     git = shlex.quote(box._ours("git") or "git")
     lines = ["set -eo pipefail", "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR",
-             f'test -z "$({git} ls-files -u)" || {git} reset --quiet --mixed HEAD',
-             *(f"{git} ls-files -z | {git} update-index -z {flag} --stdin"
+             "dir_git=0",
+             "clear() {", "  local d=$1 line sub",
+             f'  test -z "$({git} -C "$d" ls-files -u)" || {git} -C "$d" reset --quiet --mixed HEAD',
+             *(f'  {git} -C "$d" ls-files -z | {git} -C "$d" update-index -z {flag} --stdin'
                for flag in ("--no-assume-unchanged", "--no-skip-worktree")),
-             f"{git} " + shlex.join(["checkout", "--quiet", "--force", "--detach", commit, "--"])]
+             '  while IFS= read -r -d "" line; do',
+             '    [[ $line == "160000 "* ]] || continue',
+             '    sub="$d/${line#*$\'\\t\'}"',
+             '    if test -d "$sub/.git"; then dir_git=1; fi',
+             '    if test -e "$sub/.git"; then clear "$sub"; fi',
+             f'  done < <({git} -C "$d" ls-files -s -z)', "}",
+             "sync_subs() {", "  local d=$1 line sha sub",
+             '  while IFS= read -r -d "" line; do',
+             '    [[ $line == "160000 "* ]] || continue',
+             '    read -r _ sha _ <<< "${line%%$\'\\t\'*}"',
+             '    sub="$d/${line#*$\'\\t\'}"',
+             '    if test -e "$sub/.git"; then',
+             f'      {git} -C "$sub" checkout --quiet --force --no-recurse-submodules --detach "$sha" --',
+             '      sync_subs "$sub"',
+             "    fi",
+             f'  done < <({git} -C "$d" ls-files -s -z)', "}",
+             "clear .",
+             f'if [ "$dir_git" -eq 0 ]; then {git} '
+             + shlex.join(["checkout", "--quiet", "--force", "--recurse-submodules", "--detach", commit, "--"])
+             + f"; else {git} "
+             + shlex.join(["checkout", "--quiet", "--force", "--no-recurse-submodules", "--detach", commit, "--"])
+             + "; fi",
+             "sync_subs ."]
     if paths:
         # Git's C-quoted lines are pure ASCII for any raw path bytes (newlines, non-UTF-8).
         esc = {34: '\\"', 92: '\\\\', 10: '\\n', 13: '\\r', 9: '\\t'}

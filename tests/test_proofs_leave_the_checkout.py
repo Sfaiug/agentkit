@@ -57,7 +57,6 @@ class ProofsLeaveTheCheckout(unittest.TestCase):
         run.git(self.main, "checkout", "-q", "main")
         run.git(self.main, "worktree", "add", "-q", str(self.wt), "ak/fix-api")
         run.git(self.wt, "-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init")
-        run.git(self.wt, "config", "submodule.recurse", "true")
         run.git(self.wt, "tag", "ak/fix-api", self.base)
         for name in ("notes/kept.txt", "out/a.txt", "draft.txt", "old.log", "broken.py", "lib/a.txt"):
             (self.wt / name).parent.mkdir(exist_ok=True)
@@ -86,11 +85,14 @@ class ProofsLeaveTheCheckout(unittest.TestCase):
         (self.wt / "keep.txt").write_text("hidden draft\n")
         (self.wt / "tests/removed.py").unlink()
         run.git(self.wt, "update-index", "--skip-worktree", "keep.txt", "tests/removed.py")
+        run.git(self.wt / "lib", "update-index", "--skip-worktree", "a.txt")
         self.before = everything(self.main), everything(self.wt)
         for revision, tests_from, code in ((self.head, None, 0), (self.base, self.head, 1), (self.base, None, 0)):
             with self.subTest(revision=revision, tests_from=tests_from):
                 proof = prompts.proof_on(
-                    self.loop(), "python3 tests/check.py && test -f tests/removed.py -a -f draft.txt",
+                    self.loop(),
+                    "python3 tests/check.py && test -f tests/removed.py -a -f draft.txt"
+                    " && (test ! -e lib/.git || grep -qx a lib/a.txt)",
                     self.directory / "proof.log", revision, tests_from)
                 self.assertEqual(proof["returncode"], code, proof)
                 self.assert_untouched()
@@ -119,6 +121,14 @@ class ProofsLeaveTheCheckout(unittest.TestCase):
         for rev, extra in (("1" * 40, None), (self.head, {"PATH": f"{bindir}:{env['PATH']}"})):
             with self.assertRaisesRegex(config.Error, "could not prepare a copy"):
                 prompts.proof_on(self.loop(), "touch ran", self.directory / "proof.log", rev, env=extra)
+        # A failed checkout is never masked by laying tests over it afterwards.
+        (self.wt / run.git(self.wt, "rev-parse", "--git-path", "info/attributes")).write_text("keep.txt filter=big\n")
+        for k, v in (("smudge", "grep -v '^base$'"), ("clean", "cat"), ("required", "true")):
+            run.git(self.wt, "config", f"filter.big.{k}", v)
+        self.before = everything(self.main), everything(self.wt)
+        with self.assertRaisesRegex(config.Error, "smudge filter big failed"):
+            prompts.proof_on(self.loop(), "touch ran", self.directory / "proof.log", self.base, self.head)
+        self.assert_untouched()
         for exc, pat, kw in (
                 (ValueError, "not thrown", dict(out_dir=self.directory, cwd=self.wt, offline=True,
                                                 home_overlay=True, worktree_view=True, thrown=True)),
