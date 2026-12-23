@@ -1032,7 +1032,7 @@ class CodexLiveQuestions(Sandbox):
         retry(5)
         self.assertEqual(notify._read_event(stop)["status"], "pending")
         notice.write_text(saved)
-        self.assertEqual(self.looked("worked-on")[0], "working")   # its ids decide, not the word
+        self.assertEqual(self.looked("worked-on")[0], "needs you")
         retry(6)
 
     def test_delivery_after_navigation(self):
@@ -1359,7 +1359,7 @@ class CodexLiveQuestions(Sandbox):
             retry(sink)
             self.assertEqual((notify._read_event(ev["id"])["status"], len(self.posts)), (status, before))
             notice_path.write_text(saved)
-            self.assertEqual(self.looked("worked-on")[0], "working")
+            self.assertEqual(self.looked("worked-on")[0], "needs you")
             retry(sink)
             self.assertEqual((notify._read_event(ev["id"])["status"], len(self.posts)),
                              ("delivered", before + 1))
@@ -1413,7 +1413,7 @@ class CodexLiveQuestions(Sandbox):
         with patch.object(watch, "hook_facts", return_value=self.fact), \
                 patch.object(watch, "pane_text", return_value="\n".join(PANES["worked-on"]) + "\n"):
             self.assertEqual(watch.announce_state(live, cfg=self.cfg, look=True,
-                                                  auth_out={}, gh_out={}, token_out={})["word"], "working")
+                                                  auth_out={}, gh_out={}, token_out={})["word"], "needs you")
         wrote, real_record = [False], notify.record
         def record_then_fail(*a, **kw):
             real_record(*a, **kw)

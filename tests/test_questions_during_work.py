@@ -1,21 +1,24 @@
-"""A question the owner has not answered waits through the seat's independent work.
+"""A standing question stays `needs you` through a turn a run's result opens.
 
-A seat stopped on a question: `needs you`, and one card.  A run's result opens a turn: the
-seat works without him, so it reads `working`, and a newer question it asks then waits beside
+A seat stops on a question: `needs you`, with its text, and one alert after `CARD_WAIT`.  A
+run's result opens a turn: the seat keeps `needs you`, its alert still goes out during that
+turn, the bar's second line says the question, and a newer question it asks then waits beside
 the first for that turn's stop.  The stop reads `needs you` with both, though a run of its own
-goes on, and pages nobody again: the same question still stands.  A blocking card the harness
+goes on, and neither a second such turn nor its stop pages again; a blocking card the harness
 draws meanwhile pauses the seat at once.  Every registered harness, through the look, the
 ladder and the card pass, its hooks' facts and its screens its own fixtures; a sandbox HOME, a
 fixed clock, tmux and Discord faked.
 """
 
 import os
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import REPO, Sandbox
 from fixtures.seats import chat
-from agentkit import config, notify, orch, record, watch
+from agentkit import config, notify, orch, record, statusbar, update, watch
+from agentkit.guard import commands
 
 SEAT = "fix-api"
 FIRST = "Which schema should acme use? The parser reads both; v2 drops the legacy fields."
@@ -28,18 +31,25 @@ class QuestionsDuringWork(Sandbox):
     def setUp(self):
         super().setUp()
         config.save_session(self.cfg, SEAT, "opus", ["astra"], {"cwd": str(self.root)})
-        self.posts, self.harness, self.now = [], None, 10000
+        self.posts, self.harness, self.now, self.options = [], None, 10000, {}
 
         def post(payload, files, message, receipt):
             self.posts.append(payload["content"])
             receipt.update(status="disabled", message_id=str(len(self.posts)), webhook="sink")
             return 0
+
+        def tmux(*args, **_kw):
+            for command in commands(args):
+                if command[0] == "set-option" and "-t" in command:
+                    self.options[command[command.index("-t") + 2]] = command[-1]
+            return 0, ""
+
         self.stack.enter_context(patch.dict(os.environ, {
             "AGENTKIT_SESSION": SEAT, "AGENTKIT_DISCORD_WEBHOOK": "off", "AK_NOTIFY_SINK": "off",
             "AK_RUN_ROLE": ""}))
         self.stack.enter_context(patch.object(notify, "post", side_effect=post))
         self.stack.enter_context(patch.object(notify, "terminal_notice"))
-        self.stack.enter_context(patch.object(orch, "tmux_out", return_value=(0, "")))
+        self.stack.enter_context(patch.object(orch, "tmux_out", side_effect=tmux))
         self.stack.enter_context(patch.object(orch, "listing", return_value=[
             {"name": SEAT, "attached": False}]))
         self.stack.enter_context(patch.object(
@@ -84,9 +94,10 @@ class QuestionsDuringWork(Sandbox):
             notify.transition(SEAT, now=self.now, seat={"name": SEAT, "attached": False})
         return self.posts
 
-    # Every harness keeps its native question cards; independent work remains
-    # `working`, and an automatic update never resolves its question. [21 Oct 2026]
-    def test_every_harness_holds_its_question_through_independent_work(self):
+    # Every harness keeps its native question cards; a standing question stays `needs you`
+    # through independent work while a newer question waits for its turn's stop, and an
+    # automatic update never resolves it. [15 Dec 2026]
+    def test_every_harness_keeps_needs_you_through_independent_work(self):
         for harness, _manifest in config.manifests():
             with self.subTest(harness=harness):
                 self.setUp()
@@ -96,25 +107,79 @@ class QuestionsDuringWork(Sandbox):
                 self.assertEqual(self.looked("prompt", self.fact("at_prompt")),
                                  ("needs you", FIRST))
                 self.assertEqual(self.carded(), [CARD])
-                # a run of its own goes on, and its result opens a turn that works without him
+                # a run of its own goes on, and its result opens a turn while FIRST stands
                 (config.RUNS / "acme-parser").mkdir(parents=True)
                 record.save_state(config.RUNS / "acme-parser", {
                     "run_id": "acme-parser", "state": "running", "launched_session": SEAT,
                     "started_at": self.now, "finished_at": None})
-                self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
+                self.assertEqual(self.looked("working", self.fact("working")),
+                                 ("needs you", FIRST))
                 self.asks(SECOND)
-                self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
+                self.assertEqual(self.looked("working", self.fact("working")),
+                                 ("needs you", FIRST))
                 self.assertEqual(self.carded(), [CARD])
                 self.assertEqual(notify.last(SEAT)["text"], FIRST)    # nothing answered it
-                # a blocking card is a pause, at once; its turn then runs on
+                # a blocking card is a pause, at once; its turn then runs on with FIRST standing
                 self.assertEqual(self.looked("dialog", self.fact("asking"))[0], "needs you")
-                self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
+                self.assertEqual(self.looked("working", self.fact("working")),
+                                 ("needs you", FIRST))
                 # its stop asks both, on background work as on none, and pages nobody again
                 stop = self.fact("working", "background") or self.fact("at_prompt")
                 self.assertEqual(self.looked("prompt", stop),
                                  ("needs you", FIRST + " Also: " + SECOND))
                 self.assertEqual(self.carded(), [CARD])
                 self.assertIsNone(watch.seat_read(SEAT).get("unasked"))
+
+    def test_a_turn_a_runs_result_opens_keeps_needs_you(self):
+        for harness, _manifest in config.manifests():
+            with self.subTest(harness=harness):
+                self.setUp()
+                self.harness = harness
+                self.asks(FIRST)
+                self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
+                self.assertEqual(self.looked("prompt", self.fact("at_prompt")),
+                                 ("needs you", FIRST))
+                self.assertNotIn(FIRST, self.options[statusbar.WHY])
+                notify.transition(SEAT, now=self.now, seat={"name": SEAT, "attached": False})
+                self.assertEqual(self.posts, [])
+                # a run's result opens a turn before the alert is out
+                self.assertEqual(self.looked("working", self.fact("working")),
+                                 ("needs you", FIRST))
+                self.assertIn(FIRST, self.options[statusbar.WHY])
+                state = watch.session_state(SEAT, now=self.now,
+                                            session={"name": SEAT, "attached": False}, cfg=self.cfg)
+                self.assertIs(state.get("question"), True)
+                self.assertEqual(self.carded(), [CARD])
+                # its stop and a second such turn page nobody again; his reply ends it
+                self.assertEqual(self.looked("prompt", self.fact("at_prompt")),
+                                 ("needs you", FIRST))
+                self.assertNotIn(FIRST, self.options[statusbar.WHY])
+                self.assertEqual(self.carded(), [CARD])
+                self.assertEqual(self.looked("working", self.fact("working")),
+                                 ("needs you", FIRST))
+                self.assertEqual(self.carded(), [CARD])
+                self.assertEqual(self.looked("prompt", self.fact("at_prompt")),
+                                 ("needs you", FIRST))
+                self.assertEqual(self.carded(), [CARD])
+                if bg := self.fact("working", "background"):
+                    self.assertEqual(self.looked("prompt", bg), ("needs you", FIRST))
+                    self.assertNotIn(FIRST, self.options[statusbar.WHY])
+                    # a turn woken while Stop/background stays the last fact (e.g. no user message)
+                    woke = SimpleNamespace(name="fake", reads_messages=False,
+                                           user_messages=lambda *_a, **_k: [],
+                                           answers=lambda *_a: [], read_by=lambda *_a: None,
+                                           said=lambda *_a: [{"who": "model", "text": FIRST},
+                                                             {"who": "model", "text": "Reading."}])
+                    with patch.object(notify, "conversation_of",
+                                      lambda *_a, **_k: (woke, {}, None, "conv")):
+                        self.assertEqual(self.looked("working", bg), ("needs you", FIRST))
+                        self.assertIn(FIRST, self.options[statusbar.WHY])
+                        self.assertEqual(update.working_sessions(cfg=self.cfg), [SEAT])
+                if watch.stop_enforced(harness):
+                    with patch.object(notify, "conversation_of", chat(lambda: "Built.")):
+                        self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
+                notify.answered(SEAT, self.now + 1)
+                self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
 
 
 if __name__ == "__main__":
