@@ -72,8 +72,11 @@ class RoleChoices(DirectSessionEfforts):
         held = {"one": {"effort": "medium", "review_effort": "low"}}
         extra = {"efforts": held, FIELD: {"executor": {"one": ["high"]}, "reviewer": {}}}
         seat = config.save_session(*args, extra)
-        self.assertEqual(seat[FIELD], {"executor": {"one": ["high"]}})
-        self.assertEqual((seat["efforts"]["one"], marked(cfg, seat, "reviewer")), (held["one"], {"one": ["low"]}))
+        # one effort is its plain one, as a run and a step on its page read it
+        self.assertEqual((FIELD in seat, seat["efforts"]["one"]), (False, {**held["one"], "exec_effort": "high"}))
+        self.assertEqual(marked(cfg, seat, "reviewer"), {"one": ["low"]})
+        config.change_session("fix-api", lambda record, _now: {**record, FIELD: {"reviewer": {"one": ["high"]}}})
+        self.assertEqual(config.load_session(cfg, "fix-api")["efforts"]["one"]["review_effort"], "high")
         for table in ([], {"executor": PAIR}, {"reviewer": OTHER}, {"orchestrator": None}):
             with self.subTest(table=table):
                 self.refused(config.save_session, *args, {**extra, FIELD: table})

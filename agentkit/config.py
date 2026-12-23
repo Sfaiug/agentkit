@@ -2527,7 +2527,7 @@ def new_session(cfg, name, orchestrator, workers, extra=None):
     data = {"orchestrator": orchestrator, "workers": workers, **taken, **(extra or {})}
     selection = _validate_session(cfg, name, copy.deepcopy(data))
     role_choices.inherit(cfg, selection, data.get(role_choices.FIELD, ()))
-    return own_efforts(cfg["models"], name, selection)
+    return role_choices.plain(own_efforts(cfg["models"], name, selection))
 
 
 def save_session(cfg, name, orchestrator, workers, extra=None):
@@ -2670,7 +2670,8 @@ def change_session(name, change):
         returned = change(copy.deepcopy(record), cfg)
         raw_table = returned.get(field) if isinstance(returned, dict) else None
         changed = own_efforts(cfg["models"], name, returned)
-        changed = role_choices.checked(changed, path, cfg, previous=data, prior_record=record)
+        changed = role_choices.plain(
+            role_choices.checked(changed, path, cfg, previous=data, prior_record=record))
         if changed == record:
             return changed
         if any(changed.get(k) != record.get(k) or (k in changed) != (k in record)

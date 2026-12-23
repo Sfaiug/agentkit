@@ -129,6 +129,18 @@ def inherit(cfg, record, explicit):
             record.setdefault(FIELD, {})[role] = taken
 
 
+def plain(record):
+    """A seat's `record` with a builder or reviewer ticked at one effort held at it as its plain one,
+    which a step on its page moves and a run's receipt keeps: ticks are for several."""
+    table, efforts = record.get(FIELD) or {}, dict(record.get("efforts") or {})
+    kept = {role: dict(choices) for role, choices in table.items()}
+    for role in kept.keys() - {"orchestrator"}:
+        for name, levels in table[role].items():
+            if len(levels) == 1 and name in efforts:
+                efforts[name] = {**efforts[name], config.ROLE_EFFORTS[role]: kept[role].pop(name)[0]}
+    return record if kept == table else checked({**record, "efforts": efforts, FIELD: kept}, FIELD)
+
+
 def _check_efforts(cfg, name, levels, prior, path):
     if added := [word for word in levels if word not in prior]:
         # words accepted once stay accepted when a later listing drops them

@@ -167,7 +167,7 @@ class ApplyWorkerMarks(Sandbox):
         cfg = config.load()
         config.save_session(cfg, "fix-api", "one", ["one", "three"], {
             "continue_with": {"workers": ["three"]}, "note": "keep",
-            FIELD: {"executor": {"one": ["high", "legacy"], "three": ["xhigh"]}}})
+            FIELD: {"executor": {"one": ["high", "legacy"], "three": ["high", "xhigh"]}}})
         config.update_session("fix-api", workers=["one"])
         path = make_legacy("fix-api", review_effort="legacy")
         for name, raw_workers in (("implicit", ["one"]), ("fallback", ["gone"])):
@@ -184,7 +184,7 @@ class ApplyWorkerMarks(Sandbox):
         self.assertEqual((role_choices.marked(cfg, reopened, "executor"), role_choices.marked(cfg, reopened, "reviewer"),
                           on_disk[FIELD], reopened["continue_with"], reopened["note"]),
                          ({"one": ["high", "legacy"], "two": ["high"]}, {"one": ["legacy"]},
-                          {"executor": {"one": ["high", "legacy"], "three": ["xhigh"]}},
+                          {"executor": {"one": ["high", "legacy"], "three": ["high", "xhigh"]}},
                           {"workers": ["three"]}, "keep"))
 
         # Adding an offered effort alongside a held legacy scalar (direct or fallback) keeps raw membership untouched.
