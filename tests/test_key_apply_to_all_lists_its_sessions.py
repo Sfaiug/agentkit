@@ -80,8 +80,8 @@ class Sessions(unittest.TestCase):
 
     def applied(self, *ticked, effort="xhigh"):
         self.term.keys("Enter")
-        self.term.wait("updated")
-        self.term.keys("Escape", "Escape")
+        shown = self.term.wait("updated")
+        self.term.keys(*(("Escape", "Escape") if "↓ Choose sessions" in shown else ("Escape",)))
         self.term.wait(lambda screen: key_line(screen) == KEYS)
         for name, record in self.records().items():
             with self.subTest(seat=name):
