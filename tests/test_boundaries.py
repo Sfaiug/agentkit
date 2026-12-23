@@ -244,14 +244,22 @@ RULES = [
     # A job's receipt has one home: every read, write, path or fingerprint of it -- gc's,
     # status's, resume's and the menu's included -- asks its job module, so a line elsewhere that
     # names its file, in code or in a comment, is a second idea of where a job keeps it.  So is one
-    # that writes, moves or removes the file `receipt_path(` gives: handed whole to a call that
-    # does, opened for writing or changed by its own method.  Reading or printing it is not.
+    # that writes, moves or removes the file `receipt_path(` gives: handed to a call that does,
+    # opened for writing or changed by its own method.  Reading, printing or copying it elsewhere
+    # is not.  A `([^)]|\([^()]*\))*` stays inside the call it is in, and `.replace` of one
+    # argument is a path's, of two a string's.
     {"name": "job receipt",
      "flags": (),
-     "pattern": r"job\.json|((replace(_file)?|rename|move|unlink)\(([^(){]|\([^()]*\))*|"
-                r"copy\w*\(([^(){]|\([^()]*\))*,[^(){]*)receipt_path\(([^()]|\([^()]*\))*\)[,)]|"
-                r"receipt_path\(([^()]|\([^()]*\))*\)(\.(write_\w+|touch|unlink|rename|replace)\(|"
-                r"""(\.open\(|, *)(mode=)?["'][rbt]*[wax+][bt+]*["'])""",
+     "pattern": r"job\.json|"
+                r"\b(os|shutil)\.((replace|rename|unlink|remove|move)\(|"
+                r"copy\w*\(([^)]|\([^()]*\))*,)"
+                r"([^)]|\([^()]*\))*receipt_path\(|"
+                r"\.(replace|rename)\([^),]*receipt_path\([^,]*$|"
+                r"(write\w*|replace_file|remove|unlink)\((\w|[.=])*"
+                r"receipt_path\(([^)]|\([^()]*\))*\)[,)]|"
+                r"receipt_path\(([^)]|\([^()]*\))*\)(\.replace\(|"
+                r"\)*(\.(write_\w+|touch|unlink|rename)\(|"
+                r"""(, *|\.open\()(mode=)?["'][rbt]*[wax+][bt+]*["']))""",
      "home": ("agentkit/job.py",),
      "max": 0},
     # Kept machine readings live in state/readings/*.jsonl and only readings.py reads or writes
@@ -282,7 +290,7 @@ RULES = [
     # a value follows, where a log line's `checkout_kept={kept}` or `=}` has none.
     {"name": "kept checkout",
      "flags": (),
-     "pattern": r"""checkout_kept(["']\] *=|["']:|=) *(\w|\()|"""
+     "pattern": r"""checkout_kept(["']\] *=|["']:|=) *(["']?\w|\()|"""
                 r"""\b((pop|setdefault)\(|del .*)["']checkout_kept""",
      "home": ("agentkit/worktrees.py",),
      "max": 0},

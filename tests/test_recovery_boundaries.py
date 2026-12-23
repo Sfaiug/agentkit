@@ -156,13 +156,17 @@ class Recovery(unittest.TestCase):
             "jobs.receipt_path(job_dir).unlink()", "os.unlink(jobs.receipt_path(job_dir))",
             'open(jobs.receipt_path(job_dir), "w").write(text)',
             'jobs.receipt_path(job_dir).open("w").write(text)',
-            "shutil.copy(backup, jobs.receipt_path(job_dir))"), (
+            "shutil.copy(backup, jobs.receipt_path(job_dir))",
+            "config._write_json(jobs.receipt_path(job_dir), job)",
+            'os.replace(f"{staged}", jobs.receipt_path(job_dir))',
+            "shutil.move(str(staged), str(jobs.receipt_path(job_dir)))"), (
             "if jobs.receipt_path(config.JOBS / name).exists(): print(jobs.receipt_path(job_dir))",
             "text = jobs.receipt_path(job_dir).read_text()",
             'text = open(jobs.receipt_path(job_dir), "rb").read()',
             'shown = str(jobs.receipt_path(job_dir)).replace(home, "~")',
             'print(name.replace("-", " "), jobs.receipt_path(job_dir))',
-            "shutil.copy(jobs.receipt_path(job_dir), backup)"))
+            "shutil.copy(jobs.receipt_path(job_dir), backup)",
+            "backup.write_text(jobs.receipt_path(job_dir).read_text())"))
 
     def test_wait_completion(self):
         self.finds("how a wait ended", (
