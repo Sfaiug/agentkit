@@ -3491,7 +3491,7 @@ def _fetch_parallel(groups, workers, outcomes):
     return retry + [repo for group in queue for repo in group]
 
 
-def fetch_projects(fetched=None):
+def fetch_projects(fetched=None, published=None):
     """The tick's pass: `fetch_project` for each checkout and each project a seat is filed under,
     each one fetched added to the set `fetched`.
 
@@ -3549,7 +3549,8 @@ def fetch_projects(fetched=None):
         if fetched is not None:
             for repo in successful:
                 fetched.add(repo)
-    verification.publish(successful)
+    if verification.publish(successful) and published is not None:
+        published.extend(repos)
     failed = [outcomes[repo] for repo in repos if repo not in successful]
     if failed:
         raise config.Error("; ".join(failed))

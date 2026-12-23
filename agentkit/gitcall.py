@@ -725,9 +725,39 @@ def writable_review_dirs(path, log):
         log(f"WARN skipped {path} during reviewer cleanup: {exc}")
 
 
+def base_rules(checkout, names, commit):
+    """Put each of `names` in the reviewer's private `checkout` as `commit` holds it, whatever stands
+    there, and return those that then differ from HEAD's, the branch's own.  A link stays out, and
+    so does what a name reaches through one: it leads to the branch's files."""
+    def held(ref, path):
+        listed = git(checkout, "ls-tree", "-r", "-z", ref, "--", path, decode=os.fsdecode)
+        return [entry for entry in listed.split("\0") if entry]
+    differing = []
+    for name in names:
+        # A link on the way to it goes itself: what lies past it may be outside the copy.
+        place = next((str(parent) for parent in reversed(Path(name).parents)
+                      if (checkout / parent).is_symlink()), name)
+        target = checkout / place
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        elif os.path.lexists(target):
+            target.unlink()
+        rules = held(commit, name)
+        if rules:
+            git(checkout, "restore", f"--source={commit}", "--worktree", "--", f":(literal){name}")
+        files = [entry for entry in rules if not entry.startswith("120000 ")]
+        for link in set(rules).difference(files):
+            (checkout / link.partition("\t")[2]).unlink()
+        if held("HEAD", place) != files:
+            differing.append(place)
+    return differing
+
+
 @contextmanager
-def reviewer_checkout(wt, out_dir, log):
-    """Keep the reviewer's files and refs apart from the suite running in the task checkout."""
+def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None):
+    """Keep the reviewer's files and refs apart from the suite running in the task checkout.
+    `prepare` changes the private copy before its first look, so nothing it does there reads as
+    the reviewer's edit; a plain workspace is no copy and is never prepared."""
     wt = Path(wt).resolve()
     # Only the root is inside a worktree with no directories to climb.
     if git(wt, "rev-parse", "--is-inside-work-tree", "--show-cdup", check=False) != "true":
@@ -800,6 +830,7 @@ def reviewer_checkout(wt, out_dir, log):
         if exclude.is_file():
             (checkout / ".git/info").mkdir(exist_ok=True)
             shutil.copyfile(exclude, checkout / ".git/info/exclude")
+        prepare(checkout)
         with reviewer_changes(checkout, out_dir, log):
             yield checkout
 

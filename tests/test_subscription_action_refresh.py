@@ -77,7 +77,8 @@ class SubscriptionActionRefresh(Sandbox):
             yield send(b"\x1b")
 
         with patch.object(terminal, "read_key", side_effect=keys()):
-            menu.config_subscriptions(self.cfg, None, number)
+            menu.config_subscriptions(self.cfg, None,
+                                      menu.subscription(menu.usage_rows(self.cfg)[number - 1]))
         self.assertEqual(self.effects, [expected] * (2 if same else 1))
 
     def test_a_reset_arrives_under_remove(self):
