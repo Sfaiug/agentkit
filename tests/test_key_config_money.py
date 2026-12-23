@@ -220,6 +220,17 @@ class ConfigMoney(unittest.TestCase):
             "paid": {"USD": {"anthropic": {"max 20x": 175.5}},
                      "EUR": {"openai": {"plus": 180}}}})
 
+    def test_a_plan_that_costs_nothing_takes_a_price_of_0(self):
+        self.plans({"anthropic": {"default": "max 20x"}, "openai": {"default": "trial"}})
+        self.term.wait(shows(r"  OpenAI · trial +no price in US dollars",
+                             r"  In all +\$200 a month · 1 login not counted"))
+        self.term.keys("Down", "Down", "Down", "Enter")
+        self.term.wait("⏎ save")
+        self.term.type("0")
+        self.term.keys("Enter")
+        self.term.wait(shows(r"› OpenAI · trial +\$0 a month · your price", r"  In all +\$200 a month"))
+        self.assertEqual(self.currency(), {"paid": {"USD": {"openai": {"trial": 0}}}})
+
     def test_nothing_typed_puts_the_list_price_back(self):
         self.plans({"anthropic": {"default": "max 20x"}, "openai": {"default": "plus"}},
                    money={"paid": {"USD": {"anthropic": {"max 20x": 180}}}})
@@ -250,7 +261,7 @@ class ConfigMoney(unittest.TestCase):
         before = config.read_bytes()
         self.term.keys("Down", "Down")
         self.term.wait(shows(r"› Anthropic · ULTRA +\$200 a month"))
-        for bad in ("abc", " 180", "0", "1.234", "1000001", " ", "18\t0", "\t"):
+        for bad in ("abc", " 180", "1.234", "1000001", " ", "18\t0", "\t"):
             with self.subTest(bad=bad):
                 self.term.keys("Enter")
                 self.term.wait("⏎ save")
