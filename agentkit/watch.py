@@ -4789,9 +4789,13 @@ def waited_on(name, *facts):
     """That seat's `ak wait` where it names one of `facts`, a run or its pull request, and the seat
     has yet to hear its end; else None."""
     wait = seat_read(name).get("wait")
-    if isinstance(wait, dict) and not wait.get("told") and any(
-            fact and fact in (wait.get("on"), wait.get("run")) for fact in facts):
+    if not (isinstance(wait, dict) and wait.get("kind") in WAIT_KINDS
+            and wait.get("kind") != "until" and not wait.get("told")):
+        return None
+    targets = {wait.get("on"), wait.get("run"), transitions.pr_key(wait.get("on"))} - {None}
+    if any(fact and (fact in targets or transitions.pr_key(fact) in targets) for fact in facts):
         return wait
+    return None
 
 
 def started_fresh(name, *facts):
@@ -5014,7 +5018,7 @@ def wait_over(cfg, log):
             if (seat_closed(name) or seat_closed_by_owner(name)
                     or seat_read(name).get("usage_wait")):
                 continue
-            if work_live(name):
+            if not owed and work_live(name):
                 if wait_mark(name, wait, told=time.time()):
                     log(f"{name}: told that {wait['over']}, left closed: its work is done")
                 continue

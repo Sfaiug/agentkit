@@ -6,7 +6,7 @@ leaves it there.  The one test of the real `ensure(saved=True)` and
 `resume(hand_over=False)` fakes the launch itself and forbids an attach.
 """
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import io
 import os
 import re
@@ -298,7 +298,8 @@ class V5s(Sandbox):
 
     # (e) a gone seat whose `ak wait` names its own run is handed that run's end, once
 
-    def test_v5s_a_gone_seat_waiting_on_its_run_is_handed_its_end_once(self):
+    @contextmanager
+    def _reopen_harness(self):
         ensure, heard = orch.ensure, []
 
         def brought(*args, **kw):
@@ -310,25 +311,117 @@ class V5s(Sandbox):
             if self.rows:
                 heard.append(line)
             return bool(self.rows)
+
+        with patch.object(orch, "ensure", side_effect=brought), \
+                patch.object(watch, "type_at_prompt", side_effect=typed):
+            yield heard
+
+    def _tick(self, *answers):
+        for self.back in answers or (self.back,):
+            watch.offer_endings(self.logs.append)
+            watch.wait_over(self.cfg, self.logs.append)
+
+    def test_v5s_a_gone_seat_waiting_on_its_run_is_handed_its_end_once(self):
         # long gone when the run ended or just dead, refused at first, its conversation lost
         for name, died, *answers in (("run-1", 5000, "resumed"),
                                      ("run-2", 9950, config.Error("no server"), "resumed"),
                                      ("run-3", 9950, "fresh")):
-            with self.subTest(name), patch.object(orch, "ensure", side_effect=brought), \
-                    patch.object(watch, "type_at_prompt", side_effect=typed):
+            with self.subTest(name), self._reopen_harness() as heard:
                 self.rows = []
-                heard.clear()
                 config.update_session(SEAT, exited_since=died)
                 watch.seat_write(SEAT, wait={"kind": "run", "on": name, "at": 9100})
                 self.ended(name, owner=SEAT, state="fail", verdict="FAIL")
-                for self.back in (*answers, "resumed", "resumed"):
-                    watch.offer_endings(self.logs.append)
-                    watch.wait_over(self.cfg, self.logs.append)
+                self._tick(*answers, "resumed", "resumed")
                 line, = heard
                 self.assertTrue(line.startswith(f"run {name} FAIL"), line)
                 self.assertEqual(line.endswith(watch.FRESH_NOTE), "fresh" in answers)
                 self.assertEqual((self.owed, self.cards), ([], []))
                 self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
+
+    def test_v5s_a_gone_seat_waiting_on_a_pr_or_review_is_held_and_handed_once(self):
+        pr = "https://github.com/acme/api/pull/7"
+        with self._reopen_harness() as heard, patch.object(
+                watch, "gh_json", return_value=({"state": "OPEN", "number": 7,
+                                                 "mergeCommit": None}, "")):
+            # a wait on a PR holds the seat's own ending while another run on that PR is going
+            config.update_session(SEAT, exited_since=9950)
+            watch.seat_write(SEAT, wait={"kind": "pr", "on": pr, "at": 9100})
+            self.ended("run-pr", owner=SEAT, state="fail", verdict="FAIL", pr=pr + "/")
+            other = self.going("run-other", state="waiting")
+            run_record.save_state(other, {**run_record.read_state(other), "pid": None,
+                                          "waiting_on": {"line": "acme/api"},
+                                          "launched_session": "other", "review_pr": pr})
+            self._tick("fresh")
+            self.assertEqual((self.reopened, heard, self.cards), ([], [], []))
+            self.assertTrue(run_record.read_state(config.RUNS / "run-pr")["handback_pending"])
+            run_record.save_state(other, {**run_record.read_state(other), "state": "fail",
+                                          "verdict": "FAIL", "finished_at": 9980})
+            self._tick("fresh", "resumed")
+            line, = heard
+            self.assertTrue(line.startswith("run run-pr FAIL"), line)
+            self.assertTrue(line.endswith(watch.FRESH_NOTE), line)
+            self.assertEqual((self.owed, self.cards), ([], []))
+            self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
+
+            # a review run of its own: kept pending past an hour, reopened once, handed back once
+            self.rows = []
+            heard.clear()
+            watch.seat_write(SEAT, wait={"kind": "run", "on": "run-rev", "at": 9100})
+            self.ended("run-rev", owner=SEAT, state="pass", verdict="PASS", review_pr=pr)
+            self._tick(config.Error("no server"))
+            watch.sweep_preexisting(self.logs.append, now=15000)
+            self.assertIsNone(run_record.read_state(config.RUNS / "run-rev").get("handback_note"))
+            self._tick("resumed", "resumed")
+            line, = heard
+            self.assertTrue(line.startswith("run run-rev NOT MERGED"), line)
+            self.assertEqual((self.owed, self.cards), ([], []))
+            self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
+
+    def test_v5s_a_gone_seat_waiting_on_its_run_keeps_its_wait_until_heard_and_respects_rules(self):
+        with self._reopen_harness() as heard:
+            # dies again before hearing its hand-back, even with a finished plan: backoff, then
+            # reopened again and still told it started fresh; nothing marked told until heard
+            config.plan_path(SEAT).write_text("- [x] done\n")
+            watch.seat_write(SEAT, wait={"kind": "run", "on": "run-die", "at": 9100})
+            self.ended("run-die", owner=SEAT, state="fail", verdict="FAIL")
+            self._tick("fresh")
+            self.assertFalse(watch.seat_read(SEAT)["wait"].get("told"))
+            self.rows = []      # died again before the next tick
+            self._tick("resumed")
+            self.assertEqual((len(self.reopened), heard, self.cards), (1, [], []))
+            wait = watch.seat_read(SEAT)["wait"]
+            watch.wait_mark(SEAT, wait, reopened=[at - watch.DEAD_BACKOFF for at in wait["reopened"]])
+            self._tick("resumed", "resumed")
+            line, = heard
+            self.assertTrue(line.startswith("run run-die FAIL"), line)
+            self.assertTrue(line.endswith(watch.FRESH_NOTE), line)
+            self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
+
+            # usage out: left closed until usage returns, no owner card
+            self.rows = []
+            self.reopened.clear()
+            watch.seat_write(SEAT, usage_wait={"reason": "out", "until": 20000},
+                             wait={"kind": "run", "on": "run-usage", "at": 9100})
+            self.ended("run-usage", owner=SEAT, state="fail", verdict="FAIL")
+            self._tick("resumed")
+            self.assertEqual((self.reopened, self.cards), ([], []))
+            self.assertTrue(run_record.read_state(config.RUNS / "run-usage")["handback_pending"])
+
+            # a prompt starting before the next tick carries the ending with FRESH_NOTE
+            handback.mark_delivery(config.RUNS / "run-usage",
+                                   run_record.read_state(config.RUNS / "run-usage"),
+                                   handed_back=10000, handback_pending=None)
+            heard.clear()
+            watch.seat_write(SEAT, usage_wait=None,
+                             wait={"kind": "run", "on": "run-ride", "at": 9100})
+            self.ended("run-ride", owner=SEAT, state="fail", verdict="FAIL")
+            self._tick("fresh")
+            ridden = handback.riding(SEAT)
+            self.assertIn("run run-ride FAIL", ridden)
+            self.assertTrue(ridden.endswith(watch.FRESH_NOTE), ridden)
+            self._tick("resumed")
+            self.assertEqual(heard, [])
+            self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
 
     # (f) the log lines read as specified
 

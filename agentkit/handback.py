@@ -1186,6 +1186,19 @@ def _unserved_line(session, going):
     return False
 
 
+def _wait_facts(state, run_dir=None):
+    return (state.get("run_id") or (run_dir and run_dir.name),
+            state.get("pr"), state.get("review_pr"))
+
+
+def _with_fresh(line, session, state, run_dir):
+    from . import watch  # here, not at the top: it reaches run
+    if fresh := watch.started_fresh(session, *_wait_facts(state, run_dir)):
+        return seat_notice(line.rstrip(".") + fresh, state, run_dir,
+                           f"run {run_dir.name} ended.")
+    return line
+
+
 def ends_wait(state, records=None):
     """Whether a delivery or its going live wakes a seat owing work, after its plan checks:
     its `ak wait` names this run or PR, no other run of its is going, or it owes a line none
@@ -1193,7 +1206,7 @@ def ends_wait(state, records=None):
     where the caller has a census; this delivery's own older record is never another run."""
     from . import watch  # here, not at the top: it reaches run
     session = transitions.launched_session(state)
-    if watch.waited_on(session, state.get("run_id"), state.get("pr")):
+    if watch.waited_on(session, *_wait_facts(state)):
         return True
     going = _other_going(state, records)
     return not going or _unserved_line(session, going)
@@ -1845,10 +1858,7 @@ def hand_back(state, run_dir, log, cfg=None, busy=None, records=None):
             return True
         seat = orch.find(session) or {"name": session}
         live = carries_live(said, records)
-        line = handback_line(state, run_dir, cfg, live=live)
-        if fresh := watch.started_fresh(session, state.get("run_id"), state.get("pr")):
-            line = seat_notice(line.rstrip(".") + fresh, state, run_dir,
-                               f"run {run_dir.name} ended.")
+        line = _with_fresh(handback_line(state, run_dir, cfg, live=live), session, said, run_dir)
         busy = {} if busy is None else busy
         read = session not in busy or typed
         if read and watch.type_at_prompt(seat, line, log, cfg=cfg, typed=typed,
@@ -1910,7 +1920,8 @@ def riding(session, records=None):
                 if waits(said) and not merge_waits_for_live(said, records):
                     # Routine context keeps each notice's time; only a wake joins them.
                     live = carries_live(said, records) and ends_wait(said, records)
-                    line = handback_line(said, run_dir, live=live)
+                    line = _with_fresh(handback_line(said, run_dir, live=live),
+                                       session, said, run_dir)
                     if mark_delivery(run_dir, said, handed_back=time.time(), reported=True,
                                      handback_pending=None, handback_note=None,
                                      handback_wait_reason=None, notification_pending=None,
@@ -2033,10 +2044,6 @@ def announce(state, run_dir, log, cfg=None, busy=None, records=None):
         # process with no thread-local mute of its own, would offer it again on every pass
         mark_delivery(run_dir, state, reported=True, handback_pending=None)
         return
-    if state.get("review_pr"):
-        # A review has no executor task for the owner to continue, so no orphan card asks them
-        # to; GitHub and the inbox carry the verdict, and the watcher retries an unpublished one.
-        return
     # History is never replayed, even when the run's own loop meets it directly -- but only
     # when first seen unmarked; a pending mark is the record of having been seen.
     with delivery_lock(run_dir):
@@ -2075,9 +2082,13 @@ def announce(state, run_dir, log, cfg=None, busy=None, records=None):
         return
     # One whose `ak wait` names this run is reopened by that wait's end (`watch.wait_over`), however
     # long gone, and then handed back to as any open seat is
-    if not watch.seat_closed(session) and watch.waited_on(session, run_dir.name, state.get("pr")):
+    if not watch.seat_closed(session) and watch.waited_on(session, *_wait_facts(state, run_dir)):
         if not state.get("handback_pending"):
             mark_delivery(run_dir, state, handback_pending=True)
+        return
+    if state.get("review_pr"):
+        # A review has no executor task for the owner to continue, so no orphan card asks them
+        # to; GitHub and the inbox carry the verdict, and the watcher retries an unpublished one.
         return
     # the seat is gone, so a hand-back left pending for it is over: whatever happens below
     # is what this run says now, and the tick must not come back here every pass for it
