@@ -95,6 +95,15 @@ class ASeatProvesItTakesAksLine(unittest.TestCase):
             self.assertProbeLine(lines[0], longest())
             self.assertSecondLine(seat.typed().removeprefix(lines[0] + "\r"), longest())
 
+        with self.subTest("no composer to read while working"), Home() as home:
+            seat = Seat(home, "acme", screen=PROMPT)
+            bare = (TESTS / "fixtures" / WORKING).read_text(encoding="utf-8").replace("❯", " ")
+            # Retrying for --wait would outlast drive_probe's own bound.
+            done, _ = self.drive_probe(home, "acme", 120,
+                                       lambda _t: (seat.wait_lines(1), seat.show(bare)))
+            self.assertEqual((done.code, len(seat.lines())), (1, 1), done.out + done.err)
+            self.assertIn("step 4: type_checked returned None", done.err)
+
     def test_composer_never_reads_as_line_fails_step_2_without_enter(self):
         with Home() as home:
             # A composer mark absent from the screen keeps akpane.py from echoing the draft.
