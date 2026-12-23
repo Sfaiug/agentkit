@@ -92,6 +92,25 @@ class DefaultOrchestrator(Sandbox):
                     self.assertEqual(role_choices.marked(cfg, record, "orchestrator"), marks)
         self.assertEqual(config.load()["defaults"][role_choices.FIELD], {"orchestrator": marks})
 
+    def test_marked_effort_of_another_picked_on_the_row(self):
+        """Its first pick draws one, its builds left alone; a step by hand outlasts the next pick."""
+        self.cfg["defaults"].update({"workers": ["anvil"], role_choices.FIELD: {
+            "orchestrator": {"lead": ["high"], "anvil": ["max"]}}})
+        with patch.object(config, "load", return_value=self.cfg), \
+                patch.object(config, "harness_present", return_value=True), \
+                patch.object(orch, "choose", return_value=("lead", "")), \
+                patch.object(usage, "collect", return_value=self.readings(10)):
+            row = menu.born([])["selected"]
+            for picked, held, efforts in (
+                    ("anvil", {("anvil", "exec_effort"): ("high", "low")},
+                     {"effort": "max", "exec_effort": "low", "review_effort": "high"}),
+                    ("lead", {("anvil", "effort"): ("max", "medium")},
+                     {"effort": "medium", "exec_effort": "low", "review_effort": "high"}),
+                    ("anvil", {}, {"effort": "medium", "exec_effort": "low", "review_effort": "high"})):
+                with self.subTest(picked=picked, held=held):
+                    self.assertEqual(menu.flip_mark(self.cfg, None, row, held, picked, 0, {}, None, born=True), "")
+                    self.assertEqual((row["orchestrator"], row["efforts"]["anvil"]), (picked, efforts))
+
 
 if __name__ == "__main__":
     unittest.main()

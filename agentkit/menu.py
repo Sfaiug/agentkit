@@ -8423,8 +8423,13 @@ def said_once(told, held, room):
 
 def born_mark(cfg, selected, model, column, providers):
     """Act on one of the born row's marks (born_models), in `selected` alone: the seat is not
-    made yet.  What to say under the rows, or ""."""
+    made yet.  An orchestrator picked opens at one of its marked efforts, drawn on its first pick
+    alone (`drawn`), so one stepped by hand stands when it is picked again.  What to say under
+    the rows, or ""."""
     changed, note = orch.role_mark(cfg, selected, model, column, providers)
+    drawn = selected.get("drawn", [selected["orchestrator"]])     # `born` drew the first one's
+    if column == 0 and not note and model not in drawn:
+        changed.update(orch.drawn_effort(cfg, model, changed), drawn=[*drawn, model])
     selected.update(changed)
     return note
 

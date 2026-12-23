@@ -166,13 +166,14 @@ def choose(cfg, providers, pick=secrets.choice):
     return model, (f"WARN {model}: {why}; launching {model} anyway" if spent else why)
 
 
-def drawn_effort(cfg, model):
+def drawn_effort(cfg, model, record=None):
     """What a new seat records to orchestrate on `model` at one of the efforts [defaults] marks it
-    at: its `efforts`, or nothing where its entry's own was drawn or no mark names it."""
+    at: its `efforts`, over those `record` holds, or nothing where its entry's own was drawn or no
+    mark names it."""
     effort = role_choices.draw(cfg, cfg["defaults"], "orchestrator", model)
     if effort is None or effort == config.model(cfg, model)["effort"]:
         return {}
-    return {"efforts": config.orchestrating_at(cfg["models"], {}, model, effort)}
+    return {"efforts": config.orchestrating_at(cfg["models"], record or {}, model, effort)}
 
 
 @contextmanager
