@@ -1217,7 +1217,8 @@ def screen(harness):
     if cached is not None and cached[0] is data and cached[1] == key:
         return cached[2]
     block = data.get("screen") if isinstance(data.get("screen"), dict) else {}
-    footer = "|".join(f"(?:{part})" for part in block.get("footer") or ())
+    under = tuple(block.get("under_footer") or ())
+    footer = "|".join(f"(?:{part})" for part in (*(block.get("footer") or ()), *under))
     built = {"composer": _pattern(block.get("composer"), path),
              "card_hidden": _pattern(block.get("card_hidden"), path, re.M),
              "footer": _pattern(f"(?:{footer})$" if footer else None, path, re.I),
@@ -1239,7 +1240,8 @@ def screen(harness):
              "draft": _pattern(block.get("draft"), path, re.M),
              "faint": tuple(colour for colour in block.get("faint") or ()
                             if isinstance(colour, str)),
-             "tray": _pattern(block.get("tray"), path),
+             # the rows under its footer that no rule reads: its tray's, and its footer's own
+             "tray": _pattern("|".join((*filter(None, [block.get("tray")]), *under)), path),
              # the background work it draws running, where it draws it (`screen_holds`)
              "held": _pattern(block.get("held"), path, re.M),
              # it keeps the terminal cursor in its composer's box while keys go there

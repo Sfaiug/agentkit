@@ -84,6 +84,11 @@ seat panes (`capture-pane -p -e -J`): a Bash permission prompt, a plan approval,
 and an answer streaming 60 columns wide, a draft typed in a turn, a turn whose Stop hooks run,
 `/compact`, and an idle prompt in each other mode; path, name, link and zone are invented.
 
+`claude-remote-control-under-hint-pane.txt` and `claude-narrow-hint-pane.txt` are the composer and
+footer of Claude Code 2.1.356's actual `capture-pane -p -e -J` panes two seconds after a start on a
+private tmux socket: 120 columns wide with Remote Control on, and 60 with it off; the link is
+invented.
+
 `muse-question-pane.txt` is Muse Code 1.4.7's actual `capture-pane -p -e -J` of a seat
 waiting on its own `Request user input` tool, the second of three questions, cut to the
 lines from its last finished step down. Its words are replaced with invented ones (the
