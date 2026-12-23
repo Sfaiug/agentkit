@@ -365,9 +365,10 @@ def calls(record, cwd, conversation, after=None):
 def unread(record, cwd, conversation):
     """Claude Code 2.1.357 records its queue: a line `enqueue`d leaves by the `remove` or `popAll`
     (back into the composer) naming it, or by a `dequeue` naming none, told by the user line that
-    follows.  Its place never tells: a process that resumes the conversation starts with an empty
-    queue, so an older line here can be one the last process ended with, never read.  Words read
-    after they were queued twice, as when sent again to that next process, are read."""
+    follows, whatever marks it: a prompt Claude scheduled for itself is `isMeta`.  Its place never
+    tells: a process that resumes the conversation starts with an empty queue, so an older line
+    here can be one the last process ended with, never read.  Words read after they were queued
+    twice, as when sent again to that next process, are read."""
     from . import entries, moment
     queue = []
     for entry in entries(read_by(record, cwd, conversation),
@@ -376,8 +377,10 @@ def unread(record, cwd, conversation):
         if kind == "queue-operation" and entry.get("operation") == "enqueue":
             queue.append((moment(entry.get("timestamp")), text))
         elif kind in ("queue-operation", "user"):
-            gone = prompt(entry) if kind == "user" else text
-            queue = [line for line in queue if line[1] != gone]
+            if kind == "user":
+                text = (entry.get("message") or {}).get("content")
+                text = _text(text) if isinstance(text, list) else text
+            queue = [line for line in queue if line[1] != text]
     # queued as the owner's words are, and none: a notice, another session's message, a command
     # to Claude Code itself (no user line tells it was taken); a picture alone holds no words
     return [line for line in queue if line[1] and not re.match(

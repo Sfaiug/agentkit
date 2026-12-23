@@ -3,7 +3,7 @@ at the end of its handover file: a long file is read in part, and what they aske
 Black-box: `AK_BIN`'s menu moves a seat on its `c` page from Claude to Grok and back, its harness
 fakes, its conversations written as tests/fixtures/hookdrive.py and Grok Build 1.0.46 write them."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import re
 import shlex
@@ -37,9 +37,10 @@ OWNER = "\n## What your owner said\n\n"     # a line of its own
 WHEN = re.compile(r"^### \d{4}-\d\d-\d\d \d\d:\d\d\n", re.M)
 
 
-def line(**entry):     # a conversation's line written now
-    at = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    return json.dumps({**entry, "timestamp": at}) + "\n"
+def line(later=0, **entry):     # a conversation's line written now, or `later` by so many seconds
+    at = datetime.now(timezone.utc) + timedelta(seconds=later)
+    return json.dumps({**entry, "timestamp": at.isoformat(timespec="milliseconds")
+                       .replace("+00:00", "Z")}) + "\n"
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -126,16 +127,22 @@ class AHandoverEndsOnWhatItsOwnerSaid(unittest.TestCase):
         self.said_on_claude()
         notice, composer = "<task-notification>done", "Back in the composer."
         with conversation(self.home, self.seat).open("a") as kept:
+            def wrote(**entry):     # after the card: one millisecond for both has no order
+                kept.write(line(later=1, **entry))
+
             def queued(change, text=None):
-                kept.write(line(type="queue-operation", operation=change,
-                                **({"content": text} if text else {})))
+                wrote(type="queue-operation", operation=change, **({"content": text} if text else {}))
             queued("enqueue", notice)
             queued("enqueue", THIRD)
             queued("enqueue", FIRST)
             # its process ended with these; the one resuming it starts with none, and is sent FIRST again
             queued("enqueue", FIRST)
             queued("dequeue")
-            kept.write(line(type="user", message={"role": "user", "content": FIRST}))
+            wrote(type="user", message={"role": "user", "content": FIRST})
+            queued("enqueue", AK_LINE + " (scheduled)")     # by Claude, for itself
+            queued("dequeue")
+            wrote(type="user", isMeta=True,
+                  message={"role": "user", "content": AK_LINE + " (scheduled)"})
             for text, left in ((SECOND, "remove"), (composer, "popAll"), ("/theme dark", "dequeue")):
                 queued("enqueue", text)
                 queued(left, text if left != "dequeue" else None)
