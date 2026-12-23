@@ -7104,14 +7104,18 @@ def models_page(cfg, keyboard):
         if key in gone:
             entries = gone[key]
         else:
-            entry = config.model_entry(
-                harness, model["id"], model["label"],
-                effort=_nearest(first.get("effort", "high"), model["efforts"]),
-                provider=row[0] if row else first.get("provider", runs[harness]))
-            entries = [(config.short_name(cfg, model["label"], entry), entry)]
-            if row:
-                config.take_in(cfg, entry, row)
-                tables.setdefault(row[0], copy.deepcopy(cfg["providers"][row[0]]))
+            effort = _nearest(first.get("effort", "high"), model["efforts"])
+            providers = ([row[0]] if row else
+                         config.remembered_providers(cfg, harness, model["id"])
+                         or [first.get("provider", runs[harness])])
+            entries = []
+            for provider in providers:
+                entry = config.model_entry(harness, model["id"], model["label"],
+                                           effort=effort, provider=provider)
+                entries.append((config.short_name(cfg, model["label"], entry), entry))
+                if row:
+                    config.take_in(cfg, entry, row)
+                    tables.setdefault(row[0], copy.deepcopy(cfg["providers"][row[0]]))
         for name, entry in entries:
             cfg["models"][name] = entry
             cfg["providers"].setdefault(entry["provider"], copy.deepcopy(tables[entry["provider"]]))

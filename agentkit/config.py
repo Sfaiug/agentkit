@@ -1010,6 +1010,18 @@ def _removed_models(cfg):
             **(held if isinstance(held, dict) else {})}
 
 
+def remembered_providers(cfg, harness, model):
+    """Configured logins that ran `(harness, model)` before it was removed, in order."""
+    wanted = [harness, model_id({"model": model}) or ""]
+    providers = cfg.get("providers") if isinstance(cfg, dict) else None
+    if not isinstance(providers, dict):
+        return []
+    return list(dict.fromkeys(
+        was[0] for was in _removed_models(cfg).values()
+        if isinstance(was, list) and len(was) == 3 and was[1:] == wanted
+        and isinstance(was[0], str) and isinstance(providers.get(was[0]), dict)))
+
+
 def short_name(cfg, label, entry=None):
     """`sol` for `6.1 Sol`, `grok-fast` for `Grok 4.7 Fast`: a label's words without their
     versions and those no name may hold (RETRY_OR_ATTEMPT), then `-2`, `-3` and on until it
