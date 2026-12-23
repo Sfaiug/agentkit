@@ -30,9 +30,9 @@ from agentkit.harness import claude, codex  # noqa: E402
 MODELS = {"claude": ("opus", "anthropic"), "codex": ("astra", "openai")}
 AT = "2026-10-01T06:00:00.000Z"
 SUBSCRIPTION_REFUSAL = (
-    "Claude Code can't use your Claude subscription, usually because a payment is past due · "
-    "Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly), "
-    "or use an Anthropic API key instead")
+    "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment "
+    "is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly)")
+ENDED = ("oauth_org_not_allowed", 403, SUBSCRIPTION_REFUSAL, "oauth_not_allowed_for_organization")
 # What each kind of error the two harnesses record reads as.  The Codex refusal names its own
 # deadline; the Claude one ends in its epoch, which no reader dates.
 CASES = (
@@ -94,9 +94,9 @@ def answer(text):
         "stop_sequence": None})
 
 
-def api_error(kind, status, text):
+def api_error(kind, status, text, code=None):
     return claude_entry("assistant", requestId="req_011Acme", error=kind, isApiErrorMessage=True,
-                        apiErrorStatus=status, message={
+                        apiErrorStatus=status, apiErrorCode=code, message={
                             "id": "6d1c9a52-0000-4000-8000-00000000000b", "container": None,
                             "model": "<synthetic>", "role": "assistant", "stop_details": None,
                             "stop_reason": "stop_sequence", "stop_sequence": "",
@@ -280,15 +280,14 @@ class SeatErrorRecord(unittest.TestCase):
         self.assertTrue(self.health(name)["status"].startswith("waiting until "))
         self.assertEqual(self.typed, [])
 
-    def test_only_a_current_untyped_subscription_refusal_gets_the_billing_kind(self):
+    def test_only_a_current_subscription_refusal_says_its_code(self):
         from test_owner_words import queued_prompt
 
-        refusal = api_error(None, None, SUBSCRIPTION_REFUSAL)
+        refusal = api_error(*ENDED)
         sidechain = dict(refusal, isSidechain=True)
         for entries, expected in (
-                ([refusal, *BOOKKEEPING], SUBSCRIPTION_REFUSAL + "\nbilling_error"),
-                ([refusal, dict(answer("Done."), isSidechain=True)],
-                 SUBSCRIPTION_REFUSAL + "\nbilling_error"),
+                ([refusal, *BOOKKEEPING], "\n".join(ENDED[2:])),
+                ([refusal, dict(answer("Done."), isSidechain=True)], "\n".join(ENDED[2:])),
                 ([dict(refusal, apiError="server_error")], SUBSCRIPTION_REFUSAL + "\nserver_error"),
                 ([api_error(None, None, "A payment is past due")], "A payment is past due"),
                 ([dict(refusal, type="user")], ""),
@@ -303,7 +302,7 @@ class SeatErrorRecord(unittest.TestCase):
                                  expected.split("\n")[0])
 
     def test_an_owner_interrupt_stops_the_subscription_handoff(self):
-        refusal = api_error(None, None, SUBSCRIPTION_REFUSAL)
+        refusal = api_error(*ENDED)
         for marker in claude.INTERRUPTS:
             with self.subTest(marker=marker):
                 stopped = prompt([{"type": "text", "text": marker}])
@@ -316,7 +315,7 @@ class SeatErrorRecord(unittest.TestCase):
     def test_a_turn_claude_started_supersedes_a_subscription_refusal(self):
         from test_harness_started_turns import CLAUDE_TURNS
 
-        refusal = api_error(None, None, SUBSCRIPTION_REFUSAL)
+        refusal = api_error(*ENDED)
         for case, turn in CLAUDE_TURNS.items():
             with self.subTest(case=case):
                 marks = turn.copy()
