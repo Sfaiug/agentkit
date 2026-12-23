@@ -1251,6 +1251,12 @@ class Harness:
         hook = self._hook("holds")
         return hook(record) if hook else None
 
+    def goal(self, record):
+        """The goal that seat's harness keeps it at, after how it stands (`active: ...`), or None
+        where it has none or cannot be asked now: its conversation may not say it."""
+        hook = self._hook("goal")
+        return hook(record) if hook else None
+
     @property
     def keeps_errors(self):
         """Whether `error` reads anything: a transcript alone may hold no error a reader knows."""

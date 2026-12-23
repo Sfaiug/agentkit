@@ -3,6 +3,8 @@ their names from the record. An explicit orchestrator pool stands on its own bec
 seat runs just one model at one effort, possibly outside that pool.
 """
 
+import secrets
+
 from . import config
 
 FIELD = "role_choices"
@@ -104,6 +106,13 @@ def marked(cfg, record, role):
         elif (effort := scalar_effort(cfg, record, role, name)) is not None:
             out[name] = [effort]
     return out
+
+
+def draw(cfg, record, role, name, pick=secrets.choice):
+    """One of the efforts `name` is marked at in `role`, each as likely; None where it is not.
+    Drawn after the model, so a model marked at more of them is drawn no more often."""
+    levels = marked(cfg, record, role).get(name)
+    return pick(levels) if levels else None
 
 
 def inherit(cfg, record, explicit):

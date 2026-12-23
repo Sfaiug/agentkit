@@ -109,11 +109,12 @@ class CodexForbidEmail(unittest.TestCase):
         self.assertEqual(self.stage("commit", os.devnull, str(saved)).returncode, 1)   # a device is no staged login
         self.assertEqual(saved.read_text(), "keep")
         real = self.root / "chain-real"; real.write_text("old"); prev = real
-        for i in range(40):
+        for i in range(41):
             nxt = self.root / f"l{i}"; nxt.symlink_to(prev.name); prev = nxt
-        self.assertEqual((self.stage("commit", str(src), str(prev)).returncode, real.read_text()), (0, '{"ok":true}'))
-        l40 = self.root / "l40"; l40.symlink_to(prev.name)
-        self.assertEqual(self.stage("commit", str(src), str(l40)).returncode, 1)
+        # Linux follows 40 links a lookup, but a rename elsewhere can restart one without resetting that count:
+        # only a chain well under half of it is always followed, and one over it never is.
+        self.assertEqual((self.stage("commit", str(src), str(self.root / "l9")).returncode, real.read_text()), (0, '{"ok":true}'))
+        self.assertEqual(self.stage("commit", str(src), str(prev)).returncode, 1)
         gone = self.root / "gone"; gone.mkdir()
         self.assertEqual(self.stage("commit", str(src), str(self.root / "abs-out"),
                                     preexec=lambda: (os.chdir(gone), os.rmdir(gone))).returncode, 0)
