@@ -99,7 +99,10 @@ class SideChat(MainResult):
         pause = lambda on: lambda: config.set_seat_paused("acme", on)
         card = lambda: looker.record("acme", "PermissionRequest", "Bash", "")
         newer = lambda: watch.seat_write("acme", wait=WAIT | {"at": 9950, "over": None})
+        seat = lambda **facts: lambda: watch.seat_write("acme", **facts)
         for caller, change, undo in ((self.run_ending, pause(True), pause(False)), (self.wait_end, newer, QUIET),
+                                     (self.job_result, seat(closed_by_owner=True), seat(closed_by_owner=None)),
+                                     (self.owed, seat(unasked={"question": "Ship it?"}), seat(unasked=None)),
                                      (self.owed, card, config.hook_facts_path("acme").unlink)):
             (send, mark, told), self.after_read = caller(), change
             send()
