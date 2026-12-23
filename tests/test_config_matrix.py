@@ -461,6 +461,22 @@ class Matrix(unittest.TestCase):
         self.assertEqual(screen.record()["efforts"]["haiku"]["exec_effort"], "none")
         self.assertEqual(screen.path.read_bytes(), given)     # the seat's, not new seats'
 
+    def test_a_press_on_new_seats_moves_the_effort_its_cell_shows(self):
+        marks = '"haiku"]\n[defaults.continue_with]\nworkers = ["fable"]'
+        text = (REPO / "config.default.toml").read_text().replace('"astra"]', marks) + HAIKU
+        tick = '[defaults.role_choices.{}]\nopus=["{}"]\nhaiku=["none"]\nfable=["low"]\n'.format
+        ticked = lambda *efforts: text + "".join(map(tick, menu.config.ROLE_EFFORTS, efforts))
+        screen = Screen(self, session=None, text=ticked("max", "high", "high"))
+        number, line = row(screen.frame(), "opus")
+        screen.click(line.index("━") + 1, number, lambda lines: effort(lines, "opus") == "low")
+        for keys in (b"", RIGHT * 2, UP, DOWN + RIGHT * 2, DOWN):  # each alone: a step drops the next
+            lines = screen.through(keys + SPACE)
+        self.assertEqual((lit(lines, "haiku"), "step" in lines[-1]), ("none", False))
+        screen.click(line.index("━") + 1, number + 1)   # nor a click: that is its one effort
+        screen.leave()
+        text = text.replace("[models.fable]", '[models.fable]\nexec_effort = "max"')  # a fallback
+        self.assertEqual(screen.saved(), tomllib.loads(ticked("medium", "xhigh", "xhigh")))
+
     def test_space_on_a_seat_whose_record_will_not_read_holds_nothing_and_esc_leaves(self):
         broken = 'if session: config.session_path(session).write_text("{")\nusage.collect ='
         screen = Screen(self, child=CHILD.replace("usage.collect =", broken))
