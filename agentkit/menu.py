@@ -1548,7 +1548,7 @@ def running_for(runs, main, room=None):
 def seat_crew(cfg, selection):
     """(who builds, who reviews) a seat's work, from its saved selection: its workers; its
     reviewers, else its workers, each named at the efforts ticked for it there, one of which
-    a run draws, else at the one it runs that role at (`config.model_at`).
+    a run draws, weakest first, else at the one it runs that role at (`config.model_at`).
     A seat whose orchestrator builds alone names no builder, and nothing
     says so: no `build` is the seat itself building (the owner's word of 21 Oct 2026).  No
     selection: nobody.  The menu row and the seat's own bar both read this, as they read
@@ -1559,7 +1559,8 @@ def seat_crew(cfg, selection):
 
     def named(role, models):
         ticked = role_choices.ticks(selection, role)
-        return [config.model_said(cfg, model, " + ".join(ticked[model])) if model in ticked
+        return [config.model_said(cfg, model, " + ".join(
+                    session_rosters.sorted_efforts(ticked[model]))) if model in ticked
                 else config.model_at(cfg, selection, model, role) for model in models]
     return named("executor", workers), named("reviewer", selection.get("reviewers", workers))
 
