@@ -1984,9 +1984,9 @@ def answered(event):
     other call ends in a turn already running, or in one that ended -- a shell the owner's Esc
     left running, a sub-agent's call after the seat's Stop -- which it would bring back.
 
-    Another call can end while the seat still asks.  So a Plan-mode question ends with its own
-    call alone, and an approval, whose request names no call, once the seat's server says no
-    thread asks: where it cannot say, with any call."""
+    Another call can end while the seat still asks: an approval's request names no call, and a
+    Plan-mode question Codex refuses never ends (0.179).  So only a question's own end settles it
+    outright; any other call's does once the seat's server says no thread asks, or cannot say."""
     if (not isinstance(event, dict) or event.get("hook_event_name") != "PostToolUse"
             or os.environ.get("AK_RUN_ROLE") == "worker"):
         return False
@@ -1997,8 +1997,8 @@ def answered(event):
     asked = lifecycle.facts(name)
     if lifecycle.state("codex", asked)[0] != "asking":
         return False
-    if asked.get("kind") == PLAN_TOOL:
-        return event.get("tool_name") == PLAN_TOOL
+    if asked.get("kind") == event.get("tool_name") == PLAN_TOOL:
+        return True
     try:
         with contextlib.closing(Client(connection_file(os.environ["CODEX_HOME"])["socket"])) as client:
             thread = event["session_id"]
