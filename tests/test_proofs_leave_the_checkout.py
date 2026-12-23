@@ -92,10 +92,42 @@ class ProofsLeaveTheCheckout(unittest.TestCase):
                 proof = prompts.proof_on(
                     self.loop(),
                     "python3 tests/check.py && test -f tests/removed.py -a -f draft.txt"
-                    " && (test ! -e lib/.git || grep -qx a lib/a.txt)",
+                    " && (! git rev-parse -q --verify HEAD:lib >/dev/null || grep -qx a lib/a.txt)",
                     self.directory / "proof.log", revision, tests_from)
                 self.assertEqual(proof["returncode"], code, proof)
                 self.assert_untouched()
+        # A linked worktree whose submodule was never initialised still runs proofs cleanly.
+        uninit = self.root / "uninit"
+        run.git(self.main, "worktree", "add", "-q", "--detach", str(uninit), self.head)
+        lp = self.loop()
+        lp.wt = uninit
+        self.assertEqual(prompts.proof_on(lp, "grep -qx branch keep.txt",
+                                          self.directory / "u.log", self.head)["returncode"], 0)
+        # A test submodule moved on the branch is checked out at head's commit when laid over base.
+        vec = self.root / "vec"
+        run.git(self.root, "init", "-qb", "main", str(vec))
+        (vec / "v.txt").write_text("old\n")
+        run.git(vec, "add", ".")
+        run.git(vec, "-c", "user.name=f", "-c", "user.email=f@example.invalid", "commit", "-qm", "old")
+        run.git(self.main, "checkout", "-q", "-B", "vec-branch", self.base)
+        run.git(self.main, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add",
+                "--name", "vec", str(vec), "tests/vec")
+        run.git(self.main, "-c", "user.name=f", "-c", "user.email=f@example.invalid", "commit", "-qm", "v1")
+        vbase = run.git(self.main, "rev-parse", "HEAD")
+        (self.main / "tests/vec/v.txt").write_text("new\n")
+        run.git(self.main / "tests/vec", "-c", "user.name=f", "-c", "user.email=f@example.invalid",
+                "commit", "-qam", "v2")
+        run.git(self.main, "add", "tests/vec")
+        run.git(self.main, "-c", "user.name=f", "-c", "user.email=f@example.invalid", "commit", "-qm", "v2")
+        vhead = run.git(self.main, "rev-parse", "HEAD")
+        lp = self.loop()
+        lp.wt, lp.state["base_sha"] = self.main, vbase
+        self.assertEqual(prompts.proof_on(lp, "grep -qx new tests/vec/v.txt",
+                                          self.directory / "v.log", vbase, vhead)["returncode"], 0)
+        run.git(self.main, "checkout", "-q", "main")
+        run.git(self.main, "branch", "-qD", "vec-branch")
+        run.git(self.main, "worktree", "remove", "--force", str(uninit))
+        self.before = everything(self.main), everything(self.wt)
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="ak-proof-") as tmp:
             lp = self.loop()
             lp.run_dir = Path(tmp)
