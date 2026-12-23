@@ -5014,7 +5014,7 @@ def wait_over(cfg, log):
                 continue
             log(f"{name}: reopened to hear that {wait['over']}")
             if fresh:
-                # a line its earlier conversation was offered went with it: this one is offered its own
+                # a line offered to its earlier conversation went with it: offered again
                 wait = {**wait, "over": wait["over"].removesuffix(FRESH_NOTE) + FRESH_NOTE}
                 if not wait_mark(name, wait, expected_typed=typed, over=wait["over"], typed=None):
                     continue
