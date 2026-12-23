@@ -7981,6 +7981,7 @@ def show_config(dry_run=False, keyboard=None, session=None):
         return None
     fresh = not session       # a seat with no record shows new seats' marks, yet is no fresh window
     session, selected, note = for_selected(cfg, session)
+    scope = session or NEW_SEATS
     providers = usage.held(cfg) if session and selected else {}     # what a flip is refused on
     # git asked once a visit, not each draw; nothing about a harness and nothing over the network
     version = update.agentkit_version()
@@ -7988,7 +7989,7 @@ def show_config(dry_run=False, keyboard=None, session=None):
         terminal.frame("config",
                        [*config_meters(cfg)[0],
                         *config_body(cfg, selected=selected, providers=providers,
-                                     scope=None if fresh else session or NEW_SEATS)[0],
+                                     scope=None if fresh else scope)[0],
                         *note_lines(f"Version {version or '?'}")],
                        "esc back")
         return cfg
