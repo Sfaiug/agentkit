@@ -288,6 +288,7 @@ class HandBack(Sandbox):
 
     def test_direct_run_confirmation(self):
         config.rename_session("old", SEAT)
+        config.update_session(SEAT, conversation="main")
         mark = {"harness": "codex", "conversation": "main", "text": "original result",
                 "message_id": "offer", "at": 9991}
         directory = self.ended("run-direct", owner="old", handback_pending=True,
@@ -1009,6 +1010,7 @@ class HandBack(Sandbox):
                         watch.live_state.assert_not_called()
 
     def test_direct_recovery_confirmation(self):
+        config.update_session(SEAT, conversation="main")
         mark = {"harness": "codex", "conversation": "main", "text": "run-direct is unfinished",
                 "message_id": "offer", "at": 9991}
         directory = self.ended("run-direct", owner=SEAT, state="interrupted", verdict=None,

@@ -4796,6 +4796,26 @@ def waiting_on(name, marks=None):
     return {"on": on, "kind": wait["kind"], "at": at, "since": at}
 
 
+def waited_on(name, *facts):
+    """That seat's `ak wait` where it names one of `facts`, a run or its pull request, and the seat
+    has yet to hear its end; else None."""
+    wait = seat_read(name).get("wait")
+    if not (isinstance(wait, dict) and wait.get("kind") in WAIT_KINDS
+            and wait.get("kind") != "until" and not wait.get("told")):
+        return None
+    targets = {wait.get("on"), wait.get("run"), transitions.pr_key(wait.get("on"))} - {None}
+    if any(fact and (fact in targets or transitions.pr_key(fact) in targets) for fact in facts):
+        return wait
+    return None
+
+
+def started_fresh(name, *facts):
+    """FRESH_NOTE where that seat's wait on one of `facts` brought it back without its conversation
+    (`wait_over`), for the line that tells it of the fact; else nothing."""
+    over = (waited_on(name, *facts) or {}).get("over")
+    return FRESH_NOTE if str(over).endswith(FRESH_NOTE) else ""
+
+
 def due(date):
     """The moment an `ak wait until` DATE comes, or None where it is no such date."""
     for form in DATES:
@@ -4962,7 +4982,7 @@ def wait_over(cfg, log):
             heard = jobs.job_hand_back(name, typed["text"], log, typed=typed) == "sent"
             if heard and wait_mark(name, wait, expected_typed=typed, told=time.time()):
                 log(f"{name}: told that {wait['over']}; its wait is over")
-            if heard or not known_kind or not closed and _offer_held(name, typed, cfg):
+            if heard or not known_kind or not closed and offer_held(name, typed, cfg):
                 continue        # a seat gone since is reopened, and one on another conversation told
         if not known_kind:
             # the record `ak wait <session>` wrote before waits named a pull request or run:
@@ -4985,13 +5005,15 @@ def wait_over(cfg, log):
                             "wait is over")
                     continue
         run = wait.get("run") and run_record.read_state(config.RUNS / wait["run"])
+        owed = False
         if run and transitions.launched_session(run) == name:
             # its own run hands this ending back with the verdict, PR and result: that line is
             # the one the seat hears, and a second for the same ending would join it in the
             # composer (22 Oct).  A routine ending, or one said elsewhere, is not typed to it;
             # its live notice or its seat's own look tells it as the hand-back would
-            if not handback.routine_ending(run) and (
-                    run.get("state") not in run_record.ENDED or handback.owes_ending(run)):
+            ended = run.get("state") in run_record.ENDED
+            owed = not handback.routine_ending(run) and (not ended or handback.owes_ending(run))
+            if owed and not (closed and ended):
                 continue        # the hand-back is on its way
             if (handback.already_handed_back(run) and run.get("handback_note") in (
                     None, handback.LOOKED_NOTE) or run.get("live_notified")
@@ -5007,7 +5029,7 @@ def wait_over(cfg, log):
             if (seat_closed(name) or seat_closed_by_owner(name)
                     or seat_read(name).get("usage_wait")):
                 continue
-            if work_live(name):
+            if not owed and work_live(name):
                 if wait_mark(name, wait, told=time.time()):
                     log(f"{name}: told that {wait['over']}, left closed: its work is done")
                 continue
@@ -5027,6 +5049,8 @@ def wait_over(cfg, log):
             if fresh:
                 wait = {**wait, "over": wait["over"].removesuffix(FRESH_NOTE) + FRESH_NOTE}
                 wait_mark(name, wait, over=wait["over"])
+            if owed:
+                continue        # the next tick finds it at its prompt and hands it back
             time.sleep(INBOX_WARMUP)     # the TUI has to be listening before it is typed into
             session = orch.find(name)
             if not session or session.get("exited"):
@@ -6385,13 +6409,23 @@ def _offer_seen(name, mark, deadline=None):
         return False
 
 
-def _offer_held(name, mark, cfg):
+def offer_held(name, mark, cfg):
     """Whether the conversation the line of that mark was queued on (`_offer_main`) can still take
-    it: the seat's main one, or nothing can say yet.  One the seat has left never will."""
+    it: the seat's main one, a damaged mark, or nothing can say yet.  One the seat has left never
+    will."""
+    if not (0 < (_stamp(mark.get("at")) or 0) < math.inf
+            and all(isinstance(mark.get(key), str) and mark[key].strip()
+                    for key in ("harness", "conversation", "text", "message_id"))):
+        return True
+    try:
+        record = config.resolved_record(name)
+    except (OSError, config.Error):
+        return True
+    if not record:
+        return True
     main = _main_route(name, cfg)[1]
     # a seat reopened on that conversation names it before its launch does (`queues_on`)
-    kept = (config.session_record(name) or {}).get("conversation")
-    return main is None or mark.get("conversation") in (main, kept)
+    return main is None or mark.get("conversation") in (main, record.get("conversation"))
 
 
 def _offer_main(session, mark, receipt, stale, cfg):
@@ -6494,7 +6528,7 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
         if _offer_seen(session["name"], typed):
             if typed["text"] == text:
                 return True     # an earlier line's arrival tells nothing of this one
-        elif _offer_held(session["name"], typed, cfg):
+        elif offer_held(session["name"], typed, cfg):
             return False    # its line can still stand in that conversation's queue
         elif receipt is None:
             return True     # another conversation has none of it left to finish (`finish_typed`)
