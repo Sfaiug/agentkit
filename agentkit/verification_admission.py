@@ -1,5 +1,6 @@
 """Bind a measured suite cost to its Git store and admit matching unsplit default checks."""
 
+from collections.abc import Mapping
 from contextlib import ExitStack, contextmanager
 from fractions import Fraction
 import hashlib, json, numbers, os, stat, tempfile
@@ -164,3 +165,20 @@ def measured(repo, target, tip, wall_seconds, cpu_seconds):
         raise
     except (config.Error, OSError, TypeError, ValueError, RecursionError):
         return None
+
+
+@contextmanager
+def turn(repo, row, log_path, wall, cpu):
+    """Held spare-turn environment while `row`'s fetched default keeps an affordable measured
+    command before and under `gate.spare_turn`, else None."""
+    target = row.get("target") if isinstance(row, Mapping) else None
+    tip = row.get("tip") if isinstance(row, Mapping) else None
+    command = (measured(repo, target, tip, wall, cpu)
+               if type(target) is str and target and type(tip) is str and tip else None)
+    if type(command) is str and command:
+        with gate.spare_turn(repo, log_path, command) as env:
+            if (env is not None and type(again := measured(repo, target, tip, wall, cpu)) is str
+                    and again == command):
+                yield env
+                return
+    yield None
