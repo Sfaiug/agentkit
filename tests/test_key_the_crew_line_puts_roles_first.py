@@ -1,9 +1,9 @@
 """The line naming a seat's crew names each role, then the models in it.
 
-`build`, then `review`, each followed by the models in it at the effort each runs that role at,
-joined by `, `, the roles three cells apart; one `build and review:` where both hold the same
-models at the same efforts, and where they differ a model in both named in each; a role nobody
-is in left out.  It never names the orchestrator, which its row already does, and a seat with
+`build`, then `review`, each followed by the models in it at the effort each runs that role at
+(`low + high` where a run draws one of two), joined by `, `, the roles three cells apart; one
+`build and review:` where both hold the same models at the same efforts, in whatever order those
+were ticked, and where they differ a model in both named in each; a role nobody is in left out.  It never names the orchestrator, which its row already does, and a seat with
 nobody beside its orchestrator opens no such line.  No glyph stands for a role, so the line is the
 same in a C locale.  Black-box: `AK_BIN` from a pipe, where every row opens, and on a seat's bar
 as a person attached to it sees it, written by `ak orch why` (tests/fixtures/akterm.py), beside
@@ -27,7 +27,9 @@ KEY = "Ctrl-b ↑↓  sessions   Ctrl-b m  menu"
 C = {"LANG": "C", "LC_ALL": "C"}
 LINES = {"fix-api": "build: Vega low, Fable 5.1 low   review: Fable 5.1 low, Lyra low",
          "same": "build and review: Vega low, Fable 5.1 low",
-         "split": "build: Fable 5.1 medium   review: Fable 5.1 high"}
+         "split": "build: Fable 5.1 medium   review: Fable 5.1 high",
+         "ticked": "build: Vega low, Fable 5.1 medium + max   review: Vega low, Fable 5.1 low",
+         "reticked": "build and review: Fable 5.1 low + high"}
 
 
 # The owner's picks of 17 and 20 Nov 2026, in their words at menu.crew.
@@ -44,6 +46,10 @@ class TheCrewLinePutsRolesFirst(unittest.TestCase):
         Seat(home, "same", record={"workers": ["vega", "fable"]})
         Seat(home, "split", record={"workers": ["fable"], "efforts": {
             "fable": {"effort": "low", "exec_effort": "medium", "review_effort": "high"}}})
+        Seat(home, "ticked", record={"workers": ["vega", "fable"],
+                                     "role_choices": {"executor": {"fable": ["medium", "max"]}}})
+        Seat(home, "reticked", record={"workers": ["fable"], "role_choices": {
+            "executor": {"fable": ["low", "high"]}, "reviewer": {"fable": ["high", "low"]}}})
         Seat(home, "calm", record={"workers": []})        # names nobody beside its orchestrator
         cls.menus = {}
         for name, locale in (("utf-8", {}), ("C", C)):
