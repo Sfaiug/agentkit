@@ -151,7 +151,9 @@ class Recovery(unittest.TestCase):
 
     def test_job_receipt_write(self):
         self.finds("job receipt", (
-            "os.replace(staged, jobs.receipt_path(job_dir))", "staged.replace(receipt_path(job_dir))",
+            "os.replace(staged, jobs.receipt_path(job_dir))",
+            "staged.replace(receipt_path(job_dir))  # whole, never torn",
+            "staged.replace(str(jobs.receipt_path(job_dir))); log(name, now)",
             "jobs.receipt_path(config.JOBS / name).write_text(text)",
             "jobs.receipt_path(job_dir).unlink()", "os.unlink(jobs.receipt_path(job_dir))",
             'open(jobs.receipt_path(job_dir), "w").write(text)',

@@ -246,16 +246,16 @@ RULES = [
     # names its file, in code or in a comment, is a second idea of where a job keeps it.  So is one
     # that writes, moves or removes the file `receipt_path(` gives: handed to a call that does,
     # opened for writing or changed by its own method.  Reading, printing or copying it elsewhere
-    # is not.  A `([^)]|\([^()]*\))*` stays inside the call it is in, and `.replace` of one
-    # argument is a path's, of two a string's.
+    # is not.  A `([^)]|\([^()]*\))*` stays inside the call it is in, and a `.replace` given the
+    # path as text is a file's only when that is its one argument: with two it is a string's.
     {"name": "job receipt",
      "flags": (),
      "pattern": r"job\.json|"
                 r"\b(os|shutil)\.((replace|rename|unlink|remove|move)\(|"
                 r"copy\w*\(([^)]|\([^()]*\))*,)"
                 r"([^)]|\([^()]*\))*receipt_path\(|"
-                r"\.(replace|rename)\([^),]*receipt_path\([^,]*$|"
-                r"(write\w*|replace_file|remove|unlink)\((\w|[.=])*"
+                r"""\.(replace|rename)\([^),]*receipt_path\(([^)]|\([^()]*\))*\)(\)|\}["'])\)|"""
+                r"(write\w*|replace\w*|rename|remove|unlink)\((\w|[.=])*"
                 r"receipt_path\(([^)]|\([^()]*\))*\)[,)]|"
                 r"receipt_path\(([^)]|\([^()]*\))*\)(\.replace\(|"
                 r"\)*(\.(write_\w+|touch|unlink|rename)\(|"
