@@ -20,7 +20,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.akseat import plan_line
 from fixtures.sandbox import Sandbox, menu_input
-from agentkit import config, gc, handback, menu, orch, plan, run, staffing, terminal, watch
+from agentkit import config, gc, handback, menu, orch, plan, run, staffing, terminal, usage, watch
 from agentkit import record
 
 
@@ -35,6 +35,8 @@ class QueuedRunFilesSeat(Sandbox):
         self.seat = {"name": "fix-api", "path": str(config.CODE), "created": 9000,
                      "attached": False, "exited": False, "legacy": False, "resumable": False}
         self.stack.enter_context(patch.object(orch, "sessions", return_value=[self.seat]))
+        # a run that starts reads usage, and the harnesses' own programs would be asked for it
+        self.stack.enter_context(patch.object(usage, "collect", return_value={}))
 
     def checkout(self, name):
         """A checkout whose default tip declares the project contract, as a launch's must."""
