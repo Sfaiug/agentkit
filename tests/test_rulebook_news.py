@@ -401,6 +401,13 @@ class RulebookNews(Sandbox):
         self.assertEqual(config.session_records()[SEAT]["rulebook_sha"],
                          config.rulebook_digest(BEFORE))
 
+    def test_a_gemini_conversation_opened_again_keeps_its_first_rules_so_is_told_them_whole(self):
+        config.update_session(SEAT, orchestrator="gemini")
+        self.handed(config.seat_rulebook(SEAT), recorded=False)     # what its launch cannot hand it
+        with patch.object(orch, "start"), patch.object(statusbar, "dress"):
+            orch.launch(SEAT, "gemini", str(self.root), ["true"], OWN)
+        self.assertIn("Your current rulebook follows, whole", self.prompt())
+        self.assertEqual(self.prompt(), "")
 
     def test_a_rulebook_handed_stays_held_after_a_rename(self):
         self.handed(BEFORE)

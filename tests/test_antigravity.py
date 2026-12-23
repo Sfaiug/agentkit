@@ -338,7 +338,7 @@ class Antigravity(unittest.TestCase):
         pre = hooks["agentkit"]["PreInvocation"][0]
         stop = hooks["agentkit"]["Stop"][0]
         self.assertEqual([pre["type"], stop["type"]], ["command", "command"])
-        self.assertIn("hooks/seat-state.sh >/dev/null", pre["command"])
+        self.assertIn("hooks/seat-state.sh", pre["command"])
         self.assertIn("(.invocationNum // 0) == 0", pre["command"])
         self.assertIn("hooks/orchestrator-stop.sh", stop["command"])
         env = {**self.env, "AK_RUN_ROLE": "orchestrator"}
@@ -366,6 +366,15 @@ class Antigravity(unittest.TestCase):
         fire(pre["command"], {"invocationNum": 1, "lastUserInput": "later",
                                "conversationId": "c-1"})
         self.assertEqual(latch.read_text(), written)
+        # what ak says with a prompt is a step for the model, none where it says nothing (above)
+        (state / "session-fakesession.json").write_text(json.dumps({
+            "orchestrator": "gemini", "workers": ["gemini"], "reviewers": ["gemini"],
+            "conversation": "c-1", "id_source": "launcher", "resumable": True}))
+        prompt = {"invocationNum": 0, "lastUserInput": "go", "conversationId": "c-1"}
+        step, = json.loads(fire(pre["command"], prompt))["injectSteps"]
+        self.assertEqual(list(step), ["ephemeralMessage"])
+        self.assertIn("Your current rulebook follows, whole", step["ephemeralMessage"])
+        self.assertEqual(fire(pre["command"], prompt), "")      # said once
         # an unnamed seat's Stop goes back to name it, unless agy cancelled the turn
         (state / "session-fakesession.json").write_text(json.dumps({"unnamed": True}) + "\n")
         transcript = self.root / "transcript.jsonl"
