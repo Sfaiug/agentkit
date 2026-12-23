@@ -6488,6 +6488,8 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
             if clock("AK_OWED_CLOCK") - unseen < UNSEEN_FOR:
                 return False
         # an Enter not the caller's took it, or it was lost: typed again, as a first pass types it
+    if not switch and usage_out(session["name"]):
+        return False
     refusal = too_long(text)
     if refusal:     # its builder's fault: a folded line reads as the owner's paste
         log(f"WARN {text[:60]}… not typed into {session['name']}: {refusal}")
@@ -6524,6 +6526,13 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
             and not pane_unread(session))
 
 
+def usage_out(name):
+    """Whether a turn begun in that seat now would be refused: its usage is out until a moment yet to
+    come.  A line for it waits, and goes with the prompt that starts it again (`handback.riding`)."""
+    until = _stamp((seat_read(name).get("usage_wait") or {}).get("until"))
+    return until is not None and until > time.time()
+
+
 def untyped(session, cfg=None):
     """What a look at that seat reads when no line went into it -- its state, what decided it, and
     its composer -- and whether it read at its prompt.  One read at its prompt that took no line
@@ -6531,6 +6540,8 @@ def untyped(session, cfg=None):
     it."""
     if config.paused(session["name"]):
         return "the owner paused it", False
+    if usage_out(session["name"]):
+        return "its usage is out", False
     try:
         harness = seat_model(config.load() if cfg is None else cfg, session["name"])[0]
         pane = pane_text(session) if harness else ""
