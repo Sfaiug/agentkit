@@ -145,7 +145,12 @@ def probe(name, wait):
         try:
             if heads:
                 line = probe_line(watch.longest(), heads)
-            sent = watch.type_checked(session, line, logs.append, harness=harness)
+            deadline = time.monotonic() + wait
+            # None is a line put off before any of it went in, as in a start's first moments: ak's
+            # own passes try it again, and so does this.
+            while ((sent := watch.type_checked(session, line, logs.append, harness=harness)) is None
+                   and time.monotonic() < deadline):
+                time.sleep(POLL)
         except ERRORS as exc:
             return fail(step, str(exc), fresh_pane(), logs)
         return None if sent is True else fail(step, f"type_checked returned {sent!r}", fresh_pane(), logs)

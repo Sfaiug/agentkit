@@ -2,12 +2,15 @@
 
 Runs `tests/probe_seat.py` in an answer-key Home against fake seats, covering the happy path with
 a second line typed on the working screen, broken composers (steps 2 and 4, no Enter), never
-working (step 3), step 1/5 timeouts, setup/adapter/send errors, and shorter adapter cutoffs.
+working (step 3), step 1/5 timeouts, a line put off at first, setup/adapter/send errors, and
+shorter adapter cutoffs.
 """
 
+import json
 from pathlib import Path
 import sys
 import threading
+import time
 import tomllib
 import unittest
 
@@ -100,6 +103,17 @@ class ASeatProvesItTakesAksLine(unittest.TestCase):
             self.assertEqual((done.code, seat.lines()), (1, []), done.out + done.err)
             self.assertIn("step 2:", done.err)
             self.assertIn("bypass permissions", done.err)
+            self.assertProbeLine(seat.typed(), longest())
+
+    def test_a_line_put_off_untyped_is_tried_again(self):
+        # ak puts its lines off on a seat the owner paused, as in a start's first moments
+        with Home() as home:
+            seat = Seat(home, "acme", screen=PROMPT, composer="never-drawn")
+            record = home.path / ".agentkit/state/session-acme.json"
+            played = record.read_text()
+            record.write_text(json.dumps({**json.loads(played), "seat_paused": True}))
+            done, _ = self.drive_probe(home, "acme", 30, lambda _t: (time.sleep(3), record.write_text(played)))
+            self.assertIn("step 2: type_checked returned False", done.err)
             self.assertProbeLine(seat.typed(), longest())
 
     def test_seat_never_reads_working_fails_step_3_even_with_zero_wait(self):
