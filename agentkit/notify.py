@@ -486,6 +486,11 @@ def session_lock(session, wait=True):
     return _session_lock(session, wait)
 
 
+def holds_session(session):
+    """Whether this thread is inside that seat's `session_lock` already."""
+    return _name_now(session) in _HELD.names
+
+
 def name_lock(name, wait=True):
     """The lock file of that very name, never followed to the seat it leads to: a rename back to
     an earlier name holds it, so a writer reaching that name once its record moves there waits
