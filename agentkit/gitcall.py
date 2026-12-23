@@ -627,16 +627,16 @@ def origin_default(repo):
     return ref.removeprefix("ref: refs/heads/")
 
 
-def _listing(wt, *args, check=False, env=None, decode=None):
-    """A `-z` path listing: under `check`, a non-zero exit or stderr diagnostic fails so a
-    partial listing (such as an unreadable directory or failing filter on exit 0) never passes
-    as complete, while trace variables are silenced for this read only."""
+def _listing(wt, *args, check=False, env=None):
+    """A `-z` path listing, every byte kept. Under `check`, a non-zero exit or stderr diagnostic
+    fails so a partial listing (such as an unreadable directory or failing filter on exit 0)
+    never passes as complete, while trace variables are silenced for this read only."""
     call_env = env
     if check:
         call_env = {**(env or {}),
                     **{k: None for k in (*tool_env(), *(env or ())) if k.startswith("GIT_TRACE")},
                     "GIT_TRACE2": "0", "GIT_TRACE2_PERF": "0", "GIT_TRACE2_EVENT": "0"}
-    code, out, err = tool_run(["git", "-C", str(wt), *args], env=call_env, decode=decode)
+    code, out, err = tool_run(["git", "-C", str(wt), *args], env=call_env, decode=probe_decode)
     halted = stopped(code, err)
     if halted or (check and (code != 0 or err.strip())):
         raise (Stopped if halted else config.Error)(
@@ -662,9 +662,9 @@ def dirty_paths(wt, env=None, check=False, *, refresh=False):
                     "-c", f"core.hooksPath={os.devnull}") if refresh else ()
     tracked = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
                        *refresh_args, "diff", "--no-renames", "--name-only", "-z", "HEAD", "--",
-                       check=check, env=env, decode=probe_decode)
+                       check=check, env=env)
     untracked = _listing(wt, "ls-files", "--others", "--exclude-standard", "-z",
-                         check=check, env=env, decode=probe_decode)
+                         check=check, env=env)
     return [p for p in f"{tracked}\0{untracked}".split("\0") if p]
 
 
@@ -1209,7 +1209,7 @@ def _diff_paths(wt, *args, env=None, check=False):
                    "-c", "core.ignoreStat=false", "-c", "advice.sparseIndexExpanded=false",
                    "-c", f"diff.orderFile={os.devnull}", "diff", "--ignore-submodules=none",
                    "--no-renames", "--name-only", "-z", *args, "--",
-                   check=check, env=env, decode=probe_decode)
+                   check=check, env=env)
     return [p for p in out.split("\0") if p]
 
 
@@ -1217,7 +1217,7 @@ def hidden_edits(wt, env, wanted):
     """The tracked paths `wanted` picks that differ from the index where an index flag
     (assume-unchanged, skip-worktree) keeps them out of Git's own listings."""
     entries = _listing(wt, "-c", "advice.sparseIndexExpanded=false",
-                       "ls-files", "-v", "--stage", "-z", check=True, env=env, decode=probe_decode)
+                       "ls-files", "-v", "--stage", "-z", check=True, env=env)
     flagged, info = set(), []
     for entry in filter(None, entries.split("\0")):
         tag, staged = entry.split(" ", 1)
@@ -1264,8 +1264,7 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
     out = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
                    "diff-index", "--cached", "--ita-invisible-in-index",
                    "--ignore-submodules=none", "--no-renames", "--diff-filter=D", "--name-only",
-                   "-z", "HEAD", "--", check=True, env=project_env(wt) if env is None else env,
-                   decode=probe_decode)
+                   "-z", "HEAD", "--", check=True, env=project_env(wt) if env is None else env)
     undone = []
     for path in filter(None, out.split("\0")):
         if path in artifacts or (_restaged(wt, path) and not leftover_junk(wt, path)):
@@ -1728,7 +1727,8 @@ def say(message):
         try:
             print(line, flush=True)
         except UnicodeEncodeError:      # a strict stream: no file's name ends the run
-            print(shown(line), flush=True)
+            encoding = sys.stdout.encoding
+            print(shown(line).encode(encoding, "backslashreplace").decode(encoding), flush=True)
     except BrokenPipeError:
         # whoever read the launch stopped reading (`| head`): that ends the reading, never
         # the run, whose log keeps every line; later prints go nowhere

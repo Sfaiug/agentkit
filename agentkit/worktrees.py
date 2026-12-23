@@ -356,7 +356,7 @@ def _restore_cleaned(wt, run_dir, artifacts, env):
     lost = [path for path in gitcall._diff_paths(wt, "--diff-filter=D", env=env, check=True)
             if path not in artifacts and not gitcall.leftover_junk(wt, path)]
     if lost:
-        raise config.Error(f"git could not bring back {', '.join(map(gitcall.shown, lost[:3]))}, "
+        raise config.Error(f"git could not bring back {gitcall.shown(', '.join(lost[:3]))}, "
                            "which the cleanup deleted")
     done.touch()
 

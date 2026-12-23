@@ -75,6 +75,10 @@ class UncommittedNames(unittest.TestCase):
             gitcall.commit_leftovers(repo.path, gitcall.say, set(), {"title": "fix api"})
         self.assertIn(b"executor changes: caf\\xe9\n", terminal.buffer.getvalue())
         self.assertEqual(repo.git("show", f"HEAD:{name}"), "work")
+        plain = io.TextIOWrapper(io.BytesIO(), "ascii", write_through=True)
+        with redirect_stdout(plain):
+            gitcall.say(f"\u0142 {name}")
+        self.assertIn(b" \\u0142 caf\\xe9\n", plain.buffer.getvalue())
         repo.git("init", "-q", f"{name}-api")
         state = {"repo": str(repo.path), "branch": "fix-api"}
         self.assertFalse(worktrees.preserve_checkout(state, repo.path, self.logs.append))
