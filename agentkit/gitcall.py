@@ -866,7 +866,8 @@ def reviewer_changes(wt, out_dir, log):
                         saved.write("# unmerged index\n# " + unmerged.replace("\n", "\n# ") + "\n")
                         # Unmerged blobs can differ from the worktree, especially binary files.
                         entries = [entry.split("\t", 1) for entry in git(
-                            wt, "ls-files", "--unmerged", "-z").split("\0") if entry]
+                            wt, "ls-files", "--unmerged", "-z", decode=probe_decode).split("\0")
+                            if entry]
                         empty = git(wt, "mktree")
                         for stage in ("1", "2", "3"):
                             git(wt, "read-tree", "--empty", env=index)
@@ -880,7 +881,7 @@ def reviewer_changes(wt, out_dir, log):
                 changed = [f"checkout of {branch_after or 'a detached HEAD'}" * (branch_after != branch),
                            (f"commit {after[:12]}" if after else "unborn HEAD") * (after != head),
                            ", ".join(sorted(paths)) or "unreadable paths" * bool(skipped)]
-                log(f"WARN dropped the reviewer's changes: {'; '.join(filter(None, changed))}; "
+                log(f"WARN undid reviewer changes: {'; '.join(filter(None, changed))}; "
                     f"saved {path}")
 
 
@@ -1194,9 +1195,10 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
         # check-ignore answers 0 (ignored) or 1 (not); anything else is a read that failed.
         # `./` keeps a name like `:(draft)notes.md` a path: check-ignore refuses all pathspec
         # magic, `:(literal)` too, and would fail on it in a healthy repository.
-        code, out = git_out(wt, "check-ignore", "-q", "--", f"./{path}", env=env)
+        code, out = git_out(wt, "check-ignore", "-q", "--", f"./{path}",
+                            env={**(env or {}), **EXACT_PATHS})
         if check and code not in (0, 1):
-            raise config.Error(f"git check-ignore -q -- {shown(path)} failed in {wt}: {out}")
+            raise config.Error(shown(f"git check-ignore -q -- {path} failed in {wt}: {out}"))
         (sandbox if code == 0 else real).append(path)
     return real, sandbox
 
@@ -1610,12 +1612,9 @@ def save_probe_checkout(lp, head, branch, before, label):
     lp.write()
 
 
-def _recovery_paths(wt):
-    return dirty_paths(wt)
-
-
-def restore_probe_checkout(lp, *, inventory=_recovery_paths):
+def restore_probe_checkout(lp, *, inventory=None):
     """Discard probe edits; keep recovery pending until the original checkout is restored."""
+    inventory = dirty_paths if inventory is None else inventory
     probe = lp.state["probe_checkout"]
     head, branch, label = probe["head"], probe["branch"], probe["label"]
     if "before_hex" in probe:

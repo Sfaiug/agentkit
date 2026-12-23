@@ -158,7 +158,7 @@ def _drop_told(state, log, run_dir=None):
                 gitcall.refuse_undone_deletions(wt, artifacts)
                 gitcall.refuse_mixed_staged(wt, artifacts)
             except (config.Error, OSError) as exc:
-                log(f"WARN left worktree {wt}: {exc}")
+                log(gitcall.shown(f"WARN left worktree {wt}: {exc}"))
                 return
         drop_checkout(state, log, keep_branch=False)
         return
@@ -380,10 +380,9 @@ def preserve_checkout(state, wt, log):
         if paths:
             # --only takes these paths, leaving staged junk and done-when artifacts out.
             # Hooks may rewrite or refuse work; saving it must do neither.
-            gitcall.add_paths(wt, paths)
-            literal = [f":(literal){path}" for path in paths]
-            gitcall.git(wt, "-c", f"core.hooksPath={os.devnull}", "commit", "--only", "-m",
-                        state.get("title") or "Save run work", "--", *literal)
+            gitcall.add_paths(wt, paths, env=env)
+            gitcall._edit_index(wt, "-c", f"core.hooksPath={os.devnull}", "commit", "--only", "-m",
+                                state.get("title") or "Save run work", paths=paths, env=env)
             paths, junk = gitcall.committable_paths(wt, artifacts, env, check=True)
         # Work staged differently from the working file may be invisible to diff HEAD.
         # It must stay too, unless the classifier already left it out as junk or an artifact.
@@ -403,7 +402,7 @@ def preserve_checkout(state, wt, log):
                     current["checkout_kept"] = True
             except OSError:
                 pass
-        log(f"WARN left worktree {wt}: could not save its work on {branch}: {exc}")
+        log(gitcall.shown(f"WARN left worktree {wt}: could not save its work on {branch}: {exc}"))
         return False
     return True
 

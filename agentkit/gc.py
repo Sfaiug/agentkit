@@ -727,7 +727,7 @@ def inner_repository(wt, private):
             return submodule
     for folder in sorted({up for each in folders for up in (Path(each), *Path(each).parents)}):
         if folder != Path() and os.path.lexists(Path(wt, folder, ".git")):
-            return f"{folder}/ is a repository of its own"
+            return f"{gitcall.shown(str(folder))}/ is a repository of its own"
     return ""
 
 
@@ -1199,7 +1199,7 @@ def record_gc(message):
     path, previous = config.STATE / "gc.log", config.STATE / "gc.log.1"
     if any(retention.present(p) and not retention.safe(p) for p in (path, previous)):
         raise OSError("unsafe collection log")
-    line = f"{datetime.now():%Y-%m-%d %H:%M:%S} {message}\n".encode()
+    line = gitcall.shown(f"{datetime.now():%Y-%m-%d %H:%M:%S} {message}\n").encode()
     if retention.present(path) and path.stat().st_size + len(line) > GC_LOG_LIMIT:
         path.replace(previous)
     with path.open("ab") as output:

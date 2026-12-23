@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import gitcall, machine_turn, worktrees
+from agentkit import config, gc, gitcall, machine_turn, worktrees
 from fixtures.akbin import Home
 from fixtures.gitrig import Rig
 
@@ -52,17 +52,19 @@ class UncommittedNames(unittest.TestCase):
                                                    "HEAD", "venv"), f"venv/{other}\0")
 
     def test_a_machine_gets_only_the_file_named(self):
+        raw = os.fsdecode(b"caf\xe9")
         repo = Rig(self.home, files={OTHER: "old"})
-        (repo.path / ICON).write_text("work")
+        for name in (ICON, raw):
+            (repo.path / name).write_text("work")
         out, parcel = self.home.root / "out", io.BytesIO()
         out.mkdir()
         with patch.object(machine_turn, "AK", ()), tarfile.open(fileobj=parcel, mode="w") as tar:
             machine_turn._parcel(tar, ("acme", {}), repo.path, out, self.home.env, self.home.path, [], [])
         parcel.seek(0)
         with tarfile.open(fileobj=parcel) as tar:
-            self.assertEqual(tar.extractfile("paths").read(), ICON.encode() + b"\0")
+            self.assertEqual(tar.extractfile("paths").read(), ICON.encode() + b"\0" + b"caf\xe9\0")
             self.assertEqual([name for name in tar.getnames() if name.startswith("dirty/")],
-                             [f"dirty/{ICON}"])
+                             [f"dirty/{ICON}", f"dirty/{raw}"])
 
     def test_a_name_that_is_no_text_is_told_to_a_strict_stream(self):
         repo, name = Rig(self.home), os.fsdecode(b"caf\xe9")
@@ -77,6 +79,38 @@ class UncommittedNames(unittest.TestCase):
         state = {"repo": str(repo.path), "branch": "fix-api"}
         self.assertFalse(worktrees.preserve_checkout(state, repo.path, self.logs.append))
         self.assertIn(b"caf\\xe9-api/ is a repository of its own", self.logs[-1].encode())
+        (repo.path / f"{name}-sub" / "tracked.txt").parent.mkdir()
+        (repo.path / f"{name}-sub" / "tracked.txt").write_text("base")
+        repo.git("add", f"{name}-sub/tracked.txt")
+        repo.git("commit", "-qm", "track subdir")
+        repo.git("init", "-q", f"{name}-sub")
+        state_dir = self.home.path / ".agentkit" / "state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        with patch.object(config, "STATE", state_dir):
+            self.assertFalse(worktrees.preserve_checkout(state, repo.path, gc.record_gc))
+        self.assertIn(b"caf\\xe9-sub/ is a repository of its own",
+                      (state_dir / "gc.log").read_bytes())
+
+    def test_cleanup_and_reviewer_keep_exact_names(self):
+        repo = Rig(self.home, files={ICON: "base\n", OTHER: "base\n"})
+        repo.git("checkout", "-q", "-b", "fix-api")
+        (repo.path / ICON).write_text("work\n")
+        state = {"repo": str(repo.path), "branch": "fix-api", "title": "fix api"}
+        with patch.dict(os.environ, {"GIT_LITERAL_PATHSPECS": "1"}):
+            self.assertTrue(worktrees.preserve_checkout(state, repo.path, self.logs.append))
+        self.assertEqual([repo.git("show", f"HEAD:{n}") for n in (ICON, OTHER)], ["work", "base"])
+        repo.git("checkout", "-q", "-b", "side", "HEAD~1")
+        (repo.path / ICON).write_text("side\n")
+        repo.git("commit", "-qam", "side edit")
+        repo.git("checkout", "-q", "fix-api")
+        out = self.home.root / "round-1" / "reviewer"
+        out.mkdir(parents=True)
+        with gitcall.reviewer_changes(repo.path, out, self.logs.append):
+            gitcall.git_out(repo.path, "merge", "--no-edit", "side")
+        patch_text = (out.parent / "reviewer-changes.patch").read_text()
+        self.assertIn('# unmerged stage 3\ndiff --git "a/Icon\\r" "b/Icon\\r"', patch_text)
+        self.assertNotIn('"b/Icon\\n"', patch_text)
+        self.assertIn("WARN undid reviewer changes:", self.logs[-1])
 
 
 if __name__ == "__main__":
