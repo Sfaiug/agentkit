@@ -1104,9 +1104,10 @@ def _locked_receipt(path, *, blocking=True):
 
 def capture(path, event):
     """Record harness input, never an invented id: the launch's first start of a thread of the
-    owner's (`proven`).  A start of one not the owner's, as a subagent's, is not that, so the
-    owner's next is.  A later start neither replaces it nor makes it doubtful: it moves the seat
-    only through `follow`, which proves the hook came from the seat's own Codex."""
+    owner's (`proven`), in any directory: a seat reopened in another may start its next there
+    first.  A start of one not the owner's, as a subagent's, is not that, so the owner's next is.
+    A later start neither replaces it nor makes it doubtful: it moves the seat only through
+    `follow`, which proves the hook came from the seat's own Codex."""
     if (not isinstance(event, dict) or event.get("hook_event_name") != "SessionStart"
             or side(event)):
         return
@@ -1118,7 +1119,7 @@ def capture(path, event):
                 return
             # Compaction also emits SessionStart, but starts no thread.
             if not receipt.get("event") and event.get("source") in ("startup", "resume") and proven(
-                    event.get("session_id"), event.get("transcript_path"), receipt.get("cwd")):
+                    event.get("session_id"), event.get("transcript_path")):
                 receipt["event"] = event
                 # Older launches could inherit an event from their predecessor.
                 receipt["event_launch"] = receipt.get("launch")
@@ -1160,11 +1161,16 @@ def follow(launched, payload, pid):
     if isinstance(path, str) and (event == "UserPromptSubmit" or event == "SessionStart"
                                   and payload.get("source") in ("startup", "resume")):
         captured = os.environ.get(CAPTURE_ENV)
+        thread = payload.get("session_id")
+        if isinstance(thread, str) and f"-{thread}_" in Path(path).name:
+            # Back in a thread the owner edited, its start names a continuation: the record names
+            # the first rollout, from which `_continued` finds the others.
+            path = str(own(config.session_record(config.resolve_session(launched)) or {}, thread) or path)
 
         # Checked inside `claim` against the seat record read under `claims()`.
         def filed(record, thread):
             return own(record, thread) if _matches_launch(record, captured) else None
-        claim(launched, "codex", payload.get("session_id"), path, filed, pid, native,
+        claim(launched, "codex", thread, path, filed, pid, native,
               id_source=SOURCE, transcript=str(Path(path).resolve()))
 
 

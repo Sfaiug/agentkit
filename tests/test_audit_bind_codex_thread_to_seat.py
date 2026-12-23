@@ -507,21 +507,11 @@ assert sys.argv[1:3] == ["-L", "agentkit-test"], sys.argv
                 self.assertEqual(reconciled["conversation"], main)
                 self.assertTrue(reconciled["resumable"])
 
-                # Compaction and a header whose cwd matches only the replacement directory
-                # cannot satisfy the launch's first start.
+                # Compaction cannot satisfy the launch's first start.
                 codex_plugin.capture(new_receipt, {"hook_event_name": "SessionStart",
                                                    "source": "compact", "session_id": main,
                                                    "transcript_path": str(main_path),
                                                    "cwd": str(resume_cwd)})
-                if replacement:
-                    wrong = self.root / f"wrong-{name}.jsonl"
-                    wrong.write_text(json.dumps({"type": "session_meta", "payload": {
-                        "id": main, "cwd": str(resume_cwd),
-                        "timestamp": "2026-09-11T09:00:00Z"}}) + "\n")
-                    codex_plugin.capture(new_receipt, {"hook_event_name": "SessionStart",
-                                                       "source": "resume", "session_id": main,
-                                                       "transcript_path": str(wrong),
-                                                       "cwd": str(resume_cwd)})
                 self.assertNotIn("event", json.loads(new_receipt.read_text()))
 
                 resume_event = {"hook_event_name": "SessionStart", "source": "resume",
