@@ -4166,32 +4166,38 @@ def model_heading(harness):
 
 
 def efforts_saved(cfg, name, selected, steps):
-    """Seat `name`'s efforts with each (model, key, effort) of `steps` set (_set_effort), saved
+    """Seat `name`'s efforts with each (model, key, effort) of `steps` set (_stepped), saved
     to its record at once and into `selected`, the model entries left alone.  Each is set on the
-    record as it stands, under its lock (config.change_efforts), so a key saved since is kept;
+    record as it stands, under its lock (config.change_session), so a key saved since is kept;
     a model it holds none for starts from its entry's.  What to say under the rows, or ""."""
     try:
         seat = config.resolve_session(name)     # a screen open across a rename has the old name
-        saved = config.change_efforts(seat, lambda record: _stepped(cfg, record, steps))
+        saved = config.change_session(seat, lambda record, _now: _stepped(cfg, record, steps))
     except (config.Error, OSError) as exc:
         return f"session: {exc}"
     if saved is None:
         return f"session: {name} has no saved models"
     handback.redress_seat(seat)   # its bar redrawn, as roles_saved redraws it
-    if selected is not None:      # a record that will not read is written all the same
-        selected["efforts"] = saved["efforts"]
+    if selected is not None:
+        seat_read(cfg, seat, selected)
     return ""
 
 
 def _stepped(cfg, record, steps):
-    """Seat `record`'s efforts with each (model, key, effort) of `steps` set (_set_effort), the
+    """`record` with each (model, key, effort) of `steps` set: the one effort it ticks the model at
+    in that role (role_choices.lone) moved there, else its own set (_set_effort), the
     rest kept on an effort's own (orchestrating_at); one holding none starts from its entry's."""
-    efforts = dict(record.get("efforts") or {})
+    efforts, field = dict(record.get("efforts") or {}), role_choices.FIELD
     for model, key, effort in steps:
+        role = next(role for role, own in config.ROLE_EFFORTS.items() if own == key)
+        if role_choices.lone(cfg, record, role, model) is not None:
+            ticks = {**record[field][role], model: [effort]}
+            record = {**record, field: {**record[field], role: ticks}}
+            continue
         efforts[model] = dict(efforts.get(model) or config.efforts_of(cfg["models"][model]))
         _set_effort(efforts[model], key, effort,
                     config.ROLE_EFFORTS.values() if key == "effort" else ())
-    return efforts
+    return {**record, "efforts": efforts} if efforts else record
 
 
 def roles_saved(cfg, name, selected, change):
@@ -4944,7 +4950,7 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
     entry; one set to an effort it does not take lands on its first, and a worker's stepped
     onto the effort itself is unset again (_follows), while the effort's own step moves no other
     key; `hold`'s keys stay at the efforts they stand at, one that followed the effort keeping
-    it.  Where new seats' `defaults` tick `name` at one effort in `role`, that tick steps in its
+    it.  Where the seat, or new seats' `defaults`, tick it at one effort there, that steps in its
     place.  The efforts are read now (efforts_now).  What to say under the matrix, or ""."""
     if seat and seat[0] is None:    # no record to hold a step over (for_selected)
         return "session: the seat's record will not read"
@@ -4953,11 +4959,10 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
         levels = efforts_now(cfg, name)
     except config.Error as exc:
         return f"config: {exc}"
-    shown = config.at_efforts(cfg, held_over(cfg, *seat))["models"][name] if seat else entry
-    table = (defaults or {}).get(role_choices.FIELD, {})
-    ticks = table.get(role, {}) if name in role_choices.marked(cfg, defaults, role) else {}
-    lone = len(ticks.get(name, ())) == 1
-    current = ticks[name][0] if lone else shown.get(key, shown.get("effort"))
+    record = held_over(cfg, *seat) if seat else defaults
+    shown = config.at_efforts(cfg, record)["models"][name] if seat else entry
+    lone = role_choices.lone(cfg, record, role, name)
+    current = shown.get(key, shown.get("effort")) if lone is None else lone
     if to is None:
         at = levels.index(current) + step if current in levels else 0
         at = at % len(levels) if wrap else at
@@ -4970,8 +4975,8 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
         if to != was:       # back where it began: the record's again, whatever it holds
             held[name, key] = was, to
         return ""
-    if lone:
-        changed = {**defaults, role_choices.FIELD: {**table, role: {**ticks, name: [to]}}}
+    if lone is not None:
+        changed = _stepped(cfg, defaults, [(name, key, to)])
         return defaults_saved(cfg, defaults, changed, copy.deepcopy(cfg))
     before = dict(entry)
     _set_effort(entry, key, to, hold)
@@ -4997,7 +5002,7 @@ def held_over(cfg, record, held):
     """Seat `record` as its page draws it, `held`, {(model, key): (the record's effort when that
     cell was first stepped, the one held)}, over it (_stepped)."""
     steps = _held_steps(cfg, held)
-    return {**record, "efforts": _stepped(cfg, record, steps)} if steps else record
+    return _stepped(cfg, record, steps) if steps else record
 
 
 def _held_steps(cfg, held):

@@ -107,6 +107,12 @@ def marked(cfg, record, role):
     return out
 
 
+def lone(cfg, record, role, name):
+    """The effort `name` is ticked at in `role` where that is one, None where it has no tick or several."""
+    levels = marked(cfg, record, role).get(name, ()) if name in _table(record, role) else ()
+    return levels[0] if len(levels) == 1 else None
+
+
 def draw(cfg, record, role, name, pick=secrets.choice):
     """One of the efforts `name` is marked at in `role`, each as likely; None where it is not.
     Drawn after the model, so a model marked at more of them is drawn no more often."""
