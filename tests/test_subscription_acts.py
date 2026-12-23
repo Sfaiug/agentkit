@@ -78,6 +78,15 @@ class SubscriptionActs(Sandbox):
         self.assertEqual(under(drawn[2], "Gemini"), ["− remove"])    # lit only by a move
         self.assertEqual(self.offered, [])         # the page's own line, no other list
 
+    def test_a_reset_is_offered_only_while_a_model_is_on_to_use_it(self):
+        def offered():
+            claude = ("anthropic", "Claude", {"resets": 1}, None)
+            return [act for act, _ in menu.subscription_acts(self.cfg, None, claude, None, None)]
+        self.assertEqual(offered(), ["spend", "remove"])
+        self.cfg["models"] = {name: entry for name, entry in self.cfg["models"].items()
+                              if entry["provider"] != "anthropic"}
+        self.assertEqual(offered(), ["remove"])
+
     def test_enter_runs_the_act_drawn_while_its_reading_moves(self):
         # The owner moves onto `− remove` and a probe brings a reset in as Enter is pressed:
         # Enter removes, and spends nothing.

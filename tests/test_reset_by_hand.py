@@ -148,6 +148,8 @@ class ResetByHand(unittest.TestCase):
         self.assertEqual(self.note, "Acme  Plan II · 100% left")
 
     def test_of_two_subscriptions_of_one_name_a_meter_spends_its_own(self):
+        self.cfg["providers"]["acme"] = {"mode": "subscription"}
+        self.cfg["models"]["acme"] = {**next(iter(self.cfg["models"].values())), "provider": "acme"}
         rows = [("openai", "ChatGPT", {}, None), ("acme", "ChatGPT", {"resets": 1}, None)]
         with patch.object(menu, "usage_rows", return_value=rows), \
                 patch.object(usage, "replenish", return_value=(False, 1)) as replenish:

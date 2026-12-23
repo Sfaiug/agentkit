@@ -6359,8 +6359,8 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None):
     Each returns what to say under the screen or "". Offer `log in again` while its own login
     needs a security key (`key`, the waiting harness), ends soon or has ended (`ends`, login_notes'
     as drawn), where it can sign in afresh (config.signs_in_again), `spend a reset` while it
-    holds one (config_spend_reset, telling `on_spent`) -- where its reading names kinds,
-    `spend a Fable reset` for each it can spend
+    holds one that a model of it can use (config_spend_reset, telling `on_spent`) -- where its
+    reading names kinds, `spend a Fable reset` for each it can spend
     now, in its order -- and `remove` (config_remove_provider).  A login whose harness's
     `auth seat` refuses it reads as ended (`logins.ending`), so it is offered here through
     `ends` whether or not an end was recorded."""
@@ -6371,7 +6371,7 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None):
     acts = {}
     if harness and config.signs_in_again(harness, account):
         acts["login", key] = lambda: sign_in(cfg, keyboard, picked, key=key)
-    if in_hand(prov):
+    if in_hand(prov) and usage.uses_resets(cfg, name):
         kinds = prov.get("reset_kinds")
         spends = [item["kind"] for item in kinds if item.get("usable")] if kinds else [None]
         for kind in spends:

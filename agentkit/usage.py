@@ -1276,6 +1276,11 @@ def harness_unready(harness, accounts=(None,), provider=None):
     return None
 
 
+def uses_resets(cfg, provider):
+    """Whether a model of this provider's is on, so a usage-limit reset has something to refill."""
+    return any(entry.get("provider") == provider for entry in config.model_entries(cfg).values())
+
+
 def replenish(cfg, provider, account=None, kind=None):
     """Spend one usage-limit reset on this provider -- or that account of it -- of `kind` where
     its reading names kinds (`reset_kinds`), and read its meters back.
@@ -1297,7 +1302,7 @@ def replenish(cfg, provider, account=None, kind=None):
     if account is not None:
         prov = {**prov, "account": account}
     available = _number(prov.get("resets"))
-    if provider not in {entry.get("provider") for entry in config.model_entries(cfg).values()}:
+    if not uses_resets(cfg, provider):
         return False, available or 0.0
     harness = prov.get("harness")
     if not harness_plugin(harness).usage["reset"] or not available or available <= 0:
