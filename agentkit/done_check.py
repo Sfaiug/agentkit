@@ -6,7 +6,8 @@ of its own holding what the seat was asked and what it did: each message its own
 cards beside the question and choices it wrote (`answers`), oldest first, one file each, in
 each conversation it had, those it left included (`notify.conversations_of`); each of those
 conversations as its harness keeps it (`said`), so a "yes" reads against what the seat proposed
-and a question against the seat's reply; its plan; each run it launched; and each picture of a
+and a question against the seat's reply; its plan; each run it launched; the finished code those
+came to, for it to run (`finished_code`); and each picture of a
 screen it kept with `ak orch look` (`look`), so a screen the owner will see reads as it was kept,
 on every harness alike, never as the seat says it is.  The model
 hands in each gap as a finding quoting the owner.  A quote that is not word for word in one
@@ -30,6 +31,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 from . import (command_help, config, hand_in, harness, history, notify, plan, record, staffing,
@@ -63,6 +65,11 @@ ASK = """\
   They can come from an earlier head, even before a rebase, and differ from what merged.
   Use overlap as a hint to inspect. Neither overlap nor its absence proves a gap or
   shows the work is complete.
+- the finished code of each project its runs merged into, as it is now, in a checkout of yours:
+{code}
+  Read there what was built and run what the owner would use, on test data, start to finish
+  where several runs built it. `git show MERGE_SHA` is what one run changed. Every merge
+  passed its project's own suite, so never run that whole again.
 - pictures/: each picture of a screen it kept with `ak orch look`, an image or a text capture
   of a terminal screen, as the screen was then, oldest first:
 {pictures}
@@ -75,7 +82,9 @@ owner still wants.
 
 Report a gap when the combined work leaves a requested change missing, when the work changed
 a screen the owner will see and no picture shows it (quote the ask that changed it), or when
-the seat never answered a question or a request for an explanation.
+the seat never answered a question or a request for an explanation. Anything they asked for
+that does not work in the finished code, alone or with the rest, is a gap too: say what you
+ran and what it showed.
 
 Hand in each gap separately, even when one quote covers several requests. Use
 `ak hand-in finding owner/N.md:LINE "what is missing" "why it matters" --quote "the owner's words"`.
@@ -394,6 +403,23 @@ def overlaps(runs, *, task_files=None):
     return "".join(lines)
 
 
+def finished_code(merged, checkouts):
+    """The prompt's lines on each project the runs `merged` name, and a checkout of the check's
+    own of each until `checkouts` closes (`plan.default_branch`): records cannot show that the
+    parts work together.  With the code there 6 checks of 6 ran the product, without it none of 4
+    (23 Dec 2026).  A project that gives none is said to, as one long gone must not keep a seat
+    from being done.  Its settings (`config.repo_env`) stay out, as they can hold live keys."""
+    shown, trees = [], []
+    for project in filter(None, dict.fromkeys(record.text(run, "project", "repo") for run in merged)):
+        try:
+            commit, _, checkout = checkouts.enter_context(plan.default_branch(Path(project)))
+            trees.append(checkouts.enter_context(checkout()))
+            shown.append(f"  - {trees[-1]}: {run_field(project)} at {commit}")
+        except (config.Error, OSError, ValueError) as exc:
+            shown.append(f"  - {run_field(f'{project}: {exc}')}")
+    return "\n".join(shown) or "  none merged", trees
+
+
 def gaps(cfg, name, launch):
     """The findings that quote the owner, the checker and the fingerprint of what it read.
     Only a check that found no gap counts towards a done (`keep`)."""
@@ -416,7 +442,8 @@ def gaps(cfg, name, launch):
         model = checker(cfg, name)
         print(f"ak orch check: {model} reads what {name} was asked and did", file=sys.stderr)
         config.ensure_dirs()
-        with tempfile.TemporaryDirectory(prefix=f"check-{name}-", dir=config.TMP) as tmp:
+        with (tempfile.TemporaryDirectory(prefix=f"check-{name}-", dir=config.TMP) as tmp,
+              ExitStack() as checkouts):
             workspace, out = Path(tmp, "workspace"), Path(tmp, "out")
             files, said = {"conversation.md": conversation}, {}
             for n, (_, words, text, *_) in enumerate(owner, 1):
@@ -481,9 +508,10 @@ def gaps(cfg, name, launch):
                 if locale.getencoding() != "UTF-8":
                     # Python's UTF-8 mode works in the C locale even without C.UTF-8 installed.
                     env.update(LC_ALL="C", PYTHONUTF8="1")
-                worker.turn(cfg, model, ASK.format(name=name, workspace=workspace,
+                code, trees = finished_code([runs[run] for run in merged], checkouts)
+                worker.turn(cfg, model, ASK.format(name=name, workspace=workspace, code=code,
                                                    pictures="\n".join(shown) or "  none kept"),
-                            workspace, out, role="reviewer-scratch", env=env)
+                            workspace, out, role="reviewer-scratch", env=env, places=trees)
             except worker.LoginExpired as expired:
                 raise config.Error(str(expired)) from None
             review = hand_in.read(out / hand_in.FILE)
