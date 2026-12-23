@@ -232,7 +232,7 @@ class RoleMarks(Sandbox):
                             redirect_stdout(io.StringIO()):
                         self.assertFalse(menu.config_matrix(self.cfg, None, "abc1234",
                                                             selected=picked, born=True))
-                    self.assertEqual(tuple(picked.values()), expected)
+                    self.assertEqual(tuple(picked[role] for role in selected), expected)
 
     def test_born_keeps_each_groups_marks_even_when_spent_or_empty(self):
         for workers, reviewers, providers in (
