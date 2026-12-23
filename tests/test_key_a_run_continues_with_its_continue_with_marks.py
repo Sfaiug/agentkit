@@ -164,6 +164,8 @@ class Replaced(unittest.TestCase):
         self.assertEqual((state["state"], state["reviewers"], state["review"]["reviewer"]),
                          ("pass", ["acme-two"], "acme-two"))
         self.assertFalse(state["continued"])
+        self.assertIn("reviewers are now acme-two, as its session is marked",
+                      (run / "log.txt").read_text())
 
 
 class Staged(unittest.TestCase):
@@ -183,12 +185,18 @@ class Staged(unittest.TestCase):
                               "continue_with": {"workers": ["beta-one", "acme-one"],
                                                 "reviewers": ["acme-two"]}})
         seat(cls, "fix-ui", SEAT)
+        seat(cls, "fix-follow", {"orchestrator": "acme-one", "workers": ["acme-one"]})
+        seat(cls, "fix-norev", {"orchestrator": "acme-one", "workers": ["acme-one"],
+                                "reviewers": []})
+        seat(cls, "fix-wide", {"orchestrator": "acme-one", "workers": ["acme-one", "beta-one"],
+                               "reviewers": ["acme-two"]})
         ui = {"launched_session": "fix-ui"}
         built = {"executor": "acme-one", "workers": ["acme-one"], **ui}
         runs = {"continued": {"continued": {"workers": ["acme-one"]}}, "own": {},
                 "both-continued": {"reviewers": ["beta-one"], "continued": {
                     "workers": ["acme-one"], "reviewers": ["acme-two"]}},
                 "of-a-job": {"job_id": "w"}, "of-a-gone-seat": {"launched_session": "fix-gone"},
+                "of-no-seat": {"launched_session": None},
                 "beside-a-removed-spare": {"workers": ["beta-one", "beta-two"]},
                 "beside-a-gone-mark": {"workers": ["beta-two", "beta-gone"], "executor": None},
                 "reviewer-spent": {**built, "reviewers": ["beta-one"]},
@@ -196,14 +204,24 @@ class Staged(unittest.TestCase):
                                            "workers": ["beta-two"], "reviewers": ["beta-one"],
                                            "review_pending": {"round": 1}, **ui},
                 "builder-replaced": ui, "main-taken-off": {"continued": {"reviewers": ["beta-one"]}},
+                "follow-replaced": {"launched_session": "fix-follow", "reviewers": None},
+                "reviewers-off-seat": {"launched_session": "fix-norev", "executor": "acme-one",
+                                       "workers": ["acme-one"], "reviewers": ["beta-one"]},
+                "saved-builder-kept": {"launched_session": "fix-wide", "executor": "acme-one",
+                                       "workers": ["acme-one"], "reviewers": ["beta-one"]},
+                "review-off-run": {"launched_session": "fix-wide", "reviewers": []},
+                "review-rounds-zero": {"executor": "acme-one", "workers": ["acme-one"],
+                                       "reviewers": ["beta-one"], "policy": {"review_rounds": 0}},
                 "reviewer-removed": {**built, "reviewers": ["beta-two"],
                                      "review_pending": {"round": 1}}}
         for name, held in runs.items():
-            home.write(f".agentkit/runs/20261201-0000-{name}/run.json", {
-                "run_id": f"20261201-0000-{name}", "state": "exhausted", "quota_dry": True,
-                "step": "executor", "executor": "beta-one", "worktree": str(home.path),
-                "workers": ["beta-one"], "reviewers": ["acme-two"],
-                "launched_session": "fix-api", **held})
+            data = {"run_id": f"20261201-0000-{name}", "state": "exhausted", "quota_dry": True,
+                    "step": "executor", "executor": "beta-one", "worktree": str(home.path),
+                    "workers": ["beta-one"], "reviewers": ["acme-two"],
+                    "launched_session": "fix-api", **held}
+            if data["reviewers"] is None:
+                del data["reviewers"]
+            home.write(f".agentkit/runs/20261201-0000-{name}/run.json", data)
         home.ak("usage")       # a dry tick reads the windows `ak usage` keeps
         cls.out = home.ak("watch", "--dry-run").out
 
@@ -214,11 +232,25 @@ class Staged(unittest.TestCase):
                       "beta-one can run now", self.out.splitlines())
 
     def test_its_seat_s_marks_since_come_first_where_one_can_run(self):
+        lines = self.out.splitlines()
         self.assertIn("would resume 20261201-0000-builder-replaced: workers are now acme-one, as "
-                      "its session is marked", self.out.splitlines())
+                      "its session is marked", lines)
         self.assertIn("would resume 20261201-0000-main-taken-off: workers continue with acme-one: "
                       "none of beta-one can run now; reviewers are now acme-two, as its session is "
-                      "marked", self.out.splitlines())
+                      "marked", lines)
+        self.assertIn("would resume 20261201-0000-follow-replaced: workers are now acme-one, as "
+                      "its session is marked; reviewers are now acme-one, as its session is "
+                      "marked", lines)
+        self.assertIn("would resume 20261201-0000-saved-builder-kept: workers are now acme-one, "
+                      "beta-one, as its session is marked; reviewers are now acme-two, as its "
+                      "session is marked", lines)
+        self.assertIn("would resume 20261201-0000-review-off-run: workers are now acme-one, "
+                      "beta-one, as its session is marked", lines)
+        self.assertIn("would resume 20261201-0000-review-rounds-zero: anthropic window refilled",
+                      lines)
+        self.assertIn("would resume 20261201-0000-of-no-seat: workers continue with acme-one: "
+                      "none of beta-one can run now", lines)
+        self.assertNotIn("20261201-0000-reviewers-off-seat", self.out)
 
     def test_both_roles_continued_go_back_together(self):
         self.assertIn("would resume 20261201-0000-both-continued: workers go back to acme-one: "

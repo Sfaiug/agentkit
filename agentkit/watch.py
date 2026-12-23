@@ -9674,9 +9674,11 @@ def parked_pick(cfg, providers, workers, state, now):
                 return why or f"reviewer {reviewers[0][0]} eligible again", moved, saved, None, []
         return None
     backoff, refused, skipped = staffing.refusal_backoff(state, now), None, []
-    for moved, why in _continue_with(cfg, providers, state, own, "workers", "reviewers"):
+    roles = ("workers",) if run_record.review_off(state) else ("workers", "reviewers")
+    for moved, why in _continue_with(cfg, providers, state, own, *roles):
         # a saved builder the rebound builders leave out is none to keep
-        rebound = moved.get("workers", own["workers"]) != own["workers"]
+        rebound = (moved.get("workers", own["workers"]) != own["workers"]
+                   and saved not in moved.get("workers", own["workers"]))
         skipped.clear()     # the log names what the pick resuming it left out
         try:
             chosen, reviewer = staffing.resume_models(
