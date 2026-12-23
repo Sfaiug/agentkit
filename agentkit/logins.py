@@ -281,9 +281,9 @@ def _answered(last, answer, now, at, renewed=False):
 
 
 def email(login):
-    """Whose `login`, one of `read`'s, is: the email it names, else the last it named, as once
-    signed out (`known`); None where it never named one."""
-    known = login.get("known")
+    """Whose `login`, one of `read`'s, is: the email it names, or once signed out (`out_since`)
+    the last it named (`known`); None where neither is."""
+    known = login.get("known") if _number(login.get("out_since")) else None
     return login.get("email") or (known.get("email") if isinstance(known, dict) else None)
 
 
