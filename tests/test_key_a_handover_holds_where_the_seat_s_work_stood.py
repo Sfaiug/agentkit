@@ -1,7 +1,7 @@
 """A seat moved to another harness's model finds, in its handover file before its owner's words,
 where its work stood in ak at the move: its open plan line, what it waits on and the question it
 asked its owner that is not answered, which its conversation leaves out.  Black-box: `AK_BIN`'s
-popup moves a seat from Claude to Grok as test_key_a_handover_ends_on_what_its_owner_said.py
+menu moves a seat from Claude to Grok as test_key_a_handover_ends_on_what_its_owner_said.py
 moves one, the seat's own `ak` commands run in it and its turn ended as Claude ends one."""
 
 import os

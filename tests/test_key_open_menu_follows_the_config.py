@@ -35,6 +35,7 @@ class OpenMenuFollowsTheConfig(unittest.TestCase):
         self.addCleanup(self.home.close)
         fakeadapter.install(self.home, claude="pass", codex="pass")
         self.config = akconfig.write(self.home, {"fable": "claude", "astra": "codex"})
+        self.home.metered("openai", accounts=("default", "two", "three"))
         self.one = self.config.read_text()           # ChatGPT one subscription
         self.assertIn(TABLE, self.one)
 

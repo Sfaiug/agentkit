@@ -45,7 +45,7 @@ ROWS = ["Claude Code",
         ""]
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"   # a seat's, on a mark
 ORCH_KEYS = "  ↑↓←→ move   esc back"   # on the orchestrator in use
-MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   x stop   c config   esc leave"
+MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
 
 
 def lines(screen):
@@ -71,6 +71,7 @@ class ConfigScreen(unittest.TestCase):
         akconfig.write(home, {"fable": "claude", "astra": {"harness": "codex", "effort": "high"}},
                        orchestrator="fable")
         fakeadapter.install(home, claude="pass", codex="pass")
+        home.metered("anthropic", "openai")
         cls.seat = Seat(home, "atoll-ask", model="fable", screen="claude-question-pane.txt",
                         record={"workers": ["opus", "astra"]})
         cls.record_path = home.path / ".agentkit/state/session-atoll-ask.json"

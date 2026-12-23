@@ -14,8 +14,9 @@ effort = "low"
 # read under $GROK_HOME: ~/.grok-<name> on an account (grokbuild.sh sets it on the seat's
 # line; a worker turn's box knows the account's name)
 unswitched = ["${GROK_HOME:-~/.grok}/AGENTS.md", "~/.grok-$AGENTKIT_ACCOUNT/AGENTS.md"]
-# nor for the checkout's AGENTS.md and top-level CLAUDE.md, so it never reviews
-workspace = ["AGENTS.md", "CLAUDE.md"]
+# nor for these of the checkout's, which `grok inspect` lists in a trusted folder (1.0.116; of
+# .grok, rules/*.md), so it never reviews
+workspace = ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".grok"]
 
 [launch]
 # `interactive` hands $AGENTKIT_FIRST_PROMPT to the TUI as its first prompt, fresh or resumed

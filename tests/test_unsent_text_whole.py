@@ -50,6 +50,8 @@ def said(block):
 class UnsentTextWhole(Sandbox):
     def setUp(self):
         super().setUp()
+        del self.cfg["providers"]["mimo"]       # five readings are one line at these widths
+        self.metered()
         self.stack.enter_context(patch.dict(os.environ, {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
                                                          "NO_COLOR": "1"}))
 
@@ -98,8 +100,7 @@ class UnsentTextWhole(Sandbox):
                     screen, _, _ = self.draw("acme-web", width, 60, keyboard)
                     self.assertEqual(f"¶ {TEXT}" in screen, not keyboard)
 
-    def test_in_the_popup_over_a_seat_text_past_its_page_is_cut_to_it(self):
-        # the popup over an 80x27 terminal: 80% by 70%, less its border
+    def test_on_a_small_terminal_text_past_its_page_is_cut_to_it(self):
         screen, _, _ = self.draw("fix-api", 62, 19)
         self.assertNotIn(TEXT, screen)
         # its lines above the keys are half the screen at most, the last ending in `…`,

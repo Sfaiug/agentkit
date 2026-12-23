@@ -211,7 +211,7 @@ def pairing_home(target):
     home = Path(target)
     if home.name != target:
         return home
-    name = config.resolve_session(target)
+    name = config.resolve_session(config.typed_session(target))
     remote = read(config.session_records().get(name, {})).get("remote")
     if not remote:
         raise config.Error(f"{name} has no Codex remote connection; open its Codex seat first")

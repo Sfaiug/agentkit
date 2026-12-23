@@ -3,7 +3,7 @@ its pane, asking nothing (orch.switch_lines); where that harness has ended it as
 `Restart` restarts the seat's harness at it; Esc changes nothing.
 
 The owner (24 Oct 2026), about the orchestrator: "it should ask me to confirm. As this restarts
-the session."  Black-box: the program `AK_BIN` names, as the popup over a seat on Opus 5.5 at
+the session."  Black-box: the program `AK_BIN` names, as the menu over a seat on Opus 5.5 at
 `xhigh` (tests/fixtures/akseat.py), in a person's terminal (tests/fixtures/akterm.py), its
 harnesses the fakes of tests/fixtures/fakeadapter.py, judged by what the terminal shows, the
 seat's record and the launches its harness is asked for; this test fails against `/bin/false`.

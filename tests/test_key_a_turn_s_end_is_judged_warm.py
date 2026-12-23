@@ -10,7 +10,7 @@ it.  With none up, the same answers, cold.
 Black-box: Claude's hooks as ak's adapter registers them, fired as Claude fires them
 (tests/fixtures/hookdrive.py), at seats of tests/fixtures/akseat.py that tmux lost, so only their
 records and plans are there; the warm server is the checkout's beside the program `AK_BIN` names,
-started as the first popup after an install starts it.  Each Python of the hook's and of the
+started as the first menu after an install starts it.  Each Python of the hook's and of the
 server's writes down what it opens or imports, by an audit hook, and the hook's waits on no clock
 for the server (`warm.WAIT`).
 """

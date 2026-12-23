@@ -144,6 +144,12 @@ class PathIsNotARateLimit(unittest.TestCase):
                 'characters. (code -32602), data: {"input_error_code":"input_too_large"}')
         self.assertEqual(turns.cannot_run(1, "", said, harness="codex"), said)
 
+    def test_a_setting_its_model_does_not_take_is_no_wait(self):
+        said = "Error: Daybreak is unavailable for model gpt-6.2-sol; turn it off or choose a compatible model"
+        for code, answer, reason in (1, "", said), (0, "", None), (1, "answered", None):
+            self.assertEqual(turns.cannot_run(code, answer, f"Reading prompt from stdin...\n{said}\n",
+                                              harness="codex"), reason)
+
     def test_a_status_joined_by_a_hyphen_is_still_the_status(self):
         for said, word in (("HTTP-503", "HTTP~5##"), ("status-503", "status~5##"),
                            ("API Error-503", "API Error~5##"), ("API Error-429", "429")):

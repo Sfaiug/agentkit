@@ -304,6 +304,35 @@ class LeftoverJunk(unittest.TestCase):
                     self.assertEqual(run.git(checkout, "show", "HEAD:app.py"), f"value = {value}")
                     self.assertEqual(run.git(checkout, "status", "--porcelain"), "")
 
+    def test_copied_link_cannot_commit_into_registered_worktree(self):
+        # a copied or hardlinked .git file names the registered checkout's git directory too: its
+        # gitdir record, absolute or relative to it, tells them apart, by any path to the checkout
+        main = self.repo()
+        for record in ("absolute", "relative"):
+            with self.subTest(record=record):
+                wt, copied, linked, alias = (self.root / f"{record}-{name}"
+                                             for name in ("wt", "copied", "linked", "alias"))
+                run.git(main, "worktree", "add", "-q", "-b", record, str(wt))
+                own = gitcall.git_dir(wt)
+                if record == "relative":
+                    (own / "gitdir").write_text(os.path.relpath(wt / ".git", own) + "\n")
+                shutil.copytree(wt, copied)
+                linked.mkdir()
+                os.link(wt / ".git", linked / ".git")
+                untouched = run.git(wt, "rev-parse", "HEAD"), (own / "index").read_bytes()
+                for copy in (copied, linked):
+                    (copy / "app.py").write_text("value = 2\n")
+                    logs = []
+                    gitcall.commit_leftovers(copy, logs.append, set(), {"title": "fix api"})
+                    self.assertEqual((run.git(wt, "rev-parse", "HEAD"),
+                                      (own / "index").read_bytes()), untouched)
+                    self.assertEqual([line.split(":")[0] for line in logs],
+                                     ["WARN could not commit the executor's uncommitted changes"])
+                alias.symlink_to(wt)
+                (wt / "app.py").write_text("value = 3\n")
+                gitcall.commit_leftovers(alias, [].append, set(), {"title": "fix api"})
+                self.assertEqual(run.git(wt, "show", "HEAD:app.py"), "value = 3")
+
     def test_git_refusals_and_the_callers_config_still_hold(self):
         # only git's own discovery refuses a checkout of dubious ownership, and a caller's
         # config (here a pre-commit hook that rejects) is the caller's, not a checkout's

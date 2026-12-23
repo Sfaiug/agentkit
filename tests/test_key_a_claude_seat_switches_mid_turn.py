@@ -8,7 +8,7 @@ model's.  So a harness whose adapter says so (`[switch] midturn`) has a move's l
 turn, its card answered, with no tick and no Stop between them -- never onto the owner's text or
 under a question -- and the turn goes on as it was; any other keeps them until its prompt.
 
-Black-box: `AK_BIN`, as the popup over a seat whose turn its hook began
+Black-box: `AK_BIN`, as the menu over a seat whose turn its hook began
 (tests/fixtures/hookdrive.py) and as `ak watch` ticks, the seat's pane tests/fixtures/akpane.py
 drawing a working screen, the card over it after `/model <id>` until `1` arrives.  Judged by what
 the pane took and what the seat's records hold."""
@@ -57,7 +57,7 @@ class AClaudeSeatSwitchesMidTurn(unittest.TestCase):
         fakeadapter.install(self.home, claude="pass", codex="pass")
 
     def moved(self, screen, *, harness="claude"):
-        """`SEAT`, in a turn showing `screen`, moved on its popup's `c` to the model under its
+        """`SEAT`, in a turn showing `screen`, moved on its models page to the model under its
         own: Claude's, its turn begun by its hook and no Stop since, and Codex's."""
         if harness == "claude":
             akconfig.write(self.home, ["opus", "fable"], workers=["opus"])

@@ -1,5 +1,6 @@
-"""`c` edits the seat the popup is over, whichever row is highlighted, and in a window of its own
-new seats' [defaults], what the next `n` starts from, changing no seat's record.
+"""`models` on a seat's row, and `c` in the popup over a seat whichever row is highlighted, edit
+that seat; in a window of its own, `c` edits new seats' [defaults], what the next `n` starts from,
+changing no seat's record.
 
 The owner (24 Oct 2026): "when inside a session and I open the menu, only that session models
 should be able to be edited … when I open a new ak window … and go in the config, the changes I
@@ -20,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal, models_page
+from fixtures.akterm import SERVER, Terminal
 
 NOW = int(time.time())
 SEATS = {"atoll-fix": NOW - 900, "atoll-ask": NOW - 600}     # made first, so it is 1
@@ -65,13 +66,14 @@ class ConfigScope(unittest.TestCase):
                         server=SERVER)
         return term
 
-    def mark_builds(self, term, seat=None):
-        """Move the highlight to atoll-ask, then flip Fable's builds mark on in `c`."""
-        keys = POPUP_KEYS if seat else MAIN_KEYS
+    def mark_builds(self, term, seat=None, *, press=False):
+        """Move the highlight to atoll-ask, then flip Fable's builds mark on in `c`, or `seat`'s
+        `models` option."""
+        keys = POPUP_KEYS if seat and not press else MAIN_KEYS
         term.wait(lambda screen: "› 1  atoll-fix" in screen and key_line(screen) == keys)
         term.keys("j")
         term.wait("› 2  atoll-ask")
-        term.keys("c")
+        term.press(seat, "models") if press else term.keys("c")
         keys = MARK_KEYS if seat else NEW_KEYS
         screen = term.wait(lambda screen: key_line(screen) == keys and "› Fable 5.1" in screen)
         self.assertEqual([line for line in lines(screen) if line.startswith("  For")],
@@ -98,9 +100,19 @@ class ConfigScope(unittest.TestCase):
         self.assertEqual(self.record("atoll-ask")["workers"], ["astra"])
         self.assertEqual(akconfig.read(self.home)["defaults"], self.defaults)
 
+    def test_models_on_a_row_edits_that_seat(self):
+        term = self.menu()
+        self.mark_builds(term, "atoll-fix", press=True)
+        self.until(lambda: self.record("atoll-fix")["workers"] == ["astra", "fable"],
+                   "atoll-fix's record never took the mark")
+        self.assertEqual(self.record("atoll-ask")["workers"], ["astra"])
+        self.assertEqual(akconfig.read(self.home)["defaults"], self.defaults)
+
     def test_a_record_broken_before_the_popup_opens_leaves_c_without_role_marks(self):
         self.home.write(".agentkit/state/session-atoll-fix.json", "{bad JSON")
-        term = models_page(self, self.home, "atoll-fix", env={"NO_COLOR": "1"}, menu="c config")
+        term = self.menu("attach", "--overlay", env={"AGENTKIT_SESSION": "atoll-fix"})
+        term.wait("c config")
+        term.keys("c")
         screen = term.wait("esc back")
         self.assertIn("atoll-fix's roles are not shown", screen)
         self.assertIn("session-atoll-fix.json:", screen)

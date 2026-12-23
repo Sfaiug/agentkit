@@ -46,7 +46,7 @@ def changed():
     logins.path().write_text(sys.argv[2])
     return found
 logins.read = changed
-print(menu.config_meters(config.load(), 1)[0][-1])
+print(menu.config_meters(config.load(), ("usage", ("anthropic", "default")))[0][-1])
 """
 
 

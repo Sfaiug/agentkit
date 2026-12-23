@@ -2471,6 +2471,10 @@ def _record(cwd):
         _GATE_HELD.times = None
 
 
+SUITE_CONTROLS = ("AK_HEAVY_TURN", "AK_SHARD", "AK_ONLY", "AK_FAILED", "AK_RAN", "AK_FLAKY",
+                  "AK_NOT_THERE", "AK_TIMES")
+
+
 def suite_env():
     """A done-when command's environment, `AK_HEAVY_TURN=1` only while this thread holds a turn.
 
@@ -2480,8 +2484,7 @@ def suite_env():
     a suite holds none of that suite's turn, nor its share, record or test lists.
     """
     env = gitcall.run_child_env()
-    for key in ("AK_HEAVY_TURN", "AK_SHARD", "AK_ONLY", "AK_FAILED", "AK_RAN", "AK_NOT_THERE",
-                "AK_TIMES"):
+    for key in SUITE_CONTROLS:
         env.pop(key, None)
     if getattr(_GATE_HELD, "hold", None) is not None:
         env["AK_HEAVY_TURN"] = "1"

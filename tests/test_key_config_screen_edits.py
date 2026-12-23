@@ -10,7 +10,7 @@ that model's harness, config.toml as it was; and `Models` opens
 a harness's row onto the models its adapter lists, `□` one the config does not run: Space ticks
 it in, `■`, config.toml rewritten at once, whole, with the menu's header, every other value
 and an unknown key kept, the model under its provider, and out again, config.toml as it was.
-Black-box: the program `AK_BIN` names, as the popup over a seat as ak leaves it
+Black-box: the program `AK_BIN` names, as the menu over a seat as ak leaves it
 (tests/fixtures/akseat.py) in a person's terminal (tests/fixtures/akterm.py), its harnesses the
 fakes of tests/fixtures/fakeadapter.py, judged by what the terminal shows, config.toml, the
 seat's record and its pane; this test fails against `/bin/false`.  The terminal has no colour

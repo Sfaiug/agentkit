@@ -4,7 +4,7 @@ is signed out -- never the adapter's own line, with its file path, variable and 
 program's command, which goes whole to the tick's log for whoever debugs it.
 
 The owner (12 Nov 2026), of the adapter's line on that screen: "weird output … Not user
-friendly."  Black-box: `AK_BIN`, as the popup over a seat, its harnesses fakes whose `auth`
+friendly."  Black-box: `AK_BIN`, as the menu over a seat, its harnesses fakes whose `auth`
 answers no; fails against `/bin/false`."""
 
 import sys

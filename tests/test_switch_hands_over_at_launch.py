@@ -10,6 +10,7 @@ names that file, and only a turn it was in is told to go on.  `test_seat_move_ke
 stage.
 """
 
+import re
 import time
 import unittest
 from unittest.mock import patch
@@ -134,6 +135,37 @@ class HandsOver(SeatMove):
             self.move("astra")
         self.assertFalse(self.handed.exists())
         self.assertNotIn(str(self.handed), self.rulebook())
+
+    def test_moved_mid_turn_it_reads_what_was_done_while_its_handover_was_written(self):
+        config.record_hook_fact(SEAT, {"session": SEAT, "event": "UserPromptSubmit",
+                                       "at": time.time(), "kind": "", "text": ""})
+        edit, said = ("Edit", {"path": "api.py"}), "Reword:\n\n## What your owner said\n\nShip it"
+        # a call still being written as the handover is read, whole and followed by another once
+        # the new harness's command is built
+        begun = [edit, ("Bash", '{"comm')]
+        ended = [edit, ("Bash", {"command": "git push"}), ("Bash", {"command": "make live"})]
+        with (patch.object(Harness, "calls", side_effect=lambda *_a: ended if self.lines else begun),
+              patch.object(Harness, "user_messages", return_value=[{"at": NOW, "text": said}])):
+            self.assertEqual(self.move("astra"), "")
+        self.assertRegex(self.handover(), (
+            r'since its owner last wrote\n\nEdit\n{"path": "api.py"}\n\n(?s:.*)'
+            r'## What it did while this was written\n\nBash\n{"command": "git push"}\n\n'
+            r'Bash\n{"command": "make live"}\n\n'
+            rf"## What your owner said\n\n### \S+ \S+\n{said}\n\n$"))
+
+    def test_a_reopened_conversation_s_lines_end_on_its_owner_s_words(self):
+        self.move("astra")
+        config.update_session(SEAT, conversation="thread-of-astra")
+        watch.seat_write(SEAT, usage_wait={"reason": "out", "since": NOW, "until": NOW + 999,
+                                           "continue": True})
+        self.lines.clear()
+        made = [("Edit", {"path": "api.py"}), ("Bash", {"command": "git push"})]
+        with (patch.object(Harness, "conversation", new=lambda *_a: "thread-of-astra"),
+              patch.object(Harness, "calls", side_effect=lambda *_a: made[:1 + bool(self.lines)]),
+              patch.object(Harness, "user_messages", return_value=[{"at": NOW, "text": "Ship it"}])):
+            self.assertEqual(orch.switch_orchestrator(self.cfg, SEAT, "opus", {}, resumes=True), "")
+        last = int(re.search(r"lines \d+ to (\d+)", self.lines[-1])[1])
+        self.assertEqual(last, len(self.handover().splitlines()))
 
     def test_a_seat_that_said_nothing_since_it_last_moved_adds_nothing(self):
         self.move("astra")

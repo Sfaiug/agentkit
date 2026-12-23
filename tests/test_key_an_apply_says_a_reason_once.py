@@ -79,6 +79,7 @@ class AnApplySaysAReasonOnce(unittest.TestCase):
                                    "opus": "claude", "astra": "codex"},
                        workers=["fable"], reviewers=["fable"],
                        providers={"anthropic": {"accounts": ["default", LOGIN]}})
+        self.home.metered("anthropic", "openai", accounts=("default", LOGIN))
         for name in SIX:
             Seat(self.home, name, model="astra", alive=False,
                  record={"workers": ["astra"], "reviewers": ["astra"]})

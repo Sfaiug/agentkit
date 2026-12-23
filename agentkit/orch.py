@@ -3491,7 +3491,7 @@ def _fetch_parallel(groups, workers, outcomes):
     return retry + [repo for group in queue for repo in group]
 
 
-def fetch_projects(fetched=None):
+def fetch_projects(fetched=None, published=None):
     """The tick's pass: `fetch_project` for each checkout and each project a seat is filed under,
     each one fetched added to the set `fetched`.
 
@@ -3549,7 +3549,8 @@ def fetch_projects(fetched=None):
         if fetched is not None:
             for repo in successful:
                 fetched.add(repo)
-    verification.publish(successful)
+    if verification.publish(successful) and published is not None:
+        published.extend(repos)
     failed = [outcomes[repo] for repo in repos if repo not in successful]
     if failed:
         raise config.Error("; ".join(failed))
@@ -4287,7 +4288,7 @@ def cmd_why(argv):
         return 0
     if len(argv) != 1:
         raise config.Error("usage: ak orch why NAME")
-    name = config.resolve_session(argv[0])
+    name = config.resolve_session(config.typed_session(argv[0]))
     session = next((s for s in listing() if s["name"] == name), None)
     if session is None:
         raise config.Error(f"no orchestrator session {argv[0]!r}; `ak orch list` shows them")
@@ -4613,7 +4614,7 @@ def cmd_rename(argv):
                                "not one; use ak orch rename <old> <new>")
         new = argv[0]
     elif len(argv) == 2:
-        old, new = config.resolve_session(argv[0]), argv[1]
+        old, new = config.resolve_session(config.typed_session(argv[0])), argv[1]
     else:
         raise config.Error("usage: ak orch rename [--auto] [OLD] NEW")
     if new.startswith("-"):
@@ -4635,7 +4636,7 @@ def cmd_project(argv):
                                "not one; use ak orch project <seat> <checkout>")
         checkout = argv[0]
     elif len(argv) == 2:
-        name, checkout = config.resolve_session(argv[0]), argv[1]
+        name, checkout = config.resolve_session(config.typed_session(argv[0])), argv[1]
     else:
         raise config.Error("usage: ak orch project [<seat>] <checkout>")
     stands = listed()
@@ -5316,17 +5317,22 @@ def role_mark(cfg, selected, name, column, providers, shown=None):
         peer for peer in group if peer != name]})
 
 
-def handover(name, record, old_model, plugin, owned, said, cut, resumes=None):
+def calls_told(made):
+    return "".join(f"{tool}\n{json.dumps(args)}\n\n" for tool, args in made)
+
+
+def handover(name, record, old_model, plugin, owned, said, calls, resumes=None):
     """What seat `name` moving to another harness adds to its handover file, the one its rulebook
     points at (`config.seat_rulebook`): the conversation it leaves as its harness reads it back
     (`said`), or where that conversation's raw transcript is when its harness reads none back,
-    then, moved mid-work (`cut`), the calls since its owner last wrote (`calls`), then where its work
-    stood in ak, then the summary its harness last compacted it to with what was said since
+    then, moved mid-work, the calls since its owner last wrote (`calls`, else None), then where its
+    work stood in ak, then the summary its harness last compacted it to with what was said since
     (`compacted`), then every word its owner said to it, whole, where those read: moving to
     resume one it had (`resumes`, its harness and id), those said in the ones it had after it
     alone, as it holds the rest.  Those intervening conversations precede the one it leaves.
-    None where there are no turns, summary, calls or work in ak to hand over and its owner
-    said nothing in the conversation it leaves, as on a new seat moved before its first word.
+    In two parts, its owner's words the second, "" where none read.  None where there are no
+    turns, summary, calls or work in ak to hand over and its owner said nothing in the
+    conversation it leaves, as on a new seat moved before its first word.
     """
     def dated(text, at, note=""):       # an entry opening on a line of when it was written
         return f"### {time.strftime(plan.STAMP, time.localtime(at))}{note}\n{text}\n\n"
@@ -5393,9 +5399,7 @@ def handover(name, record, old_model, plugin, owned, said, cut, resumes=None):
     # message": what is done already, which `said` leaves out, for the turn to go on from
     # (`watch.MOVED_LINE`), each call as its harness recorded it.
     try:
-        made = (plugin.calls(record, record.get("cwd"), owned, words[-1][0] if words else None)
-                if plugin and owned and cut else [])
-        did = "".join(f"{tool}\n{json.dumps(args)}\n\n" for tool, args in made)
+        did = calls_told(calls(words[-1][0] if words else None)) if calls else ""
         did = f"## What it did since its owner last wrote\n\n{did}" if did else ""
     except Exception:       # whatever its reader raises, the move hands on the rest
         did = ""
@@ -5449,10 +5453,10 @@ def handover(name, record, old_model, plugin, owned, said, cut, resumes=None):
     # block is stacked in reverse: conversation, calls, ak state, compaction, then owner's words.
     given = "".join(before) + f"## Its conversation on {old_model}\n\n{told}{did}{work}{stood}"
     if owner:
-        given = f"{given}## What your owner said\n\n{owner}"
+        owner = f"## What your owner said\n\n{owner}"
     # Replace lone surrogates from JSON escapes or non-UTF-8 paths once across every section so
     # the strict UTF-8 handover write never blocks a move.
-    return given.encode("utf-8", "replace").decode("utf-8")
+    return tuple(text.encode("utf-8", "replace").decode("utf-8") for text in (given, owner))
 
 
 def _switch_plan(cfg, name, model, providers, effort=None, in_place=None, told=None):
@@ -5766,6 +5770,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         return note
     name = config.resolve_session(name)    # a screen open across a rename has the old name
     record = dict(config.session_records().get(name) or {})
+    if not record:      # stopped elsewhere while the login was asked
+        return f"session: {name} has no saved models"
     old_model = record["orchestrator"]
     if old_model == model and effort is None:
         return ""
@@ -5863,11 +5869,17 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             resumed = not kept and again and opened(new_harness, ran_in, again, account)
             # The frozen look must compare against the very conversation the handover holds.
             plugin = harness_plugin(old_harness) if old_harness else None
+            read = []     # its calls as its handover holds them, and since when
+
+            def calls(after):
+                read[:] = after, plugin.calls(record, record.get("cwd"), owned, after)
+                return read[1]
             said = (plugin.said(record, record.get("cwd"), owned)
                     if owned and (not kept or still and cut) else None)
-            given = None if kept else handover(
-                name, record, old_model, plugin, owned, said, bool(line),
+            parts = None if kept else handover(
+                name, record, old_model, plugin, owned, said, calls if line and owned else None,
                 (new_harness, again) if resumed else None)
+            given = "".join(parts or ())
             if given:
                 replace_file(handed, (before or b"") + given.encode())
             cwd = ran_in if ran_in.is_dir() else seat_cwd()
@@ -5930,6 +5942,22 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                         config.update_session(name, **{key: found.get(key) for key in chosen})
                     except (config.Error, OSError, ValueError):
                         pass    # the note below already says the restart failed
+        if given and read and not (resumed or failed):
+            # Its turn went on while all that was read, 3 to 18 s for 18 seats on 23 Dec 2026.  Its
+            # harness ended, what it did by then is whole: added within a second or so, as the new
+            # one starts and before a tick types its line, ahead of its owner's words, as its
+            # rulebook calls all after those theirs.  None to a conversation reopened, told its
+            # lines already: only a tick reopens one, on a seat out of usage or between turns.
+            with suppress(Exception):       # whatever its reader raises, the move stands
+                (after, held), (told, owner) = read, parts
+                made = calls(after)
+                # from the first that differs: one still being written then reads whole now
+                same = next((at for at, (was, now) in enumerate(zip(held, made)) if was != now),
+                            len(held))
+                if late := calls_told(made[same:]):
+                    replace_file(handed, (before or b"") + (
+                        f"{told}## What it did while this was written\n\n{late}{owner}"
+                    ).encode("utf-8", "replace"))
         if line and not failed:
             watch.relaunched(name, new_harness, line, at, tick=True)
         if not (kept or failed):    # the old conversation's notice, while the lock is the
@@ -6197,7 +6225,7 @@ def main(argv):
     if argv[:1] == ["why"]:
         return cmd_why(argv[1:])
     if argv[:1] == ["stop"]:
-        return cmd_stop(argv[1:])
+        return cmd_stop([config.typed_session(name) for name in argv[1:]])
     if argv[:1] == ["ended"]:
         return cmd_ended(argv[1:])
     if argv[:1] == ["front"]:
