@@ -99,7 +99,7 @@ class WakeDelivery(Wait):
                 ("its owner", "resumed", "main", 0), ("its owner", "fresh", None, 1),
                 ("its owner", "fresh, then prompted", "new", 1)):
             with self.subTest(by=by, back=back), \
-                    patch.object(harness.Harness, "result_seen", return_value=False):
+                    patch.object(harness.Harness, "result_seen", return_value=None):
                 self.seats[SEAT]["exited"] = by == "ak"
                 config.update_session(SEAT, conversation=conversation)
                 watch.seat_write(SEAT, wait={**ended, "typed": offered})

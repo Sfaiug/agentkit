@@ -35,6 +35,7 @@ class MainReceipt(LocalPeer, FreshStart):
     def setUp(self):
         super().setUp()
         self.seen = harness.load("codex").result_seen
+        codex.time.time.return_value = 100 + codex.LOST_AFTER       # no offer here is older yet
 
     def check(self, expected, *replies, packets=None, status="active", deadline=112, at=None,
               tick=0, **changes):
@@ -124,6 +125,42 @@ class MainReceipt(LocalPeer, FreshStart):
         for deadline, expected in ((114, True), (113, None)):
             self.check(expected, newer, turns(result, 4), at=100.5, deadline=deadline, tick=1,
                        packets=[READ, LIST, older(4, "older")])
+
+    def test_never_arrived(self):
+        """Offered longer than LOST_AFTER ago, in no queue and no turn since, and its launch and
+        conversation as long still: False, after which alone it is offered again."""
+        codex.time.time.return_value += 1
+        age = lambda at: os.utime(codex.path_for(config.session_record("acme")), (at, at))
+        age(100)
+        packets = [READ, {"id": 3, "method": "thread/queue/list", "params": {"threadId": "main"}},
+                   READ | {"id": 4}, LIST | {"id": 5}]
+        before = [{"id": "turn-99", "items": [OTHER], "startedAt": 99}]
+
+        def look(expected, *queued, moved=100, page=before, **extra):
+            entries = [{"id": f"queued-{name}", "clientUserMessageId": name} for name in queued]
+            self.check(expected, frame({"id": 3, "result": {"data": entries, **extra}}),
+                       frame({"id": 4, "result": {"thread": {"id": "main", "updatedAt": moved}}}),
+                       turns(page, 5), at=100.5, packets=packets, status="idle")
+
+        look(False, nextCursor=None)
+        look(False, "other", page=[])               # nothing was ever said there
+        look(True, page=[TURN | {"startedAt": 101}])
+        look(None, "other", MESSAGE)                # it still waits there
+        look(None, nextCursor="more")
+        for moved in (101, None):   # a line leaves the queue before its turn is listed
+            look(None, moved=moved)
+        look(None, page=[None])
+        age(101)        # its first start: that turn is not listed yet
+        self.check(None, turns(before, 3), at=100.5, status="idle")
+
+    def test_never_arrived_on_a_seat_reopened_there(self):
+        """Such a seat sends what the queue still held by itself, and nobody has prompted it."""
+        receipt = codex.prepare("acme", self.root, "main")
+        for launched, now, expected in (100, 401, False), (100, 400, None), (101, 401, None):
+            os.utime(receipt, (launched, launched))
+            codex.time.time.return_value = now
+            look = lambda there: self.seen("acme", there, LINE, MESSAGE, deadline=112, offered_at=100.5)
+            self.assertEqual((look("main"), look("left")), (expected, None))
 
     def test_only_known_main_thread(self):
         for change in ({"id": "side"}, {"ephemeral": True},

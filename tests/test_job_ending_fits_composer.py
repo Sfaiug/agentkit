@@ -16,7 +16,6 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from fixtures.clock import Clock
 from fixtures.sandbox import Sandbox
 from agentkit import config, job as jobs, notify, orch, watch
 from agentkit.harness import codex
@@ -169,6 +168,7 @@ class JobEndingFitsComposer(Sandbox):
                 "message_id": "01a15a00-0000-7000-8000-000000000001",
                 "text": "job job-acme: all tasks finished.", "source": "ak", "at": 100}
         config.rename_session("old", SEAT)
+        config.update_session(SEAT, conversation="main")
         config.save_session(self.cfg, "seat-torn", "fable", ["astra"], {"cwd": str(self.root)})
         config.rename_session("torn", "seat-torn")
         config.session_path("seat-torn").write_text('{"conversation":')
@@ -184,15 +184,14 @@ class JobEndingFitsComposer(Sandbox):
         line = f"job job-acme: b.md: BLOCKED: {REASON}. Result: x"
         jobs.save_job(self.job_dir, {"job_id": "job-acme", "seat": "old", "finished_at": 9990,
                                      "handback_pending": line, "handback_typed": mark})
-        clock, asked, answers = Clock(None), [], iter((None, True))
-        clock.monotonic = lambda: 50.0
+        asked, answers = [], iter((None, True))
 
         def seen(*args, deadline=None, offered_at=None):
             asked.append((*args, deadline, offered_at))
             return next(answers)
 
         with patch.object(codex, "read_result_seen", side_effect=seen), \
-                patch.object(jobs, "time", clock):
+                patch.object(watch.time, "monotonic", return_value=50.0):
             jobs.deliver_job_handbacks(self.logs.append)
             self.assertEqual(jobs.read_job(self.job_dir)["handback_typed"], mark)
             self.assertEqual(jobs.read_job(self.job_dir)["handback_pending"], line)
@@ -269,7 +268,8 @@ class JobEndingFitsComposer(Sandbox):
         self.assertEqual(self.cards, [])
         # A stat I/O error on a legacy space-named seat also leaves later handbacks unblocked.
         legacy = "legacy acme"
-        config.save_session(self.cfg, legacy, "fable", ["astra"], {"cwd": str(self.root)})
+        config.save_session(self.cfg, legacy, "fable", ["astra"],
+                            {"cwd": str(self.root), "conversation": "thread-acme"})
         legacy_path = config.session_path(legacy)
         real_stat = Path.stat
 

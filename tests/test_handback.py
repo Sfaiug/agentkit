@@ -291,6 +291,7 @@ class HandBack(Sandbox):
         config.update_session(SEAT, conversation="main")
         mark = {"harness": "codex", "conversation": "main", "text": "original result",
                 "message_id": "offer", "at": 9991}
+        config.update_session(SEAT, conversation="main")
         directory = self.ended("run-direct", owner="old", handback_pending=True,
                                handback_typed=mark, handback_wait_reason="busy",
                                handback_note="waiting",
@@ -1049,8 +1050,6 @@ class HandBack(Sandbox):
         changes = ({"pid": 42, "state": "running"}, {"interrupted_at": 9991}, {"state": "running"},
                    {"state": "pass"}, {"recovery_acknowledged_at": 9995},
                    {"handed_back": 9995, "reported": True}, {"recovery_notified": "nobody"},
-                   {"handback_pending": True, "handback_typed": {"message_id": "offer"}},
-                   {"handback_pending": True, "handback_typed": {"message_id": None}},
                    None, {})
         for seat in ("live", "reopenable", "gone"):
             for i, change in enumerate(changes):
@@ -1081,23 +1080,64 @@ class HandBack(Sandbox):
                         watch.pane_text.assert_not_called()
                         watch.live_state.assert_not_called()
 
-    def test_direct_recovery_confirmation(self):
+    QUEUED = {"harness": "codex", "conversation": "main", "text": "run-direct ended",
+              "line": "run-direct ended", "message_id": "offer", "at": 9991, "seat": 1}
+    INTERRUPTED = dict(state="interrupted", verdict=None, finished_at=None, interrupted_at=9990)
+
+    def arrived(self, seen):
+        """What the seat's conversation says of the line queued there."""
         config.update_session(SEAT, conversation="main")
-        mark = {"harness": "codex", "conversation": "main", "text": "run-direct is unfinished",
-                "message_id": "offer", "at": 9991}
-        directory = self.ended("run-direct", owner=SEAT, state="interrupted", verdict=None,
-                               finished_at=None, interrupted_at=9990, handback_pending=True,
-                               handback_typed=mark)
+        return patch.object(harness.load("codex"), "result_seen", return_value=seen)
+
+    def test_direct_recovery_confirmation(self):
+        directory = self.ended("run-direct", owner=SEAT, handback_pending=True,
+                               handback_typed=self.QUEUED, **self.INTERRUPTED)
         pending = record.read_state(directory)
-        for rows, seen in (([], True), ([self.live()], None), ([self.live()], True)):
-            with self.subTest(rows=len(rows), seen=seen), \
-                    patch.object(harness.load("codex"), "result_seen", return_value=seen):
-                self.rows, told = rows, bool(rows and seen)
+        self.rows = [self.live()]
+        for arrived in None, True:
+            with self.subTest(arrived=arrived), self.arrived(arrived):
                 handback.notify_recovery(directory, record.read_state(directory))
                 saved = record.read_state(directory)
-                self.assertEqual(saved.get("recovery_notified"), "orchestrator" if told else None)
-                self.assertEqual((saved == pending, "handback_typed" in saved), (not told,) * 2)
+                self.assertEqual(saved.get("recovery_notified"), arrived and "orchestrator")
+                self.assertEqual((saved == pending, "handback_typed" in saved), (not arrived,) * 2)
                 self.assertEqual((self.typed, self.reopened, self.cards), ([], [], []))
+
+    def test_direct_announcement_confirmation(self):
+        """A line queued on its seat's conversation is its ending's one line: a seat gone since is
+        reopened to look for it there, and a merge since is recorded once it arrived.  Only where
+        it never did is it sent again."""
+        tell = lambda directory: handback.notify_recovery(directory, record.read_state(directory))
+        announce = lambda directory: run.announce(record.read_state(directory), directory,
+                                                  self.logs.append)
+        sent = dict(owner=SEAT, handback_pending=True, handback_typed=self.QUEUED)
+        for send, ending in (announce, dict(state="fail", verdict="FAIL")), (tell, self.INTERRUPTED):
+            for arrived in True, False:
+                with self.subTest(ending=ending["state"], arrived=arrived), self.arrived(None) as look:
+                    self.rows, self.typed, self.reopened = [], [], []
+                    directory = self.ended(f"run-{ending['state']}-{arrived}", **sent, **ending)
+                    send(directory)
+                    self.tick()
+                    self.assertFalse({"handback_pending", "handback_typed"}
+                                     & record.read_state(directory).keys())
+                    owed = watch.seat_read(SEAT)["owed_lines"]
+                    self.assertEqual([(line["line"], line["typed"]) for line in owed],
+                                     [("run-direct ended", self.QUEUED)])
+                    self.assertEqual((self.reopened, self.typed), ([(SEAT, True)], []))
+                    look.return_value = arrived
+                    for _ in range(2):
+                        watch.tell_owed(SEAT, self.logs.append)
+                    self.assertIsNone(watch.seat_read(SEAT)["owed_lines"])
+                    self.assertEqual(self.typed, [] if arrived else [(SEAT, "run-direct ended")])
+        self.typed = []     # its seat is open again
+        directory = self.ended("run-merged", merged=True, **sent)
+        pending = record.read_state(directory)
+        for arrived in None, True:
+            with self.arrived(arrived):
+                announce(directory)
+                saved = record.read_state(directory)
+                self.assertEqual((saved == pending, bool(saved.get("handed_back"))),
+                                 (not arrived, bool(arrived)))
+        self.assertEqual((self.typed, self.cards), ([], []))
 
     def test_recovery_serializes_acknowledgment_with_delivery(self):
         directory = self.ended("run-parked", owner=SEAT, state="interrupted", verdict=None,

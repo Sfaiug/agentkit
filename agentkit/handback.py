@@ -905,12 +905,16 @@ def already_handed_back(state):
     return True
 
 
+def undelivered(state):
+    """Whether this ending waits for its seat to hear it: deferred and not handed back."""
+    return bool(state.get("handback_pending") and not already_handed_back(state))
+
+
 def waits(state):
     """Whether this ending waits for its seat's next quiet prompt and nothing has said it yet:
-    deferred, not handed back, and its line not already in the composer for its Enter, which
-    is the typed path's (`handback_typed`)."""
-    return bool(state.get("handback_pending") and not state.get("handback_typed")
-                and not already_handed_back(state))
+    undelivered, and its line not already on its way, which is the typed path's
+    (`handback_typed`)."""
+    return undelivered(state) and not state.get("handback_typed")
 
 
 def owes_ending(state):
@@ -1775,8 +1779,7 @@ def _finish_hand_back(state, run_dir, log, session, *, live=False, offer=None):
 def hand_back(state, run_dir, log, cfg=None, busy=None, records=None):
     """Give the ending back to the live seat that launched it.  True when it was told.
 
-    An offer already queued directly can only be confirmed by its own turn while the seat holds
-    that conversation.
+    A line already queued on its conversation is looked for there first (`watch.offer_arrived`).
     Otherwise typed into the seat's composer through the confirmed send, only while its harness sits
     at its own prompt: a line typed into a turn in flight is swallowed.  Otherwise the record
     keeps `handback_pending` and the `ak watch` tick types it at the next quiet prompt, once,
@@ -1792,7 +1795,7 @@ def hand_back(state, run_dir, log, cfg=None, busy=None, records=None):
     stretch under `delivery_lock`, and whoever arrives second reads the record as it stands,
     sees the line was said and says nothing.
     """
-    from . import harness, job as jobs, watch, worktrees  # here, not at the top: they reach run
+    from . import job as jobs, watch, worktrees  # here, not at the top: they reach run
     with delivery_lock(run_dir):
         said = run_record.read_state(run_dir)
         if said is None:
@@ -1812,18 +1815,10 @@ def hand_back(state, run_dir, log, cfg=None, busy=None, records=None):
             return True
         typed = said.get("handback_typed")
         if jobs._direct(typed):
-            try:
-                seen = session and harness.load(typed.get("harness")).result_seen(
-                    session, typed.get("conversation"), typed.get("text"),
-                    typed.get("message_id"), deadline=time.monotonic() + watch.SENT_WAIT,
-                    offered_at=typed.get("at"))
-            except (OSError, config.Error):
-                return False
-            if seen is True:
-                return _finish_hand_back(state, run_dir, log, session, offer=typed)
-            if not session or watch.offer_held(session, typed, cfg):
-                return False
-            typed = None        # the seat left that conversation: offer the line to its current one
+            arrived = session and watch.offer_arrived(session, typed, cfg)
+            if arrived is not False:
+                return bool(arrived) and _finish_hand_back(state, run_dir, log, session, offer=typed)
+            typed = None
         if (said.get("state") in run_record.ENDED and not said.get("handback_pending")
                 and watch.is_preexisting(said)):
             mark_delivery(run_dir, state, handed_back=time.time(),
@@ -2031,7 +2026,7 @@ def announce(state, run_dir, log, cfg=None, busy=None, records=None):
             return
         _apply_marks(state, {k: current.get(k) for k in (
             "handed_back", "handback_pending", "handback_note", "handback_wait_reason",
-            "reported")})
+            "handback_typed", "reported")})
         if not held or not owes_ending(state):
             return
         # History is never replayed, even when the run's own loop meets it directly -- but only
@@ -2048,7 +2043,7 @@ def announce(state, run_dir, log, cfg=None, busy=None, records=None):
         if _tell_gone(state, run_dir, held, f"continue {task}: {opening}, "
                       f"result at {run_dir / 'result.md'}", f"{opening}.", log, busy):
             mark_delivery(run_dir, state, reported=True, handback_pending=None,
-                          handback_wait_reason=None)
+                          handback_typed=None, handback_wait_reason=None)
 
 
 def _tell_gone(state, run_dir, seat, line, opening, log, busy=None):
@@ -2111,7 +2106,7 @@ def notify_recovery(run_dir, state):
 
 
 def _deliver_recovery(run_dir, state, owner, log):
-    from . import job as jobs, watch  # here, not at the top: they reach run
+    from . import watch  # here, not at the top: it reaches run
     # A stop nothing will lift is an ending like any other, so the seat that launched it hears
     # the one line every ending uses, at its own prompt, and the owner is never asked instead:
     # a seat mid-turn leaves `handback_pending` for the tick, as a finished run does.
@@ -2122,15 +2117,13 @@ def _deliver_recovery(run_dir, state, owner, log):
             if hand_back(state, run_dir, log):
                 mark_delivery(run_dir, state, recovery_notified="orchestrator")
             return
-    if jobs._direct(state.get("handback_typed")):
-        return      # its conversation's queue can still hold the line: read there once it is back
     line = (f"Run {run_dir.name} ({notice_title(state)}) is unfinished: {transitions.recovery_reason(state)} "
             f"Run `ak run status {run_dir.name}` to look and `ak run resume {run_dir.name}` to resume. "
             "Do not automatically rerun it; check for effects from the interrupted attempt.")
     told = _tell_gone(state, run_dir, owner, line, f"run {run_dir.name} is unfinished.", log)
     if told:
         mark_delivery(run_dir, state, recovery_notified=told, handback_pending=None,
-                      handback_wait_reason=None)
+                      handback_typed=None, handback_wait_reason=None)
 
 
 def conclude_memory_cap(run_dir, state, reason):

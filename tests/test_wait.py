@@ -338,6 +338,7 @@ class Wait(Sandbox):
                      offered_at=mark["at"])
         second = call(OTHER, "main", mark["text"], "message-2", deadline=50 + watch.SENT_WAIT,
                       offered_at=mark["at"])
+        adapter = codex.read_result_seen
         with patch.object(watch.time, "monotonic", return_value=50), \
                 patch.object(codex, "read_result_seen") as seen, \
                 patch.object(watch, "type_at_prompt", return_value=True) as typed, \
@@ -377,8 +378,7 @@ class Wait(Sandbox):
                     self.tick()
                     self.assertEqual(watch.seat_read(SEAT)["wait"], newer)
 
-            seen.side_effect = None
-            seen.return_value = True
+            seen.side_effect = adapter      # which says nothing of a mark it cannot read
             for damage in ({"message_id": None}, {"harness": "codex" * 60}, {"at": "torn"}):
                 damaged = wait | {"typed": mark | damage}
                 watch.seat_write(SEAT, wait=damaged)

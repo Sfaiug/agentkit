@@ -22,6 +22,8 @@ class SideChat(MainResult):
         self.queued, self.turns, self.pane = [], [], (REPO / "tests/fixtures/codex-draft-pane.txt").read_text()
         self.status, self.lost, self.starts, self.after_read = "idle", False, True, QUIET
         self.seats, self.paths = [{"name": "acme", "created": 9000}], {"main": self.path}
+        codex.time.time = watch.time.time
+        os.utime(self.receipt, (9000, 9000))
         for owner, name, fake in (
                 (watch.time, "monotonic", lambda: self.now),
                 (watch.time, "sleep", lambda seconds: setattr(self, "now", self.now + seconds)),
@@ -31,6 +33,7 @@ class SideChat(MainResult):
         tmux = self.enterContext(patch.object(orch, "tmux_out", return_value=(0, "%7\t42")))
         self.addCleanup(lambda: self.assertNotIn("send-keys", [call.args[0] for call in tmux.call_args_list]))
         self.enterContext(patch.object(codex, "socket", AF_UNIX=socket.AF_UNIX, socket=self.connect))
+        self.enterContext(patch.dict(os.environ, AK_RUN_ROLE="orchestrator"))    # a worker's tells nobody
 
     def connect(self, _family):
         def sendall(data):
@@ -45,7 +48,9 @@ class SideChat(MainResult):
         if method == "thread/read":
             self.after_read()
             return {"thread": {"id": params["threadId"], "ephemeral": False, "status": {"type": self.status},
-                               "path": str(self.paths[params["threadId"]])}}
+                               "path": str(self.paths[params["threadId"]]), "updatedAt": 10000}}
+        if method == "thread/queue/list":
+            return {"data": [], "nextCursor": None}
         if method == "thread/turns/list":
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
@@ -72,7 +77,8 @@ class SideChat(MainResult):
     def job_result(self):
         (directory := config.JOBS / "job-acme").mkdir(parents=True)
         jobs.save_job(directory, {"job_id": "job-acme", "seat": "acme", "tasks": [], "opts": {}, "pid": 1,
-                                  "finished_at": 9990, "handback_pending": "job job-acme: 1 merged"})
+                                  "finished_at": 9990,      # longer than a composer shows whole
+                                  "handback_pending": f"job job-acme: 1 failed:{' slow' * 200}. Result: /x"})
         of = lambda key: jobs.read_job(directory).get(key)
         return lambda: jobs.deliver_job_handbacks(QUIET), lambda: of("handback_typed"), lambda: not of("handback_pending")
 
@@ -122,6 +128,19 @@ class SideChat(MainResult):
             self.assertEqual((len(self.queued), mark and (mark["seat"], mark["conversation"], mark["text"])),
                              (sent, None if told else (9000, "main", mark["line"])))
 
+    def test_a_line_main_never_got_is_sent_once_more(self):
+        for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed:
+            watch.time.time.return_value, self.lost, self.starts = 10000, True, False
+            send, mark, told = caller()
+            for watch.time.time.return_value, sent in (10000, 1), (10300, 1), (10301, 2), (10302, 2):
+                send()
+                self.assertEqual((told(), len(self.queued)), (False, sent))
+            self.starts = True
+            for _ in range(2):
+                send()
+                self.assertEqual((told(), len(self.queued)), (True, 2))
+            self.queued.clear()
+
     def test_unsent_takes_back_the_mark_that_replaced_an_earlier_launch_s(self):
         send, mark, told = self.wait_end(typed={"line": watch.wake_line(WAIT["over"]), "seat": 9000, "pid": 41})
         keep = watch.wait_mark
@@ -141,8 +160,10 @@ class SideChat(MainResult):
                 self.assertEqual((finish(), mark(), self.queued), (False, left, []))
         self.assertEqual((finish(), self.queued), (True, []))       # nothing there to finish
         self.told_once(send, mark, told)
-        codex.prepare("acme", self.root, "main")    # reopened on main: its queue can still hold the line
-        self.assertFalse(handback.finish_typed("acme", left | {"conversation": "main"}, QUIET))
+        receipt = codex.prepare("acme", self.root, "main")  # reopened on main: its queue can still hold the line
+        for launched, sent in (9990, False), (9000, True):      # by now it has sent what it held
+            os.utime(receipt, (launched, launched))
+            self.assertIs(handback.finish_typed("acme", left | {"conversation": "main", "at": 8950}, QUIET), sent)
 
     def goes_on_in(self, thread, cwd=None, edit=""):    # `/new`, or `/resume` back
         day, cwd = self.path.parent / "2026/12/17", str(cwd or self.root)

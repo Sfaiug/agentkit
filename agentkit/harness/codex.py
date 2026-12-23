@@ -1852,10 +1852,18 @@ def goal_goes_on(path, thread, log):
         print(f"Codex goal: {exc}", file=log, flush=True)
 
 
+# How long an offer, its launch and its conversation have been still before a line neither the queue
+# nor any turn there has never arrived.  Measured on 23 Dec 2026: one left the queue up to 0.3 s
+# before its turn was listed, the conversation's `updatedAt` then 1.6 s old at most; and a seat
+# reopened there sent what the queue still held within 2 s, unprompted.
+LOST_AFTER = 300
+
+
 def read_result_seen(name, expected, line, message_id, deadline=None, offered_at=None):
     """True only when a turn's userMessage matches `message_id` and `line`: one of the two most
     recent, or, given the `time.time()` it was offered at and a finite deadline, one on the older
-    pages the turns started since then could have pushed it to."""
+    pages the turns started since then could have pushed it to.  False once it never arrived
+    (LOST_AFTER).  Else None."""
     if not isinstance(line, str) or not line.strip() or not isinstance(message_id, str) or not message_id.strip():
         return None
     accepted = _result_content(line)
@@ -1870,7 +1878,28 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
         return (turn["id"] if isinstance(turn, dict) and isinstance(turn.get("id"), str)
                 and turn["id"].strip() else None)
 
+    def old(stamp):
+        return stamp < time.time() - LOST_AFTER
+
+    def settled():
+        """Whether the offer is old, and its seat's launch too, whose first start its receipt keeps."""
+        launch = path_for(config.session_record(name) or {})
+        return bool(since is not None and old(since) and launch and old(launch.stat().st_mtime))
+
+    def unqueued(client):
+        """Whether the queue holds the line no more, and nothing there has moved for LOST_AFTER."""
+        if not settled():
+            return False
+        queue = client.call("thread/queue/list", {"threadId": expected})
+        thread = client.call("thread/read", {"threadId": expected, "includeTurns": False}).get("thread")
+        return (queue.get("nextCursor") is None and isinstance(queue.get("data"), list)
+                and all(isinstance(entry, dict) and entry.get("clientUserMessageId") != message_id
+                        for entry in queue["data"])
+                and isinstance(thread, dict) and type(thread.get("updatedAt")) is int
+                and old(thread["updatedAt"]))
+
     def read(client, target):
+        absent = False if unqueued(client) else None
         page, cursors, seen = client.call("thread/turns/list", params), set(), set()
         while True:
             turns, cursor = page.get("data"), page.get("nextCursor")
@@ -1883,20 +1912,30 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
                            for entry in turn["items"])
                    for turn in turns):
                 return True
-            if (since is None or not turns or not isinstance(cursor, str) or not cursor
-                    or cursor in cursors):
+            if since is None:
                 return None
             for turn in turns:
-                # a turn started before the offer puts the result, had it arrived, on a page read,
-                # and a turn read before means the pages stopped going back
-                if (not named(turn) or turn["id"] in seen or type(turn.get("startedAt")) is not int
-                        or turn["startedAt"] < since):
+                # a turn read before means the pages stopped going back, and one started before
+                # the offer puts the result, had it arrived, on a page read
+                if (not named(turn) or turn["id"] in seen
+                        or type(turn.get("startedAt")) is not int):
                     return None
+                if turn["startedAt"] < since:
+                    return absent
                 seen.add(turn["id"])
+            if cursor is None:
+                return absent
+            if not turns or not isinstance(cursor, str) or not cursor or cursor in cursors:
+                return None
             cursors.add(cursor)
             page = client.call("thread/turns/list", params | {"cursor": cursor})
 
-    return _with_main(name, expected, deadline, on_known=read)
+    seen = _with_main(name, expected, deadline, on_known=read)
+    if seen is None and settled():
+        record = config.session_record(name) or {}
+        if record.get("conversation") == expected and result_thread(record) is False:
+            return False    # reopened there and prompted by nobody: what the queue held is long a turn
+    return seen
 
 
 def _asked(record, read):
