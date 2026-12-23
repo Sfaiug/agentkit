@@ -53,7 +53,7 @@ from urllib.parse import urlsplit
 from . import (aside_editor, box, browser, change_rules, command_help, config, front, gitcall,
                hand_back, handback, history, host, lease, login_refusals, logins, look,
                machine_turn, notify, orch, owner, parsed, pause, questions, release_history,
-               seat_pass, seat_switch, seat_tokens, staffing,
+               role_choices, seat_pass, seat_switch, seat_tokens, staffing,
                standby, statusbar, step_down, transitions, turns, update, usage, versions, warm, worker)
 from . import record as run_record
 from . import terminal as terminal_mod
@@ -9629,28 +9629,35 @@ def _continue_with(cfg, providers, state, own, *roles):
     its own on every role are ({}, None).  A role none of whose own a launch would staff it from
     (`staffing.pair_refusal`'s rule: unready, barred, gone, or none marked, as reviewers of a run
     reviewing nothing) waits on no usage, so has nothing to continue from; a seat with no record,
-    or one that will not read, nothing to continue with."""
-    continued, table = state.get("continued") or {}, {}
+    or one that will not read, nothing to continue with.  Before any, a role with marks of its own
+    takes that seat's of now, for good, where they name a model neither it nor `continued` does."""
+    continued, table, held = state.get("continued") or {}, {}, None
     try:
         seat = transitions.launched_session(state)
-        held = config.load_session(cfg, seat, required=False) if seat else cfg["defaults"]
+        held = config.load_session(cfg, seat, required=False) if seat else config.run_defaults(cfg)
         table = (held or {}).get("continue_with") or {}
     except config.Error:
         pass
     offered = config.offered(cfg)
     choices = []    # each role's (marks, what `continued` then keeps of it, why), main first
     for role in roles:
-        stays = (own[role], continued.get(role), None)
+        stays = [(own[role], continued.get(role), None)]
+        # The owner, 23 Dec 2026, of runs out of usage: "they should be restarted so they don't
+        # wait for infinity".  A record holding no list reads these marks as its own.
+        now = list(role_choices.marked(cfg, held, "executor" if role == "workers" else "reviewer"))
+        if "workers" in state and own[role] and set(now) - {*own[role], *continued.get(role, ())}:
+            stays.append((now, None, f"{role} change to {', '.join(now)}, marked since: none of "
+                                     f"{', '.join(own[role])} can run now"))
         if role in continued:
             left = continued[role]
             choices.append([(left, None, f"{role} go back to {', '.join(left)}: one of them can "
-                                         "run again"), stays])
+                                         "run again"), *stays])
             continue
         marks = [name for name in table.get(role, ()) if name in offered and name not in own[role]]
         waits = any(name in offered and not usage.unready(cfg, name, providers)
                     and not (role == "reviewers" and staffing.barred_reviewer(cfg, name))
                     for name in own[role])
-        choices.append([stays])
+        choices.append(stays)
         if waits and marks:
             choices[-1].append((marks, own[role], f"{role} continue with {', '.join(marks)}: "
                                                   f"none of {', '.join(own[role])} can run now"))
@@ -9670,7 +9677,7 @@ def parked_pick(cfg, providers, workers, state, now):
     for a record that holds none) and `now` once a pass and hands them in; the picks beneath read
     seats, logins and the clock themselves.  The resume's own pick
     (`staffing.resume_models`) finds a worker that can execute again, or, needing none, an
-    eligible reviewer can review again -- where none of its own can, on its roles' continue-with
+    eligible reviewer can review again -- where none of its own can, on its seat's or continue-with
     marks where those can, and before anything else on the marks its continued roles left where
     those can (`_continue_with`).  A pick no list could ever staff raises its refusal."""
     saved = state.get("executor")

@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, record, watch
+from agentkit import config, job, record, staffing, watch
 
 WEEK = 604800
 
@@ -72,6 +72,19 @@ class ParkedPick(unittest.TestCase):
             self.assertEqual(state, before)
         self.assertEqual(record.read_state(self.run_dir), before)
         self.assertFalse((self.run_dir / "log.txt").exists())
+
+    def test_a_job_resumes_its_run_on_what_the_seat_marks_now(self):
+        with record.record(self.run_dir) as state:
+            state["workers"] = ["opus"]
+        task = {"name": "a.md", "state": "queued", "run_id": self.run_dir.name}
+        with patch.dict(os.environ, {"AGENTKIT_SESSION": "seat"}), \
+                patch.object(staffing, "collect_usage", side_effect=[self.readings(10)]), \
+                patch.object(job, "job_adopt_worker", lambda *_: task.update(state="merged")), \
+                patch.object(job, "JOB_TICK", .01), patch.object(job, "JOB_PICKER_INTERVAL", 0):
+            job.run_job_loop(self.cfg, self.root, {"job_id": "job", "tasks": [task]})
+        state = record.read_state(self.run_dir)
+        self.assertEqual((state["workers"], state["executor"], state.get("continued")),
+                         (["opus", "astra"], "astra", {}))
 
 
 if __name__ == "__main__":

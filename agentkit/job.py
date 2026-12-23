@@ -1080,8 +1080,8 @@ def job_parked_pick(kept, state, providers):
     """Whether the tick's pick (`watch.parked_pick`) lets a queued task go on: one yet to launch
     where it answers `state`, the record its run would have, a pair; the kept run `kept` parked
     out of usage, its worktree there, once the pair it answered is written on its record.  False
-    where it answered none or anything raised, and None for any other kept run, which the gate
-    decides as ever.  `state` is the gate's read of it, `providers` its usage read."""
+    where it answered none or a read raised; None, as the gate decides, for a pair it refused and
+    any other kept run.  `state` is the gate's read of it, `providers` its usage read."""
     try:
         if not kept:
             # The owner, 1 Dec 2026: "I want the following main models, but if out of usage,
@@ -1103,9 +1103,10 @@ def job_parked_pick(kept, state, providers):
                                        state, now)
             if picked:
                 watch.bind_parked(cfg, config.RUNS / kept, state, picked, now)
-    except (config.Error, turns.Exhausted, OSError, ValueError, KeyError, TypeError,
-            AttributeError):
+    except (turns.Exhausted, OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
+    except config.Error:
+        return None
     return bool(picked)
 
 
@@ -1894,11 +1895,10 @@ def run_job_loop(cfg, job_dir, job):
                 # The owner, 1 Dec 2026, of the model marks of every role: "I want the following
                 # main models, but if out of usage, then continue with the following model/s";
                 # 3 Dec 2026: "when the main model comes back, then the system should switch
-                # automatically back from the fallback model".  A kept run on continue-with marks
-                # asks the tick's pick before this one, so it goes back once its main can run;
-                # any other, and a task yet to launch, only where this one finds no pair (below).
-                resumed = (job_parked_pick(kept, state, providers) if state.get("continued")
-                           else None)
+                # automatically back from the fallback model".  A kept run asks the tick's pick
+                # first, which reads the run's own marks where this one reads the seat's of now;
+                # a task yet to launch asks it only where this one finds no pair (below).
+                resumed = job_parked_pick(kept, state, providers) if kept else None
                 if resumed is None:
                     staffing.pick_models(cfg, providers, opts.get("--exec"), want_review,
                                          lambda _: None)

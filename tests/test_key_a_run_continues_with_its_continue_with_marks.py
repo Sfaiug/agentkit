@@ -159,8 +159,9 @@ class Staged(unittest.TestCase):
         akconfig.write(home, MODELS, workers=["acme-one"], reviewers=["beta-one"],
                        extra=TABLE.replace("beta-one", "acme-one") + '[models.beta-gone]\n'
                        'harness = "codex"\nprovider = "gone"\nmodel = "x"\neffort = "high"\n')
-        seat(cls, "fix-api", {**SEAT, "reviewers": ["acme-two"], "continue_with": {
+        seat(cls, "fix-api", {**SEAT, "workers": ["beta-one"], "continue_with": {
             "workers": ["beta-one", "acme-one"], "reviewers": ["acme-two"]}})
+        seat(cls, "fix-ui", {**SEAT, "reviewers": ["acme-two"]})    # as marked since its launches
         built = {"executor": "acme-one", "workers": ["acme-one"]}
         runs = {"continued": {"continued": {"workers": ["acme-one"]}}, "own": {},
                 "both-continued": {"reviewers": ["beta-one"], "continued": {
@@ -173,7 +174,10 @@ class Staged(unittest.TestCase):
                                            "workers": ["beta-two"], "reviewers": ["beta-one"],
                                            "review_pending": {"round": 1}},
                 "reviewer-removed": {**built, "reviewers": ["beta-two"],
-                                     "review_pending": {"round": 1}}}
+                                     "review_pending": {"round": 1}},
+                "remarked": {**built, "launched_session": "fix-ui", "reviewers": ["beta-one"]},
+                "removed": {"launched_session": "fix-ui", "workers": ["beta-two"]},
+                "moved": {"launched_session": "fix-ui", "continued": {"workers": ["beta-two"]}}}
         for name, held in runs.items():
             home.write(f".agentkit/runs/20261201-0000-{name}/run.json", {
                 "run_id": f"20261201-0000-{name}", "state": "exhausted", "quota_dry": True,
@@ -202,6 +206,12 @@ class Staged(unittest.TestCase):
         for name in ("reviewer-spent", "built-by-a-removed-one"):
             self.assertIn(f"would resume 20261201-0000-{name}: reviewers continue with acme-two: "
                           "none of beta-one can run now", self.out.splitlines())
+
+    def test_a_run_none_of_whose_own_can_run_changes_to_what_its_seat_marks_now(self):
+        for change in ("remarked: reviewers change to acme-two, marked since: none of beta-one",
+                       "removed: workers change to acme-one, marked since: none of beta-two",
+                       "moved: workers change to acme-one, marked since: none of beta-one"):
+            self.assertIn(f"would resume 20261201-0000-{change} can run now", self.out.splitlines())
 
     def test_a_job_s_run_a_seat_with_no_record_s_and_one_a_launch_refuses_wait_as_on_main(self):
         for name in ("of-a-job", "of-a-gone-seat", "reviewer-removed", "beside-a-gone-mark"):
