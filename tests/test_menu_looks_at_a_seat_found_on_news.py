@@ -155,6 +155,16 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         row = {row["name"]: row for row in live.last[1][1]}[SEAT]
         self.assertEqual(row["number"], "2")
 
+    def test_a_row_put_from_an_older_list_is_put_right_by_the_next_read(self):
+        """A look at one seat may end after a read that listed another above it."""
+        live = self.menu([self.seat("acme-docs"), self.seat(SEAT)])
+        live.read(look=True)
+        live.looker.join()
+        live.read()                         # keeps each row under what the pass recorded
+        live.put(SEAT, {"number": "1"})
+        live.read()
+        self.assertEqual([row["number"] for row in live.last[1][1]], ["1", "2"])
+
     def test_news_in_a_read_that_a_look_at_one_seat_lands_over_is_read_again(self):
         found, asked = [self.seat("acme-docs"), self.seat(SEAT)], threading.Event()
         live = self.menu(found)

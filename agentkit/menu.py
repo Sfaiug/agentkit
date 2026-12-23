@@ -1857,8 +1857,8 @@ def v5o_groups(cfg, found, records=None, now=None, look=True, kept=None, files=N
     it again while the stamp is the same and it is younger than `open_runs.CEILING`, so the
     seats whose inputs did not change cost a read next to nothing (the owner, 2 Nov 2026), and
     what the stamp misses -- the clock, other seats' runs, the meters -- is a minute late at most.
-    Ages are drawn from `since`, so a kept row still ages on screen; only `Live.put` changes a row
-    once made, so every read's list is its own.
+    Ages are drawn from `since`, so a kept row still ages on screen.  Each read's rows are copies:
+    what `Live.put` changes on them, maybe from facts older than the stamp, is never kept.
     """
     at = time.time() if now is None else now
     records = run_records() if records is None else records
@@ -1882,7 +1882,7 @@ def v5o_groups(cfg, found, records=None, now=None, look=True, kept=None, files=N
             row = stamp, v5o_seat_info(cfg, number, session, records, silent_map, jobs_cache,
                                        at, index, None, look, mine), clock
         held[session["name"]] = row
-        infos.append(row[1])
+        infos.append(dict(row[1]))
     if keeping:
         kept.clear()
         kept.update(held)          # a seat no longer listed, or listed by a new name, goes
