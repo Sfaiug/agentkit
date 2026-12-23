@@ -182,15 +182,19 @@ def state_label(word):
     return f"{glyph(word)} {word}" if style_of(word) else word
 
 
-def colour_depth():
-    """`themes.depth` of this terminal, or in a popup over a seat its client's: by the name the
-    key handed it (`client_term`), and by NO_COLOR and COLORTERM as the process it handed
-    (PID_ENV) was started, else as this one was; none where the screens are read a line at a
-    time (`screens`)."""
+def _colour_depth():
     return 0 if _LINES else _depth(
         sys.stdout.isatty, client_term() or os.environ.get("TERM", ""),
         os.environ.get(PID_ENV) if _POPUP else None, os.environ.get("COLORTERM", ""),
         "NO_COLOR" in os.environ, _RGB)
+
+
+def colour_depth():
+    """`themes.depth` of this terminal, or in a popup over a seat its client's: by the name the
+    key handed it (`client_term`), and by NO_COLOR and COLORTERM as the process it handed
+    (PID_ENV) was started, else as this one was; none where the screens are read a line at a
+    time (`screens`), checked once per pass (`look.once`)."""
+    return look.once("colour depth", _colour_depth)
 
 
 def client_term():

@@ -78,6 +78,7 @@ reset = true
 
 # Each plan `login-end` names, at its list price in US dollars a month as read in November 2026.
 [plans]
+free = 0
 pro = 20
 "max 5x" = 100
 "max 20x" = 200
@@ -85,6 +86,7 @@ pro = 20
 # The same plans at their list price in euros a month before tax, as read in November 2026; the
 # owner, 24 Nov 2026: "for claude I pay 180 euro net per month".
 [plans_eur]
+free = 0
 pro = 18
 "max 5x" = 90
 "max 20x" = 180
@@ -209,10 +211,16 @@ footer = [
   '(?:⏵⏵|⏸)\s*(?:accept edits|plan mode|manual mode)\b.*',
   # the hint drawn under its own usage-limit notice (2.1.286), which is what was said
   '/usage-credits to finish what you.re working on\.',
-  # the row it draws under the footer, for seconds at a time, where tmux has a setting it wants
-  # off (2.1.312): `tmux focus-events off · add 'set -g focus-events on' to ~/.tmux.conf and
-  # reattach for focus tracking`
-  'tmux [\w-]+ off · add .set -g [\w-]+ on. to ~/\.tmux\.conf and reattach for .+',
+]
+# The rows its footer's right-hand column goes on with under the mode line: footer too, and never
+# a rule's newest line.  A hint takes the column's first row, one of its own in a narrow pane and
+# cut where that ends, and Remote Control's state (`/rc`, `/rc connecting…`) then the row under it
+# (2.1.356): for seconds after a start the tip on a tmux setting that is off (2.1.312), and the
+# voice hint, which hid an idle seat's prompt for as long as it stood.
+under_footer = [
+  '/rc(?: \w+…?)?',
+  'tmux [\w-]+ off · .+',
+  '[Tt]alk with Claude out loud · .+',
 ]
 # its composer always has its own rule under it: a prompt-marked line right on the footer is a
 # user's status line, never the composer, even with no composer drawn, as under a picker

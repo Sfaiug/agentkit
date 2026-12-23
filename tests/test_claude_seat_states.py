@@ -175,11 +175,27 @@ class Read(unittest.TestCase):
         for what, state in (("narrow-working", "working"), ("narrow-streaming", "working"),
                             ("draft-while-working", "working"), ("compacting", "working"),
                             ("stop-hooks-running", None), ("manual-mode", "at_prompt"),
-                            ("plan-mode", "at_prompt"), ("accept-edits", "at_prompt")):
+                            ("plan-mode", "at_prompt"), ("accept-edits", "at_prompt"),
+                            # 2.1.356's composer and footer (`capture-pane -p -e -J`) two seconds
+                            # after a start: 120 columns with Remote Control on, its link
+                            # invented, and 60 with it off
+                            ("remote-control-under-hint", "at_prompt"),
+                            ("narrow-hint", "at_prompt")):
             with self.subTest(what=what):
                 self.assertEqual(watch.screen_state("claude", pane(what))[0], state)
         stopped = {"event": "Stop", "kind": "", "at": 100.0}
         self.assertEqual(read("stop-hooks-running", stopped), ("at_prompt", "hook"))
+
+    def test_what_its_footer_goes_on_with_under_the_mode_line_changes_no_reading(self):
+        # nor the turn a narrow pane says is running only by the mode line's cut `esc to …`
+        tip = "  tmux focus-events off · add 'set -g focus-events on' to…"
+        for what in ("prompt", "draft", "narrow-streaming", "narrow-working", "auth-401"):
+            for under in ("/rc".rjust(58), "/rc connecting…".rjust(58), tip,
+                          "  talk with Claude out loud · /voice call", f"{tip}\n{'/rc':>58}"):
+                with self.subTest(what=what, under=under):
+                    for reader in (watch.screen_state, watch.content_lines, watch.composer_draft):
+                        self.assertEqual(reader("claude", f"{pane(what)}\n{under}"),
+                                         reader("claude", pane(what)))
 
 
 if __name__ == "__main__":

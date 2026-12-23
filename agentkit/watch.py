@@ -1089,8 +1089,9 @@ def finish_own_lines(cfg, log):
 
     The screen decides, without a mark: only that line alone gets its locked Enter.  A seat's
     `continue_turns` mark is the one exception: its line, a handover's too, was typed past an
-    open question, so its Enter is too, and once it lands the mark comes off, as that pass's
-    own send takes it; its composer holding that line defers `continue_turns` until then.
+    open question, so its Enter is too, and once it lands, alone or drawn late beside the line
+    seen here, the mark comes off, as that pass's own send takes it; its composer holding that
+    line defers `continue_turns` until then.
     Delivery remains at least once, as it does for every line ak types.
     """
     for session in orch.sessions():
@@ -1102,14 +1103,16 @@ def finish_own_lines(cfg, log):
             continue
         mark = seat_read(name).get("midturn")
         marked = (mark.get("line") or MIDTURN_LINE) if isinstance(mark, dict) else None
-        if (line := _held_own_line(name, harness, session, cfg, mark=mark)) and (
-                type_checked(session, line, log, harness, pending=True,
-                             guard=lambda: notify.session_lock(name),
-                             veto=lambda held: line != marked
-                             and (owner_question(notify.last(held))
-                                  # read again under the lock: the seat may have changed conversation
-                                  or line not in _own_lines(held, harness, session, mark=mark)))
-                and line == marked):
+        line = _held_own_line(name, harness, session, cfg, mark=mark)
+        sent = []       # the lines each Enter went on: the last is the one confirmed
+        if line and type_checked(
+                session, line, log, harness, pending=True, entered=sent.append,
+                guard=lambda: notify.session_lock(name),
+                veto=lambda held: line != marked
+                and (owner_question(notify.last(held))
+                     # read again under the lock: the seat may have changed conversation
+                     or line not in _own_lines(held, harness, session, mark=mark))
+        ) and marked and terminal_mod.keyed(marked) in sent[-1]:
             replace_midturn(name, mark)
 
 
@@ -1214,7 +1217,8 @@ def screen(harness):
     if cached is not None and cached[0] is data and cached[1] == key:
         return cached[2]
     block = data.get("screen") if isinstance(data.get("screen"), dict) else {}
-    footer = "|".join(f"(?:{part})" for part in block.get("footer") or ())
+    under = tuple(block.get("under_footer") or ())
+    footer = "|".join(f"(?:{part})" for part in (*(block.get("footer") or ()), *under))
     built = {"composer": _pattern(block.get("composer"), path),
              "card_hidden": _pattern(block.get("card_hidden"), path, re.M),
              "footer": _pattern(f"(?:{footer})$" if footer else None, path, re.I),
@@ -1236,7 +1240,8 @@ def screen(harness):
              "draft": _pattern(block.get("draft"), path, re.M),
              "faint": tuple(colour for colour in block.get("faint") or ()
                             if isinstance(colour, str)),
-             "tray": _pattern(block.get("tray"), path),
+             # the rows under its footer that no rule reads: its tray's, and its footer's own
+             "tray": _pattern("|".join((*filter(None, [block.get("tray")]), *under)), path),
              # the background work it draws running, where it draws it (`screen_holds`)
              "held": _pattern(block.get("held"), path, re.M),
              # it keeps the terminal cursor in its composer's box while keys go there
@@ -3012,8 +3017,15 @@ def seat_read(name):
     parse its stat vouches for (`parsed`), as a look writes it twice and two replaces in one tick
     of the filesystem's clock can leave its stat as it was, whatever the clocks say after."""
     try:
-        data = config._read_json(config.seat_state_path(name))
+        path = config.seat_file_str("seat", name)
     except config.Error:
+        return {}
+    got = config.read_regular_stat(path)
+    if got is None:
+        return {}
+    try:
+        data = json.loads(got[1].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -5220,10 +5232,12 @@ def _wait_alone(alone, held, text, log):
     return False
 
 
-def _wait_sent(session, harness, text):
-    """Poll the pane for SENT_WAIT; True where the typed line left its composer in time."""
+def _wait_sent(session, harness, lines):
+    """Poll the pane for SENT_WAIT; True where every line an Enter went on left the composer in
+    time: one still there may not have been taken, whatever became of those beside it."""
     for _ in range(int(SENT_WAIT / SENT_POLL)):
-        if _pane_sent(session, harness, pane_text(session), text):
+        pane = pane_text(session)
+        if all(_pane_sent(session, harness, pane, line) for line in lines):
             return True
         time.sleep(SENT_POLL)
     return False
@@ -5381,26 +5395,27 @@ def kept_asked_first(session, harness=None, held=True):
 
 def type_checked(session, text, log, harness=None, guard=nullcontext,
                  veto=lambda name: False, typed=lambda: None, pending=False, *, source="ak",
-                 entered=lambda: None, receipt_fields=None, prepare=None):
+                 entered=lambda lines: None, receipt_fields=None, prepare=None):
     """Type one line with a gap before Enter, and confirm it left the composer's line.
 
     Delivery is at least once: no mark, receipt or transcript read closes every crash window
     between the Enter and the queue rewrite, so nothing that types through this promises
     exactly once.
 
-    Text, a KEY_GAP pause, then Enter; within SENT_WAIT the typed text has to be gone
-    from the bottom region and the whole composer. A working seat can still hold unsent
-    text. A dialog counts as landed, never as a reason for another Enter.  Still held:
-    one more Enter and one more wait.  Still held after that, log and return False,
-    leaving the composer alone.
+    Text, a KEY_GAP pause, then Enter; within SENT_WAIT the typed text, and each line joined
+    with it, has to be gone from the bottom region and the whole composer (`_wait_sent`). A
+    working seat can still hold unsent text. A dialog counts as landed, never as a reason for
+    another Enter.  Still held: one more Enter and one more wait.  Still held after that, log
+    and return False, leaving the composer alone.
     `guard` covers text, gap and first Enter, with `veto` read once before typing, so
     another sender cannot join the line and a later veto cannot strand it. Confirmation
     waits release the guard; a retry Enter checks the veto under it again. `typed` is
-    told the moment the text is in the composer, `entered` each time tmux takes its Enter;
+    told the moment the text is in the composer, `entered` each time tmux takes its Enter, with
+    the lines the composer held at the check that Enter went on (`composer_lines`);
     `prepare`, when given, prepares before the final `veto` and literal send and yields its
     `typed` callback.
     `pending` sends only its locked Enter.
-    The owner can type in the seat: each Enter goes only while `composer_holds`, under the
+    The owner can type in the seat: each Enter goes only while `composer_lines`, under the
     guard right after the gap, reads the composer as the line -- whitespace never compared, and
     whole where the line is `pending`: no key of this call is proof it is ak's -- and the
     first waits up to SENT_WAIT for that.  Read as anything else, the line gets no Enter and
@@ -5429,8 +5444,12 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     if not pending and (harness is None or composer_draft(harness, pane_text(seat)) != ""):
         return None
 
+    lines = None        # what the composer held at the check an Enter goes on
+
     def alone(held):
-        return composer_holds(held, seat, text, exact=pending, harness=harness) == "line"
+        nonlocal lines
+        lines = composer_lines(held, seat, text, exact=pending, harness=harness)
+        return bool(lines)
 
     with guard() as held:
         who = held if held is not None else name
@@ -5448,8 +5467,8 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
         if (not _wait_alone(alone, who, text, log)
                 or not _send_enter(seat, log)):
             return False
-        entered()
-    if _wait_sent(seat, harness, text):
+        entered(lines)
+    if _wait_sent(seat, harness, lines):
         return True
     with guard() as held:
         if (veto(held if held is not None else name)
@@ -5457,8 +5476,8 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
             return False
         if not _send_enter(seat, log):
             return False
-        entered()
-    if _wait_sent(seat, harness, text):
+        entered(lines)
+    if _wait_sent(seat, harness, lines):
         return True
     log(f"WARN {name}: typed text sits unsent in its composer: {_shown(text)}")
     return False
@@ -5666,9 +5685,16 @@ def _cropped_composer_rows(harness, pane):
     return _unscrolled(chrome, [_inside_box(row) for row in tail])
 
 
-def composer_holds(name, session, line, cfg=None, *, exact=False, end=False, harness=None, pane=None,
+def composer_holds(*args, **kwargs):
+    """What `composer_lines` reads, in a word: "line", "empty" or "other"."""
+    lines = composer_lines(*args, **kwargs)
+    return "other" if lines is None else "line" if lines else "empty"
+
+
+def composer_lines(name, session, line, cfg=None, *, exact=False, end=False, harness=None, pane=None,
                    owner=True):
-    """What that seat's composer holds now, off one capture: "line", "empty", or "other" --
+    """What that seat's composer holds now, off one capture: "line", as the lines it is, `line`
+    alone or all of those joined with it; "empty", as none; or "other", as None --
     anything else, nothing read, or a question to the owner on the screen, as a dialog that
     keeps the composer drawn is.
 
@@ -5690,13 +5716,13 @@ def composer_holds(name, session, line, cfg=None, *, exact=False, end=False, har
         name = config.resolve_session(name)
         harness = harness or seat_model(config.load() if cfg is None else cfg, name)[0]
     except (config.Error, OSError):
-        return "other"
+        return None
     pane = pane_text(session) if pane is None else pane
     if not harness or not pane.strip() or asking(name, harness, pane):
-        return "other"
+        return None
     rows = _composer_rows(harness, pane, exact=exact)
     if rows is not None and not re.sub(r"\s+", "", "".join(rows)):
-        return "empty"
+        return []
     chrome = screen(harness)
     if not exact and rows is None and (_shaded_composer(chrome, pane) is not None
                                        or len(_content_rows(pane)) > PANE_LINES):
@@ -5707,12 +5733,12 @@ def composer_holds(name, session, line, cfg=None, *, exact=False, end=False, har
     # lines drawn joined and owner-receipt checks read a composer whole: owner text can sit above a crop
     read = held if exact else re.sub(r"\s+", "", "".join(_composer_rows(harness, pane, exact=True, _whole=False) or ()))
     if not owner and read and _joined(name, read, owner=False) is None:
-        return "other"
+        return None
     if held and (held == whole or (end or not exact) and _shows_end(rows, whole)
                  or not exact and folded and chrome["folded"].fullmatch(held)):
-        return "line"
-    return "line" if read and whole in [re.sub(r"\s+", "", typed)
-                                        for typed in _joined(name, read, owner=owner) or ()] else "other"
+        return [line]
+    lines = read and _joined(name, read, owner=owner) or ()
+    return lines if whole in [re.sub(r"\s+", "", typed) for typed in lines] else None
 
 
 def _shows_end(rows, whole):
@@ -6402,7 +6428,7 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=lambda mark
 
     return (type_checked(session, text, log, None,
                          guard=lambda: notify.session_lock(session["name"]), veto=veto,
-                         typed=lambda: receipt(mark), source=source, entered=entered,
+                         typed=lambda: receipt(mark), source=source, entered=lambda _lines: entered(),
                          receipt_fields=receipt_fields, prepare=prepare(mark) if prepare else None)
             and composer_holds(session["name"], session, text, cfg) == "empty"
             and not pane_unread(session))
@@ -7236,11 +7262,17 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     def low(account):
         return bool(usage.model_low(cfg, model, {provider: readings.get(account, {})}))
 
+    def unread(account):
+        # A cancelled login fails its reading, and is not spent once its refusal's hour is over:
+        # it drew an idle seat off a working login, to be refused again (replayed 22 Dec 2026).
+        return usage.failed_without_window(cfg, model, readings.get(account, {}), time.time())
+
     def between(takes):
         """Move the seat to the first login in its order (`orch.account_order`) that `takes`
         and its harness opens a seat on, between turns: at its prompt, in no turn, holding no
         background work, its conversation its own.  Whether that settled the seat."""
-        moves = [a for a in orch.account_order(cfg, model, readings, home) if takes(a)]
+        moves = sorted((a for a in orch.account_order(cfg, model, readings, home) if takes(a)),
+                       key=unread)
         if not (moves and live.get("state") == "at_prompt" and not live.get("screen_busy")
                 and not holding(cfg, name, hook_facts(name), harness, record)
                 and not _turn_in_flight(harness, live)[0] and orch.resumable(record)):
@@ -7265,18 +7297,16 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             if not still():
                 return True
             try:
-                _resume_on(cfg, name, log, target, limit_ended(harness, name), still)
+                # the turn a login since removed refused goes on here, unless that refusal was
+                # acted on or the plan is done; its transcript still ends on it, charged to nobody
+                _resume_on(cfg, name, log, target, refusal and not (handled or done), still)
+                if refusal:
+                    seat_write(name, usage_refusal={"line": line, "at": now, "handled": True})
             except orch.Kept:
                 pass    # kept at its last look, as at its first: nothing failed
             except (config.Error, OSError) as exc:
                 log(f"WARN {name}: {provider} account reopen failed: {exc}")
             return True
-
-    if not waiting and not config.lists(cfg, provider, current):
-        # A removed login is signed out. If no move is safe, the next tick tries again
-        # without letting stall recovery type into the old pane.
-        between(lambda a: not spent(a))
-        return True
 
     failed = moved
     if failed is None and not orch.harness_plugin(harness).keeps_errors:
@@ -7307,11 +7337,12 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         ended = limit_ended(harness, name)
         if ended:
             refusal, outcome, line = True, SPENT, f"wrap_up {ended}"
-    now = time.time()
-    if done_unprompted(name, records, cfg=cfg, harness=harness, found=live):
+    now, listed = time.time(), config.lists(cfg, provider, current)
+    done = done_unprompted(name, records, cfg=cfg, harness=harness, found=live)
+    if done:
         if waiting and not dry_run:
             seat_write(name, usage_wait=None)
-        if waiting or refusal or spent(current):
+        if waiting or listed and (refusal or spent(current)):
             return True
         # Nothing to continue and no wait to suppress: the between-turns move
         # home below still applies, and starts no turn.
@@ -7328,6 +7359,11 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         observed = {}
     until = turns.try_again_at(line) if refusal else None
     handled = observed.get("line") == line and observed.get("handled")
+    if not waiting and not listed:
+        # A removed login is signed out. If no move is safe, the next tick tries again
+        # without letting stall recovery type into the old pane.
+        between(lambda a: not spent(a))
+        return True
     if handled and not waiting and not spent(current):
         return True       # a consumed refusal is still history when its transcript is redrawn
     if refusal and not waiting and not spent(current) and outcome == LIMITED:
@@ -7349,7 +7385,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         # is cut off when that account is spent; with every one low it spends its own, and
         # it comes home only to room it would not leave again at once.  None of it cuts off
         # background work: that waits until the account is spent (owner, 24 Oct 2026).
-        return between(lambda a: a != current and window(a) and (
+        return between(lambda a: a != current and window(a) and not unread(a) and (
             not window(current) or not low(a) and (a == home or low(current))))
     if dry_run:
         log(f"would recover {name} on a {provider} account with room, or wait for its reset")
@@ -7358,11 +7394,17 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     eligible = {a: readings[a] for a in (accounts or [current]) if a in readings
                 and not spent(a) and (owned or a == current)
                 and (a != current or waiting or not refusal)}
+    # A turn begun since the wait and not refused is the owner's, answered by its account:
+    # no limit cut it, so it is never continued, reopened under or typed into.
+    flight, began = _turn_in_flight(harness, live)
+    own_turn = (flight and not refusal and waiting is not None
+                and isinstance(began, (int, float)) and began > waiting["since"])
     # Keep the existing login when it has room again, or on its credits when no window takes
-    # the seat. Probe only possible moves, in order, before the owner-action check: a slow
-    # adapter must not undo a stop or typing.
+    # the seat; one answering the owner's turn needs no reading to show it works. Probe only
+    # possible moves, in order, before the owner-action check: a slow adapter must not undo a
+    # stop or typing.
     order = sorted(orch.account_order(cfg, model, eligible, home),
-                   key=lambda a: (not window(a), a != current))
+                   key=lambda a: (not window(a), not own_turn and unread(a), a != current))
     target = next((a for a in order if a == current
                    or orch.harness_plugin(harness).seat_auth(a, provider)[0] is True), None)
     moving = None   # the model it reopens on instead of its own
@@ -7407,11 +7449,6 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         # dim suggestion the owner accepts says the same words as their draft.
         return strip_sgr(text), screen_state(harness, text)
 
-    # A turn begun since the wait and not refused is the owner's, answered by its account:
-    # no limit cut it, so it is never continued, reopened under or typed into.
-    flight, began = _turn_in_flight(harness, live)
-    own_turn = (flight and not refusal and waiting is not None
-                and isinstance(began, (int, float)) and began > waiting["since"])
     with state_lock():
         # Slow meters must not undo a stop, rename, manual open or another launch.
         # `orch.stamp` writes only sighting dates (`orch.STAMP_KEYS`) that no decision here reads;
@@ -7801,8 +7838,9 @@ def _paused(cfg, name, harness, record, opened, *, moving=False):
 def continue_with(cfg, name, waiting, log):
     """Move that seat in place (`orch.switch_in_place`), `waiting` out of usage, to the first
     orchestrator its record continues with, off one of those to the model a move off left
-    (`back_to`) first, and, `waiting` None, from one of those back to that one where the reading
-    of its login holds meters: one that is not the one it runs, is offered and on, is of that
+    (`back_to`) first, and, `waiting` None, from one of those back to that one where its login
+    was read since that move (`usage.read_since`), so never to one cancelled: one that is not
+    the one it runs, is offered and on, is of that
     one's provider and is not spent on the login the seat is on (`spent_on`); one its harness
     takes only by a restart is passed over, but a main on another harness, which it is
     restarted on between turns (`restart_elsewhere`).
@@ -7817,10 +7855,10 @@ def continue_with(cfg, name, waiting, log):
     try:
         record = config.load_session(cfg, name, required=False) or {}
         left, back_to = record.get("orchestrator"), record.get("back_to")
-        marks = continue_marks(record, waiting)
+        marks, moved = continue_marks(record, waiting), _stamp(record.get("auto_moved_at")) or 0
         # a deferred wait has usage back: only text in its field holds it
         if (not marks or (waiting or {}).get("field_deferred")
-                or (_stamp(record.get("auto_moved_at")) or 0) > time.time() - usage.DRY_FOR):
+                or moved > time.time() - usage.DRY_FOR):
             return False
         provider, harness = config.model(cfg, left)["provider"], config.model(cfg, left)["harness"]
         main = None if waiting else config.model(cfg, back_to)
@@ -7837,7 +7875,7 @@ def continue_with(cfg, name, waiting, log):
     account = seat_subscription(cfg, provider, record)     # the login `refused` holds it to
     reading = prov if account is None else (prov.get("accounts") or {}).get(account, {})
 
-    for mark, home in (each for each in marks if (waiting or reading.get("meters"))
+    for mark, home in (each for each in marks if (waiting or usage.read_since(reading, moved))
                        and _continue_in_place(cfg, name, left, provider, account, reading, each[0])):
         chosen = {"orchestrator": mark, "auto_moved_at": None,
                   **({"back_to": back_to or left} if waiting else {})}
@@ -7871,12 +7909,13 @@ def continue_with(cfg, name, waiting, log):
         return not said
     if (waiting or account is None or back_to == left or back_to not in config.offered(cfg)
             or main["provider"] != provider or not orch.resumable(record)
-            or config.lists(cfg, provider, account) and reading.get("meters")
+            or config.lists(cfg, provider, account) and usage.read_since(reading, moved)
             and not spent_on(cfg, back_to, provider, reading)):
         return False
     readings, home = prov.get("accounts") or {}, record.get("home_account") or config.DEFAULT_ACCOUNT
     moves = [a for a in orch.account_order(cfg, back_to, readings, home)
-             if a != account and readings[a].get("meters") and not spent_on(cfg, back_to, provider, readings[a])]
+             if a != account and usage.read_since(readings[a], moved)
+             and not spent_on(cfg, back_to, provider, readings[a])]
     paused = _paused(cfg, name, harness, record, seat_read(name).get("opened_at"))
     target = (next((a for a in moves if orch.harness_plugin(harness).seat_auth(a, provider)[0] is True), None)
               if moves and paused() else None)
@@ -7930,7 +7969,7 @@ def restart_elsewhere(cfg, name, log, waiting=True):
     A move that failed is made again by the next tick finding the seat spent, as a failed reopen
     of another login is (`seat_account`), and one its pane frozen for the respawn (`still`)
     finds with something to lose (`nothing_to_lose`).  `waiting` None, one waiting for nothing
-    back to its main (`continue_with`): only where that login's reading holds meters, and only
+    back to its main (`continue_with`): only onto a login read since it moved, and only
     paused, as the tick looks and again on that frozen pane; else the next tick looks again.
     Whether it moved."""
     try:
@@ -7949,8 +7988,8 @@ def restart_elsewhere(cfg, name, log, waiting=True):
     def still(at, said):
         if config.paused(name):
             return False
-        if not waiting:
-            return paused(at)
+        if not waiting:     # the move picks its login again: only the one judged below
+            return paused(at) and (config.session_record(name) or {}).get("account") == account
         return nothing_to_lose({"name": name, "pane": at}, harness, lambda: _last_prompt(said))
 
     for mark, home in continue_marks(record, waiting):
@@ -7960,11 +7999,17 @@ def restart_elsewhere(cfg, name, log, waiting=True):
                 # its own provider's is moved to in place (`continue_with`), but the main a
                 # return comes for, on another harness, which `continue_with` sends here
                 continue
+            theirs, moved = providers.get(other) or {}, _stamp(record.get("auto_moved_at")) or 0
+            if not waiting:     # a login not read since would lead on the room it kept
+                theirs = {**theirs, "accounts": {
+                    a: each for a, each in (theirs.get("accounts") or {}).items()
+                    if usage.read_since(each, moved)}}
+                providers = {**providers, other: theirs}
             # a note: off, not installed, or no login of its provider signed in
             note, account = orch._switch_plan(cfg, name, mark, providers)
-            theirs = providers.get(other) or {}
             read = theirs if account is None else (theirs.get("accounts") or {}).get(account, {})
-            if note or spent_on(cfg, mark, other, read) or not (waiting or read.get("meters")):
+            if (note or spent_on(cfg, mark, other, read)
+                    or not (waiting or usage.read_since(read, moved))):
                 continue
         except (config.Error, OSError):
             continue    # a model that cannot be read
@@ -9155,8 +9200,7 @@ def resume_dead_jobs(dry_run=False, log=print, now=None):
         try:
             job = jobs.read_job(job_dir)
             if (not job or not isinstance(job.get("tasks"), list)
-                    or jobs.reap_job(job_dir, job)
-                    or all(task.get("state") in jobs.JOB_TERMINAL for task in job["tasks"])):
+                    or jobs.reap_job(job_dir, job)):
                 continue
             admission = jobs.job_admission(job_dir, job, now=now)
             if not admission:

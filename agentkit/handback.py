@@ -506,7 +506,7 @@ def join_session_project(session, runs=None):
         return repo
 
 
-def session_vote(session, states, repo=None):
+def session_vote(session, states, repo=None, resolved=None):
     """The project most of the runs `session` launched, among `states`, belong to.
 
     `repo` is the project the session has: a tie keeps it, else goes to the first by name,
@@ -515,7 +515,7 @@ def session_vote(session, states, repo=None):
     votes = Counter()
     for state in states:
         try:
-            if transitions.launched_session(state) != session:
+            if transitions.launched_session(state, resolved) != session:
                 continue
         except config.Error:
             continue

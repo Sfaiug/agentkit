@@ -1,13 +1,14 @@
-"""A new session's orchestrator is its marked default with `model_spent`'s own reason.  Offline."""
+"""A new session's orchestrator is one of those marked, with `model_spent`'s own reason.  Offline."""
 
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
-from agentkit import orch, usage
+from agentkit import config, menu, orch, role_choices, usage
 from fixtures.sandbox import Sandbox
 
 
@@ -22,11 +23,11 @@ class DefaultOrchestrator(Sandbox):
             "providers": {f"p_{name}": {"mode": "subscription"} for name in ("lead", "anvil")},
         }
 
-    def readings(self, lead_used, credits=None):
+    def readings(self, lead_used, credits=None, anvil_used=10):
         meter = lambda used: [{"name": "weekly", "used": float(used), "pace": 0.0, "elapsed": 50.0,
                                "window_secs": 604800, "resets_at": self.now + 302400}]
         lead = {"resets": 0, "meters": meter(lead_used), **({"credits": credits} if credits else {})}
-        providers = {"p_lead": lead, "p_anvil": {"resets": 0, "meters": meter(10)}}
+        providers = {"p_lead": lead, "p_anvil": {"resets": 0, "meters": meter(anvil_used)}}
         return usage._gate_flags(providers, self.now, self.cfg)
 
     def test_spent_default_stays_with_warn_naming_only_itself(self):
@@ -42,6 +43,29 @@ class DefaultOrchestrator(Sandbox):
             self.assertEqual((model, why), ("lead", usage.model_spent(self.cfg, "lead", providers)[1]))
             self.assertNotIn("WARN", why)
         self.assertIn("25 credits left", orch.choose(self.cfg, self.readings(100, credits=25))[1])
+
+    def test_selected_pool(self):
+        """Of several marks one is drawn; the older single name, marked no more, never is."""
+        self.cfg["models"]["old"] = {**self.cfg["models"]["lead"], "model": "old-1"}
+        self.cfg["models"]["anvil"]["harness"] = "codex"
+        marks = {"lead": ["high"], "anvil": ["high", "max"]}
+        self.cfg["defaults"].update({"orchestrator": "old", "continue_with": {"orchestrator": ["old"]},
+                                     role_choices.FIELD: {"orchestrator": marks}})
+        both = ["lead", "anvil"]
+        for lead, anvil, present, drawn, warned in (
+                (10, 10, ("claude", "codex"), both, False), (100, 10, ("claude", "codex"), ["anvil"], False),
+                (100, 10, ("claude",), ["lead"], True), (100, 100, ("claude", "codex"), both, True),
+                (10, 10, (), both, False)):
+            with self.subTest(lead=lead, anvil=anvil, present=present), patch.object(
+                    config, "harness_present", side_effect=lambda harness, *_a, **_kw: harness in present):
+                pools = []
+                model, why = orch.choose(self.cfg, self.readings(lead, anvil_used=anvil),
+                                         pick=lambda pool: pools.append(pool) or pool[-1])
+                self.assertEqual((pools, model, why.startswith(f"WARN {model}:")), ([drawn], drawn[-1], warned))
+        del marks["lead"]
+        with patch.object(config, "load", return_value=self.cfg), \
+                patch.object(usage, "collect", return_value=self.readings(10)):
+            self.assertEqual(menu.born([])["selected"]["orchestrator"], "anvil")
 
 
 if __name__ == "__main__":

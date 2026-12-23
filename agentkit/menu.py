@@ -713,19 +713,21 @@ class Live:
         too; and, once one is due again (`switches_due`), when the one it follows was asked: only a
         read asks for it, so a quiet reader's (`warm`) would else never come, and a throttled one
         that missed a whole cycle still sees the next as news."""
-        from . import watch   # here, not at the top: watch imports this module
-        found, seats = [], config.seat_files("seat")
-        for path in [config.STATE / "usage.json", config.runs_moved_path(),
-                     live_sync.seats_moved_path(), config.STATE / "watch.json", config.STATE /
-                     terminal.KEPT, *(path for _, path in seats)]:
+        found = []
+        for path in (config.STATE / "usage.json", config.runs_moved_path(),
+                     live_sync.seats_moved_path(), config.STATE / "watch.json",
+                     config.STATE / terminal.KEPT):
             try:
-                stat = path.stat()
+                info = path.stat()
             except OSError:
                 continue
-            found.append((path.name, stat.st_ino, stat.st_mtime_ns))
-        # what each seat record holds too, read as its row reads it: its stat can stand while its
-        # words move (`watch.seat_read`)
-        found += [(path.name, watch.seat_read(seat)) for seat, path in seats]
+            found.append((path.name, info.st_ino, info.st_mtime_ns))
+        # Each seat record's stat and bytes in one open: its stat can stand while its words move.
+        for _, path in config.seat_files("seat"):
+            got = config.read_regular_stat(path)
+            if got is not None:
+                info, data = got
+                found.append((path.name, info.st_ino, info.st_mtime_ns, data))
         with suppress(OSError):         # one that cannot be read now is read at the next round
             found += parsed.read(config.STATE, _recorded_extra)
         with _SWITCHES_LOCK:
@@ -3840,18 +3842,18 @@ def login_notes(rows, now=None):
     """Of each of `rows`' (`usage_rows`') login, in one read of the logins, so all three are
     always one login's: when it ends while that is within logins.WARN_WITHIN or past, `ends Mon
     26 Oct 04:47 (in 2 days)` (logins.ending), its meter amber meanwhile, else None; its email as
-    kept, None where what is kept is no text or only spaces; and its plan as logins.whose has it."""
+    kept, None where what is kept is no text or only spaces; and its plan (usage.plan_on)."""
     now = time.time() if now is None else now
     found = logins.read()
     notes = []
-    for name, _, _, account in rows:
+    for name, _, prov, account in rows:
         login = found.get(name)
         login = login.get(account or config.DEFAULT_ACCOUNT) if isinstance(login, dict) else None
         login = login if isinstance(login, dict) else {}
         email = login.get("email")
         notes.append((logins.ending(login, now),
                       email if isinstance(email, str) and email.strip() else None,
-                      login.get("plan")))
+                      usage.plan_on(prov, login.get("plan"), login.get("replaced_at"))))
     return notes
 
 
@@ -5528,7 +5530,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                 *[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * (continues and shown),
                 *([APPLY_KEY] if fresh else []), "esc back",
                 space="mark" if here == SAFETY_PAUSE else None if not (acts and shown) else
-                "step" if column >= 3 else "main" if continues else "mark",
+                "step" if column >= 3 else "main" if continues or marks and not column else "mark",
                 enter="open" if opens(here) else "start" if born else None)
 
         keys, drawn_room = make_keys(True), terminal.layout_width()
@@ -8011,11 +8013,13 @@ class Unchanged(str):
 def cell_acts(cfg, drawn, selected, model, column, key="space", levels=None):
     """Whether `key` (`space` -- a click too -- or `w`) acts on `model`'s cell `column` on `c`:
     the orchestrator drawn or in use, or the main a tick moved its seat off (`back_to`), takes
-    neither on its mark nor `w` on its effort, and a model of one effort already at that effort
-    takes no Space or click on it (config_body, _config_matrix, flip_mark, continue_mark)."""
+    neither on its mark nor `w` on its effort, but Space on the one that seat runs makes it its
+    main; and a model of one effort already at that effort takes no Space or click on it
+    (config_body, _config_matrix, flip_mark, continue_mark)."""
     if key == "w" or column < 3:
         return bool(column % 3) or not any(
             has and model in (has.get("orchestrator"), has.get("back_to"))
+            and (key == "w" or has.get("back_to") in (None, model))
             for has in (drawn, selected))
     entry = config.at_efforts(cfg, drawn)["models"][model]
     effort_key = list(config.ROLE_EFFORTS.values())[column - 3]
@@ -8047,9 +8051,9 @@ def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=
     does, asking on `ask` (apply_held), what that could not do refusing it, and flips the marks
     as drawn (held_over): a model they use is taken out, one they do not put in, either left as
     it is if so already; on the orchestrator they draw, or the one in use now, it does nothing
-    and says nothing (cell_acts), and where it would add a main mark to a release with a newer
-    one it says so (_superseded_note).  What to say under the rows, "", or Unchanged where it
-    changed nothing."""
+    and says nothing but on a moved seat's (cell_acts), and where it would add a main mark to a
+    release with a newer one it says so (_superseded_note).  What to say under the rows, "", or
+    Unchanged where it changed nothing."""
     # A mark is made at once and never held for the close: holding one failed review four times
     # over a config, login or record changing under the page, and the owner, 21 Nov 2026, asked
     # whether to drop it: "Keep marks instant".
@@ -8255,9 +8259,12 @@ def apply_defaults(cfg, grid, back, clock=None):
             means = (f"{', '.join(restarts)} restart{'s' * (len(restarts) == 1)} on "
                      f"{label} at {effort}.")
         # Compare what Apply will write even when no seat restarts, and the effort by itself
-        # because a label ending in part of it can make the same sentence.
+        # because a label ending in part of it can make the same sentence.  A name applied may
+        # mean another model since the draw; one to continue with may be offered no more.
+        runs = {name: (cfg["models"].get(name, {}).get("provider"), *config.worker_model(cfg, name))
+                for name in (*taken, *sum((roles[2] or {}).values(), []))}
         question = (f"apply to {len(ticked)}", APPLY_ASK.format(sessions(ticked)),
-                    means, (destination, roles, taken))
+                    means, (destination, roles, taken, runs))
         return question
 
     here, top, opened, turn = ("all",), 0, True, True
@@ -8416,10 +8423,11 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None):
     """Act on one of a session's marks, saving it to the session's record at once.
 
     `column` is 0 for the orchestrator and 1 for executes and 2 for reviews, as
-    `orch.role_mark` numbers them. Where the running harness takes the move in place
-    (orch.switch_lines), ask for `Switch` first. Read the page's config again on confirmation
-    and start the move afresh (switch_waited). It can still refuse or ask for `Restart` if
-    the pane ended while the card was up.
+    `orch.role_mark` numbers them. The one a moved seat runs becomes its main, saved as the
+    other marks are (roles_saved), as nothing restarts. For another, where the running harness
+    takes the move in place (orch.switch_lines), ask for `Switch` first. Read the page's config
+    again on confirmation and start the move afresh (switch_waited). It can still refuse or ask
+    for `Restart` if the pane ended while the card was up.
     An executor or reviewer mark flips at once on the current record (roles_saved). The role
     gains the model `selected` shows unmarked or loses the one it shows marked.
     Either role may be left empty, and a flip leaving no allowed pair is refused. A
@@ -8437,7 +8445,14 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None):
             cfg, refused = _check_mark(cfg, selected, model, column, after_wait=True)
             return not refused
 
-        if ask and (record := selection_of(cfg, name)):
+        record = selection_of(cfg, name)
+        if record and record.get("back_to") and record["orchestrator"] == model:
+            # The owner, 22 Dec 2026, of a seat a tick moved: "don't make them continue with" its
+            # old main, "Just switch fully": its pick of the model it runs keeps it there
+            return roles_saved(cfg, name, selected, lambda record, now: ({
+                key: value for key, value in record.items()
+                if key != "back_to" or record["orchestrator"] != model}, ""))
+        if ask and record:
             name = config.resolve_session(name)
             shown = config.model_at(cfg, record, model, "orchestrator")
 
@@ -9123,6 +9138,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
         newborn = None                    # the seat `n` is typing the name of (`born`)
         framed = False                    # the last wait read no key: its frame is still up
         came = set()                      # the seats that arrived alone, while on the page
+        stood = []                        # the seats in screen order, as drawn last
         while True:
             live.configure()              # what `c` here saved, drawn at once
             was, cfg = cfg, live.cfg
@@ -9179,6 +9195,18 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
             drawn = {} if keyboard.take() else None
             if drawn is not None and terminal.follow(ask=framed):
                 clock.forget()
+            names = [name for _, name in listed_seats(groups[0])] if groups else stood
+            if isinstance(cursor, str) and cursor not in names:
+                try:
+                    now = config.resolve_session(cursor)
+                except config.Error:
+                    now = None            # no record says it was renamed: it ended
+                if now in names:
+                    cursor = now          # the same seat under its new name, wherever it stands
+                elif names and cursor in stood:
+                    # its seat ended: on what stands in its place, never the top
+                    cursor, option = names[min(stood.index(cursor), len(names) - 1)], None
+            stood = names
             if (framed and shown and groups and drawn is not None and not messages
                     and not newborn and clock.up):
                 drew, seats = shown["seats"], listed_seats(groups[0])

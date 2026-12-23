@@ -246,6 +246,22 @@ class CurrentRoleChanges(Sandbox):
                               {"orchestrator": ["fable"]}, "keep")
                           for n, effort in (("acme-1", "high"), ("acme-2", "xhigh"))})
 
+    def test_a_ticked_role_carries_its_continue_with(self):
+        original = {**self.original, "continue_with": {"workers": ["spark"], "reviewers": ["spark"]}}
+        draft = {**self.original, "continue_with": {"orchestrator": ["astra"], "workers": ["neon", "opus"]}}
+        own = {"orchestrator": ["fable"], "workers": ["fable", "spark"], "reviewers": ["spark"]}
+        seat = self.seat("acme-api", continue_with=own)
+        for role, key, names in (("executor", "workers", ["fable", "neon", "opus"]),
+                                 ("orchestrator", "orchestrator", ["fable", "astra"])):
+            change = self.diff(seat, original, draft, (role,))
+            self.assertEqual((change.roles, change.switch_orchestrator), ({}, False))
+            saved = self.saved(change, seat)
+            self.assertEqual(saved, {**seat, "continue_with": {**own, key: names}})
+            self.assertFalse(self.diff(saved, original, draft, (role,)))
+        # The orchestrator's list waits for the move its pool asks for.
+        moving = self.diff(seat, original, {**draft, "orchestrator": "fable"}, ("orchestrator",))
+        self.assertRaises(config.Error, self.saved, moving, seat)
+
     def test_latest_session_marks_differing_at_commit_versus_draft_time(self):
         draft = {**self.original, "workers": ["opus", "astra", "neon"]}
         self.assertTrue(self.diff(self.seat("acme-live"), self.original, draft, ("executor",)))

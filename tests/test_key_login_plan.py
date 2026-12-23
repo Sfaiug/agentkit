@@ -51,8 +51,9 @@ class Adapters(unittest.TestCase):
         self.assertNotIn("dummy", done.out + done.err)     # never a word of a token
         return json.loads(done.out)
 
-    def claude(self, **login):
-        self.home.write(".claude.json", {"oauthAccount": {"emailAddress": "owner@acme.test"}})
+    def claude(self, profile={}, **login):
+        self.home.write(".claude.json", {"oauthAccount": {"emailAddress": "owner@acme.test",
+                                                          **profile}})
         self.home.write(".claude/.credentials.json", {"claudeAiOauth": {
             "accessToken": "dummy-access", "refreshToken": "dummy-refresh",
             "refreshTokenExpiresAt": ENDS * 1000, **login}})
@@ -63,6 +64,19 @@ class Adapters(unittest.TestCase):
                                      rateLimitTier="default_claude_max_20x"),
                          {"email": "owner@acme.test", "ends": ENDS, "plan": "max 20x"})
         self.assertEqual(self.claude(subscriptionType="pro")["plan"], "pro")
+
+    def test_claude_s_profile_names_the_plan_changed_since_the_sign_in(self):
+        """The credentials keep the plan signed in on; the profile is asked for again daily."""
+        signed = {"subscriptionType": "pro", "organizationUuid": "acme"}
+        now = {"organizationUuid": "acme", "organizationType": "claude_max",
+               "organizationRateLimitTier": "default_claude_max_20x",
+               "planDisplayName": "Ultra", "billingType": "stripe_subscription"}
+        self.assertEqual(self.claude(now, **signed)["plan"], "max 20x")
+        # a cancelled one still has its tier, but no plan's name and nobody paying for it
+        ended = {**now, "planDisplayName": None, "billingType": "none"}
+        self.assertEqual(self.claude(ended, **signed)["plan"], "free")
+        # the profile of another login says nothing of this one
+        self.assertEqual(self.claude({**ended, "organizationUuid": "other"}, **signed)["plan"], "pro")
 
     def test_codex_answers_the_chatgpt_plan_its_id_token_names(self):
         self.home.write(".codex/auth.json", {"tokens": {

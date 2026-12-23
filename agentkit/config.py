@@ -2032,17 +2032,27 @@ SEAT_FILES = {
 }
 
 
+def _seat_name(name):
+    name = normalize_session(name)
+    if (not isinstance(name, str) or not name or name in (".", "..")
+            or "/" in name or (os.name != "posix" and Path(name).name != name)):
+        raise Error(f"invalid {SESSION_ENV} name {name!r}")
+    return name
+
+
 def session_path(name):
     """The state file for one tmux session, whose name must stay a single path component."""
-    name = normalize_session(name)
-    if not isinstance(name, str) or not name or Path(name).name != name or name in (".", ".."):
-        raise Error(f"invalid {SESSION_ENV} name {name!r}")
-    return _self.STATE / f"session-{name}.json"
+    return _self.STATE / f"session-{_seat_name(name)}.json"
 
 
 def seat_file(kind, name):
     """The seat's file of one SEAT_FILES kind; raises Error for a name session_path refuses."""
-    return session_path(name).with_name(f"{kind}-{normalize_session(name)}.{SEAT_FILES[kind]}")
+    return _self.STATE / f"{kind}-{_seat_name(name)}.{SEAT_FILES[kind]}"
+
+
+def seat_file_str(kind, name):
+    """`seat_file` as a str, avoiding Path construction in hot loops."""
+    return os.path.join(os.fspath(_self.STATE), f"{kind}-{_seat_name(name)}.{SEAT_FILES[kind]}")
 
 
 def seat_files(kind, paths=None):
@@ -3005,6 +3015,30 @@ def read_regular(path, most=-1):
         return file.read(most)
 
 
+def read_regular_stat(path):
+    """(stat_result, bytes) of a regular file in one non-blocking open, or None where gone or
+    not regular: avoids rebuilding Paths or going through Python's buffered opener in hot loops."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        data = os.read(fd, info.st_size + 1)
+        if len(data) > info.st_size:
+            chunks = [data]
+            while chunk := os.read(fd, 65536):
+                chunks.append(chunk)
+            data = b"".join(chunks)
+        return info, data
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
 def server_alias():
     """The ssh alias of the server, which install.sh records on a client and nowhere else."""
     try:
@@ -3352,6 +3386,10 @@ def shown_manifest(harness):
         return {}
 
 
+def _manifest_stems(root):
+    return tuple(Path(name).stem for name in sorted(os.listdir(root)) if name.endswith(".toml"))
+
+
 def manifests(shown=False):
     """Every adapter manifest, as (harness, manifest), from the same places `manifest` reads,
     each as `shown_manifest` gives it where `shown`."""
@@ -3359,11 +3397,11 @@ def manifests(shown=False):
     roots = [Path(override).expanduser(), REPO / "adapters"] if override else [REPO / "adapters"]
     for root in roots:
         try:
-            paths = sorted(root.glob("*.toml"))
+            stems = parsed.read(root, _manifest_stems)
         except OSError:
             continue
-        for path in paths:
-            yield path.stem, (shown_manifest if shown else manifest)(path.stem)
+        for stem in stems:
+            yield stem, (shown_manifest if shown else manifest)(stem)
 
 
 def harness_name(harness):
@@ -3562,9 +3600,9 @@ def seat_rulebook(session, new=None):
     project it is filed under as on that project's default branch: what its workers get, as
     its launch or the tick last fetched it (`orch.fetch_project`); an unnamed seat's
     instruction to name itself; and, last, where the conversations it moved from are
-    (`orch.handover`).  Each as its record says, or `new` -- a new seat's record, which it is
-    saved as once it opens (`orch.create`): one under its name is then the seat's before it."""
-    from . import gitcall     # here, not at the top: gitcall imports this module
+    (`orch.handover`).  Each as its record says, or `new` -- a new or moved seat's record, which it
+    is saved as once it opens (`orch.create`): one under its name is then the seat's before it."""
+    from . import gitcall, harness     # here, not at the top: each imports this module
     with look.one_look():     # its project and its builders as one read of its record found them
         record = session_records().get(session, {}) if new is None else new
         repo = record.get("repo")
@@ -3585,12 +3623,20 @@ def seat_rulebook(session, new=None):
     if handed and handed.is_file():
         # where, not what: a harness may take its rulebook as one argument, which Linux caps
         # at 128 KiB, and a conversation has no such bound
+        raw = [name for was in record.get("left", ())
+               for name in harness.load(was["harness"]).raw(was)]
         body = (f"{body.rstrip()}\n\n# Where this seat's work stands\n\nThis seat moved to you "
                 "from another model under the same name. Its runs go on and report to you (`ak "
                 "run status`), and its plan is `ak plan`. What was said, oldest first, is in "
                 f"{handed}: read its end first; where that end follows a line `## What your owner "
-                "said`, it is all your owner's messages and answers: read it whole, then the rest "
-                "from its end.\n")
+                "said`, it is all your owner's messages and answers: read it whole, then go back "
+                "from its end as far as the work needs.\n")
+        if raw:
+            # 22 Dec 2026: a seat moved off Codex took minutes to find the output of what it had
+            # already run, and ran part of it again
+            body += ("\nEach command run before the move is, with its output, in "
+                     f"{' and '.join(dict.fromkeys(raw))}: search there before you run or ask "
+                     "anything again.\n")
     return body
 
 
@@ -3725,10 +3771,14 @@ def harness_providers(cfg, harness):
 
 
 def provider_harness(cfg, provider):
-    """The harness of the first model of a provider -- that adapter owns its usage call."""
+    """The harness of the first model of a provider and that model's name -- that adapter owns its
+    usage call.  With every model of it off, the harness the shipped default runs it on and None:
+    its owner still pays for the subscription, so what it has left and its plan are still read."""
     for name, entry in model_entries(cfg).items():
         if entry.get("provider") == provider and isinstance(entry.get("harness"), str):
             return entry["harness"], name
+    for harness in provider_harnesses(cfg, provider):
+        return harness, None
     raise Error(f"~/.agentkit/config.toml: [providers.{provider}] has no model")
 
 

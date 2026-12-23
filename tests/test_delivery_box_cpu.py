@@ -3,10 +3,12 @@
 from contextlib import closing
 import json
 import os
+from pathlib import Path
 import sqlite3
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import box, config, history, worker
@@ -160,6 +162,96 @@ class DeliveryBoxCpu(Sandbox):
         for row in rows[1:]:
             self.assertEqual((row["cpu_seconds"], row["peak_mb"], row["box_cpu_seconds"]),
                              (None, None, None))
+
+    def make_view(self):
+        """A worktree root beside a checkout, with an earlier box's report in every out dir."""
+        self.tree, self.other, self.checkout, self.inside, self.out, self.gone, self.link = (
+            self.root / name for name in ("acme tree", "acme tree/other", "assets/cwd",
+                                          "assets/cwd/sub", "out", "gone", "link"))
+        self.outs = self.out, self.other, self.inside, self.checkout, self.checkout.parent
+        for path in (self.root / ".ssh/hosts.yml", self.root / "gh/hosts.yml", self.checkout / "pin", *(
+                out / name for out in self.outs for name in ("hosts.yml", "keep", box.PROCESSES))):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("old")
+        self.link.symlink_to(self.tree)
+        self.enterContext(patch.object(config, "WT", self.link))
+        self.fds = os.listdir("/proc/self/fd")
+
+    def view(self, *, env={}, **kw):
+        given = {"cwd": self.checkout, "out_dir": self.out, "home_overlay": True, "offline": True}
+        with box.command(["true"], {**os.environ, **env}, **{**given, "worktree_view": True, **kw}):
+            pass
+
+    def check(self, *cmd, env={}, **kw):
+        kw = {"cwd": str(self.checkout), "offline": True, "worktree_view": True, **kw}
+        with (log := self.root / "log").open("wb") as output:
+            code, _, killed = worker.boxed(cmd, 25, env={**os.environ, **env}, activity=log,
+                                           output=output, stderr=subprocess.STDOUT, **kw)
+        self.assertEqual((os.listdir(self.tree), (self.other / "keep").read_text(),
+                          os.listdir("/proc/self/fd")), (["other"], "old", self.fds))
+        return code, killed
+
+    def test_a_worktree_view_shows_the_checkout_alone_under_the_root_and_keeps_the_walls(self):
+        self.make_view()
+        cpu, used, ran, git = [], {}, [], self.checkout.parent / "git"
+        subprocess.run(["git", "init", "-q", "--separate-git-dir", git, self.checkout], check=True)
+        (self.checkout / ".git").write_text("gitdir: ../git\n")
+        line = """set -eu; test "$(pwd -P)" = "$PWD"; test "$(dirname "$PWD")" = "$1"
+            test "$(ls -A "$1")" = "$(basename "$PWD")"; test "$(git rev-parse --git-dir)" = "$2"
+            if touch "$1/nope" || rmdir "$PWD" || echo edit >"$AK_TIMES"; then exit 9; fi
+            test "$(cat pin)" = old; printf yes >reply; test "$(cat "$AK_TIMES")" = price
+            test -z "${GH_TOKEN:-}"; test ! -s "$GH_CONFIG_DIR/hosts.yml"; test ! -e ~/.ssh/hosts.yml
+            touch ~/throwaway /tmp/t "$TMPDIR/v"; echo t1 >"$AK_RAN" """
+        self.assertEqual(self.check(
+            "bash", "-c", line, "bash", str(self.tree.resolve()), str(git.resolve()), cpu=cpu,
+            env={"GH_TOKEN": "fixture", "GH_CONFIG_DIR": str(self.root / "gh")}, used=used, ran=ran,
+            frozen_times="price"), (0, False), (self.root / "log").read_text())
+        self.assertEqual((ran, len(cpu), "box_cpu_seconds" in used, (self.root / "throwaway").exists(),
+                          (self.checkout / "reply").read_text()), (["t1"], 1, True, False, "yes"))
+        self.assertEqual(self.check("sleep", "30", abort=lambda: True), (worker.TIMEOUT, True))
+
+    def test_a_worktree_view_refuses_and_keeps_the_earlier_report(self):
+        self.make_view()
+        file, linked, own = self.checkout / "pin", self.root / "linked", box._own
+        linked.mkdir()
+        (linked / ".git").symlink_to(self.gone)
+        for error, key, *values in (
+                (config.Error, "WT", *map(Path, (
+                    "/", "/dev", "/proc", "/sys", "/etc", "/usr", "/run", "/tmp", "/var/tmp",
+                    os.path.relpath(self.tree), self.gone, linked / ".git", file, file / "..",
+                    self.root, self.root / ".ssh", *self.outs[2:]))),
+                (config.Error, "cwd", self.gone, file / "..", linked),
+                (config.Error, "env", {"HOME": "../home"}, {"XDG_RUNTIME_DIR": str(self.inside)}, *(
+                    {name: str(path)} for name in ("HOME", "GH_CONFIG_DIR")
+                    for path in (self.inside, self.other))),
+                (config.Error, "REPO", self.tree, self.other),
+                (config.Error, "out_dir", self.gone, file, *self.outs[1:]),
+                (config.Error, "hidden", *([path] for path in self.outs[1:])),
+                # One path is there to read, the next raises OSError.
+                *((config.Error, key, map(os.readlink, (self.link, self.gone))) for key in ("state", "logins")),
+                (config.Error, "places", iter([self.gone])), (TypeError, "worktree_view", "yes"),
+                *((ValueError, key, None, False, "") for key in ("cwd", "out_dir", "offline", "home_overlay"))):
+            for value in values:
+                kw = {} if key.isupper() else {key: value}
+                named = ("WT", self.link) if kw else (key, value)
+                with self.subTest(key=key, value=value), patch.object(config, *named):
+                    self.assertRaises(error, self.view, **kw)
+                    if key in ("WT", "cwd", "env", "REPO", "offline", "worktree_view"):
+                        self.assertRaises(error, self.check, "touch", "ran", **kw)
+        for path in (self.tree, self.checkout, self.link):
+            with self.subTest(moved=path), patch.object(box, "_own", lambda *args: (
+                    path.rename(f"{path} moved"), path.mkdir(), own(*args))[-1]):
+                self.assertRaises(config.Error, self.view)
+        self.assertEqual([path.read_text() for path in self.root.rglob(box.PROCESSES)], ["old"] * 5)
+        self.assertEqual((os.listdir("/proc/self/fd"), self.gone.exists(),
+                          [*self.root.rglob("ran")]), (self.fds, False, []))
+
+    def test_an_ordinary_box_needs_no_root_and_makes_the_state_and_one_shot_places_it_is_given(self):
+        self.make_view()
+        with patch.object(config, "WT", self.gone):
+            self.assertEqual(self.check("test", "-e", "pin", worktree_view=False), (0, False))
+        self.view(worktree_view=False, state=("$HOME/state",), places=iter((self.gone,)))
+        self.assertTrue((self.root / "state").is_dir() and self.gone.is_dir())
 
 
 if __name__ == "__main__":

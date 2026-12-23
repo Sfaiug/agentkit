@@ -187,19 +187,26 @@ def refuse_start(cfg, model, providers, prompting=True):
     return account
 
 
-def choose(cfg, providers):
-    """(model, reason).  Always the default orchestrator (`[defaults] orchestrator`), never
-    passing it over for another offered model.
+def choose(cfg, providers, pick=secrets.choice):
+    """(model, reason).  One of the models [defaults] marks for orchestration, each as likely
+    as any other however many of its efforts are marked, and never another offered model.
 
-    The owner, 24 Nov 2026: "I want the user to have full controll … orch just the one model
-    picked"; 16 Dec 2026: "Only marked models".  Pace does not enter into it, and usage never
-    refuses the seat either -- when `usage.model_spent` says the default is spent, it launches
-    anyway with a WARN naming it alone; otherwise it keeps `model_spent`'s reason word for word
-    (on credits included).  A default whose harness is not installed is refused at `refuse_start`.
+    The owner, 14 Dec 2026: "all of the models picked, then randomly just from those one is
+    randomly picked by the system"; 16 Dec 2026: "Only marked models".  Of several, one whose
+    harness is not installed, or that `usage.model_spent` says is spent, is passed over while
+    another is not.  Pace does not enter into it, and usage never refuses the seat either -- a
+    spent one launches anyway with a WARN naming it alone; otherwise it keeps `model_spent`'s
+    reason word for word (on credits included).  One whose harness is not installed is refused
+    at `refuse_start`.
     """
-    default = cfg["defaults"]["orchestrator"]
-    spent, why = usage.model_spent(cfg, default, providers)
-    return default, (f"WARN {default}: {why}; launching {default} anyway" if spent else why)
+    pool = list(role_choices.marked(cfg, cfg["defaults"], "orchestrator"))
+    if len(pool) > 1:
+        pool = [name for name in pool if config.harness_present(
+            config.model(cfg, name)["harness"], versions.live())] or pool
+        pool = [name for name in pool if not usage.model_spent(cfg, name, providers)[0]] or pool
+    model = pick(pool or [cfg["defaults"]["orchestrator"]])
+    spent, why = usage.model_spent(cfg, model, providers)
+    return model, (f"WARN {model}: {why}; launching {model} anyway" if spent else why)
 
 
 @contextmanager
@@ -383,7 +390,7 @@ def command_env(cmd):
 
 def fresh_command(cfg, name, seat=None, account=None, line=None, cwd=None, new=None):
     """(command, conversation) for a seat opening a conversation of its own, `new` the record a
-    new one is saved as once it opens (`write_rulebook`).
+    new or moved one is saved as once it opens (`write_rulebook`).
 
     The id is generated here, before anything starts, and handed to the adapter as one its
     harness has not opened yet, so the seat owns it from the moment it is launched.  A TUI that
@@ -2083,9 +2090,8 @@ def file_projectless(found, runs):
     with no record is left alone.
     """
     from . import handback
-    orphans = {session["name"]: [] for session in found if not session.get("repo")}
+    orphans, resolved = {session["name"]: [] for session in found if not session.get("repo")}, {}
     if orphans and runs:
-        resolved = {}                 # each seat the runs name, its renames followed once
         for state in runs:
             try:
                 orphans.get(transitions.launched_session(state, resolved), []).append(state)
@@ -2094,7 +2100,7 @@ def file_projectless(found, runs):
     filed = False
     for session in found:
         states = orphans.get(session["name"])
-        if states and handback.session_vote(session["name"], states):
+        if states and handback.session_vote(session["name"], states, resolved=resolved):
             session["repo"] = handback.join_session_project(session["name"], states)
             filed = True
     if filed:                     # a seat filed takes its number from its place in its project
@@ -5967,10 +5973,11 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                     if cut or not takes_line(new_harness):
                         line = opens_on
                 with for_seat(name):
-                    cmd = command(held, model, again, account=account, line=opens_on, cwd=cwd)
+                    cmd = command(held, model, again, account=account, line=opens_on, cwd=cwd,
+                                  rulebook=write_rulebook(name, {**record, **chosen}))
             else:
                 cmd, conversation = fresh_command(held, model, seat=name, account=account,
-                                                  line=line, cwd=cwd)
+                                                  line=line, cwd=cwd, new={**record, **chosen})
                 opens_on = line
             if resumed:
                 cmd = login_move(cmd, new_harness, record if kept else was, account, opens_on)

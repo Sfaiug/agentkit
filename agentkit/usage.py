@@ -15,8 +15,8 @@ Exhaustion is the one hard exclusion of usage, and it is not a knob: a meter is 
 used and not one point earlier, because a subscription is bought to be used to the end.
 The worker
 pick (`pick_order`) takes whatever is left in an order drawn per run among the role's marks;
-the orchestrator choice (`ak orch`) ignores every number and takes the default orchestrator
-while it still has something to spend.
+the orchestrator choice (`ak orch`) ignores every number and draws one of the models marked
+for it, one that still has something to spend where there is one.
 
 Credits an adapter reports (`"credits": <number left>`) are usage left past a spent window:
 such a provider is not spent, only ranked after every one with a window left (`on_credits`),
@@ -43,7 +43,7 @@ from pathlib import Path
 
 from . import (cap_share, command_help, config, gitcall, history, logins, money,
                staffing, terminal, turns, usage_probe, usage_turn, worker)
-from .harness import limited, load as harness_plugin
+from .harness import UNPAID, limited, load as harness_plugin, says
 
 CACHE_TTL = 300
 # A usage endpoint has a rate limit of its own, and everything here wants the same answer: the
@@ -226,6 +226,8 @@ def _probe(cfg, provider, now, account=None):
         # something recognises this response, it is not a response with an age
         out["fetched_at"] = None
         harness_plugin(harness).usage_extra(out, data, config.STATE)
+    if "plan" in out:
+        out["plan_at"] = _taken(out)
     # An adapter error can accompany cached windows or a cached balance. Our own diagnostics
     # below affect only missing or malformed meters, not a genuine balance measurement.
     if not data.get("error"):
@@ -388,7 +390,7 @@ def _kept(cached, fresh, now):
     """
     cached = cached if isinstance(cached, dict) else {}
     if "plan" not in fresh and "plan" in cached:
-        fresh = {**fresh, "plan": cached["plan"]}
+        fresh = {**fresh, **{key: cached[key] for key in ("plan", "plan_at") if key in cached}}
     logout_at = _logout_at(cached)
     if fresh.get("meters") or fresh.get("none"):
         # Keep the past logout cutoff when the clock moved forward; drop it on clock step-back.
@@ -614,8 +616,8 @@ def _keep_probed(provider, account, cached, fresh):
     if not meters or at is None or (stood is not None and at < stood):
         return fresh
     if stood is None or at > stood:
-        named = {**_record(cached), **fresh}.get("plan")      # as `_kept` leaves it
-        return {**fresh, "meters": _keep(provider, account, meters, at, "probe", plan=named)}
+        return {**fresh, "meters": _keep(provider, account, meters, at, "probe",
+                                         {**_record(cached), **fresh})}      # as `_kept` leaves it
     if _holding_week(meters) is None:
         return fresh
     held = {_as_read(m): m["held"] for m in cached.get("meters") or []
@@ -639,14 +641,14 @@ def _holding_week(meters, now=None):
                  and not m.get("scope") and not _past(m, now)), None)
 
 
-def _keep(provider, account, meters, at, source, beside=(), plan=None):
+def _keep(provider, account, meters, at, source, reading, beside=()):
     """One fresh reading's meters, each a row of history.db's `meter_readings`, with the plan
-    its login is on now by state/logins.json, else `plan`, and the scope its provider names; and
+    its login is on now by `reading`, its record (`plan_on`), and the scope its provider names; and
     returned as the snapshot holds them: where they and the login's meters they stand `beside`
     hold its shared week (`_holding_week`), each model's own cap of them with the part of that
     week held for it (`cap_share.held`)."""
     account = account or config.DEFAULT_ACCOUNT
-    plan = logins.whose(provider, account)[1] or _text(plan)
+    plan = plan_on(reading, *logins.since(provider, account)[1:])
     history.keep_readings([(provider, account, meter["name"], meter["used"],
                             _number(meter.get("resets_at")), _number(meter.get("window_secs")),
                             at, source, plan, _text(meter.get("scope"))) for meter in meters])
@@ -994,7 +996,7 @@ def _store(cfg, providers, now, fetched_at=None, counted=None):
     return _write(change, fetched_at)
 
 
-def _patch(provider, prov, account=None, *, mark=None):
+def _patch(provider, prov, account=None, *, mark=None, keep_balance=False):
     """Put one freshly read provider -- or account of one -- into the cache as it stands now,
     leaving the others and their age alone, and return the record as written.
 
@@ -1003,6 +1005,9 @@ def _patch(provider, prov, account=None, *, mark=None):
     `mark` is a refusal's change instead of a reading: those fields go onto the record the
     file holds, or onto `prov` where it holds none, beside the refusals in force there --
     unless that record's last reset lifts it (`_lifts`), however late the refusal is written.
+    `keep_balance` is for a meter-only write (a reset or turn): it carries the latest
+    display-established balance (or its absence) from the disk row for that same account
+    instead of letting a stale pre-call snapshot supply one.
     """
     def change(providers, now):
         old = _record(providers.get(provider))
@@ -1011,8 +1016,9 @@ def _patch(provider, prov, account=None, *, mark=None):
         base = mine or prov
         if mark and _lifts(base, mark):
             return base
+        incoming = _carry_balance(mine, prov) if keep_balance and not mark else prov
         record = (_with(base, [mark, *_in_force(base, _marks(base), now)]) if mark
-                  else _onto(mine, prov, now))
+                  else _onto(mine, incoming, now))
         providers[provider] = (record if account is None
                                else {**old, "accounts": {**theirs, account: record}})
         return record
@@ -1173,7 +1179,7 @@ def collect(cfg, *, refresh=False):
                     try:
                         harness, _ = config.provider_harness(cfg, name)
                     except config.Error:
-                        continue      # a provider whose models were all removed: nothing to ask
+                        continue      # a provider no harness runs: nothing to ask
                     counted[name] = _resets(harness, providers[name].get("account"))
                     providers[name].update(counted[name])
                 if rolled or missing:
@@ -1291,9 +1297,7 @@ def replenish(cfg, provider, account=None, kind=None):
     if account is not None:
         prov = {**prov, "account": account}
     available = _number(prov.get("resets"))
-    try:
-        config.provider_harness(cfg, provider)
-    except config.Error:
+    if provider not in {entry.get("provider") for entry in config.model_entries(cfg).values()}:
         return False, available or 0.0
     harness = prov.get("harness")
     if not harness_plugin(harness).usage["reset"] or not available or available <= 0:
@@ -1320,7 +1324,7 @@ def replenish(cfg, provider, account=None, kind=None):
     # history, and the owner, 21 Nov 2026, left that so.
     account = prov.get("account")
     back, _ = _reported(result.get("meters"), now)
-    back = _keep(provider, account, back, spent_at, "probe")
+    back = _keep(provider, account, back, spent_at, "probe", prov)
     weekly, used, until = _weekly(prov), result.get("weekly_used"), result.get("resets_at")
     if not back and weekly and _number(used) is not None and _number(until) is not None:
         back = [_normalized({**weekly, "used": used, "resets_at": until}, now)]
@@ -1350,7 +1354,7 @@ def replenish(cfg, provider, account=None, kind=None):
                          kind: {"spent_at": spent_at, "names": names}}
     else:
         fresh["reset_spent_at"] = spent_at
-    fresh = _patch(provider, fresh, account)
+    fresh = _patch(provider, fresh, account, keep_balance=True)
     if account is not None:
         fresh = {**fresh, "accounts": {**_record(prov.get("accounts")), account: fresh},
                  "account": account}
@@ -1422,6 +1426,12 @@ def _dated_reset(meters, words, now):
 
 def _refusal_mark(cfg, provider, prov, until, model, words, now):
     """The refusal mark `mark_exhausted` books on reading `prov` for a failed turn of `model`."""
+    # A subscription that ended or is unpaid runs no model, and what it had left is gone until a
+    # reading says otherwise.  The owner, 14 Dec 2026: "it is still showing as that it has some
+    # usage left, even though it doesn't".
+    ended = any(says(words or "", word) for word in UNPAID)
+    if ended:
+        prov, model = {**prov, "meters": []}, None
     meters = [meter for meter in prov.get("meters") or []
               if isinstance(meter, dict) and isinstance(meter.get("name"), str)]
     said = _number(until) is not None and until > now
@@ -1461,6 +1471,7 @@ def _refusal_mark(cfg, provider, prov, until, model, words, now):
     return {"exhausted_until": float(until),
             "exhausted_at": float(now), "exhausted_ends": ends,
             "exhausted_used": levels, "exhausted_by": by,
+            **({"meters": [], "credits": None} if ended else {}),
             "exhausted_meters": named if (scoped or model) else None,
             **({"exhausted_model": model} if model and not named else {})}
 
@@ -1671,7 +1682,7 @@ def _record_turn_meters(cfg, provider, fresh, account, measured, asked):
     if not fresh:
         return False
     turned = {_key(m) for m in fresh}
-    fresh = _keep(provider, account, fresh, measured, "turn",
+    fresh = _keep(provider, account, fresh, measured, "turn", cached,
                   beside=[m for m in old if _key(m) not in turned])
     # Normalized as a probed meter is, because every reader of the snapshot reads one.  A turn
     # asks of each cap it reads, not of every cap of its name as a probe does (`_meter_asked`),
@@ -1707,7 +1718,7 @@ def _record_turn_meters(cfg, provider, fresh, account, measured, asked):
     for key in ("fetched_at", "measured_at", "probe_error", "probe_failed_at", "stale_since",
                 "logged_in"):
         prov.pop(key, None)
-    _patch(provider, prov, account)
+    _patch(provider, prov, account, keep_balance=True)
     return True
 
 
@@ -2040,8 +2051,55 @@ def _windows_hidden(row):
                 or row.get("logged_in") is False)
 
 
+def read_since(prov, at):
+    """Whether that login's meters read now, or were last read after `at`: a cancelled one keeps
+    its last beside the failure to read it (`_kept`)."""
+    taken = _taken(prov) if prov.get("probe_error") else None
+    return bool(prov.get("meters")) and (taken is None or taken > at)
+
+
 def _balance_value(value):
     return "unlimited" if value == "unlimited" else _number(value)
+
+
+def _display_balance(record):
+    """The display-established balance of `record`, or None when hidden or absent.
+
+    Returns `{"credits", "at", ...}` (with `"currency"` when set), reusing one rule for
+    `display_reading` and meter-only updates carrying the latest disk balance.
+    """
+    row = _record(record)
+    has_probed = "probed_credits" in row
+    probed = row.get("probed_credits")
+    if (row.get("logged_in") is False or (has_probed and not isinstance(probed, dict))
+            or (not has_probed and _windows_hidden(row))):
+        return None
+    source = probed if has_probed else row
+    credits = _balance_value(source.get("credits"))
+    if credits is None:
+        return None
+    currency = _text(source.get("currency"))
+    if has_probed:
+        at = _number(source.get("at"))
+    elif "credits_at" in row:
+        at = _number(row.get("credits_at"))
+    elif "measured_at" in row:
+        at = _number(row.get("measured_at"))
+    else:
+        at = _taken(row)
+    return {"credits": credits, **({"currency": currency} if currency else {}), "at": at}
+
+
+def _carry_balance(old, new):
+    """Carry the latest display-established balance (or its absence) from `old` onto `new`
+    for a meter-only update, leaving `new`'s scheduler fields untouched."""
+    balance = _display_balance(old)
+    out = {k: v for k, v in new.items() if k not in ("probed_credits", "credits_at")}
+    if balance is not None:
+        out["probed_credits"] = balance
+    elif "credits" in out:
+        out["probed_credits"] = None
+    return out
 
 
 def display_reading(record, now=None):
@@ -2062,38 +2120,18 @@ def display_reading(record, now=None):
               else [dict(m) for m in legible(out, now) if not m.get("retained")])
     out["meters"] = meters
     out["pace"] = max((m["pace"] for m in meters if m.get("pace") is not None), default=None)
-    has_probed = "probed_credits" in out
-    probed = out.pop("probed_credits", None)
-    if (out.get("logged_in") is False or (has_probed and not isinstance(probed, dict))
-            or (not has_probed and hidden)):
-        out.pop("credits", None)
-        out.pop("currency", None)
-        out.pop("credits_at", None)
-    elif has_probed:
-        credits = _balance_value(probed.get("credits"))
-        out.pop("currency", None)
-        if credits is None:
-            out.pop("credits", None)
-            out.pop("credits_at", None)
-        else:
-            out["credits"] = credits
-            if isinstance(probed.get("currency"), str) and probed["currency"]:
-                out["currency"] = probed["currency"]
-            out["credits_at"] = _number(probed.get("at"))
-    elif _balance_value(out.get("credits")) is None:
-        out.pop("credits", None)
-        out.pop("currency", None)
-        out.pop("credits_at", None)
+    balance = _display_balance(out)
+    for key in ("probed_credits", "credits", "currency", "credits_at"):
+        out.pop(key, None)
+    if balance is not None:
+        out["credits"] = balance["credits"]
+        if "currency" in balance:
+            out["currency"] = balance["currency"]
+        out["credits_at"] = balance["at"]
     has_measured = "measured_at" in out
     measured = _number(out.pop("measured_at", None))
     if not meters:
-        if "credits" in out:
-            if "credits_at" in out:
-                out["fetched_at"] = _number(out["credits_at"])
-            elif has_measured:
-                out["fetched_at"] = measured
-        else:
-            out["fetched_at"] = None
+        out["fetched_at"] = balance["at"] if balance is not None else None
     elif has_measured:
         out["fetched_at"] = measured
     return out
@@ -2595,13 +2633,22 @@ def _num(value, places):
 
 
 def plan(provider, account=None):
-    """The plan `provider`'s login `account` (None, its usual one) is on now: the one `login-end`
-    names (state/logins.json), else the one its kept reading holds (`_kept`); or None."""
+    """The plan `provider`'s login `account` (None, its usual one) is on now (`plan_on`)."""
     # A login's plan is read where its adapter names one, never chosen by hand.  The owner, 12 Dec
     # 2026: "On each login the user should be able to chose what the sub type is, or ak reads it
     # itself if possible even better"; asked whether to still build the choice: "Don't build it".
-    return (logins.whose(provider, account)[1]
-            or _text(account_reading(_cached_provider(provider), account).get("plan")))
+    return plan_on(account_reading(_cached_provider(provider), account),
+                   *logins.since(provider, account)[1:])
+
+
+def plan_on(reading, named, replaced):
+    """The plan of a login: what its `reading` last named (`_kept`), null included, where that
+    was since the login `replaced` the one before it, else the one `named` by `login-end`, or
+    None.  ChatGPT's login goes on naming the plan it was made on for days after a change."""
+    at, replaced = _number(reading.get("plan_at")), _number(replaced)
+    if "plan" in reading and (replaced is None or at is not None and at > replaced):
+        return _text(reading["plan"])
+    return _text(named)
 
 
 def marked_providers(cfg):

@@ -2029,10 +2029,10 @@ def run_job_loop(cfg, job_dir, job):
 
 
 def finished_answer(job):
-    """What resuming a job whose every task has ended prints and exits with; None while one
-    has not, or the receipt has no task list."""
+    """What resuming a job that has ended prints and exits with; None while it has not, as when
+    its launcher died with every task ended, or the receipt has no task list."""
     tasks = job.get("tasks")
-    if tasks is None or not all(task["state"] in JOB_TERMINAL for task in tasks):
+    if tasks is None or not job.get("finished_at"):
         return None
     print(f"{job_block_line(job)} (already finished)")
     return 1 if any(task["state"] in JOB_UNDELIVERED for task in tasks) else 0

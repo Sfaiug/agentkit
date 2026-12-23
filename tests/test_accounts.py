@@ -51,6 +51,10 @@ if [ -f "$FAKE/refuse-${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
   printf '{"type":"result","is_error":true,"result":"Claude AI usage limit reached","session_id":"%s"}\\n' "$sid"
   exit 1
 fi
+if [ -f "$FAKE/ended-${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+  printf '{"type":"result","is_error":true,"api_error_code":"oauth_not_allowed_for_organization","result":"No plan","session_id":"%s"}\\n' "$sid"
+  exit 1
+fi
 if [ -f "$FAKE/dry-${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
   printf '{"type":"result","result":"## Summary\\\\nStopped on insufficient_quota.","session_id":"%s"}\\n' "$sid"
   exit 1
@@ -230,6 +234,20 @@ class Accounts(unittest.TestCase):
         self.assertEqual(self.calls()[-1]["token"], "tok-default")
         self.assertEqual(usage.account(self.cfg, "anthropic")[1], False)
         self.assertTrue(usage.model_exhausted(self.cfg, "opus", usage.collect(self.cfg))[0])
+
+    def test_an_ended_subscription_has_nothing_left_until_it_reads_again(self):
+        self.configure()
+        self.meters("tok-default", 90)
+        self.meters("tok-second", 30)
+        (self.fake / "ended-tok-second").touch()
+        self.assertIn("Done on tok-default", self.turn()[1])
+        second = usage.collect(self.cfg)["anthropic"]["accounts"]["second"]
+        self.assertEqual((second["exhausted_meters"], second["meters"]), (None, []))   # no model runs
+        (self.fake / "resp-tok-second").write_text("429\n{}\n")
+        for hours, login in ((1.1, "default"), (2.2, "second")):    # its park is over, then it reads
+            with patch.object(time, "time", return_value=time.time() + hours * usage.DRY_FOR):
+                self.assertEqual(usage.account(self.cfg, "anthropic", "opus"), (login, True))
+            self.meters("tok-second", 30)
 
     def test_quota_only_a_failed_answer_names_parks_no_account(self):
         self.configure()
