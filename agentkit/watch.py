@@ -4973,7 +4973,7 @@ def wait_over(cfg, log):
             heard = jobs.job_hand_back(name, typed["text"], log, typed=typed) == "sent"
             if heard and wait_mark(name, wait, expected_typed=typed, told=time.time()):
                 log(f"{name}: told that {wait['over']}; its wait is over")
-            if heard or not known_kind or not closed and _offer_held(name, typed, cfg):
+            if heard or not known_kind or not closed and offer_held(name, typed, cfg):
                 continue        # a seat gone since is reopened, and one on another conversation told
         if not known_kind:
             # the record `ak wait <session>` wrote before waits named a pull request or run:
@@ -6394,13 +6394,23 @@ def _offer_seen(name, mark, deadline=None):
         return False
 
 
-def _offer_held(name, mark, cfg):
+def offer_held(name, mark, cfg):
     """Whether the conversation the line of that mark was queued on (`_offer_main`) can still take
-    it: the seat's main one, or nothing can say yet.  One the seat has left never will."""
+    it: the seat's main one, a damaged mark, or nothing can say yet.  One the seat has left never
+    will."""
+    if not (0 < (_stamp(mark.get("at")) or 0) < math.inf
+            and all(isinstance(mark.get(key), str) and mark[key].strip()
+                    for key in ("harness", "conversation", "text", "message_id"))):
+        return True
+    try:
+        record = config.resolved_record(name)
+    except (OSError, config.Error):
+        return True
+    if not record:
+        return True
     main = _main_route(name, cfg)[1]
     # a seat reopened on that conversation names it before its launch does (`queues_on`)
-    kept = (config.session_record(name) or {}).get("conversation")
-    return main is None or mark.get("conversation") in (main, kept)
+    return main is None or mark.get("conversation") in (main, record.get("conversation"))
 
 
 def _offer_main(session, mark, receipt, stale, cfg):
@@ -6502,7 +6512,7 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
         if _offer_seen(session["name"], typed):
             if typed["text"] == text:
                 return True     # an earlier line's arrival tells nothing of this one
-        elif _offer_held(session["name"], typed, cfg):
+        elif offer_held(session["name"], typed, cfg):
             return False    # its line can still stand in that conversation's queue
         elif receipt is None:
             return True     # another conversation has none of it left to finish (`finish_typed`)

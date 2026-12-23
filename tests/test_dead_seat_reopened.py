@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import REPO, Sandbox
-from agentkit import config, handback, notify, orch, run, watch
+from agentkit import config, handback, harness, notify, orch, run, watch
 from agentkit import record as run_record
 
 SEAT = "seat"
@@ -422,6 +422,56 @@ class V5s(Sandbox):
             self._tick("resumed")
             self.assertEqual(heard, [])
             self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
+
+    def test_v5s_a_direct_offer_on_a_lost_conversation_is_handed_to_the_fresh_one(self):
+        ensure = orch.ensure
+        for label, back, conversation, told in (("fresh-empty", "fresh", None, 1),
+                                                ("fresh-new", "fresh", "new-thread", 1),
+                                                ("resumed", "resumed", "thread-seat", 0)):
+            with self.subTest(label):
+                heard, queued = [], {"harness": "codex", "conversation": "thread-seat",
+                                     "message_id": "m1", "source": "ak", "at": 9991}
+                name = f"run-{label}"
+
+                def send(_seat, line, *_a, receipt=None, **_k):
+                    if not queued.get("text"):
+                        queued["text"] = line
+                        receipt(dict(queued))
+                        return False
+                    heard.append(line)
+                    return True
+
+                def brought(*a, **k):
+                    got = ensure(*a, **k)
+                    self.rows = [self.live()]
+                    config.update_session(SEAT, conversation=conversation)
+                    return got
+
+                self.rows, self.reopened = [self.live()], []
+                config.update_session(SEAT, conversation="thread-seat")
+                watch.seat_write(SEAT, wait={"kind": "run", "on": name, "at": 9100})
+                self.ended(name, owner=SEAT, state="fail", verdict="FAIL")
+                with patch.object(orch, "ensure", side_effect=brought), \
+                        patch.object(watch, "type_at_prompt", side_effect=send), \
+                        patch.object(watch, "untyped", return_value=("queued", False)), \
+                        patch.object(harness.Harness, "result_seen", return_value=None):
+                    self._tick(back)            # live seat queues the direct offer
+                    self.assertEqual((heard, queued["text"][:len(f"run {name} ")]),
+                                     ([], f"run {name} "))
+                    self.rows = []              # seat dies before a turn takes it
+                    config.update_session(SEAT, exited_since=9995)
+                    self._tick(back, back, back)
+                self.assertEqual(self.reopened, [(SEAT, True)])
+                self.assertEqual((len(heard), self.cards), (told, []))
+                if told:
+                    self.assertTrue(heard[0].startswith(f"run {name} FAIL"), heard)
+                    self.assertTrue(heard[0].endswith(watch.FRESH_NOTE), heard)
+                    self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
+                else:
+                    self.assertFalse(watch.seat_read(SEAT)["wait"].get("told"))
+                    with patch.object(harness.Harness, "result_seen", return_value=True):
+                        self._tick(back)
+                    self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
 
     # (f) the log lines read as specified
 

@@ -1800,7 +1800,8 @@ def _finish_hand_back(state, run_dir, log, session, *, live=False, offer=None):
 def hand_back(state, run_dir, log, cfg=None, busy=None, records=None):
     """Give the ending back to the live seat that launched it.  True when it was told.
 
-    An offer already queued directly can only be confirmed by its own turn.
+    An offer already queued directly can only be confirmed by its own turn while the seat holds
+    that conversation.
     Otherwise typed into the seat's composer through the confirmed send, only while its harness sits
     at its own prompt: a line typed into a turn in flight is swallowed.  Otherwise the record
     keeps `handback_pending` and the `ak watch` tick types it at the next quiet prompt, once,
@@ -1846,7 +1847,11 @@ def hand_back(state, run_dir, log, cfg=None, busy=None, records=None):
                     offered_at=typed.get("at"))
             except (OSError, config.Error):
                 return False
-            return seen is True and _finish_hand_back(state, run_dir, log, session, offer=typed)
+            if seen is True:
+                return _finish_hand_back(state, run_dir, log, session, offer=typed)
+            if not session or watch.offer_held(session, typed, cfg):
+                return False
+            typed = None        # the seat left that conversation: offer the line to its current one
         if (said.get("state") in run_record.ENDED and not said.get("handback_pending")
                 and not said.get("notification_pending") and watch.is_preexisting(said)):
             mark_delivery(run_dir, state, handed_back=time.time(),
