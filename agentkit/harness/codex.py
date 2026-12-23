@@ -219,17 +219,14 @@ def pairing_home(target):
 
 
 def conversation(record, cwd=None):
-    """Verify the thread the seat claims (`claimed`) against the first line of its rollout.
-
-    `cwd` is what the hook is handed and what this harness has no use for: the receipt names
-    the directory its thread was opened in, and nothing else establishes ownership.
-    """
+    """Verify the thread the seat claims (`claimed`) against the first line of its rollout."""
     found = claimed(record)
-    return found and proven(*found)
+    return found[0] if found and proven(*found) else None
 
 
-def proven(sid, transcript, cwd, followed=False, *, meta=...):
-    """`sid` where its rollout opens on its `session_meta` in `cwd` as a thread of the owner's.
+def proven(sid, transcript, cwd="", followed=False, *, meta=...):
+    """The directory `sid` opened in, which is `cwd` where one is given, as the `session_meta` its
+    rollout opens on says; None where that shows no thread of the owner's.
     Codex 0.167 says whose there, before the start's hook runs: `"thread_source": "user"` for
     one the owner opened, `"subagent"` for a subagent's.  A launch's first start may resume a
     thread from before that field, the owner's where its header names no subagent in `source`
@@ -241,11 +238,12 @@ def proven(sid, transcript, cwd, followed=False, *, meta=...):
                 meta = json.loads(fh.readline())
         header = meta["payload"] if meta.get("type") == "session_meta" else {}
         source = header.get("source")
-        if (header.get("id") == sid and header.get("cwd") == cwd
+        where = header.get("cwd")
+        if (header.get("id") == sid and isinstance(where, str) and cwd in ("", where)
                 and (header.get("thread_source") == "user"
                      or not followed and "thread_source" not in header
                      and not (isinstance(source, dict) and "subagent" in source))):
-            return sid
+            return where
     except OSError as exc:
         unread(exc)
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -266,11 +264,12 @@ def claimed(record, receipt=None):
     it names the rollout, else as the launch receipt names them where the receipt and the record
     agree on them, None where they do not: what `conversation` proves by the rollout's first
     line.  The receipt names only its launch's first start (`capture`), and a seat may have
-    followed another since (`follow`) and been reopened in that one (`prepare`)."""
+    followed another since (`follow`) and been reopened in that one (`prepare`), which opened in
+    any directory (""): a seat reopened in another folder opens its next thread there."""
     if receipt is None:
         receipt = read(record)
     if path := saved_transcript(record):
-        return record.get("conversation"), path, receipt.get("cwd")
+        return (record.get("conversation"), path, "") if receipt else None
     return _first_start(record, receipt)
 
 
@@ -1002,7 +1001,7 @@ def prepare(name, cwd, owned):
     record = config.session_records().get(name, {})
     previous = read(record)
     found = claimed(record, previous) if owned and previous.get("cwd") else None
-    held = found and proven(*found) == owned
+    held = found and found[0] == owned and proven(*found)
     reopened = _left_thread([record], cwd, owned) if owned and not held else None
     if owned and not (held or reopened):
         raise config.Error("Codex ownership changed before launch; reopen the seat to start fresh")
@@ -1022,7 +1021,7 @@ def prepare(name, cwd, owned):
         # the previous receipt intact until `orch.launch` retires it once the new pane starts
         # (`tests/test_refused_respawn_keeps_receipt.py`), and the saved transcript on the record
         # keeps ownership, history and accounting intact while waiting.
-        receipt = {"launch": token, "cwd": found[2] if held else str(Path(cwd).resolve()),
+        receipt = {"launch": token, "cwd": held or str(Path(cwd).resolve()),
                    "expected": owned, "remote": previous.get("remote") or uuid.uuid4().hex}
         if held and previous.get("home"):
             receipt["home"] = previous["home"]
@@ -1176,14 +1175,14 @@ def native(words):
 
 
 def own(record, thread):
-    """That thread's rollout in the seat's own store, where it opens as the owner's in the launch's
+    """That thread's rollout in the seat's own store, where it opens as the owner's in any
     directory (`proven`), or None: what a hook's payload names is only where Codex says it wrote,
     and a rollout of another seat's or another login's is none of this seat's."""
     receipt = read(record)
     paths = (seat_conversations(receipt["remote"]).rglob(f"rollout-*{thread}.jsonl")
              if isinstance(receipt.get("remote"), str) else ())
     return next((path for path in paths
-                 if proven(thread, path, receipt.get("cwd"), followed=True)), None)
+                 if proven(thread, path, followed=True)), None)
 
 
 def _remaining(deadline, timeout=None):
