@@ -164,8 +164,9 @@ sys.exit(1)
         for role in ("executor", "fixer"):
             with self.subTest(role=role):
                 text = worker.PREAMBLES[role].format(workspace=self.root)
-                self.assertIn('Use `ak hand-in blocked "<why>"` only for a task that cannot be done '
-                              "as written or a question only its author can answer", text)
+                self.assertIn('Use `ak hand-in blocked "<why>"` only for an impossible task or a question '
+                              "only its author can answer, because no check can tell. A file it rules out "
+                              "is neither: change it, saying so.", text)
 
     def test_pass_drops_unproven_follow_ups_into_notes(self):
         self.reviews(PASS_FOLLOWUPS)

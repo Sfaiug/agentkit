@@ -23,11 +23,13 @@ ONE_PASS = ("[worker judgement] Report every finding you can establish in this o
 # the run there, and the orchestrator that wrote the task gets the sentence back instead of a
 # reviewer's verdict on work nobody could do.  A question goes the same way, as the summary
 # reaches nobody who answers it.
+# A file its words rule out is no such defect: of 20 tasks handed back over one and merged later
+# (1-23 Dec 2026), 15 were relaunched to change that very file.  A `files:` line still holds.
 BLOCKED = ("[checked by ak: tests/test_executor_text_ignored.py] ak sends a turn ending without "
            "`ak hand-in done` straight to checks and review.\n"
-           '[worker judgement] Use `ak hand-in blocked "<why>"` only for a task that cannot be done as '
-           "written or a question only its author can answer, because no check tells a defective "
-           "task from a hard one.")
+           '[worker judgement] Use `ak hand-in blocked "<why>"` only for an impossible task or a '
+           "question only its author can answer, because no check can tell. A file it rules out is "
+           "neither: change it, saying so.")
 # The reviewer supplies evidence; the loop weighs it outside the reviewer's editable copy.
 GATE = ("[worker judgement] Hand in a **blocking** finding only for what a command can show "
         "fails: a correctness defect in the task's outcome, asked-for work missing among them, a "
