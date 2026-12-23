@@ -2032,17 +2032,27 @@ SEAT_FILES = {
 }
 
 
+def _seat_name(name):
+    name = normalize_session(name)
+    if (not isinstance(name, str) or not name or name in (".", "..")
+            or "/" in name or (os.name != "posix" and Path(name).name != name)):
+        raise Error(f"invalid {SESSION_ENV} name {name!r}")
+    return name
+
+
 def session_path(name):
     """The state file for one tmux session, whose name must stay a single path component."""
-    name = normalize_session(name)
-    if not isinstance(name, str) or not name or Path(name).name != name or name in (".", ".."):
-        raise Error(f"invalid {SESSION_ENV} name {name!r}")
-    return _self.STATE / f"session-{name}.json"
+    return _self.STATE / f"session-{_seat_name(name)}.json"
 
 
 def seat_file(kind, name):
     """The seat's file of one SEAT_FILES kind; raises Error for a name session_path refuses."""
-    return session_path(name).with_name(f"{kind}-{normalize_session(name)}.{SEAT_FILES[kind]}")
+    return _self.STATE / f"{kind}-{_seat_name(name)}.{SEAT_FILES[kind]}"
+
+
+def seat_file_str(kind, name):
+    """`seat_file` as a str, avoiding Path construction in hot loops."""
+    return os.path.join(os.fspath(_self.STATE), f"{kind}-{_seat_name(name)}.{SEAT_FILES[kind]}")
 
 
 def seat_files(kind, paths=None):
@@ -3005,6 +3015,30 @@ def read_regular(path, most=-1):
         return file.read(most)
 
 
+def read_regular_stat(path):
+    """(stat_result, bytes) of a regular file in one non-blocking open, or None where gone or
+    not regular: avoids rebuilding Paths or going through Python's buffered opener in hot loops."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        data = os.read(fd, info.st_size + 1)
+        if len(data) > info.st_size:
+            chunks = [data]
+            while chunk := os.read(fd, 65536):
+                chunks.append(chunk)
+            data = b"".join(chunks)
+        return info, data
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
 def server_alias():
     """The ssh alias of the server, which install.sh records on a client and nowhere else."""
     try:
@@ -3352,6 +3386,10 @@ def shown_manifest(harness):
         return {}
 
 
+def _manifest_stems(root):
+    return tuple(Path(name).stem for name in sorted(os.listdir(root)) if name.endswith(".toml"))
+
+
 def manifests(shown=False):
     """Every adapter manifest, as (harness, manifest), from the same places `manifest` reads,
     each as `shown_manifest` gives it where `shown`."""
@@ -3359,11 +3397,11 @@ def manifests(shown=False):
     roots = [Path(override).expanduser(), REPO / "adapters"] if override else [REPO / "adapters"]
     for root in roots:
         try:
-            paths = sorted(root.glob("*.toml"))
+            stems = parsed.read(root, _manifest_stems)
         except OSError:
             continue
-        for path in paths:
-            yield path.stem, (shown_manifest if shown else manifest)(path.stem)
+        for stem in stems:
+            yield stem, (shown_manifest if shown else manifest)(stem)
 
 
 def harness_name(harness):

@@ -3012,8 +3012,15 @@ def seat_read(name):
     parse its stat vouches for (`parsed`), as a look writes it twice and two replaces in one tick
     of the filesystem's clock can leave its stat as it was, whatever the clocks say after."""
     try:
-        data = config._read_json(config.seat_state_path(name))
+        path = config.seat_file_str("seat", name)
     except config.Error:
+        return {}
+    got = config.read_regular_stat(path)
+    if got is None:
+        return {}
+    try:
+        data = json.loads(got[1].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 

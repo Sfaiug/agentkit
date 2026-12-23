@@ -16,7 +16,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, menu, motion, terminal  # noqa: E402
+from agentkit import config, menu, motion, parsed, terminal  # noqa: E402
+
+REAL_DEPTH = terminal.colour_depth
 
 
 class NoWorkTwice(Sandbox):
@@ -56,6 +58,22 @@ class NoWorkTwice(Sandbox):
             self.assertEqual(asked.call_count, 1)
             self.draw()
             self.assertEqual(asked.call_count, 2)
+
+    def test_a_draw_checks_colour_depth_once(self):
+        with patch.object(terminal, "colour_depth", REAL_DEPTH), \
+                patch.object(terminal, "_colour_depth", return_value=24) as asked:
+            self.draw()
+            self.assertEqual(asked.call_count, 1)
+            self.draw()
+            self.assertEqual(asked.call_count, 2)
+
+    def test_a_second_draw_lists_no_adapters(self):
+        with patch.object(parsed, "FRESH", 0), \
+                patch.object(config, "_manifest_stems", wraps=config._manifest_stems) as listed:
+            self.draw()
+            self.assertEqual(listed.call_count, 1)
+            self.draw()
+            self.assertEqual(listed.call_count, 1)
 
     def test_a_draw_after_lines_have_grown_calls_grow_line_no_more(self):
         clock = motion.Clock()
