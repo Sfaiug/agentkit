@@ -11,7 +11,7 @@ from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures import akconfig
+from fixtures import akconfig, meters
 from fixtures.akbin import REAL_TMUX
 from test_key_apply_to_all_lists_its_sessions import PAGE, PAGE_KEYS, Sessions
 from test_key_defaults_apply_to_all import MODELS, key_line, lines
@@ -21,6 +21,12 @@ ONLY_FABLE = "Choose sessions  2 of 3 selected · Fable 5.1 only"
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class InlineSessionSelector(Sessions):
+    def setUp(self):
+        super().setUp()
+        state = self.home.path / ".agentkit/state"
+        state.mkdir(parents=True, exist_ok=True)
+        meters.read(state, ("anthropic", "openai"))
+
     def unwritten(self):
         self.assertEqual(self.config.read_text(), self.given)
         self.assertEqual(self.records(), self.before)
