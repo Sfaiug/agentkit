@@ -91,8 +91,9 @@ class SubscriptionActs(Sandbox):
         for refused, said, held, offered in (
                 (3600, "1 reset in hand", "1", ["spend", "remove"]),
                 (usage.PROBE_TRUSTED_FOR + 1, "", "-", ["remove"])):
+            since = time.time() - refused
             claude = {"meters": [WEEK], "resets": 1, "probe_error": "HTTP 429",
-                      "stale_since": time.time() - refused}
+                      "stale_since": since, "resets_stale_since": since}
             with self.subTest(refused=refused):
                 self.assertEqual(menu.in_hand(claude), said)
                 self.assertEqual([act for act, _ in menu.subscription_acts(
