@@ -2294,7 +2294,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     """The menu at rest, and (page, pages) as drawn.
 
     The frame is the header (`agentkit` at the left, the clock at the right),
-    one dim rule the width of the layout, then the usage grid, always, and the key line,
+    one dim rule the width of the layout, then the usage grid (`grid_rows`) and the key line,
     always last. Release news sits above the projects and their seats, the needing ones first.
     Where a seat that needs the owner is on another page, the arrow that turns
     to it is amber (`page_mark`).
@@ -3644,10 +3644,11 @@ def reading(cfg, name, prov, now):
         live = [] if hidden else [m for m in raw if not (isinstance(m, dict) and m.get("retained"))]
         weekly = [m for m in live
                   if not isinstance(m, dict) or m.get("window_secs") != usage.SESSION_SECS]
-        # A window that has rolled over since counts too, read as of time 0 or, once off the cache,
-        # by the error noted for it: else a cell would go at each weekly reset till the next reading.
-        read = bool(credits or usage.legible({"meters": live}, 0)
-                    or not hidden and unread(prov, [], [], now) == "window reset")
+        # A window that has rolled over since counts too, read as of time 0.  Once off the cache its
+        # trace is the error noted for it or a window `retained` beside it, which only an answer
+        # with windows leaves: else a cell would go at each reset till the next reading.
+        read = bool(credits or not hidden and (usage.legible(prov, 0) or unread(prov, [], [], now)
+                                               == "window reset"))
         if (not weekly and view.get("logged_in") is not False and raw_weekly
                 and all(isinstance(m, dict) and usage._past(m, now) for m in raw_weekly)):
             weekly = raw_weekly

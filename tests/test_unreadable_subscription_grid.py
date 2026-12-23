@@ -80,6 +80,11 @@ class UnreadableSubscriptionGrid(Sandbox):
             self.assertRegex(terminal.ANSI.sub("", self.draw()), r"ChatGPT +— ")
             self.cache({"openai": {**held, "probe_error": "HTTP 429", "probe_failed_at": NOW + 60}})
             self.assertNotIn("ChatGPT", self.draw())
+            # a spent 5-hour window, gone at its reset from beside the week it did not measure
+            spent = usage._kept({**openai, "meters": week(40)["meters"]}, {"meters": [
+                {**session, "used": 100, "resets_at": NOW + 60}], "fetched_at": NOW}, NOW)
+            self.cache({"openai": usage._without_past(spent, NOW + 61, "the cache")})
+            self.assertRegex(terminal.ANSI.sub("", self.draw()), r"ChatGPT +— ")
 
     def test_none_left_has_no_grid_and_no_gap(self):
         self.cache({"anthropic": {"accounts": {"default": {}, "second": {}, "third": {}}},
