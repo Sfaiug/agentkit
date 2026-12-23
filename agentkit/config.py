@@ -768,9 +768,8 @@ def load():
 
 
 def _stored_defaults(source, fallback=None):
-    """`source`'s [defaults] as written, less a replaced model's choices (role_choices.settled),
-    else its legacy tiers as seats take them: the first of A orchestrating for B without it, kept
-    to the models `source` itself offers (_effective).
+    """`source`'s [defaults] as written, else its legacy tiers as seats take them: the first of
+    A orchestrating for B without it, kept to the models `source` itself offers (_effective).
     Those names are the ones a save writes, so a model reinstalled later does not return.  Each
     role is resolved alone: one _effective refuses stays as written, for load and save to refuse
     until an edit replaces it, and never holds back the other's."""
@@ -785,7 +784,7 @@ def _stored_defaults(source, fallback=None):
                         defaults[key] = _effective({key: defaults[key]}, offered(source),
                                                    "[defaults]")[key]
             return defaults
-    return role_choices.settled(source, source.get("defaults", fallback))
+    return source.get("defaults", fallback)
 
 
 def _load(check_defaults=True):
@@ -984,15 +983,61 @@ def remove_model(cfg, name, *others):
     return cfg
 
 
-def short_name(cfg, label):
+REMOVED_MODELS = "removed_models"
+
+
+def _valid_model_name(name):
+    return (isinstance(name, str) and "/" not in name and "\0" not in name
+            and not RETRY_OR_ATTEMPT.search(name))
+
+
+def model_identity(entry):
+    """[login, harness, id] for a [models.*] entry, or None where it names none."""
+    if (isinstance(entry, dict) and isinstance(entry.get("provider"), str)
+            and isinstance(entry.get("harness"), str) and isinstance(entry.get("model"), str)):
+        return [entry["provider"], entry["harness"], model_id(entry) or ""]
+    return None
+
+
+def _removed_models(cfg):
+    """Remembered {name: [login, harness, id]} from `cfg`, seeded by legacy [defaults.removed_choices]."""
+    if not isinstance(cfg, dict):
+        return {}
+    defaults = cfg.get("defaults")
+    legacy = defaults.get("removed_choices") if isinstance(defaults, dict) else None
+    held = cfg.get(REMOVED_MODELS)
+    return {**(legacy if isinstance(legacy, dict) else {}),
+            **(held if isinstance(held, dict) else {})}
+
+
+def remembered_providers(cfg, harness, model):
+    """Configured logins that ran `(harness, model)` before it was removed, in order."""
+    wanted = [harness, model_id({"model": model}) or ""]
+    providers = cfg.get("providers") if isinstance(cfg, dict) else None
+    if not isinstance(providers, dict):
+        return []
+    return list(dict.fromkeys(
+        was[0] for was in _removed_models(cfg).values()
+        if isinstance(was, list) and len(was) == 3 and was[1:] == wanted
+        and isinstance(was[0], str) and isinstance(providers.get(was[0]), dict)))
+
+
+def short_name(cfg, label, entry=None):
     """`sol` for `6.1 Sol`, `grok-fast` for `Grok 4.7 Fast`: a label's words without their
     versions and those no name may hold (RETRY_OR_ATTEMPT), then `-2`, `-3` and on until it
-    names no model the config has."""
+    names no model the config has or remembers for another model.  A remembered name stays its
+    own model's (`entry`) and returns to it."""
+    removed = _removed_models(cfg)
+    identity = model_identity(entry)
+    if identity is not None:
+        for name, was in removed.items():
+            if was == identity and name not in cfg["models"] and _valid_model_name(name):
+                return name
     words = [word for word in re.findall(r"[a-z0-9]+", label.lower().replace("'", ""))
              if not any(char.isdigit() for char in word) and not RETRY_OR_ATTEMPT.search(word)]
     base = "-".join(dict.fromkeys(words)) or "model"
     name, number = base, 1
-    while name in cfg["models"]:
+    while name in cfg["models"] or name in removed:
         number += 1
         name = f"{base}-{number}"
     return name
@@ -1037,7 +1082,7 @@ def add_model(cfg, entry, label, row=None):
         now = load()
         name = next(iter(running(now, entry["harness"], entry["model"])), None)
         if name is None:
-            name = short_name(now, label)
+            name = short_name(now, label, entry)
             now["models"][name] = entry
             if row:
                 take_in(now, entry, row)
@@ -1584,7 +1629,7 @@ def save(cfg, defaults=None):
     """
     cfg.pop("turns_on_machines", None)      # the switch each machine's marks replaced (#2471)
     _work_in(cfg)
-    path = HOME / CONFIG_NAME
+    given, path = cfg, HOME / CONFIG_NAME
     ensure_dirs()       # the lock is the directory's
     with _config_lock():
         try:
@@ -1601,7 +1646,6 @@ def save(cfg, defaults=None):
         if defaults is None:
             defaults = cfg.get("defaults") if held is None else held
         elif isinstance(defaults, dict):
-            defaults = role_choices.settled(before or {}, defaults)     # as read before a name was taken
             choices_only = defaults.keys() == {field}
             if choices_only:
                 explicit = defaults[field]
@@ -1627,13 +1671,13 @@ def save(cfg, defaults=None):
                     raise Error(f"[defaults].{field} must be a table of roles")
                 defaults = {**defaults, field: {**stored, **edits}}
             defaults = {**base, **defaults}
+        source = before
+        if source is None and home is not None:
+            # A save may be repairing an unrelated setting that load() refuses.
+            with suppress(Error):
+                _, source = _with_models(home)
         if isinstance(defaults, dict):
             marks = _effective(dict(defaults), offered(cfg), "[defaults]")
-            source = before
-            if source is None and home is not None and role_choices.has_choices(defaults):
-                # A save may be repairing an unrelated setting that load() refuses.
-                with suppress(Error):
-                    _, source = _with_models(home)
             shown = None    # as load() gave them: each effort their marks showed was accepted
             if before:
                 with suppress(Error):
@@ -1643,13 +1687,38 @@ def save(cfg, defaults=None):
                                             prior_cfg=source, explicit=explicit)
         if mend:
             defaults = passed_over(defaults, cfg)
-        text = dump(rename_policy(cfg if defaults is None else {**cfg, "defaults": defaults}))
-        for name in session_records() if before else ():
-            keep_efforts(before, name)
+        prev_models = (model_entries(source)
+                       if isinstance(source, dict) and isinstance(source.get("models"), dict) else {})
+        curr_models = model_entries(cfg) if isinstance(cfg.get("models"), dict) else {}
+        removed = {**_removed_models(cfg), **_removed_models(home if home is not None else source)}
+        for name, entry in prev_models.items():
+            if name not in curr_models:
+                removed[name] = model_identity(entry) or []
+        for name in curr_models:
+            removed.pop(name, None)
+        if isinstance(defaults, dict) and "removed_choices" in defaults:
+            defaults = {key: value for key, value in defaults.items() if key != "removed_choices"}
+        saved = cfg if defaults is None else {**cfg, "defaults": defaults}
+        if removed:
+            saved = {**saved, REMOVED_MODELS: removed}
+        elif REMOVED_MODELS in saved:
+            saved = {key: value for key, value in saved.items() if key != REMOVED_MODELS}
+        text = dump(rename_policy(saved))
+        if before and any(
+            efforts_of(entry) != efforts_of(curr_models[name])
+            for name, entry in model_entries(before).items() if name in curr_models
+        ):
+            for name in session_records():
+                keep_efforts(before, name)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(text)
         os.chmod(tmp, 0o600)
         tmp.replace(path)
+        if cfg is given:
+            if removed:
+                given[REMOVED_MODELS] = dict(removed)
+            else:
+                given.pop(REMOVED_MODELS, None)
 
 
 def model(cfg, name):
