@@ -2706,11 +2706,11 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
     if not selection:
         raise config.Error(f"{config.session_path(name)} does not say which model held {name!r}")
     orchestrator, moves = model or selection["orchestrator"], False
-    if orchestrator not in cfg["models"]:
+    if orchestrator not in (listed := [*cfg["models"]]):
         # Its model left the list (the owner, 23 Dec 2026: "I don't want to use Fabel anymore"):
         # it goes on, with its past, on the main it stood in for, else on the one new seats take.
         main = selection.get("back_to")
-        orchestrator = main if main in cfg["models"] else cfg["defaults"]["orchestrator"]
+        orchestrator = main if main in listed else cfg["defaults"]["orchestrator"]
         home, moves = True, config.model(cfg, orchestrator)["harness"] != seat_harness(record, cfg)
     if hand_over and not (detached or dry_run):
         if not moves:
