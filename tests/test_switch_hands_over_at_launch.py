@@ -203,6 +203,18 @@ class HandsOver(SeatMove):
         self.assertFalse(self.handed.exists())
         self.assertNotIn(str(self.handed), self.rulebook())
 
+    def test_a_seat_whose_claude_transcript_is_not_a_file_still_moves(self):
+        record = self.record()
+        claude.transcript_path(record, OWN).mkdir(parents=True)
+        with harness.one_read():
+            self.assertEqual(claude.said(record, str(self.root), OWN), [])
+            with self.assertRaises(IsADirectoryError):
+                claude.user_messages(record, str(self.root), OWN)
+        with patch.object(Harness, "said", new=SAID):
+            self.assertEqual(self.move("astra"), "")
+        self.assertEqual(self.record()["orchestrator"], "astra")
+        self.assertFalse(self.handed.exists())
+
     def test_moved_mid_turn_it_reads_what_was_done_while_its_handover_was_written(self):
         config.record_hook_fact(SEAT, {"session": SEAT, "event": "UserPromptSubmit",
                                        "at": time.time(), "kind": "", "text": ""})

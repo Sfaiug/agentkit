@@ -327,7 +327,9 @@ HOLDING = (b'"user"', b'"assistant"', b'"queued_command"', b'"queue-operation"')
 def said(record, cwd, conversation):
     names = read_by(record, cwd, conversation)
     # a conversation nobody typed into has no file yet: it said nothing
-    return _read(names)[0] if names else None
+    if not names:
+        return None
+    return _read(names)[0] if any(Path(name).is_file() for name in names) else []
 
 
 def compacted(record, cwd, conversation):
