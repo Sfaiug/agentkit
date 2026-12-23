@@ -5166,19 +5166,14 @@ class RoleRefusal(str):
 
 def role_note(cfg, stuck, providers):
     """Concise display-name refusal for `stuck` `[(model, "build"|"review")]`, or ""."""
-    active, barred, reasons = [], [], []
+    active, reasons = [], []
     try:
         for name, role in stuck:
             entry = config.model(cfg, name)
             harness = entry["harness"]
             display = terminal.plain(config.harness_name(harness)) or terminal.plain(harness)
             if role == "review" and staffing.barred_reviewer(cfg, name):
-                if config.workspace_rules(harness) is None:
-                    reason = ("harness", display, "'s manifest has a malformed workspace entry")
-                else:
-                    if display not in barred:
-                        barred.append(display)
-                    reason = ("barred",)
+                reason = ("harness", display, "'s manifest has a malformed workspace entry")
             elif role == "review" and not staffing.known(cfg, name):
                 reason = ("text", "its config.toml key is empty")
             elif (unready := usage.unready(cfg, name, providers)):
@@ -5205,11 +5200,7 @@ def role_note(cfg, stuck, providers):
         trim = lambda text: terminal.cut(text, cap) if cap is not None else text
         whys = []
         for reason in reasons:
-            if reason[0] == "barred":
-                first = trim(barred[0])
-                whys.append(f"{first} loads branch rules" if len(barred) == 1
-                            else f"{first} and {len(barred) - 1} more load branch rules")
-            elif reason[0] == "harness":
+            if reason[0] == "harness":
                 whys.append(f"{trim(reason[1])}{reason[2]}")
             else:
                 whys.append(reason[1])

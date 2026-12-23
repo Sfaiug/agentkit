@@ -52,16 +52,16 @@ def under_version(screen):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class ContinueWith(unittest.TestCase):
-    def opened(self, workers, reviewers, barred=False):
+    def opened(self, workers, reviewers, workspace=None):
         """New seats' `c`, Fable orchestrating."""
         self.home = Home()
         self.addCleanup(self.home.close)
         fakes = fakeadapter.install(self.home, claude="pass", codex="pass")
-        if barred:      # codex loads the branch's own AGENTS.md: Astra never reviews
+        if workspace:       # what codex's manifest says it loads of a checkout
             manifest = fakes["codex"].manifest
             manifest.write_text(manifest.read_text().replace(
-                "[instructions]\n", '[instructions]\nworkspace = ["AGENTS.md"]\n', 1))
-            self.barred_name = tomllib.loads(manifest.read_text())["name"]
+                "[instructions]\n", f"[instructions]\nworkspace = {workspace}\n", 1))
+            self.harness_name = tomllib.loads(manifest.read_text())["name"]
         akconfig.write(self.home, MODELS, workers=workers, reviewers=reviewers)
         self.term = Terminal(self.home, size=(100, 30), env={"NO_COLOR": "1"})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
@@ -95,17 +95,23 @@ class ContinueWith(unittest.TestCase):
         self.assertEqual(self.defaults()["workers"], ["fable"])
 
     def test_w_takes_a_main_builder_off_as_space_does_into_the_list(self):
-        # Astra is barred: with Opus not reviewing, no reviewer is left that may
-        self.opened(["fable", "opus"], ["astra", "opus"], barred=True)
+        # Astra's entry is malformed: with Opus not reviewing, no reviewer is left that may
+        self.opened(["fable", "opus"], ["astra", "opus"], workspace='"AGENTS.md"')
         self.term.keys("Down", "Right", "w")        # Opus 5.5's builds mark, one of two
         self.term.wait(lambda screen: row(screen, "Opus 5.5")[1:2] == ["[▒]"])
         self.saved(lambda defaults: defaults.get("continue_with") == {"workers": ["opus"]})
         self.assertEqual(self.defaults()["workers"], ["fable"])
         given = (self.home.path / ".agentkit/config.toml").read_bytes()
         self.term.keys("Right", "Right", "w")       # its reviews mark: refused as Space is
-        refused = f"6 Astra cannot review: {self.barred_name} loads branch rules"
+        refused = f"6 Astra cannot review: {self.harness_name}'s manifest has a malformed workspace entry"
         self.term.wait(lambda screen: refused in screen and "[■]" in row(screen, "Opus 5.5"))
         self.assertEqual((self.home.path / ".agentkit/config.toml").read_bytes(), given)
+
+    def test_w_marks_a_reviewer_whose_harness_loads_the_checkouts_own_files(self):
+        self.opened(["fable"], ["fable"], workspace='["AGENTS.md"]')
+        self.term.keys("Down", "Down", "Right", "Right", "w")       # 6 Astra's reviews cell
+        self.term.wait(lambda screen: "[▒]" in row(screen, "6 Astra")[2:])
+        self.saved(lambda defaults: defaults.get("continue_with") == {"reviewers": ["astra"]})
 
     def test_w_on_the_main_orchestrator_changes_nothing(self):
         self.opened(["fable"], ["astra"])
