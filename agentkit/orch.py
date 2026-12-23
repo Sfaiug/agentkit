@@ -60,7 +60,8 @@ from pathlib import Path
 
 from . import aside_editor, command_help, config, gitcall, guard, history, host, live_sync, look, open_runs, owner, plan, retention, role_choices, staffing, suite_times, terminal, transitions, update, usage, versions
 from . import record as run_record
-from .harness import LAUNCH_KEYS, LAUNCHER, claims, entries, input_receipt, load as harness_plugin, unread
+from .harness import (
+    LAUNCH_KEYS, LAUNCHER, claims, entries, input_receipt, load as harness_plugin, one_read, unread)
 
 # tmux refuses a client message past 16 KiB, its header included ("command too long"): the most
 # one call's words may hold, with room left for that header
@@ -5913,11 +5914,12 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             def calls(after):
                 read[:] = after, plugin.calls(record, record.get("cwd"), owned, after)
                 return read[1]
-            said = (plugin.said(record, record.get("cwd"), owned)
-                    if owned and (not kept or still and cut) else None)
-            parts = None if kept else handover(
-                name, record, old_model, plugin, owned, said, calls if line and owned else None,
-                (new_harness, again) if resumed else None)
+            with one_read():
+                said = (plugin.said(record, record.get("cwd"), owned)
+                        if owned and (not kept or still and cut) else None)
+                parts = None if kept else handover(
+                    name, record, old_model, plugin, owned, said, calls if line and owned else None,
+                    (new_harness, again) if resumed else None)
             given = "".join(parts or ())
             if given:
                 replace_file(handed, (before or b"") + given.encode())
