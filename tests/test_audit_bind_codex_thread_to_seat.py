@@ -406,7 +406,6 @@ assert sys.argv[1:3] == ["-L", "agentkit-test"], sys.argv
                 receipt = codex_plugin.prepare(name, self.cwd, None)
                 store = codex_plugin.seat_conversations(json.loads(receipt.read_text())["remote"])
                 store.mkdir(parents=True)
-
                 def hook(thread, opened, **said):
                     path = store / f"rollout-{thread}.jsonl"
                     path.write_text(json.dumps({"type": "session_meta", "payload": {

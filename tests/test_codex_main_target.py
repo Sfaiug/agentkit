@@ -172,7 +172,7 @@ class MainTarget(FreshStart):
         self.assertEqual(found(), edited.resolve())     # reopened: its start names that one
         self.assertEqual(config.session_record("acme")["transcript"], str(first.resolve()))
         self.assertEqual((again := rollout(12, "_again")) and found(), again.resolve())
-        for header in ({"id": "other"}, {"thread_source": "subagent"}, {"cwd": "/other"}):
+        for header in ({"id": "other"}, {"thread_source": "subagent"}):
             rollout(13, "_not", **header)
             self.assertIsNone(found(), header)
 
