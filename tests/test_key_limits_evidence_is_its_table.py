@@ -69,7 +69,7 @@ LIMITS = {
          "3           1  100% 21–100            100%     1.0 h      0.5 h      0.2 h    1.0 h      -  over"]),
     "rescope_findings": (
         "Rescoping threshold", 6,
-        "The blocking findings in one review that end a task, to be split or re-scoped.",
+        "The blocking findings in one review that send a change back to be split or re-scoped.",
         "Time and usage per merged task, by first-review issues",
         "Off: no stop for rescoping.",
         ["issues  tasks       merged  in first run  building  reviewing  own tests  waiting  usage",
