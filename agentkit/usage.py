@@ -1889,13 +1889,20 @@ def _split_week(cfg, provider, prov):
     return {"all_used": week["used"], "gap": gap, "scoped": scoped, "week": week}
 
 
+def caps(cfg, name, meter):
+    """Whether `meter`'s `scope` names that model: each word of it is a word of the model's id or
+    of the name every screen shows it by (`Fable` names `acme-fable-5-2`)."""
+    own = f"{cfg['models'][name].get('model')} {config.model_name(cfg, name)}"
+    own, scope = (set(re.findall(r"[^\W_]+", str(text).lower())) for text in (own, meter["scope"]))
+    return scope <= own
+
+
 def _gating_meters(cfg, name, providers, now=None):
     """The meters that actually constrain this model.
 
     Never a cap that is another model's: `weekly_scoped` is Fable's, so it must not gate Opus
     -- otherwise the orchestrator fallback from Fable to Opus could never fire.  A cap is the
-    model's its provider names in its `scope`, each word of which is a word of that model's id
-    or of the name every screen shows it by (`Fable` names `acme-fable-5-2`); without a
+    model's its provider names in its `scope` (`caps`); without a
     `scope`, the model's whose `meter` claims it.  Of the rest, a model naming a `meter` is
     gated by that one, the shared weekly_all and the 5h session window, which every model of
     the subscription runs inside; any other model by all of them.  Read where `_read` reads it.
@@ -1907,13 +1914,8 @@ def _gating_meters(cfg, name, providers, now=None):
     """
     providers = _read(cfg, name, providers)
     entry = config.model(cfg, name)
-
-    def words(text):
-        return set(re.findall(r"[^\W_]+", str(text).lower()))
-
-    own = words(entry["model"]) | words(config.model_name(cfg, name))
     every = providers.get(entry["provider"], {}).get("meters", [])
-    meters = [m for m in every if not m.get("scope") or words(m["scope"]) <= own]
+    meters = [m for m in every if not m.get("scope") or caps(cfg, name, m)]
     week = _holding_week(meters, now)
     meters = [_leaving(m, [cap for cap in every if cap not in meters], now) if m is week else m
               for m in meters]
