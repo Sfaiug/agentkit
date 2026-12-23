@@ -6489,6 +6489,13 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
                 return False
         # an Enter not the caller's took it, or it was lost: typed again, as a first pass types it
     if not switch and usage_out(session["name"]):
+        # a line owed is something to go on with: the seat moves to a model that has usage for
+        # it (`restart_elsewhere`), as for a turn cut off
+        with seat_lock(session["name"]):
+            live = seat_read(session["name"])
+            if live.get("usage_wait"):
+                _seat_put(session["name"], live,
+                          {"usage_wait": {**live["usage_wait"], "continue": True}})
         return False
     refusal = too_long(text)
     if refusal:     # its builder's fault: a folded line reads as the owner's paste
@@ -6528,9 +6535,11 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
 
 def usage_out(name):
     """Whether a turn begun in that seat now would be refused: its usage is out until a moment yet to
-    come.  A line for it waits, and goes with the prompt that starts it again (`handback.riding`)."""
-    until = _stamp((seat_read(name).get("usage_wait") or {}).get("until"))
-    return until is not None and until > time.time()
+    come, not one `seat_account` guessed, which it guesses anew as each passes.  A line for it
+    waits, and goes with the prompt that starts it again (`handback.riding`)."""
+    waiting = seat_read(name).get("usage_wait") or {}
+    until = _stamp(waiting.get("until"))
+    return until is not None and until > time.time() and not waiting.get("guessed")
 
 
 def untyped(session, cfg=None):
@@ -7736,13 +7745,15 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             if ends:
                 resets.append(max(ends))
         until = min(resets) if resets else (waiting or {}).get("until", 0)
+        guessed = not resets and (waiting or {}).get("guessed", False)
         if usage._timestamp(until) is None or until <= now or (when := usage._format_clock(until)) is None:
-            until = now + usage.DRY_FOR
+            until, guessed = now + usage.DRY_FOR, True
             when = time.strftime("%Y-%m-%d %H:%M", time.localtime(until))
         reason = f"{provider} out of usage until {when}"
         if not waiting:
             log(f"{name}: {reason}")
-        seat_write(name, usage_wait={**wait, "reason": reason, "until": until})
+        seat_write(name, usage_wait={**wait, "reason": reason, "until": until,
+                                     **({"guessed": True} if guessed else {})})
         # Said here, under every look above, as a restart elsewhere respawns the pane: its own
         # conversation (a handover reads it), a turn to go on and none the owner began since,
         # no text outside the handover and no question of its own open (the restart would answer it).
