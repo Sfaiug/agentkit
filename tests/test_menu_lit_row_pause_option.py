@@ -12,6 +12,19 @@ from agentkit import watch
 watch.start_tick = lambda: print("<tick>", flush=True)
 """)
 
+# Each seat's word is what its last look recorded, and a pass over every seat is going for long.
+LOOKS = CHILD.replace("menu.TICK =", """from agentkit import watch
+def seat_row_state(cfg, session, look=True, **facts):
+    name = session["name"]
+    while look and name == "seat-01":
+        time.sleep(60)
+    if look:
+        watch.seat_write(name, word="paused" if config.paused(name) else "working")
+    return {"word": watch.seat_read(name).get("word", "working"), "reason": "", "unsent": None,
+            "since": None}
+menu.seat_row_state = seat_row_state
+menu.TICK =""", 1)
+
 
 class PauseOption(LitRow):
     def test_a_press_pauses_and_the_next_plays_and_starts_a_tick(self):
@@ -28,6 +41,15 @@ class PauseOption(LitRow):
         self.assertNotIn("seat_paused", self.record("seat-02"))
         self.menu.saw("<tick>")
         self.assertNotIn("<opened", self.menu.text())
+
+    def test_the_row_says_its_new_word_while_a_pass_over_every_seat_is_going(self):
+        with patch.object(pty, "CHILD", LOOKS):
+            self.open()
+        self.menu.send(pty.DOWN + RIGHT)
+        for word in ("▌▌ paused", "● working"):
+            page = len(self.menu.text())
+            self.menu.send(b" ")
+            self.lit("seat-02", word, "␣ mark", after=page)
 
 
 if __name__ == "__main__":

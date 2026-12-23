@@ -564,6 +564,16 @@ class Live:
                 if info["name"] == name:
                     info.update(said)
 
+    def decide(self, name):
+        """Look at seat `name` alone, off the draw, and have the word that records read: a pass over
+        every seat takes seconds on a busy host, and one going may be past this one already."""
+        def run():
+            with suppress(StopIteration, config.Error, OSError, ValueError, TypeError, KeyError):
+                seat_row_state(self.cfg, next(seat for seat in self.last[0] if seat["name"] == name),
+                               records=self.read_from and self.read_from[1])
+            self.ask()
+        threading.Thread(target=run, daemon=True).start()
+
     def meet(self, look=False):
         """Start a pass over what the last read read with `look`, or for a seat it listed that no
         pass has looked at."""
@@ -9068,6 +9078,8 @@ def mark_seat(live, shown, option):
         live.put(shown["cursor"], seat_options.press(shown["offers"], option))
     except (config.Error, OSError) as exc:
         return f"{option}: {exc}"
+    if option == "pause":
+        live.decide(shown["cursor"])      # its word follows
     blink([(row, first, last) for row, (_, cells, *_) in shown["spots"].items()
            for first, last, cell, *_ in cells if cell == option])
 
