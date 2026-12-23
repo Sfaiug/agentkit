@@ -149,6 +149,15 @@ class GcTmp(Sandbox):
             for path in paths:
                 shutil.rmtree(path, ignore_errors=True)
 
+    def test_a_reader_that_left_stops_no_pass(self):
+        paths = [self.entry(name) for name in ("one", "two")]
+        self.now += 3 * DAY
+        read, write = os.pipe()
+        os.close(read)
+        with io.TextIOWrapper(os.fdopen(write, "wb", 0), write_through=True) as left, redirect_stdout(left):
+            self.assertEqual(gc.cmd_gc([]), 0)
+        self.assertEqual([path.exists() for path in paths], [False, False])
+
     def test_open_files_and_working_directories_stay(self):
         held = self.entry("held")
         nested = self.entry("nested (deleted)")

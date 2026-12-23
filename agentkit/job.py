@@ -119,7 +119,7 @@ def job_claim(job_dir, current, seen):
 def job_logger(job_dir):
     def log(message):
         line = gitcall.shown(f"{datetime.now():%H:%M:%S} {message}")
-        gitcall.tell(line)
+        gitcall.tell(line, flush=True)
         if not gitcall.log_is_stdout(Path(job_dir)):
             with (Path(job_dir) / "log.txt").open("a") as fh:
                 fh.write(line + "\n")

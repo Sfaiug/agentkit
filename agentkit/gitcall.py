@@ -1742,7 +1742,7 @@ def run_streams(run_dir):
 
 def discarded(stream):
     """`stream`, where it is /dev/null, escapes what its encoding cannot hold: nobody reads it, so
-    nothing printed there may end the run.  A closed reader leaves stdout there (`say`) for every
+    nothing printed there may end the run.  A closed reader leaves stdout there (`tell`) for every
     ak the run enters again.  A stream someone reads keeps its encoding and handler, so a reader
     gets what was printed or a failure, never a path that names no file."""
     with suppress(AttributeError, OSError, ValueError):     # none, or no descriptor
@@ -1756,26 +1756,27 @@ def shown(text):
     return re.sub("[\udc80-\udcff]", lambda byte: f"\\x{ord(byte[0]) - 0xDC00:02x}", text)
 
 
-def tell(line):
-    """Print `line`, spelling out what a strict stream refuses: no file's name ends the process."""
+def tell(line, flush=False):
+    """Print `line`, spelling out what a strict stream refuses: neither a file's name nor a reader
+    that left ends the work told of.  It waits in the buffer unless `flush`, as `print`'s does."""
     try:
-        print(line, flush=True)
-    except UnicodeEncodeError:
-        encoding = sys.stdout.encoding
-        print(shown(line).encode(encoding, "backslashreplace").decode(encoding), flush=True)
+        try:
+            print(line, flush=flush)
+        except UnicodeEncodeError:
+            encoding = sys.stdout.encoding
+            print(shown(line).encode(encoding, "backslashreplace").decode(encoding), flush=flush)
+    except BrokenPipeError:
+        # whoever read the launch stopped reading (`| head`): that ends the reading, never
+        # the run, whose log keeps every line; later prints go nowhere
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        discarded(sys.stdout)
 
 
 def say(message):
     """One line on standard output with its time, written through before this returns: a
     file there buffers whole blocks, and a log read while its process runs must be current."""
     line = f"[{datetime.now():%H:%M:%S}] {message}"
-    try:
-        tell(line)
-    except BrokenPipeError:
-        # whoever read the launch stopped reading (`| head`): that ends the reading, never
-        # the run, whose log keeps every line; later prints go nowhere
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        discarded(sys.stdout)
+    tell(line, flush=True)
     return line
 
 
