@@ -5530,7 +5530,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                 *[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * (continues and shown),
                 *([APPLY_KEY] if fresh else []), "esc back",
                 space="mark" if here == SAFETY_PAUSE else None if not (acts and shown) else
-                "step" if column >= 3 else "main" if continues else "mark",
+                "step" if column >= 3 else "main" if continues or marks and not column else "mark",
                 enter="open" if opens(here) else "start" if born else None)
 
         keys, drawn_room = make_keys(True), terminal.layout_width()
@@ -8013,11 +8013,13 @@ class Unchanged(str):
 def cell_acts(cfg, drawn, selected, model, column, key="space", levels=None):
     """Whether `key` (`space` -- a click too -- or `w`) acts on `model`'s cell `column` on `c`:
     the orchestrator drawn or in use, or the main a tick moved its seat off (`back_to`), takes
-    neither on its mark nor `w` on its effort, and a model of one effort already at that effort
-    takes no Space or click on it (config_body, _config_matrix, flip_mark, continue_mark)."""
+    neither on its mark nor `w` on its effort, but Space on the one that seat runs makes it its
+    main; and a model of one effort already at that effort takes no Space or click on it
+    (config_body, _config_matrix, flip_mark, continue_mark)."""
     if key == "w" or column < 3:
         return bool(column % 3) or not any(
             has and model in (has.get("orchestrator"), has.get("back_to"))
+            and (key == "w" or has.get("back_to") in (None, model))
             for has in (drawn, selected))
     entry = config.at_efforts(cfg, drawn)["models"][model]
     effort_key = list(config.ROLE_EFFORTS.values())[column - 3]
@@ -8049,9 +8051,9 @@ def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=
     does, asking on `ask` (apply_held), what that could not do refusing it, and flips the marks
     as drawn (held_over): a model they use is taken out, one they do not put in, either left as
     it is if so already; on the orchestrator they draw, or the one in use now, it does nothing
-    and says nothing (cell_acts), and where it would add a main mark to a release with a newer
-    one it says so (_superseded_note).  What to say under the rows, "", or Unchanged where it
-    changed nothing."""
+    and says nothing but on a moved seat's (cell_acts), and where it would add a main mark to a
+    release with a newer one it says so (_superseded_note).  What to say under the rows, "", or
+    Unchanged where it changed nothing."""
     # A mark is made at once and never held for the close: holding one failed review four times
     # over a config, login or record changing under the page, and the owner, 21 Nov 2026, asked
     # whether to drop it: "Keep marks instant".
@@ -8418,10 +8420,11 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None):
     """Act on one of a session's marks, saving it to the session's record at once.
 
     `column` is 0 for the orchestrator and 1 for executes and 2 for reviews, as
-    `orch.role_mark` numbers them. Where the running harness takes the move in place
-    (orch.switch_lines), ask for `Switch` first. Read the page's config again on confirmation
-    and start the move afresh (switch_waited). It can still refuse or ask for `Restart` if
-    the pane ended while the card was up.
+    `orch.role_mark` numbers them. The one a moved seat runs becomes its main, saved as the
+    other marks are (roles_saved), as nothing restarts. For another, where the running harness
+    takes the move in place (orch.switch_lines), ask for `Switch` first. Read the page's config
+    again on confirmation and start the move afresh (switch_waited). It can still refuse or ask
+    for `Restart` if the pane ended while the card was up.
     An executor or reviewer mark flips at once on the current record (roles_saved). The role
     gains the model `selected` shows unmarked or loses the one it shows marked.
     Either role may be left empty, and a flip leaving no allowed pair is refused. A
@@ -8439,7 +8442,14 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None):
             cfg, refused = _check_mark(cfg, selected, model, column, after_wait=True)
             return not refused
 
-        if ask and (record := selection_of(cfg, name)):
+        record = selection_of(cfg, name)
+        if record and record.get("back_to") and record["orchestrator"] == model:
+            # The owner, 22 Dec 2026, of a seat a tick moved: "don't make them continue with" its
+            # old main, "Just switch fully": its pick of the model it runs keeps it there
+            return roles_saved(cfg, name, selected, lambda record, now: ({
+                key: value for key, value in record.items()
+                if key != "back_to" or record["orchestrator"] != model}, ""))
+        if ask and record:
             name = config.resolve_session(name)
             shown = config.model_at(cfg, record, model, "orchestrator")
 
