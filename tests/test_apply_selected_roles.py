@@ -18,10 +18,14 @@ FABLE = {"workers": ["opus"], "reviewers": ["opus"], "efforts": {"fable": {"effo
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class ApplySelectedRoles(Sessions):
     def raw(self):
-        return {n: (self.home.path / f".agentkit/state/session-{n}.json").read_bytes() for n in self.seats}
+        return {n: json.dumps({k: v for k, v in json.loads(
+            (self.home.path / f".agentkit/state/session-{n}.json").read_text()).items()
+            if k != "seen"}, sort_keys=True).encode() for n in self.seats}
 
     def enter(self):
         self.term.keys("Enter")
+        self.term.wait("updated")
+        self.term.keys("Escape", "Escape")
         self.term.wait(BACK)
         return {n: json.loads(b) for n, b in self.raw().items()}
 

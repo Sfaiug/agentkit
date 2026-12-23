@@ -51,16 +51,23 @@ def blocks(screen):
     return "\n".join(lines(screen)).strip("\n").split("\n\n")
 
 
-def matrix(screen):
-    """The matrix's rows, from their headings to the note under them; the meters over
-    them read the logins meanwhile."""
+def panel_split(screen):
+    """Apply's rows up to the last session line, and the lines standing under them."""
     shown = blocks(screen)
-    return shown[next(n for n, block in enumerate(shown) if block.split()[:1] == ["orch"]):-2]
+    first = next(n for n, block in enumerate(shown) if block.split()[:1] == ["orch"])
+    tail = shown[-2].split("\n")
+    cut = max(n for n, line in enumerate(tail) if line.startswith("    ■ ")) + 1
+    return [*shown[first:-2], "\n".join(tail[:cut])], tail[cut:]
+
+
+def matrix(screen):
+    """Apply's rows, from the model headings through the session list."""
+    return panel_split(screen)[0]
 
 
 def said(screen):
-    """The note under the matrix, each line as wrapped."""
-    return blocks(screen)[-2].split("\n")
+    """The refusal under Apply's list, each line as wrapped."""
+    return panel_split(screen)[1]
 
 
 def told(*wrapped):
@@ -91,23 +98,25 @@ class AnApplySaysAReasonOnce(unittest.TestCase):
                         "sleep 86400", server=SERVER)
         self.term.wait("c config")
         self.term.keys("c")
-        before = self.term.wait(lambda screen: key_line(screen) == KEYS)
-        self.term.keys("a", "Enter")
-        return self.term.wait(lambda screen: key_line(screen) == KEYS
+        self.term.wait(lambda screen: key_line(screen) == KEYS)
+        self.term.keys("a")
+        before = self.term.wait("⏎ apply to ")
+        self.term.keys("Enter")
+        return self.term.wait(lambda screen: "⏎ apply to " in key_line(screen)
                               and "signed out" in screen), before
 
     def test_six_seats_refused_alike_are_told_once_led_by_the_names_that_fit(self):
         after, before = self.applied()
-        _, *six = said(after)
+        six = said(after)
         self.assertEqual((len(six), told(*six)), (2, f"{SIX_LED}: {SIX_WHY}"), after)
         self.assertEqual(matrix(after), matrix(before))
         self.term.resize(40, 44)
         narrow = self.term.wait(lambda screen: "─" * 41 not in screen
                                 and "acme-fix-2 and 4 more:" in screen)
-        self.assertEqual(told(*said(narrow)[1:]),
+        self.assertEqual(told(*said(narrow)),
                          f"acme-fix-1, acme-fix-2 and 4 more: {SIX_WHY}", narrow)
         self.term.resize(100, 32)
-        wide = self.term.wait(lambda screen: key_line(screen) == KEYS and SIX_LED in screen)
+        wide = self.term.wait(lambda screen: "⏎ apply to " in key_line(screen) and SIX_LED in screen)
         self.assertEqual(said(wide), said(after))
 
     def other(self):
@@ -120,8 +129,7 @@ class AnApplySaysAReasonOnce(unittest.TestCase):
     def test_a_seat_refused_in_other_words_is_told_on_a_line_of_its_own(self):
         self.other()
         after, before = self.applied()
-        version, other, *six = said(after)
-        self.assertEqual(version, "  Version ?")
+        other, *six = said(after)
         self.assertEqual(other, f"  {OTHER}: {OTHER_WHY}", after)
         self.assertEqual((len(six), told(*six)), (2, f"{SIX_LED}: {SIX_WHY}"), after)
         self.assertEqual(matrix(after), matrix(before))
@@ -129,16 +137,15 @@ class AnApplySaysAReasonOnce(unittest.TestCase):
     def test_a_shorter_terminal_keeps_every_row_and_says_how_many_more(self):
         self.other()
         after, before = self.applied()
-        self.term.resize(100, 31)       # a line too short for both reasons under the rows
+        self.term.resize(100, 27)       # a line too short for both reasons under the rows
         shorter = self.term.wait(lambda screen: "  1 more reason" in lines(screen))
-        version, other, more = said(shorter)
-        self.assertEqual(version, "  Version ?")
+        other, more = said(shorter)
         self.assertEqual(other, f"  {OTHER}: {OTHER_WHY}", shorter)
         self.assertEqual(matrix(shorter), matrix(before))
-        self.assertEqual(key_line(shorter), KEYS)
-        self.term.resize(100, 29)       # the rows leave one line: the first reason takes it
+        self.assertIn("⏎ apply to 7", key_line(shorter))
+        self.term.resize(100, 26)       # the rows leave one line: the first reason takes it
         first = [f"  {OTHER}: {OTHER_WHY}"]
-        shortest = self.term.wait(lambda screen: key_line(screen) == KEYS
+        shortest = self.term.wait(lambda screen: "⏎ apply to 7" in key_line(screen)
                                   and said(screen) == first)
         self.assertEqual(matrix(shortest), matrix(before))
 

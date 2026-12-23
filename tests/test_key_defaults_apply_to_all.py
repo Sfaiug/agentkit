@@ -85,6 +85,8 @@ class DefaultsApplyToAll(unittest.TestCase):
                   != ("fable", "xhigh") for record in self.records().values()):
             self.assertLess(time.monotonic(), deadline, "a seat never restarted on fable")
             time.sleep(0.2)
+        self.term.wait("✓ 4 sessions updated")
+        self.term.keys("Escape", "Escape")
         self.term.wait(lambda screen: key_line(screen) == KEYS)
         records = self.records()
         for record in records.values():

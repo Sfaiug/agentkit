@@ -47,6 +47,8 @@ class ApplyToAllGivesWhatNewSeatsContinueWith(Sessions):
         while self.held() != held:
             self.assertLess(time.monotonic(), deadline, f"the seats hold {self.held()}")
             time.sleep(0.2)
+        self.term.wait("updated")
+        self.term.keys("Escape", "Escape")
         self.term.wait(lambda screen: key_line(screen) == KEYS)
         self.assertEqual(self.held(), held)
 

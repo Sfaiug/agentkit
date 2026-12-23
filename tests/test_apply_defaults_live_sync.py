@@ -69,7 +69,7 @@ class ApplyLive(Sandbox):
             return act, here, None, top
 
         with patch.object(menu, "matrix_key", matrix_key), redirect_stdout(io.StringIO()):
-            said = menu.apply_defaults(self.cfg, GRID, lambda: None, roles=roles)
+            said = menu.apply_defaults(self.cfg, GRID, roles=roles)
         return drawn, said, {name for name, record in config.session_records().items()
                              if self.new in record["workers"]}
 
@@ -85,7 +85,7 @@ class ApplyLive(Sandbox):
             cfg["defaults"].update(orchestrator=self.old)
             config.save(cfg, cfg["defaults"])
         drawn, said, taken = self.apply((moves, None, self.old), (None, "enter"))
-        self.assertEqual(drawn, [
+        self.assertEqual(drawn[:2], [
             [f"Only {old}", "■ alpha", f"■ {self.old}", "■ gamma"],
             [f"Only {new}", f"›■ {self.old}", "■ delta", f"Only {old}", "■ gamma"]])
         self.assertEqual((said, taken), ({}, {self.old, "delta", "gamma"}))
@@ -107,7 +107,7 @@ class ApplyLive(Sandbox):
                                      (lambda: default("late", "20251201"), "enter"),
                                      (lambda: default("late", "20251202"), "enter"),
                                      (None, "enter"))
-        self.assertEqual(len(drawn), 4)
+        self.assertEqual(len(drawn), 5)
         self.assertIn("claude-nova-7-1-20251102", self.prompts[1])
         self.assertIn("claude-nova-7-1-20251201", self.prompts[2])
         self.assertIn("claude-nova-7-1-20251202", self.prompts[3])
@@ -149,7 +149,7 @@ class ApplyLive(Sandbox):
                                                 effort="max", workers=["sonnet"],
                                                 reviewers=["fable"]), "enter"),
             (self.switch.assert_not_called, "enter"))
-        self.assertEqual(len(drawn), 5)
+        self.assertEqual(len(drawn), 6)
         self.assertTrue(all("restart" not in p for p in self.prompts))
         self.switch.assert_called_once()
         (cfg, name, target, _), kw = self.switch.call_args
@@ -185,7 +185,7 @@ class ApplyLive(Sandbox):
             (meanwhile(other, model="acme-outside"), "enter"))    # no session is given this one
         updated = config.session_records()["alpha"]
         self.assertEqual((len(drawn), said, updated["workers"], updated["reviewers"],
-                          updated["continue_with"]), (6, {}, [lead, builder], [lead, reviewer], continue_with))
+                          updated["continue_with"]), (7, {}, [lead, builder], [lead, reviewer], continue_with))
         self.switch.assert_not_called()
 
     def test_an_unticked_seat_stays_so_renamed_and_one_made_under_its_name_is_ticked(self):
@@ -202,7 +202,7 @@ class ApplyLive(Sandbox):
             config.rename_session("alpha", "omega")
             self.seat("delta")
         drawn, _, taken = self.apply((meanwhile, "enter"))
-        self.assertEqual((len(drawn), taken), (1, {"omega", "beta", "gamma"}))
+        self.assertEqual((len(drawn), taken), (2, {"omega", "beta", "gamma"}))
 
     def test_enter_asks_again_once_a_seat_stopped_or_another_took_its_name(self):
         for change, left in ((lambda: self.closed.add("alpha"), {"beta", "gamma"}),
@@ -213,7 +213,7 @@ class ApplyLive(Sandbox):
             for name in left:
                 config.update_session(name, workers=[self.old])
             drawn, _, taken = self.apply((change, "enter"), (unchanged, "enter"))
-            self.assertEqual((len(drawn), taken), (2, left))
+            self.assertEqual((len(drawn), taken), (3, left))
 
     def test_only_takes_the_seats_its_page_showed_under_it(self):
         config.update_session("gamma", efforts=7)
@@ -274,23 +274,26 @@ class ApplyLive(Sandbox):
         self.switch.reset_mock()
         over_seen = []
 
+        acts = iter(("enter", "back", "back"))
+
         def matrix_key(_title, _body, _places, _rows, here, top, *_a, under=(), **_kw):
             over_seen.append([terminal.plain(line).strip() for line in under])
-            return "enter", here, None, top
+            return next(acts), here, None, top
 
         with patch.object(menu, "matrix_key", matrix_key), \
                 patch.object(orch, "switch_lines", return_value=None), \
                 redirect_stdout(io.StringIO()):
-            said = menu.apply_defaults(self.cfg, GRID, lambda: None, roles=config.ROLE_EFFORTS)
+            said = menu.apply_defaults(self.cfg, GRID, roles=config.ROLE_EFFORTS)
         taken = {name for name, record in config.session_records().items()
                  if self.new in record["workers"]}
         self.assertEqual(taken, {"alpha", "beta", "gamma", "fix-api"})
-        self.assertIn("alpha, beta, gamma restart on ", over_seen[-1][-1])
-        self.assertNotIn("fix-cache", over_seen[-1][-1])
+        self.assertIn("alpha, beta, gamma restart on ", over_seen[0][-1])
+        self.assertNotIn("fix-cache", over_seen[0][-1])
         self.assertEqual([call.args[1:3] for call in self.switch.call_args_list],
                          [("alpha", lead), ("beta", lead), ("gamma", lead)])
-        self.assertEqual(list(said.values()), [["fix-cache"]])
-        self.assertIn("efforts must give each model its effort", next(iter(said)))
+        self.assertEqual(said, {})
+        self.assertIn("fix-cache:", " ".join(over_seen[1]))
+        self.assertIn("efforts must give each model its effort", " ".join(over_seen[1]))
         self.assertEqual(json.loads(config.session_path("fix-cache").read_text()), bad)
 
     def test_malformed_seat_repaired_mid_batch_is_not_partially_applied(self):
@@ -310,9 +313,9 @@ class ApplyLive(Sandbox):
 
         with patch.object(terminal, "counting", repair_before_bad):
             _, said, taken = self.apply((None, "enter"))
-        self.assertEqual(taken, {"fix-api"})
-        self.assertEqual(list(said.values()), [["fix-cache"]])
-        self.assertIn("efforts must give each model its effort", next(iter(said)))
+        self.assertEqual((said, taken), ({}, {"fix-api"}))
+        self.assertIn("fix-cache:", self.prompts[-1])
+        self.assertIn("efforts must give each model its effort", self.prompts[-1])
         self.assertEqual(json.loads(path.read_text()), valid)
         self.assertEqual(self.switch.call_args_list, [])
 
@@ -328,18 +331,21 @@ class ApplyLive(Sandbox):
         self.switch.reset_mock()
         over_seen = []
 
+        acts = iter(("enter", "back", "back"))
+
         def matrix_key(_title, _body, _places, _rows, here, top, *_a, under=(), **_kw):
             over_seen.append([terminal.plain(line).strip() for line in under])
-            return "enter", here, None, top
+            return next(acts), here, None, top
 
         with patch.object(menu, "matrix_key", matrix_key), \
                 patch.object(orch, "switch_lines", return_value=None), \
                 redirect_stdout(io.StringIO()):
-            said = menu.apply_defaults(self.cfg, GRID, lambda: None, roles=config.ROLE_EFFORTS)
+            said = menu.apply_defaults(self.cfg, GRID, roles=config.ROLE_EFFORTS)
         damaged = json.loads(config.session_path("fix-cache").read_text())
-        self.assertIn("workers must be a non-empty list of model names", next(iter(said)))
-        self.assertEqual((list(said.values()), over_seen[-1], self.switch.call_args_list),
-                         ([["fix-cache"]], ["1 of 2 sessions will change"], []))
+        self.assertIn("fix-cache:", " ".join(over_seen[1]))
+        self.assertIn("workers must be a non-empty list of model names", " ".join(over_seen[1]))
+        self.assertEqual((said, over_seen[0], self.switch.call_args_list),
+                         ({}, ["1 of 2 sessions will change"], []))
         self.assertEqual((config.load_session(self.cfg, "fix-api")["reviewers"],
                           damaged["workers"], damaged.get("back_to")), ([lead, self.old], "damaged", self.old))
 
@@ -378,7 +384,7 @@ class ApplyLive(Sandbox):
             cfg["models"][later]["model"] = "acme-later-2"
             config.save(cfg)
         drawn, _, taken = self.apply((meanwhile, "enter"), roles=("executor",))
-        self.assertEqual((len(drawn), taken), (1, {"alpha", "beta", "gamma"}))
+        self.assertEqual((len(drawn), taken), (2, {"alpha", "beta", "gamma"}))
 
 
 if __name__ == "__main__":
