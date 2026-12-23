@@ -293,7 +293,7 @@ def _tick_env():
     dropped = {"TMUX", "TMUX_PANE", worker.RUN_MARKER, "AK_PARENT_RUN", "AK_RUN_LOG",
                "AK_RUN_ROLE", config.JOB_DIR_ENV, config.UNATTENDED_ENV, config.RULEBOOK_ENV,
                config.FIRST_PROMPT_ENV, config.PROVIDER_ENV, config.REMOTE_CONTROL_ENV,
-               orch.MENU_ENV, terminal_mod.PAD_ENV, terminal_mod.BACKGROUND_ENV, TICK_FOLLOW_ENV}
+               orch.MENU_ENV, TICK_FOLLOW_ENV}
     # Escape HOME/STATE literally so brackets or wildcards in them never act as globs.
     def matches(value, base, pat):
         return bool(re.match("^" + re.escape(base) + ".*".join(re.escape(p) for p in pat.split("*")) + "$", value))
@@ -735,19 +735,27 @@ def marked_line(name):
     return None
 
 
-def _cut_line(cfg, name):
-    harness = seat_model(cfg, name)[0]
-    if not harness:
-        return None
+def last_look(name, harness):
+    """What that seat was last seen doing, for one with no screen left to read: its last look,
+    unless its hook has spoken since. None where its harness is not one ak can read."""
     looked = seat_read(name)
-    kept = looked.get("unasked")      # asked on its card, whatever a look found since
     try:
         hooked, event, _text, when = hook_state(harness, seat_fact(name, harness))
     except config.Error:
         return None
     if when is not None and when != looked.get("hooked_at"):
-        looked = {"state": hooked, "hooked": hooked, "hooked_at": when, "hooked_event": event}
-    if looked.get("state") == "asking" or kept or owner_question(notify.last(name)):
+        return {"state": hooked, "hooked": hooked, "hooked_at": when, "hooked_event": event}
+    return looked
+
+
+def _cut_line(cfg, name):
+    harness = orch.seat_harness(config.session_records().get(name) or {}, cfg)
+    looked = last_look(name, harness) if harness else None
+    if looked is None:
+        return None
+    # asked on its card, whatever a look found since
+    if (looked.get("state") == "asking" or seat_read(name).get("unasked")
+            or owner_question(notify.last(name))):
         return ASKED_LINE
     if _turn_in_flight(harness, looked)[0]:
         return MIDTURN_LINE
@@ -2231,11 +2239,11 @@ def seat_fact(name, harness, record=None):
 
 def follow_model(cfg, name, asked=None):
     """Make the model that seat's harness last recorded its orchestrator:
-    `/model` typed inside a seat moves its row, its bar and `c`'s mark as a move on `c` would,
+    `/model` typed inside a seat moves its row, its bar and its `models` page as a move there would,
     nothing restarted (the owner's word of 20 Oct 2026).  Only a record made since the harness
     in the seat was launched counts (`launched` in its record, written once it is up), or since
     the last line of a move in place went in (`switched`), and none while one is still owed, so
-    a move on `c` is not undone by the old model's last record; a seat launched before launches
+    a move there is not undone by the old model's last record; a seat launched before launches
     were written down counts every record.  The model is the configured entry running it on
     that harness, the seat's own first, at the effort recorded where one does, and
     `/effort` typed inside moves that entry's orchestrator effort in the seat's record, its
@@ -2518,7 +2526,7 @@ def stuck_on(harness, tail, name=None):
 # began, when it ended and when a question went up, and the hook writes that one fact for the
 # seat named in its own $AGENTKIT_SESSION.  Where it has none, its manifest's screen rules read
 # the bottom of the pane instead.  Both go through classify(), which is a function of persisted
-# facts alone, so the menu, the overlay, `ak orch list`, the status bar and a watch tick all say
+# facts alone, so the menu, `ak orch list`, the status bar and a watch tick all say
 # the same word with the same `since`.  Observation is never acknowledgement: nothing here opens
 # a seat, answers a notice or types into one.
 
@@ -3165,8 +3173,8 @@ def screen_question(harness, session, found):
 def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None):
     """Classify one live seat, persist what it is doing, and say what decided it.
 
-    One capture per live seat, which is what a tick already does, on every menu draw, overlay
-    draw, `ak orch list` and watch tick -- never on a seat whose process is gone, which has no
+    One capture per live seat, which is what a tick already does, on every menu draw,
+    `ak orch list` and watch tick -- never on a seat whose process is gone, which has no
     screen to read.  These are the facts `session_state` reads, not a word any screen says.
     Nothing is typed and nothing is acknowledged.
     """
@@ -4246,6 +4254,14 @@ def wait_unheard(marks):
     return wait if isinstance(wait, dict) and wait.get("over") and not wait.get("told") else None
 
 
+def unheard(mine):
+    """Whether an ending among `mine`, the runs of a seat nobody is in, waits for it to hear and
+    is its to decide.  A line typed and never seen sent went with the composer it stood in."""
+    return any(state.get("handback_pending") and not handback.already_handed_back(state)
+               and not handback.routine_ending(state) and not handback.ending_rides(state)
+               for _, state in mine)
+
+
 def news_owed(name, mine, read=True):
     """What ak still has to type into that seat, as its reason, or None (`_news_owed`)."""
     return _news_owed(name, mine, read)[1]
@@ -4277,13 +4293,13 @@ def parked_runs(mine, index, at):
 
 def owes_work(name, mine, index, at):
     """Whether that seat still owes work: a question or a watcher's alert still standing, what
-    keeps any resting seat the owner's (`still_owed`), the end of a wait it has yet to hear, or
+    keeps any resting seat the owner's (`still_owed`), an ending or a wait's end yet unheard, or
     a run of its own that does (`runs_owe`).  It keeps a seat nobody is in the owner's, and,
     beside what it was cut off owing (`cut_off`), brings one back after a reboot.  The done check
     its finished plan owes is none of it: only the seat's own `ak plan` makes one, so a seat
     nobody is in waits for it idle, and no reboot reopens one for it."""
     return bool(notify.last(name) or still_owed(name, stopped=False, check=False) is not None
-                or wait_unheard(seat_read(name)) or runs_owe(mine, index, at))
+                or wait_unheard(seat_read(name)) or unheard(mine) or runs_owe(mine, index, at))
 
 
 def runs_owe(mine, index, at):
@@ -6241,7 +6257,7 @@ def carried_back(name):
 
 def start_carried_back(name):
     """`carried_back` for that seat in a process of its own session, started unmarked, which
-    marks itself: the switch returns at once, and the menu or popup it came from ends none of
+    marks itself: the switch returns at once, and the menu it came from ends none of
     it by ending.  The process, or None where none could start, which leaves the text to the
     tick's pass."""
     try:
@@ -6677,27 +6693,41 @@ def seat_stopped_at(name):
     return seat_read(name).get("stopped_at") or None
 
 
+def seat_ended_by_owner(name):
+    """Whether that seat's harness ended on purpose: once back, it is owed nothing it was doing."""
+    return bool(seat_stopped_at(name) or seat_closed_by_owner(name))
+
+
 def seat_closed(name):
     """Whether that seat stays gone: `ak orch stop` ended it, or nothing of it is left.
 
     The stop writes `stopped_at` into the seat's state file, and a launch under the name
     clears it again.  A seat with neither a pane nor a record was stopped, forgotten or never
-    agentkit's to open: there is nothing to bring back, and the owner is asked as before.
+    agentkit's to open: there is nothing to bring back.
     """
     if seat_stopped_at(name):
         return True
     return not orch.find(name) and not config.session_records().get(name)
 
 
+def seat_gone(name):
+    """Whether nothing is left of that seat to tell: neither a pane nor a record.  A record ak
+    cannot read proves nothing."""
+    try:
+        return not orch.find(name) and config.followed_session(name)[1] is None
+    except config.Error:
+        return False
+
+
 def seat_closed_by_owner(name):
-    """Whether the owner ended that seat on purpose: `x`, `ak orch stop` or a pause script.
+    """Whether the owner ended that seat on purpose: the menu's `stop`, `ak orch stop` or a pause script.
 
     The mark lives beside `stopped_at` in the seat's state file, which the stop writes and a
     launch under the name clears again.  A hand-back for such a seat waits for the owner to
     reopen it; it never reopens the seat itself.
     """
     try:
-        return bool(seat_read(name).get("closed_by_owner"))
+        return bool(seat_read(name).get("closed_by_owner") or seat_stopped_at(name))
     except (OSError, ValueError):
         return False
 
@@ -6782,7 +6812,7 @@ def sweep_preexisting(log, now=None):
     tick was off for hours meets the endings it missed the same way: only endings younger than
     an hour are delivered when it comes back, and the older ones are marked here, in one log
     line with the count.  Nothing is typed and nothing is reopened.  An ending already seen --
-    waiting for a closed or busy seat, or with a card still being retried -- is not history and
+    waiting for a closed or busy seat -- is not history and
     is left alone.  Only a candidate takes the delivery lock, and re-verifies under it with the
     mark so nothing lands between them; every other directory costs one unlocked read.
     """
@@ -6799,7 +6829,7 @@ def sweep_preexisting(log, now=None):
             continue
         if not state or not handback.owes_ending(state):
             continue
-        if state.get("handback_pending") or state.get("notification_pending"):
+        if state.get("handback_pending"):
             continue
         if not is_preexisting(state, at):
             continue
@@ -6808,7 +6838,7 @@ def sweep_preexisting(log, now=None):
                 current = run_record.read_state(run_dir) or state
                 if not handback.owes_ending(current):
                     continue
-                if current.get("handback_pending") or current.get("notification_pending"):
+                if current.get("handback_pending"):
                     continue
                 if not is_preexisting(current, at):
                     continue
@@ -6823,6 +6853,46 @@ def sweep_preexisting(log, now=None):
         log(f"marked {len(marked)} pre-existing endings as handed back "
             f"without replaying ({PREEXISTING_NOTE}): {names}")
     return len(marked)
+
+
+def tell_gone(state, run_dir, name, line, opening, log, tried=None):
+    """Who hears of a run's end where nobody is in `name`: `orchestrator`, reopened and told
+    `line` (or `opening` where too long, `handback.seat_notice`); `nobody`, nothing left of the
+    seat; or None while the end waits (`handback_wait_reason`).  Never reopened: owner-closed,
+    long gone, or history; a wait naming this run reopens it (`wait_over`).  A failure is tried
+    once per pass in `tried`.  Run and seat locks are held."""
+    gone = f"the orchestrator session {name} this run was launched from is gone"
+    pending, waited, why = state.get("handback_pending"), state.get("handback_wait_reason"), None
+    if seat_closed_by_owner(name):
+        why = OWNER_CLOSED_REASON
+    elif seat_gone(name):
+        log(f"{gone} with nothing left to reopen: {run_dir.name} is told to nobody")
+        return "nobody"
+    elif not pending and is_preexisting(state):
+        return None
+    elif (state.get("state") in run_record.ENDED and waited_on(
+            name, *handback._wait_facts(state, run_dir)) or not orphan_fresh(state, name)):
+        pass
+    elif tried and name in tried:
+        why = tried[name]
+    else:
+        if not waited:
+            log(f"{gone}; reopening it")
+        failed = revive(name, line, log, prepare=lambda line: handback.seat_notice(
+            line, state, run_dir, opening))
+        if failed is None:
+            log(f"reopened {name} and asked it to continue {run_dir.name}")
+            return "orchestrator"
+        why = f"it could not be reopened: {failed}"
+        if tried is not None:
+            tried[name] = why
+    # Already waiting for the same is left alone: no rewrite and no second line every tick.
+    if not pending or waited != why:
+        handback.mark_delivery(run_dir, state, handed_back=False, handback_pending=True,
+                               handback_wait_reason=why, handback_note=None)
+        if why:
+            log(f"run {run_dir.name} waits for the {name} seat ({why})")
+    return None
 
 
 def revive(name, line, log, cfg=None, *, prepare):
@@ -10188,7 +10258,7 @@ def revive_seats(cfg, log):
     kept = config.session_records()
     orch.file_projectless([{**record, "name": name} for name, record in kept.items()], states)
     cut = {name: death for name, record in kept.items()
-           if not (seat_stopped_at(name) or seat_closed_by_owner(name))
+           if not seat_ended_by_owner(name)
            and orch.resumable(record) and (death := cut_off(cfg, name))[0]}
     if not going and not cut and not any(seat_read(name).get("reopened_at") for name in kept):
         return
@@ -10548,7 +10618,7 @@ def say(dry_run, log, text, url, session, merged=False):
                 handback.mark_delivery(run_dir, run_state, merge_handback=notice(),
                                       handed_back=None, reported=False, handback_pending=None,
                                       handback_note=None, handback_typed=None,
-                                      handback_wait_reason=None, notification_pending=None)
+                                      handback_wait_reason=None)
             if handback.owes_ending(run_state):
                 handback.announce(run_state, run_dir, log)
         return True
@@ -11174,7 +11244,7 @@ def after_merge_deliver(run_dir, run_state, repo_key, line, log, cfg=None, typed
             # Its NOT LIVE decision also settles the merge held for that decision.
             handback.mark_delivery(run_dir, state, handed_back=time.time(), reported=True,
                                   handback_pending=None, handback_typed=None, handback_note=None,
-                                  handback_wait_reason=None, notification_pending=None)
+                                  handback_wait_reason=None)
         return seat["name"]
 
 
@@ -11677,7 +11747,7 @@ def offer_endings(log):
             # Every ending nobody has heard is offered again here, not only one a flag was left
             # on: a hand-back the run could not type goes in at the next quiet prompt, and so
             # does the ending of an attempt that was reaped without one.  `announce` decides
-            # again which path it is, so a seat that died since gets the orphan one.
+            # again which path it is, so a seat that died since is reopened to hear it.
             if handback.owes_ending(receipt):
                 handback.announce(receipt, run_dir, log, busy=busy, records=records)
             # A question the seat never took is typed again before the user hears it; one it

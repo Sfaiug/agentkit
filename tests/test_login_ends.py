@@ -291,7 +291,7 @@ class Refresh(unittest.TestCase):
                 config._write_json(logins.path(), {"anthropic": bad, "openai": other})
                 logins.renewed(self.cfg, "anthropic", "default", now=1001)
                 self.assertEqual(logins.read(), {"anthropic": {"default": expected}, "openai": other})
-                self.assertEqual(logins.whose("anthropic", "default"), ("owner@acme.test", None))
+                self.assertEqual(logins.whose("anthropic", "default"), "owner@acme.test")
 
     def test_e_the_tick_keeps_them(self):
         from agentkit import watch

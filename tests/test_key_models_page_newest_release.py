@@ -44,7 +44,8 @@ def open_models(home, first_row):
     term.keys("c")
     # tmux can be captured mid-draw, so count Downs off one whole frame and wait for the whole
     # `Models` frame (through its key line after `\033[J` clears `c`'s rows below it)
-    screen = term.wait(lambda screen: key_line(screen) == MARK_KEYS
+    keys = MARK_KEYS, MARK_KEYS.replace("⏎ efforts   ", "")     # one of a single effort has no list
+    screen = term.wait(lambda screen: key_line(screen) in keys
                        and f"› {first_row}" in screen and "  Models" in lines(screen)
                        and len(marks(screen)) == 1)
     shown = lines(screen)

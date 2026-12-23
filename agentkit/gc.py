@@ -477,7 +477,7 @@ def held_conversations():
     """(The id of each conversation a seat's record holds, its current one and each it left, as
     `notify.conversations_of` gives them; each harness a seat of which cannot say which it holds,
     or {None} where gc cannot tell a seat's harness: its records unread, a harness no name, or its
-    model gone from the config, whose record alone is no harness's reading.)"""
+    model gone and remembered nowhere, whose record alone is no harness's reading.)"""
     held, unknown = set(), set()
     with look.aside():      # the records as they are now, never a pass's earlier look at them
         try:
@@ -941,8 +941,7 @@ def gc_candidates(now=None):
         if (state and state.get("run_id") == directory.name
                 and retention.throwaway(state.get("repo"))
                 and retention.expired(finished or state.get("started_at"), now, age)
-                and not state.get("notification_pending") and not state.get("pending_inbox")
-                and not state.get("handback_pending")
+                and not state.get("pending_inbox") and not state.get("handback_pending")
                 and not retention.writer_active(state) and not retention.busy(directory, paths)
                 and not record.writing(directory) and not scratch_lives(directory)
                 and retention.safe(directory)):
@@ -1003,8 +1002,7 @@ def gc_candidates(now=None):
         if (not state or state.get("run_id") != directory.name or state.get("scratch")
                 or state.get("state") != "pass" or not state.get("merged")
                 or not worktrees.provably_final(state)
-                or state.get("notification_pending") or state.get("pending_inbox")
-                or state.get("handback_pending")
+                or state.get("pending_inbox") or state.get("handback_pending")
                 or retention.writer_active(state) or retention.busy(directory, paths)
                 or record.writing(directory) or not collectible_worktree(directory, state)):
             continue

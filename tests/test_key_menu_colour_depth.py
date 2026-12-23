@@ -1,9 +1,9 @@
 """The menu draws in the look's own colours or the eight basic ones, and in none under NO_COLOR.
 
-The look's own where COLORTERM or tmux says so, or where the terminal's entry counts 256 colours
-or more, as xterm-256color's does: no fixed colour of 256 is drawn anywhere.  Where the entry
-counts eight, as a plain xterm's does, the eight basic colours, in every frame.  NO_COLOR turns
-colour off everywhere,
+The look's own where COLORTERM or tmux (tests/test_palette.py) says so, or where the terminal's
+entry counts 256 colours or more, as xterm-256color's does: no fixed colour of 256 is drawn
+anywhere.  Where the entry counts eight, as a plain xterm's does, the eight basic colours, in
+every frame.  NO_COLOR turns colour off everywhere,
 even on a true-colour terminal, the help included, and the menu still reads by its shapes: the
 rule under its header, the `›` on the highlighted row and the key line.  Black-box: ak runs
 through tests/fixtures/akterm.py, and each cell is judged by how it looks
@@ -59,10 +59,6 @@ class ColourDepth(unittest.TestCase):
                          and "esc leave" in text)
         self.assertEqual(look(screen, "›"), {"1", "36"})
         self.assertEqual({c for c in colours(screen) if not re.fullmatch(r"[34][0-7]", c)}, set())
-
-    def test_true_colour_tmux_reports_is_drawn_though_colorterm_does_not_say_it(self):
-        screen = self.menu(TERM="xterm", AGENTKIT_TERMFEATURES="RGB")
-        self.assertEqual(ink(look(screen, "›")), {"1", "38;2;77;163;255"})
 
     def test_no_color_draws_no_colour_even_on_a_true_colour_terminal(self):
         screen = self.menu(NO_COLOR="1", COLORTERM="truecolor")

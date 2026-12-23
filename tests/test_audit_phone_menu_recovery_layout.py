@@ -34,6 +34,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, menu, notify, orch, run, statusbar, terminal
 from agentkit import record as run_record
+from fixtures import meters
 from fixtures.clock import Clock
 from fixtures.sandbox import menu_input
 
@@ -118,6 +119,7 @@ class Sandbox(unittest.TestCase):
         self.stack.enter_context(patch.object(terminal, "height", return_value=24))
         config.ensure_dirs()
         self.cfg = config.load()
+        meters.read(config.STATE, self.cfg["providers"])
 
     def script(self, path, text):
         path.write_text(text)
@@ -287,7 +289,7 @@ class Pages(Sandbox):
         # a screen that holds every seat and what each asks keeps the whole block, on one page
         lines, drawn = self.draw(seats, 100, 45)
         self.assertEqual(drawn, (0, 1))
-        self.assertIn("no reading yet", "\n".join(lines))     # the grid, not its readings
+        self.assertIn("60% left", "\n".join(lines))          # the grid, not its readings
         # a small screen, one seat listed: the usage keeps every reading, the frame
         # giving way first
         lines, drawn = self.draw(self.seats(1), 38, 14)

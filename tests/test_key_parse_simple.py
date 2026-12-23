@@ -16,7 +16,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, REFUSE, REFUSED, Home
 
-MENU = ("ak attach: usage: ak [--client] [--overlay] [--dry-run]   "
+MENU = ("ak attach: usage: ak [--client] [--dry-run]   "
         "(the menu; `ak attach` is the same)")
 FETCH = "ak fetch: usage: ak fetch PATH [PATH ...] | ak fetch --serve"
 WAIT = "ak wait: usage: ak wait PR_URL|RUN_ID"

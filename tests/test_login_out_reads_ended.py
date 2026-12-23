@@ -104,8 +104,9 @@ class LoginOutReadsEnded(unittest.TestCase):
         kept = logins.refresh(self.cfg, now=self.first)
         self.assertEqual(logins.ending(kept["openai"]["default"], self.first),
                          "ended Fri 18 Dec 09:47")
-        # a later refresh keeps the first `no`'s moment
+        # a later refresh keeps the first `no`'s moment, and whose login it was once signed out
         later = self.first + 1800
+        self.end("default", None, None)
         kept = logins.refresh(self.cfg, now=later)
         self.assertEqual(logins.ending(kept["openai"]["default"], later),
                          "ended Fri 18 Dec 09:47")
@@ -118,8 +119,8 @@ class LoginOutReadsEnded(unittest.TestCase):
             ["ChatGPT login owner@acme.test ended Fri 18 Dec 09:47. Log in again from ak."])
         # menu.subscription_acts offers `log in again`
         rows = menu.usage_rows(self.cfg)
-        (ends, _, _), = menu.login_notes(rows, now=later)
-        self.assertEqual(ends, "ended Fri 18 Dec 09:47")
+        (ends, email, _), = menu.login_notes(rows, now=later)
+        self.assertEqual((ends, email), ("ended Fri 18 Dec 09:47", "owner@acme.test"))
         acts = menu.subscription_acts(self.cfg, None, rows[0], ends, lambda: None)
         self.assertIn(("login", None), acts)
 

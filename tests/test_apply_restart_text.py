@@ -55,7 +55,7 @@ class ApplyRestartText(Sandbox):
                 patch.object(menu, "_held", (self.cfg, menu.NOT_READ)), \
                 patch.object(terminal, "read_key", read_key), \
                 patch.object(menu, "moving", read_key), redirect_stdout(out):
-            self.assertEqual(menu.apply_defaults(self.cfg, lambda _cfg: ([], [], []), lambda: None, roles=("orchestrator",)), {})
+            self.assertEqual(menu.apply_defaults(self.cfg, lambda _cfg: ([], [], []), roles=("orchestrator",)), {})
         self.assertEqual(list(keys), [])
         printed = out.buffer.getvalue()
         frames = [printed[a:b].decode(encoding) for a, b in zip(ends, ends[1:])]
@@ -105,7 +105,7 @@ class ApplyRestartText(Sandbox):
         for width in (40, 80):
             with self.subTest(width=width):
                 self.switch.reset_mock()
-                self.apply(ASCII, width, (None, "enter"))
+                self.apply(ASCII, width, (None, "enter"), (None, "esc"), (None, "esc"))
                 self.assertEqual(self.moved(), ("fable", LABEL, EFFORT))
 
     def test_a_stale_enter_never_approves_an_effort_that_looks_the_same(self):
@@ -117,16 +117,17 @@ class ApplyRestartText(Sandbox):
                     config, "model_label", lambda _harness, model, said="": said or model):
                 self.switch.reset_mock()
                 self.default(*was)
-                first, second = self.apply(ASCII, 80, (lambda: self.default(*now), "enter"),
-                                           (self.switch.assert_not_called, "enter"))
+                first, second, *_ = self.apply(ASCII, 80, (lambda: self.default(*now), "enter"),
+                                               (self.switch.assert_not_called, "enter"),
+                                               (None, "esc"), (None, "esc"))
                 self.assertEqual(first, second)
                 self.assertEqual(self.moved(), ("fable", *now))
 
     def test_a_stale_enter_never_approves_a_model_that_looks_the_same(self):
         escaped = r"Fable \xc9dition"
-        first, second = self.apply(
+        first, second, *_ = self.apply(
             ASCII, 80, (lambda: self.default(escaped, EFFORT, "late"), "enter"),
-            (self.switch.assert_not_called, "enter"))
+            (self.switch.assert_not_called, "enter"), (None, "esc"), (None, "esc"))
         self.assertIn(f"restarts on {escaped} at", first)
         self.assertIn(f"restarts on {escaped} [late, ", second)
         self.assertEqual(self.moved(), ("late", escaped, EFFORT))

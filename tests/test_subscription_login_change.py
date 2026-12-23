@@ -83,7 +83,7 @@ class LoginChange(unittest.TestCase):
             (("d@acme.test", None), True),          # ... when another owner comes,
             (("d@acme.test", "pro"), False),        # whose plan is the first named for them
         ]
-        replaced_at = None
+        replaced_at = owner = None
         for step, (login, replaced) in enumerate(steps):
             self.now = (step + 1) * logins.ASK_EVERY
             (self.fake / "fail-default").unlink(missing_ok=True)
@@ -94,8 +94,9 @@ class LoginChange(unittest.TestCase):
             logins.refresh(self.cfg, now=self.now)
             replaced_at = self.now - 1 if replaced else replaced_at  # default answered, then second
             email, plan = (login or (email, plan))[:2]
+            owner = email or owner          # unreadable a while, still the one last named
             self.assertEqual(logins.since("anthropic"), (email, plan, replaced_at), step)
-            self.assertEqual(logins.whose("anthropic"), (email, plan), step)
+            self.assertEqual(logins.whose("anthropic"), owner, step)
             if login == ("b@acme.test", "max") and replaced:   # exactly what is kept
                 self.assertEqual(logins.read()["anthropic"]["default"], {
                     "email": "b@acme.test", "ends": FAR, "plan": "max",

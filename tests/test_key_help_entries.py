@@ -54,7 +54,7 @@ USAGE = {
     "browser": "usage: ak browser <status|login|mcp-register|install>",
     "fetch": "usage: ak fetch PATH [PATH ...] | ak fetch --serve",
     "macbridge": "usage: ak macbridge [--reader]",
-    "attach": "usage: ak attach [--client] [--overlay] [--dry-run]",
+    "attach": "usage: ak attach [--client] [--dry-run]",
     "doctor": "usage: ak doctor",
     "orch rules": "usage: ak orch rules CODE",
     "hand-in done": "usage: ak hand-in done",

@@ -40,14 +40,16 @@ class APastSessionReopenedShowsStarting(unittest.TestCase):
         self.home = Home()
         self.addCleanup(self.home.close)
         akconfig.write(self.home, ["opus"])
-        fakeadapter.install(self.home, claude="pass")["claude"].answer("interactive", HARNESS)
+        claude = fakeadapter.install(self.home, claude="pass")["claude"]
+        claude.answer("interactive", HARNESS)
+        claude.answer("usage", '{"meters":[{"name":"weekly","used":40,"window_secs":604800}]}')
 
     def menu(self, up):
         """ak on a 100x30 terminal, once `up` holds of its screen: its usage meter read, the
         fake's an error, so no reading lands on it later."""
         self.clock = self.home.write("clock", "1000")
         self.term = Terminal(self.home, size=(100, 30), env={"AK_MOTION_CLOCK": str(self.clock)})
-        self.term.wait(lambda screen: up(screen) and "— not reached" in screen)
+        self.term.wait(lambda screen: up(screen) and "60% left" in screen)
 
     def held_under(self, header):
         """Enter, the reopening held: the header names it over fix-api's row, and a key typed

@@ -75,12 +75,12 @@ Those ten seconds hold whatever stdin is, a script's half-written line included,
 during a draw is read by the next wait.  At rest one thing moves: on a terminal of 256 colours or
 more each working seat's `●` breathes, all in one phase, on `motion`'s clock (`moving`); and
 news seen while the menu is up moves once on it -- a `!` pulses, a `✓` settles, a usage bar
-glides -- then is still.  A seat's `c` follows its record within a second; other sub-screens
-are read once, like any other question, except a project's feature switches, which draw again
-within a second of their `list` landing.
+glides -- then is still.  A seat's models page follows its record within a second; other
+sub-screens are read once, like any other question, except a project's feature switches, which
+draw again within a second of their `list` landing.
 
-Six keys: the numbers, `n`, `x` (in the popup only), `p` (the sessions you stopped, offered while there is one),
-`c` (the popup's own seat's models, else new seats', every model's effort,
+Five keys: the numbers, `n`, `p` (the sessions you stopped, offered while there is one),
+`c` (new seats' models, every model's effort,
 providers, discord, version), and Esc, which leaves, as it goes back from every
 screen and question under it; `q` is no key.  Nothing needs a manual: the pointer lights what
 a click there acts on and says nothing more of it on the key line.  A question typed inside the
@@ -89,14 +89,12 @@ line or the end of input leaves, or goes back.
 On a terminal one seat row is highlighted as well: ↑/↓, k/j and the wheel move it, Enter or a
 click opens a seat, and a click on the key line does what its key does (`loop`,
 `terminal.Keyboard`).  The row the owner points at ends in its options (`seat_options`), which
-← and → go along and Space, Enter or a click presses, the seat left closed.  Its `stop` stops
-that seat, and `x`, only in the popup, only its own, whichever row is highlighted: a done one is
-closed at once, and any other is asked about under its row, `Keep` or `Stop` -- so the key line
-says `x close` while that seat is done.  A stopped
+← and → go along and Space, Enter or a click presses, the seat left closed.  Its `stop` closes
+a done seat at once, and any other is asked about under its row, `Keep` or `Stop`.  A stopped
 seat leaves its project for the past screen, `p` (`show_past`), listed by the day it closed;
 Enter reopens it where it stopped and `x` asks before it takes it off.  `c` holds
-the orchestrator, executors and reviewers of the seat the popup is over, or of new seats in a
-window of its own: the orchestrator moves the seat at once, the roles flip with the same keys
+the orchestrator, executors and reviewers of new seats, and a row's `models` its seat's: the
+orchestrator moves the seat at once, the roles flip with the same keys
 and save at once; new seats' `a` gives theirs to each ticked seat (apply_defaults).
 `ak run status` and `ak browser` stay as commands for
 orchestrators; the menu no longer offers them. A gone session keeps its row, and its number
@@ -108,10 +106,7 @@ bottom, and a list of seats longer than the room between them is drawn a page at
 turn, past the options of a row the owner points at, from a pipe the one `j` and `k` turn to -- and a row keeps the number it has in the whole list on whichever page
 it is drawn, so what a number opens never depends on the page that is up.
 
-`Ctrl-b m` inside a seat comes back here, that seat's row lit (`orch.left_seat`).  `ak attach
---overlay` is the same menu as a tmux popup over a seat: the same rows, keys and acts, `x` added,
-its highlight starting on that seat.  What hands this client a seat -- a number, Enter, `n`, a
-past session reopened -- and `x` close the popup, so the seat is seen.
+`Ctrl-b m` inside a seat comes back here, that seat's row lit (`orch.left_seat`).
 
 On the server the menu is this process.  On a client -- a machine where install.sh recorded the
 server's ssh alias in ~/.agentkit/state/server -- `ak` runs the same menu over `ssh -t <alias>
@@ -143,7 +138,7 @@ from pathlib import Path
 
 from . import command_help, config, gitcall, handback, history, ledger, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
 from . import apply_panel, carried, current_roles, done_check, effort_row, live_sync, logins, look, machines, money, open_runs, parsed
-from . import pty_relay, record, releases, role_choices, seat_options, session_rosters, size_table, standby, takers, warm
+from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, size_table, standby, takers, warm
 from .harness import load as harness_plugin
 
 KEYS = "n new   c config   esc leave"
@@ -190,7 +185,7 @@ CLOCK = time.monotonic   # a read is owed in the time its thread takes: not `tim
 UNREAD = ((re.compile(r"already reset"), "window reset"),
           (re.compile(r"without a name"), "bad reading"),
           (re.compile(r"returned no meters"), "no reading yet"))
-USAGE = ("usage: ak [--client] [--overlay] [--dry-run]   "
+USAGE = ("usage: ak [--client] [--dry-run]   "
          "(the menu; `ak attach` is the same)")
 RUN_RECORDS = "run-records.db"   # under STATE: one independently replaceable row per run.json
 _RUN_RECORDS = None
@@ -1021,15 +1016,16 @@ def blink(cells):
 
 
 def held_cells(places, row, *columns):
-    """`row`'s cells in `places` -- matrix_key's {line: (row, cells)} -- those of `columns`,
-    or all of them where none is named, where the screen up holds them as a click there reads
-    them (terminal.held), a line of none all of it as a click reads it (terminal.under):
-    [(screen row, first, last)] for `blink`, none of a line off the page or wider than the
-    terminal, clipped to its width."""
+    """`row`'s cells in `places` -- matrix_key's {line: (row, cells)}, a cell that is a row of
+    its own that row's -- those of `columns`, or all of them where none is named, where the
+    screen up holds them as a click there reads them (terminal.held), a line of none all of it
+    as a click reads it (terminal.under): [(screen row, first, last)] for `blink`, none of a
+    line off the page or wider than the terminal, clipped to its width."""
     lines, width = terminal.on_screen(), terminal.width()
-    cells = {cell for what, cells in places.values() if what == row
+    cells = {cell[:3] for what, cells in places.values()
              for cell in cells or [(1, terminal.layout_width(), None)]
-             if (not columns or cell[2] in columns) and cell[0] <= width}
+             if (cell[3] if len(cell) > 3 else what) == row and (not columns or cell[2] in columns)
+             and cell[0] <= width}
     return [(at, first, min(last, width))
             for at in range(1, min(terminal.height(), len(lines)) + 1)
             if terminal.cells(lines[at - 1]) <= width
@@ -1558,8 +1554,7 @@ def seat_crew(cfg, selection):
 
     def named(role, models):
         ticked = role_choices.ticks(selection, role)
-        return [config.model_said(cfg, model, " + ".join(
-                    session_rosters.sorted_efforts(ticked[model]))) if model in ticked
+        return [config.model_said(cfg, model, " + ".join(ticked[model])) if model in ticked
                 else config.model_at(cfg, selection, model, role) for model in models]
     return named("executor", workers), named("reviewer", selection.get("reviewers", workers))
 
@@ -2294,7 +2289,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     """The menu at rest, and (page, pages) as drawn.
 
     The frame is the header (`agentkit` at the left, the clock at the right),
-    one dim rule the width of the layout, then the usage grid, always, and the key line,
+    one dim rule the width of the layout, then the usage grid (`grid_rows`) and the key line,
     always last. Release news sits above the projects and their seats, the needing ones first.
     Where a seat that needs the owner is on another page, the arrow that turns
     to it is amber (`page_mark`).
@@ -2326,7 +2321,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     `drawn["option"]` the one lit as drawn, and `drawn["offers"]` the row that has them, if any.
 
     `p past` is on the key line while a seat the owner stopped is
-    offered (`closed` on its row, `orch.ghost`), the past screen's.  `ask` is the seat `x` is
+    offered (`closed` on its row, `orch.ghost`), the past screen's.  `ask` is the seat `stop` is
     asking about and the card it
     asks on (`terminal.confirm`): the card is drawn under its row, the rows below moving down,
     and `drawn["ask"]` is the screen row of its first line.
@@ -2340,7 +2335,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     pulses, a `✓` that turned `done` settles and a usage bar that moved glides, and a seat `n`
     makes (`born`), those that arrived alone (`came`, `loop`) and the card `ask` draws (`asked`)
     come up as a page's rows do.  Their first frame goes out in the draw's own write, at the
-    clock's phase, so nothing jumps when the screen is drawn over.  While a popup's content fades
+    clock's phase, so nothing jumps when the screen is drawn over.  While a page's content fades
     in, the whole screen is handed to it, to come up out of the background
     (`motion.Clock.rise`).  `fetched` says since when what the screen shows is being fetched --
     the runs a card counts -- or None: the rule under the header glides (`motion.fetching`), from
@@ -2370,7 +2365,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     # meter are of those cells, and a click signs in what was drawn amber
     now = time.time()
     providers = staffing._cached_providers()
-    rows = usage_rows(cfg, providers=providers)
+    rows = grid_rows(cfg, now, providers)
     # The row `n` makes says where its orchestrator has no usage left.  The owner picked on 17 Dec
     # 2026: "A new session opens on your marked orchestrator even when it is used up, with a
     # warning … and you switch if you want to."
@@ -2385,7 +2380,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     said_room = max(1, widths["room"] - (2 + widths["num"] + 2))
     indent = " " * (2 + widths["num"] + 2)     # under the name
     # why Enter on the new row makes nothing, or made nothing last (`start_born`): amber, its
-    # card, budgeted with the keys as `x`'s question is, so no row's lines push it off
+    # card, budgeted with the keys as `stop`'s question is, so no row's lines push it off
     warned = newrow and (born_refusal(newrow) or newrow.get("said"))
     refusal = warned if isinstance(warned, orch.RoleRefusal) else None
     if refusal is not None:
@@ -2462,7 +2457,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         keys = (k_paged if paged else k_single) + (opens if opened is None else opened) + len(notice)
         if compact:
             return height - 2 - (keys + len(meters) + bool(standing))
-        chrome = 2 + len(meters) + 2 + 1 + keys
+        under = bool(meters or standing)      # neither: no line for them, nor the blank after it
+        chrome = 2 + len(meters) + under + bool(under or notice) + 1 + keys
         return height - 2 - chrome
 
     # The usage stays on top and the keys at the bottom, whatever the number of seats: those
@@ -2531,10 +2527,10 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                 terminal.rule_line(width, updating or 0)]
     grid = len(out) + 1 if reach else None     # its first row
     out += meters
-    if not compact or standing:
+    if (meters and not compact) or standing:
         out.append(standing)
     out.extend(notice)
-    if not compact:
+    if not compact and (meters or standing or notice):
         out.append("")             # one blank above the projects
     body = pages[page] if ordered else flat
     top, above = len(out), None
@@ -2656,7 +2652,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
             moves.append((("born",), True, None, False))
         # each seat that arrived alone: its news touched as it lands (`loop`)
         moves += [(("came", name), True, None, False) for name in came]
-        if at:            # the card `x` asks on: its news touched as it is asked (`asking`)
+        if at:            # the card `stop` asks on: its news touched as it is asked (`asking`)
             moves.append((("asked",), True, None, False))
         # each meter's (left, said), by its subscription, and the whole grid's cells, while drawn
         # as a grid (None without one, so a draw with no grid at this width changes at once)
@@ -2788,7 +2784,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
 
 
 def would_stop(name):
-    """A dry run's `x`: the runs stopping that seat would stop (`transitions.seat_runs`)."""
+    """A dry run's `stop`: the runs stopping that seat would stop (`transitions.seat_runs`)."""
     for run_dir in transitions.seat_runs(name):
         print(f"would stop {run_dir.name}")
 
@@ -2802,15 +2798,10 @@ def stop_means(runs):
     return f"{stop} with it; the session moves to past sessions, p, where it reopens where it stopped."
 
 
-def stop_question(name):
-    """The one confirmation `x` asks: the seat, and everything that goes with it."""
-    return f"stop {name} and everything it is running? [y/N] "
-
-
 def close_seat(name, dry_run, refused=None):
-    """End that seat and everything it runs, asking nothing: `x` on a done seat, or `Stop`, in
-    a process of their own (`teardown`); on a stopped seat, `x` on the past screen, take it off
-    the list.
+    """End that seat and everything it runs, asking nothing: `close` on a done seat, or
+    `Stop`, in a process of their own (`teardown`); on a stopped seat, `x` on the past screen,
+    take it off the list.
 
     `orch.cmd_stop` ends the tmux session and then its runs, takes their checkouts and keeps
     the seat -- or, stopped already, takes it.  A refusal goes to `refused`, a notice waiting
@@ -2827,8 +2818,8 @@ def close_seat(name, dry_run, refused=None):
 
 
 def stop_behind(name, dry_run):
-    """Stop a seat behind the menu, in a process of its own (`teardown`), so the popup over it
-    going ends nothing halfway.  An adapter manifest its environment (`config.owner_env`) cannot
+    """Stop a seat behind the menu, in a process of its own (`teardown`), so the menu's end
+    ends nothing halfway.  An adapter manifest its environment (`config.owner_env`) cannot
     read is the stop's refusal, as a process that cannot start is.  A fork of the warm server,
     its imports done, stops it instead where one is ready within HUB_WAIT (`warm.stop_seat`),
     never a dry run's."""
@@ -2844,27 +2835,13 @@ def stop_behind(name, dry_run):
 
 
 def teardown(name, dry_run):
-    """The process `x` stops the popup's own seat in (`stop_behind`, and the past screen's `x`
+    """The process `stop` stops a seat in (`stop_behind`, and the past screen's `x`
     removes a stopped one in), marked as its own: `close_seat`, leaving a refusal as a job's
-    notice (`orch.job_notices`), since the popup it came from is gone by then."""
+    notice (`orch.job_notices`), since the menu it came from has gone on by then."""
     return [sys.executable, "-c", "import sys; from agentkit import menu, orch, owner; "
             "owner.mark('seat stop'); "
             "menu.close_seat(sys.argv[1], sys.argv[2] == '1', refused=orch.leave_notice)",
             name, "1" if dry_run else "0"]
-
-
-def stop_session(name, dry_run):
-    """`x` read a line at a time -- a pipe, a file -- in the popup over seat `name`: one question,
-    and nothing else; whether to stop it, which the menu does as the keyboard's `x` does
-    (`stop_behind`).  Anything but `y` goes back to the menu; the question says, as the keyboard's
-    card does, that the past screen reopens the seat.
-    """
-    if dry_run:
-        would_stop(name)
-        print(f"would stop {name}")
-        return False
-    terminal.frame("stop", terminal.wrap(stop_means(None), terminal.width()))
-    return read(stop_question(name), "") == "y"
 
 
 def open_session(cfg, session, dry_run, keyboard=None, starting=None):
@@ -2965,6 +2942,7 @@ def born(found):
     selected = {"orchestrator": default, "workers": list(defaults["workers"]),
                 "reviewers": list(role_choices.reviewers(defaults)),
                 **orch.drawn_effort(cfg, default)}
+    role_choices.inherit(cfg, selected, ())     # with the efforts ticked for them
     taken = orch.taken_names(found)
     return {"cfg": cfg, "typed": "", "taken": taken,
             "name": orch.character_name(taken), "providers": providers, "selected": selected,
@@ -3088,7 +3066,9 @@ def start_born(born, dry_run, keyboard):
                 return failed
             born["said"] = failed
             return None
-        if orch.create(cfg, name, orch.seat_cwd(), prompting=True,
+        # a new seat takes [defaults]' ticks (config.new_session): the row's, as its page left them
+        ticked = {**cfg["defaults"], role_choices.FIELD: {}, **selected}
+        if orch.create({**cfg, "defaults": ticked}, name, orch.seat_cwd(), prompting=True,
                        selection=(born["providers"], (model, born["reason"]
                                   if model == born["default"] else "selected",
                                   selected["workers"], selected["reviewers"],
@@ -3527,6 +3507,12 @@ def usage_rows(cfg, providers=None):
     return rows
 
 
+def grid_rows(cfg, now, providers=None):
+    """The rows of `usage_rows` that have a cell on a usage grid at `now` (`reading`)."""
+    return [row for row in usage_rows(cfg, providers=providers)
+            if reading(cfg, row[0], row[2], now)[5]]
+
+
 def none_left(cfg, born, providers, now):
     """Whether no login has usage left for the new row's orchestrator, by `providers`, the cached
     meters: each holds a refusal in force that parks it (usage.parked_until), or a full meter
@@ -3617,11 +3603,12 @@ def _usable_window(meter):
 
 
 def reading(cfg, name, prov, now):
-    """(shared week or None, why it has none (`unread`), readable meters, age, credits) of `prov`."""
+    """(shared week or None, why it has none (`unread`), readable meters, age, credits, whether
+    its last refresh read anything, so it has a cell on a usage grid) of `prov`."""
     try:
         view = _visible_reading(prov, now)
         if view is None:
-            return None, "bad reading", [], "", ""
+            return None, "bad reading", [], "", "", False
         raw = prov.get("meters") or []
         readable = usage.readable(view, now)
         credits = usage.credits_note(view)
@@ -3629,20 +3616,26 @@ def reading(cfg, name, prov, now):
         usable = {**view, "meters": [m for m in view["meters"] if _usable_window(m)]}
         week = usage.shared_week(cfg, name, usable, now) or usage.shared_week(cfg, name, view, now)
         if week is not None:
-            return week, False, readable, usage.as_of(view, now), credits
+            return week, False, readable, usage.as_of(view, now), credits, True
         raw_weekly = [m for m in raw
                       if not isinstance(m, dict) or m.get("window_secs") != usage.SESSION_SECS]
-        live = ([] if usage._windows_hidden(view) else
-                [m for m in raw if not (isinstance(m, dict) and m.get("retained"))])
+        hidden = usage._windows_hidden(view)
+        live = [] if hidden else [m for m in raw if not (isinstance(m, dict) and m.get("retained"))]
         weekly = [m for m in live
                   if not isinstance(m, dict) or m.get("window_secs") != usage.SESSION_SECS]
+        # A balance counts at 0 too, and a window that has rolled over since, read as of time 0.
+        # Once off the cache its trace is a window `retained` beside it or the error noted, that
+        # all have reset or the answer's own of a malformed one beside it: an answer with no
+        # window is a failed refresh, `hidden`.  Else a cell would go at each reset till the next.
+        read = bool(view.get("credits") is not None or not hidden and (
+            usage.legible(prov, 0) or unread(prov, [], [], now) in ("window reset", "bad reading")))
         if (not weekly and view.get("logged_in") is not False and raw_weekly
                 and all(isinstance(m, dict) and usage._past(m, now) for m in raw_weekly)):
             weekly = raw_weekly
         return (None, unread({**prov, "meters": live}, weekly, readable, now), readable,
-                usage.as_of(view, now) if credits else "", credits)
+                usage.as_of(view, now) if credits else "", credits, read)
     except (AttributeError, KeyError, TypeError, ValueError):
-        return None, "bad reading", [], "", ""
+        return None, "bad reading", [], "", "", False
 
 
 def usage_cells(cfg, now=None, rows=None):
@@ -3653,7 +3646,7 @@ def usage_cells(cfg, now=None, rows=None):
     now = time.time() if now is None else now
     found = []
     for name, label, prov, _ in usage_rows(cfg) if rows is None else rows:
-        week, why, _, _, credits = reading(cfg, name, prov, now)
+        week, why, _, _, credits, _ = reading(cfg, name, prov, now)
         if week is None:
             found.append((name, label, 0, credits) if credits else (name, label, None, f"—  {why}"))
             continue
@@ -3857,7 +3850,7 @@ def login_notes(rows, now=None):
         login = found.get(name)
         login = login.get(account or config.DEFAULT_ACCOUNT) if isinstance(login, dict) else None
         login = login if isinstance(login, dict) else {}
-        email = login.get("email")
+        email = logins.email(login)
         notes.append((logins.ending(login, now),
                       email if isinstance(email, str) and email.strip() else None,
                       usage.plan_on(prov, login.get("plan"), login.get("replaced_at"))))
@@ -3907,7 +3900,7 @@ def limit_notes(cfg, name, prov, now):
     with no week or credits, why (`unread`), what each cap its provider names has left and its
     5-hour window, read apart from any week.  The line under the usage grid says them
     (usage_detail), and so does the one under Subscriptions' lit row."""
-    week, why, readable, age, credits = reading(cfg, name, prov, now)
+    week, why, readable, age, credits, _ = reading(cfg, name, prov, now)
     named, claimed = scoped_notes(cfg, name, readable, week)
     # a cap its provider names is one note with the reset time, or with why there is no week to
     # reset: it gives way only with it
@@ -4637,7 +4630,7 @@ def _model_note(selected, name, spent):
 
 
 def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=None, scope=None,
-                rows=CONFIG_ROWS, shows=None, room=None, in_use=None):
+                rows=CONFIG_ROWS, shows=None, room=None, in_use=None, opened=None):
     """The `c` screen's lines, and where its rows sit on them: {line: (row, cells)}.
 
     Every offered model once, under its harness's name (model_heading), a line each: label,
@@ -4664,7 +4657,8 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     `scope`, whom the marks are for -- NEW_SEATS or a seat's name, None in a window of its own
     -- is the For line over the headings, and a seat's efforts are its record's
     (config.at_efforts).  `in_use` records the running status by model row and line within it,
-    so it follows the row even when meters scroll with the page.
+    so it follows the row even when meters scroll with the page.  `opened`, (model, column),
+    has that role's efforts listed under the model (effort_list).
     """
     room, marks = (terminal.layout_width() if room is None else room), ROLE_MARKS[not terminal.utf8()]
     names = config_models(cfg)
@@ -4807,6 +4801,10 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                 places[len(lines)] = (row, cells)
                 lines.append(terminal.highlight(part.rstrip(), number == 0, band=False)
                              if at == row else part.rstrip())
+            if opened and opened[0] == name:
+                listed, spots, _ = effort_list(cfg, selected, *opened, at)
+                places.update((len(lines) + line, spot) for line, spot in spots.items())
+                lines += listed
     if not rows:
         return lines, places
     try:
@@ -4835,6 +4833,20 @@ def cell_efforts(cfg, record, name, role, marks=None):
     entry = config.at_efforts(cfg, record)["models"][name]
     word = entry.get(config.ROLE_EFFORTS[role], entry.get("effort"))
     return marks.get(name) or [word if isinstance(word, str) else "?"]
+
+
+def ticked_efforts(cfg, record, name, column):
+    """The efforts `record` ticks `name` at in the role of `c`'s `column`, none where unmarked."""
+    return role_choices.marked(cfg, record, list(config.ROLE_EFFORTS)[column % 3]).get(name, [])
+
+
+def effort_list(cfg, record, name, column, at=None):
+    """The open list of `name`'s efforts in the role of `c`'s `column` (effort_row.render): each
+    it offers and each `record` ticks, the one the row `at` is on lit."""
+    return effort_row.render(terminal.plain(config.model_name(cfg, name)),
+                             orch.ROLE_HEADS[column % 3], effort_levels(cfg["models"][name], cfg),
+                             ticked_efforts(cfg, record, name, column),
+                             at[1] if at and at[0] == "effort" else None)
 
 
 def effort_levels(entry, cfg):
@@ -5215,10 +5227,10 @@ def config_meters(cfg, at=None, moves=None):
     highlight, says what its cell has no room for (`usage_detail`), its meter lit as the pointer
     lights it there; none without a grid.  Each meter is one of `moves` where given, gliding to
     a new reading (`meter_moves`), the lines counted back from the page's first (matrix_key)."""
-    rows, width = usage_rows(cfg), terminal.layout_width()
-    at = metered(at[1], rows) if at and at[0] == "usage" else None
     # one reading of the wall clock, so the meters at rest and each frame are of these cells
     now = time.time()
+    rows, width = grid_rows(cfg, now), terminal.layout_width()
+    at = metered(at[1], rows) if at and at[0] == "usage" else None
     ending, cells = login_notes(rows, now), usage_cells(cfg, now, rows)
 
     def drawn(cells):
@@ -5449,6 +5461,11 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     once, each cell it fills lighting and each it empties dimming in turn, and a step onto
     the model's highest sends a light through its word (config_body, on the clock); nothing
     replays after another screen.
+    Where the marks are new seats', Enter on a marked model's mark or effort opens that role's
+    efforts under it (effort_list), as does a click on the effort's words, which folds them
+    again, and Space where several are ticked.  The list is one row to ↑/↓, ←/→ move along it,
+    and Space or a click ticks or unticks one effort, saved at once, the last ticked staying
+    (role_draft.toggle).  It stays open until Esc, another opens or its model is unmarked.
     A model's label takes no click: only its marks and efforts do.  Enter or a
     click on `Models` opens its page (models_page), on `Subscriptions` its page
     (config_subscriptions), on `Limits` its page (config_limits), and on `Your runs` the
@@ -5485,6 +5502,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
     seat = (session, selected) if session or born else None     # whose efforts a step changes
     held = {}         # what it holds of them till it closes (held_over)
     here, column, top, clock = None, 0, 0, motion.Clock(page=True)
+    opened = None     # the model whose efforts are listed under it, and the column that opened them
     refused = {}      # what the last `a` said (apply_defaults), fitted under the rows each draw
     while True:
         if not born and terminal.follow(ask=True):   # its terminal's new shades, as the ak screen
@@ -5502,6 +5520,14 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
         models = [*(("model", name) for name in names),
                   *(("row", row) for row in under)]
         rows = [cell[3] for _, cells in meters.values() for cell in cells] + models
+        ticked = ticked_efforts(cfg, selected, *opened) if opened else []
+        if ticked:
+            targets = effort_list(cfg, selected, *opened)[2]
+            choice = here if here in targets else next(at for at in targets if at[1] in ticked)
+            here = choice if here[0] == "effort" else here
+            rows.insert(rows.index(("model", opened[0])) + 1, choice)    # one row to ↑/↓
+        elif opened:       # its model unmarked since, here or by another screen
+            here, opened = ("model", opened[0]) if here[0] == "effort" else here, None
         here = here if here in rows else models[0]    # the highlight is the row itself
         shows = {name: config_columns(cfg, selected, name) for name in names}
         columns = shows[here[1]] if here[0] == "model" else ()
@@ -5512,23 +5538,32 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
         as_drawn = held_over(cfg, selected, held)
         on_model = here[0] == "model"
         acts = on_model and cell_acts(cfg, as_drawn, selected, here[1], column)
-        opens = lambda row: (row[0] != "model" and row != SAFETY_PAUSE     # else changed in place
-                             and (row != YOUR_RUNS or marks))
+        opens = lambda row: (row[0] not in ("model", "effort")     # else changed in place
+                             and row != SAFETY_PAUSE and (row != YOUR_RUNS or marks))
         continues = marks and on_model and cell_acts(cfg, as_drawn, selected, here[1], column, "w")
+
+        def listing():
+            """The efforts ticked in the cell at hand, where new seats' and with a list to open."""
+            at = marks and not seat and here[0] == "model" and (cfg, selected, here[1], column)
+            return ticked_efforts(*at) if at and len(effort_list(*at)[2]) > 1 else []
+        words = listing()
+        ticks = here == SAFETY_PAUSE or here[0] == "effort" and ticked != [here[1]]
+        steps = acts and not (column >= 3 and len(words) > 1)
 
         def make_keys(shown):
             return terminal.keys(
                 *[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * (continues and shown),
                 *([APPLY_KEY] if fresh else []), "esc back",
-                space="mark" if here == SAFETY_PAUSE else None if not (acts and shown) else
+                space="mark" if ticks else None if not (steps and shown) else
                 "step" if column >= 3 else "main" if continues or marks and not column else "mark",
-                enter="open" if opens(here) else "start" if born else None)
+                enter="open" if opens(here) else "efforts" if words and shown else
+                "start" if born else None)
 
         keys, drawn_room = make_keys(True), terminal.layout_width()
         in_use = {}
         body, places = config_body(cfg, None if terminal.away() else here, column,
                                    as_drawn, providers, moves, scope, under, shows=shows,
-                                   room=drawn_room, in_use=in_use)
+                                   room=drawn_room, in_use=in_use, opened=opened)
 
         def keep_in_use(lines, visible):
             if any(row in in_use and part == in_use[row][0] for row, _, part in visible.values()):
@@ -5567,7 +5602,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                                             room_keys=room_keys,
                                             decorate=keep_in_use if in_use else None,
                                             wake=hub.fd)
-        column = column if clicked is None else clicked
+        column = opened[1] if here[0] == "effort" else column if clicked is None else clicked
         if act is None:
             hub.drain()               # the warm server's word, if one woke it, taken
             continue                  # a tick, a resize or the pointer: drawn again
@@ -5576,7 +5611,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
         def around(card, keys):   # the matrix laid out at this draw's size, the question under it
             over, meters, body, places, _ = meters_led(config_meters(cfg), *config_body(
                 cfg, None if terminal.away() else here, column, as_drawn, providers, scope=scope,
-                rows=under, shows=shows), card, keys)
+                rows=under, shows=shows, opened=opened), card, keys)
             first, room = matrix_page(body, places, here, top, card, keys, over,
                                       keyed=_model_keyed(places, here, column))
             shown = [*over, *body[first:first + room]]
@@ -5589,6 +5624,9 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
             over, _ = config_meters(cfg, moves=moves)
             return over, config_body(cfg, None, 0, shown, providers, moves, rows=())[0], moves
         ask = asking(clock, around)
+        if act == "back" and opened:
+            here, column, opened = ("model", opened[0]), opened[1], None
+            continue
         if act == "back" or born and act == "enter" and here[0] == "model":   # a meter opens
             # closing applies what the page holds; what that could not do keeps it open, said
             if not (note := seat and apply_held(cfg, seat, held, ask, providers)):
@@ -5598,9 +5636,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
             if act == "a" and fresh:
                 clock.forget()            # what moved ends as the sessions open
                 role = (list(config.ROLE_EFFORTS)[column % 3],) if here[0] == "model" else ()
-                # once Enter applies, `c` as this draw left it, its note where a card goes, and
-                # no key line: none is read while the count runs, as on a wait (waited)
-                refused = apply_defaults(cfg, grid, lambda: around(note_lines(told), ""), clock, role)
+                refused = apply_defaults(cfg, grid, clock, role)
                 continue
             if act == "enter" and opens(here):
                 clock.forget()            # another screen: the matrix back from it replays nothing
@@ -5638,6 +5674,19 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                             your_runs_screen(cfg, session, selected, held, scope)
                     else:
                         config_discord()
+            elif here[0] == "effort":
+                if act in ("left", "right"):
+                    at = targets.index(here) + (1 if act == "right" else -1)
+                    here = targets[min(max(at, 0), len(targets) - 1)]
+                elif act == "space":
+                    changed = role_draft.toggle(
+                        cfg, selected, list(config.ROLE_EFFORTS)[opened[1] % 3], opened[0],
+                        here[1], effort_levels(cfg["models"][opened[0]], cfg))
+                    if changed is not selected and not (     # the last one ticked stays
+                            note := defaults_saved(cfg, selected, changed, copy.deepcopy(cfg))):
+                        blink(held_cells(places, here))
+            elif act == "enter" and on_page and words:
+                here, opened = ("effort", None), (here[1], column)    # the first ticked, as drawn
             elif act in ("left", "right"):
                 at = columns.index(column) + (1 if act == "right" else -1)
                 column = columns[min(max(at, 0), len(columns) - 1)]
@@ -5668,10 +5717,15 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                 span = next((last - first + 1 for row, cells in places.values() if row == here
                              for first, last, at in cells if at == column), 0)
                 lead = min(span - terminal.cells(text), len(bar))
+                level = levels[act] if act != "space" and act < lead else None
+                if level is None and (act != "space" or len(before) > 1) and listing():
+                    again = act != "space" and opened and (
+                        opened[0], opened[1] % 3) == (here[1], column % 3)
+                    here, opened = (here, None) if again else (("effort", None), (here[1], column))
+                    continue
                 page, screen = seat and (selected, held), terminal.on_screen()
                 note = config_effort(cfg, here[1], 1, wrap=True, role=role, seat=page, hold=hold,
-                                     defaults=None if seat else selected, to=levels[act] if
-                                     isinstance(act, int) and act < lead else None)
+                                     defaults=None if seat else selected, to=level)
                 if not note and terminal.on_screen() == screen:
                     if cell_efforts(cfg, held_over(cfg, selected, held), here[1], role) != before:
                         blink(held_cells(places, here, column))
@@ -5987,7 +6041,7 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
         if verb == "install":
             opening = f"Installing {config.harness_name(harness)}…"
         else:
-            email = logins.whose(provider, account)[0] if provider and not new else None
+            email = logins.whose(provider, account) if provider and not new else None
             # strip space separators only, never edge controls like \n or \t
             email = (email.strip() if isinstance(email, str)
                      and all(ch.isprintable() or unicodedata.category(ch) == "Zs"
@@ -8161,7 +8215,7 @@ def defaults_saved(cfg, selected, changed, before):
 
 
 @terminal.clicks_its_own
-def apply_defaults(cfg, grid, back, clock=None, roles=()):
+def apply_defaults(cfg, grid, clock=None, roles=()):
     """`a` on new seats' `c`: apply ticked roles (`roles` first) of ticked sessions via `current_roles.batch`."""
     from . import audit, watch     # both import this module
 
@@ -8204,10 +8258,10 @@ def apply_defaults(cfg, grid, back, clock=None, roles=()):
                 for name in names if name in records and not closed.get(name)}, records
 
     destinations = {}
-    previous, question, work = None, None, {}
+    previous, question, work, restarted = None, None, {}, frozenset()
 
     def ask(enter):
-        nonlocal previous, question, work
+        nonlocal previous, question, work, restarted
         ticked = selection.selected(read_live(enter=True)[0] if enter else None)
         # running_panes asks tmux about every seat.  Enter always checks again.
         if not enter and previous == (cfg, ticked, frozenset(included)):
@@ -8216,7 +8270,7 @@ def apply_defaults(cfg, grid, back, clock=None, roles=()):
         draft, checked_records = cfg["defaults"], dict(ticked)
         proposed, refused = current_roles.batch(cfg, checked_records, checked_records, draft, draft, included)
         if not proposed:
-            question, work = None, {}
+            question, work, restarted = None, {}, frozenset()
             return None
         def why(n):
             try:
@@ -8247,12 +8301,48 @@ def apply_defaults(cfg, grid, back, clock=None, roles=()):
         runs = {n: (cfg["models"].get(n, {}).get("provider"), *config.worker_model(cfg, n))
                 for n in current_roles.given_models(cfg, checked_records, proposed, pool)}
         tok = apply_panel.SessionSelection.seat_token
+        restarted = frozenset(tok(checked_records[n]) for n in restarts)
         question = (f"apply to {len(proposed)}", means, (
             len(checked_records), [(tok(checked_records[n]), v) for n, v in work.items()],
             tuple((m, tuple(es)) for m, es in pool.items()) if moving else (), runs))
         return question
 
-    here, top, opened, turn = ("all",), 0, True, True
+    def apply_once(shown_lines, shown_places):
+        terminal.frame("config", shown_lines, "", places=shown_places)
+        draft = cfg["defaults"]
+        providers = usage.held(cfg)       # what orders a move's logins, as `c` reads them
+        held, updated = {}, 0
+        try:
+            for done, (name, moving) in enumerate(work.items()):
+                terminal.counting("applying", done, len(work))
+                if isinstance(moving, str):
+                    note = moving
+                else:
+                    try:
+                        if moving.roles or moving.continues or moving.drop_back_to:
+                            config.change_session(
+                                name, lambda data, _now: current_roles.changes(
+                                    cfg, data, draft, draft, included).with_workers(cfg, data))
+                    except (config.Error, OSError) as exc:
+                        note = str(exc)
+                    else:
+                        lead = moving.switch_orchestrator and orch.choose({**cfg, "defaults": draft}, providers)[0]
+                        note = lead and orch.switch_orchestrator(
+                            cfg, name, lead, providers, effort=role_choices.draw(cfg, draft, "orchestrator", lead))
+                        # after the move, a restart's launch dressing a bar with no roles yet
+                        handback.redress_seat(name)
+                if note:
+                    held.setdefault(terminal.plain(note), []).append(name)
+                else:
+                    updated += 1
+        finally:
+            if terminal.taken():
+                terminal.drop_keys()
+        if clock is not None:
+            clock.sweep()
+        return updated, held
+
+    here, top, opened, turn, outcome = ("all",), 0, True, True, None
     with _HubWake() as hub:
         while True:
             seats, records = read_live()
@@ -8266,25 +8356,41 @@ def apply_defaults(cfg, grid, back, clock=None, roles=()):
                 labels=labels, at=None if terminal.away() else here)
             width = terminal.layout_width() - 2
             n = len(terminal.wrap(apply_panel._status(included, len(selection.checked), changed), width))
-            panel, under = panel[:-n], panel[-n:]
+            panel, status = panel[:-n], panel[-n:]
             if here not in targets:
                 here = targets[0]
                 continue
             space = "mark" if here != ("choose",) else "fold" if opened else "open"
             keys = terminal.keys("esc back", space=space, enter=asked and asked[0])
-            if asked:
-                if asked[1]:
-                    # Escaped only as drawn: the live recheck compares `asked` as it is.
-                    meaning = session_rosters._display(terminal.plain(asked[1]))
-                    under.extend(terminal.styled("  " + line, "dim") for line in terminal.wrap(meaning, width))
-                # Never answer a question scrolled off the screen.
-                if page_room(under, keys) < 0:
-                    asked = None
-                    keys = terminal.keys("esc back", space=space, enter=None)
-                    under = under[:max(0, page_room([], keys) - 2)] + ["  Enlarge the terminal to confirm."]
             over, body, moves = grid(cfg)
             places = {len(body) + 1 + line: place for line, place in hits.items()}
-            over, _, body, places, moves = meters_led((over, {}), [*body, "", *panel], places,
+            body = [*body, "", *panel]
+            if asked and asked[1]:
+                # Escaped only as drawn: the live recheck compares `asked` as it is.
+                meaning = session_rosters._display(terminal.plain(asked[1]))
+                status.extend(terminal.styled("  " + line, "dim") for line in terminal.wrap(meaning, width))
+            under, confirmed = status, True
+            if outcome is not None:
+                updated, refused, seen_pool, seen_runs, seen_restarts = outcome
+                done = f"{terminal.glyph('done')} {updated} session{'s' * (updated != 1)} updated" if updated else ""
+                under = ["  " + terminal.styled(part, "done")
+                         for part in (terminal.wrap(done, width) if done else ())]
+                if refused:
+                    total = page_room((), keys, over) - len(under)
+                    budget = (total - len(body) if total > len(body) else
+                              total - len(panel) if total > len(panel) else
+                              max(1, total - max(LEAST, total // 2)))
+                    text = said_once("", refused, budget + 1)
+                    under.extend("  " + terminal.styled(part, "dim")
+                                 for line in text.splitlines() for part in terminal.wrap(line, width))
+                confirmed = not restarted or (
+                    asked[2][2:] == (seen_pool, seen_runs) and restarted <= seen_restarts)
+            if asked and (page_room(under, keys) < 0 or page_room(status, keys) < 0):
+                # Never answer a question scrolled off the screen.
+                asked = None
+                keys = terminal.keys("esc back", space=space, enter=None)
+                under = under[:max(0, page_room([], keys) - 2)] + ["  Enlarge the terminal to confirm."]
+            over, _, body, places, moves = meters_led((over, {}), body, places,
                                                       under, keys, moves)
             if turn:     # a list just opened shows from its heading, whatever the page showed
                 choose_line = next(ln for ln, (_, cs) in places.items() if any(c[3] == ("choose",) for c in cs))
@@ -8295,15 +8401,20 @@ def apply_defaults(cfg, grid, back, clock=None, roles=()):
             act, here, _, top = matrix_key("config", body, places, targets, here, top, "", keys,
                                            timeout=STIR, clock=clock, moves=moves, under=under,
                                            over=over, wake=hub.fd)
+            if act is None:
+                hub.drain()
+                continue
+            outcome = None
             if act == "back":
                 if not opened:
                     return {}
                 here, opened = ("choose",), False
-            if act is None:
-                hub.drain()
-            if act == "enter" and asked and ask(True) == asked and terminal.as_drawn():
-                break
-            if act in ("left", "right"):
+            elif act == "enter" and asked and confirmed and ask(True) == asked and terminal.as_drawn():
+                first, room = matrix_page(body, places, here, top, status, keys, over)
+                outcome = (*apply_once([*over, *body[first:first + room], *status],
+                                       page_places(places, first, room, len(over))),
+                           asked[2][2], asked[2][3], restarted)
+            elif act in ("left", "right"):
                 here = session_rosters.adjacent(places, here, 1 if act == "right" else -1)
             elif act == "space" and here == ("choose",):
                 opened = turn = not opened
@@ -8311,34 +8422,6 @@ def apply_defaults(cfg, grid, back, clock=None, roles=()):
                 included ^= {here[1]}
             elif act == "space":
                 selection.mark(here, targets)
-
-    draft = cfg["defaults"]
-    providers = usage.held(cfg)       # what orders a move's logins, as `c` reads them
-    held = {}
-    back()
-    for done, (name, moving) in enumerate(work.items()):
-        terminal.counting("applying", done, len(work))
-        if isinstance(moving, str):
-            note = moving
-        else:
-            try:
-                if moving.roles or moving.continues or moving.drop_back_to:
-                    config.change_session(
-                        name, lambda data, _now: current_roles.changes(
-                            cfg, data, draft, draft, included).with_workers(cfg, data))
-            except (config.Error, OSError) as exc:
-                note = str(exc)
-            else:
-                lead = moving.switch_orchestrator and orch.choose({**cfg, "defaults": draft}, providers)[0]
-                note = lead and orch.switch_orchestrator(
-                    cfg, name, lead, providers, effort=role_choices.draw(cfg, draft, "orchestrator", lead))
-                # after the move, a restart's launch dressing a bar with no roles yet
-                handback.redress_seat(name)
-        if note:
-            held.setdefault(terminal.plain(note), []).append(name)
-    if clock is not None:
-        clock.sweep()
-    return held
 
 
 def said_once(told, held, room):
@@ -8849,9 +8932,9 @@ def past_body(past, at=None, room=None, said=None, now=None):
 @terminal.clicks_its_own
 def show_past(cfg, found, dry_run=False, keyboard=None):
     """`past sessions`, `p` (`past_body`): a digit, Enter or a click reopens one (`open_session`),
-    True said; `x` asks (`terminal.confirm`) before `remove_seat`.  A dry run draws it once."""
+    `x` asks (`terminal.confirm`) before `remove_seat`.  A dry run draws it once."""
     with _HubWake() if terminal.taken() else nullcontext(_HubWake()) as hub:
-        return _past(cfg, found, dry_run, keyboard, hub)
+        _past(cfg, found, dry_run, keyboard, hub)
 
 
 def _past(cfg, found, dry_run, keyboard, hub):
@@ -8878,7 +8961,7 @@ def _past(cfg, found, dry_run, keyboard, hub):
                 return
             if line.isdecimal() and line.isascii() and 1 <= int(line) <= len(past):
                 open_session(cfg, past[int(line) - 1][1], dry_run)
-                return True
+                return
             elif line.lower() == "x":
                 choice = terminal.ask("Remove", names[0], names, read=read,
                                       numbers=[number for number, _ in past])
@@ -8928,7 +9011,7 @@ def _past(cfg, found, dry_run, keyboard, hub):
             open_session(cfg, past[names.index(here) if act == "enter" else int(act) - 1][1],
                          dry_run, keyboard=keyboard,
                          starting=lambda: terminal.doing("past sessions · starting"))
-            return True
+            return
         if act == "x" and not terminal.unseen():     # unseen, it only brings the highlight back
             leaving = []
 
@@ -8959,8 +9042,8 @@ def _past(cfg, found, dry_run, keyboard, hub):
 
 
 def remove_seat(name, dry_run):
-    """The past screen's `x`: the owner's, as `x` on the main screen is (`Live.stop`), so a seat
-    the menu is over refuses no other seat's removal; a refusal waits there as a notice.  What
+    """The past screen's `x`: the owner's, as `stop` on the main screen is, so the seat a
+    menu was started in refuses no other seat's removal; a refusal waits there as a notice.  What
     it did is printed where the screen is read a line at a time, never over one the keyboard
     holds."""
     said = subprocess.DEVNULL if terminal.taken() else None
@@ -9037,13 +9120,10 @@ def mark_seat(live, shown, option):
            for first, last, cell, *_ in cells if cell == option])
 
 
-def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
+def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
     """The menu until Esc, or from a pipe until an empty line or the end of input.
 
-    `overlay` is the menu as a tmux popup over a running seat, the same menu with its highlight
-    starting on that seat.  A number, `n` and a past session reopened hand this client to a
-    session, and the popup has to come down for it to be seen, so those return, as `x`, which
-    stops the popup's own seat alone, does before the stop ends.  Read a line at a time, `j` and `k` turn the pages of a list
+    Read a line at a time, `j` and `k` turn the pages of a list
     longer than the screen, and a number is answered from whichever page is up.
 
     The main screen is live: the read waits at most TICK seconds, and a wait that ends with
@@ -9068,9 +9148,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
     Between draws the working seats' dots breathe, and what changed since the draw before moves
     once, a frame whenever the clock says one is due and no key is waiting (`moving`), so a key
     is read within a frame of being pressed.  A key that opens another screen, a notice and a
-    resize have the clock forget what it saw, so the menu after them replays nothing.  The
-    popup's content fades in on that clock, and a key pressed while it does is answered as at
-    any other time, its draw coming up with the rest; the popup closes the moment its menu ends.
+    resize have the clock forget what it saw, so the menu after them replays nothing.
 
     On a terminal the menu has the keyboard (`terminal.Keyboard`) and there are no lines: a
     key acts the moment it is pressed.  One seat row is highlighted; ↑/↓, k/j and the wheel
@@ -9084,10 +9162,10 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
     name, so it stays on its seat whatever comes or goes above it, and a meter's its
     subscription's.  A key that does nothing here is let go without a word, `i` among them, and
     every key that does something gives the terminal back
-    before it does it -- but the row's options, `c`, `n` and `x`'s question, read with the keys on
-    the screen the menu has: `x`, in a popup only, closes its own seat at once when done and
+    before it does it -- but the row's options, `c` and `n`, read with the keys on the screen the
+    menu has: `stop` closes a done seat at once and
     otherwise asks `Keep` or `Stop` under that seat's row, Enter or a click answering and Esc
-    keeping it, as the option `stop` does the lit row's; `p` opens the past
+    keeping it; `p` opens the past
     screen (`show_past`) on the same keys, and is a key only while the key line offers it
     (`past_offered`).  Esc, and a click
     on `esc leave`, leaves at once, whatever a thread is doing (`Live.close`); `q` is no key.
@@ -9096,17 +9174,15 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
     stdin that never delivers EOF redraws forever instead of finishing.  It leaves `Live`'s
     probe unstarted: its thread calls `usage.collect` after the test's mock is gone.
     """
-    own = config.current_session(allow_unreadable=True) if overlay else None
     restarted = "AK_MENU_CURSOR" in os.environ    # by the exec below: the same screen, on new code
-    cursor = restored(os.environ.pop("AK_MENU_CURSOR", "")) or own
+    cursor = restored(os.environ.pop("AK_MENU_CURSOR", ""))
     page, ahead, look, updating, updated = 0, None, False, None, False
     pointing = False                      # the highlight is where the owner points (`draw`)
     option = None                         # the lit row's option it is on, None the row itself
     updates = []                         # this loop's inbox, independent of the usage/read worker
-    start_update = not (dry_run or overlay)
+    start_update = not dry_run
     last = [[], None]                     # what the last read left: the seats and their groups
-    clock = motion.Clock(fade=overlay)    # what moves between draws: the dots, news, and
-                                          # the popup's first draw coming up
+    clock = motion.Clock()                # what moves between draws: the dots, news
     clock.grows = {} if restarted else None     # nothing opened, so no line grows in again
     with closing(Live(cfg)) as live, closing(terminal.Keyboard()) as keyboard:
         live.said.extend(said)
@@ -9166,13 +9242,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
             if left in (info["name"] for info in (groups or [(), ()])[1]):
                 cursor, pointing, left = left, True, None    # its row, as if pointed at
             past = past_offered(found)
-            # `x` is only the popup's, for its own seat while that has a row (the owner, 27 Oct
-            # 2026); any other is stopped by an option of its own row (21 Dec 2026)
-            word = next((info["word"] for info in (groups or [(), ()])[1]
-                         if info["name"] == own), None)       # no groups: draw reads them
-            keys = KEYS if word is None else KEYS.replace(
-                "n new", f"n new   x {'close' if word == 'done' else 'stop'}", 1)
-            actions = ("n", "c", "stop") + ("p",) * past + ("x",) * (word is not None)
+            actions = ("n", "c", "stop") + ("p",) * past
             drawn = {} if keyboard.take() else None
             if drawn is not None and terminal.follow(ask=framed):
                 clock.forget()
@@ -9198,8 +9268,8 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     _, arrived = arrived
                     came.add(arrived)
                     clock.touch(("came", arrived))    # news: its rows come up where it lands
-            listed = (keys if drawn is None else BORN_KEYS if newborn
-                      else terminal.keys(keys, enter="open"))
+            listed = (KEYS if drawn is None else BORN_KEYS if newborn
+                      else terminal.keys(KEYS, enter="open"))
             where = draw(cfg, found, listed, page, BORN if newborn else cursor, drawn,
                          look=False, groups=born_groups(groups, newborn) if newborn
                          else groups, clock=clock, updating=updating, pointing=pointing,
@@ -9270,8 +9340,6 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                         pause(f"new session: {exc}")
                     if name is _CANCELLED:
                         name, newborn = None, made    # back on its row, as it was
-                    if name and overlay:
-                        return 0          # the popup's client is on the new seat
                     cursor = name or cursor
                     if made["said"]:
                         newborn = made    # back on its row, which says why nothing started
@@ -9343,8 +9411,8 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                         ahead = (more, drawn)     # read early: kept, with the screen it was read on
                 # whatever the key opens, the menu back replays nothing; the digit wait before
                 # it is still the menu, where the highlight fades as anywhere on it, and so is
-                # the card `x` asks on, the key ending what moves as one does on a page
-                if key in ("x", "X", "stop"):
+                # the card `stop` asks on, the key ending what moves as one does on a page
+                if key == "stop":
                     clock.settle()
                 else:
                     clock.forget()
@@ -9384,14 +9452,9 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     pause(f"new session: {exc}")
                 continue
             pointing = key == "stop"      # another opens something: the menu back opens no line
-            if drawn is not None and (key == "stop" or key == "x" and word is not None):
-                # the lit row's seat, or by `x` the popup's own, whichever row is highlighted: a
-                # done one closes at once, any other is asked under its row, highlighted
-                if key == "x":
-                    cursor = own
-                else:
-                    word = shown["offers"]["word"]
-                if word != "done":
+            if key == "stop" and drawn is not None:
+                # the lit row's seat: a done one closes at once, any other is asked under its row
+                if shown["offers"]["word"] != "done":
                     # its runs are counted off the draw, so the card is up at once whatever
                     # the disk; one counted within a frame is simply had, a later one drawn in,
                     # the header's rule gliding till then as every wait's does
@@ -9411,8 +9474,6 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     if not ask(STOP_ASK.format(cursor), means, "Stop"):
                         continue          # kept: the menu as it was, its option lit
                 stop_behind(cursor, dry_run)
-                if cursor == own:
-                    return 0                  # the popup over it goes first
                 # on to the seat that takes its place, or the last one's neighbour
                 names = [name for _, name in shown["seats"]]
                 at = names.index(cursor)
@@ -9429,31 +9490,21 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                 if 1 <= int(key) <= len(found):
                     open_session(cfg, found[int(key) - 1], dry_run, keyboard=keyboard,
                                  starting=lambda: terminal.doing("starting", drawn["titled"]))
-                    if overlay:
-                        return 0
                 else:
                     pause(f"no session {key}")
             elif key == "n":
                 try:
-                    if new_session(cfg, dry_run, keyboard, found) and overlay:
-                        return 0
+                    new_session(cfg, dry_run, keyboard, found)
                 except config.Error as exc:
                     pause(f"new session: {exc}")
-            elif key == "x" and word is not None:
-                if stop_session(own, dry_run):
-                    stop_behind(own, dry_run)
-                    return 0
             elif key == "c":
-                # the popup's own seat, whichever row is highlighted, and in a window of its own
-                # new seats (the owner, 24 Oct 2026); read with the keys
-                show_config(dry_run, keyboard, own)
+                show_config(dry_run, keyboard)       # read with the keys
             elif key == "p" and past:
-                if show_past(cfg, found, dry_run, keyboard) and overlay:   # read with the keys
-                    return 0              # a seat reopened: the popup's client is on it
+                show_past(cfg, found, dry_run, keyboard)    # read with the keys
             elif key in ("j", "k") and pages > 1:
                 page = (page + (1 if key == "j" else -1)) % pages
             elif key:
-                pause(f"not a key: {key!r}", keys)
+                pause(f"not a key: {key!r}", KEYS)
 
 
 # --- on a client ------------------------------------------------------------
@@ -9544,14 +9595,8 @@ def update_first(live=None, updates=None):
 
 
 def main(argv):
-    """The menu.  `--overlay` is the popup inside a seat, and never leaves this machine: on a
-    client, which has no seat, the command prints whose client this is and exits 1.
-
-    A popup is opened over tmux sessions that are here, so it neither hops to the server the
-    way a client's menu does nor runs the maintenance that a menu opening a seat runs: reaping
-    runs and retiring seats over a session the user is sitting in is not what `Ctrl-b m` was
-    pressed for. A client's update starts detached before ssh; the server's starts behind the
-    first frame (update_first). Neither an overlay nor a dry run starts one.
+    """The menu. A client's update starts detached before ssh; the server's starts behind the
+    first frame (update_first). A dry run starts none.
 
     A client's `--client` is another client's menu passing through, the old home's after a
     standby took over: it goes on to this machine's home, once, saying so with `--client` twice,
@@ -9561,26 +9606,19 @@ def main(argv):
     """
     if command_help.show("attach", argv):
         return 0
-    flags = dict.fromkeys(("--client", "--overlay", "--dry-run"), 0)
+    flags = dict.fromkeys(("--client", "--dry-run"), 0)
     for arg in argv:
         if arg not in flags:
             config.migrate_policy()     # as bin/ak renames before any other command's refusal
             raise config.Error(f"{USAGE}  (got {arg!r})")
         flags[arg] += 1
     home = config.server_alias()
-    if home and flags["--overlay"]:
-        # The popup is the menu over a seat here, and a client's seats are on its home: a
-        # standby's records of them are a copy of that home's, and a row picked in this menu
-        # would open one a second time, as its boot resume did on 22 Nov 2026.
-        print(f"this machine is a client of {home} and opens no seat: its seats are on {home}")
-        return 1
     if home and flags["--client"] > 1:
         print(f"this machine is a client of {home} and opens no menu for another client")
         return 1
     if home and flags["--client"]:
         return client(home, flags["--dry-run"], 2)
-    # painted, and in a popup inside the border what it asks to be left
-    terminal.screens(popup=flags["--overlay"])
+    terminal.screens()
     if not flags["--dry-run"]:
         from . import macbridge
         macbridge.start_background()
@@ -9588,7 +9626,7 @@ def main(argv):
     # The menu that would open here says ak stands still before the config's and the state's
     # locks and the seats' tmux server, which a frozen slice may hold for good; past that, old
     # config names are renamed, as bin/ak does before every other command.
-    if not (home or flags["--overlay"]) and (still := stands_still()):
+    if not home and (still := stands_still()):
         print(still)
         return 1
     config.migrate_policy()
@@ -9603,14 +9641,5 @@ def main(argv):
                             if flags["--dry-run"] else tidy_log(messages.append))
     # what `ak orch` does on the way into a seat, gc and the runs nobody was told about, run
     # behind the menu's first frame
-    tidy = None if flags["--dry-run"] or flags["--overlay"] else orch.maintenance
-    code = loop(config.load(), flags["--client"], flags["--dry-run"], flags["--overlay"], tidy,
-                messages)
-    if flags["--overlay"]:
-        # The popup comes down when this process ends, and Python's own teardown of all the menu
-        # read took most of a second.  Nothing is cut short: a record is only ever replaced
-        # whole, and the menu's threads are daemons, which no exit waits for.
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os._exit(code)
-    return code
+    tidy = None if flags["--dry-run"] else orch.maintenance
+    return loop(config.load(), flags["--client"], flags["--dry-run"], tidy, messages)

@@ -1,7 +1,8 @@
 agentkit                           14:02
 ────────────────────────────────────────
-  Claude 21% · ChatGPT 69% · Muse 50%
-  Grok — · Gemini — · MiMo —
+  Claude   ━━────────  21% left
+  ChatGPT  ━━━━━━━───  69% left
+  Muse     ━━━━━─────  50% left
 
 
 atoll
@@ -15,8 +16,5 @@ agentkit
     ─────────────── no plan yet · 1 task
      build and review: Opus 5.5 xhigh
 
-not assigned yet
-  4  scribe       Fable 5.1  ○ idle
-     build and review: Opus 5.5 xhigh
-
-  n new   c config   esc leave
+  1 / 2   n new   c config   esc leave
+  j more   k previous

@@ -208,7 +208,7 @@ class Notifications(unittest.TestCase):
         self.assertIn("ok (200)", self.cli("--check", env=env).stdout)
         self.assertEqual(self.requests, [("GET", "/hook?thread_id=42&wait=false", None)])
 
-    def test_each_run_role_and_descendants_are_marked_but_fallback_is_not(self):
+    def test_each_run_role_and_descendants_are_marked_but_the_loop_is_not(self):
         adapter = self.root / "adapter"
         adapter.write_text(f'''#!{sys.executable}
 import json, os, pathlib, subprocess, sys
@@ -249,12 +249,6 @@ sys.exit(p.returncode)
         self.assertEqual(len((run_dir / "log.txt").read_text().splitlines()), len(roles) + 1)
         self.assertEqual(self.requests, [])
         self.assertNotEqual(os.environ.get("AK_RUN_ROLE"), "worker")
-        state = {"launched_session": "seat", "state": "pass", "title": "The task"}
-        with patch.object(orch, "watching", return_value=False):
-            run.announce(state, run_dir, lambda _: None)
-        self.assertEqual(len(self.requests), 1)
-        self.assertEqual(self.requests[0][2]["content"], "🙋 Needs you · seat <@123456789012345678>")
-        self.assertTrue(state["reported"])
 
     def typed(self, source, into="claude"):
         """ak's typing receipt for a line it typed into the seat, as watch writes it."""

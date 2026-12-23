@@ -30,15 +30,16 @@ import uuid
 from .. import config, look
 from . import LAUNCHER, issued
 
-# `steps.step_type`, and where each keeps its words in its payload: a user input's text, and
-# a planner response's answer -- its thinking (3) and tool calls (7) are fields beside that.
+# `steps.step_type`, and where each keeps its words in its payload: a user input's item, as agy
+# takes the text beside that (2) out of a long conversation's first inputs, and a planner
+# response's answer -- its thinking (3) and tool calls (7) are fields beside that.
 # A question card `ask_question` put up keeps its answer in its own step (`answers`), and a
 # compaction, one more model call, its usage in its own (`seat_token_usage`).
 USER, MODEL, ERROR, COMPACTION, TOOL = 14, 15, 17, 23, 132
 FAILED = 3                    # `steps.status` of a refusal step (`refused_at`)
 # how `executor_metadata` says an execution ended: completed, in an error, or cancelled
 EXECUTION_ENDED = (4, 1, 2)
-WORDS = {USER: ("user", 19, 2), MODEL: ("model", 20, 1)}
+WORDS = {USER: ("user", 19, 3, 1), MODEL: ("model", 20, 1)}
 LAUNCH_ENV = "AGENTKIT_ANTIGRAVITY_LAUNCH"
 # what a model call's `usage` counts, in the order a `turn_usage` row keeps them, less the cache
 # write agy never reports
@@ -605,8 +606,9 @@ def transcript(record, cwd, conversation):
 
 def words(kind, payload):
     """The words a step of that kind keeps in its payload, or ''."""
-    _who, step, text = WORDS[kind]
-    return (field(field(payload, step), text) or b"").decode(errors="replace")
+    for number in WORDS[kind][1:]:
+        payload = field(payload, number)
+    return (payload or b"").decode(errors="replace")
 
 
 def conversation_stores():

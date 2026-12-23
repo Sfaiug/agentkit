@@ -15,7 +15,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
-MARK_KEYS = "  ↑↓←→ move   a apply to current sessions   esc back"
+MARK_KEYS = "  ↑↓←→ move   ⏎ efforts   a apply to current sessions   esc back"
 OPEN_KEYS = "  ↑↓←→ move   ⏎ open   a apply to current sessions   esc back"
 FABLE_LISTED = "claude-fable-5-1\tFable 5.1\tlow medium high xhigh max"
 

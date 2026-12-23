@@ -1,11 +1,11 @@
-"""A dead loop is carded only when nothing will resume it, and parked at its third death.
+"""A dead loop is told of only when nothing will resume it, and parked at its third death.
 
 Whoever notices a death first -- the menu, `ak run status`, a job waiter, all of them a
 `reap` -- records it, and any number of reaps before the tick's resume stay quiet. The
-third death within an hour parks the run with one card, whoever recorded it.
+third death within an hour parks the run and is told once, whoever recorded it.
 
 Offline: fake run directories, a fake process table a resume adopts the record into, an
-injected tree stop, and the card channel replaced. No process, unit, tmux or webhook is
+injected tree stop, and both ways of telling replaced. No process, unit, tmux or webhook is
 touched.
 """
 
@@ -47,12 +47,11 @@ class DeadLoopCardAndPark(unittest.TestCase):
         self.stack.enter_context(patch.object(handback, "memory_cap_reason", lambda *_a, **_kw: None))
         self.resumed = []
         self.stack.enter_context(patch.object(watch, "launch_resume", self.adopt))
-        self.cards = []
-        self.stack.enter_context(patch.object(
-            notify, "shaped", lambda *a, **kw: self.cards.append((a, kw)) or 0))
+        self.cards = []     # what anybody is told: a card, or what a gone seat is reopened to hear
+        for module, name, answer in ((notify, "shaped", 0), (watch, "tell_gone", "orchestrator")):
+            self.stack.enter_context(patch.object(
+                module, name, lambda *a, answer=answer, **kw: self.cards.append((a, kw)) or answer))
         self.stack.enter_context(patch.object(orch, "watching", return_value=False))
-        self.stack.enter_context(patch.object(watch, "orphan_fresh", return_value=False))
-        self.stack.enter_context(patch.object(watch, "seat_closed", return_value=False))
         self.stack.enter_context(patch.object(watch, "seat_closed_by_owner", return_value=False))
         self.stack.enter_context(patch.object(handback, "record_result", lambda *_a, **_kw: None))
         config.ensure_dirs()

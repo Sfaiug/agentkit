@@ -202,7 +202,7 @@ class NoReplay(Sandbox):
         self.assertEqual(self.typed, [(SEAT, watch.MIDTURN_LINE)])
         self.assertIsNone(watch.seat_read(SEAT)["midturn"])
 
-    def test_x_sets_closed_by_owner(self):
+    def test_the_menus_stop_sets_closed_by_owner(self):
         orch.cmd_stop([SEAT])
         self.assertTrue(watch.seat_read(SEAT)["stopped_at"])
         self.assertTrue(watch.seat_read(SEAT)["closed_by_owner"])
@@ -210,7 +210,7 @@ class NoReplay(Sandbox):
                             {"cwd": str(self.root), "created": 100,
                              "conversation": "thread-seat", "id_source": orch.LAUNCHER})
         watch.seat_write(SEAT, stopped_at=None, closed_by_owner=None)
-        self.x_from_a_pipe([{"name": SEAT}], "y", stop=menu.close_seat)
+        menu.close_seat(SEAT, False)
         self.assertTrue(watch.seat_read(SEAT)["closed_by_owner"])
         watch.seat_write(SEAT, stopped_at=None, closed_by_owner=None)
         orch.mark_owner_closed(SEAT)
@@ -238,25 +238,12 @@ class NoReplay(Sandbox):
         config.update_session(SEAT, seen=5000)
         self.assertFalse(watch.orphan_fresh(record.read_state(directory), SEAT))
         run.announce(record.read_state(directory), directory, self.logs.append)
-        self.assertEqual((self.reopened, self.typed), ([], []))
-        self.assertEqual(len(self.cards), 1)
-        self.assertNotIn("tried to reopen", self.cards[0][1])
-
-    def test_stuck_card_on_history_retries_without_reopening(self):
-        directory = self.ended("run-card", owner=SEAT, finished_at=1000,
-                               notification_pending=True)
-        self.rows = []
-        self.assertTrue(watch.is_preexisting(record.read_state(directory)))
-        self.assertTrue(watch.orphan_fresh(record.read_state(directory), SEAT))
-        self.assertEqual(watch.sweep_preexisting(self.logs.append), 0)
-        self.assertTrue(record.read_state(directory)["notification_pending"])
-        run.announce(record.read_state(directory), directory, self.logs.append)
-        self.assertEqual((self.reopened, self.typed), ([], []))
-        self.assertEqual(len(self.cards), 1)
-        self.assertNotIn("tried to reopen", self.cards[0][1])
-        state = record.read_state(directory)
-        self.assertTrue(state["reported"])
-        self.assertNotIn("handback_note", state)
+        self.assertEqual((self.reopened, self.typed, self.cards), ([], [], []))
+        # it waits for the owner to reopen that seat, and is told then
+        self.assertTrue(record.read_state(directory)["handback_pending"])
+        self.rows = [self.live()]
+        self.tick()
+        self.assertEqual(len(self.typed), 1)
 
 
 if __name__ == "__main__":

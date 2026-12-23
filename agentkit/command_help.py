@@ -45,8 +45,8 @@ COMMANDS = {
                 "Answer every dispute: hand the finding in again to uphold it, or concede its site with why.\n"
                 "A review's done waits until every handed dispute has an answer.\n"
                 "done closes any turn; in a review, any blocking finding means FAIL, otherwise PASS.\n"
-                "Executors and fixers use blocked when the task cannot be done as written, or\n"
-                "not-needed when a fix run's first turn finds the defect gone or already being fixed.\n"
+                "Executors and fixers use blocked when the task is impossible or has a question only its author\n"
+                "can answer, or not-needed when a fix run's first turn finds the defect gone or being fixed.\n"
                 "Review turns refuse blocked and not-needed; other turns refuse finding and follow-up.\n"
                 "A closing record refuses later records.",
                 'ak hand-in finding api.py:12 "Wrong result" "Breaks callers" --quote "return None"'),
@@ -69,7 +69,7 @@ COMMANDS = {
     "hand-in done": ("usage: ak hand-in done", "Close this worker turn; a review derives its verdict.",
                      "ak hand-in done"),
     "hand-in blocked": ('usage: ak hand-in blocked "WHY"',
-                        "End an executor or fixer run whose task cannot be done as written.",
+                        "End an executor or fixer run whose task is impossible or has a question only its author can answer.",
                         'ak hand-in blocked "The task requires an unavailable file"'),
     "hand-in not-needed": ('usage: ak hand-in not-needed "WHY"',
                            "End a fix run on its first turn if its defect is gone or already being fixed.",
@@ -217,9 +217,9 @@ Task fields: repo, base, target, from, merge (squash|merge|rebase), rounds.""",
                "Says `no slice` where the machine has no user systemd manager.\n"
                "Exits 1 when no tick has ended for long enough to call the tick hung.",
                "ak doctor"),
-    "attach": ("usage: ak attach [--client] [--overlay] [--dry-run]",
+    "attach": ("usage: ak attach [--client] [--dry-run]",
                "Open the session menu (also: ak). --client stays on this host;\n"
-               "--overlay opens the menu inside a seat; --dry-run prints planned actions.",
+               "--dry-run prints planned actions.",
                "ak attach --client"),
     "fetch": ("usage: ak fetch PATH [PATH ...] | ak fetch --serve",
               "Copy requested Mac files to this host; --serve handles the Mac bridge connection.\n"

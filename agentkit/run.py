@@ -1957,8 +1957,8 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True):
             log(f"notification: verdict on GitHub; PASS with green checks offered to {config.inbox()} "
                 "and needs to Discord (stderr if unconfigured)")
     else:
-        log(f"notification: {session}; dead-seat fallback: needs to Discord if that seat is gone "
-            "at the end (stderr if unconfigured)" if session else
+        log(f"notification: {session}; if that seat is gone at the end, it is reopened or hears "
+            "it when it is back" if session else
             "notification: none: no orchestrator session launched this run, so nothing is sent; "
             "the result is here and in `ak run status`")
 

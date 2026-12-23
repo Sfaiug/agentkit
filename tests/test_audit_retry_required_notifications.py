@@ -17,8 +17,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, handback, notify, orch, run, watch
-from agentkit import record as run_record
+from agentkit import config, notify, orch, watch
 from fixtures.tick import only_passes
 
 URL = "http://127.0.0.1:9/hook/fixture-secret?thread_id=42"
@@ -92,20 +91,6 @@ def child():
             notify.retry_pending(dry_run=args.get("dry", False))
         elif op == "clear":
             notify.clear("seat")
-        elif op in ("orphan", "recovery"):
-            directory = config.RUNS / "job"
-            directory.mkdir(parents=True, exist_ok=True)
-            state = run_record.read_state(directory) or {
-                "state": "pass", "title": "Finish task", "launched_session": "seat",
-                "started_at": 9000, "finished_at": 9500, "reported": False}
-            if op == "orphan":
-                run.announce(state, directory, print)
-            else:
-                # persisted first, the way `reap` -- the one caller in the loop -- does:
-                # `notify_recovery` writes what its own delivery decided and nothing else
-                state.update(state="interrupted", interrupted_at=9600)
-                run_record.save_state(directory, state)
-                handback.notify_recovery(directory, state)
         elif op == "stall":
             state = watch.load_state()
             pane = "API Error: 500"
@@ -251,10 +236,9 @@ class RequiredNotifications(unittest.TestCase):
         self.assertEqual(self.event()["status"], "pending")
 
     def test_success_and_disabled_are_acknowledged_without_future_posts(self):
-        self.call(op="orphan")
+        self.call(event_id="revive:seat:run-1:9000")
         self.assertEqual(self.event()["status"], "delivered")
-        self.assertTrue(self.state("runs/job/run.json")["reported"])
-        self.call(op="orphan", now=50000)
+        self.call(event_id="revive:seat:run-1:9000", now=50000)
         self.assertEqual(len(self.posts()), 1)
         for disabled in ("", "off"):
             with self.subTest(disabled=disabled):
@@ -300,15 +284,11 @@ class RequiredNotifications(unittest.TestCase):
         self.assertEqual(self.event()["status"], "delivered")
 
     def test_permanent_http_error_does_not_latch_or_spin(self):
-        self.call(op="orphan", http=403)
-        self.assertFalse(self.state("runs/job/run.json")["reported"])
-        self.assertTrue(self.state("runs/job/run.json")["notification_pending"])
+        self.call(http=403)
         self.assertEqual(self.event()["status"], "blocked")
         self.call(op="watch", now=50000)
         self.assertEqual(len(self.posts()), 1)
         self.call(op="watch", now=50001, env={"AGENTKIT_DISCORD_WEBHOOK": URL + "&fixed=1"})
-        self.assertTrue(self.state("runs/job/run.json")["reported"])
-        self.assertNotIn("notification_pending", self.state("runs/job/run.json"))
         self.assertEqual(self.event()["status"], "delivered")
 
     def test_question_metadata_is_durable_and_attachments_are_refused(self):
@@ -342,21 +322,13 @@ class RequiredNotifications(unittest.TestCase):
         self.assertEqual((self.event()["id"], self.event()["status"], len(self.posts())),
                          (first["id"], "delivered", 2))
 
-    def test_no_latches_before_persistence_and_watcher_recovers_orphan(self):
-        for op in ("orphan", "recovery", "stall"):
-            with self.subTest(op=op):
-                self.call(op=op, persist_error=True)
-                self.assertEqual(self.events(), [])
-                self.assertEqual(self.posts(), [])
-                if op in ("orphan", "recovery"):
-                    self.assertFalse(self.state("runs/job/run.json").get("reported"))
-                    self.assertFalse(self.state("runs/job/run.json").get("recovery_notified"))
-                else:
-                    st = self.state("state/watch.json")
-                    self.assertFalse(st["stalls"].get("seat", {}).get("told"))
-        self.call(op="watch", http="timeout")
+    def test_no_latch_before_persistence(self):
+        self.call(op="stall", record_error=True)
+        self.assertFalse(self.state("state/watch.json")["stalls"].get("seat", {}).get("told"))
+        self.assertEqual(self.call(persist_error=True)["result"], 1)
+        self.assertEqual((self.events(), self.posts()), ([], []))
+        self.assertEqual(self.call(http="timeout", now=10001)["result"], 0)
         self.assertEqual(self.event()["status"], "pending")
-        self.assertEqual(self.state("runs/job/run.json")["recovery_notified"], "needs")
 
     def test_stall_latches_on_the_record_and_outgoing_queues_nothing(self):
         self.call(op="stall", http="timeout")

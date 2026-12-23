@@ -134,10 +134,14 @@ class ProofsLeaveTheCheckout(unittest.TestCase):
         run.git(self.main, "add", "tests/vec")
         run.git(self.main, "-c", "user.name=f", "-c", "user.email=f@example.invalid", "commit", "-qm", "v2")
         vhead = run.git(self.main, "rev-parse", "HEAD")
+        # So it is, and one never initialised left alone, whatever the user's submodule.recurse says.
+        run.git(uninit, "checkout", "-q", "--detach", vhead)
+        run.git(self.main, "config", "submodule.recurse", "true")
         lp = self.loop()
-        lp.wt, lp.state["base_sha"] = self.main, vbase
-        self.assertEqual(prompts.proof_on(lp, "grep -qx new tests/vec/v.txt",
-                                          self.directory / "v.log", vbase, vhead)["returncode"], 0)
+        lp.state["base_sha"] = vbase
+        for lp.wt, check in ((self.main, "grep -qx new tests/vec/v.txt"), (uninit, "grep -qx base keep.txt")):
+            self.assertEqual(prompts.proof_on(lp, check, self.directory / "v.log", vbase, vhead)["returncode"], 0)
+        run.git(self.main, "config", "--unset", "submodule.recurse")
         run.git(self.main, "checkout", "-q", "main")
         run.git(self.main, "branch", "-qD", "vec-branch")
         run.git(self.main, "worktree", "remove", "--force", str(uninit))

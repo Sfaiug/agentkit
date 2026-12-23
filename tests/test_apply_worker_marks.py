@@ -183,7 +183,7 @@ class ApplyWorkerMarks(Sandbox):
         reopened, on_disk = config.load_session(cfg, "fix-api"), json.loads(path.read_text())
         self.assertEqual((role_choices.marked(cfg, reopened, "executor"), role_choices.marked(cfg, reopened, "reviewer"),
                           on_disk[FIELD], reopened["continue_with"], reopened["note"]),
-                         ({"one": ["high", "legacy"], "two": ["high"]}, {"one": ["legacy"]},
+                         ({"one": ["legacy", "high"], "two": ["high"]}, {"one": ["legacy"]},
                           {"executor": {"one": ["high", "legacy"], "three": ["xhigh"]}},
                           {"workers": ["three"]}, "keep"))
 

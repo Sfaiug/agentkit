@@ -25,7 +25,8 @@ class SubscriptionActs(Sandbox):
     def setUp(self):
         super().setUp()
         (config.STATE / "usage.json").write_text(json.dumps({"fetched_at": 10000, "providers": {
-            "anthropic": {"meters": [WEEK], "resets": 1}, "openai": {"meters": [WEEK]}}}))
+            **{provider: {"meters": [WEEK]} for provider in self.cfg["providers"]},
+            "anthropic": {"meters": [WEEK], "resets": 1}}}))
         soon = {"default": {"ends": 10000 + 2 * 86400}}
         (config.STATE / "logins.json").write_text(json.dumps(
             {provider: soon for provider in self.cfg["providers"]}))

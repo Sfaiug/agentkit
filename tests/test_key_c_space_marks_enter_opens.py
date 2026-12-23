@@ -1,10 +1,10 @@
 """On `c` and on a project's Features screen, Space changes the highlighted mark or effort in
-place and Enter opens: Enter on a mark or an effort, and Space on `Models`, do nothing.
+place and Enter opens: Enter on an unticked mark, and Space on `Models`, do nothing.
 
 The owner's rule (27 Oct 2026, `terminal.keys`): "everywhere enter is for like opening, new page
 and stuff like that, and space should be select / unselect".  Each key line names Space and
 Enter only where they act.  A key sent after another is read after it, so Enter then Space
-moving a thing exactly one step proves Enter left it alone.  Black-box: the program `AK_BIN`
+flipping a mark once proves Enter left it alone.  Black-box: the program `AK_BIN`
 names, in a person's terminal (tests/fixtures/akterm.py), its harnesses the fakes of
 tests/fixtures/fakeadapter.py and the features command a script of the test's logging every
 call; this test fails against `/bin/false`.  The terminal has no colour (NO_COLOR).
@@ -23,9 +23,9 @@ from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
 
 TAIL = "a apply to current sessions   esc back"
-ORCH_KEYS = f"  ↑↓←→ move   {TAIL}"
-MARK_KEYS = f"  ↑↓←→ move   ␣ main   w ▒ continue with   {TAIL}"
-STEP_KEYS = f"  ↑↓←→ move   ␣ step   w ▒ continue with   {TAIL}"
+ORCH_KEYS = f"  ↑↓←→ move   ⏎ efforts   {TAIL}"
+MARK_KEYS = f"  ↑↓←→ move   ␣ main   ⏎ efforts   w ▒ continue with   {TAIL}"
+STEP_KEYS = f"  ↑↓←→ move   ␣ step   ⏎ efforts   w ▒ continue with   {TAIL}"
 OPEN_KEYS = f"  ↑↓←→ move   ⏎ open   {TAIL}"
 FEATURE_KEYS = "  ↑↓←→ move   ␣ mark   esc back"
 FAKE = """#!{python}
@@ -82,18 +82,21 @@ class ConfigKeys(unittest.TestCase):
         self.term.keys("c")
         self.term.wait(shows("› Fable 5.1", ORCH_KEYS))
 
-    def test_space_flips_a_builds_mark_and_enter_leaves_it(self):
+    def test_space_flips_a_builds_mark_and_enter_leaves_an_unticked_one(self):
         self.term.keys("Right", "Right")
         self.term.wait(shows("› Fable 5.1   ●  ━━━━─   xhigh   [■]", MARK_KEYS))
-        self.term.keys("Enter", "Space")
+        self.term.keys("Space")
         self.term.wait("› Fable 5.1   ●  ━━━━─   xhigh   [□]")
         until(lambda: akconfig.read(self.home)["defaults"]["workers"] == ["astra"])
+        self.term.keys("Enter", "Space")
+        self.term.wait("› Fable 5.1   ●  ━━━━─   xhigh   [■]")
 
-    def test_space_steps_an_effort_once_and_enter_leaves_it(self):
+    def test_space_steps_an_effort_once_and_enter_opens_its_list(self):
         self.term.keys("Right", "Right", "Right")
         self.term.wait(lambda screen: key_line(screen) == STEP_KEYS)
-        self.term.keys("Enter", "Space")
-        self.term.wait("xhigh    ■  ━━━━━   max ")
+        self.term.keys("Space", "Enter")
+        self.term.wait(lambda screen: "xhigh    ■  ━━━━━   max " in screen
+                       and "Fable 5.1  builds" in screen)
         until(lambda: akconfig.read(self.home)["models"]["fable"].get("exec_effort") == "max")
 
     def test_space_on_models_does_nothing_and_enter_opens_it(self):

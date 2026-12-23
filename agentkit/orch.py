@@ -17,7 +17,7 @@ crash, a kill -- comes back in the same pane within seconds, on its own conversa
 seat standing, marked `exited`, its pane saying how to open it: its number resumes its owned
 conversation or starts fresh in the same pane. A detached, exited seat is retired automatically
 after a week. Live and attached seats, and seats with unfinished run evidence, stay until
-`ak orch stop` (the menu's `x`).
+`ak orch stop` (the menu's `stop`).
 
 Every seat agentkit starts is dressed on the way up: a two-line status bar (statusbar.py) saying
 who is in it, what it is doing, and the one key to the menu, and `Ctrl-b m` bound to go back to
@@ -1140,15 +1140,12 @@ def tmux_env(client=False):
     and the server named on the command line is the only one that can be reached.  Only
     `switch-client` keeps it, because without it there is no client to switch.  The mark goes
     from every one (`owner`), and so does the version a run is pinned to (`versions.unpinned`),
-    what says a main screen is behind a client (MENU_ENV, which `attach` sets), and the
-    popup's terminal and process (`terminal.TERM_ENV`,
-    `terminal.PID_ENV`) and the colour it was handed (`terminal.BACKGROUND_ENV`): any may start a
-    server, whose global environment is the starting client's, and a popup handed none takes it;
-    a pane takes the PATH of the client that spawns it, and both outlive the caller.
+    and what says a main screen is behind a client (MENU_ENV, which `attach` sets): any may start
+    a server, whose global environment is the starting client's; a pane takes the PATH of the
+    client that spawns it, and both outlive the caller.
     """
     return {k: v for k, v in versions.unpinned(owner.unmarked()).items()
-            if k not in (MENU_ENV, terminal.TERM_ENV, terminal.PID_ENV, terminal.BACKGROUND_ENV)
-            and (client or k != "TMUX")}
+            if k != MENU_ENV and (client or k != "TMUX")}
 
 
 def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shim=False,
@@ -2646,13 +2643,6 @@ def attach(name, log=print, wait=False, session=None):
         log(note)
     cmd = tmux_argv(socket, "attach-session", "-t", f"={name}")
     env = tmux_env()      # $TMUX gone: from a client on another server this one nests on purpose
-    # a key typed while the answer is awaited is dropped: only the tick types into a seat
-    # (tests/test_boundaries.py)
-    if answer := terminal.answer():
-        # what this terminal answered, for a menu over the client to paint, in the arguments of a
-        # shell that starts it (`themes.client_said`): tmux copies of a client's environment into
-        # its session what a person's `update-environment` names
-        cmd = ["/bin/sh", "-c", terminal.HOLDER, answer, *cmd]
     seen_by_user(name, session)   # before the exec below, which never comes back here
     try:
         if wait:
@@ -2712,17 +2702,28 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
         return attach(name, log=log, wait=wait, session=session)
     if not session and not record:
         raise config.Error(f"no session {name!r} to resume and no record of one")
+    selection = config.load_session(cfg, name, required=False)
+    if not selection:
+        raise config.Error(f"{config.session_path(name)} does not say which model held {name!r}")
+    orchestrator, moves = model or selection["orchestrator"], False
+    if orchestrator not in (listed := [*cfg["models"]]):
+        # Its model left the list (the owner, 23 Dec 2026: "I don't want to use Fabel anymore"):
+        # it goes on, with its past, on the main it stood in for, else on the one new seats take.
+        main = selection.get("back_to")
+        orchestrator = main if main in listed else cfg["defaults"]["orchestrator"]
+        home, moves = True, config.model(cfg, orchestrator)["harness"] != seat_harness(record, cfg)
     if hand_over and not (detached or dry_run):
-        reopen(cfg, name, log=log, account=account, model=model, still=still)
+        if not moves:
+            reopen(cfg, name, log=log, account=account, model=model, still=still)
+        elif note := switch_orchestrator(cfg, name, orchestrator):
+            raise config.Error(note)
         config.update_session(name, seen=int(time.time()))
         give()
         # the seat it just put a harness in: live now, whatever its row said before
         return attach(name, log=log, wait=wait,
                       session={**(session or {"name": name}), "exited": False})
-    selection = config.load_session(cfg, name, required=False)
-    if not selection:
-        raise config.Error(f"{config.session_path(name)} does not say which model held {name!r}")
-    orchestrator = model or selection["orchestrator"]
+    if moves:       # its owner's to make: a tick's reopen holds the state lock a move takes
+        raise config.Error(f"{name}: its model left the list, and opening it moves it to {orchestrator}")
     harness = config.model(cfg, orchestrator)["harness"]
     recorded = seat_conversation(record, harness)
     provider = config.model(cfg, orchestrator)["provider"]
@@ -2837,8 +2838,8 @@ def reopen(cfg, name, **kw):
     it (`watch.revive`).  A seat the owner closed or stopped ended on purpose: told nothing.
     """
     from . import watch   # here, not at the top: it imports this module
-    ended = watch.seat_stopped_at(name) or watch.seat_closed_by_owner(name)
-    at, line = time.time(), None if ended else watch.cut_off(cfg, name)[1]
+    at = time.time()
+    line = None if watch.seat_ended_by_owner(name) else watch.cut_off(cfg, name)[1]
     watch.asking_again(name, line)
     back = resume(cfg, name, hand_over=False, line=line, **kw)
     if line and back == "resumed":
@@ -2870,10 +2871,13 @@ def opened(harness, cwd, conversation, account=None):
 
 
 def seat_harness(record, cfg=None):
+    """The harness that seat's conversation is on: its model's, on the list or off it since."""
     try:
         return config.model(loaded() if cfg is None else cfg,
                             record.get("orchestrator"))["harness"]
     except config.Error as exc:
+        if was := config.removed_harness(loaded() if cfg is None else cfg, record.get("orchestrator")):
+            return was
         # its model left the config: its conversations are still on disk, but no harness ak
         # knows reads them, so inside `strictly` they are unread, never empty
         unread(ValueError(str(exc)))
@@ -3983,11 +3987,16 @@ def sweep(log):
     protected = set()
     for directory in run_record.run_dirs():
         state = run_record.read_state(directory)
-        if state and transitions.unfinished(state):
-            try:
-                protected.add(transitions.launched_session(state))
-            except (config.Error, TypeError, ValueError, AttributeError) as exc:
-                log(f"WARN cannot identify the owner of {directory.name}: {exc}")
+        if not state:
+            continue
+        try:
+            unfinished = transitions.unfinished(state)
+            if unfinished or watch.unheard(((directory, state),)):
+                owner = transitions.launched_session(state)
+                if unfinished or owner and not watch.seat_closed_by_owner(owner):
+                    protected.add(owner)
+        except (config.Error, TypeError, ValueError, AttributeError) as exc:
+            log(f"WARN cannot identify the owner of {directory.name}: {exc}")
     now = time.time()
     for name, record in records().items():
         seat = found.get(name)
@@ -4137,8 +4146,7 @@ def rename(old, new, log=print, *, auto=False):
     record; a pointer stays behind at the old name, because the orchestrator inside was
     started with the old name in its environment and hands it to every `ak` it runs --
     see config.resolve_session.  The bar is rewritten at once, so it never shows the old
-    name until a tick.  `ak orch rename` and the in-session menu's `r` are both this one
-    function. With `auto`, return None if somebody has already named the seat.
+    name until a tick.  With `auto`, return None if somebody has already named the seat.
     """
     new = session_name(new)
     from . import notify, watch
@@ -4279,7 +4287,7 @@ def state_word(session, cfg=None, records=None):
     """What the listing calls a seat: working, needs you, done, idle, out of usage or paused,
     and nothing else.
 
-    One function decides it -- `watch.session_state` -- so the list, the menu, the overlay,
+    One function decides it -- `watch.session_state` -- so the list, the menu,
     the status bar and the window title can never say different words about the same seat.
     A listing reads the seat's own screen first, as it always did, and publishes the answer
     to that seat's bar; it writes no word of its own.  `records` are the listing's one pass
@@ -4572,7 +4580,7 @@ def cmd_stop(argv):
     name, _ = config.followed_session(argv[0])
     config.check_stop_owner(name)
     from . import notify, watch
-    # Stopping the session this runs in -- the overlay's `x`, or `ak orch stop` from the seat
+    # Stopping the session this runs in -- `ak orch stop` from the seat
     # itself -- hangs this very process up halfway through, and the menu redraws the moment
     # the attach drops: so the mark is written before the kill, with SIGHUP ignored across
     # it and all that follows, which says nothing: a print to the dead pane would end it.
@@ -5737,8 +5745,9 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     old harness's per-seat evidence goes with it. This is a new conversation under a saved
     name, so the watch state is reset the way a created seat's is, and what the old one said
     goes on the end of the file its rulebook ends naming (`handover`), before the launch
-    writes it: nothing is typed for it.  A turn it was in is told to go on, and what its old
-    harness ran in the background is named, the line the new one opens on (`watch.relaunched`).
+    writes it: nothing is typed for it.  A turn it was in, or died in, is told to go on, and
+    what its old harness ran in the background is named, the line the new one opens on
+    (`watch.relaunched`); neither where the owner closed the seat.
     What its owner has yet to answer stays on record, and between turns that line has the new
     model put it in its chat (`questions.reminder`); moved while ak asked how it goes on, it is
     told to go on.
@@ -5813,10 +5822,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         if note is not None:
             return note
     new_harness = config.model(cfg, model)["harness"]
-    try:
-        old_harness = config.model(cfg, old_model)["harness"]
-    except config.Error:
-        old_harness = None    # its model is gone: its record names no harness or transcript
+    old_harness = seat_harness(record, cfg)
     owned = seat_conversation(record, old_harness) if old_harness else None
     kept = owned if old_harness == new_harness and resumable(record, cfg=cfg) else None
     # The owner, 8 Dec 2026, approved for a seat that continued on another provider's model: "on
@@ -5861,6 +5867,9 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         # it restarts can open another turn
         live = (watch.look_at(session, cfg=cfg, pane=pane, held=True)[1]
                 if pane and pane.strip() else {})
+        closed = watch.seat_ended_by_owner(name)
+        if not (live or closed) and old_harness:    # its process gone: what that cut off
+            live = watch.last_look(name, old_harness) or {}
         waited = watch.seat_read(name).get("usage_wait")
         # another model, or a new conversation at another effort, is told to go on where ak asked how
         goes_on = not kept or old_model != model
@@ -5875,14 +5884,16 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         pending = pending.rstrip()
         cut = (pending and pending != asks and not pending.endswith(watch.REOPENED_READ)
                or (waited or {}).get("continue") or goes_on and questions.stuck(name)
-               or not still and watch._turn_in_flight(old_harness or new_harness, live)[0])
+               or not still and (watch._turn_in_flight(old_harness or new_harness, live)[0]
+                                 or live.get("state") == "asking" and not asks))
         if kept:
             line = pending or (watch.MIDTURN_LINE if cut else None)
         else:
             line = watch.MOVED_LINE if cut else None
         # The owner, 27 Oct 2026: background work is never lost silently (`watch.cut_off`). What
         # its harness still runs ends here: a move names it, a watch too, as a new login does
-        work = watch.holding(cfg, name, watch.hook_facts(name), old_harness, record)
+        work = [] if closed else watch.holding(
+            cfg, name, watch.hook_facts(name), old_harness, record)
         ended = " ".join(filter(None, (
             names + kinds, work and watch.HELD_LINE.format(", ".join(work)))))
         line = " ".join(filter(None, (line, ended))) or None
@@ -6306,7 +6317,7 @@ def main(argv):
         # sat in the owner's list as "needs you": only a person opens a seat.  A terminal a seat
         # made is not a person's: one gave its `ak orch` a pty through a tmux session of its own
         # and opened a seat it could then neither type into nor close (25 Oct 2026).  The menu's
-        # n, the overlay's too, opens through `create`, never here.
+        # n opens through `create`, never here.
         seat = f"no seat named {name}" if name else "no seat name given"
         how = ("a seat opens no seat: only the owner does, with the menu's n" if typed_here()
                else "a new seat opens only from a terminal (the menu's n, or `ak orch NAME` "

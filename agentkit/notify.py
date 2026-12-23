@@ -1,4 +1,4 @@
-"""Discord webhook notification.  The orchestrator's, and the orphaned run's.
+"""Discord webhook notification: the orchestrator's, and a gone seat's job's.
 
 Two shapes, each one line naming its seat and nothing it said (the owner keeps what a seat
 asked or did out of Discord): `ak notify needs "<question>"` when the orchestrator needs the
@@ -16,9 +16,8 @@ a question over before Discord took its card is never sent late. Nothing is sent
 retried, for a seat the owner closed himself, or an episode begun before this agentkit was
 installed.
 
-A run stays quiet while the orchestrator that launched it is alive to report it -- a job that
-fans out into a dozen runs must not fan out into a dozen pings -- and speaks for itself only
-when that seat is gone; a run nobody launched from a seat never speaks at all. Required events
+A run's ending is its seat's to hear and sends nothing (`watch.tell_gone`) -- a job that fans
+out into a dozen runs must not fan out into a dozen pings. Required events
 are persisted before delivery and retried by `ak watch`. No webhook means exit 0 and a stderr
 note; an unusable configured webhook or an event that cannot be persisted returns failure.
 `--check` proves the webhook is live without posting anything.
@@ -1946,8 +1945,8 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     for as long and, for a question, been out of it a minute or `READING` without a key, which
     stays `Needs you` for as long as the seat does.
 
-    Never for a seat the owner closed himself -- `x`, `ak orch stop` or a pause script: its row
-    says so and its number reopens it, and nobody in it is asking him anything.
+    Never for a seat the owner closed himself -- the menu's `stop`, `ak orch stop` or a pause
+    script: its row says so and its number reopens it, and nobody in it is asking him anything.
     """
     declared = last(session, include_seen=True) or {}
     # A newer notice carries the answer to the one it replaced (`shaped`).

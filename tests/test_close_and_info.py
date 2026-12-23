@@ -1,10 +1,9 @@
-"""`x` is only the popup's, for its own seat whichever row is highlighted, and a done one closes
-with that one key; a press begun on one screen is no click on the next; a seat stopped twice
-leaves no rulebook and no open card.
+"""`stop` on the main screen's lit row asks under that row; a press begun on one screen is no
+click on the next; a seat stopped twice leaves no rulebook and no open card.
 
 The menu tests run `menu.loop` in a child process on a pty of its own, the way
 tests/test_menu_keys.py does, with the seat listing, each seat's word, the usage rows and the
-probe faked, and the stop `x` starts reduced to a process of its own that says on the menu's
+probe faked, and the stop `stop` starts reduced to a process of its own that says on the menu's
 terminal which seat it was handed and takes it off the listing; the past screen's `x` waits on
 that same process.  The stop
 tests call the real `orch.cmd_stop` in a throwaway HOME with tmux faked and no runs to stop.
@@ -35,7 +34,7 @@ sys.path.insert(0, str(REPO))
 from tests.fixtures.draws import draws
 sys.path.insert(0, str(REPO / "tests"))
 from fixtures.sandbox import Sandbox
-from agentkit import browser, config, menu, notify, orch, statusbar, terminal, watch
+from agentkit import browser, config, menu, orch, seat_options, statusbar, terminal, watch
 
 # The child: the real loop, draw, key reader and selector; fakes for what a seat is and the stop.
 CHILD = r"""
@@ -87,9 +86,9 @@ menu.close_seat = lambda name, dry_run, **_kw: subprocess.run(
     menu.teardown(name, dry_run), cwd=os.environ["CLOSE_REPO"])
 menu.open_session = lambda cfg, session, dry_run, **_kw: print(f"<opened {session['name']}>",
                                                                  flush=True)
-sys.exit(menu.loop(config.load(), overlay=os.environ.get("CLOSE_OVERLAY") == "1"))
+sys.exit(menu.loop(config.load()))
 """
-ESC, DOWN, ENTER = b"\x1b", b"\x1b[B", b"\r"
+ESC, RIGHT, ENTER = b"\x1b", b"\x1b[C", b"\r"
 stop_means = menu.stop_means     # the tests below name their pty menu `menu`
 # What a worker's own run leaves in the environment; nothing here may act on that run.
 INHERITED = ("AGENTKIT_RUN", "AK_PARENT_RUN", "AK_RUN_LOG", "AGENTKIT_JOB_DIR", "AK_RUN_ROLE",
@@ -99,7 +98,7 @@ INHERITED = ("AGENTKIT_RUN", "AK_PARENT_RUN", "AK_RUN_LOG", "AGENTKIT_JOB_DIR", 
 class Menu:
     """One child menu on a pty: what it wrote so far, and keys sent to it."""
 
-    def __init__(self, case, seats, rows=30, cols=100, own=None, hold=None, refuse=False):
+    def __init__(self, case, seats, rows=30, cols=100, hold=None, refuse=False):
         self.case = case
         home = tempfile.TemporaryDirectory(prefix="close-info-")
         case.addCleanup(home.cleanup)
@@ -114,8 +113,6 @@ class Menu:
                     "CLOSE_REPO": str(REPO), "CLOSE_SEATS": str(self.seats),
                     "CLOSE_TTY": os.ttyname(self.slave), "CLOSE_HOLD": str(hold or ""),
                     "CLOSE_REFUSE": "1" if refuse else ""})
-        if own:
-            env.update({"CLOSE_OVERLAY": "1", "AGENTKIT_SESSION": own})
         self.leave_key = "esc leave"
         self.proc = subprocess.Popen([sys.executable, "-c", CHILD], stdin=self.slave,
                                      stdout=self.slave, stderr=self.slave, env=env,
@@ -203,6 +200,10 @@ class Menu:
         self.case.assertEqual(len(marked), 1, lines)
         return marked[0]
 
+    def stop(self):
+        """Go along the lit row's options to `stop`, their last, and press it."""
+        self.send(RIGHT * seat_options.ALONG.index("stop") + ENTER)
+
     def click(self, col, row):
         """The left button down and up at `col`, `row`, as a terminal in mode 1006 reports it."""
         self.send(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode())
@@ -218,25 +219,12 @@ class Menu:
 
 
 class CloseAndInfo(unittest.TestCase):
-    def test_x_on_a_done_seat_closes_it_without_a_question(self):
-        menu = Menu(self, {"alpha": "working", "omega": "done"}, own="omega")
-        menu.frame()
-        menu.send(b"k")
-        lines = menu.frame(lambda lines: "alpha" in menu.highlighted(lines))
-        self.assertRegex(lines[-1], r"   x close   ")     # its own seat's word, not alpha's
-        mark = menu.mark()
-        menu.send(b"x")
-        menu.saw("<stopped omega>", after=mark)
-        self.assertEqual(menu.proc.wait(15), 0)            # the popup over it goes first
-        self.assertNotIn("everything it runs", menu.text())
-        self.assertEqual(menu.text().count("<stopped"), 1)
-
-    def test_x_on_a_working_seat_asks_under_its_row_and_esc_keeps(self):
-        menu = Menu(self, {"beta": "needs you", "alpha": "working", "omega": "done"}, own="beta")
+    def test_stop_on_a_working_seat_asks_under_its_row_and_esc_keeps(self):
+        menu = Menu(self, {"beta": "needs you", "alpha": "working", "omega": "done"})
         lines = menu.frame()
         self.assertIn("beta", menu.highlighted(lines))      # the first seat, where it starts
         mark = menu.mark()
-        menu.send(b"x")
+        menu.stop()
         asked = menu.frame(keys="esc back", after=mark)
         row = next(number for number, line in enumerate(asked, 1) if "beta" in line)
         self.assertEqual(asked[row:row + 2], ["", "  Stop beta and everything it runs?"])
@@ -249,7 +237,7 @@ class CloseAndInfo(unittest.TestCase):
         menu.send(ESC)
         lines = menu.frame(after=mark)
         self.assertIn("beta", menu.highlighted(lines))
-        menu.send(b"x")
+        menu.stop()
         menu.frame(keys="esc back", after=mark)
         mark = menu.mark()
         menu.send(ENTER)                                    # Enter on Keep keeps it as well
@@ -257,65 +245,27 @@ class CloseAndInfo(unittest.TestCase):
         menu.leave()
         self.assertNotIn("<stopped", menu.text())
 
-    def test_enter_on_stop_stops_and_a_click_on_stop_does_too(self):
-        seats = {"alpha": "working", "beta": "working", "omega": "done"}
-        menu = Menu(self, seats, own="alpha")
-        menu.frame()
-        mark = menu.mark()
-        menu.send(b"x")
-        menu.choices(after=mark)
-        moved = menu.mark()
-        menu.send(DOWN)
-        self.assertEqual(menu.choices(after=moved)[1], ["  ✓ Keep", "› × Stop"])
-        menu.send(ENTER)
-        menu.saw("<stopped alpha>", after=mark)
-        self.assertEqual(menu.proc.wait(15), 0)
-        menu = Menu(self, seats, own="beta")
-        menu.frame()
-        mark = menu.mark()
-        menu.send(b"x")
-        top, _ = menu.choices(after=mark)
-        menu.click(4, top + 1)                              # on `Stop`, one row under `Keep`
-        menu.saw("<stopped beta>", after=mark)
-        self.assertEqual(menu.proc.wait(15), 0)
-        self.assertEqual(menu.text().count("<stopped"), 1)
-
-    def test_the_key_line_offers_x_only_for_the_popups_own_seat(self):
-        seats = {"alpha": "working", "omega": "done"}
-        menu = Menu(self, seats)
-        lines = menu.frame()
-        self.assertNotIn(" x ", lines[-1])                  # the main menu stops no seat
-        menu.send(b"j")
-        lines = menu.frame(lambda lines: "omega" in menu.highlighted(lines))
-        self.assertNotIn(" x ", lines[-1])
-        menu.leave()
-        menu = Menu(self, seats, own="alpha")
-        menu.frame()
-        menu.send(b"j")
-        lines = menu.frame(lambda lines: "omega" in menu.highlighted(lines))
-        self.assertIn("   x stop   ", lines[-1])            # alpha's word, whatever is highlighted
-        menu.leave()
-
     def test_a_press_begun_on_another_screen_answers_nothing_on_this_one(self):
         """The button down on one screen and up on the next is no click: not on `Stop` under
         the question, not on a seat once the question is gone, not on `esc back` of `c`."""
-        menu = Menu(self, {"alpha": "working", "beta": "working"}, own="beta")
+        menu = Menu(self, {"alpha": "working", "beta": "working"})
         lines = menu.frame()
-        seat = next(number for number, line in enumerate(lines, 1) if "beta" in line)
+        seat = next(number for number, line in enumerate(lines, 1) if "alpha" in line)
         mark = menu.mark()
-        menu.send(f"\x1b[<0;4;{seat}M".encode() + b"x")      # down on the menu, then `x`
+        menu.send(f"\x1b[<0;4;{seat}M".encode())             # down on the menu, then `stop`
+        menu.stop()
         top, _ = menu.choices(after=mark)
         mark = menu.mark()
         menu.send(f"\x1b[<0;4;{top + 1}m".encode() + ESC)    # up on `Stop`: no answer; Esc keeps
         menu.frame(after=mark)
         mark = menu.mark()
-        menu.send(b"x")
+        menu.stop()
         top, _ = menu.choices(after=mark)
         mark = menu.mark()
         menu.send(f"\x1b[<0;4;{top}M".encode() + ESC)        # down on `Keep`, and Esc
         menu.frame(after=mark)
         mark = menu.mark()
-        menu.send(f"\x1b[<0;4;{seat}m".encode() + b"c")      # up on beta's row: nothing opens
+        menu.send(f"\x1b[<0;4;{seat}m".encode() + b"c")      # up on alpha's row: nothing opens
         config = menu.frame(keys="esc back", after=mark)
         mark = menu.mark()
         column = config[-1].index("esc back") + 3
@@ -333,10 +283,10 @@ class CloseAndInfo(unittest.TestCase):
 
     def test_a_resize_draws_the_question_and_its_answers_where_they_now_are(self):
         long = "a-rather-long-seat-name-for-the-phone"
-        menu = Menu(self, {long: "working", "omega": "working"}, own=long)
+        menu = Menu(self, {long: "working", "omega": "working"})
         menu.frame()
         mark = menu.mark()
-        menu.send(b"x")
+        menu.stop()
         before, _ = menu.choices(after=mark)
         mark = menu.mark()
         menu.resize(24, 40)                       # the question now wraps onto three lines,
@@ -356,7 +306,7 @@ class CloseAndInfo(unittest.TestCase):
             self.assertLessEqual(terminal.cells(line), 40, line)
         menu.click(4, top + 1)                    # `Stop`, where it is drawn now
         menu.saw(f"<stopped {long}>", after=mark)
-        self.assertEqual(menu.proc.wait(15), 0)
+        menu.leave()
 
 
 class ClosedSeat(Sandbox):

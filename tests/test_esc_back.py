@@ -34,7 +34,7 @@ sys.path.insert(0, str(REPO))
 from tests.fixtures.draws import draws
 sys.path.insert(0, str(REPO / "tests"))
 from fixtures.sandbox import Sandbox, menu_input
-from agentkit import menu, orch, terminal
+from agentkit import menu, orch, seat_options, terminal
 
 # The child: the real loop, screens, fields and key reader; fakes for the seats and what acts.
 CHILD = r"""
@@ -98,7 +98,7 @@ if os.environ.get("ESC_PAGE"):     # a page no row opens, by itself as the menu 
         keyboard.take()
         getattr(menu, os.environ["ESC_PAGE"])(cfg)
     sys.exit(0)
-code = menu.loop(cfg, overlay=os.environ.get("ESC_OVERLAY") == "1")
+code = menu.loop(cfg)
 print("<back loop>", flush=True)
 sys.exit(code)
 """
@@ -109,6 +109,7 @@ print(json.dumps([{"id": "dark", "name": "Dark mode", "you": False, "everyone": 
                    "you_switchable": True}]))
 """
 ESC, UP, DOWN, RIGHT, ENTER = b"\x1b", b"\x1b[A", b"\x1b[B", b"\x1b[C", b"\r"
+MODELS, STOP = (RIGHT * seat_options.ALONG.index(option) + ENTER for option in ("models", "stop"))
 ESC_WAIT = 0.1       # longer than a lone Esc's read, independent of host scheduling
 # What a worker's own run leaves in the environment; nothing here may act on that run.
 INHERITED = ("AGENTKIT_RUN", "AK_PARENT_RUN", "AK_RUN_LOG", "AGENTKIT_JOB_DIR", "AK_RUN_ROLE",
@@ -125,7 +126,7 @@ def title(name):
 class Menu:
     """One child menu on a pty over a HOME with ~/code/ACME: what it wrote, keys sent to it."""
 
-    def __init__(self, case, own=None, notice="", page=None):
+    def __init__(self, case, notice="", page=None):
         self.case = case
         home = tempfile.TemporaryDirectory(prefix="esc-back-")
         case.addCleanup(home.cleanup)
@@ -141,8 +142,6 @@ class Menu:
         env.update({"HOME": str(self.home), "TERM": "xterm-256color", "LANG": "C.UTF-8",
                     "LC_ALL": "C.UTF-8", "AGENTKIT_TMUX_SOCKET": "agentkit-test",
                     "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0", "ESC_REPO": str(REPO)})
-        if own:
-            env.update({"ESC_OVERLAY": "1", "AGENTKIT_SESSION": own})
         if notice:
             env["ESC_NOTICE"] = notice
         if page:
@@ -285,9 +284,11 @@ class EscBack(unittest.TestCase):
         self.assertEqual(wait.call_args_list, [(([42], [], [], 0),)])
 
     def test_every_screen_under_the_menu_goes_back_on_esc_and_never_on_q(self):
-        menu_ = Menu(self, own="alpha")
+        menu_ = Menu(self)
         menu_.highlight("alpha")
-        menu_.send(b"x")                                  # alpha is working: asked under its row
+        menu_.send(MODELS)
+        menu_.back("config_matrix", title("config"))
+        menu_.send(STOP)                                  # alpha is working: asked under its row
         menu_.back("choose", lambda lines: lines[-1].strip() == "↑↓←→ move   ⏎ keep   esc back")
         self.assertNotIn("<stopped", menu_.text())
         menu_.highlight("ACME")
@@ -349,14 +350,6 @@ class EscBack(unittest.TestCase):
         menu_.press(ESC)
         menu_.leave()
         self.assertNotIn("<opened", menu_.text())
-
-    def test_the_popup_goes_back_from_its_models_and_esc_closes_it(self):
-        menu_ = Menu(self, own="alpha")
-        menu_.screen()
-        config_ = title("config")        # its highlight starts on its own seat
-        menu_.press(b"c", config_)
-        menu_.back("config_matrix", config_)
-        menu_.leave()
 
     def test_a_notice_waits_for_esc_in_its_frame(self):
         menu_ = Menu(self, notice="update: agentkit moved on")

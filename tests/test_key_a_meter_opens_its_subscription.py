@@ -21,7 +21,6 @@ fails against `/bin/false`.
 
 import fcntl
 import itertools
-import re
 import sys
 from pathlib import Path
 import time
@@ -33,14 +32,11 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.measured import measured_menu
 from test_key_log_in_again_only_when_needed import DAY, LIT, MAIN_KEYS, METER, PAGE, UNLIT, lines
 
-GRID = re.compile(METER.pattern + r"|  — ")     # a meter, or the dash of one with no reading
-
 
 def under_grid(screen):
-    """The line under the usage grid, on the ak screen and `c`: what the meter lit says.  A
-    login added meanwhile has no reading till a probe reads it, its row a dash for a meter."""
+    """The line under the usage grid, on the ak screen and `c`: what the meter lit says."""
     shown = lines(screen)
-    return shown[max(number for number, line in enumerate(shown) if GRID.search(line)) + 1]
+    return shown[max(number for number, line in enumerate(shown) if METER.search(line)) + 1]
 
 
 def lit(screen):

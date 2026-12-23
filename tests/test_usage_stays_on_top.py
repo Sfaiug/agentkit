@@ -42,7 +42,9 @@ class UsageStaysOnTop(Sandbox):
                        "created": 9000 + n} for n in range(14)]
         for seat in self.seats:
             config.save_session(self.cfg, seat["name"], "fable", ["opus"], {"repo": str(acme)})
-        self.meters = {"anthropic": {"meters": [{"name": "weekly_all", "used": 79}]},
+        self.meters = {**{n: {"meters": [{"name": "weekly", "used": 50, "window_secs": WEEK}]}
+                          for n in self.cfg["providers"]},
+                       "anthropic": {"meters": [{"name": "weekly_all", "used": 79}]},
                        "openai": {"meters": [{"name": "weekly", "used": 31, "window_secs": WEEK}]}}
 
     def draw(self, width, height, seats=14, cursor=None, keys=None, piped=False):
@@ -90,10 +92,10 @@ class UsageStaysOnTop(Sandbox):
             lines, _ = self.draw(width, height, seats, keys=keys)
             text = "\n".join(lines)
             self.assertLessEqual(len(lines), height - 2, text)
-            self.assertNotIn("no reading yet", text)                   # not the grid
+            self.assertNotIn("% left", text)                           # not the grid
             self.assertNotIn("…", text.split("\nacme")[0])
             for label in labels:
-                self.assertRegex(text, rf"{re.escape(label)} (\d+%|—)", (width, height, label))
+                self.assertRegex(text, rf"{re.escape(label)} \d+%", (width, height, label))
             self.assertIn("ChatGPT 69%", text)
 
     def test_a_short_empty_screen_keeps_readings_without_reserving_page_keys(self):
@@ -117,7 +119,8 @@ class UsageStaysOnTop(Sandbox):
         text = "\n".join(self.draw(30, 20)[0])
         self.assertIn("ChatGPT 62,469 credits left", text)
         self.assertRegex(text, r"Acme_Sub\S*… 83%")
-        self.assertIn("  MiMo   — no reading yet", self.draw(28, 30, seats=1)[0])   # the grid's too
+        self.assertRegex("\n".join(self.draw(28, 30, seats=1)[0]),
+                         r"  MiMo +[━╸─]+ +50% left")                 # the grid's too
         self.meters["openai"]["currency"] = "CHF"      # its label gives way, the line fits
         lines, _ = self.draw(28, 20, seats=1)
         self.assertIn("  CHF 62,469.67 credits left", lines)

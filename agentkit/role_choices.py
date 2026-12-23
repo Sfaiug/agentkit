@@ -47,8 +47,10 @@ def _table(record, role):
 
 
 def ticks(record, role):
-    """Model name to the efforts `record` lists for it in `role`, none where it holds a plain one."""
-    return {name: list(dict.fromkeys(levels)) for name, levels in _table(record, role).items()
+    """Model name to the efforts `record` lists for it in `role`, the lowest first, as every page
+    and card names them; none where it holds a plain one."""
+    return {name: sorted(set(levels), key=lambda word: (config.effort_rank(word), word))
+            for name, levels in _table(record, role).items()
             if isinstance(name, str) and _stored(levels)}
 
 

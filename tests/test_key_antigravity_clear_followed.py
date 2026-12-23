@@ -89,7 +89,7 @@ def said(db, step, field, inner, text):
     db.execute("INSERT INTO steps (idx, step_type, status, metadata, step_payload)"
                " VALUES ((SELECT COUNT(*) FROM steps), ?, 3, ?, ?)",
                (step, nested(1, at), varint(1 << 3) + varint(step)
-                + nested(field, nested(inner, text.encode()))))
+                + nested(field, nested(inner, text))))
 
 def fire(line, conversation):
     end, kept = os.pipe()
@@ -112,8 +112,8 @@ def listen(seen):
                 conversation = showing.read_text()
                 fire(line, conversation)
                 if conversation in held:
-                    said(held[conversation], 14, 19, 2, line)
-                    said(held[conversation], 15, 20, 1, "Done.")
+                    said(held[conversation], 14, 19, 3, nested(1, line.encode()))
+                    said(held[conversation], 15, 20, 1, b"Done.")
                     for other in [other for other in held if other != conversation]:
                         held.pop(other).close()
             with heard.open("a") as out:

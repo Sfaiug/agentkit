@@ -16,7 +16,7 @@ from fixtures.akbin import Home
 VERBS = ("usage, models, worker, run, notify, wait, orch, attach, update, watch, browser, fetch, "
          "macbridge, doctor, hand-in, plan, move, standby")
 GUESSES = ("bogus", "frobnicate", "help", "preview", "trial")
-MENU = ("ak attach: usage: ak [--client] [--overlay] [--dry-run]   "
+MENU = ("ak attach: usage: ak [--client] [--dry-run]   "
         "(the menu; `ak attach` is the same)  (got '{}')\n")
 
 

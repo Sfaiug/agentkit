@@ -41,10 +41,14 @@ class LoginShowsAccountEmail(unittest.TestCase):
 
     def test_main_ak_shows_account_email_for_single_account(self):
         now = time.time()
-        for label, email in (("plain", "owner@acme.test"), ("nbsp-padded", "\u00a0owner@acme.test\u00a0")):
+        for label, login in (
+                ("plain", {"email": "owner@acme.test", "ends": now + 86400}),
+                ("nbsp-padded", {"email": "\u00a0owner@acme.test\u00a0", "ends": now + 86400}),
+                ("signed out", {"email": None, "ends": None, "out_since": now - 60,
+                                "known": {"email": "owner@acme.test"}})):
             with self.subTest(label), Home() as home:
-                term = self._open_subscriptions(home, {
-                    "default": {"email": email, "ends": now + 86400, "checked_at": now}})
+                term = self._open_subscriptions(home, {"default": {**login, "checked_at": now}})
+                term.wait("owner@acme.test")
                 self.assertEqual(self._opening_line(term), "Opening Claude Code to log in as owner@acme.test…")
 
     def test_main_ak_picks_each_subscriptions_own_email(self):

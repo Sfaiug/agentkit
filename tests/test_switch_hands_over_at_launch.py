@@ -136,6 +136,8 @@ class HandsOver(SeatMove):
                     self.assertEqual(self.lines[-1], watch.MOVED_LINE)
                 else:
                     watch.turn_ended(SEAT)
+                    config.record_hook_fact(SEAT, {"session": SEAT, "event": "Stop",
+                                                   "at": time.time() + 1, "kind": "", "text": ""})
                     watch.seat_write(SEAT, midturn=None)
                     self.seat["exited"] = True
                     self.assertEqual(self.move_on("fable"), "")

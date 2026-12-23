@@ -1,12 +1,11 @@
 """The ak screen sits on its terminal's own background where the look reads there
 (tests/test_the_look_reads.py): no cell of it sets a background but its highlighted row's, on
-the rule's highlight from its first column to the layout's last.  Over a seat it is painted in
-the look, every cell of it, padding too, on that background or the highlight.  Where the look
-does not read it is painted in its theme, as before: every cell of it, text or blank, on the
-theme's background, or a row the highlight is on on its selection
-(tests/test_key_one_highlight.py), text of no colour in the theme's text; read a line at a time,
-in no colour (tests/test_key_a_menu_read_a_line_at_a_time_paints_nothing.py).  The terminal is
-its own again once ak leaves.
+the rule's highlight from its first column to the layout's last.  Where the look does not read it
+is painted in its theme, as before: every cell of it, text or blank, on the theme's background, or
+a row the highlight is on on its selection (tests/test_key_one_highlight.py), text of no colour in
+the theme's text; read a line at a time, in no colour
+(tests/test_key_a_menu_read_a_line_at_a_time_paints_nothing.py).  The terminal is its own again
+once ak leaves.
 
 The owner (12 Nov 2026): two themes, white and black, seen through everywhere ak is visual.
 Black-box: the program AK_BIN names runs in a person's terminal of 24-bit colour
@@ -77,14 +76,14 @@ class AScreenIsPainted(unittest.TestCase):
         new.write_text(repr(seconds))
         new.replace(self.clock)
 
-    def open(self, *args, background=DARK, env=None, program=AK):
+    def open(self, *args, background=DARK, program=AK):
         """`args` run on a true-colour terminal of that background, ak's motion at OPENED."""
         done = self.home.tmux("set-option", "-g", "window-style", f"bg={background}",
                               server=SERVER)
         self.assertEqual(done.code, 0, done.err)
         self.at(OPENED)
         term = Terminal(self.home, *args, size=SIZE, program=program, env={
-            "COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock), **(env or {})})
+            "COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock)})
         self.addCleanup(self.home.tmux, "kill-session", "-t", term.pane, server=SERVER)
         return term
 
@@ -94,10 +93,9 @@ class AScreenIsPainted(unittest.TestCase):
         self.at(moment)
         return settled(term, shown, bound=60)
 
-    def assert_painted(self, term, theme, rows=None):
-        """Every cell of the terminal, to its last column and row, on the theme's background or
-        its selection: `rows`, a capture's looks, else the terminal's now."""
-        rows = rows or looks(term.screen(colours=True, blank=True))
+    def assert_painted(self, rows, theme):
+        """Every cell of `rows`, a capture's looks, to the terminal's last column and row, on the
+        theme's background or its selection."""
         grounds = {sgr(theme[0], "48"), sgr(theme[2], "48")}
         self.assertGreaterEqual(len(rows), SIZE[1])
         for number, line in enumerate(rows[:SIZE[1]], 1):
@@ -153,13 +151,6 @@ class AScreenIsPainted(unittest.TestCase):
             dots.add(dot)
         self.assertEqual(len(dots), 2, "the dot did not breathe")
 
-    def test_the_popup_over_a_seat_is_painted_in_the_look_its_padding_too(self):
-        popup = self.open("attach", "--overlay",
-                          env={"AGENTKIT_SESSION": "acme", "AGENTKIT_PADDING": "1"})
-        rows = self.rest(popup, "esc leave", OPENED + 10)
-        self.assertEqual(plain(rows[0]).strip(), "")      # the padding, above the header
-        self.assert_painted(popup, (DARK[1:], *ON_DARK[1:]))
-
     def test_on_a_light_terminal_it_is_on_the_terminal_s_own(self):
         menu = self.open(background=LIGHT)
         self.rest(menu, "esc leave", OPENED + 10)
@@ -171,7 +162,7 @@ class AScreenIsPainted(unittest.TestCase):
         menu = self.open(background=GREY)       # white's dim text has too little on it
         self.rest(menu, "esc leave", OPENED + 10)
         rows = looks(menu.screen(colours=True, blank=True))
-        self.assert_painted(menu, WHITE, rows)
+        self.assert_painted(rows, WHITE)
         self.assert_named(rows, WHITE)
 
     def test_a_restart_on_a_light_terminal_puts_its_frame_back_on_the_terminal_s_own(self):

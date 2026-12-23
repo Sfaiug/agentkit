@@ -107,6 +107,7 @@ OWN = ("agentkit.git", "bin", CONFIG_NAME, "config.tmp", "env", "history.db", "h
        "rules.md", "runs", "secrets", "state", "tasks", "tmp", "versions", "work", "wt")
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")   # the effort words for a
                                # harness whose adapter manifest names none of its own
+EFFORT_ORDER = ("none", "minimal", *EFFORTS)    # every effort word ak knows, the lowest first
 CATALOG_TTL = 60               # seconds a login's listing is reused before it is asked again
 CATALOG_WAIT = 15              # seconds catalog() waits on a listing before the one it holds
 CATALOG_NOW = 0.05             # seconds catalog_now waits on one before the one it holds
@@ -150,8 +151,8 @@ POLICY = {
     "extra_rounds": (2, 0, "the further review rounds a change has while its last review left "
                      "one or two blocking findings",
                      "Off: a change has no further round, however few findings are left."),
-    "rescope_findings": (6, 0, "the blocking findings in one review that end a task, to be split "
-                         "or re-scoped", "Off: no stop for rescoping."),
+    "rescope_findings": (6, 0, "the blocking findings in one review that send a change back to "
+                         "be split or re-scoped", "Off: no stop for rescoping."),
 }
 POLICY_RENAMES = {"rounds": "review_rounds", "review_lines": "executor_lines",
                   "seat_lines": "orchestrator_lines"}
@@ -319,7 +320,7 @@ def child_env():
 
 def owner_env():
     """`child_env` without the seat's name, for a stop the person at the menu's keys asks for --
-    the seat the menu is over (Ctrl-b m's popup is inside one) would make every other seat's
+    the seat a menu was started in would make every other seat's
     stop a seat's, refused (`check_stop_owner`, the guard for what a seat's own model types) --
     and for a project's features command (`menu.features_run`)."""
     env = child_env()
@@ -1008,6 +1009,12 @@ def _removed_models(cfg):
             **(held if isinstance(held, dict) else {})}
 
 
+def removed_harness(cfg, name):
+    """The harness a model taken off the list ran on, as `cfg` remembers it, else None."""
+    was = _removed_models(cfg).get(name) if isinstance(name, str) else None
+    return was[1] if isinstance(was, list) and len(was) == 3 else None
+
+
 def remembered_providers(cfg, harness, model):
     """Configured logins that ran `(harness, model)` before it was removed, in order."""
     wanted = [harness, model_id({"model": model}) or ""]
@@ -1445,6 +1452,12 @@ def _suffixed_efforts(harness):
     """Whether that harness accepts `<model>-<effort>` as a full id at effort `none`."""
     block = manifest(harness).get("effort")
     return isinstance(block, dict) and block.get("suffixed_ids") is True
+
+
+def effort_rank(effort):
+    """Where an effort stands among the words ak knows, the highest last; a word ak does not
+    know, or no effort, stands below them all."""
+    return EFFORT_ORDER.index(effort) if effort in EFFORT_ORDER else -1
 
 
 def efforts(harness, model=None, listing=None):
@@ -2374,12 +2387,9 @@ def _follow_readable_renames(name):
     return _lookup_session(name, lambda path: _session_file(path, record=False))[0]
 
 
-def current_session(*, allow_unreadable=False):
-    """The session this process runs in, by its current name, or None outside a seat.
-    With `allow_unreadable`, follow readable rename pointers up to a damaged record."""
+def current_session():
+    """The session this process runs in, by its current name, or None outside a seat."""
     name = os.environ.get(SESSION_ENV)
-    if name and allow_unreadable:
-        return _follow_readable_renames(name)
     return resolve_session(name) if name else None
 
 

@@ -48,10 +48,10 @@ class ApplyToAllCountsInTheHeader(unittest.TestCase):
         term.wait("c config")
         term.keys("c")
         term.keys("Right", "Right")
-        before = lines(term.wait(lambda screen: "[■]" in screen))
-        keys_before = key_line("\n".join(before))
+        term.wait(lambda screen: "[■]" in screen)
         term.keys("a")
-        term.wait("3 of 3 sessions will change")
+        before = lines(term.wait("3 of 3 sessions will change"))
+        keys_before = key_line("\n".join(before))
         state = home.path / ".agentkit/state"
         with ExitStack() as stack:
             held = {}

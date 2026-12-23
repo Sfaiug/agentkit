@@ -15,15 +15,6 @@ import time
 
 from . import command_help, config, rates, record, role_choices, terminal
 
-EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
-
-
-def effort_rank(effort):
-    """Where an effort stands among the words ak knows, the highest last; a word ak does not
-    know, or no effort, stands below them all."""
-    return EFFORT_ORDER.index(effort) if effort in EFFORT_ORDER else -1
-
-
 # the roles `live` reports per configured model and effort, and the run column holding each role's
 # effort (None where it was not recorded); a review's effort is its review row's
 ROLES = ("orchestrate", "execute", "review")
@@ -57,7 +48,7 @@ def live(cfg, now=None):
         entry = cfg["models"][name]
         for effort, reviewed in history.reviewed_runs(entry["harness"], entry["model"]).items():
             counts.setdefault(effort or None, {})["review"] = reviewed
-        for effort in sorted(counts, key=lambda word: (word is None, -effort_rank(word))) or [None]:
+        for effort in sorted(counts, key=lambda word: (word is None, -config.effort_rank(word))) or [None]:
             found[name, effort] = {
                 role: share(*counts.get(effort, {}).get(role, (0, 0))) for role in ROLES}
     return found
