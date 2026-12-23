@@ -1,17 +1,14 @@
 """A proof runs in a throwaway copy of the run's checkout, so nothing it does there reaches it."""
 
-import os
+import os, shlex, shutil, signal, sys, tempfile, time, unittest
 from pathlib import Path
-import signal
-import sys
-import time
-import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_fix_run_regression as regression
-from agentkit import config, prompts, record, run
+from agentkit import box, config, prompts, record, run
 
 # Whatever a command can do to a checkout, its index, its branches and its drafts.
 WRECK = """set -e
@@ -30,11 +27,10 @@ def everything(root):
     found = {}
     for folder, folders, files in os.walk(root):
         for name in folders + files:
-            path = Path(folder, name)
-            stat = path.lstat()
-            held = (os.readlink(path) if path.is_symlink() else
-                    path.read_bytes() if path.is_file() else sorted(os.listdir(path)))
-            found[path] = stat.st_mode, stat.st_mtime_ns, held
+            path, stat = Path(folder, name), Path(folder, name).lstat()
+            found[path] = (stat.st_mode, stat.st_mtime_ns,
+                           os.readlink(path) if path.is_symlink() else
+                           path.read_bytes() if path.is_file() else sorted(os.listdir(path)))
     return found
 
 
@@ -98,16 +94,50 @@ class ProofsLeaveTheCheckout(unittest.TestCase):
                     self.directory / "proof.log", revision, tests_from)
                 self.assertEqual(proof["returncode"], code, proof)
                 self.assert_untouched()
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="ak-proof-") as tmp:
+            lp = self.loop()
+            lp.run_dir = Path(tmp)
+            self.assertEqual(prompts.proof_on(lp, "python3 tests/check.py", lp.run_dir / "p.log",
+                                              self.base, self.head)["returncode"], 1)
+        bindir, secret = self.root / "bare-bin", self.root / ".ssh/id_fixture"
+        bindir.mkdir()
+        secret.parent.mkdir(exist_ok=True)
+        secret.write_text("fixture-secret\n")
+        for prog in ("bash", "bwrap", "ln"):
+            (bindir / prog).symlink_to(shutil.which(prog))
+        cmd = (f'for d in {shlex.quote(str(self.directory))}/tmp*; do '
+               f'test -f "$d/first.sh" && ln -s {shlex.quote(str(secret))} "$d/first" && exit 0; done; exit 9')
+        self.assertEqual(prompts.proof_on(self.loop(), cmd, self.directory / "proof.log", self.head,
+                                          env={"PATH": str(bindir)})["returncode"], 0)
+        self.assert_untouched()
 
-    def test_a_commit_that_cannot_be_checked_out_answers_nothing(self):
-        with self.assertRaisesRegex(config.Error, "could not prepare a copy"):
-            prompts.proof_on(self.loop(), "true", self.directory / "proof.log", "1" * 40)
+    def test_a_commit_or_copy_that_cannot_be_made_answers_nothing(self):
+        bindir, env = self.root / "no-overlay", dict(os.environ)
+        bindir.mkdir()
+        (bindir / "bwrap").write_text("#!/bin/sh\necho no overlay >&2; exit 1\n")
+        (bindir / "bwrap").chmod(0o755)
+        for rev, extra in (("1" * 40, None), (self.head, {"PATH": f"{bindir}:{env['PATH']}"})):
+            with self.assertRaisesRegex(config.Error, "could not prepare a copy"):
+                prompts.proof_on(self.loop(), "touch ran", self.directory / "proof.log", rev, env=extra)
+        for exc, pat, kw in (
+                (ValueError, "not thrown", dict(out_dir=self.directory, cwd=self.wt, offline=True,
+                                                home_overlay=True, worktree_view=True, thrown=True)),
+                (ValueError, "thrown requires cwd", dict(thrown=True)),
+                (config.Error, "writable inside", dict(out_dir=self.directory, cwd=self.wt,
+                                                       places=(self.wt / "out",), thrown=True))):
+            with self.assertRaisesRegex(exc, pat), box.command(["true"], env, **kw):
+                pass
+        real_read, fake_mount = Path.read_text, f"1 1 0:1 / {self.wt / 'out'} rw - tmpfs tmpfs rw\n"
+        with patch.object(Path, "read_text", lambda p, *a, **kw: fake_mount
+                          if str(p) == "/proc/self/mountinfo" else real_read(p, *a, **kw)), \
+                self.assertRaisesRegex(config.Error, "mounted inside it"), \
+                box.command(["true"], env, self.directory, cwd=self.wt, thrown=True):
+            pass
         self.assert_untouched()
 
     def test_a_killed_proof_leaves_the_checkout_as_it_was(self):
         lp, log = self.loop(), self.directory / "proof.log"
-        child = os.fork()
-        if not child:
+        if not (child := os.fork()):
             try:
                 os.setsid()
                 prompts.proof_on(lp, WRECK + "echo wrecked; sleep 60", log, self.base, self.head)

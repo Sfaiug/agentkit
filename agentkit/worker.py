@@ -726,8 +726,11 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
             env = {**env, "AK_TIMES": str(timed)}
         said = Path(out_dir) / "first"
         if first is not None:
-            cmd = ["bash", "-c", f'{{ {first}; }} > "$0" 2>&1 && rm "$0" && exec "$@"', str(said),
-                   *cmd]
+            script = Path(out_dir) / "first.sh"
+            script.write_text(first)
+            cmd = ["bash", "-c",
+                   's=$1; shift; out=$(. "$s" 2>&1) || { rc=$?; printf "%s" "$out" > "$0"; exit "$rc"; }; exec "$@"',
+                   str(said), str(script), *cmd]
         with box.command(cmd, env, out_dir, cwd=cwd, home_overlay=True, thrown=first is not None,
                          drain=True, offline=offline, frozen_times=frozen_times,
                          worktree_view=worktree_view) as (cmd, env, spawn):
@@ -743,14 +746,16 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
                 code = box.returncode(out_dir, 126 if code == 1 else code)
                 if code == 126 and not (Path(out_dir) / box.PROCESSES).exists():
                     message = box.launch_error(out_dir, env)
+                    if first is not None:
+                        raise config.Error(f"could not prepare a copy of {cwd}: {message.strip()}")
                     if kwargs.get("output") is not None:
                         kwargs["output"].write(message.encode())
                         kwargs["output"].flush()
                     else:
                         text += message
-                elif said.exists():
-                    raise config.Error(f"could not prepare a copy of {cwd}: "
-                                       f"{said.read_text(errors='replace').strip()}")
+                elif said.is_file() and not said.is_symlink():
+                    detail = said.read_text(errors="replace").strip() or f"exit {code}"
+                    raise config.Error(f"could not prepare a copy of {cwd}: {detail}")
         for path, into in named.values():
             into.extend(names(path))
     return code, text, killed

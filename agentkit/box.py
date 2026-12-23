@@ -253,7 +253,7 @@ def _workspace(clean, cwd):
     return places
 
 
-def _writable(clean, cwd, out_dir, state, places, logins):
+def _writable(clean, cwd, out_dir, state, places, logins, *, thrown=False):
     """The command's own places: its workspace and Git storage, out dir and harness state."""
     from . import config
     writable = set()
@@ -272,7 +272,7 @@ def _writable(clean, cwd, out_dir, state, places, logins):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.touch()
             writable.add(target)
-    if cwd is not None:
+    if cwd is not None and not thrown:
         writable |= _workspace(clean, cwd)
     if out_dir is not None:
         writable.add(Path(out_dir).resolve())
@@ -370,8 +370,8 @@ def _own(scratch, clean, cwd, writable, hidden):
     return binds
 
 
-def _bind(own, writable, thrown=()):
-    """Mount the `thrown` places as overlays, private and writable places, parents first so deeper
+def _bind(own, writable, homes=(), thrown=()):
+    """Mount HOME and `thrown` overlays, private and writable places, parents first so deeper
     mounts win; and say whether overlays alone show a path and all beneath it, so that what is
     written through it goes when the box ends, and every place mounted."""
     from . import config, retention
@@ -380,15 +380,21 @@ def _bind(own, writable, thrown=()):
         readonly.update((retention.git_directory(config.REPO), retention.common_directory(config.REPO)))
     except (OSError, ValueError):
         pass
-    clash = sorted(own.keys() & writable)
+    thrown = set(thrown)
+    clash = sorted(own.keys() & (writable | thrown))
     if clash:
         raise config.Error(f"{clash[0]} is a place the box keeps empty and one it writes through "
                            "to; give each a directory of its own")
-    overlays = set(thrown) - own.keys() - writable
+    if (inside := sorted(w for t in thrown for w in writable if w == t or t in w.parents)):
+        raise config.Error(f"{inside[0]} cannot be writable inside a throwaway copy")
+    overlays = (set(homes) - own.keys() - writable) | thrown
     mounts = {Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4]))
               for line in Path("/proc/self/mountinfo").read_text().splitlines()} if overlays else set()
-    # Overlayfs refuses inherited child mounts. Leave those places read-only rather than
-    # rebuilding their contents: a box's arguments must not grow with directory entries.
+    # Overlayfs refuses inherited child mounts. Refuse a throwaway workspace that holds one;
+    # leave such homes read-only rather than rebuilding their contents: a box's arguments must
+    # not grow with directory entries.
+    if (blocked := [(p, m) for p in sorted(thrown) for m in sorted(mounts) if p in m.parents]):
+        raise config.Error(f"cannot make a throwaway copy of {blocked[0][0]}: {blocked[0][1]} is mounted inside it")
     overlays = {path for path in overlays if not any(path in mount.parents for mount in mounts)}
     binds = {**{path: path for path in readonly | overlays}, **own,
              **{path: path for path in writable}}
@@ -504,14 +510,13 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
     as it does the credentials. With an out dir, /run is copied without services or /run/user, and
     temporary and runtime directories are the box's own, empty. Everything
     else is read-only; `home_overlay` gives checks throwaway writes in the account's home and
-    HOME without child mounts, beneath the writable places and credential masks, and `thrown`
-    throwaway writes in the workspace too. `offline` gives the box a network of its own, holding
-    only loopback. `frozen_times`, with `offline=True` and an out dir, mounts those exact UTF-8
-    bytes read-only at a box-controlled `AK_TIMES` path. A sync to disk returns at once (`syncs`),
-    so spawn with the `pass_fds` yielded.
+    HOME without child mounts, beneath the writable places and credential masks. `offline` gives
+    the box a network of its own, holding only loopback. `frozen_times`, with `offline=True` and
+    an out dir, mounts those exact UTF-8 bytes read-only at a box-controlled `AK_TIMES` path. A
+    sync to disk returns at once (`syncs`), so spawn with the `pass_fds` yielded.
     `worktree_view`, for an offline check given no state, places or logins, starts it in `cwd`
-    shown alone under `config.WT`, as landing's checkouts are; the host's stays where it is. That
-    is the real checkout, so never with `thrown`.
+    shown alone under `config.WT`, as landing's checkouts are; the host's stays where it is.
+    `thrown` overlays the workspace and its Git storage instead of writing through; never with `worktree_view`.
     """
     from . import config
     frozen = _frozen_bytes(frozen_times, offline)
@@ -519,6 +524,8 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
         raise ValueError("frozen_times requires out_dir")
     if not isinstance(worktree_view, bool):
         raise TypeError("worktree_view must be bool")
+    if not isinstance(thrown, bool):
+        raise TypeError("thrown must be bool")
     if worktree_view:
         if thrown or not (offline is True and home_overlay is True and out_dir and cwd):
             raise ValueError("worktree_view requires offline, home_overlay, out_dir and cwd, not thrown")
@@ -527,6 +534,8 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
                 or not all(map(os.path.isabs, (config.WT, env.get("HOME") or "/")))):
             raise config.Error("a worktree view takes full paths and no state, places or logins")
         view = _view(config.WT, cwd, out_dir)
+    elif thrown and not cwd:
+        raise ValueError("thrown requires cwd")
     clean = {key: value for key, value in env.items() if key not in TOKENS}
     # The network stays the host's, as a harness reaches its model's API from here: /run copied
     # without its sockets keeps host services out of reach, but a socket elsewhere (under HOME)
@@ -540,15 +549,15 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
         for path in TRANSIENT:
             if not path.is_dir():
                 raise config.Error(f"worker box needs {path}: the host directory is missing")
+    # The checkout and its Git storage each get a layer of their own: Git copies a clone's
+    # objects across mounts, and refuses its own hard link within one layer, where linking a
+    # file changes its inode.
     tree = _workspace(clean, cwd) if thrown else set()
-    writable = _writable(clean, cwd, out_dir, state, places, logins) - tree
+    writable = _writable(clean, cwd, out_dir, state, places, logins, thrown=thrown)
     # Mount the real target too: a sandbox HOME often links the account's login.
     targets = set()
     try:
-        # The checkout and its Git storage each get a layer of their own: Git copies a clone's
-        # objects across mounts, and refuses its own hard link within one layer, where linking a
-        # file changes its inode.
-        layers = tree | ({path.resolve() for path in _homes(clean, cwd)} if home_overlay else set())
+        homes = {path.resolve() for path in _homes(clean, cwd)} if home_overlay else set()
         for path in [*_credentials(clean, cwd, env.get("SSH_AUTH_SOCK")), *map(Path, hidden)]:
             try:
                 targets.add(path.resolve(strict=True))
@@ -573,7 +582,7 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
                    ["--dev-bind", "/dev/null", str(path)])
     from . import syncs
     if out_dir is None:
-        cmd[at:at] = _bind({}, writable, layers)[0]
+        cmd[at:at] = _bind({}, writable, homes, tree)[0]
         with syncs.ignored() as (filtered, fds):
             yield [*cmd, *filtered, "--", *argv], clean, {"pass_fds": fds}
         return
@@ -642,9 +651,9 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
         try:
             # Short aliases allow Unix sockets even when out has a long run id.
             own = _own(scratch, clean, cwd, writable, targets)
-            mounts, overlaid, placed = _bind(own, writable, layers)
+            mounts, overlaid, placed = _bind(own, writable, homes, tree)
             if worktree_view:
-                mounts += _shown(view, {*placed, *layers}, writable, targets, scratch)
+                mounts += _shown(view, {*placed, *homes}, writable, targets, scratch)
                 folders.add(view[0][0])     # covered, so no place for Go's cache below
             clean["TMPDIR"] = "/var/tmp"
             if not home_overlay:

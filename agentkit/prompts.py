@@ -506,19 +506,24 @@ def capped(lp, diff):
     return diff
 
 
-def at_commit(commit, folder, source=None, paths=()):
-    """What puts a throwaway copy of a checkout (`worker.boxed`'s `first`) at `commit`, with `paths`
-    as `source` holds them, their names in a file in `folder`. A local edit is no part of a commit,
-    nor is one an index flag hides."""
-    lines = [*(f"git ls-files -z | git update-index -z {flag} --stdin"
+def at_commit(commit, source=None, paths=()):
+    """Put a throwaway checkout (`worker.boxed`'s `first`) at `commit` with `paths` from `source`.
+    A local edit is no part of a commit, nor is one an index flag hides."""
+    from . import box
+    git = shlex.quote(box._ours("git") or "git")
+    lines = ["set -eo pipefail", "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR",
+             f'test -z "$({git} ls-files -u)" || {git} reset --quiet --mixed HEAD',
+             *(f"{git} ls-files -z | {git} update-index -z {flag} --stdin"
                for flag in ("--no-assume-unchanged", "--no-skip-worktree")),
-             shlex.join(["git", "checkout", "--quiet", "--force", "--detach", commit, "--"])]
+             f"{git} " + shlex.join(["checkout", "--quiet", "--force", "--detach", commit, "--"])]
     if paths:
-        listed = Path(folder) / "laid-over"
-        listed.write_bytes(b"\0".join(b":(literal)" + os.fsencode(p) for p in paths))
-        lines.append(shlex.join(["git", "restore", f"--source={source}", "--staged", "--worktree",
-                                 f"--pathspec-from-file={listed}", "--pathspec-file-nul"]))
-    return " && ".join(lines)
+        # Git's C-quoted lines are pure ASCII for any raw path bytes (newlines, non-UTF-8).
+        esc = {34: '\\"', 92: '\\\\', 10: '\\n', 13: '\\r', 9: '\\t'}
+        quoted = "\n".join('"' + "".join(esc.get(b, chr(b) if 32 <= b <= 126 else f"\\{b:03o}")
+                                         for b in b":(literal)" + os.fsencode(p)) + '"' for p in paths)
+        lines.append(f"{git} " + shlex.join(["restore", f"--source={source}", "--staged", "--worktree",
+                                             "--pathspec-from-file=-"]) + f" <<'__AK_PATHS__'\n{quoted}\n__AK_PATHS__")
+    return "\n".join(lines)
 
 
 def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, cited=None):
@@ -550,7 +555,7 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, ci
                 paths = [p for p in paths if p in listed
                          or gitcall.git_bytes(lp.wt, *listing, f":(literal){p}", env=index)]
             if not lp.scratch:
-                first = at_commit(revision, cache, tests_from, paths)
+                first = at_commit(revision, tests_from, paths)
             # Same-size revisions can share a timestamp, making ignored bytecode look valid.
             env["PYTHONPYCACHEPREFIX"] = cache
             progress.write(f"$ {command} (on {revision or 'workspace'})\n".encode())
