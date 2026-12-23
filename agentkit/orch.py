@@ -5826,7 +5826,10 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         waited = watch.seat_read(name).get("usage_wait")
         # A pending line belongs to the conversation. Reading a handover between turns
         # leaves nothing for another conversation to continue.
-        pending = watch.marked_line(name)
+        # The background work it names ended with its harness: no turn, and owed wherever it goes.
+        pending, names, kinds = (watch.marked_line(name) or "").partition(
+            watch.HELD_LINE.partition("{}")[0])
+        pending = pending.rstrip()
         cut = (pending and not pending.endswith(watch.REOPENED_READ)
                or (waited or {}).get("continue")
                or not still and watch._turn_in_flight(old_harness or new_harness, live)[0])
@@ -5838,7 +5841,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         # its harness still runs ends here, so a move names it as a relaunch does, and goes on
         work = [kind for kind in watch.holding(
                     cfg, name, watch.hook_facts(name), old_harness, record) if kind != watch.WATCH]
-        ended = watch.HELD_LINE.format(", ".join(work)) if work else None
+        ended = " ".join(filter(None, (
+            names + kinds, work and watch.HELD_LINE.format(", ".join(work)))))
         line = " ".join(filter(None, (line, ended))) or None
         handed = config.seat_file("handover", name)
         try:

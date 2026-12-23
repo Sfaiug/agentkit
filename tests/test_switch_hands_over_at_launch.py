@@ -87,6 +87,17 @@ class HandsOver(SeatMove):
                 # what it ran since its owner last wrote says which work that was
                 self.assertEqual("make bench" in self.handover(), bool(line))
 
+    def test_moved_on_before_its_line_was_typed_it_still_opens_on_what_ended(self):
+        held = watch.HELD_LINE.format("shell")
+        for pending, line in ((held, held),
+                              (f"{watch.MIDTURN_LINE} {held}", f"{watch.MOVED_LINE} {held}")):
+            with self.subTest(pending=pending):
+                config.save_session(self.cfg, SEAT, "astra", ["opus"], {"cwd": str(self.root)})
+                watch.relaunched(SEAT, "codex", pending, NOW - 60, launched=False)
+                self.lines.clear()
+                self.assertEqual(self.move_on("opus"), "")
+                self.assertEqual({*self.lines}, {line})
+
     def test_back_on_its_main_it_opens_on_what_ended_with_its_fallback(self):
         self.move("astra")
         config.record_hook_fact(SEAT, lifecycle.stop_fact(
