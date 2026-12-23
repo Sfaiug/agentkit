@@ -132,6 +132,9 @@ who() {
 
 # Match the exact token usage sent, even when auth rejects it as blank.
 ACCESS_TOKEN='(.tokens.access_token? // .access_token? | strings | select(length > 0))'
+# Which login a turn uses is codex's own choice: `auth_mode`, else the key wherever one is saved.
+MODE='(.auth_mode // (if .OPENAI_API_KEY == null then "chatgpt" else "apikey" end))'
+API_KEY='(.OPENAI_API_KEY | strings | select(test("[^[:space:]]")))'
 digest() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
 refused() {
   local rec tok=${1:-}
@@ -190,7 +193,10 @@ auth() {
     echo "codex: no $AUTH; run \`codex login\`" >&2; return 1; }
   command -v jq >/dev/null || {
     echo "codex: $AUTH is present but jq is missing, so it could not be read" >&2; return 2; }
-  # The key itself, not the file's size: a file that is not JSON, or that carries no access
+  # An API key (`codex login --with-api-key`) has no expiry and names nobody
+  jq -e "select($MODE == \"apikey\") | $API_KEY" "$AUTH" >/dev/null 2>&1 && {
+    echo "codex: an API key is saved in $AUTH"; return 0; }
+  # The token itself, not the file's size: a file that is not JSON, or that carries no access
   # token, is a `no` and never a login nobody looked inside.
   tok=$(jq -r "$ACCESS_TOKEN"' | select(test("[^[:space:]]"))' "$AUTH" 2>/dev/null) && [ -n "$tok" ] || {
     echo "codex: $AUTH carries no access token; run \`codex login\`" >&2; return 1; }
@@ -513,13 +519,12 @@ lend)
   # Renewing retires the refresh token used, so the copy's is a placeholder wherever the login
   # keeps tokens: with none at all codex sends no credentials (401), and with one it runs a
   # turn on the access token until the `exp` that token carries.  A login by API key
-  # (`codex login --with-api-key`) is lent as it is: no renewal retires a key.  Which of the
-  # two a turn uses is codex's own choice: `auth_mode`, else the key wherever one is saved.
+  # (`codex login --with-api-key`) is lent as it is: no renewal retires a key.
   [ $# -ge 1 ] || { echo "codex.sh lend needs <home>" >&2; exit 2; }
   command -v jq >/dev/null || { echo "codex.sh lend: jq is required" >&2; exit 2; }
   lent=$(jq -c --argjson now "$(date +%s)" '
-      (if (.auth_mode // (if .OPENAI_API_KEY == null then "chatgpt" else "apikey" end)) == "apikey"
-       then .OPENAI_API_KEY | strings | select(test("[^[:space:]]")) | null
+      (if '"$MODE"' == "apikey"
+       then '"$API_KEY"' | null
        else .tokens.access_token? | strings | select(test("[^[:space:]]"))
          | (split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .exp
             | numbers)? // 0 end) as $ends

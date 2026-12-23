@@ -124,6 +124,16 @@ class LoginOutReadsEnded(unittest.TestCase):
         acts = menu.subscription_acts(self.cfg, None, rows[0], ends, lambda: None)
         self.assertIn(("login", None), acts)
 
+    def test_a_login_naming_nobody_is_never_the_account_before_it_signed_in_or_out(self):
+        logins.refresh(self.cfg, now=self.first)
+        self.end("default", None, None)
+        for hours, state in enumerate(("yes", "no", "no"), 1):
+            self.auth("default", state)
+            now = self.first + hours * logins.ASK_EVERY
+            login = logins.refresh(self.cfg, now=now)["openai"]["default"]
+            self.assertEqual(bool(logins.ending(login, now)), state == "no")
+            self.assertIsNone(logins.whose("openai"), state)
+
     def test_no_with_end_a_month_ahead_reads_ended_too(self):
         self.end("default", "owner@acme.test", self.first + 30 * 86400)
         self.auth("default", "no")

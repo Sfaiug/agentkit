@@ -101,6 +101,20 @@ class CodexAdapterCase(unittest.TestCase):
 
 class CodexRefusedLogin(CodexAdapterCase):
 
+    def test_an_api_key_is_a_login_that_names_nobody(self):
+        key = {"OPENAI_API_KEY": "fixture-api-key"}
+        for login, code in (({"auth_mode": "apikey", **key}, 0), (key, 0),
+                            ({"auth_mode": "apikey", "OPENAI_API_KEY": " "}, 1),
+                            ({"auth_mode": "chatgpt", **key}, 1)):
+            with self.subTest(login=login):
+                (self.usual / "auth.json").write_text(json.dumps(login))
+                for verb in (("auth",), ("auth", "seat")):
+                    proc = self.run_adapter(*verb)[0]
+                    said = proc.stdout + proc.stderr
+                    self.assertEqual((proc.returncode, len(said.splitlines())), (code, 1), said)
+                    self.assertNotIn("fixture-api-key", said)
+                self.assertIsNone(json.loads(self.run_adapter("login-end")[0].stdout)["email"])
+
     def test_refused_twice_marks_logout_skips_second_renewal_and_clears_on_200(self):
         refused = self.state / "codex-refused"
         for code in (401, 403):
