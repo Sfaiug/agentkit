@@ -9599,8 +9599,9 @@ def resume_waiting_login(dry_run=False, log=print, now=None):
 def _continue_with(cfg, providers, state, own, *roles):
     """(lists, why) run `state` may resume on, in turn: every pick of each of `roles` on its main
     marks or on its fallback, all on their main first.  What the seat it was launched from is
-    marked with now, where that is not its main, comes ahead of both and is its main from then
-    on, so `continued` keeps nothing of that role.  A role it continued (`continued`) has the
+    marked with now, where the config still offers any and they are not its main, comes ahead of
+    both and is its main from then on, so `continued` keeps nothing of that role.  A role it
+    continued (`continued`) has the
     marks it left as its main and its own (`own`) as its fallback; any other its own, and the
     continue-with marks of the seat it was launched from, or of [defaults] for a run of none, as
     they stand now, less its own and any the config no longer offers.  The lists hold both roles,
@@ -9611,11 +9612,17 @@ def _continue_with(cfg, providers, state, own, *roles):
     or one that will not read, nothing to continue with."""
     continued, table, marked = state.get("continued") or {}, {}, {}
     try:
-        seat = transitions.launched_session(state)
-        held = config.load_session(cfg, seat, required=False) if seat else cfg["defaults"]
-        table = (held or {}).get("continue_with") or {}
-        if seat and held:
-            marked = {"workers": held.get("workers"), "reviewers": role_choices.reviewers(held)}
+        seat = transitions.launched_name(state)
+        if seat:
+            seat, held = config.followed_session(seat)
+            if held is not None:
+                # validate as load_session does without _fall_back inventing offered[0] for an
+                # emptied role
+                config._validate_session(cfg, seat, held, prune=True)
+                table = held.get("continue_with") or {}
+                marked = {"workers": held.get("workers"), "reviewers": role_choices.reviewers(held)}
+        else:
+            table = (cfg["defaults"] or {}).get("continue_with") or {}
     except config.Error:
         pass
     offered = config.offered(cfg)
@@ -9626,8 +9633,9 @@ def _continue_with(cfg, providers, state, own, *roles):
         # the same models as the other sessions, so it can also continue": its run already
         # waiting stayed on the reviewer taken off it
         now = [name for name in marked.get(role) or () if name in offered]
+        main = {name for name in continued.get(role, own[role]) if name in offered}
         choices.append([(now, None, f"{role} are now {', '.join(now)}, as its session is marked")]
-                       if now and {*now} != {*continued.get(role, own[role])} else [])
+                       if now and {*now} != main else [])
         if role in continued:
             left = continued[role]
             choices[-1] += [(left, None, f"{role} go back to {', '.join(left)}: one of them can "
@@ -9665,15 +9673,24 @@ def parked_pick(cfg, providers, workers, state, now):
         cfg, staffing.run_workers(cfg, state), state.get("reviewers"))
     bound = bound if bound is not None else workers
     own = {"workers": bound, "reviewers": review_bound if review_bound is not None else bound}
+    backoff = staffing.refusal_backoff(state, now)
     if not staffing.resume_needs_executor(state):
-        for moved, why in _continue_with(cfg, providers, state, own, "reviewers"):
+        roles = ("reviewers",) if state.get("review_pr") else ("workers", "reviewers")
+        continued = state.get("continued") or {}
+        for moved, why in _continue_with(cfg, providers, state, own, *roles):
+            lists = {**own, **moved}
+            if ((lists["workers"], moved.get("continued", continued).get("workers"))
+                    != (own["workers"], continued.get("workers"))
+                    and not any(m not in backoff for m, _ in staffing.executable_models(
+                        cfg, providers, lists["workers"], now, reviewers=lists["reviewers"]))):
+                continue
             reviewers = staffing.reviewable_models(
-                cfg, providers, {**own, **moved}["reviewers"], now, executor=saved,
+                cfg, providers, lists["reviewers"], now, executor=saved,
                 writers=staffing.review_writers(state))
             if reviewers:
                 return why or f"reviewer {reviewers[0][0]} eligible again", moved, saved, None, []
         return None
-    backoff, refused, skipped = staffing.refusal_backoff(state, now), None, []
+    refused, skipped = None, []
     roles = ("workers",) if run_record.review_off(state) else ("workers", "reviewers")
     for moved, why in _continue_with(cfg, providers, state, own, *roles):
         # a saved builder the rebound builders leave out is none to keep

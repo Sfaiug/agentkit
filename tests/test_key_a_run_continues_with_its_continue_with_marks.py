@@ -31,6 +31,7 @@ from fixtures.akseat import PLAN_LINE
 from fixtures.gitrig import Rig
 from test_key_exhausted_resume import (OFFLINE, SPENT, WAITING, WEEK, record, tick, wait_for,
                                        workspaces)
+from test_key_fixer_continues import FIX, PROVEN
 
 MODELS = {"acme-one": "claude", "acme-two": "claude", "beta-one": "codex"}
 SEAT = {"orchestrator": "acme-one", "workers": ["acme-one"], "reviewers": ["beta-one"],
@@ -167,6 +168,23 @@ class Replaced(unittest.TestCase):
         self.assertIn("reviewers are now acme-two, as its session is marked",
                       (run / "log.txt").read_text())
 
+    def test_parked_for_review_it_takes_its_seat_s_new_builders_for_later_rounds(self):
+        back = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 86400))
+        staged(self, {"claude": 10, "codex": 10}, claude=["work", PROVEN, FIX, "pass"],
+               codex={"final": f"{SPENT} Try again at {back}.", "exit": 1})
+        run = launch(self, "Add retry file", "fix-api", BARE)
+        seat(self, "fix-api", {**BARE, "workers": ["acme-two"], "reviewers": ["acme-two"]})
+        self.assertIn(f"resumed {run.name}: workers are now acme-two, as its session is marked; "
+                      "reviewers are now acme-two, as its session is marked",
+                      tick(self.home).splitlines())
+        wait_for(lambda: record(run).get("state") not in WAITING, "ended the resumed run")
+        state = record(run)
+        turns = [(each["role"], each["argv"][0]) for each in self.fakes["claude"].runs()]
+        self.assertEqual((state["state"], state["workers"], state["reviewers"]),
+                         ("pass", ["acme-two"], ["acme-two"]), turns)
+        self.assertEqual(turns, [("executor", "acme-one"), ("reviewer", "acme-two"),
+                                 ("fixer", "acme-two"), ("reviewer", "acme-two")])
+
 
 class Staged(unittest.TestCase):
     """Runs of seat fix-api parked as tests/test_key_exhausted_resume.py's OwnPrParked parks its
@@ -185,6 +203,12 @@ class Staged(unittest.TestCase):
                               "continue_with": {"workers": ["beta-one", "acme-one"],
                                                 "reviewers": ["acme-two"]}})
         seat(cls, "fix-ui", SEAT)
+        seat(cls, "fix-removed", {**SEAT, "workers": ["beta-two"]})
+        seat(cls, "fix-rev-gone", {"orchestrator": "acme-one", "workers": ["acme-two"],
+                                   "reviewers": ["beta-two"]})
+        seat(cls, "fix-same-spare", {"orchestrator": "acme-one",
+                                     "workers": ["acme-two", "beta-two"],
+                                     "reviewers": ["acme-two"]})
         seat(cls, "fix-follow", {"orchestrator": "acme-one", "workers": ["acme-one"]})
         seat(cls, "fix-norev", {"orchestrator": "acme-one", "workers": ["acme-one"],
                                 "reviewers": []})
@@ -202,11 +226,28 @@ class Staged(unittest.TestCase):
                 "reviewer-spent": {**built, "reviewers": ["beta-one"]},
                 "built-by-a-removed-one": {"step": "reviewer", "executor": "beta-two",
                                            "workers": ["beta-two"], "reviewers": ["beta-one"],
-                                           "review_pending": {"round": 1}, **ui},
+                                           "review_pending": {"round": 1},
+                                           "launched_session": "fix-removed"},
+                "all-reviewers-gone": {"step": "reviewer", "executor": "acme-two",
+                                       "workers": ["acme-two"], "reviewers": ["beta-two"],
+                                       "review_pending": {"round": 1},
+                                       "launched_session": "fix-rev-gone"},
+                "same-removed-spare": {"executor": "acme-two",
+                                       "workers": ["acme-two", "beta-two"],
+                                       "reviewers": ["acme-two"],
+                                       "launched_session": "fix-same-spare"},
                 "builder-replaced": ui, "main-taken-off": {"continued": {"reviewers": ["beta-one"]}},
                 "follow-replaced": {"launched_session": "fix-follow", "reviewers": None},
+                "follow-review-replaced": {"step": "reviewer", "executor": "beta-one",
+                                           "workers": ["beta-one"], "reviewers": None,
+                                           "review_pending": {"round": 1},
+                                           "launched_session": "fix-follow"},
                 "reviewers-off-seat": {"launched_session": "fix-norev", "executor": "acme-one",
                                        "workers": ["acme-one"], "reviewers": ["beta-one"]},
+                "review-with-spent-back": {"step": "reviewer", "executor": "beta-one",
+                                           "workers": ["beta-one"], "reviewers": ["acme-two"],
+                                           "continued": {"workers": ["beta-one"]},
+                                           "review_pending": {"round": 1}},
                 "saved-builder-kept": {"launched_session": "fix-wide", "executor": "acme-one",
                                        "workers": ["acme-one"], "reviewers": ["beta-one"]},
                 "review-off-run": {"launched_session": "fix-wide", "reviewers": []},
@@ -241,6 +282,9 @@ class Staged(unittest.TestCase):
         self.assertIn("would resume 20261201-0000-follow-replaced: workers are now acme-one, as "
                       "its session is marked; reviewers are now acme-one, as its session is "
                       "marked", lines)
+        self.assertIn("would resume 20261201-0000-follow-review-replaced: workers are now "
+                      "acme-one, as its session is marked; reviewers are now acme-one, as its "
+                      "session is marked", lines)
         self.assertIn("would resume 20261201-0000-saved-builder-kept: workers are now acme-one, "
                       "beta-one, as its session is marked; reviewers are now acme-two, as its "
                       "session is marked", lines)
@@ -248,9 +292,14 @@ class Staged(unittest.TestCase):
                       "beta-one, as its session is marked", lines)
         self.assertIn("would resume 20261201-0000-review-rounds-zero: anthropic window refilled",
                       lines)
+        self.assertIn("would resume 20261201-0000-same-removed-spare: anthropic window refilled",
+                      lines)
         self.assertIn("would resume 20261201-0000-of-no-seat: workers continue with acme-one: "
                       "none of beta-one can run now", lines)
+        self.assertIn("would resume 20261201-0000-review-with-spent-back: reviewer acme-two "
+                      "eligible again", lines)
         self.assertNotIn("20261201-0000-reviewers-off-seat", self.out)
+        self.assertNotIn("20261201-0000-all-reviewers-gone", self.out)
 
     def test_both_roles_continued_go_back_together(self):
         self.assertIn("would resume 20261201-0000-both-continued: workers go back to acme-one: "
