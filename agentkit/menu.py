@@ -2966,6 +2966,7 @@ def born(found):
     selected = {"orchestrator": default, "workers": list(defaults["workers"]),
                 "reviewers": list(role_choices.reviewers(defaults)),
                 **orch.drawn_effort(cfg, default)}
+    role_choices.inherit(cfg, selected, ())     # with the efforts ticked for them
     taken = orch.taken_names(found)
     return {"cfg": cfg, "typed": "", "taken": taken,
             "name": orch.character_name(taken), "providers": providers, "selected": selected,
@@ -3089,7 +3090,9 @@ def start_born(born, dry_run, keyboard):
                 return failed
             born["said"] = failed
             return None
-        if orch.create(cfg, name, orch.seat_cwd(), prompting=True,
+        # a new seat takes [defaults]' ticks (config.new_session): the row's, as its page left them
+        ticked = {**cfg["defaults"], role_choices.FIELD: {}, **selected}
+        if orch.create({**cfg, "defaults": ticked}, name, orch.seat_cwd(), prompting=True,
                        selection=(born["providers"], (model, born["reason"]
                                   if model == born["default"] else "selected",
                                   selected["workers"], selected["reviewers"],
