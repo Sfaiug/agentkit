@@ -11637,8 +11637,16 @@ def local_passes(state, dry_run, log):
     tick to the next loses its race.
     """
     from . import (alive, cores, gc, history, job as jobs, logins, machine_setup, machines,
-                   night_review, nightly, retire, run, waiter)
+                   night_review, nightly, retire, run, verification_service, waiter)
     providers, fetched = {}, set()
+
+    def fetch_rules():
+        published = []
+        try:
+            orch.fetch_projects(fetched, published)
+        finally:
+            if published:
+                verification_service.tick(published)
 
     def read_usage():
         # Of the snapshot, not of the adapters: a provider is asked at most once per
@@ -11755,7 +11763,7 @@ def local_passes(state, dry_run, log):
         # longer than its ssh timeout.
         ("machine check", machines.check, False),
         # A merge to a project reaches its seats' rulebooks: their next prompts name it.
-        ("project rules", lambda: orch.fetch_projects(fetched), False),
+        ("project rules", fetch_rules, False),
         # ... and what each needs of this machine, made ready in the background: once here for
         # each version of its `setup:`, and again after a try that failed
         ("project setups", machine_setup.tick, False),
