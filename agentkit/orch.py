@@ -5275,9 +5275,10 @@ def role_refusal(cfg, selected, providers):
         return "marked models cannot run here"
 
 
-def role_texts(selected, name, marks, offered):
+def role_texts(selected, name, marks, offered, pool=False):
     """The orch, exec and review marks of one model's row, of `marks`: pick-one on and off, any
-    on and off, then continue with.  With no executor marked every exec
+    on and off, then continue with; with `pool` (new seats' page), orchestrators use the
+    any-number marks too.  With no executor marked every exec
     mark is open, the orchestrator's too: drawn filled it would read as the orchestrator marked
     to launch tasks to itself (the owner, 25 Nov 2026).
     A mark wins over `continue_with` in every role, decided here so no save keeps the two apart.
@@ -5291,7 +5292,7 @@ def role_texts(selected, name, marks, offered):
 
     def text(role, group, on, off, now=()):
         return on if name in group else marks[4] if name in (*table.get(role, ()), *now) else off
-    return (text("orchestrator", main, *marks[:2], moved),
+    return (text("orchestrator", main, *(marks[2:4] if pool else marks[:2]), moved),
             text("workers", builds, *marks[2:4]), text("reviewers", reviews, *marks[2:4]))
 
 

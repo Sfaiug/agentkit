@@ -227,8 +227,12 @@ class ToggleOrchestratorIntegration(Sandbox):
             unlisted = orchestrator(reopened, reopened["defaults"], "opus")
         self.assertEqual(marked(reopened, unlisted, "orchestrator"),
                          {"astra": ["high", "xhigh"], "fable": ["xhigh"], "opus": ["medium"]})
+        config.save(reopened, unlisted)         # joining at its existing scalar is accepted
+        self.assertEqual(marked(config.load(), config.load()["defaults"], "orchestrator"),
+                         {"astra": ["high", "xhigh"], "fable": ["xhigh"], "opus": ["medium"]})
+        extra = toggle(reopened, unlisted, "orchestrator", "opus", "bogus", ("bogus",))
         with self.assertRaisesRegex(config.Error, "unknown effort"):
-            config.save(reopened, unlisted)
+            config.save(reopened, extra)
 
 
 if __name__ == "__main__":

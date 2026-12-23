@@ -75,9 +75,10 @@ class ConfigScope(unittest.TestCase):
         self.assertEqual([line for line in lines(screen) if line.startswith("  For")],
                          [f"  For  {seat}"] if seat else [])
         term.keys("Right", "Right")         # past its effort
-        term.wait("› Fable 5.1   ●  ━━━━─   xhigh   [□]                  □")
+        mark = "●" if seat else "■"
+        term.wait(f"› Fable 5.1   {mark}  ━━━━─   xhigh   [□]                  □")
         term.keys("Space")
-        term.wait("› Fable 5.1   ●  ━━━━─   xhigh   [■] ━━━━─   xhigh    □")
+        term.wait(f"› Fable 5.1   {mark}  ━━━━─   xhigh   [■] ━━━━─   xhigh    □")
 
     def record(self, name):
         return json.loads((self.home.path / f".agentkit/state/session-{name}.json").read_text())

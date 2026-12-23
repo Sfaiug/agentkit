@@ -21,20 +21,22 @@ class MarkedCells(ConfigBodyHelpers):
             record = {"orchestrator": last, "workers": ["opus"], "continue_with": {"orchestrator": ["fable", "spark"]},
                       FIELD: {"orchestrator": {"opus": ["high", "xhigh"], "fable": ["max"]}}}
             for width, utf8, _, rows, cells, marks in self.shapes(record, menu.NEW_SEATS):
-                on, off, *_, later, _ = menu.ROLE_MARKS[not utf8]
+                *_, on, off, later, _ = menu.ROLE_MARKS[not utf8]
                 self.assertEqual({name: marks[name, 0] for name in rows},
                                  {**dict.fromkeys(rows, off), "opus": on, "fable": on, "spark": later})
                 self.assertEqual((cells["opus", 3], cells["fable", 3].split()),
                                  ("high + xhigh", self.single("fable", "max", width, utf8)))
                 self.assertNotRegex(" ".join(sum(rows.values(), [])), r"\buse|pool|select|fallback")
-        # `w` is neither offered nor saved on a marked orchestrator, while an unmarked one toggles.
+        # `w` is not offered on a seat's marked orchestrator, nor saved on new seats' last one, while
+        # an unmarked one toggles.
         record = {"orchestrator": "opus", "workers": ["opus"], "reviewers": ["opus"],
                   FIELD: {"orchestrator": {"opus": ["xhigh"], "fable": ["max"]}}}
         for name, col, acts in (("opus", 0, False), ("fable", 0, False), ("fable", 3, False),
                                 ("spark", 0, True)):
             self.assertEqual(menu.cell_acts(self.cfg, record, record, name, col, "w"), acts, (name, col))
-        self.assertIsNone(menu.continue_mark(self.cfg, None, record, "fable", 0, {}))
-        self.assertNotIn("continue_with", record)
+        alone = {**record, FIELD: {"orchestrator": {"fable": ["max"]}}}
+        self.assertIsNone(menu.continue_mark(self.cfg, None, alone, "fable", 0, {}))
+        self.assertNotIn("continue_with", alone)
         self.assertEqual(menu.continue_mark(self.cfg, None, record, "spark", 0, {}), "")
         self.assertEqual(record["continue_with"]["orchestrator"], ["spark"])
         self.assertEqual(menu.continue_mark(self.cfg, None, record, "spark", 0, {}), "")

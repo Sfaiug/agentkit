@@ -54,9 +54,9 @@ class ANewerReleaseIsSaid(unittest.TestCase):
         term.wait(lambda s: key_line(s) == OPEN_KEYS and "› Models" in s)
         # Each mark is saved at once, and a save that takes a while lets go the keys typed over
         # it (menu._saving), so the next is pressed once the last shows.
-        for marked, keys in enumerate((["Up"], ["Right", "Right"], ["Right", "Right"])):
+        for marked, keys in enumerate((["Up"], ["Right", "Right"], ["Right", "Right"]), 1):
             term.keys(*keys, "Space")
-            term.wait(lambda s: any("› Nova 3" in row and "●" in row
+            term.wait(lambda s: any("› Nova 3" in row
                                     and row.count("■") == marked for row in s.splitlines()))
         term.keys("Down", "Enter", "Enter")
         term.wait(lambda s: on_list(s) and "›   ■ Nova 2" in s)
@@ -66,8 +66,8 @@ class ANewerReleaseIsSaid(unittest.TestCase):
         cfg = akconfig.read(self.home)
         self.assertEqual([entry["model"] for entry in cfg["models"].values()], ["claude-nova-3"])
         name, = cfg["models"]
-        self.assertEqual(cfg["defaults"], {"orchestrator": name, "workers": [name],
-                                           "reviewers": [name]})
+        self.assertEqual({k: cfg["defaults"][k] for k in ("orchestrator", "workers", "reviewers")},
+                         {"orchestrator": name, "workers": [name], "reviewers": [name]})
 
     def test_a_fresh_listing_withdraws_the_notice(self):
         term, _ = self.open_list()

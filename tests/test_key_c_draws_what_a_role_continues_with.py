@@ -61,26 +61,26 @@ class NewSeats(unittest.TestCase):
         return akconfig.read(self.home)["defaults"][key]
 
     def test_astra_s_builds_cell_reads_continue_with_in_the_accent_with_its_effort(self):
-        screen = self.term.wait(lambda screen: marks(screen, "6 Astra") == "○▒□")
+        screen = self.term.wait(lambda screen: marks(screen, "6 Astra") == "□▒□")
         self.assertIn("▒  ━━━───  high", row(screen, "6 Astra"))
 
-        def accent():   # `▒` as `■` is and `○` is not: the page fades in, every mark alike first
+        def accent():   # `▒` as `■` is and `□` is not: the page fades in, every mark alike first
             lit = self.term.screen(colours=True)
-            found = [re.search(rf"\x1b\[([\d;]+)m {mark} ", row(lit, label)) for mark, label in
-                     (("■", "Fable 5.1"), ("▒", "6 Astra"), ("○", "6 Astra"))]
-            return all(found) and found[0][1] == found[1][1] != found[2][1]
+            found = [re.findall(rf"\x1b\[([\d;]+)m {mark} ", row(lit, label)) for mark, label in
+                     (("■", "Fable 5.1"), ("▒", "6 Astra"), ("□", "6 Astra"))]
+            return all(found) and found[0][-1] == found[1][0] != found[2][0]
         until(accent)
 
     def test_a_list_naming_a_main_mark_reads_main(self):
-        self.term.wait(lambda screen: marks(screen, "Fable 5.1") == "●■■")
+        self.term.wait(lambda screen: marks(screen, "Fable 5.1") == "■■■")
 
     def test_space_marks_it_main_and_again_takes_that_off_back_to_continue_with(self):
         self.term.keys("j", "Right", "Space")
-        self.term.wait(lambda screen: marks(screen, "6 Astra") == "○■□")
+        self.term.wait(lambda screen: marks(screen, "6 Astra") == "□■□")
         until(lambda: self.read("workers") == ["fable", "astra"])
         self.assertEqual(self.read("continue_with"), {"workers": ["astra", "fable"]})
         self.term.keys("Space")
-        self.term.wait(lambda screen: marks(screen, "6 Astra") == "○▒□")
+        self.term.wait(lambda screen: marks(screen, "6 Astra") == "□▒□")
         until(lambda: self.read("workers") == ["fable"])
         self.assertEqual(self.read("continue_with"), {"workers": ["astra", "fable"]})
 

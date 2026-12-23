@@ -81,18 +81,19 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
 
     calm, row_of = staticmethod(calm), staticmethod(row_of)
 
-    def check_c(self, term, tail, saved, opens=""):
+    def check_c(self, term, tail, saved, opens="", marks=("■", "□")):
+        on, off = marks
         no_press = f"  ↑↓←→ move   {opens}{tail}"
         mark_keys = f"  ↑↓←→ move   ␣ main   w ▒ continue with   {tail}"
         orch_step_keys = f"  ↑↓←→ move   ␣ step   {opens}{tail}"
         before = [path.read_bytes() for path in saved]
 
-        # Opens on Fable 5.1's orchestrator mark (●, in use): key line offers neither Space nor `w`.
+        # Opens on Fable 5.1's orchestrator mark (in use): key line offers neither Space nor `w`.
         first = self.calm(term, lambda s: starts(s, "› Fable 5.1") and last_line(s) == no_press)
         fable_row = self.row_of(first, "Fable 5.1")[1]
         astra_row = self.row_of(first, "6 Astra")[1]
-        orch_col = plain(first[fable_row - 1]).index("●") + 1
-        self.assertEqual(plain(first[astra_row - 1])[orch_col - 1], "○")
+        orch_col = plain(first[fable_row - 1]).index(on) + 1
+        self.assertEqual(plain(first[astra_row - 1])[orch_col - 1], off)
         keys_row = self.row_of(first, "esc back")[1]
         blank_row = keys_row - 1
         self.assertEqual(plain(first[blank_row - 1]).strip(), "")
@@ -146,7 +147,7 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
         term.keys("Space", "w", "Down")
         after = self.calm(term, lambda s: starts(s, "› 6 Astra")
                           and orch_col in lit_rows(s).get(astra_row, []))
-        self.assertEqual(plain(after[fable_row - 1])[orch_col - 1], "●")
+        self.assertEqual(plain(after[fable_row - 1])[orch_col - 1], on)
         self.assertEqual([path.read_bytes() for path in saved], before)
 
     def test_new_seats_c_orchestrator_in_use_neither_lights_nor_offers_space_or_w(self):
@@ -155,7 +156,7 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
     def test_seat_c_orchestrator_in_use_neither_lights_nor_offers_space_or_w(self):
         term = models_page(self, self.home, SEAT, env={"COLORTERM": "truecolor"})
         term.wait("Your runs")
-        self.check_c(term, SEAT_TAIL, (self.config, self.record))
+        self.check_c(term, SEAT_TAIL, (self.config, self.record), marks=("●", "○"))
 
 
 if __name__ == "__main__":
