@@ -5243,29 +5243,24 @@ def role_refusal(cfg, selected, providers):
         return "marked models cannot run here"
 
 
-def role_texts(selected, name, marks, offered, runs=None):
+def role_texts(selected, name, marks, offered):
     """The orch, exec and review marks of one model's row, of `marks`: pick-one on and off, any
     on and off, then continue with.  With no executor marked every exec
     mark is open, the orchestrator's too: drawn filled it would read as the orchestrator marked
     to launch tasks to itself (the owner, 25 Nov 2026).
-    Main builders and reviewers keep their marks even when also named in `continue_with`.
-    The orchestrator pool reads on, except for non-primary fallbacks which keep `▒` for `w`.
-    A moved seat keeps its `back_to` marked even outside the pool and shows `runs` outside
-    the pool as continued with. The owner, 11 Dec 2026, "Marks stay true", the marks what
+    A mark wins over `continue_with` in every role, decided here so no save keeps the two apart.
+    A seat a tick moved off its main (`back_to`) reads that main marked and the model it runs
+    continued with: the owner, 11 Dec 2026, "Marks stay true", the marks what
     the owner chose, the words what runs now (menu.config_body)."""
     table = selected.get("continue_with") or {}
     main, builds, reviews = (role_choices.names(selected, role, offered)
                              for role in config.ROLE_EFFORTS)
-    back = selected.get("back_to")
-    back = back if isinstance(back, str) and back else None
-    primary = back or selected.get("orchestrator")
-    orch_mark = (marks[0] if name == back or (name == primary and name in main) else
-                 marks[4] if name in table.get("orchestrator", ()) else
-                 marks[0] if name in main else marks[4] if name == runs else marks[1])
+    moved = [selected["orchestrator"]] if selected.get("back_to") else []
 
-    def text(role, group, on, off):
-        return on if name in group else marks[4] if name in table.get(role, ()) else off
-    return (orch_mark, text("workers", builds, *marks[2:4]), text("reviewers", reviews, *marks[2:4]))
+    def text(role, group, on, off, now=()):
+        return on if name in group else marks[4] if name in (*table.get(role, ()), *now) else off
+    return (text("orchestrator", main, *marks[:2], moved),
+            text("workers", builds, *marks[2:4]), text("reviewers", reviews, *marks[2:4]))
 
 
 def role_groups(cfg, selected, providers, **groups):

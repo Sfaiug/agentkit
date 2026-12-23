@@ -10,9 +10,8 @@ THREE = [*TWO, "max"]
 
 
 class FoldedInUse(unittest.TestCase):
-    def screen(self, rows, orch, builds=ONE, reviews=ONE, meter=False):
-        choices = {"orchestrator": {"opus": ONE, "fable": orch},
-                   "executor": {"fable": builds}, "reviewer": {"fable": reviews}}
+    def screen(self, rows, builds=ONE, reviews=ONE, meter=False):
+        choices = {"executor": {"fable": builds}, "reviewer": {"fable": reviews}}
         setup = f"""
 from agentkit import watch
 watch.token_standing = lambda: "claude worker token expires 2027-01-03 (in 18 days)"
@@ -34,27 +33,19 @@ week = {"name": "weekly_all", "used": 25, "window_secs": 604800}
                          list(expected), lines)
 
     def test_open_then_builds_and_reviews_with_and_without_the_pointer(self):
-        for levels in (TWO, THREE):
-            with self.subTest(levels=levels):
-                screen = self.screen(12, levels)
-                if levels == TWO:
-                    self.check_page(screen.frame(), (3, "▒"), "› Fable 5.1",
-                                    "orch ▒ high + xhigh in use")
-                else:
-                    self.check_page(screen.frame(), (3, "▒"), "› Fable 5.1 in use",
-                                    "orch ▒ high + xhigh + max")
-                for role in ("builds", "reviews"):
-                    line = f"{role} ■ xhigh in use"
-                    self.check_page(screen.through(RIGHT * 2), (2, "■"), line)
-                    away = screen.press(b"\x1b[<35;1;1M", lambda lines: lines.lit is None)
-                    self.check_page(away, None, line)
-                self.check_page(screen.through(DOWN), None, "in pool in use")
-                screen.leave()
+        screen = self.screen(12, TWO, TWO)
+        self.check_page(screen.frame(), (3, "▒"), "› Fable 5.1", "orch ▒ xhigh in use")
+        for role in ("builds", "reviews"):
+            line = f"{role} ■ high + xhigh in use"
+            self.check_page(screen.through(RIGHT * 2), (2, "■"), line)
+            away = screen.press(b"\x1b[<35;1;1M", lambda lines: lines.lit is None)
+            self.check_page(away, None, line)
+        screen.leave()
 
     def test_left_keeps_the_status_on_the_following_role(self):
-        for builds, steps in ((THREE, 2), (ONE, 4)):
+        for builds, steps in ((THREE, 2), (TWO, 4)):
             with self.subTest(steps=steps):
-                screen = self.screen(13, THREE, builds)
+                screen = self.screen(13, builds)
                 screen.frame()
                 build = "builds ■ " + " + ".join(builds)
                 review = "reviews ■ xhigh in use"
@@ -63,19 +54,19 @@ week = {"name": "weekly_all", "used": 25, "window_secs": 604800}
                 if steps == 2:
                     self.check_page(lines, (2, "max"), build, review)
                 else:
-                    self.check_page(lines, (2, "max"), "orch ▒ high + xhigh + max", build, review)
+                    self.check_page(lines, (2, "xhigh"), "orch ▒ xhigh", build, review)
                 screen.leave()
 
     def test_meters_scroll_with_the_models_and_only_orch_has_room(self):
-        screen = self.screen(14, TWO, THREE, THREE, meter=True)
+        screen = self.screen(14, THREE, THREE, meter=True)
         screen.frame()
-        self.check_page(screen.through(RIGHT * 5), (4, "max"), "orch ▒ high + xhigh in use",
+        self.check_page(screen.through(RIGHT * 5), (4, "max"), "orch ▒ xhigh in use",
                         "builds ■ high + xhigh + max", "reviews ■ high + xhigh + max")
         self.assertRegex(screen.through(UP * 9)[2], r"Claude .*75% left")
         screen.leave()
 
     def test_no_room_leaves_the_status_on_its_own_page(self):
-        screen = self.screen(12, THREE, THREE, THREE)
+        screen = self.screen(12, THREE, THREE)
         screen.frame()
         self.check_page(screen.through(RIGHT * 5), (2, "max"), "reviews ■ high + xhigh + max")
         self.check_page(screen.through(DOWN), None, "in use")

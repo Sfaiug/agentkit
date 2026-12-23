@@ -4571,20 +4571,12 @@ def _review_barred(cfg, name):
         return True
 
 
-def seat_runs(selected, scope):
-    """Defaults select a model. Only a named or moved seat runs it."""
-    back = selected.get("back_to") if selected else None
-    if selected and (scope not in (None, NEW_SEATS) or isinstance(back, str) and back):
-        return selected["orchestrator"]
-
-
-def config_columns(cfg, selected, name, scope=None):
+def config_columns(cfg, selected, name):
     """The cells the keys stop on along `name`'s row of `c`, in CONFIG_ORDER: each role's mark
     of `selected` and, where it is marked, that role's effort beside it; with no marks, the
     three efforts.  A role it continues with shows its effort as a marked one does."""
     # 9 Dec 2026: barred reviewers show dim — and are skipped unless already marked in a legacy record.
-    texts = (orch.role_texts(selected, name, ROLE_MARKS[0], config.offered(cfg),
-                             seat_runs(selected, scope)) if selected else "●●●")
+    texts = orch.role_texts(selected, name, ROLE_MARKS[0], config.offered(cfg)) if selected else "●●●"
     barred = bool(selected and texts[2] not in "■▒" and _review_barred(cfg, name))
     return tuple(number for number in CONFIG_ORDER
                  if (selected and number < 3 and not (number == 2 and barred))
@@ -4619,55 +4611,18 @@ def _model_status(line, last, status, room):
     return after if terminal.cells(after) <= room else None
 
 
-def _model_notes(selected, name, pool, running, continued, spent):
-    """What the mark alone leaves unsaid about this orchestrator."""
-    current, back = selected["orchestrator"], selected.get("back_to")
-    fallbacks = (selected.get("continue_with") or {}).get("orchestrator", ())
-    alone = len(pool) == 1 and name in pool
-    notes = []
-    if name == current:
-        if not alone or isinstance(back, str) and back and back != name:
-            notes.append("in use" if running else "selected")
-    elif name == back:
-        if spent:
-            notes.append("out of usage")
-            if when := back_at(spent.get("resets_at")):
-                notes.append(f"back {when}")
-        if not alone:
-            notes.append("return")
-            if name in pool:
-                notes.append("in pool")
-    if continued and name in pool:
-        notes.append("in pool")
-    elif name in fallbacks and (not continued or name == running):
-        notes.append("fallback")
-    return notes
-
-
-def _place_notes(line, last, notes, room, folded):
-    """Fit whole notes, returning the offset of in use for pages showing only part of the row."""
-    sep = terminal.separator()
-    used = notes[:1] == ["in use"]
-    # On a fold only in use follows the role across pages. Leave pool details below it.
-    limit = 1 if folded and used else len(notes)
-    for count in range(limit, 0, -1):
-        head = notes[:count]
-        if used:
-            head.reverse()     # end with in use when both fit, keep it first when they split
-        if after := _model_status(line, last, terminal.styled(sep.join(head), "dim"), room):
-            line = after
-            break
-    else:
-        count = 0
-    beneath = []
-    for note in notes[count:]:
-        if (beneath and beneath[-1] != "in use"
-                and terminal.cells(beneath[-1] + sep + note) <= room - 4):
-            beneath[-1] += sep + note
-        else:
-            beneath.extend(terminal.wrap(note, room - 4))
-    offset = (0 if count else 1) if used else None
-    return line, [("    " + terminal.styled(part, "dim"), []) for part in beneath], offset
+def _model_note(selected, name, spent):
+    """What the marks of a seat a tick moved leave unsaid (orch.role_texts): the model it runs is
+    `in use`, its main why not, in a seat row's own words (`last_column`)."""
+    main, runs = selected.get("back_to"), selected["orchestrator"]
+    if not main or main == runs:
+        return ""
+    if name == runs:
+        return "in use"
+    if name == main and spent:
+        when = back_at(spent.get("resets_at"))
+        return "out of usage" + (f"{terminal.separator()}back {when}" if when else "")
+    return ""
 
 
 def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=None, scope=None,
@@ -4703,8 +4658,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     room, marks = (terminal.layout_width() if room is None else room), ROLE_MARKS[not terminal.utf8()]
     names = config_models(cfg)
     if shows is None:
-        shows = {name: config_columns(cfg, selected, name, scope) for name in names}
-    running = seat_runs(selected, scope)
+        shows = {name: config_columns(cfg, selected, name) for name in names}
     chosen = [role_choices.marked(cfg, selected, role) if selected else {}
               for role in config.ROLE_EFFORTS]
     cfg = config.at_efforts(cfg, selected)
@@ -4780,7 +4734,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
         lines.append(model_heading(harness))
         for name in (name for name in names if models[name]["harness"] == harness):
             row = ("model", name)
-            texts = orch.role_texts(selected, name, marks, names, running) if selected else ()
+            texts = orch.role_texts(selected, name, marks, names) if selected else ()
             spent = usage.spent_meter(cfg, name, providers) if providers else None
             shown = model_label(cfg, name, label)
             line = "  " + (terminal.styled(shown, "dim") if spent else shown) + " " * (
@@ -4828,12 +4782,14 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                                                 else None)))
                 first += width[number]
             beneath = []
-            if texts and (notes := _model_notes(selected, name, chosen[0], running,
-                                               texts[0] == marks[4], spent)):
-                line, beneath, offset = _place_notes(line, last, notes, room, folded)
-                if in_use is not None and offset is not None:
-                    status = terminal.styled("in use", "dim")
-                    in_use[row] = (len(parts) + offset,
+            if texts and (note := _model_note(selected, name, spent)):
+                status = terminal.styled(note, "dim")
+                if after := _model_status(line, last, status, room):
+                    line = after
+                else:       # too wide beside the row's cells: a line of its own under them
+                    beneath = [("    " + status, [])]
+                if in_use is not None and note == "in use":
+                    in_use[row] = (len(parts) + len(beneath),
                                    terminal.bright(status) if at == row else status)
             for number, (part, cells) in enumerate([*parts, (line, cells), *beneath]):
                 places[len(lines)] = (row, cells)
@@ -5543,7 +5499,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                   *(("row", row) for row in under)]
         rows = [cell[3] for _, cells in meters.values() for cell in cells] + models
         here = here if here in rows else models[0]    # the highlight is the row itself
-        shows = {name: config_columns(cfg, selected, name, scope) for name in names}
+        shows = {name: config_columns(cfg, selected, name) for name in names}
         columns = shows[here[1]] if here[0] == "model" else ()
         if here[0] == "model" and column not in columns:      # no effort or review here: step left
             mark = column - 3 if column >= 3 else column
