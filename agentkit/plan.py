@@ -664,18 +664,23 @@ def fails(tree, cmd, env):
 _TEST_PATH = r"\w[\w.-]*(?:/\w[\w.-]*)+"
 NAMED_TEST = re.compile(rf"test +-[ef] +({_TEST_PATH})(?: +&& +.+)?|\w[\w.+-]* +({_TEST_PATH})",
                         re.ASCII)
+# a check that fails for certain without the test it starts on: another tool may do without it (a
+# target `make` builds, a name `node` completes), as may a line that goes on but by `&&`, a guard
+# with an `-o`, or an interpreter whose own words can write the file (`>`, `$(...)`)
+NEEDS_TEST = re.compile(rf"(?:test +-[ef] +({_TEST_PATH})|(?:python3|bash|sh) +({_TEST_PATH})"
+                        r"(?: [^;|&<>$]*)?)(?: *&&[^;|&]+)*", re.ASCII)
 # fixed words: what the check named was seen only as missing, never as new
 NEW_TEST = ("This check's checkout lacked its test path. If the test is new, consider ak plan "
             "check with a temporary behavior probe, or extend existing coverage. Keep all "
             "required protection.")
 
 
-def lacks(tree, check):
+def lacks(tree, check, shape=NAMED_TEST):
     """Whether the checkout `tree`, as it is (sparse or whole), lacks the test `check` names
-    (`NAMED_TEST`, `prompts.test_named`), by lstat from its top down: a missing step lacks
+    (`shape`, `prompts.test_named`), by lstat from its top down: a missing step lacks
     it; a link, a parent that is no directory or a step nothing can look at leaves it unknown."""
     from . import prompts       # here, not at the top: it imports this module
-    found = NAMED_TEST.fullmatch(check)
+    found = shape.fullmatch(check)
     if not (found and prompts.test_named(path := found[1] or found[2])):
         return False
     at = tree
@@ -962,15 +967,22 @@ def _verify_held(name):
             continue
         written = project_.rpartition("#")[2] if "#" in project_ else None
         with default_branch(repo) as (commit, env, checkout):
+            lacking = ()    # the lines needing a test that commit lacks: they fail on it unrun
             for bare, found in group.items():
                 # a verdict is its check's exit alone: without a checkout, a tree proven the
                 # line's repository or a finished check the line has none, and deliveries stay owed
-                passed = None
+                passed = False if bare in lacking else None
                 try:
-                    with checkout() as tree:     # its own: never another check's leftovers
-                        # the repository the line recorded, in the very tree it runs in
-                        if not written or holds(tree, written, "HEAD"):
-                            passed = not fails(tree, found["check"], env)
+                    if passed is None:
+                        with checkout() as tree:     # its own: never another check's leftovers
+                            # the repository the line recorded, in the very tree it runs in
+                            if not written or holds(tree, written, "HEAD"):
+                                # looked for once: a plan of 42 lines whose tests were still to be
+                                # written took 42 checkouts, over a minute a listing (22 Dec 2026)
+                                lacking = lacking or {line for line, other in group.items()
+                                                      if lacks(tree, other["check"], NEEDS_TEST)}
+                                passed = (bare not in lacking
+                                          and not fails(tree, found["check"], env))
                 except config.Error:
                     passed = None
                 whole = whole and passed is not None
