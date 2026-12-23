@@ -1000,9 +1000,14 @@ def model_identity(entry):
 
 
 def _removed_models(cfg):
-    """Remembered {name: [login, harness, id]} from `cfg`."""
-    held = cfg.get(REMOVED_MODELS) if isinstance(cfg, dict) else None
-    return dict(held) if isinstance(held, dict) else {}
+    """Remembered {name: [login, harness, id]} from `cfg`, seeded by legacy [defaults.removed_choices]."""
+    if not isinstance(cfg, dict):
+        return {}
+    defaults = cfg.get("defaults")
+    legacy = defaults.get("removed_choices") if isinstance(defaults, dict) else None
+    held = cfg.get(REMOVED_MODELS)
+    return {**(legacy if isinstance(legacy, dict) else {}),
+            **(held if isinstance(held, dict) else {})}
 
 
 def short_name(cfg, label, entry=None):
@@ -1679,6 +1684,8 @@ def save(cfg, defaults=None):
                 removed[name] = model_identity(entry) or []
         for name in curr_models:
             removed.pop(name, None)
+        if isinstance(defaults, dict) and "removed_choices" in defaults:
+            defaults = {key: value for key, value in defaults.items() if key != "removed_choices"}
         saved = cfg if defaults is None else {**cfg, "defaults": defaults}
         if removed:
             saved = {**saved, REMOVED_MODELS: removed}

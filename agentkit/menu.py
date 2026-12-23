@@ -6252,10 +6252,14 @@ def config_add_provider(cfg, keyboard):
         return (f"no model to offer for {picked}; {picked} is not added" if seen
                 else f"the {harness} catalog names no model; {picked} is not added")
     model, before = models[0], copy.deepcopy(cfg)
-    cfg["providers"][name] = table
-    cfg["models"][first] = config.model_entry(
+    entry = config.model_entry(
         harness, model["id"], model["label"],
         effort=_nearest(shipped["models"][first].get("effort"), model["efforts"]), provider=name)
+    added = config.short_name(cfg, first, entry)
+    if table.get("usage_model") == first:
+        table["usage_model"] = added
+    cfg["providers"][name] = table
+    cfg["models"][added] = entry
     return _saved(cfg, cfg, before)
 
 

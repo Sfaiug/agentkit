@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from test_default_role_choices import A, B, ChoiceFiles
-from agentkit import config
+from agentkit import config, menu
 from agentkit.role_choices import FIELD, marked
 
 BOTH = {role: A | B for role in config.ROLE_EFFORTS}
@@ -136,9 +136,50 @@ class RoleChoiceRetirement(ChoiceFiles):
                 config.add_model(config.load(), other, "B")
         self.assertEqual((self.path.read_bytes(), seat_path.read_bytes()), (cfg_before, seat_before))
 
-        # an older config.toml holding [defaults.removed_choices] still loads cleanly
-        self.write({**self.marks, "removed_choices": {"b": ["acme", "echo", "acme-b"]}})
-        self.assertEqual(config.load()["defaults"]["workers"], ["a", "b"])
+        # an older config.toml holding [defaults.removed_choices] loads and seeds removed_models
+        self.write({"orchestrator": "a", "workers": ["a"], "reviewers": ["a"], FIELD: BOTH,
+                    "removed_choices": {"b": ["acme", "echo", "acme-b"]}},
+                   models={n: e for n, e in self.cfg["models"].items() if n != "b"})
+        self.assertEqual(config.add_model(config.load(), other, "B"), "b-2")
+        self.assertEqual(self.marked_everywhere(), LEFT)
+        stored = tomllib.loads(self.path.read_text())
+        self.assertNotIn("removed_choices", stored["defaults"])
+        self.assertEqual(stored[config.REMOVED_MODELS], {"b": ["acme", "echo", "acme-b"]})
+
+    def test_re_adding_a_subscription_passes_over_its_removed_model_name_and_updates_usage_model(self):
+        self.write({"orchestrator": "opus", "workers": ["opus"]},
+                   providers={"anthropic": {}, "xai": {}, "meta": {"usage_model": "spark"}},
+                   models={"opus": dict(harness="claude", model="claude-opus-5-5", effort="high",
+                                        provider="anthropic"),
+                           "grok": dict(harness="grokbuild", model="grok-4.7", effort="high",
+                                        provider="xai"),
+                           "spark": dict(harness="muse", model="muse-spark-1.3-contributor",
+                                         effort="high", provider="meta")})
+        config.save_session(config.load(), "fix-api", "opus", ["opus", "grok"],
+                            {"reviewers": ["opus", "grok"], "back_to": "grok"})
+        config.save(config.remove_provider(config.load(), "xai"))
+        config.save(config.remove_provider(config.load(), "meta"))
+
+        def re_add(row_text, offered):
+            cfg = config.load()
+            key = lambda _t, body, places, *_a, **_k: (
+                "enter", next(p[0] for l, p in places.items() if row_text in body[l]), None, 0)
+            with patch.object(menu, "matrix_key", side_effect=key), \
+                 patch.object(menu, "_adapter_verbs", return_value=""), \
+                 patch.object(config, "harness_present", return_value=True), \
+                 patch.object(menu, "_saving", side_effect=lambda work, _doing: work()), \
+                 patch.object(menu, "_offered", return_value=[offered]):
+                self.assertEqual(menu.config_add_provider(cfg, None), "")
+
+        re_add("Grok", {"id": "grok-5", "label": "Grok 5", "efforts": ["low", "high"]})
+        re_add("Muse", {"id": "muse-spark-2", "label": "Spark 2", "efforts": ["low", "high"]})
+        cfg = config.load()
+        self.assertEqual(cfg["models"]["grok-2"]["model"], "grok-5")
+        self.assertEqual((cfg["models"]["spark-2"]["model"], cfg["providers"]["meta"]["usage_model"]),
+                         ("muse-spark-2", "spark-2"))
+        seat = config.load_session(cfg, "fix-api")
+        self.assertNotIn("grok-2", [*seat["workers"], *seat["reviewers"], seat.get("back_to")])
+        self.assertEqual(cfg[config.REMOVED_MODELS]["grok"], ["xai", "grokbuild", "grok-4.7"])
 
 
 if __name__ == "__main__":
