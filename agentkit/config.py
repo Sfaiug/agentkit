@@ -134,6 +134,11 @@ CATALOG_NOW = 0.05             # seconds catalog_now waits on one before the one
 # down to two or fewer; of 40 builds with six or more at their first review, 2 merged in the
 # end, each spending about 10 M tokens on two more rounds first.  Build size adds nothing once
 # the count is known.
+# 23 Dec 2026, tokens weighed by list price: from 15 Dec a task left six or more could go on while
+# its fixes made progress.  After its first review 9 of 85 merged, at 23 M per merged change, after
+# its second none of 12; outcomes left five or more and started over merged 89%, at 8.5 M.  So the
+# number holds without exceptions, and counts findings: two shared a proof in 3 of 2,721 reviews.
+# At four it would save 5% and no time.  Tasks of 200-299 lines merge most lines per token.
 POLICY = {
     "review_rounds": (3, 0, "the review rounds a change has before it goes back to its orchestrator "
                       "to split or re-scope",
@@ -145,11 +150,8 @@ POLICY = {
     "extra_rounds": (2, 0, "the further review rounds a change has while its last review left "
                      "one or two blocking findings",
                      "Off: a change has no further round, however few findings are left."),
-    "rescope_findings": (6, 0, "before the first recorded task PASS, count distinct blocking proofs. "
-                         "At or above the threshold, a fix needs an ordinary round left. From round "
-                         "two it also needs fewer proofs than last round and a passing replay. "
-                         "After that PASS and on your own PRs, count blocking findings",
-                         "Off: no stop for rescoping."),
+    "rescope_findings": (6, 0, "the blocking findings in one review that end a task, to be split "
+                         "or re-scoped", "Off: no stop for rescoping."),
 }
 POLICY_RENAMES = {"rounds": "review_rounds", "review_lines": "executor_lines",
                   "seat_lines": "orchestrator_lines"}

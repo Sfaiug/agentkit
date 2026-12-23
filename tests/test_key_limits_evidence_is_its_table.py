@@ -12,7 +12,6 @@ fakes of tests/fixtures/fakeadapter.py, judged by the screen.  The terminal has 
 
 import sys
 from pathlib import Path
-import textwrap
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -70,9 +69,7 @@ LIMITS = {
          "3           1  100% 21–100            100%     1.0 h      0.5 h      0.2 h    1.0 h      -  over"]),
     "rescope_findings": (
         "Rescoping threshold", 6,
-        "Before the first recorded task PASS, count distinct blocking proofs. At or above the "
-        "threshold, a fix needs an ordinary round left. From round two it also needs fewer proofs "
-        "than last round and a passing replay. After that PASS and on your own PRs, count blocking findings.",
+        "The blocking findings in one review that end a task, to be split or re-scoped.",
         "Time and usage per merged task, by first-review issues",
         "Off: no stop for rescoping.",
         ["issues  tasks       merged  in first run  building  reviewing  own tests  waiting  usage",
@@ -94,7 +91,7 @@ def stands(key, held, runs=True, table=None):
     lit = f"› {name:<{max(map(len, ROWS))}}  {'off' if held == 0 else f'◂ {held} ▸'}"
     if held == 0 and key != "extra_rounds":
         table = [line.removesuffix("over").rstrip() for line in table]
-    said = [*textwrap.wrap(meaning, 98), *[off] * (held == 0), "",
+    said = [meaning, *[off] * (held == 0), "",
             f"{heading} · {'last 30 days' if runs else 'none yet'}", *["", *table] * runs]
     if key != "orchestrator_lines":
         said += ["", TASK_NOTE]

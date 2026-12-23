@@ -1631,7 +1631,7 @@ def extra_round(state, rnd):
     `rnd` past its `review_rounds`, read from its own record alone: before `rnd` it recorded at
     least `review_rounds` rounds itself and fewer than `review_rounds + extra_rounds`, the last
     of them leaving one or two blocking findings, the counts where another round costs less per
-    merged change than starting over (`config.POLICY`), without a stop for rescoping.  A
+    merged change than starting over (`config.POLICY`), and fewer than end it (`rescope`).  A
     run that recorded fewer -- a relaunch, a `--rounds` below the budget, a change two runs
     shared -- ends as ever; a review of somebody else's pull request has none."""
     if run_record.review_off(state):
@@ -1645,26 +1645,14 @@ def extra_round(state, rnd):
 
 
 def record_round(lp, row):
-    """Keep the decision with the review, including None to go on. Only a recorded task
-    PASS ends the chance to fix at the threshold. Landing re-reviews spend no round."""
-    rounds = lp.state["round_summaries"]
-    proofs = None
-    if not lp.state.get("review_pr") and not any(r.get("verdict") == "PASS" for r in rounds):
-        proofs = row["proof_count"]
-    why = _rescope(lp.state, row["finding_count"], proofs)
-    if why and proofs is not None:
-        # A checks-only round leaves no summary, so the last review can be older.
-        rnd = row["round"]
-        previous = rounds[-1] if rounds else {}
-        progress = (row["replay_passed"] and previous.get("round") == rnd - 1
-                    and proofs < (previous.get("proof_count") or 0))
-        if (rnd == 1 or progress) and rnd < allowed_rounds(lp):
-            why = None
-    rounds.append({**row, "rescope": why})
-    if why:
+    """Record a review's round `row` with its rescoping decision (`_rescope`), made once as it is
+    recorded, a decision to go on kept as None: whatever reads it later (`rescope`) reads that
+    decision, never one a later rule or number would make of the same review."""
+    lp.state["round_summaries"].append({**row, "rescope": _rescope(lp.state, row["finding_count"])})
+    if rescope(lp.state):
         # its budget ends at the rounds it recorded, so whatever asks whether a run's
         # rounds are spent says yes, `round_allowed` and `settle_pr_round` saying why
-        lp.rounds = lp.state["rounds"] = len(rounds)
+        lp.rounds = lp.state["rounds"] = len(lp.state["round_summaries"])
 
 
 def rescope(state, row=None):
@@ -1676,17 +1664,15 @@ def rescope(state, row=None):
     return row["rescope"] if "rescope" in row else _rescope(state, row.get("finding_count") or 0)
 
 
-def _rescope(state, count, proofs=None):
-    """The stop at the threshold, measured in proofs when supplied, else blocking findings.
-    Read the number off the record alone, with ak's default for a record from before it."""
+def _rescope(state, count):
+    """Why a review leaving `count` blocking findings ends its run, else None: at its
+    `rescope_findings` or past it, another round almost never merges (`config.POLICY`).  A review
+    of somebody else's pull request goes on as ever.  The number is read off the record alone,
+    ak's default for one from before it: a finished review never waits on the host's config."""
     number = run_record.kept_policy(state).get("rescope_findings", config.POLICY["rescope_findings"][0])
-    measured = count if proofs is None else proofs
-    if (state.get("review_pr") and not state.get("own_pr")) or not 0 < number <= measured:
+    if (state.get("review_pr") and not state.get("own_pr")) or not 0 < number <= count:
         return None
-    left = f"{count} blocking finding{'s' * (count != 1)}"
-    if proofs is not None and proofs != count:
-        left += f" with {proofs} distinct proof{'s' * (proofs != 1)}"
-    return (f"The review left {left}, at or past "
+    return (f"The review left {count} blocking finding{'s' * (count != 1)}, at or past "
             f"rescope_findings = {number}: rescope the task.")
 
 

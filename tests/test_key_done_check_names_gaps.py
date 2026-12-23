@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import AK, Home
 from fixtures.akseat import Seat
+from fixtures.gitrig import Rig
 
 CONVERSATION = "3f7a2c91-8b4d-4e6a-9c1f-5d2e7a0b6c84"
 FIRST = "Add a retry button to the upload page."
@@ -54,7 +55,7 @@ class DoneCheck(unittest.TestCase):
                                        "verdict": "PASS", "merged": True, "pr": PR})
         self.task = home.write(f"{run}/task.md", f"# {TITLE}\n\n## Goal\n{FIRST}\n")
 
-    def check(self, *quotes, model=None, providers=None):
+    def check(self, *quotes, model=None, providers=None, run=":"):
         """`ak orch check acme`, the model's turn naming a gap for each of `quotes` at whichever
         file of its workspace holds those words (MADE_UP it writes there itself), then done."""
         akconfig.write(self.home, ["opus", "astra"], providers=providers,
@@ -64,11 +65,25 @@ class DoneCheck(unittest.TestCase):
               f"find . -type f -exec cat {{}} + >> {shlex.quote(str(self.seen))}"]
         sh += [f"{shlex.quote(AK)} hand-in finding \"$(grep -rlF -- {shlex.quote(quote)} . | head -n 1):1\" "
                f"'not in the work' 'the owner asked for it' --quote {shlex.quote(quote)}"
-               for quote in quotes]
+               for quote in quotes] + [run]
         for fake in self.fakes.values():
             fake.behave({"write": {"notes.md": MADE_UP + "\n"}, "sh": "; ".join(sh),
                          "final": "Checked.", "hand_in": [["done"]]})
         return self.home.ak("orch", "check", "acme")
+
+    def test_the_checker_runs_what_the_seat_s_runs_came_to(self):
+        rig = Rig(self.home)
+        sha = rig.commit({"page.sh": "echo retried $PAY_KEY > ran\n"})
+        rig.git("update-ref", "refs/remotes/origin/main", "HEAD~1")     # not fetched since
+        self.home.write(".agentkit/env/widgets.env", "PAY_KEY=live\n")
+        for project in (rig.path, rig.path / "gone"):
+            self.home.write(f".agentkit/runs/{project.name}/run.json", {
+                "run_id": project.name, "launched_session": "acme", "merged": True,
+                "merge_sha": sha, "project": str(project)})
+        tree = f"sed -n 's|^  - \\(.*\\): {rig.path} at {sha[:12]} .*|\\1|p' \"$1\""
+        self.assertEqual(self.check(run=f'cd "$({tree})" && sh page.sh && cat ran >> {self.seen}').code, 0)
+        self.assertRegex(self.seen.read_text(), rf"(?ms)^  - {rig.path}/gone: .*^retried$")
+        self.assertEqual(len(rig.git("worktree", "list").splitlines()), 1)
 
     def took(self):
         return {harness: fake.n for harness, fake in self.fakes.items() if fake.n}
