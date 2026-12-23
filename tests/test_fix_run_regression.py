@@ -1,7 +1,6 @@
 """A fix's real regression passes on HEAD, fails on base, and leaves HEAD clean."""
 
 from contextlib import ExitStack
-import hashlib
 import os
 from pathlib import Path
 import shlex
@@ -312,8 +311,7 @@ class RegressionFailsBefore(unittest.TestCase):
         self.script.write_text("echo checking\ngrep -qx new keep.txt\n")
         lp = self.maintenance()
         lp.state["regression_checked"] = True
-        receipt = {"head_sha": head, "base_sha": self.base,
-                   "script_sha256": hashlib.sha256(self.script.read_bytes()).hexdigest()}
+        receipt = roundloop.regression_reads(lp)
         for _ in range(2):
             with patch.object(worker, "boxed", wraps=worker.boxed) as boxed:
                 ok, text = run.verify_work(lp)
@@ -578,13 +576,12 @@ class RegressionFailsBefore(unittest.TestCase):
         source = ("# AK_SHARD=1/2 stays the check's own word\n"
                   "printf '%s|' \"$0\" 'naïve ✓' \"it's\" 'say \"AK_SHARD\"' '$HOME' > out.txt\n"
                   "grep -qx new keep.txt\n").encode()
-        command, digest = self.captured(source)
-        self.assertEqual(digest, hashlib.sha256(source).hexdigest())
+        command = self.captured(source)
         self.assertNotIn("AK_SHARD", command)
         self.assertNotIn("\n", command)
         shutil.rmtree(self.script.parent)
         self.script.parent.mkdir()
-        self.assertNotEqual(self.captured(b"exit 0\n")[1], digest)
+        self.assertNotEqual(self.captured(b"exit 0\n"), command)
         call = lambda: subprocess.run(["bash", "-c", command], cwd=self.wt).returncode
         self.assertEqual(call(), 1)
         self.assertEqual((self.wt / "out.txt").read_text(),
@@ -597,8 +594,8 @@ class RegressionFailsBefore(unittest.TestCase):
         self.script.write_bytes(source)
         self.assertEqual(subprocess.run(["bash", str(self.script)], cwd=self.wt).returncode, 1)
         (self.wt / "ran").unlink()
-        command, _ = self.captured(source)
-        default, _ = self.captured(b"probe-result() { [[ 1x2 =~ '1.2' ]] || return 7; }\nprobe-result\n")
+        command = self.captured(source)
+        default = self.captured(b"probe-result() { [[ 1x2 =~ '1.2' ]] || return 7; }\nprobe-result\n")
         (self.root / "posix").write_text("set -o posix\n")
         # whatever the environment tells bash at start, the grammar checked and run is its default
         for env in ({}, {"BASHOPTS": "extglob"}, {"SHELLOPTS": "posix"}, {"POSIXLY_CORRECT": "1"},
@@ -612,7 +609,7 @@ class RegressionFailsBefore(unittest.TestCase):
         every = self.loop().every
         largest = ("exit 7 #" + "é" * ((care_probe.LIMIT - 8) // 2)).encode()
         self.assertEqual(len(largest), care_probe.LIMIT)
-        command, _ = self.captured(largest, every)
+        command = self.captured(largest, every)
         self.assertEqual(subprocess.run(["bash", "-c", command]).returncode, 7)
         for data in (largest + b"\n", b"", b"exit 0\0\n", b"exit 0 # \xff\n"):
             self.assertIsNone(self.captured(data, every), data[-9:])
