@@ -1481,7 +1481,7 @@ def _refusal_mark(cfg, provider, prov, until, model, words, now):
     return {"exhausted_until": float(until),
             "exhausted_at": float(now), "exhausted_ends": ends,
             "exhausted_used": levels, "exhausted_by": by,
-            **({"meters": [], "credits": None} if ended else {}),
+            **({"meters": [], "credits": None, "probed_credits": None} if ended else {}),
             "exhausted_meters": named if (scoped or model) else None,
             **({"exhausted_model": model} if model and not named else {})}
 

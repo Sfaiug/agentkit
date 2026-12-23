@@ -192,6 +192,7 @@ class Fades(Menu):
         self.assertEqual(written[-1], set())
 
     def test_the_pointer_lights_a_meter_and_fades_it_as_it_goes(self):
+        self.metered()
         screen = self.typed([])[0][0][2]
         meter = self.cell(screen, "Claude", "Claude")
         blank = next(row for row, line in enumerate(lines(screen), 1)

@@ -2521,7 +2521,7 @@ def new_session(cfg, name, orchestrator, workers, extra=None):
     `extra` is what the seat is besides its models -- its directory, the moment it was created,
     the harness conversation it holds -- because a record has to say enough to open the seat
     again once tmux is no longer holding it. New seats take `cfg`'s [defaults] reviewers,
-    continuation settings and role choices. Loading an older record never adds them.
+    continuation settings and worker choices. Loading an older record never adds them.
     """
     defaults = cfg.get("defaults", {})
     taken = {key: defaults[key] for key in ("reviewers", "continue_with")

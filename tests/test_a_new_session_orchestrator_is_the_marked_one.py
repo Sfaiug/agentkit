@@ -89,7 +89,8 @@ class DefaultOrchestrator(Sandbox):
                 for name in (f"typed-{drawn}", f"ticked-{drawn}"):
                     record = config.load_session(cfg, name)
                     self.assertEqual(record["efforts"]["anvil"], {"effort": drawn, **others})
-                    self.assertEqual(role_choices.marked(cfg, record, "orchestrator"), marks)
+                    # the pair it runs alone: its page marks no other, whatever new seats may draw
+                    self.assertEqual(role_choices.marked(cfg, record, "orchestrator"), {"anvil": [drawn]})
         self.assertEqual(config.load()["defaults"][role_choices.FIELD], {"orchestrator": marks})
 
     def test_marked_effort_of_another_picked_on_the_row(self):

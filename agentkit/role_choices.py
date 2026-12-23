@@ -1,6 +1,6 @@
 """Hide the extra effort lists behind a role's marks. Builders and reviewers still take
-their names from the record. An explicit orchestrator pool stands on its own because a
-seat runs just one model at one effort, possibly outside that pool.
+their names from the record. An explicit orchestrator pool stands on its own in [defaults]:
+a seat runs one model at one effort, drawn from it, and keeps no pool (inherit).
 """
 
 import secrets
@@ -117,14 +117,14 @@ def draw(cfg, record, role, name, pick=secrets.choice):
 
 def inherit(cfg, record, explicit):
     """Add active default lists to a new seat after its own choices have been checked.
-    Even an empty explicit role replaces that whole role. Scalars stay in efforts."""
+    Even an empty explicit role replaces that whole role. Scalars stay in efforts.
+    Never the orchestrators: nothing draws from them once the seat runs its pair, and its page
+    would mark models it neither runs nor falls back to."""
     defaults = checked(cfg.get("defaults", {}), "[defaults]")
     for role, choices in defaults.get(FIELD, {}).items():
-        if role in explicit:
+        if role == "orchestrator" or role in explicit:
             continue
-        active = marked(cfg, defaults, role).keys()
-        if role != "orchestrator":
-            active &= names(record, role)
+        active = marked(cfg, defaults, role).keys() & names(record, role)
         if taken := {name: levels for name, levels in choices.items() if name in active}:
             record.setdefault(FIELD, {})[role] = taken
 

@@ -287,6 +287,28 @@ class SubscriptionMenuWindows(SubscriptionProbe):
         self.assertIsNone(menu.session_window(None, NOW + 95))
         self.assertIsNone(menu.session_window({"meters": 1}, NOW + 95))
 
+    def test_credit_after_weekly_turn(self):
+        """Only a balance the last probe read is shown, and none once the subscription ended."""
+        first = self.ask([self.meter("weekly_all", 90)], NOW, credits=17, currency="USD")
+        self.roundtrip(first)
+        self.assertIn("$17 credits left", self.view(NOW)[2])
+        for reply, want in (({"error": "unknown: HTTP 429"}, ""), ({"credits": 42}, "42 credits left"),
+                            ({"credits": 17, "currency": "USD"}, "$17 credits left")):
+            kept = usage._kept(first, self.ask([], NOW + 60, **reply), NOW + 60)
+            for used, cell in ((0, want or "—  no reading yet"), (50, "50% left"),
+                               (100, want or "empty until Thu 02:46")):
+                with self.subTest(want=want, used=used):
+                    self.roundtrip(kept)
+                    if used:
+                        usage.record_turn_meters(self.cfg, "acme", [self.meter("weekly_all", used)],
+                                                 now=NOW + 120)
+                    shown, _, detail = self.view(NOW + 120)
+                    self.assertEqual((shown, want in detail, "credits" in detail), (cell, True, bool(want)))
+            with patch.object(usage, "collect", return_value={"acme": usage._cached_provider("acme")}):
+                usage.mark_exhausted(self.cfg, "acme", words="oauth_not_allowed_for_organization")
+            self.assertEqual(self.view(NOW + 181)[::2], ("—  no reading yet", "Acme no reading yet"))
+            self.assertNotIn("credits", self.rendered(usage._cached_provider("acme"), NOW + 181))
+
 
 if __name__ == "__main__":
     unittest.main()

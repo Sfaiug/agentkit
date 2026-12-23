@@ -245,7 +245,10 @@ class ReviewerEdits(unittest.TestCase):
         self.assertFalse(any("unreadable" in line for line in self.logs), self.logs)
 
     def test_read_only_review_needs_no_archive_or_cleanup_warning(self):
-        self.assertEqual(self.review({}), "PASS")
+        with patch.object(turns, "call_retrying", wraps=turns.call_retrying) as call:
+            self.assertEqual(self.review({}), "PASS")
+        # the commit a harness loading the checkout's instruction files is given them from
+        self.assertEqual(call.call_args.kwargs["rules_at"], self.lp.base_sha)
         self.assert_restored()
         self.assertFalse(self.archive.exists())
         self.assertFalse(any("WARN" in line for line in self.logs), self.logs)
