@@ -1193,10 +1193,7 @@ def ends_wait(state, records=None):
     where the caller has a census; this delivery's own older record is never another run."""
     from . import watch  # here, not at the top: it reaches run
     session = transitions.launched_session(state)
-    wait = watch.seat_read(session).get("wait")
-    if isinstance(wait, dict) and not wait.get("told") and (
-            state.get("run_id") in (wait.get("on"), wait.get("run"))
-            or state.get("pr") and state.get("pr") == wait.get("on")):
+    if watch.waited_on(session, state.get("run_id"), state.get("pr")):
         return True
     going = _other_going(state, records)
     return not going or _unserved_line(session, going)
@@ -1849,6 +1846,9 @@ def hand_back(state, run_dir, log, cfg=None, busy=None, records=None):
         seat = orch.find(session) or {"name": session}
         live = carries_live(said, records)
         line = handback_line(state, run_dir, cfg, live=live)
+        if fresh := watch.started_fresh(session, state.get("run_id"), state.get("pr")):
+            line = seat_notice(line.rstrip(".") + fresh, state, run_dir,
+                               f"run {run_dir.name} ended.")
         busy = {} if busy is None else busy
         read = session not in busy or typed
         if read and watch.type_at_prompt(seat, line, log, cfg=cfg, typed=typed,
@@ -2072,6 +2072,12 @@ def announce(state, run_dir, log, cfg=None, busy=None, records=None):
                           notification_pending=None)
         log(f"run {run_dir.name} waits for the {session} seat "
             f"({watch.OWNER_CLOSED_REASON})")
+        return
+    # One whose `ak wait` names this run is reopened by that wait's end (`watch.wait_over`), however
+    # long gone, and then handed back to as any open seat is
+    if not watch.seat_closed(session) and watch.waited_on(session, run_dir.name, state.get("pr")):
+        if not state.get("handback_pending"):
+            mark_delivery(run_dir, state, handback_pending=True)
         return
     # the seat is gone, so a hand-back left pending for it is over: whatever happens below
     # is what this run says now, and the tick must not come back here every pass for it

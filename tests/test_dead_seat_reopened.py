@@ -296,7 +296,41 @@ class V5s(Sandbox):
         self.assertEqual(self.logs, [f"the orchestrator session {SEAT} this run was launched from "
                                      "is gone; asking the user to continue the task"])
 
-    # (e) the log lines read as specified
+    # (e) a gone seat whose `ak wait` names its own run is handed that run's end, once
+
+    def test_v5s_a_gone_seat_waiting_on_its_run_is_handed_its_end_once(self):
+        ensure, heard = orch.ensure, []
+
+        def brought(*args, **kw):
+            back = ensure(*args, **kw)
+            self.rows = [self.live()]
+            return back
+
+        def typed(_seat, line, *_args, **_kw):
+            if self.rows:
+                heard.append(line)
+            return bool(self.rows)
+        # long gone when the run ended or just dead, refused at first, its conversation lost
+        for name, died, *answers in (("run-1", 5000, "resumed"),
+                                     ("run-2", 9950, config.Error("no server"), "resumed"),
+                                     ("run-3", 9950, "fresh")):
+            with self.subTest(name), patch.object(orch, "ensure", side_effect=brought), \
+                    patch.object(watch, "type_at_prompt", side_effect=typed):
+                self.rows = []
+                heard.clear()
+                config.update_session(SEAT, exited_since=died)
+                watch.seat_write(SEAT, wait={"kind": "run", "on": name, "at": 9100})
+                self.ended(name, owner=SEAT, state="fail", verdict="FAIL")
+                for self.back in (*answers, "resumed", "resumed"):
+                    watch.offer_endings(self.logs.append)
+                    watch.wait_over(self.cfg, self.logs.append)
+                line, = heard
+                self.assertTrue(line.startswith(f"run {name} FAIL"), line)
+                self.assertEqual(line.endswith(watch.FRESH_NOTE), "fresh" in answers)
+                self.assertEqual((self.owed, self.cards), ([], []))
+                self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
+
+    # (f) the log lines read as specified
 
     def test_v5s_the_log_lines_read_as_specified(self):
         directory = self.ended("run-1", owner=SEAT)

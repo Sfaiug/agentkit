@@ -4785,6 +4785,22 @@ def waiting_on(name, marks=None):
     return {"on": on, "kind": wait["kind"], "at": at, "since": at}
 
 
+def waited_on(name, *facts):
+    """That seat's `ak wait` where it names one of `facts`, a run or its pull request, and the seat
+    has yet to hear its end; else None."""
+    wait = seat_read(name).get("wait")
+    if isinstance(wait, dict) and not wait.get("told") and any(
+            fact and fact in (wait.get("on"), wait.get("run")) for fact in facts):
+        return wait
+
+
+def started_fresh(name, *facts):
+    """FRESH_NOTE where that seat's wait on one of `facts` brought it back without its conversation
+    (`wait_over`), for the line that tells it of the fact; else nothing."""
+    over = (waited_on(name, *facts) or {}).get("over")
+    return FRESH_NOTE if str(over).endswith(FRESH_NOTE) else ""
+
+
 def due(date):
     """The moment an `ak wait until` DATE comes, or None where it is no such date."""
     for form in DATES:
@@ -4974,13 +4990,15 @@ def wait_over(cfg, log):
                             "wait is over")
                     continue
         run = wait.get("run") and run_record.read_state(config.RUNS / wait["run"])
+        owed = False
         if run and transitions.launched_session(run) == name:
             # its own run hands this ending back with the verdict, PR and result: that line is
             # the one the seat hears, and a second for the same ending would join it in the
             # composer (22 Oct).  A routine ending, or one said elsewhere, is not typed to it;
             # its live notice or its seat's own look tells it as the hand-back would
-            if not handback.routine_ending(run) and (
-                    run.get("state") not in run_record.ENDED or handback.owes_ending(run)):
+            ended = run.get("state") in run_record.ENDED
+            owed = not handback.routine_ending(run) and (not ended or handback.owes_ending(run))
+            if owed and not (closed and ended):
                 continue        # the hand-back is on its way
             if (handback.already_handed_back(run) and run.get("handback_note") in (
                     None, handback.LOOKED_NOTE) or run.get("live_notified")
@@ -5016,6 +5034,8 @@ def wait_over(cfg, log):
             if fresh:
                 wait = {**wait, "over": wait["over"].removesuffix(FRESH_NOTE) + FRESH_NOTE}
                 wait_mark(name, wait, over=wait["over"])
+            if owed:
+                continue        # the next tick finds it at its prompt and hands it back
             time.sleep(INBOX_WARMUP)     # the TUI has to be listening before it is typed into
             session = orch.find(name)
             if not session or session.get("exited"):
