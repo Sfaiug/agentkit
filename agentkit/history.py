@@ -262,7 +262,8 @@ OWNER_MIGRATIONS = (("conversation", "TEXT"),)
 # A seat's done, one row each, keyed by its harness and conversation so a rename or a reused
 # name moves nothing: `began` is the owner's first message there since its previous done, NULL
 # where ak cannot know it or the done finished nothing new.  `work` fingerprints the seat's
-# finished work at that done (`notify._intent`), NULL on a row from before it.  `kept` holds
+# finished work at that done (`notify._intent`), NULL on a row from before it.  `seat` is the
+# `seat_key` its usage and its done checks name too.  `kept` holds
 # since when dones are kept: 0 for a history begun with them, else the moment an older one first
 # met them, before which a conversation's dones went unrecorded.
 DONES_SCHEMA = """
@@ -272,7 +273,7 @@ CREATE TABLE IF NOT EXISTS dones (
     began REAL
 )
 """
-DONE_MIGRATIONS = (("work", "TEXT"),)
+DONE_MIGRATIONS = (("work", "TEXT"), ("seat", "REAL"))
 KEPT_SCHEMA = "CREATE TABLE IF NOT EXISTS kept (since REAL)"
 # The runs a seat started between its owner's first message and its done, one row each: the
 # changes whose going live is the intent's.
@@ -298,9 +299,13 @@ CREATE TABLE IF NOT EXISTS done_checks (
 """
 # As for a run's roles, keep the harness and model id of both checker and orchestrator.
 # The fingerprint compares only the owner's words and plan, whatever the turn saw beside them.
+# The counts are the checking turn's, its models summed, NULL where it reported none ak can read.
+# `seat` comes last, so a table that has it has them.
 DONE_CHECK_MIGRATIONS = (("checker", "TEXT"), ("checker_harness", "TEXT"), ("checker_model", "TEXT"),
                          ("seconds", "REAL"), ("fingerprint", "TEXT"),
-                         ("orchestrator_harness", "TEXT"), ("orchestrator_model", "TEXT"))
+                         ("orchestrator_harness", "TEXT"), ("orchestrator_model", "TEXT"),
+                         ("input", "INTEGER"), ("cache_write", "INTEGER"),
+                         ("cache_read", "INTEGER"), ("output", "INTEGER"), ("seat", "REAL"))
 # Each meter of every fresh reading a probe or a worker turn took (`usage._keep`), as read and
 # at the moment it was measured: state/usage.json keeps only the latest reading, and setting a
 # plan's meter against the tokens spent on it takes the readings over time.  `account` is
@@ -1592,24 +1597,33 @@ def last_done(conversation):
         (conversation, conversation)).fetchone())
 
 
-def done(conversation, at, began, runs=(), *, work=None, log=None):
+def seat_key(record):
+    """The moment that seat's record was made, which no rename, new model or new conversation
+    moves: what a done and the usage it took name their seat by.  None where it holds none."""
+    from .harness import moment
+    at = moment((record or {}).get("created"))
+    return None if at is None else float(at)
+
+
+def done(conversation, at, began, runs=(), *, work=None, seat=None, log=None):
     """A seat's done in that conversation, the owner's first message since its previous one, the
-    runs the seat started in between and the seat's finished work.
+    runs the seat started in between, the seat's finished work and its `seat_key`.
 
     To read back the attempts, match `conversation` in `delivery_receipts(at, at)`.
     Two seats can finish at the same instant."""
     def insert(connection):
-        connection.execute("INSERT INTO dones (conversation, at, began, work) VALUES (?, ?, ?, ?)",
-                           (conversation, at, began, work))
+        connection.execute("INSERT INTO dones (conversation, at, began, work, seat) VALUES (?, ?, ?, ?, ?)",
+                           (conversation, at, began, work, seat))
         connection.executemany("INSERT INTO done_runs (conversation, at, run_id) VALUES (?, ?, ?)",
                                [(conversation, at, run) for run in runs])
     _write(insert, log)
 
 
-def done_check(session, at, gaps, *, checker, seconds, fingerprint):
+def done_check(session, at, gaps, *, checker, seconds, fingerprint, seat):
     """A done check of seat `session` that ended `at`, finding `gaps` of its owner's asks not in
     the work, under the orchestrator and effort the record it leads to names then: read before
-    the write waits for the history, so a switch meanwhile goes to the next check."""
+    the write waits for the history, so a switch meanwhile goes to the next check.  `seat` is
+    the `seat_key` of the record it checked."""
     try:
         record = config.resolved_record(session) or {}
     except config.Error:
@@ -1617,12 +1631,14 @@ def done_check(session, at, gaps, *, checker, seconds, fingerprint):
     model = record.get("orchestrator") if isinstance(record.get("orchestrator"), str) else None
     effort = config.launched_effort(record, model, "orchestrator")
     release = config.current_model(model)
-    name, harness, model_id = checker or (None, None, None)
+    name, harness, model_id, *counts = checker or (None,) * 7
     _write(lambda connection: connection.execute(
         "INSERT INTO done_checks (session, model, effort, orchestrator_harness, orchestrator_model, "
-        "at, gaps, checker, checker_harness, checker_model, seconds, fingerprint) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (session, model, effort, *release, at, gaps, name, harness, model_id, seconds, fingerprint)))
+        "at, gaps, checker, checker_harness, checker_model, seconds, fingerprint, "
+        "input, cache_write, cache_read, output, seat) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (session, model, effort, *release, at, gaps, name, harness, model_id, seconds, fingerprint,
+         *counts, seat)))
 
 
 def dones(since, until):
@@ -1692,6 +1708,18 @@ def _receipt_evidence(connection, since, until):
     return turns, reviews
 
 
+def _seat_tokens(connection, table, tokens):
+    """The SQL summing `tokens` of the rows in `table` that name a done's seat, from its `began`
+    to its `at`: NULL for an intent begun before the first done naming a seat, as part of its
+    rows may name none, and where the history lacks what it reads."""
+    if not all(connection.execute("SELECT 1 FROM pragma_table_info(?) WHERE name = 'seat'",
+                                  (name,)).fetchone() for name in ("dones", table)):
+        return "NULL"
+    return (f"(SELECT SUM({tokens}) FROM {table} AS part "
+            "WHERE part.seat = dones.seat AND part.at BETWEEN began AND dones.at "
+            "AND began >= (SELECT MIN(at) FROM dones WHERE seat NOTNULL))")
+
+
 def delivery_receipts(since, until):
     """Each done in the inclusive range with its recorded attempts keyed by run ID.
 
@@ -1700,14 +1728,19 @@ def delivery_receipts(since, until):
     Usage sums each role's reported run totals once, including failures. A reporting
     run can still lack turn reports. Each review's usage_matched compares its recorded
     path against that run's reviewer turns, or is None where comparison is unavailable.
+    The orchestrator's and the checker's usage are the seat's own (`_seat_tokens`).
     None if the database cannot answer.
     """
     by_done = {}
     try:
         with contextlib.closing(_connect(readonly=True)) as connection:
             connection.execute("BEGIN")
+            orchestrator = _seat_tokens(connection, "seat_usage", "tokens")
+            checker = _seat_tokens(connection, "done_checks",
+                                   "input + cache_write + cache_read + output")
             rows = connection.execute(
-                "SELECT conversation, began, at FROM dones WHERE at BETWEEN ? AND ? ORDER BY at",
+                f"SELECT conversation, began, at, {orchestrator}, {checker} FROM dones "
+                "WHERE at BETWEEN ? AND ? ORDER BY at",
                 (since, until)).fetchall()
             if rows and connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'done_runs'").fetchone():
                 turns, reviews = _receipt_evidence(connection, since, until)
@@ -1726,7 +1759,7 @@ def delivery_receipts(since, until):
         return None
 
     receipts = []
-    for conversation, began, at in rows:
+    for conversation, began, at, orchestrator, checker in rows:
         runs = by_done.get((conversation, at), {})
         live = None
         if (conversation or "").strip() and began is not None and all(
@@ -1734,7 +1767,8 @@ def delivery_receipts(since, until):
             passed = [run["live_at"] for run in runs.values() if run["final_state"] == "pass"]
             if passed and None not in passed:
                 live = max(passed)
-        usage = {}
+        usage = {"orchestrator": {"reported_tokens": orchestrator},
+                 "checker": {"reported_tokens": checker}}
         for role in ("executor", "reviewer"):
             values = [value for run in runs.values() if isinstance(value := run[f"{role}_tokens"], int)]
             usage[role] = {"reported_tokens": sum(values) if values else None,

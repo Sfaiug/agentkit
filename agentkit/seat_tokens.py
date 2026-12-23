@@ -11,7 +11,8 @@ from . import config, harness, history
 # Each table's columns, in order: a table made before a column was added gets it at its end.
 # A usage row's account is the login of the seat that owned its conversation when the tick read
 # it; its model and counts by type are NULL where its harness does not tell them; its orchestrator
-# and effort are `orchestrating`'s.  A turn row
+# and effort are `orchestrating`'s; its seat is the `history.seat_key` of the one owning its
+# source as it was first filed, NULL where none did.  A turn row
 # is a seat's turn as its harness timed it, at the moment it ended, its event, repo, account,
 # orchestrator and effort as a usage row read from that file in that tick holds them.  A turn's
 # model row is the harness and model id its orchestrator's own entry named as it was first filed
@@ -24,7 +25,8 @@ TABLES = {
                      "account TEXT"),
     "seat_usage": ("event TEXT PRIMARY KEY", "repo TEXT", "at REAL", "tokens INTEGER",
                    "account TEXT", "model TEXT", "input INTEGER", "cache_write INTEGER",
-                   "cache_read INTEGER", "output INTEGER", "orchestrator TEXT", "effort TEXT"),
+                   "cache_read INTEGER", "output INTEGER", "orchestrator TEXT", "effort TEXT",
+                   "seat REAL"),
     "seat_turns": ("event TEXT PRIMARY KEY", "repo TEXT", "at REAL", "seconds REAL",
                    "account TEXT", "orchestrator TEXT", "effort TEXT"),
     "seat_turn_models": ("event TEXT PRIMARY KEY", "harness TEXT", "model TEXT"),
@@ -144,6 +146,7 @@ def read(since, until):
             cursor = json.loads(saved)
             cursor["source"] = source
             orchestrator, effort, *release = marks.get(source, (None,) * 4)
+            owner = history.seat_key(seats.get(owners.get(source)))
             plugin = harness.load(adapter)
             try:
                 whole = plugin.seat_token_entries(source)
@@ -175,16 +178,17 @@ def read(since, until):
                         if ((at := harness.moment(at)) is not None
                                 and isinstance(tokens, int) and tokens >= 0):
                             counts = counts or [None] * 4
-                            # A repeat counting more replaces all its line set, so the counts,
-                            # model, login and orchestrating stay those of the line
-                            # that set the tokens.  A source read whole is met again at every
-                            # reading: its entries stay as first filed, as a turn does.
+                            # A repeat counting more replaces all its line set but the seat
+                            # it was first filed under, so the counts, model, login and
+                            # orchestrating stay those of the line that set the tokens.  A
+                            # source read whole is met again at every reading: its entries
+                            # stay as first filed, as a turn does.
                             # Columns are named so an older history.db still carrying `listed_usd`
                             # takes new rows without writing it.
                             db.execute("INSERT INTO seat_usage "
                                        "(event, repo, at, tokens, account, model, input, "
-                                       "cache_write, cache_read, output, orchestrator, effort) "
-                                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                                       "cache_write, cache_read, output, orchestrator, effort, seat) "
+                                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                                        "ON CONFLICT(event) DO UPDATE SET "
                                        "tokens = excluded.tokens, account = excluded.account, "
                                        "model = excluded.model, input = excluded.input, "
@@ -195,7 +199,7 @@ def read(since, until):
                                        "effort = excluded.effort "
                                        "WHERE excluded.tokens > tokens AND ?",
                                        (f"{adapter}:{key or place}", repo, at, tokens, account,
-                                        model, *counts, orchestrator, effort, whole is None))
+                                        model, *counts, orchestrator, effort, owner, whole is None))
                             continue
                     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
                         pass

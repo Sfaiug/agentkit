@@ -2432,7 +2432,7 @@ def _intent(name, done_at):
         directory.name for directory, state in records
         if transitions.launched_session(state) == name
         and began <= (state.get("started_at") or 0) <= done_at]
-    history.done(receipt, done_at, began, runs, work=work)
+    history.done(receipt, done_at, began, runs, work=work, seat=history.seat_key(current[1]))
 
 
 def ask_kept(name, ended=False, *, observed=None):
