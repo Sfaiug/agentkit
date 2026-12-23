@@ -1399,7 +1399,7 @@ def exclude_junk(wt, log):
     except (config.Error, OSError) as exc:
         raise config.Error(f"cannot exclude build junk in {wt}: {exc}; without that git would "
                            "hand the executor's own __pycache__ to the leftover sweep")
-    log(f"excluded build junk in {path}: {', '.join(missing)}")
+    log(f"excluded build junk in {shown(str(path))}: {', '.join(missing)}")
 
 
 def listing(work):
@@ -1723,9 +1723,12 @@ def shown(text):
 def say(message):
     """One line on standard output with its time, written through before this returns: a
     file there buffers whole blocks, and a log read while its process runs must be current."""
-    line = shown(f"[{datetime.now():%H:%M:%S}] {message}")
+    line = f"[{datetime.now():%H:%M:%S}] {message}"
     try:
-        print(line, flush=True)
+        try:
+            print(line, flush=True)
+        except UnicodeEncodeError:      # a strict stream: no file's name ends the run
+            print(shown(line), flush=True)
     except BrokenPipeError:
         # whoever read the launch stopped reading (`| head`): that ends the reading, never
         # the run, whose log keeps every line; later prints go nowhere
