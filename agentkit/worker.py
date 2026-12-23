@@ -796,7 +796,7 @@ def shell_timeout_ms():
 
 
 def call(cfg, model_name, body, workspace, out_dir, role="executor", session=None, env=None,
-         limit=None, places=(), where=lambda _workspace: ""):
+         limit=None, places=(), where=lambda _workspace: "", hidden=()):
     """Run one turn.  Returns (exit_code, final_text, session_id, killed); out_dir holds the
     artifacts.
 
@@ -826,7 +826,8 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
     under BASE_ENV, read by the loop's own reader on every turn that has the gate: a reviewer's first turn, its retries, and
     a follow-up that starts a new conversation all hold it.  No other preamble has the gate.
 
-    `places` are directories the turn may write beside its workspace, out dir and harness state.
+    `places` are directories the turn may write beside its workspace, out dir and harness state;
+    `hidden` are files and folders its box shows empty.
     `where(workspace)` gives the line that opens the prompt, read as the prompt is written:
     the checkout can move until then, during the login check and between attempts alike.
     """
@@ -895,11 +896,13 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
     # here, not at the top: `ak hand-in` imports this module for RUN_MARKER alone, and
     # machine_turn would load orchestration, usage and notifications with it
     from . import machine_turn
-    away = machine_turn.call(entry, cmd, workspace, out_dir, turn_env, places, session, launch)
+    # only the box here can hide what the workspace holds
+    away = not hidden and machine_turn.call(entry, cmd, workspace, out_dir, turn_env, places,
+                                            session, launch)
     if away:
         code, killed, session = away
     else:
-        hidden = list(config.unswitched_files(entry["harness"], turn_env))
+        hidden = [*hidden, *config.unswitched_files(entry["harness"], turn_env)]
         if run_dir:
             from . import history
             # Record before building the box so bwrap mounts the receipt folder empty and
@@ -945,7 +948,7 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
 
 
 def turn(cfg, model_name, body, workspace, out_dir, role="executor", session=None, env=None,
-         limit=None, log=None, places=(), where=lambda _workspace: ""):
+         limit=None, log=None, places=(), where=lambda _workspace: "", hidden=()):
     """One call and its cleanup; the fifth result says whether it left processes running."""
     # Let call apply harness defaults over inheritance; pass only explicit overrides.
     env = dict(env or {})
@@ -956,7 +959,7 @@ def turn(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
     log = log or (lambda message: print(message, file=sys.stderr))
     try:
         result = call(cfg, model_name, body, workspace, out_dir, role, session, env=env,
-                      limit=limit, places=places, where=where)
+                      limit=limit, places=places, where=where, hidden=hidden)
     finally:
         left = box.leftovers(out_dir)
         for pid, command in left:

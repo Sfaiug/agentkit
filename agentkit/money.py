@@ -36,17 +36,17 @@ def typed(cfg, provider, plan, paid="USD"):
     table = cfg.get("money")
     for key in ("paid", paid, provider):
         table = table.get(key) if isinstance(table, dict) else None
-    return _price(table.get(plan), positive=True) if isinstance(table, dict) else None
+    return _price(table.get(plan)) if isinstance(table, dict) else None
 
 
 def parse(text, most=MAX_PRICE):
     """`text` as a price a month, or with `most` 100 a `vat` percent: digits, with at most two
-    more after one `.`, above zero and at most `most`, int where whole else float; None for
-    anything else."""
+    more after one `.`, at most `most`, int where whole else float; None for anything else.  0 is
+    a price: a plan that ended can go on as a free one no manifest names."""
     if not isinstance(text, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,2})?", text):
         return None
     value = decimal.Decimal(text)
-    if not (0 < value <= most):
+    if value > most:
         return None
     return int(value) if value == value.to_integral_value() else float(value)
 
@@ -103,12 +103,9 @@ def month(cfg, plans):
         for provider, found in plans.items()}}
 
 
-def _price(value, *, positive=False):
-    """`value`, as the table holds it, when it is a finite number (no boolean) up to MAX_PRICE,
-    at least 0 or above 0 with `positive`, else None."""
-    ok = (lambda n: 0 < n <= MAX_PRICE) if positive else (lambda n: 0 <= n <= MAX_PRICE)
-    if type(value) is int:
-        return value if ok(value) else None
-    if isinstance(value, float) and math.isfinite(value) and ok(value):
-        return value
+def _price(value):
+    """`value`, as the table holds it, when it is a finite number (no boolean) from 0 to
+    MAX_PRICE, else None."""
+    if type(value) is int or isinstance(value, float) and math.isfinite(value):
+        return value if 0 <= value <= MAX_PRICE else None
     return None

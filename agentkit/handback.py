@@ -2146,7 +2146,7 @@ def notify_recovery(run_dir, state):
         # Keep reap's copy current, including marks removed while writing the report.
         state.clear()
         state.update(current)
-        if not _owes_recovery(state) or jobs._direct(state.get("handback_typed")):
+        if not _owes_recovery(state):
             return
         owner = transitions.launched_session(state)
         if not owner:
@@ -2159,7 +2159,7 @@ def notify_recovery(run_dir, state):
 
 
 def _deliver_recovery(run_dir, state, owner, log):
-    from . import watch  # here, not at the top: it reaches run
+    from . import job as jobs, watch  # here, not at the top: they reach run
     # A stop nothing will lift is an ending like any other, so the seat that launched it hears
     # the one line every ending uses, at its own prompt, and the owner is never asked instead:
     # a seat mid-turn leaves `handback_pending` for the tick, as a finished run does.
@@ -2170,6 +2170,8 @@ def _deliver_recovery(run_dir, state, owner, log):
             if hand_back(state, run_dir, log):
                 mark_delivery(run_dir, state, recovery_notified="orchestrator")
             return
+    if jobs._direct(state.get("handback_typed")):
+        return      # its conversation's queue can still hold the line: read there once it is back
     line = (f"Run {run_dir.name} ({notice_title(state)}) is unfinished: {transitions.recovery_reason(state)} "
             f"Run `ak run status {run_dir.name}` to look and `ak run resume {run_dir.name}` to resume. "
             "Do not automatically rerun it; check for effects from the interrupted attempt.")

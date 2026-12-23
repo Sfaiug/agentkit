@@ -157,8 +157,8 @@ class QuestionCard(unittest.TestCase):
                   "errored": {"state": "error"},
                   "failed": {"state": "fail", "recovery_pending": True},
                   "passed": {"state": "pass"}, "elsewhere": {"state": "running", "seat": "tidy"}}
-        with patch.object(record, "run_dirs", return_value=[Path(name) for name in states]), \
-                patch.object(record, "read_state", side_effect=lambda path: states[path.name]), \
+        with patch.object(record, "matching", side_effect=lambda want: [
+                (Path(name), state) for name, state in states.items() if want(state)]), \
                 patch.object(run, "launched_session",
                              side_effect=lambda state: state.get("seat", "fix-api")), patch.object(transitions, "launched_session",
                              side_effect=lambda state, *_a: state.get("seat", "fix-api")):

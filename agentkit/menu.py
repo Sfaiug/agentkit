@@ -564,6 +564,16 @@ class Live:
                 if info["name"] == name:
                     info.update(said)
 
+    def decide(self, name):
+        """Look at seat `name` alone, off the draw, and have the word that records read: a pass over
+        every seat takes seconds on a busy host, and one going may be past this one already."""
+        def run():
+            with suppress(StopIteration, config.Error, OSError, ValueError, TypeError, KeyError):
+                seat_row_state(self.cfg, next(seat for seat in self.last[0] if seat["name"] == name),
+                               records=self.read_from and self.read_from[1])
+            self.ask()
+        threading.Thread(target=run, daemon=True).start()
+
     def meet(self, look=False):
         """Start a pass over what the last read read with `look`, or for a seat it listed that no
         pass has looked at."""
@@ -3392,7 +3402,7 @@ def in_hand(prov):
     """`1 reset in hand`, `2 resets in hand`: the usage-limit resets this subscription holds,
     for the owner to spend on `c` (config_spend_reset); "" with none, or none known.  Where its
     reading names their kinds it says them in its order: `1 weekly, 3 Fable resets in hand`."""
-    held = int(usage._number(prov.get("resets")) or 0)
+    held = int(usage.resets_held(prov, time.time()) or 0)
     kinds = ", ".join(f"{kind['left']:g} {kind['kind']}" for kind in prov.get("reset_kinds") or [])
     said = f"{kinds or held} reset{'' if held == 1 else 's'} in hand" if held > 0 else ""
     # its kinds are the reading's words: drawn as limit_notes draws them, by which it is found
@@ -3615,18 +3625,19 @@ def _usable_window(meter):
 
 
 def reading(cfg, name, prov, now):
-    """(shared week or None, why it has none (`unread`), readable meters, age) of `prov`."""
+    """(shared week or None, why it has none (`unread`), readable meters, age, credits) of `prov`."""
     try:
         view = _visible_reading(prov, now)
         if view is None:
-            return None, "bad reading", [], ""
+            return None, "bad reading", [], "", ""
         raw = prov.get("meters") or []
         readable = usage.readable(view, now)
+        credits = usage.credits_note(view)
         # Prefer usable durations for the shared week while keeping other measured windows.
         usable = {**view, "meters": [m for m in view["meters"] if _usable_window(m)]}
         week = usage.shared_week(cfg, name, usable, now) or usage.shared_week(cfg, name, view, now)
         if week is not None:
-            return week, False, readable, usage.as_of(view, now)
+            return week, False, readable, usage.as_of(view, now), credits
         raw_weekly = [m for m in raw
                       if not isinstance(m, dict) or m.get("window_secs") != usage.SESSION_SECS]
         live = ([] if usage._windows_hidden(view) else
@@ -3636,24 +3647,25 @@ def reading(cfg, name, prov, now):
         if (not weekly and view.get("logged_in") is not False and raw_weekly
                 and all(isinstance(m, dict) and usage._past(m, now) for m in raw_weekly)):
             weekly = raw_weekly
-        return None, unread({**prov, "meters": live}, weekly, readable, now), readable, ""
+        return (None, unread({**prov, "meters": live}, weekly, readable, now), readable,
+                usage.as_of(view, now) if credits else "", credits)
     except (AttributeError, KeyError, TypeError, ValueError):
-        return None, "bad reading", [], ""
+        return None, "bad reading", [], "", ""
 
 
 def usage_cells(cfg, now=None, rows=None):
     """Each subscription's (provider, label, left, said), in `usage_rows`' order: `left` 1 to
-    100 and `said` its `NN% left`; 0 for a spent week on credits, which count as usage left,
+    100 and `said` its `NN% left`; 0 for a spent week on credits or a balance alone,
     `said` them; or None, `said` its `empty until <when>`, or `—` and why (`unread`).  `rows`
     is `usage_rows`' answer already in hand, read here when it is not handed in."""
     now = time.time() if now is None else now
     found = []
     for name, label, prov, _ in usage_rows(cfg) if rows is None else rows:
-        week, why, _, _ = reading(cfg, name, prov, now)
+        week, why, _, _, credits = reading(cfg, name, prov, now)
         if week is None:
-            found.append((name, label, None, f"—  {why}"))
+            found.append((name, label, 0, credits) if credits else (name, label, None, f"—  {why}"))
             continue
-        left, credits = percent_left(week), usage.credits_note(prov)
+        left = percent_left(week)
         if left or credits:
             found.append((name, label, left, f"{left}% left" if left else credits))
         else:
@@ -3892,20 +3904,21 @@ def limit_notes(cfg, name, prov, now):
     a line reads them (`fitting`), each where it applies: the credits it holds, when its week
     resets and what each cap its provider names has left, the resets in hand (`in_hand`), each
     cap config.toml claims that differs (`scoped_notes`), its 5-hour window (`session_note`), why
-    its last probe failed (`fault`) and how old the reading is (`usage.as_of`); for one with no
-    week to draw, why (`unread`), what each cap its provider names has left and its 5-hour
-    window, read apart from any week.  The line under the usage grid says them (usage_detail),
-    and so does the one under Subscriptions' lit row."""
-    week, why, readable, age = reading(cfg, name, prov, now)
+    a probe beside its week failed (`fault`) and how old the reading is (`usage.as_of`); for one
+    with no week or credits, why (`unread`), what each cap its provider names has left and its
+    5-hour window, read apart from any week.  The line under the usage grid says them
+    (usage_detail), and so does the one under Subscriptions' lit row."""
+    week, why, readable, age, credits = reading(cfg, name, prov, now)
     named, claimed = scoped_notes(cfg, name, readable, week)
     # a cap its provider names is one note with the reset time, or with why there is no week to
     # reset: it gives way only with it
-    first = (0, " · ".join(filter(None, (resets_note(week, now) if week else why, *named))))
+    first = (0, " · ".join(filter(None, (resets_note(week, now) if week else "" if credits else why,
+                                         *named))))
     session = session_note(prov, now) or (0, "")
-    notes = [first, session] if week is None else [
-        (-1, usage.credits_note(prov)), first, (1, in_hand(prov)),
+    notes = [first, session] if week is None and not credits else [
+        (-1, credits), first, (1, in_hand(prov)),
         *((3, note) for note in claimed),
-        session, (1, fault(prov)), (1, age)]
+        session, (1, fault(prov) if week else ""), (1, age)]
     # each on one line a screen can draw, whatever a model's or cap's name or an error holds
     return [(worth, shown) for worth, note in notes if (shown := terminal.plain(note))]
 
@@ -6339,7 +6352,7 @@ def config_spend_reset(cfg, picked, kind, on_spent):
     rows = usage_rows(cfg)
     prov, said = next((row[2], cell[3]) for row, cell in zip(rows, usage_cells(cfg, rows=rows))
                       if cell[:2] == (name, label))
-    week, _, readable, _ = reading(cfg, name, prov, time.time())
+    week, _, readable, *_ = reading(cfg, name, prov, time.time())
     return " · ".join(filter(None, (label, said, *scoped_notes(cfg, name, readable, week)[0],
                                     in_hand(prov))))
 
@@ -6349,8 +6362,8 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None):
     Each returns what to say under the screen or "". Offer `log in again` while its own login
     needs a security key (`key`, the waiting harness), ends soon or has ended (`ends`, login_notes'
     as drawn), where it can sign in afresh (config.signs_in_again), `spend a reset` while it
-    holds one (config_spend_reset, telling `on_spent`) -- where its reading names kinds,
-    `spend a Fable reset` for each it can spend
+    holds one that a model of it can use (config_spend_reset, telling `on_spent`) -- where its
+    reading names kinds, `spend a Fable reset` for each it can spend
     now, in its order -- and `remove` (config_remove_provider).  A login whose harness's
     `auth seat` refuses it reads as ended (`logins.ending`), so it is offered here through
     `ends` whether or not an end was recorded."""
@@ -6361,7 +6374,7 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None):
     acts = {}
     if harness and config.signs_in_again(harness, account):
         acts["login", key] = lambda: sign_in(cfg, keyboard, picked, key=key)
-    if in_hand(prov):
+    if in_hand(prov) and usage.uses_resets(cfg, name):
         kinds = prov.get("reset_kinds")
         spends = [item["kind"] for item in kinds if item.get("usable")] if kinds else [None]
         for kind in spends:
@@ -7394,7 +7407,7 @@ def config_money(cfg):
             if typed is None or terminal.is_esc(typed):
                 return ""
             value = money.parse(typed, 100) if typed else None
-            if typed and value is None:
+            if typed and not value:
                 return "a VAT is a percent like 19 or 8.1"
             was = money.vat(cfg)
             if value is None and was is None:
@@ -9068,6 +9081,8 @@ def mark_seat(live, shown, option):
         live.put(shown["cursor"], seat_options.press(shown["offers"], option))
     except (config.Error, OSError) as exc:
         return f"{option}: {exc}"
+    if option == "pause":
+        live.decide(shown["cursor"])      # its word follows
     blink([(row, first, last) for row, (_, cells, *_) in shown["spots"].items()
            for first, last, cell, *_ in cells if cell == option])
 
