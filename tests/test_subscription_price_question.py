@@ -76,7 +76,7 @@ class SubscriptionPriceQuestion(Sandbox):
 
     def test_click_opens_act_esc_keeps_cue_and_price_clears_every_login_and_counts(self):
         draws, frames, real_draw, real_frame = [], [], menu.draw, terminal.frame
-        amber, cell = terminal.styled("━" * 5, "amber"), ("usage", number(self.cfg, "Claude II"))
+        amber, cell = terminal.styled("━" * 5, "amber"), ("usage", ("anthropic", "second"))
         click_ii = lambda: next(terminal.Key("click", col=(a + b) // 2, row=r)
                                 for r, (_, ps, *_) in draws[-1]["spots"].items()
                                 for a, b, at, *_ in ps if at == cell)
