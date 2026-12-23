@@ -6,8 +6,7 @@ from unittest.mock import patch
 
 from fixtures.sandbox import REPO
 from fixtures.seats import SEAT, Seats
-from test_codex_client_deadline import frame, unframe
-from test_codex_main_result import MainResult
+from test_codex_main_result import MainResult, frame, unframe
 from agentkit import config, handback, job as jobs, looker, notify, orch, record, watch
 from agentkit.harness import codex
 
@@ -41,7 +40,6 @@ class SideChat(MainResult):
         return sock
 
     def answer(self, method, params=None, **_request):
-        """The seat's app server: its reply, or None where it gives none."""
         if method == "thread/read":
             self.after_read()
             return {"thread": {"id": params["threadId"], "ephemeral": False, "status": {"type": self.status},
@@ -49,7 +47,7 @@ class SideChat(MainResult):
         if method == "thread/turns/list":
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
-            return {"goal": {"status": "blocked"}}
+            return {"goal": {"status": "usageLimited"}}
         if method == "thread/queue/add":
             self.queued.append(params["threadId"])
             self.turns.append({"id": str(len(self.turns)), "startedAt": 10000, "items": [{
@@ -103,21 +101,22 @@ class SideChat(MainResult):
             undo()
 
     def test_a_lost_reply_is_only_looked_for(self):
-        (send, mark, told), self.lost, self.starts = self.run_ending(), True, False
-        send()
-        sent = mark()
-        self.assertEqual((sent["line"], sent["seat"], sent["conversation"]), (sent["text"], 9000, "main"))
-        for self.starts in (False, True):
-            send()
-            self.assertEqual((told(), self.queued, self.starts or mark()), (self.starts, ["main"], self.starts or sent))
+        url, self.lost = "https://github.com/other/api/pull/3", True
+        directory = self.ended("20260101-0900-api", "acme", pr=url, foreign=True)
+        for self.starts, decision, told, sent in ((False, "changes", False, 1), (True, "changes", True, 1),
+                                                  (False, "closed", False, 2), (False, "opened", False, 2),
+                                                  (True, "opened", True, 3)):   # the turn seen is another line's
+            self.assertIs(watch.say(False, QUIET, f"PR #3: {decision}", url, "acme"), told)
+            mark = record.read_state(directory).get("decision_typed")
+            self.assertEqual((len(self.queued), mark and (mark["seat"], mark["conversation"], mark["text"])),
+                             (sent, None if told else (9000, "main", mark["line"])))
 
     def test_unsent_takes_back_the_mark_that_replaced_an_earlier_launch_s(self):
         send, mark, told = self.wait_end(typed={"line": watch.wake_line(WAIT["over"]), "seat": 9000, "pid": 41})
-        keep, kept = watch.wait_mark, []
-        closing = lambda *args, **marks: (self.peer.close(), kept.append(marks["typed"]), keep(*args, **marks))[2]
-        with patch.object(watch, "wait_mark", closing):
+        keep = watch.wait_mark
+        with patch.object(watch, "wait_mark", lambda *args, **marks: (self.peer.close(), keep(*args, **marks))[1]):
             send()
-        self.assertEqual((kept[0]["conversation"], kept[1:], mark(), self.queued), ("main", [None], None, []))
+        self.assertEqual((mark(), self.queued), (None, []))
         self.told_once(send, mark, told)
 
     def test_a_mark_of_another_conversation_is_offered_again(self):
@@ -138,12 +137,10 @@ class SideChat(MainResult):
         self.start("beta", "beta-main")
         self.paths["beta-main"], self.seats = self.path, [*self.seats, {"name": "beta", "created": 9001}]
         flock, seat = fcntl.flock, lambda: watch.seat_lock("acme")
-        never_waits = patch.object(fcntl, "flock", lambda fd, how: flock(
-            fd, how | fcntl.LOCK_NB if how & fcntl.LOCK_EX else how))
-        for caller, lock in ((self.wait_end, lambda: notify.name_lock("acme")), (self.wait_end, seat),
-                             (self.owed, seat),
-                             (self.wait_end, lambda: config._record_lock(config.hook_facts_path("acme")))):
-            send, mark, told = caller()
+        never_waits = patch.object(fcntl, "flock", lambda fd, op: flock(fd, op | (op & fcntl.LOCK_EX and fcntl.LOCK_NB)))
+        for call, lock in ((self.wait_end, lambda: config._record_lock(config.hook_facts_path("acme"))),
+                           (self.wait_end, lambda: notify.name_lock("acme")), (self.wait_end, seat), (self.owed, seat)):
+            send, mark, told = call()
             watch.seat_write("beta", wait=WAIT)
             with lock(), never_waits:
                 send()
@@ -155,6 +152,7 @@ class SideChat(MainResult):
         self.pane, stall = (REPO / "tests/fixtures/codex-prompt-pane.txt").read_text(), {"since": 9000}
         config.plan_path("acme").write_text("- [ ] it parses · check: `false` · acme · written 2026-01-01 12:00\n")
         watch.seat_write("acme", state="at_prompt", turn_began=9000, stop_said_at=9500)
+        self.enterContext(patch.object(notify, "shaped", return_value=0))   # a card taken reads as told
         with patch.multiple(watch, progress_output=lambda *_a: "Done so far.", _free=lambda *_a: True, STALL_WAIT=0,
                             stall_mark=lambda *_a, **_kw: stall.get("mark"), _same_pane=lambda _seat: True,
                             sync_title=QUIET, _announce_health=QUIET, seat_account=QUIET):
@@ -165,6 +163,8 @@ class SideChat(MainResult):
                            QUIET, lambda: "nudged_at" in stall)
         self.assertTrue(watch.type_into(self.seats[0], "/goal resume", QUIET))      # its composer's command
         self.assertEqual((unframe(self.sent[-1])["method"], self.queued), ("thread/goal/set", []))
+        for self.status, told in ("active", False), ("idle", True):     # not yet, and no card
+            self.assertIs(watch.tell_parked("20260101-0900-api", "review", "acme", QUIET), told)
 
 
 class Keyboard(Seats):

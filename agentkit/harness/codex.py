@@ -1831,7 +1831,7 @@ def continue_submission(name, expected, *args, **kwargs):
     def goal(client):
         found = client.call("thread/goal/get", {"threadId": expected})["goal"]
         status = "complete" if found is None else found["status"]
-        if status in ("blocked", "active"):
+        if status in ("blocked", "usageLimited", "active"):    # its owner stopped none of these
             return "thread/goal/set", {"threadId": expected, "status": "active", "origin": "automatic"}
         return None if status == "complete" else False
 

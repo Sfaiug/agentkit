@@ -3094,7 +3094,7 @@ def wait_mark(name, wait, *, expected_typed=None, **marks):
     A new direct mark (`job._direct`) is the permission to offer the line, asked under the
     caller's `notify.session_lock`: given once, on a completed wait, while nothing may be asking
     the owner.  It waits for no lock, so a busy seat is tried again and holds up no other.  Once
-    given, as an earlier launch's keyboard mark, it gives way only by its name (`expected_typed`).
+    given, only a caller naming that mark as `expected_typed` replaces it or takes it back.
     """
     from . import job as jobs
     offer = jobs._direct(marks.get("typed"))
@@ -5006,7 +5006,6 @@ def wait_over(cfg, log):
                                wait_origin={key: wait.get(key) for key in WAIT_ORIGIN_KEYS}) != 0:
                 log(f"WARN {name}: could not be reopened ({why}), and the owner was not told")
             continue
-
         def receipt(mark):
             nonlocal typed      # a mark standing gives way only by its name (`wait_mark`)
             was, typed = typed, mark
@@ -5508,9 +5507,7 @@ def type_into(session, text, log, stale=lambda held: False, *, source="ak", aske
     `asked` types it past an open question too: the line goes on with a turn it never stopped.
     Queued on the seat's main conversation where its server takes lines (`_offer_main`), None not yet.
     """
-    def refused(held):
-        return (not asked and owner_question(notify.last(held))) or stale(held)
-
+    refused = lambda held: (not asked and owner_question(notify.last(held))) or stale(held)
     if _main_route(session["name"], None)[1] is not False:
         return _offer_main(session, {"line": terminal_mod.keyed(text)}, None, refused, None) or None
     return type_checked(session, text, log, None,
@@ -6376,8 +6373,7 @@ def _offer_main(session, mark, receipt, stale, cfg):
                             or receipt and (seat_read(held).get("unasked") or receipt(mark) is False))
                 return kept
 
-            if receipt is None:
-                kept_asked_first(dict(session, name=held), plugin.name)
+            receipt or kept_asked_first(dict(session, name=held), plugin.name)
             offer = plugin.queue_result
             if text != CONTINUE_LINE and text == keystroke(plugin.name, text):
                 offer, text = plugin.continue_main, CONTINUE_LINE   # to its server a command is words
@@ -6446,19 +6442,19 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
     `ak notify needs` holds none of this back: the seat works on what does not wait on the
     answer, which only the owner's own prompt gives (`notify.progress`).  A line `too_long`
     refuses is never typed, only logged; one typed before that still gets its Enter.
-
     With a `receipt`, a seat whose harness's server takes lines gets no key but a move's (`_offer_main`).
     """
     text = terminal_mod.keyed(text)    # as `type_checked` types it: marks match
     if isinstance(typed, dict) and "message_id" in typed:
-        if _offer_seen(session["name"], typed):
-            return True
         main = _main_route(session["name"], cfg)[1]
         # a seat reopened on that conversation names it before its launch does (`queues_on`)
         kept = (config.session_record(session["name"]) or {}).get("conversation")
-        if main is None or typed.get("conversation") in (main, kept):
+        if _offer_seen(session["name"], typed):
+            if typed["text"] == text:
+                return True     # an earlier line's arrival tells nothing of this one
+        elif main is None or typed.get("conversation") in (main, kept):
             return False    # its line can still stand in that conversation's queue
-        if receipt is None:
+        elif receipt is None:
             return True     # another conversation has none of it left to finish (`finish_typed`)
     if isinstance(typed, dict) and typed.get("pane"):
         # ak's editor's line is in the pane its mark names, whichever the owner selects since:
@@ -8955,8 +8951,9 @@ def tell_parked(run_id, step, seat, log):
                     line, run_record.read_state(run_dir) or {}, run_dir,
                     f"run {run_id} stalled three times; parked.",
                     f"Resume: ak run resume {run_id}.")
-                if type_into(found, line, log):
-                    return True
+                told = type_into(found, line, log)
+                if told or told is None and _main_route(found["name"], None)[1]:
+                    return bool(told)   # not yet: its main conversation takes it on a later tick
             except (config.Error, OSError):
                 pass
         if config.paused(seat):
