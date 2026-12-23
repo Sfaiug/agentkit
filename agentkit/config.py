@@ -3556,9 +3556,9 @@ def unswitched_files(harness, env):
 def workspace_rules(harness):
     """The instruction files and folders this harness loads from the checkout it works in, with
     no switch to stop it: `[instructions] workspace` in adapters/<h>.toml, named relative to the
-    checkout.  Such a harness never reviews: it would judge a branch by the rules the branch
-    itself wrote (`staffing.barred_reviewer`).  None where the entry is no list of names, which
-    leaves unsaid what the harness loads."""
+    checkout.  A reviewer on it gets them as the base has them (`turns.call_retrying`).  None where
+    the entry is no list of names, which leaves unsaid what the harness loads, so its models never
+    review (`staffing.barred_reviewer`)."""
     block = manifest(harness).get("instructions", {})
     names = block.get("workspace", []) if isinstance(block, dict) else None
     named = isinstance(names, list) and all(isinstance(name, str) and name for name in names)
