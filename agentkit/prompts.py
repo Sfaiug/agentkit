@@ -10,7 +10,9 @@ read here into the line that names its first failure.
 import difflib
 import io
 import json
+import os
 import re
+import shlex
 import subprocess
 import time
 from pathlib import Path
@@ -504,42 +506,51 @@ def capped(lp, diff):
     return diff
 
 
+def at_commit(commit, folder, source=None, paths=()):
+    """What puts a throwaway copy of a checkout (`worker.boxed`'s `first`) at `commit`, with `paths`
+    as `source` holds them, their names in a file in `folder`. A local edit is no part of a commit,
+    nor is one an index flag hides."""
+    lines = [*(f"git ls-files -z | git update-index -z {flag} --stdin"
+               for flag in ("--no-assume-unchanged", "--no-skip-worktree")),
+             shlex.join(["git", "checkout", "--quiet", "--force", "--detach", commit, "--"])]
+    if paths:
+        listed = Path(folder) / "laid-over"
+        listed.write_bytes(b"\0".join(b":(literal)" + os.fsencode(p) for p in paths))
+        lines.append(shlex.join(["git", "restore", f"--source={source}", "--staged", "--worktree",
+                                 f"--pathspec-from-file={listed}", "--pathspec-file-nul"]))
+    return " && ".join(lines)
+
+
 def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, cited=None):
-    """Replay evidence with the regression probe's overlay and crash-safe checkout recovery,
-    leaving the round's `replay` row in history. `env` changes the command's environment, None
-    dropping a variable. `cited` asks whether that exact path was among those restored from
-    `tests_from`."""
+    """Replay evidence at `revision` with the changed tests of `tests_from` laid over, in a throwaway
+    copy of the run's checkout, leaving the round's `replay` row in history. `env` changes the
+    command's environment, None dropping a variable. `cited` asks whether that exact path was
+    among those laid over."""
+    # The owner, 23 Dec 2026, in place of their 18 Nov "this stays as it is" about the clean-up
+    # after a proof: it runs in a copy that goes with it, so there is nothing to undo.
     from . import gate  # here, not at the top: gate reaches run
     asked = time.time()
     run_record.stop_check(lp.run_dir)
-    if not lp.scratch:
-        head, branch, before = gitcall.checkout_state(lp.wt, short=True, inventory=gitcall.probe_paths)
-        paths = changed_test_paths(lp, tests_from) if tests_from else []
-        gitcall.save_probe_checkout(lp, head, branch, before, f"proof on {revision}")
-    prepared = False
+    paths, first = changed_test_paths(lp, tests_from) if tests_from and not lp.scratch else [], None
+    lp.log(f"--- review proof: checking {revision or 'workspace'}")
+    env = {key: value for key, value in {**gate.suite_env(), **(env or {})}.items()
+           if value is not None and key not in (hand_in.ENV, hand_in.CONTINUE)}
     try:
-        if not lp.scratch:
-            gitcall.reset_checkout(lp.wt, head, before, check=True, inventory=gitcall.probe_paths)
-            prepared = True
-            gitcall.git(lp.wt, "checkout", "--quiet", "--detach", revision)
+        with run_record.scratch(lp.run_dir) as cache, log_path.open("w+b") as progress:
             if paths:
                 # git refuses the whole restore for a path that matches nothing in the index nor
                 # the head, as a test an earlier round removed on the commit the last review
                 # judged: there is nothing to lay over.  A name git lists matches; whether any
                 # other does (a folder there, git's pathspec settings) git alone says.
+                index = {"GIT_INDEX_FILE": str(Path(cache) / "index")}
+                gitcall.git(lp.wt, "read-tree", revision, env=index)
                 listing = ("ls-files", "-z", f"--with-tree={tests_from}", "--")
-                listed = set(gitcall.git_bytes(lp.wt, *listing, *(f":(literal){p}" for p in paths))
-                             .split("\0"))
-                paths = [p for p in paths
-                         if p in listed or gitcall.git_bytes(lp.wt, *listing, f":(literal){p}")]
-            if paths:
-                gitcall.git(lp.wt, "restore", f"--source={tests_from}", "--staged", "--worktree", "--",
-                    *(f":(literal){p}" for p in paths))
-        run_record.stop_check(lp.run_dir)
-        lp.log(f"--- review proof: checking {revision or 'workspace'}")
-        env = {key: value for key, value in {**gate.suite_env(), **(env or {})}.items()
-               if value is not None and key not in (hand_in.ENV, hand_in.CONTINUE)}
-        with run_record.scratch(lp.run_dir) as cache, log_path.open("w+b") as progress:
+                listed = set(gitcall.git_bytes(lp.wt, *listing, *(f":(literal){p}" for p in paths),
+                                               env=index).split("\0"))
+                paths = [p for p in paths if p in listed
+                         or gitcall.git_bytes(lp.wt, *listing, f":(literal){p}", env=index)]
+            if not lp.scratch:
+                first = at_commit(revision, cache, tests_from, paths)
             # Same-size revisions can share a timestamp, making ignored bytecode look valid.
             env["PYTHONPYCACHEPREFIX"] = cache
             progress.write(f"$ {command} (on {revision or 'workspace'})\n".encode())
@@ -550,7 +561,7 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, ci
                     code, _, killed = worker.boxed(
                         ["bash", "-c", command], lp.done_when_limit, silence=lp.turn_limit,
                         activity=log_path, output=progress, stderr=subprocess.STDOUT,
-                        stdin=subprocess.DEVNULL, cwd=str(lp.wt), env=env, used=ended)
+                        stdin=subprocess.DEVNULL, cwd=str(lp.wt), env=env, used=ended, first=first)
                 except (FileNotFoundError, PermissionError) as exc:
                     code, killed = (127 if isinstance(exc, FileNotFoundError) else 126), False
                     progress.write(str(exc).encode())
@@ -561,11 +572,7 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, ci
         return {"returncode": code, "output": output, "killed": killed,
                 **({} if cited is None else {"cited_path_restored": cited in paths})}
     finally:
-        try:
-            worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log)
-        finally:
-            if prepared:
-                gitcall.restore_probe_checkout(lp, inventory=gitcall.probe_paths)
+        worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log)
 
 
 def before_at_base(lp, row):

@@ -238,6 +238,21 @@ def _walls(cmd):
     cmd.extend(["--remount-ro", "/dev"])
 
 
+def _workspace(clean, cwd):
+    """The checkout at `cwd` and its Git storage."""
+    workspace = Path(cwd).resolve()
+    places = {workspace}
+    if (workspace / ".git").exists():
+        git_env = {key: value for key, value in clean.items()
+                   if key not in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")}
+        for flag in ("--absolute-git-dir", "--git-common-dir"):
+            # One path per Git answer, as raw bytes: a path may hold newlines, carriage
+            # returns or bytes outside the locale encoding; only Git's single trailing LF goes.
+            result = _git(["rev-parse", flag], git_env, workspace, check=True, text=False)
+            places.add((workspace / os.fsdecode(result.stdout.removesuffix(b"\n"))).resolve())
+    return places
+
+
 def _writable(clean, cwd, out_dir, state, places, logins):
     """The command's own places: its workspace and Git storage, out dir and harness state."""
     from . import config
@@ -258,16 +273,7 @@ def _writable(clean, cwd, out_dir, state, places, logins):
                 target.touch()
             writable.add(target)
     if cwd is not None:
-        workspace = Path(cwd).resolve()
-        writable.add(workspace)
-        if (workspace / ".git").exists():
-            git_env = {key: value for key, value in clean.items()
-                       if key not in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")}
-            for flag in ("--absolute-git-dir", "--git-common-dir"):
-                # One path per Git answer, as raw bytes: a path may hold newlines, carriage
-                # returns or bytes outside the locale encoding; only Git's single trailing LF goes.
-                result = _git(["rev-parse", flag], git_env, workspace, check=True, text=False)
-                writable.add((workspace / os.fsdecode(result.stdout.removesuffix(b"\n"))).resolve())
+        writable |= _workspace(clean, cwd)
     if out_dir is not None:
         writable.add(Path(out_dir).resolve())
     return writable
@@ -364,10 +370,10 @@ def _own(scratch, clean, cwd, writable, hidden):
     return binds
 
 
-def _bind(own, writable, homes=()):
-    """Mount HOME overlays, private and writable places, parents first so deeper mounts win;
-    and say whether HOME overlays alone show a path and all beneath it, so that what is written
-    through it goes when the box ends, and every place mounted."""
+def _bind(own, writable, thrown=()):
+    """Mount the `thrown` places as overlays, private and writable places, parents first so deeper
+    mounts win; and say whether overlays alone show a path and all beneath it, so that what is
+    written through it goes when the box ends, and every place mounted."""
     from . import config, retention
     readonly = {config.REPO} if config.REPO.is_dir() else set()
     try:
@@ -378,10 +384,10 @@ def _bind(own, writable, homes=()):
     if clash:
         raise config.Error(f"{clash[0]} is a place the box keeps empty and one it writes through "
                            "to; give each a directory of its own")
-    overlays = set(homes) - own.keys() - writable
+    overlays = set(thrown) - own.keys() - writable
     mounts = {Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4]))
               for line in Path("/proc/self/mountinfo").read_text().splitlines()} if overlays else set()
-    # Overlayfs refuses inherited child mounts. Leave those homes read-only rather than
+    # Overlayfs refuses inherited child mounts. Leave those places read-only rather than
     # rebuilding their contents: a box's arguments must not grow with directory entries.
     overlays = {path for path in overlays if not any(path in mount.parents for mount in mounts)}
     binds = {**{path: path for path in readonly | overlays}, **own,
@@ -489,7 +495,8 @@ def _shown(view, placed, writable, hidden, scratch):
 
 @contextmanager
 def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=(), hidden=(),
-            home_overlay=False, drain=False, offline=False, frozen_times=None, worktree_view=False):
+            home_overlay=False, thrown=False, drain=False, offline=False, frozen_times=None,
+            worktree_view=False):
     """Yield spawn arguments; wait for teardown, and with drain, a check's, for its output EOF.
 
     `state` names a manifest's paths, expanded from the environment; `places` are literal
@@ -497,12 +504,14 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
     as it does the credentials. With an out dir, /run is copied without services or /run/user, and
     temporary and runtime directories are the box's own, empty. Everything
     else is read-only; `home_overlay` gives checks throwaway writes in the account's home and
-    HOME without child mounts, beneath the writable places and credential masks. `offline` gives
-    the box a network of its own, holding only loopback. `frozen_times`, with `offline=True` and
-    an out dir, mounts those exact UTF-8 bytes read-only at a box-controlled `AK_TIMES` path. A
-    sync to disk returns at once (`syncs`), so spawn with the `pass_fds` yielded.
+    HOME without child mounts, beneath the writable places and credential masks, and `thrown`
+    throwaway writes in the workspace too. `offline` gives the box a network of its own, holding
+    only loopback. `frozen_times`, with `offline=True` and an out dir, mounts those exact UTF-8
+    bytes read-only at a box-controlled `AK_TIMES` path. A sync to disk returns at once (`syncs`),
+    so spawn with the `pass_fds` yielded.
     `worktree_view`, for an offline check given no state, places or logins, starts it in `cwd`
-    shown alone under `config.WT`, as landing's checkouts are; the host's stays where it is.
+    shown alone under `config.WT`, as landing's checkouts are; the host's stays where it is. That
+    is the real checkout, so never with `thrown`.
     """
     from . import config
     frozen = _frozen_bytes(frozen_times, offline)
@@ -511,8 +520,8 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
     if not isinstance(worktree_view, bool):
         raise TypeError("worktree_view must be bool")
     if worktree_view:
-        if not (offline is True and home_overlay is True and out_dir and cwd):
-            raise ValueError("worktree_view requires offline, home_overlay, out_dir and cwd")
+        if thrown or not (offline is True and home_overlay is True and out_dir and cwd):
+            raise ValueError("worktree_view requires offline, home_overlay, out_dir and cwd, not thrown")
         # From where the checkout is shown, a relative HOME is another than the one masked.
         if (any(True for given in (state, places, logins) for _ in given)
                 or not all(map(os.path.isabs, (config.WT, env.get("HOME") or "/")))):
@@ -531,11 +540,15 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
         for path in TRANSIENT:
             if not path.is_dir():
                 raise config.Error(f"worker box needs {path}: the host directory is missing")
-    writable = _writable(clean, cwd, out_dir, state, places, logins)
+    tree = _workspace(clean, cwd) if thrown else set()
+    writable = _writable(clean, cwd, out_dir, state, places, logins) - tree
     # Mount the real target too: a sandbox HOME often links the account's login.
     targets = set()
     try:
-        homes = {path.resolve() for path in _homes(clean, cwd)} if home_overlay else set()
+        # The checkout and its Git storage each get a layer of their own: Git copies a clone's
+        # objects across mounts, and refuses its own hard link within one layer, where linking a
+        # file changes its inode.
+        layers = tree | ({path.resolve() for path in _homes(clean, cwd)} if home_overlay else set())
         for path in [*_credentials(clean, cwd, env.get("SSH_AUTH_SOCK")), *map(Path, hidden)]:
             try:
                 targets.add(path.resolve(strict=True))
@@ -560,7 +573,7 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
                    ["--dev-bind", "/dev/null", str(path)])
     from . import syncs
     if out_dir is None:
-        cmd[at:at] = _bind({}, writable, homes)[0]
+        cmd[at:at] = _bind({}, writable, layers)[0]
         with syncs.ignored() as (filtered, fds):
             yield [*cmd, *filtered, "--", *argv], clean, {"pass_fds": fds}
         return
@@ -629,9 +642,9 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
         try:
             # Short aliases allow Unix sockets even when out has a long run id.
             own = _own(scratch, clean, cwd, writable, targets)
-            mounts, overlaid, placed = _bind(own, writable, homes)
+            mounts, overlaid, placed = _bind(own, writable, layers)
             if worktree_view:
-                mounts += _shown(view, {*placed, *homes}, writable, targets, scratch)
+                mounts += _shown(view, {*placed, *layers}, writable, targets, scratch)
                 folders.add(view[0][0])     # covered, so no place for Go's cache below
             clean["TMPDIR"] = "/var/tmp"
             if not home_overlay:

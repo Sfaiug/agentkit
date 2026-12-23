@@ -686,8 +686,13 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
 
 
 def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times=None, only=None,
-          failed=None, ran=None, flaky=None, absent=None, offline=False, worktree_view=False, **kwargs):
+          failed=None, ran=None, flaky=None, absent=None, offline=False, worktree_view=False,
+          first=None, **kwargs):
     """The check watchdog and status, with worker walls and throwaway HOME writes.
+
+    `first`, a shell line, goes before the command, and both see a throwaway copy of the checkout
+    at `cwd` and its Git storage: what either writes there goes with the box. One that fails
+    raises what it said.
 
     `cpu`, a list, gets the CPU seconds the command's processes needed, where the box says, and
     the seconds the box ran, a pair; `used`, a dict, what the command used (`box.reaped`),
@@ -719,8 +724,12 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
             timed = Path(out_dir) / "AK_TIMES"
             timed.write_text(times)
             env = {**env, "AK_TIMES": str(timed)}
-        with box.command(cmd, env, out_dir, cwd=cwd, home_overlay=True, drain=True,
-                         offline=offline, frozen_times=frozen_times,
+        said = Path(out_dir) / "first"
+        if first is not None:
+            cmd = ["bash", "-c", f'{{ {first}; }} > "$0" 2>&1 && rm "$0" && exec "$@"', str(said),
+                   *cmd]
+        with box.command(cmd, env, out_dir, cwd=cwd, home_overlay=True, thrown=first is not None,
+                         drain=True, offline=offline, frozen_times=frozen_times,
                          worktree_view=worktree_view) as (cmd, env, spawn):
             began = time.monotonic()
             code, text, killed = limited(cmd, limit, env=env, cwd=cwd, **spawn, **kwargs)
@@ -739,6 +748,9 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
                         kwargs["output"].flush()
                     else:
                         text += message
+                elif said.exists():
+                    raise config.Error(f"could not prepare a copy of {cwd}: "
+                                       f"{said.read_text(errors='replace').strip()}")
         for path, into in named.values():
             into.extend(names(path))
     return code, text, killed

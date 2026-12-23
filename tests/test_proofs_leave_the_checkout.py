@@ -1,0 +1,129 @@
+"""A proof runs in a throwaway copy of the run's checkout, so nothing it does there reaches it."""
+
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+import unittest
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_fix_run_regression as regression
+from agentkit import config, prompts, record, run
+
+# Whatever a command can do to a checkout, its index, its branches and its drafts.
+WRECK = """set -e
+echo edit > keep.txt && git add keep.txt
+git -c user.name=p -c user.email=p@example.invalid commit -qm probe && git tag probe
+git checkout -q -B ak/fix-api main && git config probe.made yes
+git init -q notes && git clone -q . clone
+rm -r out draft.txt && echo output > out && echo output > made.log
+test ! -e lib/.git || git -C lib checkout -q .
+mkdir -p lib && echo output > lib/a.txt
+"""
+
+
+def everything(root):
+    """Every path below `root`, Git's own included: its kind, mode, time and what it holds."""
+    found = {}
+    for folder, folders, files in os.walk(root):
+        for name in folders + files:
+            path = Path(folder, name)
+            stat = path.lstat()
+            held = (os.readlink(path) if path.is_symlink() else
+                    path.read_bytes() if path.is_file() else sorted(os.listdir(path)))
+            found[path] = stat.st_mode, stat.st_mtime_ns, held
+    return found
+
+
+class ProofsLeaveTheCheckout(unittest.TestCase):
+    commit = regression.RegressionFailsBefore.commit
+    loop = regression.RegressionFailsBefore.loop
+
+    def setUp(self):
+        regression.RegressionFailsBefore.setUp(self)
+        lib = self.root / "lib"
+        run.git(self.root, "init", "-qb", "main", str(lib))
+        (lib / "a.txt").write_text("a\n")
+        run.git(lib, "add", ".")
+        run.git(lib, "-c", "user.name=f", "-c", "user.email=f@example.invalid", "commit", "-qm", "lib")
+        run.git(self.wt, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", str(lib))
+        (self.wt / ".gitignore").write_text("*.log\nbroken.py\n")
+        (self.wt / "broken.py").unlink()        # base tracks the name of a local file ignored here
+        (self.wt / "tests/check.py").write_text("assert open('keep.txt').read() == 'branch\\n'\n")
+        (self.wt / "keep.txt").write_text("branch\n")
+        self.commit("Work")
+        self.head = run.git(self.wt, "rev-parse", "HEAD")
+        # A run works in a linked worktree, whose Git storage lies elsewhere.
+        self.main, self.wt = self.wt, self.root / "linked"
+        run.git(self.main, "checkout", "-q", "main")
+        run.git(self.main, "worktree", "add", "-q", str(self.wt), "ak/fix-api")
+        run.git(self.wt, "-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init")
+        run.git(self.wt, "config", "submodule.recurse", "true")
+        run.git(self.wt, "tag", "ak/fix-api", self.base)
+        for name in ("notes/kept.txt", "out/a.txt", "draft.txt", "old.log", "broken.py", "lib/a.txt"):
+            (self.wt / name).parent.mkdir(exist_ok=True)
+            (self.wt / name).write_text("draft\n")
+        self.before = everything(self.main), everything(self.wt)
+
+    def assert_untouched(self):
+        self.assertEqual((everything(self.main), everything(self.wt)), self.before)
+        self.assertNotIn("probe_checkout", record.read_state(self.directory))
+
+    def test_whatever_a_proof_does_goes_with_its_copy(self):
+        log = self.directory / "proof.log"
+        for revision, tests_from in ((self.head, None), (self.base, self.head)):
+            with self.subTest(revision=revision):
+                proof = prompts.proof_on(self.loop(), WRECK + "exit 7", log, revision, tests_from)
+                self.assertEqual((proof["returncode"], proof["killed"]), (7, False), proof)
+                self.assert_untouched()
+        lp = self.loop()
+        lp.wt = self.main       # a repository whose Git storage lies inside it, as in a private clone
+        self.assertEqual(prompts.proof_on(lp, "git clone -q . clone", log, "main")["returncode"], 0)
+        self.assert_untouched()
+
+    def test_a_proof_sees_the_commit_and_the_tests_laid_over_never_a_draft(self):
+        (self.wt / "tests/check.py").write_text("raise SystemExit(9)\n")
+        run.git(self.wt, "update-index", "--assume-unchanged", "tests/check.py")
+        (self.wt / "keep.txt").write_text("hidden draft\n")
+        (self.wt / "tests/removed.py").unlink()
+        run.git(self.wt, "update-index", "--skip-worktree", "keep.txt", "tests/removed.py")
+        self.before = everything(self.main), everything(self.wt)
+        for revision, tests_from, code in ((self.head, None, 0), (self.base, self.head, 1), (self.base, None, 0)):
+            with self.subTest(revision=revision, tests_from=tests_from):
+                proof = prompts.proof_on(
+                    self.loop(), "python3 tests/check.py && test -f tests/removed.py -a -f draft.txt",
+                    self.directory / "proof.log", revision, tests_from)
+                self.assertEqual(proof["returncode"], code, proof)
+                self.assert_untouched()
+
+    def test_a_commit_that_cannot_be_checked_out_answers_nothing(self):
+        with self.assertRaisesRegex(config.Error, "could not prepare a copy"):
+            prompts.proof_on(self.loop(), "true", self.directory / "proof.log", "1" * 40)
+        self.assert_untouched()
+
+    def test_a_killed_proof_leaves_the_checkout_as_it_was(self):
+        lp, log = self.loop(), self.directory / "proof.log"
+        child = os.fork()
+        if not child:
+            try:
+                os.setsid()
+                prompts.proof_on(lp, WRECK + "echo wrecked; sleep 60", log, self.base, self.head)
+            finally:
+                os._exit(1)
+        deadline = time.monotonic() + 30
+        try:
+            while "\nwrecked\n" not in (log.read_text() if log.exists() else ""):
+                self.assertEqual(os.waitpid(child, os.WNOHANG), (0, 0))
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
+        finally:
+            os.killpg(child, signal.SIGKILL)
+        os.waitpid(child, 0)
+        self.assert_untouched()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
