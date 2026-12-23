@@ -105,7 +105,9 @@ class CleanupWriters(unittest.TestCase):
         first.start()
         self.until((wt / "late.txt").exists)
         head = self.git(self.repo, "rev-parse", state["branch"])
-        self.remove(state, None)
+        with worktrees.removal_pass() as refused:
+            self.remove(state, None)
+        self.assertEqual(refused, {wt, directory})      # the rest of that pass leaves both alone
         with patch.object(gc, "unremovable", return_value=True):
             self.assertIsNone(gc.drop_tree(state, wt, lambda _: None))
             self.assertNotIn(str(wt), gc.gc(lambda _: None))
