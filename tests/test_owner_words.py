@@ -281,6 +281,21 @@ class OwnerWords(unittest.TestCase):
         self.assertEqual(self.messages()[2:], [
             {"at": 101, "text": "Use the old schema."}, {"at": 102, "text": "continue"}])
 
+    def test_ak_s_line_is_its_own_once_its_place_moved_and_in_each_copy(self):
+        line = "run fix-api finished PASS merged. Decide the next step."
+        self.append(prompt(20, "Build the API."), prompt(30, "Keep the old route names."))
+        self.assertTrue(self.type(line))
+        kept = [prompt(101, line), prompt(102, "Use the old schema.")]
+        self.path.write_text("")            # the first messages dropped, as agy drops them
+        self.append(*kept)
+        words = {"at": 102, "text": "Use the old schema."}
+        self.assertEqual(self.messages(), [words])
+        # the next conversation opens on copies of the last ones, as Claude's does
+        self.append(*kept, prompt(103, line), path=claude.transcript_path(self.record(), "next"))
+        config.update_session("lagoon", conversation="next", left=[
+            {"harness": "claude", "conversation": "thread", "cwd": self.record()["cwd"]}])
+        self.assertEqual(self.messages(), [words, {"at": 103, "text": line}])
+
     def test_codex_uses_submission_events_once_without_user_role_injections(self):
         path = self.codex_seat()
         self.append({"type": "response_item", "timestamp": stamp(20), "payload": {

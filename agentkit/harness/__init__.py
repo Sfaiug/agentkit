@@ -1014,8 +1014,9 @@ class Harness:
         The plugin rejects its own synthetic input. A queued result must match both its
         message id and text in the named conversation. The seat's typing receipts remove
         ak's input, a line each at most, in whichever of the seat's conversations it went into
-        (`notify.conversations_of`): the one it names, else the first after it in another, as
-        a screen showing another than the seat's record names takes it (`grokbuild.follow`).
+        (`notify.conversations_of`): the one it names, and each copy of that line in another,
+        else the first after it in another, as a screen showing another than the seat's record
+        names takes it (`grokbuild.follow`).
         Relayed owner replies and identical later prompts stay.
         A native answer may include `replies`, the opaque ids of the questions it answers.
         """
@@ -1062,11 +1063,12 @@ class Harness:
                              and message["text"] == sent.get("text") and (named, index) not in taken), None)
             named = self.went_into(sent)
             # another only where the one it names was read: one the seat no longer holds, or
-            # that cannot be read, may hold its line
+            # that cannot be read, may hold its line.  By its time in that one too: agy drops a
+            # long conversation's first messages, so each later one is before its place
             fits = [(into, index) for at, into, index in lines
                     if (into, index) not in taken and said[into][index]["text"] == sent.get("text")
-                    and (index >= sent.get("after", math.inf) if into == named
-                         else named in said and at >= sent.get("at", math.inf))]
+                    and (into == named and index >= sent.get("after", math.inf)
+                         or named in said and at > sent.get("at", math.inf))]
             # the first in the conversation it names, else the first after it
             return min(fits, key=lambda fit: fit[0] != named, default=None)
 
@@ -1074,9 +1076,14 @@ class Harness:
         receipts = entries(config.seat_file("input", seat))
         for sent in sorted(receipts, key=lambda row: "message_id" not in row):
             if sent.get("harness") == self.name and (line := match(sent)):
-                taken.add(line)
+                named, found = self.went_into(sent), said[line[0]][line[1]]
+                # Claude opens a compacted conversation on copies of the last messages before it
+                same = {line} | {(into, index) for at, into, index in lines
+                                 if line[0] == named != into and at == found["at"]
+                                 and said[into][index]["text"] == found["text"]}
+                taken |= same
                 if sent.get("source") != "owner":
-                    excluded.add(line)
+                    excluded |= same
         return [public(message) for index, message in enumerate(said[conversation])
                 if (conversation, index) not in excluded]
 
