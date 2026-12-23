@@ -3850,7 +3850,7 @@ def login_notes(rows, now=None):
         login = found.get(name)
         login = login.get(account or config.DEFAULT_ACCOUNT) if isinstance(login, dict) else None
         login = login if isinstance(login, dict) else {}
-        email = login.get("email")
+        email = logins.email(login)
         notes.append((logins.ending(login, now),
                       email if isinstance(email, str) and email.strip() else None,
                       usage.plan_on(prov, login.get("plan"), login.get("replaced_at"))))
@@ -6041,7 +6041,7 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
         if verb == "install":
             opening = f"Installing {config.harness_name(harness)}…"
         else:
-            email = logins.whose(provider, account)[0] if provider and not new else None
+            email = logins.whose(provider, account) if provider and not new else None
             # strip space separators only, never edge controls like \n or \t
             email = (email.strip() if isinstance(email, str)
                      and all(ch.isprintable() or unicodedata.category(ch) == "Zs"

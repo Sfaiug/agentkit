@@ -280,16 +280,23 @@ def _answered(last, answer, now, at, renewed=False):
             **({"known": known} if known else {})}
 
 
+def email(login):
+    """Whose `login`, one of `read`'s, is: the email it names, else the last it named, as once
+    signed out (`known`); None where it never named one."""
+    known = login.get("known")
+    return login.get("email") or (known.get("email") if isinstance(known, dict) else None)
+
+
 def whose(provider, account=None):
-    """(email, plan) of `provider`'s `account` login as last answered, either None where not
-    known, the plan in `login-end`'s own words: a screen names it as its harness does
-    (`Harness.plan_name`)."""
-    return since(provider, account)[:2]
+    """The `email` of `provider`'s `account` login."""
+    return email(_kept(read(), provider, account or config.DEFAULT_ACCOUNT))
 
 
 def since(provider, account=None):
-    """`whose`, and when that login replaced the one before it (`_answered`), None where it
-    replaced none known: from one read, so that time is always that plan's."""
+    """(email, plan) of `provider`'s `account` login as last answered, either None where not
+    known, the plan in `login-end`'s own words: a screen names it as its harness does
+    (`Harness.plan_name`); and when that login replaced the one before it (`_answered`), None
+    where it replaced none known: from one read, so that time is always that plan's."""
     login = _kept(read(), provider, account or config.DEFAULT_ACCOUNT)
     return login.get("email"), login.get("plan"), login.get("replaced_at")
 
@@ -319,7 +326,7 @@ def remind(cfg, now=None):
             if not when:
                 continue
             label = config.account_label(cfg, provider, account)
-            whose = f" {login['email']}" if login.get("email") else ""
+            whose = f" {email(login)}" if email(login) else ""
             notify.page(f"login:{provider}:{account}:{date.fromtimestamp(now)}", f"{label} login",
                         f"{label} login{whose} {when}. Log in again from ak.")
 
