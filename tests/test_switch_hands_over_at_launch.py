@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from test_seat_move_keeps_conversation import NOW, OWN, SEAT, SeatMove
-from agentkit import config, lifecycle, notify, orch, questions, turn_end, watch
+from agentkit import config, lifecycle, macbridge, notify, orch, questions, turn_end, watch
 from agentkit.harness import Harness, codex
 
 ASKED = {"who": "user", "text": "Make the endpoint answer 404 for a missing id"}
@@ -218,6 +218,13 @@ class HandsOver(SeatMove):
             r'## What it did while this was written\n\nBash\n{"command": "git push"}\n\n'
             r'Bash\n{"command": "make live"}\n\n'
             rf"## What your owner said\n\n### \S+ \S+\n{said}\n\n$"))
+
+    def test_its_owner_s_words_are_handed_over_whatever_looking_for_their_mac_file_raises(self):
+        said = "As in /Users/acme/plan.pdf"
+        with (patch.object(Harness, "user_messages", return_value=[{"at": NOW, "text": said}]),
+              patch.object(macbridge, "copies", side_effect=RuntimeError("no home"))):
+            self.assertEqual(self.move("astra"), "")
+        self.assertRegex(self.handover(), rf"## What your owner said\n\n### \S+ \S+\n{said}\n\n$")
 
     def test_a_reopened_conversation_s_lines_end_on_its_owner_s_words(self):
         self.move("astra")

@@ -5369,7 +5369,7 @@ def handover(name, record, old_model, plugin, owned, said, calls, resumes=None):
     def theirs(text, at, note=""):
         try:
             files = "\n".join(f"ak: {line}" for line in macbridge.copies(text))
-        except OSError:     # one removed as it was looked for: their words go on without it
+        except Exception:   # whatever the look raises, their words go on without it
             files = ""
         return dated(f"{text}\n\n{files}" if files else text, at, note)
 

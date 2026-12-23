@@ -79,6 +79,7 @@ class PastedMacPaths(unittest.TestCase):
                 answer.delivered = True
             self.assertEqual(macbridge.copies(f"Read {path} and {path}"), [f"{path} is at {copies[0]}"])
             self.assertEqual(macbridge.copies(f"Read {folder} and /etc/hosts"), [])
+            self.assertEqual(macbridge.copies(f"{path}'s title\nand it's wrong"), [])
 
 
 if __name__ == "__main__":

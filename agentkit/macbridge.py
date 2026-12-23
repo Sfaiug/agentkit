@@ -221,10 +221,11 @@ def pasted_context(said):
 def copies(said):
     """Where each Mac file pasted in `said` is, a line each, for a model that was not told with its
     prompt: the copy fetched here last, else the command that fetches one.  None for a file ak can
-    read at its own path, as where it runs on that Mac."""
+    read at its own path, as where it runs on that Mac, nor for a word no fetch takes, as where an
+    apostrophe in prose ran it on over the next line."""
     lines = []
     for path in pasted(said):
-        if os.path.exists(path):
+        if os.path.exists(path) or any(c in path for c in "\0\r\n\t"):
             continue
         held = sorted((home() / "inbox").glob(f"{mark(path)}*{extension(path)}"),
                       key=lambda copy: copy.stat().st_mtime)
