@@ -5770,6 +5770,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         return note
     name = config.resolve_session(name)    # a screen open across a rename has the old name
     record = dict(config.session_records().get(name) or {})
+    if not record:      # stopped elsewhere while the login was asked
+        return f"session: {name} has no saved models"
     old_model = record["orchestrator"]
     if old_model == model and effort is None:
         return ""

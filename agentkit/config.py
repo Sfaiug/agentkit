@@ -92,6 +92,7 @@ DEFAULT_ACCOUNT = "default"                # ... the login it has when it lists 
 UNATTENDED_ENV = "AGENTKIT_UNATTENDED"   # set below a run loop: what it starts is machinery
 CODE = Path.home() / "code"                # where the checkouts live, and where a new seat opens
 RENAME_HOPS = 8                            # how many renames a session name is followed through
+_SPACED = set()                            # seat names with a space, never another's slug once gone
 DEFAULT_MODEL = "default"                  # config.toml: the harness runs its own model, no -m
 SESSION_STALE = 7 * 86400                  # a record whose session has been gone this long goes
 WATCH_INTERVAL = 3 * 60                    # install.sh's */3 cron line
@@ -2247,9 +2248,10 @@ def _lookup_session(name, retry, *, slug=True):
     name = normalize_session(name)
     # User-entered names are slugged by the seat launcher. Keep existing literal names,
     # including legacy tmux seats, but accept the same whitespace at lookup as at creation.
-    if slug and isinstance(name, str) and " " in name:
+    if slug and isinstance(name, str) and " " in name and name not in _SPACED:
         try:
             os.lstat(session_path(name))
+            _SPACED.add(name)
         except FileNotFoundError:
             from . import orch
             name = orch.session_name(name)

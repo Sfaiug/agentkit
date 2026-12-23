@@ -7979,9 +7979,8 @@ def show_config(dry_run=False, keyboard=None, session=None):
             keyboard.give()
         pause(f"config: {exc}")
         return None
-    scope, selected, note = for_selected(cfg, session or NEW_SEATS)
     fresh = not session       # a seat with no record shows new seats' marks, yet is no fresh window
-    session = None if scope == NEW_SEATS else session
+    session, selected, note = for_selected(cfg, session)
     providers = usage.held(cfg) if session and selected else {}     # what a flip is refused on
     # git asked once a visit, not each draw; nothing about a harness and nothing over the network
     version = update.agentkit_version()
@@ -7989,7 +7988,7 @@ def show_config(dry_run=False, keyboard=None, session=None):
         terminal.frame("config",
                        [*config_meters(cfg)[0],
                         *config_body(cfg, selected=selected, providers=providers,
-                                     scope=None if fresh else scope)[0],
+                                     scope=None if fresh else session or NEW_SEATS)[0],
                         *note_lines(f"Version {version or '?'}")],
                        "esc back")
         return cfg
@@ -7997,17 +7996,15 @@ def show_config(dry_run=False, keyboard=None, session=None):
                          fresh=fresh)
 
 
-def for_selected(cfg, scope):
-    """Whom `c`'s marks are for when it opens for `scope`, the marks, and what to say about
-    them: a seat's record, None for one that will not read, said so; and [defaults] for
-    NEW_SEATS and for a seat with no record, which has no models to give."""
+def for_selected(cfg, session):
+    """Whom `c`'s marks are for when it opens for `session`, the marks, and what to say about
+    them: a seat's record, None for one that will not read, said so; and [defaults], None's, for
+    None and for a seat with no record, which has no models to give."""
     try:
-        selected = None if scope == NEW_SEATS else config.load_session(cfg, scope,
-                                                                       required=False)
+        selected = session and config.load_session(cfg, session, required=False)
     except config.Error as exc:
-        return scope, None, f"{scope}'s roles are not shown: {exc}"
-    return ((scope, selected, "") if selected is not None
-            else (NEW_SEATS, copy.deepcopy(cfg["defaults"]), ""))
+        return session, None, f"{session}'s roles are not shown: {exc}"
+    return (session, selected, "") if selected else (None, copy.deepcopy(cfg["defaults"]), "")
 
 
 class Unchanged(str):

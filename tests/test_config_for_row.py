@@ -38,11 +38,18 @@ class ForRow(Sandbox):
                                     (usage, "collect", lambda *_a, **_k: usage.Readings({}))):
             self.stack.enter_context(patch.object(target, name, side_effect=value))
 
+    def typed(self, keys, session):
+        for key in (*keys, "esc"):
+            if key == "gone":       # its record deleted while the page is open
+                config.session_path(session).unlink()
+            else:
+                yield Key(key)
+
     def screen(self, *keys, session=None):
         """Whom the For row named, None for no row, as it changed, on `c` opened on `session`
         and read `keys`."""
         drawn, keyboard = io.StringIO(), type("Keyboard", (), {"take": lambda _: True})()
-        with patch.object(terminal, "read_key", side_effect=[*map(Key, keys), Key("esc")]), \
+        with patch.object(terminal, "read_key", side_effect=self.typed(keys, session)), \
                 redirect_stdout(drawn):
             menu.show_config(False, keyboard, session)
         frames = terminal.plain(drawn.getvalue()).split("agentkit · config ")[1:]
@@ -60,6 +67,21 @@ class ForRow(Sandbox):
         self.assertEqual((config.load()["defaults"]["orchestrator"], self.moved), ("fable", []))
         self.screen("space", session="acme")                             # acme's own
         self.assertEqual(self.moved, [("acme", "fable")])
+
+    def test_a_session_called_as_the_row_calls_nobody_is_edited_alone(self):
+        config.save(self.cfg)
+        config.save_session(self.cfg, "new-seats", "opus", ["opus"])    # its name's slug
+        others = config.session_path("new-seats"), config.HOME / config.CONFIG_NAME
+        before, name = [path.read_bytes() for path in others], menu.NEW_SEATS
+        for keys in (("right", "space"), ("down", "right", "right", "right", "space")):
+            for gone in ([], ["gone"]):
+                with self.subTest(keys=keys, gone=gone):
+                    was = config.save_session(self.cfg, name, "opus", ["opus"])
+                    # a second Esc where an effort not saved keeps the page open, saying so
+                    self.assertEqual(self.screen(*keys[:-1], *gone, "space", "esc", session=name), [name])
+                    self.assertEqual([path.read_bytes() for path in others], before)
+                    now = config.load_session(self.cfg, name, required=False)
+                    self.assertTrue(now is None if gone else now != was, now)
 
 
 if __name__ == "__main__":
