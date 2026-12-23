@@ -2949,7 +2949,8 @@ def born(found):
     # installation at launch and staffing.pair_refusal explains why neither can review.
     defaults = cfg["defaults"]
     selected = {"orchestrator": default, "workers": list(defaults["workers"]),
-                "reviewers": list(role_choices.reviewers(defaults))}
+                "reviewers": list(role_choices.reviewers(defaults)),
+                **orch.drawn_effort(cfg, default)}
     taken = orch.taken_names(found)
     return {"cfg": cfg, "typed": "", "taken": taken,
             "name": orch.character_name(taken), "providers": providers, "selected": selected,

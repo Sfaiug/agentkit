@@ -166,6 +166,15 @@ def choose(cfg, providers, pick=secrets.choice):
     return model, (f"WARN {model}: {why}; launching {model} anyway" if spent else why)
 
 
+def drawn_effort(cfg, model):
+    """What a new seat records to orchestrate on `model` at one of the efforts [defaults] marks it
+    at: its `efforts`, or nothing where its entry's own was drawn or no mark names it."""
+    effort = role_choices.draw(cfg, cfg["defaults"], "orchestrator", model)
+    if effort is None or effort == config.model(cfg, model)["effort"]:
+        return {}
+    return {"efforts": config.orchestrating_at(cfg["models"], {}, model, effort)}
+
+
 @contextmanager
 def scratch(dry_run):
     """Where the adapters called inside write a seat's rulebook, and whatever they make beside it.
@@ -6014,6 +6023,8 @@ def create(cfg, name, cwd, forced=None, forced_workers=None, prompting=True, dry
     extra = {"cwd": str(cwd), "repo": str(repo) if repo else None, "created": time.time(),
              "account": account, "home_account": account}
     extra.update(zip(("reviewers", "efforts"), selected[3:]))
+    if "efforts" not in extra:      # chosen on no screen, so none was shown
+        extra.update(drawn_effort(cfg, model))
     saved = unnamed and not dry_run
     if saved:
         # The adapter writes the rulebook while building its command, before the seat starts.
@@ -6111,8 +6122,9 @@ def ensure(cfg, name, log=print, saved=False, roles=None, repo=None):
     # The usual login when none answers, as this seat always opened: it has a question to take.
     account = refuse_start(cfg, model, providers, True)
     extra = {"cwd": str(seat_cwd()), "repo": str(repo) if repo else None, "created": time.time(),
-             "account": account, "home_account": account}
-    cmd, conversation = fresh_command(cfg, model, seat=name, account=account, cwd=seat_cwd(),
+             "account": account, "home_account": account, **drawn_effort(cfg, model)}
+    cmd, conversation = fresh_command(config.at_efforts(cfg, extra), model, seat=name,
+                                      account=account, cwd=seat_cwd(),
                                       new=config.new_session(cfg, name, model, workers, extra))
     if conversation:
         extra["conversation"] = conversation
