@@ -179,11 +179,17 @@ def fetch_one(path, timeout):
             time.sleep(min(POLL, remaining))
 
 
+# Where a Mac path starts among its owner's words.  Only a Mac has a /var/folders, so that is one
+# with no space before it too, as a screenshot is dropped behind a word ("it is gone/var/...").  A
+# /Users right after a name or a leading dot is the rest of another path or a URL: src/Users/a.tsx,
+# ./Users/a.tsx, https://acme.com/Users/42.
+MAC_PATH = re.compile(r"['\"]?(?:(?<![\w~*}])(?<!(?<!\w)\.)/Users|/var/folders)/")
+
+
 def pasted(said):
-    """The Mac paths among the shell words of `said`, each once: one inside a word is part of
-    another path or a URL, as in src/Users/Profile.tsx."""
+    """The Mac paths among the shell words of `said`, each once."""
     paths, end = {}, 0
-    for match in re.finditer(r"(?<!\S)['\"]?/(?:Users|var/folders)/", said):
+    for match in MAC_PATH.finditer(said):
         if match.start() < end:
             continue
         word = shlex.shlex(said[match.start():], posix=True)

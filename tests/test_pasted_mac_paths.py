@@ -94,11 +94,22 @@ class PastedMacPaths(unittest.TestCase):
             late.write_text("kept")     # a file of that very name
             self.assertEqual(macbridge.copies(path), [f"{path} is at {late}"])
 
-    def test_a_folder_named_users_inside_another_word_is_no_mac_path(self):
-        for said in ("Fix src/Users/Profile.tsx", "See https://acme.com/Users/42/edit",
-                     "Clear /private/var/folders/ab"):
-            with self.subTest(said=said):
-                self.assertEqual(macbridge.pasted(said), [])
+    def test_a_path_is_read_wherever_its_owner_dropped_it(self):
+        plan, shot = "/Users/acme/plan.pdf", "/var/folders/ab/T/shot.png"
+        for before in ("", "- ", "-", "this:", "it is gone.", "file://", "@", "(", "--file="):
+            for path in (plan, shot):
+                with self.subTest(before=before, path=path):
+                    self.assertEqual(macbridge.pasted(f"{before}{path} please"), [path])
+        for before in ("still to be revised", "/private"):
+            with self.subTest(before=before):
+                self.assertEqual(macbridge.pasted(f"{before}{shot} please"), [shot])
+
+    def test_a_users_folder_of_another_path_or_url_is_no_mac_path(self):
+        for before in ("src", "https://acme.com", "http://localhost:3000", ".", "..", "~", "**",
+                       "${ROOT}"):
+            with self.subTest(before=before):
+                self.assertEqual(macbridge.pasted(f"{before}/Users/a.tsx"), [])
+                self.assertEqual(macbridge.pasted(f"Fix '{before}/Users/a.tsx'"), [])
 
 
 if __name__ == "__main__":
