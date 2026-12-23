@@ -92,7 +92,8 @@ class ARunRecordsEachRolesModel(unittest.TestCase):
 
     def test_a_run_keeps_the_efforts_its_launch_drew(self):
         ticks = {"executor": {"opus": ["low", "medium"]}, "reviewer": {"opus": ["xhigh", "max"]}}
-        spent = {"final": "You have hit your usage limit. Try again at {in 1}.", "exit": 1}
+        # Refused for a day, however fast or slow the host, until the test ends it below.
+        spent = {"final": "You have hit your usage limit. Try again at {in 86400}.", "exit": 1}
         with Home() as home:
             rig = Rig(home, "widgets")
             akconfig.write(home, {"opus": {"effort": "high"}})
@@ -101,6 +102,7 @@ class ARunRecordsEachRolesModel(unittest.TestCase):
             Seat(home, "acme", **seat, record={"role_choices": ticks})
             home.ak("run", str(taskfile.write(home, rig.path)), "--no-merge", env=FROM_THE_SEAT, timeout=300)
             Seat(home, "acme", **seat)      # ticked at none of them since
+            (home.path / ".agentkit/state/usage.json").unlink()     # what holds the refusal
             run_id = taskfile.only_run(home).name
             done = home.ak("run", "resume", run_id, env=FROM_THE_SEAT, timeout=300)
             turns = [(call["role"], call["argv"][1]) for call in fake.runs()]

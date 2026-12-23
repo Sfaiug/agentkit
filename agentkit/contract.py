@@ -96,15 +96,14 @@ def spent_reset(cfg, model, snapshot, host_home):
     """(provider, when its spent window comes back) for a model with no room, the time None
     where no reset is known or none a local clock can tell; None for a model with room."""
     provider = config.model(cfg, model)["provider"]
-    # only a full window refuses a check's turn: a part of a week held for a cap is ak's own
-    read = usage.unheld(providers(cfg, snapshot))
+    read = providers(cfg, snapshot)
     record = read.get(provider, {})
     if not usage.model_exhausted(cfg, model, read)[0]:
         if record.get("meters"):
             return None
         # An empty sandbox read shares the host's cadence, so borrow only the same login's
         # cache, dropping windows already reset. Another subscription cannot answer for it.
-        read = usage.unheld(providers(cfg, Path(host_home) / ".agentkit/state/usage.json"))
+        read = providers(cfg, Path(host_home) / ".agentkit/state/usage.json")
         record = usage._without_past(read.get(provider, {}), time.time(), "the host cache")
         read[provider] = record
         if not usage.model_exhausted(cfg, model, read)[0]:

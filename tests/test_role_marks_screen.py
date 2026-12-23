@@ -124,12 +124,8 @@ class RoleMarks(Sandbox):
         self.assertEqual(lines[0].split(), ["orch", "builds", "reviews"])
         self.assertTrue(all(terminal.cells(line) <= 40 for line in lines))
         for row, cells in places.values():
-            want = {1} if row == ("model", selected["orchestrator"]) else {0, 1}
-            if not staffing.barred_reviewer(self.cfg, row[1]):
-                want.add(2)
+            want = {1, 2} if row == ("model", selected["orchestrator"]) else {0, 1, 2}
             self.assertLessEqual(want, {cell[2] for cell in cells})
-            if staffing.barred_reviewer(self.cfg, row[1]):
-                self.assertNotIn(2, {cell[2] for cell in cells})
         self.assertIn("[.]", next(lines[line] for line, (row, _) in places.items()
                                   if row == second))
 

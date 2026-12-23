@@ -11,6 +11,7 @@ import io
 import json
 from pathlib import Path
 from textwrap import wrap
+import time
 import unittest
 from unittest.mock import patch
 
@@ -495,6 +496,54 @@ class HeldLineIsSent(Seats):
                     jobs.answer_job_line({"run_id": f"{job_id}-{name}"})
                 self.draw(*self.undrawn)
                 self.finish_held(sent=len(early + late) < 2)
+
+    def test_unseen_job_result_waits_for_enter_before_confirming(self):
+        """A job's result typed but not drawn stays pending while its seat has taken no prompt
+        since: drawn late it gets its one Enter, withdrawn none, and lost it is typed again."""
+        def prompted():
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": time.time(), "blocks": 0})
+
+        for then in ("drawn", "resumed", "lost"):
+            with self.subTest(then=then), self.jobs_home(f"jobs-{then}"), redirect_stdout(io.StringIO()):
+                self.pane, self.keys, self.typed, self.undrawn = self.base, [], [], []
+                prompted()
+                config.update_session(SEAT, launched=time.time())   # reopened: a launch is no prompt
+                (directory := config.JOBS / "job-acme").mkdir()
+                jobs.run_job_loop({}, directory, {"job_id": "job-acme", "seat": SEAT, "tasks": [
+                    {"name": "a.md", "state": "blocked", "run_id": "run-acme", "after": []}]})
+                jobs.deliver_job_handbacks(lambda _: None)
+                self.assertTrue(jobs.read_job(directory).get("handback_pending"))
+                self.assertEqual((len(self.typed), self.keys), (1, []))
+                if then == "resumed":
+                    jobs.answer_job_line({"run_id": "run-acme"})
+                elif then == "lost":
+                    self.undrawn.clear()
+                    with patch.object(watch.time, "time", lambda: time.time() + watch.UNSEEN_FOR):
+                        jobs.deliver_job_handbacks(lambda _: None)
+                    self.assertEqual(self.typed, self.typed[:1] * 2)
+                self.draw(*self.undrawn)
+                self.finish_held(sent=then != "resumed")
+                prompted()
+                jobs.deliver_job_handbacks(lambda _: None)
+                self.assertEqual(jobs.read_job(directory)["card_sent"]["kind"],
+                                 "resumed" if then == "resumed" else "handback")
+
+    def test_a_line_ak_sent_is_delivered_where_no_prompt_is_stamped(self):
+        """A seat moved to a harness that stamps no prompt keeps the last one's stamp: the line
+        ak gave an Enter, whichever pass did, is delivered once its composer reads empty."""
+        config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": 5.0, "blocks": 0})
+        for held in (False, True):
+            with self.subTest(held=held), patch.object(watch.time, "time", time.time):
+                self.keys, self.typed, marks = [], [], []
+                self.assertFalse(self.type(FIRST, receipt=marks.append))
+                self.assertFalse(self.type(FIRST, typed=marks[0], receipt=marks.append))
+                self.draw(*self.undrawn)
+                if held:
+                    self.finish_held(sent=True)
+                else:
+                    self.assertFalse(self.type(FIRST, typed=marks[0], receipt=marks.append))
+                self.assertTrue(self.type(FIRST, typed=marks[0], receipt=marks.append))
+                self.assertEqual((self.typed, self.keys), ([FIRST], ["Enter"]))
 
     def test_job_receipt_eligibility(self):
         with self.jobs_home():

@@ -13,7 +13,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import Sandbox
-from agentkit import config, look, parsed, plan
+from agentkit import config, look, orch, parsed, plan
 
 
 @contextmanager
@@ -179,6 +179,9 @@ class AliasRead(Sandbox):
         self.assertIsNone(config.resolved_record("fix api"))
         self.assertEqual(config.followed_session("fix api"), ("fix api", None))
         self.assertEqual(config.typed_session("fix api"), "fix-api")
+        with patch.object(orch, "sessions", return_value=[{"name": "fix  api"}, {"name": "fix-api"}]):
+            self.assertEqual(config.typed_session("fix api"), "fix api")   # made by hand: no file
+            self.assertEqual(config.typed_session("Fix api"), "fix-api")
 
     def test_a_rename_back_between_pointer_reads_is_not_a_loop(self):
         record = config.resolved_record("old")

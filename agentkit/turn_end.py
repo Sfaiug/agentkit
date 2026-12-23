@@ -216,7 +216,7 @@ def told(seat, turn):
     note = notify.last(seat) or {}
     when = moment(note.get("time"))
     return (when is not None and when >= turn
-            and any(not q.startswith(STUCK) for q in notify.questions(note)))
+            and bool(questions.own(notify.questions(note))))
 
 
 def parked_reason(found):
@@ -354,13 +354,12 @@ def held(launched, payload, records=None):
     seat, pending = asked_as(launched)
     transcript_asked = questioned(payload)
     asked = (transcript_asked or told(seat, turn)
-             or any(not q.startswith(STUCK) for q in pending))
+             or bool(questions.own(pending)))
     ends, undecided = recorded_ending(seat, records, question=asked, since=turn)
 
     def refresh(items):
         nonlocal asked, ends, undecided
-        now_asked = (transcript_asked or any(not q.startswith(STUCK) for q in items)
-                     or told(seat, turn))
+        now_asked = transcript_asked or bool(questions.own(items)) or told(seat, turn)
         if now_asked != asked:
             asked = now_asked
             ends, undecided = recorded_ending(seat, records, question=asked, since=turn)
@@ -379,7 +378,7 @@ def held(launched, payload, records=None):
             refresh(latest)
         else:
             return ""    # still stuck: the owner was asked once, and nothing has changed
-    owed = [q for q in latest if not q.startswith(STUCK)]
+    owed = questions.own(latest)
     delivery = questions.reminder(seat, said, owed=owed)
     # The owner, 17 Dec 2026, of the seats they paused: "let them finish their work, btu then not
     # continue".  Sent back to work at each stop, one of them ran on for four days.

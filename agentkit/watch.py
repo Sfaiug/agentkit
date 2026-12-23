@@ -956,6 +956,17 @@ def prompted_since(name, at):
     return prompted_at(name) > at
 
 
+def _unprompted(name, text):
+    """When ak last typed that line into that seat (`_send_line`'s receipt), where the seat has
+    stamped prompts, though none since, nor has ak given it an Enter since (`_send_enter`):
+    nothing has sent it.  Else None: keys are read in their order, so either took the line along.
+    ak's own Enter counts as the seat's harness now may stamp none, the stamp an earlier one's."""
+    at = max((sent["at"] for sent in notify.typed_since(name, 0) if sent.get("text") == text),
+             default=0)
+    prompted = prompted_at(name)
+    return at if prompted and max(prompted, seat_read(name).get("entered_at") or 0) <= at else None
+
+
 def continue_turns(cfg, log, accounts=False, names=None):
     """Continue rebooted seats or have them ask again, or (`accounts`) continue seats reopened
     on another subscription; of `names` only, where given. Return seats observed taking a prompt
@@ -5361,8 +5372,8 @@ def off_composer(session):
 
 
 def _send_enter(session, log):
-    """One Enter completing a line already begun; False where the send failed or the seat's
-    cursor is off its composer (`off_composer`)."""
+    """One Enter completing a line already begun, its moment kept for `_unprompted`; False where
+    the send failed or the seat's cursor is off its composer (`off_composer`)."""
     name = session["name"]
     if off_composer(session):
         return False
@@ -5371,6 +5382,7 @@ def _send_enter(session, log):
     if rc != 0:
         log(f"WARN could not type into the {name} seat: {out[-200:]}")
         return False
+    seat_write(name, entered_at=time.time())
     return True
 
 
@@ -6418,7 +6430,7 @@ def _offer_main(session, mark, receipt, stale, cfg):
 
 def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
                    source="ak", stale=lambda held: False, answered=None, switch=False,
-                   entered=lambda: None, unseen=None, receipt_fields=None, prepare=None):
+                   entered=None, unseen=None, receipt_fields=None, prepare=None):
     """One line into a seat, and only while its harness sits at its own prompt -- a move's line
     (`switch`) in a turn too, where its harness takes one there (`takes_line`).
 
@@ -6438,7 +6450,8 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
     `unseen`, the time the line went in where no such Enter of its caller's nor yes (`answered`)
     is kept for the mark, that empty composer says nothing, as a harness that has read the line
     can draw it late, until UNSEEN_FOR after it: by then an Enter not the caller's took it, or
-    it was lost, and it is typed again, as a first pass types it.  A composer holding anything else, or
+    it was lost, and it is typed again, as a first pass types it.  With a `receipt` and no `entered`
+    that time is the line's own receipt's (`_unprompted`).  A composer holding anything else, or
     one that cannot be read, says nothing yet: a line wrapped past the bottom rows still sits
     there.  Given `answered`, a `switch` line (`orch.switch_lines`) its harness asks about in
     the composer's place, however it went in, is first answered yes off that capture (`_asks`),
@@ -6501,7 +6514,7 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
             holds = composer_holds(held, session, text, cfg)
             if holds == "line":
                 kept_asked_first(dict(session, name=held))
-                if _send_enter(session, log):
+                if _send_enter(session, log) and entered:
                     entered()
             if holds != "empty" or pane_unread(session):
                 return False    # the next pass reads whether that Enter sent it
@@ -6509,6 +6522,8 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
             # keys within 5-70 ms yet drew its composer empty for 100-240 ms at 100x30, past
             # 0.5-1 s on narrower or busy panes, and once over 8 s: before its Enter, an empty
             # composer can still draw the line
+            if receipt and not entered:
+                unseen = _unprompted(held, text)
             if unseen is None:
                 return True
             if clock("AK_OWED_CLOCK") - unseen < UNSEEN_FOR:
@@ -6553,7 +6568,8 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
 
     return (type_checked(session, text, log, None,
                          guard=lambda: notify.session_lock(session["name"]), veto=veto,
-                         typed=lambda: receipt(mark), source=source, entered=lambda _lines: entered(),
+                         typed=lambda: receipt(mark), source=source,
+                         entered=lambda _lines: entered and entered(),
                          receipt_fields=receipt_fields, prepare=prepare(mark) if prepare else None)
             and composer_holds(session["name"], session, text, cfg) == "empty"
             and not pane_unread(session))
@@ -7211,9 +7227,8 @@ def between_turns(name, harness, record, opened_at, pane=None, moving=False):
 
 def spent_on(cfg, model, provider, reading):
     """Whether `model` is out of window and of credits on the login of `provider` read as
-    `reading`, as a seat reads it: credits left still answer turns, and the part of a week held
-    for another model's cap parks no seat, only moves it (`usage.model_low`)."""
-    return usage.model_exhausted(cfg, model, usage.unheld({provider: reading}))[0]
+    `reading`: credits left still answer turns."""
+    return usage.model_exhausted(cfg, model, {provider: reading})[0]
 
 
 def _last_user_prompt(name):
@@ -7518,8 +7533,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     if not waiting and not refusal and not spent(current):
         # An idle seat comes home once home has a window, and leaves credits for any window; a
         # turn the limit ended goes on there, though the meters may not show that limit yet.
-        # One whose account runs low, past the part of its week held for another model's cap
-        # too (`usage.model_low`), moves to one that does not, between turns, so no turn of it
+        # One whose account runs low moves to one that does not, between turns, so no turn of it
         # is cut off when that account is spent; with every one low it spends its own, and
         # it comes home only to room it would not leave again at once.  None of it cuts off
         # background work: that waits until the account is spent (owner, 24 Oct 2026).
@@ -7759,13 +7773,12 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             if owned:
                 return "relaunched"
             return "continued" if continuing else True
-        # Each account needs all of this model's spent windows and parking refusals back, as read.
-        # Scoped meters and refusals belonging to another model, and the part of a week held for
-        # one, postpone no reset.
+        # Each account needs all of this model's spent windows and parking refusals back.
+        # Scoped meters and refusals belonging to another model postpone no reset.
         resets = []
         for account in (accounts or [current]) if owned else [current]:
             reading = readings.get(account, {})
-            ends = [usage.back_at(cfg, model, usage.unheld({provider: reading})[provider], now)]
+            ends = [usage.back_at(cfg, model, reading, now)]
             if account == current:
                 ends.append(marked)
             ends = [end for end in ends

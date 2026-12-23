@@ -219,17 +219,14 @@ def pairing_home(target):
 
 
 def conversation(record, cwd=None):
-    """Verify the thread the seat claims (`claimed`) against the first line of its rollout.
-
-    `cwd` is what the hook is handed and what this harness has no use for: the receipt names
-    the directory its thread was opened in, and nothing else establishes ownership.
-    """
+    """Verify the thread the seat claims (`claimed`) against the first line of its rollout."""
     found = claimed(record)
-    return found and proven(*found)
+    return found[0] if found and proven(*found) else None
 
 
-def proven(sid, transcript, cwd, followed=False, *, meta=...):
-    """`sid` where its rollout opens on its `session_meta` in `cwd` as a thread of the owner's.
+def proven(sid, transcript, cwd="", followed=False, *, meta=...):
+    """The directory `sid` opened in, which is `cwd` where one is given, as the `session_meta` its
+    rollout opens on says; None where that shows no thread of the owner's.
     Codex 0.167 says whose there, before the start's hook runs: `"thread_source": "user"` for
     one the owner opened, `"subagent"` for a subagent's.  A launch's first start may resume a
     thread from before that field, the owner's where its header names no subagent in `source`
@@ -241,11 +238,12 @@ def proven(sid, transcript, cwd, followed=False, *, meta=...):
                 meta = json.loads(fh.readline())
         header = meta["payload"] if meta.get("type") == "session_meta" else {}
         source = header.get("source")
-        if (header.get("id") == sid and header.get("cwd") == cwd
+        where = header.get("cwd")
+        if (header.get("id") == sid and isinstance(where, str) and cwd in ("", where)
                 and (header.get("thread_source") == "user"
                      or not followed and "thread_source" not in header
                      and not (isinstance(source, dict) and "subagent" in source))):
-            return sid
+            return where
     except OSError as exc:
         unread(exc)
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -266,11 +264,12 @@ def claimed(record, receipt=None):
     it names the rollout, else as the launch receipt names them where the receipt and the record
     agree on them, None where they do not: what `conversation` proves by the rollout's first
     line.  The receipt names only its launch's first start (`capture`), and a seat may have
-    followed another since (`follow`) and been reopened in that one (`prepare`)."""
+    followed another since (`follow`) and been reopened in that one (`prepare`), which opened in
+    any directory (""): a seat reopened in another folder opens its next thread there."""
     if receipt is None:
         receipt = read(record)
     if path := saved_transcript(record):
-        return record.get("conversation"), path, receipt.get("cwd")
+        return (record.get("conversation"), path, "") if receipt else None
     return _first_start(record, receipt)
 
 
@@ -293,6 +292,13 @@ def _first_start(record, receipt):
     if record.get("id_source") == SOURCE and record.get("conversation") != sid:
         return None
     return sid, transcript, cwd
+
+
+def _open_thread(record, receipt):
+    """`claimed`, of a launch whose own first start is on its receipt (an older one could inherit its
+    predecessor's): the thread its Codex has open now, after `/new` or `/resume` too."""
+    begun = receipt.get("event") and receipt.get("event_launch") == receipt.get("launch")
+    return claimed(record, receipt) if begun and not receipt.get("ambiguous") else None
 
 
 def claim(record, cwd=None):
@@ -995,7 +1001,7 @@ def prepare(name, cwd, owned):
     record = config.session_records().get(name, {})
     previous = read(record)
     found = claimed(record, previous) if owned and previous.get("cwd") else None
-    held = found and proven(*found) == owned
+    held = found and found[0] == owned and proven(*found)
     reopened = _left_thread([record], cwd, owned) if owned and not held else None
     if owned and not (held or reopened):
         raise config.Error("Codex ownership changed before launch; reopen the seat to start fresh")
@@ -1015,7 +1021,7 @@ def prepare(name, cwd, owned):
         # the previous receipt intact until `orch.launch` retires it once the new pane starts
         # (`tests/test_refused_respawn_keeps_receipt.py`), and the saved transcript on the record
         # keeps ownership, history and accounting intact while waiting.
-        receipt = {"launch": token, "cwd": found[2] if held else str(Path(cwd).resolve()),
+        receipt = {"launch": token, "cwd": held or str(Path(cwd).resolve()),
                    "expected": owned, "remote": previous.get("remote") or uuid.uuid4().hex}
         if held and previous.get("home"):
             receipt["home"] = previous["home"]
@@ -1098,9 +1104,10 @@ def _locked_receipt(path, *, blocking=True):
 
 def capture(path, event):
     """Record harness input, never an invented id: the launch's first start of a thread of the
-    owner's (`proven`).  A start of one not the owner's, as a subagent's, is not that, so the
-    owner's next is.  A later start neither replaces it nor makes it doubtful: it moves the seat
-    only through `follow`, which proves the hook came from the seat's own Codex."""
+    owner's (`proven`), in any directory: a seat reopened in another may start its next there
+    first.  A start of one not the owner's, as a subagent's, is not that, so the owner's next is.
+    A later start neither replaces it nor makes it doubtful: it moves the seat only through
+    `follow`, which proves the hook came from the seat's own Codex."""
     if (not isinstance(event, dict) or event.get("hook_event_name") != "SessionStart"
             or side(event)):
         return
@@ -1112,7 +1119,7 @@ def capture(path, event):
                 return
             # Compaction also emits SessionStart, but starts no thread.
             if not receipt.get("event") and event.get("source") in ("startup", "resume") and proven(
-                    event.get("session_id"), event.get("transcript_path"), receipt.get("cwd")):
+                    event.get("session_id"), event.get("transcript_path")):
                 receipt["event"] = event
                 # Older launches could inherit an event from their predecessor.
                 receipt["event_launch"] = receipt.get("launch")
@@ -1154,11 +1161,16 @@ def follow(launched, payload, pid):
     if isinstance(path, str) and (event == "UserPromptSubmit" or event == "SessionStart"
                                   and payload.get("source") in ("startup", "resume")):
         captured = os.environ.get(CAPTURE_ENV)
+        thread = payload.get("session_id")
+        if isinstance(thread, str) and f"-{thread}_" in Path(path).name:
+            # Back in a thread the owner edited, its start names a continuation: the record names
+            # the first rollout, from which `_continued` finds the others.
+            path = str(own(config.session_record(config.resolve_session(launched)) or {}, thread) or path)
 
         # Checked inside `claim` against the seat record read under `claims()`.
         def filed(record, thread):
             return own(record, thread) if _matches_launch(record, captured) else None
-        claim(launched, "codex", payload.get("session_id"), path, filed, pid, native,
+        claim(launched, "codex", thread, path, filed, pid, native,
               id_source=SOURCE, transcript=str(Path(path).resolve()))
 
 
@@ -1169,14 +1181,14 @@ def native(words):
 
 
 def own(record, thread):
-    """That thread's rollout in the seat's own store, where it opens as the owner's in the launch's
+    """That thread's rollout in the seat's own store, where it opens as the owner's in any
     directory (`proven`), or None: what a hook's payload names is only where Codex says it wrote,
     and a rollout of another seat's or another login's is none of this seat's."""
     receipt = read(record)
     paths = (seat_conversations(receipt["remote"]).rglob(f"rollout-*{thread}.jsonl")
              if isinstance(receipt.get("remote"), str) else ())
     return next((path for path in paths
-                 if proven(thread, path, receipt.get("cwd"), followed=True)), None)
+                 if proven(thread, path, followed=True)), None)
 
 
 def _remaining(deadline, timeout=None):
@@ -1233,17 +1245,10 @@ def _main_target(name, expected, deadline, confirm):
             or record.get("id_source") not in (None, SOURCE)
             or config.current_model(record.get("orchestrator"), read=local)[0] != "codex"):
         return None
-    saved = record.get("transcript")
 
     def start(receipt, fh):
-        found = _first_start(record, receipt)
+        found = _open_thread(record, receipt)
         if not found or found[0] != expected:
-            return None
-        if saved is None:
-            if receipt["expected"] is not None or receipt["event"]["source"] != "startup":
-                return None
-        elif (record.get("id_source") != SOURCE or receipt["expected"] != expected
-              or receipt["event"]["source"] != "resume" or receipt.get("event_launch") != receipt["launch"]):
             return None
         return receipt, found, _launch_socket(receipt, fh, read=local)
 
@@ -1261,9 +1266,7 @@ def _main_target(name, expected, deadline, confirm):
     # the record, or one its owner's edit began since that start.
     path = max(_continued(Path(path), thread, newer=True), default=(0, path))[1]
     sessions, rollout = link.resolve(strict=True), Path(path).resolve(strict=True)
-    if (saved not in (None, str(rollout))
-            and rollout not in (p for _, p in _continued(Path(saved), thread))
-            or "\x00" in thread or "\x00" in cwd or _remote_of(rollout) not in (None, remote)
+    if ("\x00" in thread or "\x00" in cwd or _remote_of(rollout) not in (None, remote)
             or not rollout.parent.is_relative_to(sessions)):
         return None
 
@@ -1323,7 +1326,7 @@ class Client:
     """The Unix transport is WebSocket, including its HTTP upgrade and masking."""
     @staticmethod
     def main_target(name, expected, deadline=None, *, confirm=None):
-        """Local evidence for the current launch's first startup or resume, without connecting."""
+        """Local evidence for the thread the current launch has open, without connecting."""
         try:
             return _main_target(name, expected, deadline, confirm)
         except (OSError, ValueError, TypeError, KeyError, RuntimeError, MemoryError, config.Error):
@@ -1745,14 +1748,14 @@ def _bounded_receipt(fh):
 
 
 def result_thread(record):
-    """The thread a result queues on (`Harness.queues_on`): this launch's first start as its
-    receipt names it, None while the receipt is missing, held or doubtful, or False for a
+    """The thread a result queues on (`Harness.queues_on`): the one its launch has open
+    (`_open_thread`), None while the receipt is missing, held or doubtful, or False for a
     launch from before `prepare` marked it or not prompted yet.  Never its rollout, which a FIFO would hold up."""
     if not record.get("codex_queues"):
         return False
 
     try:    # `read` raises inside `harness.strictly`; a route only waits
-        found = _first_start(record, receipt := read(record, blocking=False, load=_bounded_receipt))
+        found = _open_thread(record, receipt := read(record, blocking=False, load=_bounded_receipt))
     except (OSError, ValueError, RecursionError):
         return None
     if receipt and not receipt.keys() & {"event", "ambiguous"}:

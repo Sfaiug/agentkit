@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
-from agentkit import config, menu, usage
+from agentkit import audit, config, menu, usage
 
 
 class SeatEffortSteps(Sandbox):
@@ -44,6 +44,24 @@ class SeatEffortSteps(Sandbox):
                          {"effort": "xhigh", "review_effort": "high", "exec_effort": "low"})
         self.assertEqual(self.selected["efforts"], self.held())
 
+    def test_a_step_moves_the_one_effort_a_seat_ticks_and_nothing_else(self):
+        # its page and its runs go by the tick; Astra's waits for when it builds here again
+        ticks = {"executor": {"opus": ["high"], "astra": ["low"]}, "reviewer": {"opus": ["low", "max"]}}
+        for name in ("acme", audit.NAME):       # the audit's seat holds no efforts of its own
+            with self.subTest(name):
+                config.save_session(self.cfg, name, "opus", ["opus", "astra"], {"role_choices": ticks})
+                config.update_session(name, workers=["opus"])
+                selected, held = config.load_session(self.cfg, name), {}
+                before = dict(selected)
+                self.assertEqual(menu.config_effort(self.cfg, "opus", 1, role="executor",
+                                                    seat=(selected, held)), "")
+                self.assertEqual(menu.apply_held(self.cfg, (name, selected), held, None), "")
+                now = {**ticks, "executor": {**ticks["executor"], "opus": ["xhigh"]}}
+                self.assertEqual(config.load_session(self.cfg, name), {**before, "role_choices": now})
+                self.assertEqual(selected, {**before, "role_choices": now})
+                self.assertEqual(config.launched_effort(
+                    config.run_marks(self.cfg, selected), "opus", "executor"), "xhigh")
+
     def test_an_orchestrator_step_writes_nothing_itself_and_moves_the_seat_to_it(self):
         # the move, faked, writes the record as the real one does; the screen then holds it
         handed = []
@@ -71,7 +89,7 @@ class SeatEffortSteps(Sandbox):
 
     def test_a_save_within_motion_wait_shows_nothing_new(self):
         clock, duration, release = [0.0], menu.motion.WAIT * 2 / 3, threading.Event()
-        waits, frames, change = [], [], config.change_efforts
+        waits, frames, change = [], [], config.change_session
 
         def save(name, update):
             self.assertTrue(release.wait(5), "simulated lock was never released")
@@ -89,7 +107,7 @@ class SeatEffortSteps(Sandbox):
                     super().join(5)
 
         held = self.stepped("executor")
-        with patch.object(config, "change_efforts", side_effect=save), \
+        with patch.object(config, "change_session", side_effect=save), \
                 patch.object(menu, "Fetch", TimedFetch), \
                 patch.object(menu, "moving", side_effect=lambda *a, **kw: waits[0].join(menu.motion.FRAME)), \
                 patch.object(menu.motion, "moment", side_effect=lambda: clock[0]), \
