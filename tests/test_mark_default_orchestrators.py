@@ -48,7 +48,8 @@ class MarkDefaultOrchestrators(unittest.TestCase):
         screen.press(ESC, lambda ls: any("▸ Choose sessions" in ln for ln in ls))
         screen.press(ESC, lambda ls: any("Your runs" in ln for ln in ls))
         # Apply offers the pair as stepped, and leaves a session that runs one of them alone.
-        self.assertEqual(effort(screen.through(RIGHT + SPACE), "fable"), "max")
+        # `press`, not `through`: a slow save's wait answers the probe before the step is drawn.
+        screen.press(RIGHT + SPACE, lambda ls: effort(ls, "fable") == "max")
         asked = screen.press(b"a", lambda ls: any("Choose sessions" in ln for ln in ls))
         self.assertEqual((effort(asked, "fable"), "  Already up to date" in asked), ("max", True))
         screen.press(ESC, lambda ls: any("▸ Choose sessions" in ln for ln in ls))
@@ -67,7 +68,7 @@ class MarkDefaultOrchestrators(unittest.TestCase):
         self.assertEqual(on(seat_page.press(SPACE, lambda ls: mark(ls, "fable") == "●")), ["fable"])
         self.assertEqual(on(seat_page.press(DOWN + SPACE, lambda ls: mark(ls, "opus") == "●")),
                          ["opus"])
-        self.assertEqual(effort(seat_page.through(RIGHT + SPACE), "opus"), "xhigh")
+        seat_page.press(RIGHT + SPACE, lambda ls: effort(ls, "opus") == "xhigh")
         self.assertEqual(on(seat_page.press(DOWN + SPACE, lambda ls: mark(ls, "astra") == "●")),
                          ["astra"])
         seat_page.leave()
@@ -128,7 +129,7 @@ class MarkDefaultOrchestrators(unittest.TestCase):
         # A model whose configured effort is not in its listing still ticks at that effort.
         unlisted = Screen(self, session=None, text=SHIPPED + HAIKU)
         unlisted.frame()
-        lines = unlisted.through(DOWN * 2 + SPACE)
+        lines = unlisted.press(DOWN * 2 + SPACE, lambda ls: mark(ls, "haiku") == "■")
         self.assertEqual(([ln for ln in lines if "config:" in ln], mark(lines, "haiku"),
                           effort(lines, "haiku"), unlisted.saved()["defaults"]["orchestrator"]),
                          ([], "■", "xhigh", "haiku"))
