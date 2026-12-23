@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import REPO, Sandbox
-from agentkit import config, handback, orch, record, watch
+from agentkit import config, handback, job as jobs, orch, record, watch
 
 SEAT = "fix-api"
 CONVERSATION = "acme-conversation"
@@ -74,6 +74,24 @@ class EndingsRidePrompt(Sandbox):
         for run_dir in (typing, entered, other):
             self.assertTrue(record.read_state(run_dir)["handback_pending"])
         self.assertIn("run fix-parser FAIL (", self.hook())
+
+    def test_a_finished_jobs_line_rides_once(self):
+        for name, extra in (("done", {}), ("typing", {}), ("other", {"seat": "acme-web"}),
+                            ("queued", {"handback_typed": {"message_id": "1"}})):
+            (config.JOBS / name).mkdir(parents=True)
+            jobs.save_job(config.JOBS / name, {
+                "job_id": name, "seat": SEAT, "finished_at": 9980, "opts": {}, "tasks": [],
+                "handback_pending": f"job {name}: all 2 tasks finished.", **extra})
+        self.waiting("fix-parser")
+        with handback.delivery_lock(config.JOBS / "typing"):
+            told = self.hook().splitlines()[1:]
+        self.assertEqual(told[0], "job done: all 2 tasks finished.")
+        self.assertIn("run fix-parser FAIL (", told[1])
+        self.assertEqual(self.hook().splitlines()[1:], ["job typing: all 2 tasks finished."])
+        self.assertEqual(self.hook(), "")
+        self.assertEqual(jobs.read_job(config.JOBS / "done")["card_sent"]["kind"], "handback")
+        self.assertTrue(all(jobs.read_job(config.JOBS / name)["handback_pending"]
+                            for name in ("queued", "other")))
 
     def test_waiting_live_notices_ride_once_and_a_tick_with_an_old_snapshot_types_none(self):
         config.plan_path(SEAT).write_text("- [ ] the parser is live\n")

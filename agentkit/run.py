@@ -1505,8 +1505,7 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
     outside a session as well; old selections keep their original receipt shape.
 
     A job names itself here, in the same write as the scheduler pid the receipt
-    records: the scheduler only writes `task["run_id"]` after preflight, and a stop
-    in between must still recognise one of its tasks and spare the scheduler.
+    records: a stop must recognise one of its tasks and spare the scheduler.
 
     The task file it was launched from goes on too, because the run keeps only a copy:
     where the file lives is what files a scratch run's seat under a project (`run_project`).

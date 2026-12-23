@@ -31,6 +31,7 @@ from test_key_a_job_keeps_a_run_changed_while_it_adopts_it import waited_on
 SEAT = "acme-fix"
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"
 ORCH_KEYS = "  ↑↓←→ move   esc back"
+MOVED_KEYS = "  ↑↓←→ move   ␣ main   esc back"     # on the model a moved seat runs
 OFFLINE = {name: "http://127.0.0.1:9"
            for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY")}
 
@@ -59,7 +60,7 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
             "back_to": "acme-one", "efforts": {"acme-three": {"effort": "xhigh"}}})
         self.path = home.path / ".agentkit" / "state" / f"session-{SEAT}.json"
         self.term = models_page(self, home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
-        self.term.wait(lambda screen: key_line(screen) == ORCH_KEYS and "› Acme Three" in screen)
+        self.term.wait(lambda screen: key_line(screen) == MOVED_KEYS and "› Acme Three" in screen)
 
     def state(self):
         """(the model its record runs, the main it keeps to go back to)"""

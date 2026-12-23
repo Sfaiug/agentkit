@@ -140,12 +140,16 @@ def probe(name, wait):
         shown = draft[:60] + "..." if isinstance(draft, str) and len(draft) > 60 else draft
         return fail(step, f"did not read {label} (state={state!r}, rule={rule!r}, draft={shown!r})", pane)
 
-    def send_step(step, heads=None, *, line=None):
+    def send_step(step, heads=None, *, line=None, patience=0):
         logs = []
         try:
             if heads:
                 line = probe_line(watch.longest(), heads)
-            sent = watch.type_checked(session, line, logs.append, harness=harness)
+            deadline = time.monotonic() + patience
+            # None is a line put off before any of it went in, so it is safe to try again.
+            while ((sent := watch.type_checked(session, line, logs.append, harness=harness)) is None
+                   and time.monotonic() < deadline):
+                time.sleep(POLL)
         except ERRORS as exc:
             return fail(step, str(exc), fresh_pane(), logs)
         return None if sent is True else fail(step, f"type_checked returned {sent!r}", fresh_pane(), logs)
@@ -165,11 +169,13 @@ def probe(name, wait):
 
     claude = harness == "claude"
     steps = (lambda: wait_step(1, at_empty, "at_prompt with an empty composer"),
-             lambda: send_step(2, HEADS),
+             # ak puts a line off in a start's first moments, and its own passes try it again.
+             lambda: send_step(2, HEADS, patience=wait),
              lambda: wait_step(3, working, "working"),
              # Unjudged whether the turn still runs as this goes in: the first line's `sleep 20`
              # keeps a real seat's running, while a composer holding text hides Claude's working
              # hint and a turn may end between the text and its Enter, which fails nothing.
+             # Tried once: a later try could land after the turn and hide that a working seat takes none.
              lambda: send_step(4, WORD),
              lambda: wait_step(5, at_empty, "at_prompt with an empty composer again", live=claude))
     if claude:

@@ -1,7 +1,7 @@
 """Muse's usage probe names the plan its frame carries: `adapters/muse-usage.sh` prints `plan`,
 the name adapters/muse.toml's [tiers] gives the frame's `subscription.tier` (27681527378179523 is
-High Usage), null for a tier it does not name or a frame with none, and no `plan` at all for an
-answer that read no frame, a spent 429."""
+High Usage), the tier itself where it names none, null for a frame with none, and no `plan` at all
+for an answer that read no frame, a spent 429."""
 
 import datetime
 import http.server
@@ -78,8 +78,9 @@ usage_model = "acme"
     def test_the_tier_the_table_names_is_its_plan(self):
         self.assertEqual(self.frame(tier="27681527378179523")["plan"], "High Usage")
 
-    def test_a_tier_it_does_not_name_is_no_plan(self):
-        self.assertIsNone(self.frame(tier="12345678901234567")["plan"])
+    def test_a_tier_it_does_not_name_is_a_plan_by_its_own_id(self):
+        self.assertEqual(self.frame(tier="12345678901234567")["plan"], "12345678901234567")
+        self.assertEqual(self.frame(tier=12345678901234567)["plan"], "12345678901234567")
 
     def test_a_frame_with_no_tier_is_no_plan(self):
         data = self.frame()

@@ -67,20 +67,39 @@ def reminder(name, message, owed=None):
             "ak notify settled.\n\n" + "\n\n".join(missing))
 
 
+def _said(name, harness, found):
+    """Messages of `name`'s conversation where `stop_enforced(harness)` checks chat delivery,
+    or None where delivery is not enforced (blocking Stop, interrupted, or unowned seat)."""
+    from . import notify, watch
+    if not watch.stop_enforced(harness) or found.get("interrupted"):
+        return None
+    seat = notify.conversation_of(name)
+    if not seat or not seat[3]:
+        return None
+    try:
+        return seat[0].said(*seat[1:]) or []
+    except (OSError, ValueError):
+        return []
+
+
 def unseen(name, harness, found):
     """`reminder` for a seat with no blocking Stop, its closing message the newest in its
     conversation (`said`) and only if the model's; an unreadable one proves no delivery.  After
     a turn the owner interrupted (`found`), or for a seat owning no conversation, nothing:
     it rests, as nothing would ever prove it seen."""
-    from . import notify, watch
+    from . import watch
     if not watch.stop_enforced(harness) or found.get("interrupted") or not pending(name):
         return ""
-    seat = notify.conversation_of(name)
-    if not seat or not seat[3]:
+    if (said := _said(name, harness, found)) is None:
         return ""
-    try:
-        said = seat[0].said(*seat[1:])
-    except (OSError, ValueError):
-        said = None
     last = said[-1] if said else {}
     return reminder(name, last["text"] if last.get("who") == "model" else "")
+
+
+def shown(name, harness, found, owed):
+    """Whether every standing question in `owed` has appeared in a model message of `name`'s
+    conversation (always True where `stop_enforced` does not apply)."""
+    if not owed or (said := _said(name, harness, found)) is None:
+        return True
+    messages = [entry["text"] for entry in said if entry.get("who") == "model"]
+    return all(any(not reminder(name, text, owed=[q]) for text in messages) for q in owed)

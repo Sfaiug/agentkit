@@ -1,20 +1,18 @@
-"""What tmux draws around a seat is in the theme: its bar, the popup's border, tmux's selection.
+"""What tmux draws around a seat is in the theme: its bar and tmux's selection.
 
 The owner (12 Nov 2026): "look at every place where things are visual to the end user inside of
 ak, and see through to apply the following two themes."  A seat's bar draws its model and its
 key's word muted, its key dim, on the terminal's own background
 (tests/test_key_a_seats_bar_sets_no_background.py).  In the seat, tmux's own selection while
-scrolling back is the text on the selection; Ctrl-b m's popup is bordered in the border colour,
-the seat dim under it till it closes.  Each follows the theme a menu kept last: the bar and the
-selection by the bar's next draw, which writes them together, the popup from the next one
-opened, whichever ak kept the theme.  A session on the same server that ak did not start keeps
+scrolling back is the text on the selection.  Both follow the theme a menu kept last by the bar's
+next draw, which writes them together, whichever ak kept the theme.  A session on the same server that ak did not start keeps
 the styles it had: those it holds itself, and the bar's, which it takes from the server.  What
 tmux marks it takes from the server in the theme (tests/test_key_what_tmux_marks_is_in_the_look.py).
 
 Black-box: the program AK_BIN names, in a person's terminal of 24-bit colour whose background
 a test sets (tests/fixtures/akterm.py), attached by `ak orch acme` to a working seat
 (tests/fixtures/akseat.py), each cell judged by how it looks (tests/fixtures/aklooks.py); a seat
-ak opens, a fake `claude` in it, gives the server ak's Ctrl-b m.  The tests run in their order.
+ak opens, a fake `claude` in it, gives the server ak's own config.  The tests run in their order.
 """
 
 import sys
@@ -30,10 +28,8 @@ from fixtures.akterm import SERVER, Terminal
 
 SIZE = (100, 30)
 # role: its colour in the black theme, and in the white
-BLACK = {"text": "e2e8ef", "muted": "acb4bd", "dim": "868d97", "selection": "08305d",
-         "border": "3a3f46"}
-WHITE = {"text": "181c22", "muted": "535962", "dim": "6f757e", "selection": "dcecff",
-         "border": "b1b8c0"}
+BLACK = {"text": "e2e8ef", "muted": "acb4bd", "dim": "868d97", "selection": "08305d"}
+WHITE = {"text": "181c22", "muted": "535962", "dim": "6f757e", "selection": "dcecff"}
 CHIP, MODEL, KEY, WORD = "● working", "Opus 5.5 xhigh", "Ctrl-b m", "menu"
 STYLES = ("status-style", "message-style", "message-command-style", "mode-style")
 
@@ -96,27 +92,6 @@ class TheBarIsInItsTheme(unittest.TestCase):
                 return f"{text!r} is not in the {role}: {shown}"
         return None
 
-    def popup(self, theme):
-        """Ctrl-b m's popup, bordered in `theme`'s border, then let go."""
-        self.term.keys("C-b", "m")
-        self.term.wait("esc leave", 60)
-        rows = looks(self.term.screen(colours=True))
-        self.assertIn(fg(theme["border"]), look(rows, "╭"))
-        self.assertEqual(self.under(f"fg=#{theme['dim']}"), [f"fg=#{theme['dim']}"] * 2)
-        self.term.keys("Escape")
-        self.term.wait(lambda screen: "esc leave" not in screen, 30)
-        self.assertEqual(self.under(""), ["", ""])     # as it was: none of its own
-
-    def under(self, want):
-        """The seat pane's own styles, once both are `want` or ten seconds have passed."""
-        deadline = time.monotonic() + 10
-        while (held := [self.home.tmux("show-options", "-pqv", "-t", "=acme:", name).out.strip()
-                        for name in ("window-style", "window-active-style")]) != [want] * 2:
-            if time.monotonic() > deadline:
-                break
-            time.sleep(0.1)
-        return held
-
     def selection(self, theme):
         """tmux's own selection and position while scrolling back in the seat, its window's, are
         the text on `theme`'s selection."""
@@ -140,10 +115,7 @@ class TheBarIsInItsTheme(unittest.TestCase):
         self.drawn(BLACK)
         self.selection(BLACK)
 
-    def test_c_the_popup_is_bordered_in_the_border_colour(self):
-        self.popup(BLACK)
-
-    def test_d_a_light_background_kept_is_the_next_bar_s_and_popup_s(self):
+    def test_c_a_light_background_kept_is_the_next_bar_s(self):
         self.kept("#ffffff")
         # keeping writes no seat: tmux's own styles change in the bar's one write, its own the
         # terminal's in either theme
@@ -154,13 +126,8 @@ class TheBarIsInItsTheme(unittest.TestCase):
                        for theme in (BLACK, WHITE)])
         self.drawn(WHITE)
         self.selection(WHITE)
-        self.popup(WHITE)
 
-    def test_e_the_popup_is_in_the_theme_kept_as_the_key_is_pressed(self):
-        self.kept("#000000")
-        self.popup(BLACK)
-
-    def test_f_a_session_ak_did_not_start_keeps_its_styles(self):
+    def test_d_a_session_ak_did_not_start_keeps_its_styles(self):
         self.assertEqual(others(self.home), self.others)
 
 

@@ -6,9 +6,9 @@ in the seat it speaks for, keeps the question back in the seat's record, apart f
 notice: the seat reads, recovers and is typed into as its turn and runs say, no card goes out,
 and nothing typed meanwhile answers it.  The first fresh look that finds that turn ended -- a
 prompt, or a Stop on background work -- asks it, and from there it is the question it always
-was: `needs you` until his answer, whatever its runs do, but for a turn a hand-back opens
-meanwhile, which works without him until it stops on the question again.  A question asked
-during that turn waits for its stop too, beside the one standing (tests/test_questions_during_work.py).
+was: `needs you` until his answer, whatever its runs do and through any turn a hand-back opens
+meanwhile.  A question asked during that turn waits for its stop too, beside the one standing
+(tests/test_questions_during_work.py).
 hooks/seat-state.sh and hooks/orchestrator-stop.sh run as the harness runs them, on their own
 JSON on stdin, in a temporary HOME, with card delivery and tmux faked.
 """
@@ -132,6 +132,17 @@ class QuestionWaitsForTheStop(Sandbox):
         fact = self.stop(background_tasks=[{"id": "b1", "type": "local_bash"}])
         answer = self.looked(PROMPT, fact)
         self.assertEqual((answer["word"], answer["reason"]), ("needs you", QUESTION))
+        # an unrecognised screen at Stop/background is still that stop, not a new turn
+        for pane in ("claude-stop-hooks-running-pane.txt", "claude-folded-line-pane.txt"):
+            with self.subTest(pane=pane):
+                self.setUp()
+                self.hook("UserPromptSubmit", prompt="Build the acme parser.")
+                self.asks()
+                fact = self.stop(background_tasks=[{"id": "b1", "type": "subagent", "status": "running"}])
+                answer = self.looked((FIX / pane).read_text(encoding="utf-8"), fact)
+                self.assertEqual((answer["word"], answer["reason"]), ("needs you", QUESTION))
+                self.assertNotIn("in_turn", answer)
+                self.assertEqual(self.carded(notify.CARD_WAIT), [CARD])
 
     def test_a_run_going_does_not_hide_a_question_the_seat_stopped_on(self):
         self.hook("UserPromptSubmit", prompt="Build the acme parser.")
@@ -142,13 +153,14 @@ class QuestionWaitsForTheStop(Sandbox):
             answer = self.looked(PROMPT, self.stop(), [(config.RUNS / "acme-parser", run)])
         self.assertEqual(answer["word"], "needs you")
 
-    def test_a_turn_a_hand_back_opens_works_and_leaves_its_card_as_it_is(self):
+    def test_a_turn_a_hand_back_opens_keeps_needs_you_and_leaves_its_card_as_it_is(self):
         self.hook("UserPromptSubmit", prompt="Build the acme parser.")
         self.asks()
         self.looked(PROMPT, self.stop())
         self.assertEqual(self.carded(notify.CARD_WAIT), [CARD])
         fact = self.hook("UserPromptSubmit", prompt="run acme-parser finished PASS merged.")
-        self.assertEqual(self.looked(WORKING, fact, after=1000)["word"], "working")
+        answer = self.looked(WORKING, fact, after=1000)
+        self.assertEqual((answer["word"], answer["reason"]), ("needs you", QUESTION))
         answer = self.looked(PROMPT, self.stop(), after=2000)
         self.assertEqual((answer["word"], answer["reason"]), ("needs you", QUESTION))
         for later in (2001, 2000 + notify.CARD_WAIT, 5600):
@@ -199,7 +211,8 @@ class QuestionWaitsForTheStop(Sandbox):
         self.assertEqual(self.carded(notify.CARD_WAIT), [CARD])
         fact = self.hook("UserPromptSubmit", prompt="run acme-parser finished PASS merged.")
         self.asks("Ship v2 to acme today?")
-        self.assertEqual(self.looked(WORKING, fact, after=1000)["word"], "working")
+        answer = self.looked(WORKING, fact, after=1000)
+        self.assertEqual((answer["word"], answer["reason"]), ("needs you", QUESTION))
         answer = self.looked(PROMPT, self.stop(), after=2000)
         self.assertEqual((answer["word"], answer["reason"]),
                          ("needs you", QUESTION + " Also: Ship v2 to acme today?"))
@@ -273,7 +286,8 @@ class QuestionWaitsForTheStop(Sandbox):
         self.assertEqual(notify.last(SEAT)["text"], QUESTION)
         self.assertIsNone(watch.seat_read(SEAT).get("unasked"))
         fact = self.hook("UserPromptSubmit", prompt="run acme-parser finished PASS merged.")
-        self.assertEqual(self.looked(WORKING, fact, after=60)["word"], "working")
+        answer = self.looked(WORKING, fact, after=60)
+        self.assertEqual((answer["word"], answer["reason"]), ("needs you", QUESTION))
         answer = self.looked(PROMPT, self.stop(), after=120)
         self.assertEqual((answer["word"], answer["reason"]), ("needs you", QUESTION))
 

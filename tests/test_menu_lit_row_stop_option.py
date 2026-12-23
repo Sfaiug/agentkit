@@ -1,6 +1,9 @@
-"""`stop` on the lit row stops its seat after the Keep or Stop card, and `close` a done one at once."""
+"""`stop` on the lit row stops its seat after the Keep or Stop card, and `close` a done one at once.
+The highlight follows a lit seat that is renamed, and stays in the place of one that ends.
+"""
 
 import unittest
+from unittest.mock import patch
 
 import test_menu_keys as pty
 from agentkit import seat_options
@@ -18,8 +21,8 @@ class StopOption(LitRow):
 
     def rests(self, name):
         """The menu once the highlight is on `name`'s row, on none of its options."""
-        self.menu.frame(lambda lines: name in self.menu.highlighted(lines)
-                        and "⏎ open" in lines[-1])
+        self.menu.frame(lambda lines: "⏎ open" in lines[-1] and any(
+            line.startswith("›") and name in line for line in lines))   # none as a lit row fades
 
     def test_it_asks_first_unless_the_seat_is_done_and_the_highlight_goes_on(self):
         self.open(["acme-api", "done-docs"])
@@ -59,6 +62,39 @@ class StopOption(LitRow):
         self.menu.send(pty.DOWN + pty.ENTER)
         self.menu.saw("<closed seat-05>")
         self.rests("seat-06")
+
+    def test_the_highlight_keeps_its_place_when_its_seat_ends(self):
+        names = [f"done-{n:02}" for n in range(30)]
+        self.open(names, rows=14)
+        self.menu.send(pty.DOWN * 20)
+        self.rests("done-20")
+        for there, lit in ((names[21:], "done-21"), ([], "done-19")):
+            self.menu.set_seats(names[:20] + there)
+            self.rests(lit)
+
+    def test_the_highlight_follows_its_seat_renamed_while_open_as_one_above_ends(self):
+        self.open(["seat-a", "seat-b", "seat-c", "seat-d"], tick=0.2, session_reads=True)
+        self.menu.send(pty.DOWN * 2)
+        self.rests("seat-c")
+        self.menu.send(pty.ENTER)
+        self.menu.saw("<opened seat-c>")        # where no read lands: all below is in one
+        state = self.menu.seats.parent / ".agentkit/state"
+        (state / "session-seat-c.json").rename(state / "session-docs.json")
+        (state / "session-seat-c.json").write_text('{"renamed": "docs"}')
+        self.menu.set_seats(["seat-b", "docs", "seat-d"])
+        self.menu.send(b"x\n")                  # and back on the menu
+        self.rests("docs")
+        (state / "session-docs.json").write_text("damaged")     # says no new name: it ended
+        self.menu.set_seats(["seat-b", "seat-d"])
+        self.rests("seat-d")
+
+    def test_the_highlight_finds_its_seat_renamed_before_it_was_ever_listed(self):
+        """As a new seat is that names itself while the owner is in it."""
+        renamed = "config.rename_session('new', 'docs')\nsys.exit(menu.loop"
+        with patch.object(pty, "CHILD", pty.CHILD.replace("sys.exit(menu.loop", renamed)), \
+                patch.dict("os.environ", AK_MENU_CURSOR='"new"'):
+            self.open(["seat-a", "docs"])
+        self.rests("docs")
 
 
 if __name__ == "__main__":

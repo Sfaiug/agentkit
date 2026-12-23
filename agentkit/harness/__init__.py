@@ -60,10 +60,13 @@ UPDATE = {"version": None, "upgrade": None, "revert": None, "latest": None, "env
 # and None where the manifest names none, which is the host's usual minute.
 USAGE = {"capture": False, "strips_timestamp": False, "reset": False, "none": False,
          "probe_every": None}
+# A subscription that has ended or is unpaid, as a harness or its provider types it.  Never in the
+# words shown: Claude Code reworded them (2.1.352, 17 Dec 2026), and its seats stood where they were.
+UNPAID = ("billing_error", "oauth_not_allowed_for_organization")
 # `[stall]`: the words no one harness owns, read for every harness beside its manifest's own:
 # HTTP's, the shell's, a command line's, a login's and a model name's, which any harness may
 # pass on.  An outage's status code counts only beside HTTP, a status or an API error.
-STALL = {"quotas": ("402", "billing_error", "payment required"),
+STALL = {"quotas": ("402", *UNPAID, "payment required"),
          "refusals": ("API Error", "529", "unexpected status"),
          "outages": ("overloaded", "at capacity", "Internal server error", "Bad Gateway",
                      "Gateway Timeout", "Service unavailable", "The service is busy",
@@ -873,11 +876,12 @@ class Harness:
         return (self.prompt_hook or {}).get("context") is True
 
     def context_fits(self, text):
-        """Does `text` reach the model whole from its prompt hook: no longer than `context_limit`
-        on that event, counted in UTF-16 code units as Claude Code counts it?  Where none is
-        declared, any length does."""
-        limit = (self.prompt_hook or {}).get("context_limit")
-        return limit is None or len(text.encode("utf-16-le")) // 2 <= limit
+        """Does `text` reach the model whole from its prompt hook: no longer than that event's
+        `context_limit`, in UTF-16 code units as Claude Code counts it, or `context_bytes`, in
+        bytes as Codex does?  Where neither is declared, any length does."""
+        hook = self.prompt_hook or {}
+        return (len(text.encode("utf-16-le")) // 2 <= hook.get("context_limit", math.inf)
+                and len(text.encode()) <= hook.get("context_bytes", math.inf))
 
     @property
     def title_facts(self):
@@ -928,8 +932,8 @@ class Harness:
     def transcript(self, record, cwd, conversation):
         """Where that conversation's transcript is, for a model taking the seat over.
 
-        A path the new orchestrator can read the last exchange from, or None where this
-        harness keeps no file to read -- its session lives in a store, or it starts fresh.
+        A path the new orchestrator can read the last exchange from, a database where its
+        harness keeps it in one, or None where there is none yet or this harness names none.
         """
         hook = self._hook("transcript")
         return hook(record, cwd, conversation) if hook else None
@@ -975,6 +979,20 @@ class Harness:
             return None
         names = hook(record, cwd, conversation)
         return _names(names) if names else []
+
+    def raw(self, was):
+        """Where each command run in the conversation `was`, an entry of a seat's `left`, stands
+        with its output: every file it is read from now, one of two names once
+        (`claude.kept`), else the transcript recorded as the seat left it."""
+        conversation, found = was["conversation"], {}
+        for name in (self.read_by(was, was.get("cwd"), conversation)
+                     or filter(None, [was.get("transcript")])):
+            with contextlib.suppress(OSError):
+                info = os.stat(name)
+                found.setdefault((info.st_dev, info.st_ino), str(name))
+        # a database holds other conversations too
+        return [name if conversation in name else f"{name} (session {conversation})"
+                for name in found.values()]
 
     @property
     def reads_messages(self):

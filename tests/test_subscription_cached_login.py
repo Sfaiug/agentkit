@@ -52,7 +52,21 @@ class CachedLogin(Sandbox):
         self.assertEqual(usage.plan("anthropic"), "Max")
         self.assertEqual(usage.plan("anthropic", "spare"), "Team")
         logins.path().write_text(json.dumps({"openai": {"default": {"plan": "Business"}}}))
-        self.assertEqual(usage.plan("openai"), "Business")
+        self.assertEqual(usage.plan("openai"), "Pro")
+
+    def test_a_reading_names_the_plan_until_another_login_takes_its_place(self):
+        self.pro["plan_at"], self.claude["plan_at"] = 101, 99   # the spare's says no time
+        self.save(self.pro)
+        login = {"plan": "Business", "replaced_at": 100}
+        logins.path().write_text(json.dumps({"openai": {"default": login},
+                                             "anthropic": {"default": login, "spare": login}}))
+        on = [plan for *_, plan in menu.login_notes(menu.usage_rows(self.cfg))]
+        self.assertEqual(on, ["Pro", "Business", "Business"])
+        self.assertEqual(on, [usage.plan("openai"), usage.plan("anthropic"),
+                              usage.plan("anthropic", "spare")])
+        # a refused probe names no plan, so the one read before it stands, and since when
+        refused = usage._kept({**self.pro, "plan_at": 101}, {"error": "HTTP 503"}, 200)
+        self.assertEqual((refused["plan"], refused["plan_at"]), ("Pro", 101))
 
     def test_an_absent_default_has_a_place_but_no_reading(self):
         self.save({**self.plus, "account": "second", "accounts": {"second": self.plus}})

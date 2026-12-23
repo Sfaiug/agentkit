@@ -1236,7 +1236,7 @@ else
 fi
 # --- notes: menu confirmations --------------------------------------------
 if python3 "$REPO/tests/test_note_screen.py"; then
-  ok "menu notes wait for back, including popup rename confirmations (offline)"
+  ok "menu notes wait for back, rename confirmations included (offline)"
 else
   no "menu notes"
 fi
@@ -3597,30 +3597,29 @@ PY
 [ "$NOTICERC" = 0 ] && ok "20d warnings shown once, after the menu's first frame, and what ak did by itself only logged; a live seat's endings -- an eight-hour-old result included -- are nowhere on it and stay unreported" \
                   || { no "20d warnings and hidden finished-run receipts"; sed 's/^/      /' "$WORK/menu-notice.log" | head -14; }
 
-# --- 20e: the menu as a popup inside a seat (offline, real tmux seats) --------
+# --- 20e: Ctrl-b m, from a seat back to the menu (offline, real tmux seats) ----
 # Every seat `ak orch` starts is dressed on the way up, out of agentkit's own tmux config and
-# never the user's ~/.tmux.conf: a two-line status bar, and `Ctrl-b m` bound to the same menu in
-# a `display-popup` sized for the client that presses it -- the whole screen on a phone, 80% by
-# 70% anywhere larger. Two seats holding a `sleep` stand in for two orchestrators, and a second
-# tmux server on a socket of its own is the terminal that attaches one of them -- a popup needs
-# a real client to open on, and this is the one that presses the key and reads what it drew.
-# TMUX_TMPDIR puts both servers under $WORK, so the seats the popup lists are this check's own
+# never the user's ~/.tmux.conf: a two-line status bar, and `Ctrl-b m` bound to take the client
+# that presses it back to the menu. Two seats holding a `sleep` stand in for two orchestrators,
+# and a second tmux server on a socket of its own is the terminal that attaches one of them: the
+# client that presses the key, and what is read for what it drew.
+# TMUX_TMPDIR puts both servers under $WORK, so the seats the menu lists are this check's own
 # two and never whatever the box is running: the number to press is then always 2, and nothing
 # here binds a key or starts a session on the tmux server the user's own seats live on. The
-# seat's environment carries that directory and the throwaway HOME, and the popup inherits both.
-OVH="$WORK/home-overlay"; OVTMP="$TMUX_TMPDIR/ovt"
+# client's environment carries that directory and the throwaway HOME, and the menu inherits both.
+OVH="$WORK/home-back"; OVTMP="$TMUX_TMPDIR/ovt"
 mkdir -p -- "$OVH/.agentkit/state" "$OVTMP"
 cp "$MHOME/.agentkit/state/usage.json" "$OVH/.agentkit/state/usage.json"
-OVERLAY=0
+BACK=0
 OV1=smoke-ov-1-$$ OV2=smoke-ov-2-$$
 # 20e's two servers, both throwaway: the seats on the suite's own socket in a directory of this
-# check's own -- so the seats the popup lists are these two and never another check's -- and the
+# check's own -- so the seats the menu lists are these two and never another check's -- and the
 # terminal that attaches one of them on a socket beside it.
 # The pinned UTF-8 formats need a UTF-8 client as well, even when the caller uses LANG=C.
 ovtmux() { env -u TMUX LC_ALL=C.UTF-8 TMUX_TMPDIR="$OVTMP" tmux -L agentkit-test "$@"; }
 ovhost() { env -u TMUX LC_ALL=C.UTF-8 TMUX_TMPDIR="$OVTMP" tmux -L agentkit-test-outer "$@"; }
 TMUX_TMPDIR="$OVTMP" HOME="$OVH" PYTHONPATH="$REPO" TERM=xterm-256color LC_ALL=C.UTF-8 \
-  env -u NO_COLOR python3 - "$OV1" "$OV2" >"$WORK/overlay-start.log" 2>&1 <<'PY' || OVERLAY=1
+  env -u NO_COLOR python3 - "$OV1" "$OV2" >"$WORK/back-start.log" 2>&1 <<'PY' || BACK=1
 import sys
 from agentkit import config, orch
 
@@ -3639,68 +3638,60 @@ ASTRA=$(HOME="$OVH" PYTHONPATH="$REPO" python3 -c 'import sys; from agentkit imp
 # first classification, the one key at the right of line two, the name as the title.
 # The tick and every menu draw rewrite them through the one writer; a rename writes them at
 # once. What they come to on screen is asserted further down.
-[ "$(ovtmux show-options -t "$OV1" -v status 2>/dev/null)" = 2 ] || OVERLAY=1
-[ "$(ovtmux show-options -t "$OV1" -v status-style 2>/dev/null)" = default ] || OVERLAY=1
+[ "$(ovtmux show-options -t "$OV1" -v status 2>/dev/null)" = 2 ] || BACK=1
+[ "$(ovtmux show-options -t "$OV1" -v status-style 2>/dev/null)" = default ] || BACK=1
 [ "$(ovtmux show-options -t "$OV1" -v @ak_top 2>/dev/null)" \
-  = " #[bold]$OV1#[nobold]   #[fg=#acb4bd]$FABLE xhigh#[default]" ] || OVERLAY=1
+  = " #[bold]$OV1#[nobold]   #[fg=#acb4bd]$FABLE xhigh#[default]" ] || BACK=1
 [ "$(ovtmux show-options -t "$OV2" -v @ak_top 2>/dev/null)" \
-  = " #[bold]$OV2#[nobold]   #[fg=#acb4bd]$ASTRA xhigh#[default]" ] || OVERLAY=1
+  = " #[bold]$OV2#[nobold]   #[fg=#acb4bd]$ASTRA xhigh#[default]" ] || BACK=1
 [ "$(ovtmux show-options -t "$OV1" -v @ak_key 2>/dev/null)" \
-  = "#[fg=#868d97]Ctrl-b m#[fg=#acb4bd]  menu #[default]" ] || OVERLAY=1
-[ "$(ovtmux show-options -t "$OV1" -v set-titles-string 2>/dev/null)" = "$OV1" ] || OVERLAY=1
+  = "#[fg=#868d97]Ctrl-b m#[fg=#acb4bd]  menu #[default]" ] || BACK=1
+[ "$(ovtmux show-options -t "$OV1" -v set-titles-string 2>/dev/null)" = "$OV1" ] || BACK=1
 # the binding and the three server options, out of agentkit's own file and into the server
-grep -q '^bind-key m if-shell -F .*display-popup -E -w 100% -h 100% .*attach --overlay.*display-popup -E -w 80% -h 70% .*attach --overlay' \
-  "$OVH/.agentkit/state/tmux.conf" || OVERLAY=1
-grep -q '^set -g mouse on$' "$OVH/.agentkit/state/tmux.conf" || OVERLAY=1
-grep -q '^set -g history-limit 50000$' "$OVH/.agentkit/state/tmux.conf" || OVERLAY=1
-ovtmux list-keys -T prefix 2>/dev/null | grep -q 'display-popup' || OVERLAY=1
+grep -q '^bind-key m set-option .* detach-client -E ' "$OVH/.agentkit/state/tmux.conf" || BACK=1
+grep -q '^set -g mouse on$' "$OVH/.agentkit/state/tmux.conf" || BACK=1
+grep -q '^set -g history-limit 50000$' "$OVH/.agentkit/state/tmux.conf" || BACK=1
+ovtmux list-keys -T prefix 2>/dev/null | grep -q ' m .*detach-client -E' || BACK=1
 # a phone scrolls with its finger, and has 50000 lines to scroll
-[ "$(ovtmux show-options -gv mouse 2>/dev/null)" = on ] || OVERLAY=1
-[ "$(ovtmux show-options -gv history-limit 2>/dev/null)" = 50000 ] || OVERLAY=1
-[ "$(ovtmux show-options -t "$OV1" -v remain-on-exit 2>/dev/null)" = on ] || OVERLAY=1
+[ "$(ovtmux show-options -gv mouse 2>/dev/null)" = on ] || BACK=1
+[ "$(ovtmux show-options -gv history-limit 2>/dev/null)" = 50000 ] || BACK=1
+[ "$(ovtmux show-options -t "$OV1" -v remain-on-exit 2>/dev/null)" = on ] || BACK=1
 # a terminal for the first seat: its own tmux server, so nothing here nests, and a TERM every box has
-ovtmux set-environment -t "$OV1" HOME "$OVH"
-ovtmux set-environment -t "$OV1" TMUX_TMPDIR "$OVTMP"
 ovhost new-session -d -x 130 -y 40 -s ovhost \
-  "env -u TMUX TMUX_TMPDIR=$OVTMP TERM=xterm-256color tmux -L agentkit-test attach -t =$OV1" \
-  || OVERLAY=1
+  "env -u TMUX HOME=$OVH TMUX_TMPDIR=$OVTMP TERM=xterm-256color tmux -L agentkit-test attach -t =$OV1" \
+  || BACK=1
 sleep 2
 ovhost send-keys -t ovhost C-b m
-: >"$WORK/overlay-popup.txt"
+: >"$WORK/back-menu.txt"
 for _ in $(seq 1 30); do
-  ovhost capture-pane -p -t ovhost >"$WORK/overlay-popup.txt" 2>/dev/null
-  grep -q 'n new   x stop   c config   esc leave' "$WORK/overlay-popup.txt" &&
-    grep -q 'esc leave' "$WORK/overlay-popup.txt" && break
+  ovhost capture-pane -p -t ovhost >"$WORK/back-menu.txt" 2>/dev/null
+  grep -q 'n new   c config   esc leave' "$WORK/back-menu.txt" && break
   sleep 1
 done
-# the popup drew this server's two seats, in order, under the main screen's key line
-grep -q 'n new   x stop   c config   esc leave' "$WORK/overlay-popup.txt" &&
-  grep -q 'esc leave' "$WORK/overlay-popup.txt" || OVERLAY=1
+# the client, no menu behind it, became one: this server's two seats, in order, over its keys
+grep -q 'n new   c config   esc leave' "$WORK/back-menu.txt" || BACK=1
+[ -z "$(ovtmux list-clients 2>/dev/null)" ] || BACK=1
 # two seats holding a sleep, with nothing asked or owed: at rest
 IDLE_GLYPH=$(LC_ALL=C.UTF-8 PYTHONPATH="$REPO" python3 -c 'from agentkit import terminal; print(terminal.glyph("idle"))')
-grep -qE "1  $OV1  $FABLE xhigh +$IDLE_GLYPH idle" "$WORK/overlay-popup.txt" || OVERLAY=1
-grep -qE "2  $OV2  $ASTRA xhigh +$IDLE_GLYPH idle" "$WORK/overlay-popup.txt" || OVERLAY=1
-grep -q 'p preview' "$WORK/overlay-popup.txt" && OVERLAY=1   # not offered over a running session
-# 2 switches this client to that seat, and the popup comes down behind it. switch-client, the
-# popup closing and the seat drawing its own bar are three redraws, in that order and none of
-# them instant, so this waits for the last of them and not for the first.
+grep -qE "1  $OV1  $FABLE xhigh +$IDLE_GLYPH idle" "$WORK/back-menu.txt" || BACK=1
+grep -qE "2  $OV2  $ASTRA xhigh +$IDLE_GLYPH idle" "$WORK/back-menu.txt" || BACK=1
+# 2 opens that seat in this terminal; its bar is the last thing drawn, so this waits for that
 ovhost send-keys -t ovhost 2 Enter
 OVWHERE=0
-: >"$WORK/overlay-after.txt"
+: >"$WORK/back-after.txt"
 for _ in $(seq 1 30); do
   OVWHERE=$(ovtmux list-clients -F '#{session_name}' 2>/dev/null | grep -c "^$OV2\$")
-  ovhost capture-pane -p -t ovhost >"$WORK/overlay-after.txt" 2>/dev/null
-  [ "$OVWHERE" = 1 ] && ! grep -q 'c config   esc leave' "$WORK/overlay-after.txt" &&
-    grep -qF "$OV2   $ASTRA" "$WORK/overlay-after.txt" && break
+  ovhost capture-pane -p -t ovhost >"$WORK/back-after.txt" 2>/dev/null
+  [ "$OVWHERE" = 1 ] && ! grep -q 'c config   esc leave' "$WORK/back-after.txt" &&
+    grep -qF "$OV2   $ASTRA" "$WORK/back-after.txt" && break
   sleep 1
 done
-[ "$OVWHERE" = 1 ] || OVERLAY=1
-grep -q 'c config   esc leave' "$WORK/overlay-after.txt" && OVERLAY=1        # the popup came down with it
-grep -qF "$OV2   $ASTRA" "$WORK/overlay-after.txt" || OVERLAY=1   # its own bar
+[ "$OVWHERE" = 1 ] || BACK=1
+grep -qF "$OV2   $ASTRA" "$WORK/back-after.txt" || BACK=1   # its own bar
 ovhost kill-server 2>/dev/null
 ovtmux kill-server 2>/dev/null
-[ "$OVERLAY" = 0 ] && ok "20e Ctrl-b m: the popup drew both seats under the main screen's keys, 2 switched the client to smoke-ov-2 and closed the popup behind it; each seat carried the status bar agentkit's own tmux.conf dressed it with" \
-                 || { no "20e the menu overlay (clients on smoke-ov-2: $OVWHERE)"; sed 's/^/      /' "$WORK/overlay-start.log" | head -4; sed 's/^/      popup /' "$WORK/overlay-popup.txt" | head -8; sed 's/^/      after /' "$WORK/overlay-after.txt" | head -8; }
+[ "$BACK" = 0 ] && ok "20e Ctrl-b m: the client left its seat for the menu, which drew both seats over its keys, and 2 opened smoke-ov-2 in it; each seat carried the status bar agentkit's own tmux.conf dressed it with" \
+                 || { no "20e Ctrl-b m back to the menu (clients on smoke-ov-2: $OVWHERE)"; sed 's/^/      /' "$WORK/back-start.log" | head -4; sed 's/^/      menu /' "$WORK/back-menu.txt" | head -8; sed 's/^/      after /' "$WORK/back-after.txt" | head -8; }
 
 # --- 20f: the name is the user's, and a seat outlives the process in it -------
 # Real tmux seats on the suite's own server, driven through the menu and through `ak orch`.  A

@@ -18,7 +18,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 from agentkit import config, notify, orch, statusbar, usage, watch
 from fixtures import pane
-from test_seat_error_record import SUBSCRIPTION_REFUSAL, answer, api_error, prompt
+from test_seat_error_record import ENDED, SUBSCRIPTION_REFUSAL, answer, api_error, prompt
 from agentkit.harness import claude, codex, muse, opencode
 from agentkit.usage import replenish
 from agentkit.worker import auth_ok
@@ -202,13 +202,11 @@ class SeatAccount(unittest.TestCase):
     def test_unusable_claude_subscription_moves_the_same_conversation_once(self):
         self.stack.enter_context(patch.object(watch, "recorded_error", READ))
         self.meters(20, 20)
-        self.cached(lambda providers: providers["anthropic"]["accounts"]["second"].update(
-            meters=[], error="unknown: HTTP 403 from api.example/usage"))
         config.update_session(NAME, account="second", home_account="second")
         (self.root / ".claude-second").mkdir()
         (self.root / ".claude-second/projects").symlink_to(self.root / ".claude/projects")
         transcript = claude.transcript_path(config.session_record(NAME), CONVERSATION)
-        entries = [prompt("Fix the API."), api_error(None, None, SUBSCRIPTION_REFUSAL)]
+        entries = [prompt("Fix the API."), api_error(*ENDED)]
         transcript.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
 
         for delay in (0, watch.STALL_WAIT):
@@ -225,6 +223,7 @@ class SeatAccount(unittest.TestCase):
         self.assertEqual((record["account"], record["conversation"]), ("default", CONVERSATION))
         accounts = usage.collect(self.cfg)["anthropic"]["accounts"]
         self.assertTrue(accounts["second"]["exhausted"])
+        self.assertEqual(accounts["second"]["meters"], [])      # the 80% it read as having left
         self.assertFalse(accounts["default"]["exhausted"])
 
     def test_a_quoted_subscription_refusal_never_moves_or_continues_the_seat(self):
@@ -251,8 +250,7 @@ class SeatAccount(unittest.TestCase):
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(self.now + 3600))
         self.assertEqual((answer["word"], answer["reason"]),
                          ("out of usage", f"anthropic out of usage until {when}"))
-        with patch.object(notify, "_history", return_value=False), \
-                patch.object(notify, "terminal_notice"):
+        with patch.object(notify, "terminal_notice"):
             notify.transition(NAME, seat=self.seat, answer=answer)
             self.now += notify.CARD_WAIT + 1
             notify.transition(NAME, seat=self.seat, answer=answer)

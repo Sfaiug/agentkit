@@ -125,7 +125,8 @@ def key_from_muse():
 
 
 def parse_frame(payload):
-    """Its meters, and the plan adapters/muse.toml's [tiers] names by the frame's tier."""
+    """Its meters, and the plan adapters/muse.toml's [tiers] names by the frame's tier, else that
+    tier itself, so a plan AK has no name for yet still reads as another one."""
     sub = payload.get("subscription") or {}
     meters = []
     win = sub.get("window")
@@ -141,8 +142,9 @@ def parse_frame(payload):
                        "used": max(0, min(100, int(round(float(week["used_percent"]))))),
                        "resets_at": int(week.get("resets_at") or 0),
                        "window_secs": 604800})
-    tiers = config.manifest("muse").get("tiers", {})
-    return {"meters": meters, "plan": tiers.get(str(sub.get("tier")))}
+    tier = str(sub.get("tier") or "")
+    named = config.manifest("muse").get("tiers", {}).get(tier, tier)
+    return {"meters": meters, "plan": named or None}
 
 
 def exhausted(body):
@@ -165,21 +167,24 @@ def model_policy():
     """The (model, effort) pairs the probe may ask, in turn: a config.toml model key and effort,
     with no catalogue fallback, then, where they differ, those its harness checks a login with
     (`[check]` in its manifest), for when Meta has retired the first: a subscription's usage is
-    not one model's.
+    not one model's.  With every model of Meta's off, that pair alone: the subscription is still
+    there to be read.
 
     Whether that entry is this probe's to run is its harness's own answer
     (`agentkit/harness/muse.py`): a model on any other harness has no policy here to satisfy.
     """
     cfg = config.load()
     provider = cfg["providers"]["meta"]
-    name = provider.get("usage_model") or config.provider_harness(cfg, "meta")[1]
-    entry = config.model(cfg, name)
-    effort = provider.get("usage_effort", entry["effort"])
-    if (entry["provider"] != "meta"
-            or not harness_plugin(entry["harness"]).usage_policy(entry, effort)):
-        raise config.Error("invalid Muse usage policy")
-    check = config.manifest(entry["harness"])["check"]
-    return list(dict.fromkeys([(entry["model"], effort), (check["model"], check["effort"])]))
+    harness, first = config.provider_harness(cfg, "meta")
+    asked = []
+    if name := provider.get("usage_model") or first:
+        entry = config.model(cfg, name)
+        harness, effort = entry["harness"], provider.get("usage_effort", entry["effort"])
+        if entry["provider"] != "meta" or not harness_plugin(harness).usage_policy(entry, effort):
+            raise config.Error("invalid Muse usage policy")
+        asked = [(entry["model"], effort)]
+    check = config.manifest(harness)["check"]
+    return list(dict.fromkeys([*asked, (check["model"], check["effort"])]))
 
 
 def retired(text):

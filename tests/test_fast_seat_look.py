@@ -49,8 +49,7 @@ class OwnTmux(Sandbox):
 
     def test_a_call_from_a_seat_runs_the_real_tmux_never_the_shim(self):
         self.assertEqual(orch.tmux_out("list-sessions", socket="acme-test"), (0, ""))
-        orch.tmux_version()
-        self.assertEqual(self.ran(), ["real -L acme-test list-sessions", "real -V"])
+        self.assertEqual(self.ran(), ["real -L acme-test list-sessions"])
 
     def test_a_tmux_ahead_of_the_shim_is_the_one_used(self):
         self.path("ahead", "shim", "real")

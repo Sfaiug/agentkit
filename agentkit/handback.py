@@ -506,7 +506,7 @@ def join_session_project(session, runs=None):
         return repo
 
 
-def session_vote(session, states, repo=None):
+def session_vote(session, states, repo=None, resolved=None):
     """The project most of the runs `session` launched, among `states`, belong to.
 
     `repo` is the project the session has: a tie keeps it, else goes to the first by name,
@@ -515,7 +515,7 @@ def session_vote(session, states, repo=None):
     votes = Counter()
     for state in states:
         try:
-            if transitions.launched_session(state) != session:
+            if transitions.launched_session(state, resolved) != session:
                 continue
         except config.Error:
             continue
@@ -1890,9 +1890,10 @@ def riding(session, records=None):
     to this seat goes with it too.  One whose lock is held is being typed this moment,
     perhaps as this very prompt, and one whose line waits in the composer for its Enter is the
     typed path's: both are left to it.  The prompt never waits: a held lock is passed over,
-    and its checkout goes with the sweep, never here.
+    and its checkout goes with the sweep, never here.  A job's line goes with them.
     """
-    lines = []
+    from . import job as jobs  # here, not at the top: it reaches run
+    lines = jobs.riding(session)
     # with no census, each record read in its own try: a malformed run is skipped, not all
     for run_dir, state in (records if records is not None
                            else ((run_dir, None) for run_dir in run_record.run_dirs())):
