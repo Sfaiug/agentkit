@@ -180,9 +180,10 @@ def fetch_one(path, timeout):
 
 
 def pasted(said):
-    """The Mac paths among the shell words of `said`, each once."""
+    """The Mac paths among the shell words of `said`, each once: one inside a word is part of
+    another path or a URL, as in src/Users/Profile.tsx."""
     paths, end = {}, 0
-    for match in re.finditer(r"['\"]?/(?:Users|var/folders)/", said):
+    for match in re.finditer(r"(?<!\S)['\"]?/(?:Users|var/folders)/", said):
         if match.start() < end:
             continue
         word = shlex.shlex(said[match.start():], posix=True)
@@ -227,7 +228,9 @@ def copies(said):
     for path in pasted(said):
         if os.path.exists(path) or any(c in path for c in "\0\r\n\t"):
             continue
-        held = sorted((home() / "inbox").glob(f"{mark(path)}*{extension(path)}"),
+        # An empty .missing is the Mac's word that it has no such file, left by an answer too late.
+        held = sorted((copy for copy in (home() / "inbox").glob(f"{mark(path)}*{extension(path)}")
+                       if copy.suffix != ".missing" or copy.stat().st_size),
                       key=lambda copy: copy.stat().st_mtime)
         lines.append(f"{path} is at {held[-1]}" if held else
                      f"{path} is on the Mac: {fetch_command(path)}")

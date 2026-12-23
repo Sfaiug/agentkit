@@ -81,6 +81,25 @@ class PastedMacPaths(unittest.TestCase):
             self.assertEqual(macbridge.copies(f"Read {folder} and /etc/hosts"), [])
             self.assertEqual(macbridge.copies(f"{path}'s title\nand it's wrong"), [])
 
+    def test_a_late_word_that_the_mac_has_no_such_file_is_no_copy(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(macbridge, "home", return_value=Path(folder)):
+            inbox = macbridge.directories() / "inbox"
+            for path in ("/Users/acme/project", "/Users/acme/notes.missing"):
+                with self.subTest(path=path):
+                    late = inbox / f"{macbridge.mark(path)}89abcdef.missing"
+                    late.touch()
+                    self.assertEqual(macbridge.copies(path),
+                                     [f"{path} is on the Mac: ak fetch {path}"])
+            late.write_text("kept")     # a file of that very name
+            self.assertEqual(macbridge.copies(path), [f"{path} is at {late}"])
+
+    def test_a_folder_named_users_inside_another_word_is_no_mac_path(self):
+        for said in ("Fix src/Users/Profile.tsx", "See https://acme.com/Users/42/edit",
+                     "Clear /private/var/folders/ab"):
+            with self.subTest(said=said):
+                self.assertEqual(macbridge.pasted(said), [])
+
 
 if __name__ == "__main__":
     unittest.main()
