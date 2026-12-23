@@ -47,22 +47,21 @@ SESSION = {"name": "session", "used": 30, "resets_at": NOW + HOUR, "window_secs"
 
 
 class ACapsPartIsWhatItCanStillSpend(unittest.TestCase):
-    def probe(self, logins, seat=None):
-        """One `ak usage --json` in a Home whose logins, {account: (plan, its readings in
-        history.db, the meters its probe answers)}, were never read before; the snapshot's
-        meters it wrote, {account: {name: meter}}, and history.db's rows of the probe's
-        readings, {account: {name: (used, resets_at, window_secs, scope, plan)}}.  The cap's
-        model is marked by default or, given `seat`, in the seat of that state alone."""
+    def home(self, logins, *, defaults=None, extra="", session=None, seat=None):
+        """A Home whose logins, {account: (plan, its readings in history.db, the meters its probe
+        answers)}, were never read before.  The cap's model is marked by default unless `defaults`
+        or `session` is given."""
         home = Home()
         self.addCleanup(home.close)
         meter = meters.install(home)
         models = {name: {"harness": "echo", "provider": "acme"} for name in ("anvil", "plain")}
-        marks = {"orchestrator": "anvil" if seat is None else "plain", "workers": ["plain"]}
-        akconfig.write(home, models, **marks,
+        marks = (defaults if defaults is not None else
+                 {"orchestrator": "anvil" if session is None else "plain", "workers": ["plain"]})
+        akconfig.write(home, models, **marks, extra=extra,
                        providers={"acme": {"mode": "subscription", "accounts": list(logins)}})
-        if seat is not None:
-            home.write(".agentkit/state/session-forge.json", {**marks, "orchestrator": "anvil"})
-            home.write(".agentkit/state/seat-forge.json", seat)
+        if session is not None:
+            home.write(".agentkit/state/session-forge.json", session)
+            home.write(".agentkit/state/seat-forge.json", {} if seat is None else seat)
         home.write(".agentkit/state/logins.json", {"acme": {account: {
             "email": f"{account}@acme.test", "ends": None, "plan": plan, "checked_at": NOW}
             for account, (plan, _, _) in logins.items()}})
@@ -78,6 +77,10 @@ class ACapsPartIsWhatItCanStillSpend(unittest.TestCase):
         with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:
             db.execute(SCHEMA)
             db.executemany(f"INSERT INTO meter_readings VALUES ({', '.join('?' * 10)})", rows)
+        return home
+
+    def read_probe(self, home):
+        """One `ak usage --json` in `home`; the snapshot's meters it wrote and history.db's rows."""
         done = home.ak("usage", "--json")
         self.assertEqual(done.code, 0, done.out + done.err)
         snapshot = json.loads((home.path / ".agentkit/state/usage.json").read_text())
@@ -90,6 +93,9 @@ class ACapsPartIsWhatItCanStillSpend(unittest.TestCase):
         for account, name, *columns in kept:
             probed.setdefault(account, {})[name] = tuple(columns)
         return written, probed
+
+    def probe(self, logins, **kwargs):
+        return self.read_probe(self.home(logins, **kwargs))
 
     def test_a_cap_read_over_less_than_its_week_left_holds_its_share_of_what_is_left(self):
         written, _ = self.probe({"default": ("Max", HALF, [week(50), cap(20)])})
@@ -109,11 +115,45 @@ class ACapsPartIsWhatItCanStillSpend(unittest.TestCase):
         for account in ("spent", "unknown", "capped", "rolled"):
             self.assertNotIn("held", written[account]["weekly_scoped"], account)
 
-    def test_a_cap_whose_model_only_an_open_session_has_marked_holds_until_it_is_closed(self):
+    def test_a_cap_holds_only_while_marked_in_defaults_or_an_open_session(self):
         login = {"default": ("Max", HALF, [week(50), cap(20)])}
-        self.assertEqual(self.probe(login, {})[0]["default"]["weekly_scoped"]["held"], 40)
-        closed, _ = self.probe(login, {"stopped_at": NOW})
-        self.assertNotIn("held", closed["default"]["weekly_scoped"])
+        plain = {"orchestrator": "plain", "workers": ["plain"]}
+        # Unmarked everywhere, or only left as a stale scalar under an explicit orchestrator pool.
+        for label, kwargs in (
+            ("unmarked", {"defaults": plain}),
+            ("pool-override", {"defaults": {"orchestrator": "anvil", "workers": ["plain"]},
+                               "extra": '[defaults.role_choices.orchestrator]\nplain = ["high"]'}),
+            ("stopped", {"session": {**plain, "orchestrator": "anvil"},
+                         "seat": {"stopped_at": NOW, "closed_by_owner": True}}),
+            ("owner-closed", {"session": {**plain, "orchestrator": "anvil"},
+                              "seat": {"closed_by_owner": True}}),
+        ):
+            with self.subTest(label):
+                written, _ = self.probe(login, **kwargs)
+                self.assertNotIn("held", written["default"]["weekly_scoped"])
+        # Marked in any role of an open session, or as a default continue-with model.
+        for label, kwargs in (
+            ("main", {"session": {**plain, "orchestrator": "anvil"}}),
+            ("builder", {"session": {**plain, "workers": ["anvil"]}}),
+            ("reviewer", {"session": {**plain, "reviewers": ["anvil"]}}),
+            ("back-to", {"session": {**plain, "back_to": "anvil"}}),
+            ("continue-with", {"session": {**plain, "continue_with": {"workers": ["anvil"]}}}),
+            ("default-continue", {"defaults": plain,
+                                  "extra": '[defaults.continue_with]\norchestrator = ["anvil"]'}),
+        ):
+            with self.subTest(label):
+                written, _ = self.probe(login, **kwargs)
+                self.assertEqual(written["default"]["weekly_scoped"]["held"], 40)
+        # Reopening a closed session holds again from the next reading on.
+        home = self.home(login, session={**plain, "orchestrator": "anvil"},
+                         seat={"stopped_at": NOW, "closed_by_owner": True})
+        self.assertNotIn("held", self.read_probe(home)[0]["default"]["weekly_scoped"])
+        home.write(".agentkit/state/seat-forge.json", {})
+        snapshot = json.loads((home.path / ".agentkit/state/usage.json").read_text())
+        home.write(".agentkit/state/usage.json", {**snapshot, "fetched_at": NOW - HOUR})
+        for lock in (home.path / ".agentkit/state").glob("*-probe.lock"):
+            lock.unlink()
+        self.assertEqual(self.read_probe(home)[0]["default"]["weekly_scoped"]["held"], 40)
 
     def test_what_the_probe_read_is_kept_and_written_as_read(self):
         answer = [SESSION, week(50), cap(40, resets_at=NOW + 4 * HOUR)]

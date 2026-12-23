@@ -1892,9 +1892,9 @@ def _split_week(cfg, provider, prov):
 def caps(cfg, name, meter):
     """Whether `meter`'s `scope` names that model: each word of it is a word of the model's id or
     of the name every screen shows it by (`Fable` names `acme-fable-5-2`)."""
-    own = f"{cfg['models'][name].get('model')} {config.model_name(cfg, name)}"
+    own = f"{cfg['models'][name].get('model') or ''} {config.model_name(cfg, name)}"
     own, scope = (set(re.findall(r"[^\W_]+", str(text).lower())) for text in (own, meter["scope"]))
-    return scope <= own
+    return bool(scope) and scope <= own
 
 
 def _gating_meters(cfg, name, providers, now=None):

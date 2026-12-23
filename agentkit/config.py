@@ -912,13 +912,15 @@ def marked_models(cfg, *, continued=True, records=None):
                  if isinstance(cfg.get("models"), dict) and isinstance(cfg.get("providers"), dict)
                  else None)
     records = session_records() if records is None else records
-    for record in (cfg.get("defaults") or {}, *records.values()):
+    for seat, record in ((False, cfg.get("defaults") or {}),
+                         *((True, record) for record in records.values())):
         if not isinstance(record, dict):
             continue
         names = role_choices.names(record, "orchestrator", available)
         groups = [record.get("workers"), record.get("reviewers")]
         if continued:
-            names.extend((record.get("orchestrator"), record.get("back_to")))
+            if seat:
+                names.extend((record.get("orchestrator"), record.get("back_to")))
             later = record.get("continue_with")
             if isinstance(later, dict):
                 groups.extend(later.get(role) for role in _DEFAULTS_ORDER)
