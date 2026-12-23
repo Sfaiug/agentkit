@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import test_fix_run_regression as fixture
-from agentkit import prompts, record, roundloop, run
+from agentkit import handback, prompts, record, roundloop, run
 
 FIXED = "def first(items):\n    return items[0] if items else None\n"
 
@@ -58,6 +58,19 @@ class RegressionEvidence(unittest.TestCase):
         (self.wt / "tests/check.py").write_text("print('no longer looks')\n")
         self.commit("Weaken the test")
         self.assert_shown_again()
+
+    def test_landing_never_takes_base_passing_for_a_red_target(self):
+        self.fix()
+        reviewed = run.git(self.wt, "rev-parse", "HEAD")
+        (self.wt / "tests/check.py").write_text("print('no longer looks')\n")
+        self.commit("A landing fixer weakens the test")
+        ok, text = self.gate()
+        self.assertFalse(ok)
+        lp = self.loop(state=record.read_state(self.directory))
+        lp.state["review"] = {"verdict": "PASS", "done_when": True, "head_sha": reviewed}
+        with patch.object(handback, "start_followups") as repair:
+            self.assertEqual(roundloop.target_fails(lp, "main", text), "")
+        repair.assert_not_called()
 
     def test_a_changed_script_is_shown_again(self):
         self.fix()

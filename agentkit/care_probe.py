@@ -69,7 +69,7 @@ def compare(lp, cmds, head):
         return False, "\n\n".join(f"$ {cmd}\n[not run: maintenance takes a valid regression.sh "
                                  "as its only per-round check]" for cmd in cmds or ["regression.sh"])
     base, private, text = lp.base_sha, copy.copy(lp), f"$ {cmds[0]}\n"
-    fails = "\n\n$ regression.sh must fail on base\n[exit 1]\n"     # as an ordinary run's gate says
+    fails = f"\n\n$ {turns.FAILS_BEFORE}\n[exit 1]\n"     # as an ordinary run's gate says
     # The tree is already prepared. proof_on must never record checkout recovery for it.
     private.scratch = True
     # Read where the history is (a shallow clone's boundary stays there). With code, base takes

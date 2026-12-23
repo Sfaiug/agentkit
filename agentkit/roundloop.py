@@ -499,13 +499,13 @@ def regression_reads(lp):
     script = turns.regression_script(lp.run_dir)
     if lp.scratch or not script.is_file():
         return None
-    changed = prompts.changed_paths(lp, "HEAD")
+    raw = gitcall.git_bytes(lp.wt, "diff", "--raw", "-z", "--no-abbrev", "--no-renames",
+                            f"{lp.base_sha}...HEAD").split("\0")
+    changed = dict(zip(raw[1::2], raw[::2]))        # each path's modes and blobs, listed before it
     tests = prompts.changed_test_paths(lp, changed=changed)
-    overlaid = gitcall.git_bytes(
-        lp.wt, "diff", "--raw", "-z", "--no-abbrev", "--no-renames", f"{lp.base_sha}...HEAD", "--",
-        *(f":(literal){path}" for path in tests)) if tests and tests != changed else ""
+    overlaid = [(path, changed[path]) for path in tests] if len(tests) < len(changed) else []
     beside = sorted((lp.run_dir / turns.REGRESSION.parent).rglob("*"))
-    files = [(str(path), path.read_bytes()) for path in (script, *beside)
+    files = [(str(path), hashlib.sha256(path.read_bytes()).hexdigest()) for path in (script, *beside)
              if path.is_file() and "__pycache__" not in path.parts]
     return {"base_sha": lp.base_sha,
             "script_sha256": hashlib.sha256(repr(files).encode()).hexdigest(),
@@ -515,8 +515,8 @@ def regression_reads(lp):
 def regression_fails_before(lp):
     """Require the run's regression to fail on base with only its changed checks overlaid.
 
-    A passing script must be fixed before it can earn the record of a successful probe, which one
-    that never got to its own ending did not either. The probe's edits belong to neither commit.
+    Only a script that ran to its own end there and failed earns the record. The probe's edits
+    belong to neither commit.
     """
     from . import gate  # here, not at the top: it reaches run
     script, base = turns.regression_script(lp.run_dir), lp.base_sha
@@ -576,6 +576,7 @@ def verify_work(lp, cmds=None):
         ended["exit"] = int(any(checks))
     clean = lp.scratch or lp.state.get("review_pr") or gitcall.git_out(lp.wt, "diff", "--quiet", "HEAD")[0] == 0
     if care:
+        reads = regression_reads(lp)    # before the proof: what changes meanwhile was not proven
         ok, text = care_probe.compare(lp, cmds, head)
     else:
         ok, text = check(cmds, lp.wt, lp.round_dir / "donewhen.log", lp.artifacts,
@@ -594,13 +595,13 @@ def verify_work(lp, cmds=None):
         failure = regression_fails_before(lp)
         if failure:
             ok = False
-            text += f"\n\n$ regression.sh must fail on base\n[exit 1]\n{failure}"
+            text += f"\n\n$ {turns.FAILS_BEFORE}\n[exit 1]\n{failure}"
     if lp.validation:
         text = (f"Commit: {lp.validation['head_sha']}\nTree: {lp.validation['tree_sha']}\n\n"
                 + text)
         (lp.round_dir / "donewhen.log").write_text(text)
     if ok and care:
-        lp.state["regression_checked"] = regression_reads(lp)
+        lp.state["regression_checked"] = reads
         lp.save()
     return ok, text
 
@@ -1018,9 +1019,9 @@ def target_fails(lp, upstream, dw_log):
     target the missing file alone would fail it, so the fixer rounds run as today and the
     log names the file the target lacks.
 
-    "" when the check names no failing command, when the tree or index is dirty, and when the tip
-    or old base cannot be resolved or checked out: those run the fixer
-    rounds as today.  A stop propagates, after the worktree is put back on the branch head,
+    "" when the check names no failing command or only `turns.FAILS_BEFORE`, when the tree or
+    index is dirty, and when the tip or old base cannot be resolved or checked out: those run the
+    fixer rounds as today.  A stop propagates, after the worktree is put back on the branch head,
     clean.  A probe of a `# once` command takes a heavy-suite turn; any other probe runs
     light, as the check it repeats did.
     """
@@ -1031,7 +1032,7 @@ def target_fails(lp, upstream, dw_log):
     if not failed:
         return ""
     cmd = failed[0][0]
-    if cmd == (lp.state.get("repair") or {}).get("command"):
+    if cmd in (turns.FAILS_BEFORE, (lp.state.get("repair") or {}).get("command")):
         return ""
     run_record.stop_check(lp.run_dir)
     try:
