@@ -64,10 +64,15 @@ class SubscriptionPriceQuestion(Sandbox):
         self.assertIn(terminal.styled(want, "amber"), detail_ii)
         self.assertIn(f"Claude II  {want} · click to enter it", terminal.plain(detail_ii, True))
         with patch.object(history, "_connect", wraps=history._connect) as connect:
-            for _ in range(5):
+            for n in range(3):
+                history.keep_readings([("openai", "default", "weekly", 5.0, 1.0, 604800.0,
+                                        9100.0 + n, "probe", "plus", None)])
                 menu.usage_lines(self.cfg, 120)
                 menu.usage_detail(self.cfg, number(self.cfg, "Claude II"), 120)
-            self.assertEqual(connect.call_count, 0)
+            self.assertEqual([c for c in connect.call_args_list if c.kwargs.get("readonly")], [])
+        cells = menu.usage_cells(self.cfg)
+        self.assertTrue(menu.usage_lines(self.cfg, 120, rows=[],
+                                         ending=[(None, None, None)] * len(cells), cells=cells))
 
     def test_click_opens_act_esc_keeps_cue_and_price_clears_every_login_and_counts(self):
         draws, frames, real_draw, real_frame = [], [], menu.draw, terminal.frame

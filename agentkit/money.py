@@ -6,7 +6,6 @@ written.  Otherwise the harness's list price for that plan in that currency appl
 import contextlib
 import decimal
 import math
-import os
 import re
 import sqlite3
 
@@ -115,46 +114,44 @@ def _price(value):
 
 
 _READ = object()
-_BEFORE = {}    # (provider, account) -> (plan, history stamp, plan before or None)
+_BEFORE = {}    # (provider, account) -> ((db path, plan, reading snapshot), plan before or None)
 
 
-def _mark(path, header=False):
-    """Stats and SQLite change counter of `path`, or None if unreadable."""
-    try:
-        st = os.stat(path)
-        change = None
-        if header and st.st_size >= 28:
-            with open(path, "rb") as handle:
-                handle.seek(24)
-                change = handle.read(4)
-        return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, change
-    except OSError:
+def _reading_key(reading):
+    """Snapshot of one login's reading; draws over an unchanged reading reuse history."""
+    if not isinstance(reading, dict):
         return None
+    meters = tuple((m.get("name"), m.get("scope"), m.get("used"), m.get("resets_at"),
+                    m.get("measured_at")) for m in (reading.get("meters") or ()) if isinstance(m, dict))
+    return (*(reading.get(k) for k in ("fetched_at", "measured_at", "probed_at", "plan_at", "plan")),
+            meters)
 
 
-def plan_before(cfg, provider, account=None, plan=_READ):
+def plan_before(cfg, provider, account=None, plan=_READ, reading=_READ):
     """Plan `provider`'s `account` was on before `plan` (`usage.plan` when omitted), while `plan`
     is known and `price` is None in `cfg`'s currency (0 is priced); else None."""
     if plan is _READ:
         from . import usage
-        plan = usage.plan(provider, account)
+        if reading is _READ:
+            reading = usage.account_reading(usage._cached_provider(provider), account)
+        plan = usage.plan_on(reading, *logins.since(provider, account)[1:])
     if not isinstance(plan, str) or not plan or price(cfg, provider, plan, currency(cfg)) is not None:
         return None
-    account, db = account or config.DEFAULT_ACCOUNT, str(history.path())
-    with contextlib.suppress(RuntimeError):
-        db = os.path.realpath(db)
-    stamp = db, _mark(db, True), _mark(f"{db}-wal")
+    if reading is _READ:
+        from . import usage
+        reading = usage.account_reading(usage._cached_provider(provider), account)
+    account = account or config.DEFAULT_ACCOUNT
+    key = str(history.path()), plan, _reading_key(reading)
     cached = _BEFORE.get((provider, account))
-    if cached is not None and cached[:2] == (plan, stamp):
-        return cached[2]
+    if cached is not None and cached[0] == key:
+        return cached[1]
     before = None
-    if stamp[1] is not None:
-        with contextlib.suppress(OSError, sqlite3.Error), \
-                contextlib.closing(history._connect(readonly=True)) as conn:
-            row = conn.execute(
-                "SELECT plan FROM meter_readings WHERE provider = ? AND account = ? "
-                "AND plan IS NOT NULL AND plan != '' AND plan != ? ORDER BY at DESC LIMIT 1",
-                (provider, account, plan)).fetchone()
-            before = row[0] if row and isinstance(row[0], str) and row[0] else None
-    _BEFORE[provider, account] = (plan, stamp, before)
+    with contextlib.suppress(OSError, sqlite3.Error), \
+            contextlib.closing(history._connect(readonly=True)) as conn:
+        row = conn.execute(
+            "SELECT plan FROM meter_readings WHERE provider = ? AND account = ? "
+            "AND plan IS NOT NULL AND plan != '' AND plan != ? ORDER BY at DESC LIMIT 1",
+            (provider, account, plan)).fetchone()
+        before = row[0] if row and isinstance(row[0], str) and row[0] else None
+    _BEFORE[provider, account] = key, before
     return before

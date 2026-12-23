@@ -3822,7 +3822,8 @@ def usage_lines(cfg, width, lit=None, rows=None, ending=None, columns=None, cell
         cells = []
         for number, (_, label, left, said) in enumerate(found[start:start + columns], start + 1):
             ends, _, plan = ending[number - 1]
-            warn = ends or money.plan_before(cfg, rows[number - 1][0], rows[number - 1][3], plan)
+            warn = ends or (plan and number <= len(rows) and money.plan_before(
+                cfg, rows[number - 1][0], rows[number - 1][3], plan, rows[number - 1][2]))
             shown = terminal.cut(terminal.plain(label), label_room)
             text = shown + " " * (label_room - terminal.cells(shown) + 2)
             if not barred(left, said):  # no meter: `empty until`, or why there is none, or credits
@@ -3936,7 +3937,7 @@ def usage_detail(cfg, number, width=None, now=None, rows=None, ending=None):
     # this line is written as kept, and what the screen's stream cannot write would end the menu
     email = email if email and _writes(email) else None
     login = when and ending_note(email, when)
-    before = money.plan_before(cfg, name, account, plan)
+    before = money.plan_before(cfg, name, account, plan, prov)
     priced = before and price_note(cfg, name, before, plan)
     priced = priced if priced and _writes(priced) else None
     # each note styled as it is made: an email is any text, so no note is known by its words
@@ -6493,7 +6494,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 body.append(shown)
             # its acts, email and plan from the one read of the logins its meter was drawn by
             ends, email, raw_plan = ending[number - 1]
-            was_plan = money.plan_before(cfg, name, sub[3], raw_plan)
+            was_plan = money.plan_before(cfg, name, sub[3], raw_plan, prov)
 
             def on_spent(login=subscription(sub)):
                 clock.touch(("spent", login))
