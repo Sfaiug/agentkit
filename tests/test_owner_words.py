@@ -131,7 +131,8 @@ class OwnerWords(unittest.TestCase):
         composer = [text if kwargs.get("pending") else ""]
 
         def keys(*args, **_kw):
-            composer[0] = args[-1] if "-l" in args else ""
+            if args[0] == "send-keys":
+                composer[0] = args[-1] if "-l" in args else ""
             return 0, ""
         prompt = (REPO / "tests/fixtures/claude-prompt-pane.txt").read_text(encoding="utf-8")
         with patch.object(orch, "tmux_out", side_effect=keys), \
