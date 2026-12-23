@@ -140,10 +140,6 @@ def _check_efforts(cfg, name, levels, prior, path):
                                    f"expected one of {', '.join(allowed)}")
 
 
-def has_choices(record):
-    return any(_table(record, role) for role in config.ROLE_EFFORTS)
-
-
 def _bindings(cfg):
     """Keep unresolved names so an unchanged broken entry is distinct from an addition."""
     if not all(isinstance(cfg.get(key), dict) for key in ("models", "providers")):
