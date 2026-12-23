@@ -5,6 +5,7 @@ from contextlib import suppress
 import ctypes
 import os
 from pathlib import Path
+import re
 import select
 import signal
 import subprocess
@@ -15,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import cleanup_children, config, plan
+from agentkit import config, plan
 
 
 def subreaper():
@@ -117,8 +118,8 @@ class PlanCheckSpawn(unittest.TestCase):
                         while adopted := children() - existing:
                             for child in adopted:
                                 # /proc may show an outer PID namespace.
-                                status = cleanup_children.status(Path("/proc") / child)
-                                pid = int(status[b"NSpid"].split()[-1])
+                                status = Path("/proc", child, "status").read_bytes()
+                                pid = int(re.search(rb"(?m)^NSpid:.*\t(\d+)$", status)[1])
                                 os.kill(pid, signal.SIGKILL)
                                 os.waitpid(pid, 0)
                         raise

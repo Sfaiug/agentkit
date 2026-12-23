@@ -16,8 +16,8 @@ effort = "low"
 [instructions]
 unswitched = ["~/.gemini/GEMINI.md", "~/.gemini/AGENTS.md",
               "~/.gemini/config/GEMINI.md", "~/.gemini/config/AGENTS.md", "~/.gemini/config/rules"]
-# nor for the workspace's, so it never reviews; .agents holds hooks and agents beside its rules,
-# as adapters/antigravity.sh gives a seat its own there
+# nor for the workspace's, so a reviewer gets them as the base has them; .agents holds hooks and
+# agents beside its rules, as adapters/antigravity.sh gives a seat its own there
 workspace = ["AGENTS.md", "GEMINI.md", ".agents", ".agent"]
 
 [launch]

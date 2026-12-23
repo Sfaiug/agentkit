@@ -100,7 +100,7 @@ class OwnLineGetsItsEnter(Sandbox):
         self.tick()
         self.assertEqual(self.keys, ["Enter"])
         self.assertEqual(self.pane, self.base)
-        self.assertEqual(watch.seat_read(SEAT), before)
+        self.assertEqual(watch.seat_read(SEAT), {**before, "entered_at": watch.time.time()})
         self.assertFalse(config.seat_file("input", SEAT).exists())
         self.tick()
         self.assertEqual(self.keys, ["Enter"])

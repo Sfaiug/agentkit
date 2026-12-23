@@ -1,4 +1,5 @@
-"""Role refusals name the stuck model and exact reason, fit 40x12 phones, and refuse adding barred reviewers. Offline."""
+"""Role refusals name the stuck model and exact reason, fit 40x12 phones, and refuse adding
+reviewers whose manifest has a malformed workspace entry, and no others. Offline."""
 
 import copy
 from pathlib import Path
@@ -16,7 +17,7 @@ def make_cfg(extra_barred=0, long_names=False):
     manifests = {
         "anvil": {"name": "Anvil Studio", "instructions": {}},
         "beacon": {"name": ("Beacon " + "Extremely Long Harness " * 3).strip() if long_names else "Beacon CLI",
-                   "instructions": {"workspace": ["AGENTS.md"]}},
+                   "instructions": {"workspace": "AGENTS.md"}},
         "cobalt": {"name": "Cobalt Runner", "instructions": {}},
     }
     models = {
@@ -28,7 +29,7 @@ def make_cfg(extra_barred=0, long_names=False):
     for idx in range(extra_barred):
         h = f"barred{idx}"
         manifests[h] = {"name": f"Barred Harness {idx} {'Long ' * (6 if long_names else 0)}".strip(),
-                        "instructions": {"workspace": ["AGENTS.md"]}}
+                        "instructions": {"workspace": "AGENTS.md"}}
         models[f"rev{idx}"] = {"harness": h, "provider": f"prov{idx}", "model": f"m-{idx}", "label": f"Model {idx}", "effort": "high"}
     return {
         "defaults": {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["alpha"]},
@@ -52,24 +53,18 @@ class RoleRefusalSaysWhy(Sandbox):
 
     def test_adding_barred_reviewer_refused_and_removing_legacy_allowed(self):
         selected = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["alpha"]}
-        expected = "Beta Two cannot review: Beacon CLI loads branch rules"
-        kept, note = orch.role_mark(self.cfg, selected, "beta", 2, {})
-        self.assertIsInstance(note, orch.RoleRefusal)
-        self.assertEqual((kept, note), (selected, expected))
+        expected = "Beta Two cannot review: Beacon CLI's manifest has a malformed workspace entry"
         legacy = {**selected, "reviewers": ["alpha", "beta"]}
         with self._broken_beacon():
             after, note = orch.role_mark(self.cfg, legacy, "beta", 2, {})
         self.assertEqual((note, after["reviewers"]), ("", ["alpha"]))
-        defaults = copy.deepcopy(selected)
-        note = menu.continue_mark(self.cfg, None, defaults, "beta", 2, {})
-        self.assertIsInstance(note, orch.RoleRefusal)
-        self.assertEqual(note, expected)
-        self.assertNotIn("continue_with", defaults)
         config.save_session(self.cfg, "fix-api", "alpha", ["alpha"], {"reviewers": ["alpha"]})
-        seat_sel = copy.deepcopy(selected)
-        note = menu.continue_mark(self.cfg, "fix-api", seat_sel, "beta", 2, {})
-        self.assertIsInstance(note, orch.RoleRefusal)
-        self.assertEqual(note, expected)
+        for session in (None, "fix-api"):
+            seat_sel = copy.deepcopy(selected)
+            note = menu.continue_mark(self.cfg, session, seat_sel, "beta", 2, {})
+            self.assertIsInstance(note, orch.RoleRefusal)
+            self.assertEqual(note, expected)
+            self.assertNotIn("continue_with", seat_sel)
         self.assertNotIn("continue_with", config.load_session(self.cfg, "fix-api"))
         config.update_session("fix-api", continue_with={"reviewers": ["beta"]})
         seat_sel["continue_with"] = {"reviewers": ["beta"]}
@@ -82,8 +77,8 @@ class RoleRefusalSaysWhy(Sandbox):
         with patch.object(config, "manifest", side_effect=lambda h, *a, **kw: manifests.get(h, {})):
             selected = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["beta", "rev0"]}
             after, note = orch.role_mark(cfg, selected, "beta", 2, {})
-            self.assertEqual((note, after["reviewers"]), ("", ["rev0"]))
-            self.assertEqual(selected["reviewers"], ["beta", "rev0"])
+            self.assertEqual((note, after["reviewers"], selected["reviewers"]),
+                             ("", ["rev0"], ["beta", "rev0"]))
             cleared, note = orch.role_mark(cfg, after, "rev0", 2, {})
             self.assertEqual((note, cleared["reviewers"]), ("", []))
             # Legacy record without explicit reviewers copies workers before clearing a barred mark.
@@ -95,7 +90,7 @@ class RoleRefusalSaysWhy(Sandbox):
             mixed = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["alpha", "beta"]}
             kept, note = orch.role_mark(cfg, mixed, "alpha", 2, {})
             self.assertEqual(kept, mixed)
-            self.assertEqual(note, "Beta Two cannot review: Beacon CLI loads branch rules")
+            self.assertEqual(note, "Beta Two cannot review: Beacon CLI's manifest has a malformed workspace entry")
             # A remaining model removed from config still refuses clearing a barred mark.
             stale = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["beta", "ghost"]}
             kept, note = orch.role_mark(cfg, stale, "beta", 2, {})
@@ -109,18 +104,13 @@ class RoleRefusalSaysWhy(Sandbox):
             self.assertEqual((note, after["reviewers"]), ("", ["gamma"]))
             kept, note = orch.role_mark(cfg, unready_pair, "gamma", 2, down)
             self.assertEqual(kept, unready_pair)
-            self.assertEqual(note, "Beta Two cannot review: Beacon CLI loads branch rules")
+            self.assertEqual(note, "Beta Two cannot review: Beacon CLI's manifest has a malformed workspace entry")
             # A stale shown mark whose saved record has implicit reviewers never binds an explicit list.
             implicit_saved = {"orchestrator": "alpha", "workers": ["rev0"]}
             kept, note = orch.role_mark(cfg, implicit_saved, "beta", 2, {}, shown=selected)
             self.assertEqual(kept, implicit_saved)
             self.assertNotIn("reviewers", kept)
-            self.assertEqual(note, "Model 0 cannot review: Barred Harness 0 loads branch rules")
-        # A malformed workspace entry bars its model too, so its mark clears the same way.
-        bad_removed = {**manifests, "beacon": {"name": "Beacon CLI", "instructions": {"workspace": 17}}}
-        with patch.object(config, "manifest", side_effect=lambda h, *a, **kw: bad_removed.get(h, {})):
-            after, note = orch.role_mark(cfg, selected, "beta", 2, {})
-            self.assertEqual((note, after["reviewers"]), ("", ["rev0"]))
+            self.assertEqual(note, "Model 0 cannot review: Barred Harness 0's manifest has a malformed workspace entry")
         # A manifest validation error on the remaining reviewer is never suppressed by clearing a barred mark.
         def bad_remaining(h, *a, **kw):
             if h == "barred0":
@@ -131,8 +121,12 @@ class RoleRefusalSaysWhy(Sandbox):
             self.assertEqual(kept, selected)
             self.assertEqual(note, "barred0.toml: bad syntax")
 
-    def test_malformed_workspace_entry_bars_review_and_says_so(self):
+    def test_only_a_malformed_workspace_entry_bars_review_and_says_so(self):
         good = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["alpha"]}
+        self.manifests["beacon"]["instructions"] = {"workspace": ["AGENTS.md"]}
+        after, note = orch.role_mark(self.cfg, good, "beta", 2, {})
+        self.assertEqual((note, after["reviewers"]), ("", ["alpha", "beta"]))
+        self.assertEqual(orch.role_refusal(self.cfg, {**good, "reviewers": ["beta"]}, {}), "")
         expected = "Beta Two cannot review: Beacon CLI's manifest has a malformed workspace entry"
         for bad in ({"workspace": True}, {"workspace": False}, {"workspace": "AGENTS.md"},
                     {"workspace": ["AGENTS.md", 17]}, {"workspace": [""]}, True):
@@ -163,9 +157,6 @@ class RoleRefusalSaysWhy(Sandbox):
         down.harnesses = {"anvil": "anvil is not installed"}
         self.assertEqual(orch.role_refusal(self.cfg, {"orchestrator": "alpha", "workers": [], "reviewers": ["alpha"]}, down),
                          "Alpha One cannot review: Anvil Studio is not installed")
-        note = orch.role_refusal(self.cfg, {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["beta"]}, {})
-        self.assertEqual(note, "Beta Two cannot review: Beacon CLI loads branch rules")
-        self.assertNotEqual(note, "no allowed executor/reviewer pair")
         cfg = copy.deepcopy(self.cfg)
         cfg["models"][""] = {"harness": "anvil", "provider": "acme", "model": "acme-empty-1", "label": "Empty One", "effort": "high"}
         self.assertEqual(orch.role_refusal(cfg, {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": [""]}, {}),
@@ -174,14 +165,14 @@ class RoleRefusalSaysWhy(Sandbox):
                 "selected": {"workers": ["alpha"], "reviewers": ["beta"]}, "providers": {}}
         for after in (lambda *a: None, lambda *a: (_ for _ in ()).throw(config.Error("bad")),
                       lambda *a: (_ for _ in ()).throw(TypeError("bad"))):
-            yes = lambda *a: "loads branch rules"
+            yes = lambda *a: "malformed"
             calls = iter([yes, yes, after])
             with patch.object(staffing, "barred_reviewer", side_effect=lambda *a: next(calls, after)(*a)):
                 note = menu.born_refusal(born)
             self.assertEqual(note, "marked models cannot run here")
             self.assertNotIn("beta", note)
 
-    def test_phone_40x12_c_and_n_fit_with_branch_rules_visible(self):
+    def test_phone_40x12_c_and_n_fit_with_the_reason_visible(self):
         for extra in (0, 6, 13):
             cfg, manifests = make_cfg(extra_barred=extra, long_names=True)
             barred = ["beta", *(f"rev{i}" for i in range(extra))]
@@ -209,7 +200,7 @@ class RoleRefusalSaysWhy(Sandbox):
                 for lines, cap in ((shown[0], 12), (shown[-1], 11)):
                     self.assertLessEqual(len(lines), cap, (extra, lines))
                     self.assertTrue(all(terminal.cells(line) <= 40 for line in lines), lines)
-                    self.assertIn("branch rules", " ".join(terminal.plain(line) for line in lines))
+                    self.assertIn("malformed", " ".join(terminal.plain(line) for line in lines))
 
 
 if __name__ == "__main__":

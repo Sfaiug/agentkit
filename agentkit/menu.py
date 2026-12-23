@@ -1547,17 +1547,22 @@ def running_for(runs, main, room=None):
 
 def seat_crew(cfg, selection):
     """(who builds, who reviews) a seat's work, from its saved selection: its workers; its
-    reviewers, else its workers, each named at the effort it runs that role at
-    (`config.model_at`).  A seat whose orchestrator builds alone names no builder, and nothing
+    reviewers, else its workers, each named at the efforts ticked for it there, one of which
+    a run draws, weakest first, else at the one it runs that role at (`config.model_at`).
+    A seat whose orchestrator builds alone names no builder, and nothing
     says so: no `build` is the seat itself building (the owner's word of 21 Oct 2026).  No
     selection: nobody.  The menu row and the seat's own bar both read this, as they read
     `seat_tasks`."""
     if not selection:
         return [], []
     workers = list(selection.get("workers") or [])
-    return ([config.model_at(cfg, selection, model, "executor") for model in workers],
-            [config.model_at(cfg, selection, model, "reviewer")
-             for model in selection.get("reviewers", workers)])
+
+    def named(role, models):
+        ticked = role_choices.ticks(selection, role)
+        return [config.model_said(cfg, model, " + ".join(
+                    session_rosters.sorted_efforts(ticked[model]))) if model in ticked
+                else config.model_at(cfg, selection, model, role) for model in models]
+    return named("executor", workers), named("reviewer", selection.get("reviewers", workers))
 
 
 def crew(info, tmux=False, room=None):
@@ -4166,32 +4171,38 @@ def model_heading(harness):
 
 
 def efforts_saved(cfg, name, selected, steps):
-    """Seat `name`'s efforts with each (model, key, effort) of `steps` set (_set_effort), saved
+    """Seat `name`'s efforts with each (model, key, effort) of `steps` set (_stepped), saved
     to its record at once and into `selected`, the model entries left alone.  Each is set on the
-    record as it stands, under its lock (config.change_efforts), so a key saved since is kept;
+    record as it stands, under its lock (config.change_session), so a key saved since is kept;
     a model it holds none for starts from its entry's.  What to say under the rows, or ""."""
     try:
         seat = config.resolve_session(name)     # a screen open across a rename has the old name
-        saved = config.change_efforts(seat, lambda record: _stepped(cfg, record, steps))
+        saved = config.change_session(seat, lambda record, _now: _stepped(cfg, record, steps))
     except (config.Error, OSError) as exc:
         return f"session: {exc}"
     if saved is None:
         return f"session: {name} has no saved models"
     handback.redress_seat(seat)   # its bar redrawn, as roles_saved redraws it
-    if selected is not None:      # a record that will not read is written all the same
-        selected["efforts"] = saved["efforts"]
+    if selected is not None:
+        seat_read(cfg, seat, selected)
     return ""
 
 
 def _stepped(cfg, record, steps):
-    """Seat `record`'s efforts with each (model, key, effort) of `steps` set (_set_effort), the
+    """`record` with each (model, key, effort) of `steps` set: the one effort it ticks the model at
+    in that role (role_choices.lone) moved there, else its own set (_set_effort), the
     rest kept on an effort's own (orchestrating_at); one holding none starts from its entry's."""
-    efforts = dict(record.get("efforts") or {})
+    efforts, field = dict(record.get("efforts") or {}), role_choices.FIELD
     for model, key, effort in steps:
+        role = next(role for role, own in config.ROLE_EFFORTS.items() if own == key)
+        if role_choices.lone(cfg, record, role, model) is not None:
+            ticks = {**record[field][role], model: [effort]}
+            record = {**record, field: {**record[field], role: ticks}}
+            continue
         efforts[model] = dict(efforts.get(model) or config.efforts_of(cfg["models"][model]))
         _set_effort(efforts[model], key, effort,
                     config.ROLE_EFFORTS.values() if key == "effort" else ())
-    return efforts
+    return {**record, "efforts": efforts} if efforts else record
 
 
 def roles_saved(cfg, name, selected, change):
@@ -4926,9 +4937,6 @@ def _write_config(cfg, table, before, defaults=None):
                 table.update(before)
                 raise Changed
             config.save(cfg, defaults)
-            if defaults is None and role_choices.FIELD in cfg.get("defaults", {}):
-                # the save drops a removed model's choices when another takes its name
-                cfg["defaults"] = config.load()["defaults"]
             if _held[0] is not None:
                 _held = cfg, config_mark()
     except (config.Error, OSError) as exc:
@@ -4947,7 +4955,7 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
     entry; one set to an effort it does not take lands on its first, and a worker's stepped
     onto the effort itself is unset again (_follows), while the effort's own step moves no other
     key; `hold`'s keys stay at the efforts they stand at, one that followed the effort keeping
-    it.  Where new seats' `defaults` tick `name` at one effort in `role`, that tick steps in its
+    it.  Where the seat, or new seats' `defaults`, tick it at one effort there, that steps in its
     place.  The efforts are read now (efforts_now).  What to say under the matrix, or ""."""
     if seat and seat[0] is None:    # no record to hold a step over (for_selected)
         return "session: the seat's record will not read"
@@ -4956,11 +4964,10 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
         levels = efforts_now(cfg, name)
     except config.Error as exc:
         return f"config: {exc}"
-    shown = config.at_efforts(cfg, held_over(cfg, *seat))["models"][name] if seat else entry
-    table = (defaults or {}).get(role_choices.FIELD, {})
-    ticks = table.get(role, {}) if name in role_choices.marked(cfg, defaults, role) else {}
-    lone = len(ticks.get(name, ())) == 1
-    current = ticks[name][0] if lone else shown.get(key, shown.get("effort"))
+    record = held_over(cfg, *seat) if seat else defaults
+    shown = config.at_efforts(cfg, record)["models"][name] if seat else entry
+    lone = role_choices.lone(cfg, record, role, name)
+    current = shown.get(key, shown.get("effort")) if lone is None else lone
     if to is None:
         at = levels.index(current) + step if current in levels else 0
         at = at % len(levels) if wrap else at
@@ -4973,8 +4980,8 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
         if to != was:       # back where it began: the record's again, whatever it holds
             held[name, key] = was, to
         return ""
-    if lone:
-        changed = {**defaults, role_choices.FIELD: {**table, role: {**ticks, name: [to]}}}
+    if lone is not None:
+        changed = _stepped(cfg, defaults, [(name, key, to)])
         return defaults_saved(cfg, defaults, changed, copy.deepcopy(cfg))
     before = dict(entry)
     _set_effort(entry, key, to, hold)
@@ -5000,7 +5007,7 @@ def held_over(cfg, record, held):
     """Seat `record` as its page draws it, `held`, {(model, key): (the record's effort when that
     cell was first stepped, the one held)}, over it (_stepped)."""
     steps = _held_steps(cfg, held)
-    return {**record, "efforts": _stepped(cfg, record, steps)} if steps else record
+    return _stepped(cfg, record, steps) if steps else record
 
 
 def _held_steps(cfg, held):
@@ -5936,9 +5943,11 @@ def config_add(cfg, keyboard, through):
             if taken:
                 note = f"{', '.join(taken)} runs {model['id']} at {effort} already"
                 continue
-            name, before = config.short_name(cfg, model["label"]), copy.deepcopy(cfg)
-            cfg["models"][name] = entry = config.model_entry(
+            before = copy.deepcopy(cfg)
+            entry = config.model_entry(
                 harness, model["id"], model["label"], effort=effort, provider=provider)
+            name = config.short_name(cfg, model["label"], entry)
+            cfg["models"][name] = entry
             config.take_in(cfg, entry, next(row for row in listed if row[0] == provider))
             note = _saved(cfg, cfg, before)
             if not note:
@@ -6253,10 +6262,14 @@ def config_add_provider(cfg, keyboard):
         return (f"no model to offer for {picked}; {picked} is not added" if seen
                 else f"the {harness} catalog names no model; {picked} is not added")
     model, before = models[0], copy.deepcopy(cfg)
-    cfg["providers"][name] = table
-    cfg["models"][first] = config.model_entry(
+    entry = config.model_entry(
         harness, model["id"], model["label"],
         effort=_nearest(shipped["models"][first].get("effort"), model["efforts"]), provider=name)
+    added = config.short_name(cfg, first, entry)
+    if table.get("usage_model") == first:
+        table["usage_model"] = added
+    cfg["providers"][name] = table
+    cfg["models"][added] = entry
     return _saved(cfg, cfg, before)
 
 
@@ -7098,15 +7111,21 @@ def models_page(cfg, keyboard):
                 ran[harness][model["id"]] = model["label"]
             return _saved(cfg, cfg, before)
         first = next((cfg["models"][name] for name in on(harness)), {})
-        # never a name one taken out here comes back under
-        taken = {"models": [*cfg["models"], *(name for kept in gone.values() for name, _ in kept)]}
-        entries = gone.get(key) or [(config.short_name(taken, model["label"]), config.model_entry(
-            harness, model["id"], model["label"],
-            effort=_nearest(first.get("effort", "high"), model["efforts"]),
-            provider=row[0] if row else first.get("provider", runs[harness])))]
-        if row and key not in gone:
-            config.take_in(cfg, entries[0][1], row)
-            tables.setdefault(row[0], copy.deepcopy(cfg["providers"][row[0]]))
+        if key in gone:
+            entries = gone[key]
+        else:
+            effort = _nearest(first.get("effort", "high"), model["efforts"])
+            providers = ([row[0]] if row else
+                         config.remembered_providers(cfg, harness, model["id"])
+                         or [first.get("provider", runs[harness])])
+            entries = []
+            for provider in providers:
+                entry = config.model_entry(harness, model["id"], model["label"],
+                                           effort=effort, provider=provider)
+                entries.append((config.short_name(cfg, model["label"], entry), entry))
+                if row:
+                    config.take_in(cfg, entry, row)
+                    tables.setdefault(row[0], copy.deepcopy(cfg["providers"][row[0]]))
         for name, entry in entries:
             cfg["models"][name] = entry
             cfg["providers"].setdefault(entry["provider"], copy.deepcopy(tables[entry["provider"]]))

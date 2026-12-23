@@ -6,6 +6,7 @@ intent from prose or counts a tool result as the assistant speaking.
 """
 
 import re
+from contextlib import suppress
 
 
 def pending(name):
@@ -16,18 +17,60 @@ def pending(name):
     return list(dict.fromkeys([*standing, *(q["text"] for q in kept)]))
 
 
-def unskipped(name, kept):
-    """Those of `kept` (`watch.questions_kept`) whose native ids the seat's launch has not
-    recorded skipped: the owner dismissed those."""
+def own(items):
+    """Those of `items` the seat itself asks: how a stuck seat goes on (`turn_end.STUCK`) is ak's
+    question."""
+    from . import turn_end
+    return [q for q in items if not q.startswith(turn_end.STUCK)]
+
+
+def stuck(name):
+    """Whether ak asks that seat's owner how it goes on: a move to another model answers it."""
+    items = pending(name)
+    return own(items) != items
+
+
+def unstuck(name):
+    """That seat goes on: ak no longer asks how, and every other question stands."""
+    from . import notify, turn_end
+    notify.clear(name, prefix=turn_end.STUCK)
+
+
+def dismissed(name, kept):
+    """The native ids of `kept` (`watch.questions_kept`) the seat's launch has recorded
+    skipped: the owner dismissed those."""
     if not kept:
-        return []
+        return set()
     from . import config, look, watch
     from .harness import _plugins
     with look.aside():      # the launch on the disk now, never a pass's earlier read of the record
         record = config.session_record(name)
     unasked = watch._kept(kept)
-    skipped = {qid for plugin in _plugins("skipped") for qid in plugin.skipped(record, unasked)}
+    return {qid for plugin in _plugins("skipped") for qid in plugin.skipped(record, unasked)}
+
+
+def unskipped(name, kept, skipped=None):
+    """Those of `kept` the owner has not dismissed: `skipped`, or as the launch says now."""
+    skipped = dismissed(name, kept) if skipped is None else skipped
     return [q for q in kept if not (isinstance(q.get("id"), str) and q["id"] in skipped)]
+
+
+def moved(name, skipped, kept):
+    """A move restarted that seat, and the caller holds its notice lock: what its owner has yet
+    to answer stays, standing or kept back for a turn's end, but those `skipped`, `dismissed` as
+    read before the launch that recorded it was replaced.  Unless its conversation goes on
+    (`kept`), the watcher's own alert goes."""
+    from . import config, notify, watch
+    if not kept:
+        notice = notify.last(name)
+        if notice and not watch.owner_question(notice):
+            notify.clear(name, notice=notice["text"])
+    with suppress(OSError, config.Error), watch.seat_lock(name):
+        data = watch.seat_read(name)
+        unasked = watch.questions_kept(data.get("unasked"))
+        left = unskipped(name, unasked, skipped)
+        if left != unasked:
+            watch._seat_put(name, data, {"unasked": watch._kept(left)})
 
 
 def words(text):

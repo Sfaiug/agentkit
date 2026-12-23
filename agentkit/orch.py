@@ -5164,19 +5164,14 @@ class RoleRefusal(str):
 
 def role_note(cfg, stuck, providers):
     """Concise display-name refusal for `stuck` `[(model, "build"|"review")]`, or ""."""
-    active, barred, reasons = [], [], []
+    active, reasons = [], []
     try:
         for name, role in stuck:
             entry = config.model(cfg, name)
             harness = entry["harness"]
             display = terminal.plain(config.harness_name(harness)) or terminal.plain(harness)
             if role == "review" and staffing.barred_reviewer(cfg, name):
-                if config.workspace_rules(harness) is None:
-                    reason = ("harness", display, "'s manifest has a malformed workspace entry")
-                else:
-                    if display not in barred:
-                        barred.append(display)
-                    reason = ("barred",)
+                reason = ("harness", display, "'s manifest has a malformed workspace entry")
             elif role == "review" and not staffing.known(cfg, name):
                 reason = ("text", "its config.toml key is empty")
             elif (unready := usage.unready(cfg, name, providers)):
@@ -5203,11 +5198,7 @@ def role_note(cfg, stuck, providers):
         trim = lambda text: terminal.cut(text, cap) if cap is not None else text
         whys = []
         for reason in reasons:
-            if reason[0] == "barred":
-                first = trim(barred[0])
-                whys.append(f"{first} loads branch rules" if len(barred) == 1
-                            else f"{first} and {len(barred) - 1} more load branch rules")
-            elif reason[0] == "harness":
+            if reason[0] == "harness":
                 whys.append(f"{trim(reason[1])}{reason[2]}")
             else:
                 whys.append(reason[1])
@@ -5351,7 +5342,7 @@ def handover(name, record, old_model, plugin, owned, said, calls, resumes=None):
             stood = ""
     except Exception:       # whatever its reader raises, the move hands on the rest
         stood = ""
-    from . import done_check, harness, notify, watch
+    from . import done_check, harness, notify, questions, watch
 
     def conversations():
         seats = notify.conversations_of(name)
@@ -5432,8 +5423,7 @@ def handover(name, record, old_model, plugin, owned, said, calls, resumes=None):
         part("Open plan lines", lambda: plan.open_lines(name)),
         part("Runs not ended", lambda: [run_line(run) for run in transitions.seat_runs(name)]),
         part("Waiting on", lambda: [wait["on"] for wait in [watch.waiting_on(name)] if wait]),
-        part("Asked its owner, unanswered", lambda: [
-            notice["text"] for notice in [notify.last(name)] if watch.owner_question(notice)])))
+        part("Asked its owner, unanswered", lambda: questions.pending(name))))
     work = f"## Where its work stood in ak\n\n{work}" if work else ""
     if said is None:
         where = plugin.transcript(record, record.get("cwd"), owned) if plugin else None
@@ -5644,7 +5634,8 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
     """Move that seat to the record fields `chosen` name -- its orchestrator, and the account
     of another provider -- at `effort` where given, by owing its harness the lines
     `switch_lines` gives (`watch.owe_line`), a turn its usage cut off told to go on after them,
-    typed in behind it (`watch.move_behind`). Nothing restarts or cuts off a turn.
+    as is a seat moved to another model while ak asked how it goes on (`questions.stuck`), typed
+    in behind it (`watch.move_behind`). Nothing restarts or cuts off a turn.
     The record takes the move first, those fields and the effort, put back where it or the
     lines cannot be written, so a refused move is left to make again; where the harness refused
     a line, `watch.follow_model` puts it back from what that harness last recorded of its model
@@ -5652,7 +5643,7 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
     What to say under the rows, or ""; None
     where the seat, as it stands under its lock, must restart for the move, and what
     `refused` says as the record would take it (take_move) where it refuses it."""
-    from . import notify, watch   # here, not at the top: both import this module
+    from . import notify, questions, watch   # here, not at the top: these import this module
     # Until `watch.follow_model` puts it back, the record names the model its harness refused
     # (1 Dec 2026: "model not changed" on a spent login).  The owner, 8 Dec 2026, left it so
     # ("Drop both"): six designs putting the record back at once failed review, each on timing
@@ -5671,8 +5662,11 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
             if ("account" not in chosen and config.model(cfg, record["orchestrator"])["provider"]
                     != config.model(cfg, model)["provider"]):
                 return None
+            stuck = record["orchestrator"] != model and questions.stuck(name)
             if (watch.seat_read(name).get("usage_wait") or {}).get("continue"):
                 lines.append({"line": watch.ACCOUNT_LINE})
+            elif stuck:
+                lines.append({"line": watch.CONTINUE_LINE})
             taken = []
             try:
                 taken = take_move(cfg, name, model, effort, chosen, refused)
@@ -5686,6 +5680,8 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
                     effort_back(cfg, name, model, *taken)
                 config.update_session(name, **{key: record.get(key) for key in chosen})
                 raise
+            if stuck:
+                questions.unstuck(name)
     except Withdrawn as exc:
         return str(exc)
     except (config.Error, OSError) as exc:
@@ -5716,6 +5712,9 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     goes on the end of the file its rulebook ends naming (`handover`), before the launch
     writes it: nothing is typed for it.  A turn it was in is told to go on, and what its old
     harness ran in the background is named, the line the new one opens on (`watch.relaunched`).
+    What its owner has yet to answer stays on record, and between turns that line has the new
+    model put it in its chat (`questions.reminder`); moved while ak asked how it goes on, it is
+    told to go on.
     The record names the new model before the harness is up, so no redress draws the old
     one after it. Nothing on its screen refuses the move: the owner moving it knows what is
     there, and their unsent text goes on into the new composer (`watch.carry_draft`), or the
@@ -5806,7 +5805,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         return None
     if not config.lists(cfg, config.model(cfg, model)["provider"], record.get("account")):
         homed = {"home_account": account}
-    from . import notify
+    from . import notify, questions
     # the conversation it leaves stays the seat's, for its done check to read the owner's words
     # in (`notify.conversations_of`); a restart that fails puts every one of these back as the
     # move found them: a tick's move made while the owner was asked keeps its main (`back_to`)
@@ -5836,23 +5835,27 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         live = (watch.look_at(session, cfg=cfg, pane=pane, held=True)[1]
                 if pane and pane.strip() else {})
         waited = watch.seat_read(name).get("usage_wait")
+        # another model, or a new conversation at another effort, is told to go on where ak asked how
+        goes_on = not kept or old_model != model
+        # what its owner has yet to answer
+        asks = " ".join(questions.reminder(
+            name, "", questions.own(questions.pending(name))).split())
         # A pending line belongs to the conversation. Reading a handover between turns
         # leaves nothing for another conversation to continue.
         # The background work it names ended with its harness: no turn, and owed wherever it goes.
         pending, names, kinds = (watch.marked_line(name) or "").partition(
             watch.HELD_LINE.partition("{}")[0])
         pending = pending.rstrip()
-        cut = (pending and not pending.endswith(watch.REOPENED_READ)
-               or (waited or {}).get("continue")
+        cut = (pending and pending != asks and not pending.endswith(watch.REOPENED_READ)
+               or (waited or {}).get("continue") or goes_on and questions.stuck(name)
                or not still and watch._turn_in_flight(old_harness or new_harness, live)[0])
         if kept:
             line = pending or (watch.MIDTURN_LINE if cut else None)
         else:
             line = watch.MOVED_LINE if cut else None
         # The owner, 27 Oct 2026: background work is never lost silently (`watch.cut_off`). What
-        # its harness still runs ends here, so a move names it as a relaunch does, and goes on
-        work = [kind for kind in watch.holding(
-                    cfg, name, watch.hook_facts(name), old_harness, record) if kind != watch.WATCH]
+        # its harness still runs ends here: a move names it, a watch too, as a new login does
+        work = watch.holding(cfg, name, watch.hook_facts(name), old_harness, record)
         ended = " ".join(filter(None, (
             names + kinds, work and watch.HELD_LINE.format(", ".join(work)))))
         line = " ".join(filter(None, (line, ended))) or None
@@ -5880,6 +5883,9 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             given = "".join(parts or ())
             if given:
                 replace_file(handed, (before or b"") + given.encode())
+            # they stand on the old screen: between turns, it opens on putting them on its own
+            if asks and not (kept or cut):
+                line = " ".join(filter(None, (asks, line)))
             cwd = ran_in if ran_in.is_dir() else seat_cwd()
             at = time.time()
             held = config.at_efforts(cfg, record if effort is None   # at the seat's own efforts
@@ -5894,7 +5900,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                     above = (before or b"").count(b"\n")
                     opens_on = watch.REOPENED_LINE.format(
                         old_model, handed, above + 1, above + given.count("\n"),
-                        watch.REOPENED_CUT if line else watch.REOPENED_READ)
+                        watch.REOPENED_CUT if cut else watch.REOPENED_READ)
                     opens_on = " ".join(filter(None, (opens_on, ended)))
                     if line or not takes_line(new_harness):
                         line = opens_on
@@ -5914,11 +5920,15 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         if not still and pane != "" and not watch.carry_draft(
                 session, old_harness, pane, new_harness, cfg):
             unhanded(handed, before)
-            return f"{name} stays on {old_model}: the text in its input field could not be kept"
+            why = ("answer its question first" if live.get("state") == "asking"   # it hides the field
+                   else "the text in its input field could not be kept")
+            return f"{name} stays on {old_model}: {why}"
         # Under what every redress and look reads the record under, till the new harness is up: a
         # look before it would follow the old model's last answer back (watch.follow_model).
         with watch.announcing(name):
             found = config.session_records().get(name) or {}
+            skipped = questions.dismissed(
+                name, watch.questions_kept(watch.seat_read(name).get("unasked")))
             try:
                 taken[:] = take_move(cfg, name, model, effort, chosen)
             except OSError as exc:
@@ -5958,8 +5968,10 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                     ).encode("utf-8", "replace"))
         if line and not failed:
             watch.relaunched(name, new_harness, line, at, tick=True)
-        if not (kept or failed):    # the old conversation's notice, while the lock is the
-            notify.clear(name)      # switch's: past it the text's return may hold it a while
+        if not failed:      # while the lock is the switch's: past it the text's return may
+            questions.moved(name, skipped, bool(kept))      # hold it a while
+            if goes_on:
+                questions.unstuck(name)
     if failed:
         try:
             if session:
