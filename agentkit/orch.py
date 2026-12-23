@@ -5353,7 +5353,7 @@ def handover(name, record, old_model, plugin, owned, said, calls, resumes=None):
             stood = ""
     except Exception:       # whatever its reader raises, the move hands on the rest
         stood = ""
-    from . import done_check, harness, notify, watch
+    from . import done_check, harness, notify, questions, watch
 
     def conversations():
         seats = notify.conversations_of(name)
@@ -5434,8 +5434,7 @@ def handover(name, record, old_model, plugin, owned, said, calls, resumes=None):
         part("Open plan lines", lambda: plan.open_lines(name)),
         part("Runs not ended", lambda: [run_line(run) for run in transitions.seat_runs(name)]),
         part("Waiting on", lambda: [wait["on"] for wait in [watch.waiting_on(name)] if wait]),
-        part("Asked its owner, unanswered", lambda: [
-            notice["text"] for notice in [notify.last(name)] if watch.owner_question(notice)])))
+        part("Asked its owner, unanswered", lambda: questions.pending(name))))
     work = f"## Where its work stood in ak\n\n{work}" if work else ""
     if said is None:
         where = plugin.transcript(record, record.get("cwd"), owned) if plugin else None
@@ -5808,7 +5807,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         return None
     if not config.lists(cfg, config.model(cfg, model)["provider"], record.get("account")):
         homed = {"home_account": account}
-    from . import notify
+    from . import notify, questions
     # the conversation it leaves stays the seat's, for its done check to read the owner's words
     # in (`notify.conversations_of`); a restart that fails puts every one of these back as the
     # move found them: a tick's move made while the owner was asked keeps its main (`back_to`)
@@ -5838,13 +5837,14 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         live = (watch.look_at(session, cfg=cfg, pane=pane, held=True)[1]
                 if pane and pane.strip() else {})
         waited = watch.seat_read(name).get("usage_wait")
+        asks = " ".join(questions.reminder(name, "").split())   # what its owner has yet to answer
         # A pending line belongs to the conversation. Reading a handover between turns
         # leaves nothing for another conversation to continue.
         # The background work it names ended with its harness: no turn, and owed wherever it goes.
         pending, names, kinds = (watch.marked_line(name) or "").partition(
             watch.HELD_LINE.partition("{}")[0])
         pending = pending.rstrip()
-        cut = (pending and not pending.endswith(watch.REOPENED_READ)
+        cut = (pending and pending != asks and not pending.endswith(watch.REOPENED_READ)
                or (waited or {}).get("continue")
                or not still and watch._turn_in_flight(old_harness or new_harness, live)[0])
         if kept:
@@ -5852,9 +5852,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         else:
             line = watch.MOVED_LINE if cut else None
         # The owner, 27 Oct 2026: background work is never lost silently (`watch.cut_off`). What
-        # its harness still runs ends here, so a move names it as a relaunch does, and goes on
-        work = [kind for kind in watch.holding(
-                    cfg, name, watch.hook_facts(name), old_harness, record) if kind != watch.WATCH]
+        # its harness still runs ends here: a move names it, a watch too, as a new login does
+        work = watch.holding(cfg, name, watch.hook_facts(name), old_harness, record)
         ended = " ".join(filter(None, (
             names + kinds, work and watch.HELD_LINE.format(", ".join(work)))))
         line = " ".join(filter(None, (line, ended))) or None
@@ -5882,6 +5881,9 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             given = "".join(parts or ())
             if given:
                 replace_file(handed, (before or b"") + given.encode())
+            # they stand on the old screen: between turns, it opens on putting them on its own
+            if asks and not (kept or cut):
+                line = " ".join(filter(None, (asks, line)))
             cwd = ran_in if ran_in.is_dir() else seat_cwd()
             at = time.time()
             held = config.at_efforts(cfg, record if effort is None   # at the seat's own efforts
@@ -5896,7 +5898,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                     above = (before or b"").count(b"\n")
                     opens_on = watch.REOPENED_LINE.format(
                         old_model, handed, above + 1, above + given.count("\n"),
-                        watch.REOPENED_CUT if line else watch.REOPENED_READ)
+                        watch.REOPENED_CUT if cut else watch.REOPENED_READ)
                     opens_on = " ".join(filter(None, (opens_on, ended)))
                     if line or not takes_line(new_harness):
                         line = opens_on
@@ -5916,11 +5918,15 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         if not still and pane != "" and not watch.carry_draft(
                 session, old_harness, pane, new_harness, cfg):
             unhanded(handed, before)
-            return f"{name} stays on {old_model}: the text in its input field could not be kept"
+            why = ("answer its question first" if live.get("state") == "asking"   # it hides the field
+                   else "the text in its input field could not be kept")
+            return f"{name} stays on {old_model}: {why}"
         # Under what every redress and look reads the record under, till the new harness is up: a
         # look before it would follow the old model's last answer back (watch.follow_model).
         with watch.announcing(name):
             found = config.session_records().get(name) or {}
+            skipped = questions.dismissed(
+                name, watch.questions_kept(watch.seat_read(name).get("unasked")))
             try:
                 taken[:] = take_move(cfg, name, model, effort, chosen)
             except OSError as exc:
@@ -5960,8 +5966,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                     ).encode("utf-8", "replace"))
         if line and not failed:
             watch.relaunched(name, new_harness, line, at, tick=True)
-        if not (kept or failed):    # the old conversation's notice, while the lock is the
-            notify.clear(name)      # switch's: past it the text's return may hold it a while
+        if not (kept or failed):    # while the lock is the switch's: past it the text's
+            questions.moved(name, skipped)  # return may hold it a while
     if failed:
         try:
             if session:

@@ -375,6 +375,11 @@ class SeatMove(Sandbox):
         self.assertNotIn("\n", note)
         self.assertEqual((self.respawned, self.record()), ([], before))
 
+    def test_a_question_over_its_field_refuses_the_move_and_says_to_answer_it(self):
+        self.pane = capture("claude-question-pane.txt")
+        self.assertEqual(self.move("astra"), f"{SEAT} stays on opus: answer its question first")
+        self.assertEqual(self.respawned, [])
+
     def test_a_redress_while_the_new_harness_comes_up_draws_the_new_model(self):
         self.ended = True
         self.move("fable")

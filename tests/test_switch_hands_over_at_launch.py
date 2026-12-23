@@ -16,8 +16,8 @@ import unittest
 from unittest.mock import patch
 
 from test_seat_move_keeps_conversation import NOW, OWN, SEAT, SeatMove
-from agentkit import config, lifecycle, notify, orch, watch
-from agentkit.harness import Harness
+from agentkit import config, lifecycle, notify, orch, questions, watch
+from agentkit.harness import Harness, codex
 
 ASKED = {"who": "user", "text": "Make the endpoint answer 404 for a missing id"}
 ANSWERED = {"who": "model", "text": "Done: it answers 404, and its test passes."}
@@ -42,6 +42,11 @@ class HandsOver(SeatMove):
     def handover(self):
         return self.handed.read_text()
 
+    def mid_turn(self):
+        watch.seat_write(SEAT, state="at_prompt")
+        config.record_hook_fact(SEAT, {"session": SEAT, "event": "UserPromptSubmit",
+                                       "at": time.time(), "kind": "", "text": ""})
+
     def move_on(self, model):
         """A move off the Codex seat, on the thread its launch hook would have reported."""
         with patch.object(Harness, "conversation", new=lambda *_a: "thread-of-astra"):
@@ -58,18 +63,16 @@ class HandsOver(SeatMove):
         self.assertIsNone(watch.seat_read(SEAT).get("midturn"))
 
     def test_moved_mid_turn_it_opens_on_the_line_to_go_on_with_it(self):
-        watch.seat_write(SEAT, state="at_prompt")
-        config.record_hook_fact(SEAT, {"session": SEAT, "event": "UserPromptSubmit",
-                                       "at": time.time(), "kind": "", "text": ""})
+        self.mid_turn()
         self.move("astra")
         self.assertEqual({*self.lines}, {watch.MOVED_LINE})
 
     def test_moved_while_it_holds_background_work_it_opens_on_what_ended_with_it(self):
         shell, watching = {"type": "shell", "id": "b1"}, {"type": "monitor", "id": "m1"}
         held = watch.HELD_LINE.format("shell")
-        for tasks, prompted, line in (([shell, watching], False, held),
+        for tasks, prompted, line in (([shell], False, held),
                                       ([shell], True, f"{watch.MOVED_LINE} {held}"),
-                                      ([watching], False, None)):     # a watch alone is no work
+                                      ([watching], False, watch.HELD_LINE.format("monitor"))):
             with self.subTest(tasks=tasks, prompted=prompted), patch.object(
                     Harness, "calls", return_value=[("Bash", {"command": "make bench"})]):
                 config.save_session(self.cfg, SEAT, "opus", ["astra"], {
@@ -106,7 +109,51 @@ class HandsOver(SeatMove):
         with patch.object(Harness, "conversation", new=lambda *_a: "thread-of-astra"):
             self.assertEqual(orch.switch_orchestrator(self.cfg, SEAT, "opus", {}, resumes=True), "")
         self.assertTrue(self.lines[-1].endswith(
-            f"{watch.REOPENED_CUT} {watch.HELD_LINE.format('terminal')}"), self.lines[-1])
+            f"{watch.REOPENED_READ} {watch.HELD_LINE.format('terminal')}"), self.lines[-1])
+
+    def test_moved_with_a_question_its_owner_has_yet_to_answer_it_puts_it_in_its_own_chat(self):
+        question = "Should acme keep both schema versions?"
+        notify.record(SEAT, "needs", question)
+        self.assertEqual(self.move("astra"), "")
+        asks = self.lines[-1]
+        self.assertTrue(asks.startswith("Write these unanswered questions"))
+        self.assertIn(question, asks)
+        self.assertEqual(watch.marked_line(SEAT), asks)       # Codex takes no first prompt
+        self.assertEqual(self.move_on("fable"), "")           # moved on before the tick typed it
+        self.assertEqual(self.lines[-1], asks)                # no turn was cut
+        self.assertEqual(notify.last(SEAT)["text"], question)
+
+    def test_moved_with_a_question_kept_for_its_turn_s_end_it_keeps_it(self):
+        question = "Should acme keep both schema versions?"
+        for turn in ("in flight", "over, and its harness exited"):
+            with self.subTest(turn=turn):
+                watch.seat_write(SEAT, unasked=None)
+                watch.keep(SEAT, question)
+                notify.record(SEAT, "needs", "Its runs have stopped", watcher=True)
+                if turn == "in flight":
+                    self.mid_turn()
+                    self.assertEqual(self.move("astra"), "")
+                    self.assertEqual(self.lines[-1], watch.MOVED_LINE)
+                else:
+                    watch.turn_ended(SEAT)
+                    watch.seat_write(SEAT, midturn=None)
+                    self.seat["exited"] = True
+                    self.assertEqual(self.move_on("fable"), "")
+                    self.assertIn(question, self.lines[-1])
+                self.assertEqual(questions.pending(SEAT), [question])
+                self.assertIsNone(notify.last(SEAT))        # the watcher's own alert went
+                self.assertIn(f"Asked its owner, unanswered:\n{question}\n", self.handover())
+
+    def test_a_question_its_owner_dismissed_stays_dismissed_on_the_new_model(self):
+        self.move("astra")
+        record = config.session_record(SEAT)
+        config._write_json(codex.path_for(record),
+                           {**codex.read(record), "skipped_questions": ["dismissed"]})
+        self.mid_turn()
+        watch.keep(SEAT, "Rename the endpoint?", "dismissed")
+        watch.keep(SEAT, "Drop the old one?", "open")
+        self.assertEqual(self.move_on("fable"), "")
+        self.assertEqual(questions.pending(SEAT), ["Drop the old one?"])
 
     def test_moved_on_again_it_keeps_the_first_conversation_ahead_of_the_second(self):
         self.move("astra")
