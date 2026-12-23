@@ -564,6 +564,16 @@ class Live:
                 if info["name"] == name:
                     info.update(said)
 
+    def decide(self, name):
+        """Look at seat `name` alone, off the draw, and have the word that records read: a pass over
+        every seat takes seconds on a busy host, and one going may be past this one already."""
+        def run():
+            with suppress(StopIteration, config.Error, OSError, ValueError, TypeError, KeyError):
+                seat_row_state(self.cfg, next(seat for seat in self.last[0] if seat["name"] == name),
+                               records=self.read_from and self.read_from[1])
+            self.ask()
+        threading.Thread(target=run, daemon=True).start()
+
     def meet(self, look=False):
         """Start a pass over what the last read read with `look`, or for a seat it listed that no
         pass has looked at."""
@@ -2949,7 +2959,8 @@ def born(found):
     # installation at launch and staffing.pair_refusal explains why neither can review.
     defaults = cfg["defaults"]
     selected = {"orchestrator": default, "workers": list(defaults["workers"]),
-                "reviewers": list(role_choices.reviewers(defaults))}
+                "reviewers": list(role_choices.reviewers(defaults)),
+                **orch.drawn_effort(cfg, default)}
     taken = orch.taken_names(found)
     return {"cfg": cfg, "typed": "", "taken": taken,
             "name": orch.character_name(taken), "providers": providers, "selected": selected,
@@ -3391,7 +3402,7 @@ def in_hand(prov):
     """`1 reset in hand`, `2 resets in hand`: the usage-limit resets this subscription holds,
     for the owner to spend on `c` (config_spend_reset); "" with none, or none known.  Where its
     reading names their kinds it says them in its order: `1 weekly, 3 Fable resets in hand`."""
-    held = int(usage._number(prov.get("resets")) or 0)
+    held = int(usage.resets_held(prov, time.time()) or 0)
     kinds = ", ".join(f"{kind['left']:g} {kind['kind']}" for kind in prov.get("reset_kinds") or [])
     said = f"{kinds or held} reset{'' if held == 1 else 's'} in hand" if held > 0 else ""
     # its kinds are the reading's words: drawn as limit_notes draws them, by which it is found
@@ -4802,7 +4813,8 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                                   motion.toggled(text, width[number], kind, at == row, first)))
                 # a mark is its whole column, an effort its own text: only cells a press acts on
                 last = first - 1 + (width[number] if number < 3 else terminal.cells(text))
-                if cell_acts(cfg, selected, selected, name, number, levels=levels[name]):
+                if cell_acts(cfg, selected, selected, name, number, "space", levels[name],
+                             chosen[number % 3]):
                     cells.append((first, last, number))
                 if number >= 3 and moves is not None and len(levels[name]) > 1:
                     moves.append((len(lines) + len(parts), ("effort", name, number),
@@ -4843,6 +4855,15 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     if moves is not None:
         moves.extend((start + line, *move) for line, *move in marked)
     return [*lines, "", *body], places
+
+
+def cell_efforts(cfg, record, name, role, marks=None):
+    """The efforts `name`'s cell shows in `role` on `c`: those `marks` hold it at, the role's as
+    `record` has them unless given, else the one it would run at, `?` where that is no word."""
+    marks = role_choices.marked(cfg, record, role) if marks is None else marks
+    entry = config.at_efforts(cfg, record)["models"][name]
+    word = entry.get(config.ROLE_EFFORTS[role], entry.get("effort"))
+    return marks.get(name) or [word if isinstance(word, str) else "?"]
 
 
 def effort_levels(entry, cfg):
@@ -4914,7 +4935,7 @@ def _write_config(cfg, table, before, defaults=None):
 
 
 def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, seat=None,
-                  hold=()):
+                  hold=(), defaults=None):
     """`name`'s effort in `role` (config.role_effort: a worker's is the effort while its own
     key is unset) one step along that model's own efforts (config.efforts), never past either
     end unless `wrap` takes it round to the other, or onto effort `to` where it is one of them,
@@ -4922,7 +4943,8 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
     entry; one set to an effort it does not take lands on its first, and a worker's stepped
     onto the effort itself is unset again (_follows), while the effort's own step moves no other
     key; `hold`'s keys stay at the efforts they stand at, one that followed the effort keeping
-    it.  The efforts are read now (efforts_now).  What to say under the matrix, or ""."""
+    it.  Where new seats' `defaults` tick `name` at one effort in `role`, that tick steps in its
+    place.  The efforts are read now (efforts_now).  What to say under the matrix, or ""."""
     if seat and seat[0] is None:    # no record to hold a step over (for_selected)
         return "session: the seat's record will not read"
     entry, key = cfg["models"][name], config.ROLE_EFFORTS[role]
@@ -4931,7 +4953,10 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
     except config.Error as exc:
         return f"config: {exc}"
     shown = config.at_efforts(cfg, held_over(cfg, *seat))["models"][name] if seat else entry
-    current = shown.get(key, shown.get("effort"))
+    table = (defaults or {}).get(role_choices.FIELD, {})
+    ticks = table.get(role, {}) if name in role_choices.marked(cfg, defaults, role) else {}
+    lone = len(ticks.get(name, ())) == 1
+    current = ticks[name][0] if lone else shown.get(key, shown.get("effort"))
     if to is None:
         at = levels.index(current) + step if current in levels else 0
         at = at % len(levels) if wrap else at
@@ -4944,6 +4969,9 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
         if to != was:       # back where it began: the record's again, whatever it holds
             held[name, key] = was, to
         return ""
+    if lone:
+        changed = {**defaults, role_choices.FIELD: {**table, role: {**ticks, name: [to]}}}
+        return defaults_saved(cfg, defaults, changed, copy.deepcopy(cfg))
     before = dict(entry)
     _set_effort(entry, key, to, hold)
     return _saved(cfg, entry, before)
@@ -5668,27 +5696,20 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                 # a click on one of its cells takes that level, and one on its word, or the blank
                 # before it, steps it on as Space does; the row's other efforts stay as they
                 # are shown
-                role, key = list(config.ROLE_EFFORTS.items())[column - 3]
-                words = role_choices.marked(cfg, as_drawn, role).get(here[1]) if as_drawn else None
-                entry = config.at_efforts(cfg, as_drawn)["models"][here[1]]
-                before = entry.get(key, entry.get("effort", "?"))
-                hold, levels = effort_hold(shows[here[1]], column), effort_levels(entry, cfg)
-                text, bar = effort_row.cell(levels, words,
-                                            before if isinstance(before, str) else "?",
-                                            _effort_room(as_drawn, drawn_room))
+                role = list(config.ROLE_EFFORTS)[column - 3]
+                before = cell_efforts(cfg, as_drawn, here[1], role)
+                hold = effort_hold(shows[here[1]], column)
+                levels = effort_levels(cfg["models"][here[1]], cfg)
+                text, bar = effort_row.cell(levels, before, "?", _effort_room(as_drawn, drawn_room))
                 span = next((last - first + 1 for row, cells in places.values() if row == here
                              for first, last, at in cells if at == column), 0)
                 lead = min(span - terminal.cells(text), len(bar))
                 page, screen = seat and (selected, held), terminal.on_screen()
-                note = (config_effort(cfg, here[1], 0, to=levels[act], role=role, seat=page,
-                                      hold=hold)
-                        if isinstance(act, int) and act < lead
-                        else config_effort(cfg, here[1], 1, wrap=True, role=role, seat=page,
-                                           hold=hold))
+                note = config_effort(cfg, here[1], 1, wrap=True, role=role, seat=page, hold=hold,
+                                     defaults=None if seat else selected, to=levels[act] if
+                                     isinstance(act, int) and act < lead else None)
                 if not note and terminal.on_screen() == screen:
-                    after = config.at_efforts(cfg, held_over(cfg, selected, held))["models"][
-                        here[1]]
-                    if after.get(key, after.get("effort", "?")) != before:
+                    if cell_efforts(cfg, held_over(cfg, selected, held), here[1], role) != before:
                         blink(held_cells(places, here, column))
             if here[0] == "model" and (act in ("left", "right") or (
                     on_page or clicked is not None) and (act in ("space", "w") or isinstance(act, int))):
@@ -6338,8 +6359,8 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None):
     Each returns what to say under the screen or "". Offer `log in again` while its own login
     needs a security key (`key`, the waiting harness), ends soon or has ended (`ends`, login_notes'
     as drawn), where it can sign in afresh (config.signs_in_again), `spend a reset` while it
-    holds one (config_spend_reset, telling `on_spent`) -- where its reading names kinds,
-    `spend a Fable reset` for each it can spend
+    holds one that a model of it can use (config_spend_reset, telling `on_spent`) -- where its
+    reading names kinds, `spend a Fable reset` for each it can spend
     now, in its order -- and `remove` (config_remove_provider).  A login whose harness's
     `auth seat` refuses it reads as ended (`logins.ending`), so it is offered here through
     `ends` whether or not an end was recorded."""
@@ -6350,7 +6371,7 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None):
     acts = {}
     if harness and config.signs_in_again(harness, account):
         acts["login", key] = lambda: sign_in(cfg, keyboard, picked, key=key)
-    if in_hand(prov):
+    if in_hand(prov) and usage.uses_resets(cfg, name):
         kinds = prov.get("reset_kinds")
         spends = [item["kind"] for item in kinds if item.get("usable")] if kinds else [None]
         for kind in spends:
@@ -7383,7 +7404,7 @@ def config_money(cfg):
             if typed is None or terminal.is_esc(typed):
                 return ""
             value = money.parse(typed, 100) if typed else None
-            if typed and value is None:
+            if typed and not value:
                 return "a VAT is a percent like 19 or 8.1"
             was = money.vat(cfg)
             if value is None and was is None:
@@ -8010,7 +8031,7 @@ class Unchanged(str):
     nothing (the owner, 28 Nov 2026: "A press that changes nothing blinks nothing")."""
 
 
-def cell_acts(cfg, drawn, selected, model, column, key="space", levels=None):
+def cell_acts(cfg, drawn, selected, model, column, key="space", levels=None, marks=None):
     """Whether `key` (`space` -- a click too -- or `w`) acts on `model`'s cell `column` on `c`:
     the orchestrator drawn or in use, or the main a tick moved its seat off (`back_to`), takes
     neither on its mark nor `w` on its effort, but Space on the one that seat runs makes it its
@@ -8021,10 +8042,9 @@ def cell_acts(cfg, drawn, selected, model, column, key="space", levels=None):
             has and model in (has.get("orchestrator"), has.get("back_to"))
             and (key == "w" or has.get("back_to") in (None, model))
             for has in (drawn, selected))
-    entry = config.at_efforts(cfg, drawn)["models"][model]
-    effort_key = list(config.ROLE_EFFORTS.values())[column - 3]
-    effort = entry.get(effort_key, entry.get("effort", "?"))
-    return (effort_levels(entry, cfg) if levels is None else levels) != [effort]
+    levels = effort_levels(cfg["models"][model], cfg) if levels is None else levels
+    shown = cell_efforts(cfg, drawn, model, list(config.ROLE_EFFORTS)[column - 3], marks)
+    return len(shown) > 1 or levels != shown
 
 
 def _check_mark(cfg, drawn, model, column, *, after_wait=False):
@@ -8413,8 +8433,13 @@ def said_once(told, held, room):
 
 def born_mark(cfg, selected, model, column, providers):
     """Act on one of the born row's marks (born_models), in `selected` alone: the seat is not
-    made yet.  What to say under the rows, or ""."""
+    made yet.  An orchestrator picked opens at one of its marked efforts, drawn on its first pick
+    alone (`drawn`), so one stepped by hand stands when it is picked again.  What to say under
+    the rows, or ""."""
     changed, note = orch.role_mark(cfg, selected, model, column, providers)
+    drawn = selected.get("drawn", [selected["orchestrator"]])     # `born` drew the first one's
+    if column == 0 and not note and model not in drawn:
+        changed.update(orch.drawn_effort(cfg, model, changed), drawn=[*drawn, model])
     selected.update(changed)
     return note
 
@@ -9053,6 +9078,8 @@ def mark_seat(live, shown, option):
         live.put(shown["cursor"], seat_options.press(shown["offers"], option))
     except (config.Error, OSError) as exc:
         return f"{option}: {exc}"
+    if option == "pause":
+        live.decide(shown["cursor"])      # its word follows
     blink([(row, first, last) for row, (_, cells, *_) in shown["spots"].items()
            for first, last, cell, *_ in cells if cell == option])
 

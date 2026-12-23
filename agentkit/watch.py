@@ -6358,8 +6358,9 @@ def _offer_main(session, mark, receipt, stale, cfg):
     and is handed None where it did not; without one, True unless the line cannot have gone."""
     text, kept = mark["line"], False
     try:
-        # with a receipt a busy seat is tried next pass; without one its caller can hold the lock
-        with notify.session_lock(session["name"], wait=receipt is None) as held, look.aside():
+        # with a receipt a seat held elsewhere is tried next pass; its caller can hold it itself
+        waits = receipt is None or notify.holds_session(session["name"])
+        with notify.session_lock(session["name"], wait=waits) as held, look.aside():
             plugin, thread = _main_route(held, cfg) if held else (None, None)
             if not thread:
                 return False

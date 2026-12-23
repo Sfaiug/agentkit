@@ -1007,6 +1007,23 @@ class HandBack(Sandbox):
                         watch.pane_text.assert_not_called()
                         watch.live_state.assert_not_called()
 
+    def test_direct_recovery_confirmation(self):
+        mark = {"harness": "codex", "conversation": "main", "text": "run-direct is unfinished",
+                "message_id": "offer", "at": 9991}
+        directory = self.ended("run-direct", owner=SEAT, state="interrupted", verdict=None,
+                               finished_at=None, interrupted_at=9990, handback_pending=True,
+                               handback_typed=mark)
+        pending = record.read_state(directory)
+        for rows, seen in (([], True), ([self.live()], None), ([self.live()], True)):
+            with self.subTest(rows=len(rows), seen=seen), \
+                    patch.object(harness.load("codex"), "result_seen", return_value=seen):
+                self.rows, told = rows, bool(rows and seen)
+                handback.notify_recovery(directory, record.read_state(directory))
+                saved = record.read_state(directory)
+                self.assertEqual(saved.get("recovery_notified"), "orchestrator" if told else None)
+                self.assertEqual((saved == pending, "handback_typed" in saved), (not told,) * 2)
+                self.assertEqual((self.typed, self.reopened, self.cards), ([], [], []))
+
     def test_recovery_serializes_acknowledgment_with_delivery(self):
         directory = self.ended("run-parked", owner=SEAT, state="interrupted", verdict=None,
                                finished_at=None, interrupted_at=9990)

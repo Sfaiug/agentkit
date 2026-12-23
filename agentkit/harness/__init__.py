@@ -969,6 +969,12 @@ class Harness:
         hook = self._hook("calls")
         return hook(record, cwd, conversation, after) if hook else []
 
+    def unread(self, record, cwd, conversation):
+        """What that conversation was sent while it worked and never took in, oldest first, as (when
+        in seconds since the epoch, text): its harness's process alone held it, so it ends there."""
+        hook = self._hook("unread")
+        return hook(record, cwd, conversation) if hook else []
+
     def read_by(self, record, cwd, conversation):
         """The names of the file that conversation's messages and answers are read from, in the
         order its readers try them (`entries`), or of its files, oldest first, where its harness
@@ -1249,6 +1255,12 @@ class Harness:
         """The type of each piece of background work that seat's harness says it runs now, in
         `held_work`'s terms, or None where it cannot be asked: its last Stop's list stands."""
         hook = self._hook("holds")
+        return hook(record) if hook else None
+
+    def goal(self, record):
+        """The goal that seat's harness keeps it at, after how it stands (`active: ...`), or None
+        where it has none or cannot be asked now: its conversation may not say it."""
+        hook = self._hook("goal")
         return hook(record) if hook else None
 
     @property
