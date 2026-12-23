@@ -3960,6 +3960,7 @@ def sweep(log):
         since = (record.get("exited_since") if seat
                  else watch.seat_stopped_at(name) or record.get("seen"))
         if (name in protected or unread_question(name) or watch.slept(name)
+                or watch.seat_read(name).get("unopened")
                 or not retention.expired(since, now, config.SESSION_STALE)):
             continue
         # Resolve the configured directory, not the record itself: linked home directories

@@ -789,6 +789,13 @@ if not review:
         self.assertFalse(config.session_path("gone-question").exists())
         self.assertFalse(config.session_path("dead-question").exists())
 
+    def test_a_seat_that_could_not_be_reopened_is_kept_until_it_is(self):
+        self.seat("gone")
+        for failed in ({"text": "could not", "at": 1}, None):
+            watch.seat_write("gone", unopened=failed)
+            orch.sweep(lambda _: None)
+            self.assertEqual(config.session_path("gone").exists(), bool(failed))
+
     def test_automatic_collection_is_detached_daily_and_skips_unknown_output_early(self):
         _, wt = self.receipt("build-output")
         dependencies = wt / "node_modules"
