@@ -45,7 +45,8 @@ class LosesNothing(unittest.TestCase):
             self.git(folder, "commit", "-q", "--allow-empty", "-m", "Nested")
 
     def test_what_the_cleanup_line_wrote_is_on_the_branch(self):
-        for name, end in (("done", "true"), ("failed", "exit 3"), ("killed", "kill -9 $$")):
+        for name, end in (("done", "true"), ("failed", "exit 3"), ("killed", "kill -9 $$"),
+                          ("unlisted", "git rm -q --cached tracked.txt")):
             with self.subTest(name):
                 (self.repo / "AGENTS.md").write_text(
                     f"---\ncleanup: printf late > late.txt; rm tracked.txt; {end}\n---\n")
@@ -136,6 +137,16 @@ class LosesNothing(unittest.TestCase):
                 self.nested(wt / "sandbox", commit)
                 self.assert_kept(directory, wt, state, "sandbox/ is a repository of its own")
                 self.assertEqual((wt / "sandbox" / "draft.txt").read_text(), "only here")
+
+    def test_a_repository_made_over_tracked_files_keeps_the_checkout(self):
+        (self.repo / "docs" / "api").mkdir(parents=True)
+        (self.repo / "docs" / "api" / "guide.txt").write_text("guide\n")
+        self.git(self.repo, "add", "docs")
+        self.git(self.repo, "commit", "-qm", "Guide")
+        directory, wt, state = self.checkout()
+        self.nested(wt / "docs")
+        self.assertEqual(self.git(wt, "status", "--porcelain"), "")
+        self.assert_kept(directory, wt, state, "docs/ is a repository of its own")
 
     def test_a_draft_an_earlier_commit_took_by_name_alone_keeps_the_checkout(self):
         directory, wt, state = self.checkout()

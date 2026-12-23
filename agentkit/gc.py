@@ -678,8 +678,8 @@ def holds_work(wt):
     a branch in a worktree, whose branches and commits stay in its repository when the
     checkout goes: it holds no work while `git status` lists nothing, staged or not,
     untracked files included; what git ignores is output.  Anything else holds work, or may:
-    a clone or a submodule set up, each a repository of its own, a checkout locked, one
-    detached, and one git cannot read.  What `git status` does not show, gc does not see.
+    a clone, a repository inside it (`inner_repository`), a checkout locked, one detached,
+    and one git cannot read.  What else `git status` does not show, gc does not see.
     """
     if not os.path.lexists(os.path.join(wt, ".git")):
         return False
@@ -699,7 +699,7 @@ def holds_work(wt):
     code, _ = orch.git_in(wt, "symbolic-ref", "-q", "HEAD")
     if code == 1:
         return not (private / land.SCRATCH_MARK).is_file()
-    if code != 0 or lock is not None or submodule_set_up(wt, private):
+    if code != 0 or lock is not None or inner_repository(wt, private):
         return True
     # The checkout itself, read without taking git's index lock or running its file monitor
     code, out = orch.git_in(wt, f"--work-tree={wt}", "--no-optional-locks", "-c",
@@ -708,15 +708,27 @@ def holds_work(wt):
     return code != 0 or out != b""
 
 
-def submodule_set_up(wt, private):
-    """Whether a checkout holds a submodule's commits or files, which git lists none of for the
-    checkout itself: its git directory has `modules/`, or the folder of a gitlink has anything."""
+def inner_repository(wt, private):
+    """Why the checkout at `wt`, its git directory `private`, holds more of another repository
+    than git lists for the checkout itself, or "": a submodule's commits stay in `modules/` and
+    its folder's files are its own, and a `.git` beside tracked files is never named."""
+    submodule = "a submodule has commits or files here"
     if os.path.lexists(private / "modules"):
-        return True
+        return submodule
     code, staged = orch.git_in(wt, "ls-files", "-s", "-z")
-    return code != 0 or any(
-        any(Path(wt, os.fsdecode(entry.partition(b"\t")[2])).glob("*"))
-        for entry in staged.split(b"\0") if entry.startswith(b"160000 "))
+    if code != 0:
+        return "git could not list its files"
+    folders = set()
+    for entry in staged.split(b"\0")[:-1]:
+        path = os.fsdecode(entry.partition(b"\t")[2])
+        if not entry.startswith(b"160000 "):
+            folders.add(os.path.dirname(path))
+        elif any(Path(wt, path).glob("*")):
+            return submodule
+    for folder in sorted({up for each in folders for up in (Path(each), *Path(each).parents)}):
+        if folder != Path() and os.path.lexists(Path(wt, folder, ".git")):
+            return f"{folder}/ is a repository of its own"
+    return ""
 
 
 def scratches(directory, *, directories=False):
