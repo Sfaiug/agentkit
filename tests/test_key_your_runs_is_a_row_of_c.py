@@ -62,13 +62,12 @@ class YourRunsIsARowOfC(unittest.TestCase):
 
     def test_on_an_unreadable_seat_record_enter_on_your_runs_opens_nothing(self):
         Seat(self.home, "acme-fix", model="nova")
-        term = Terminal(self.home, "attach", "--overlay", size=(100, 40),
-                        env={**NO_COLOR_ENV, "AGENTKIT_SESSION": "acme-fix"})
+        term = Terminal(self.home, size=(100, 40), env=NO_COLOR_ENV)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.wait("esc leave")
         self.home.write(".agentkit/state/session-acme-fix.json", "{not json")
-        term.keys("c")
+        term.press("acme-fix", "models")
         shown = lines(term.wait("Your runs"))
         self.assertIn("acme-fix's roles are not shown", "\n".join(shown))
         self.assertNotIn("r your runs", last_line(shown))

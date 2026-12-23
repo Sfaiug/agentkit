@@ -4,7 +4,7 @@ has its row on a `c` already open, the seat's orchestrator mark on it where `c` 
 seat, and the highlight stays on its row.  The owner: "The model and effort in the harness
 setting, and in ak should be as linked and live as possible."
 
-Black-box against AK_BIN, as the popup over the seat or over none; the model is added as
+Black-box against AK_BIN, as the menu over the seat or over none; the model is added as
 test_key_model_added_where_no_entry_runs_it adds it: the launch's status command, run as Claude
 Code runs it, records an answer on a model the config runs no entry of, and `ak orch why` in
 another process looks at the seat.

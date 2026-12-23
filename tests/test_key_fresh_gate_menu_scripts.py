@@ -7,7 +7,7 @@ through the gate's own `ptydrive.py` and words (its single-quoted `MENU`, `PROMP
 ...), on the terminal and command of its `drive` line, all read out of the gate and never copied:
 `menu1` makes the seat through `n`, its name, Tab and Enter, reaches the prompt and detaches;
 `menu2` attaches it under `TERM=xterm-ghostty`; `phone` lands in the menu; `menu3` stops the seat
-from its popup, leaving no tmux session for it.  Black-box: the program `AK_BIN` names runs from
+from its row, leaving no tmux session for it.  Black-box: the program `AK_BIN` names runs from
 outside through tests/fixtures/akbin.py, its seat a fake claude of tests/fixtures/fakeadapter.py
 whose pane draws Claude's ready prompt.
 """
@@ -92,9 +92,9 @@ class GateScripts(unittest.TestCase):
     def test_phone_lands_in_the_menu(self):
         self.passed("phone")
 
-    def test_menu3_stops_the_seat_from_its_popup(self):
+    def test_menu3_stops_the_seat_from_its_row(self):
         self.passed("menu3")
-        # the popup is gone; the seat stops behind it in a process of its own
+        # the menu is left; the seat stops behind it in a process of its own
         deadline = time.monotonic() + 60
         while SEAT in sessions(self.home) and time.monotonic() < deadline:
             time.sleep(0.1)

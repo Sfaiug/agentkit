@@ -1,8 +1,8 @@
-"""`x` in the popup over a seat asks under that seat's row whether to stop it: Esc keeps it, and
+"""`stop` on a seat's row asks under that row whether to stop it: Esc keeps it, and
 `Stop` ends its tmux session and marks it stopped by its owner, so it leaves the list for past
-sessions: the popup over it goes at once, and the seat behind it ends a moment later.
+sessions, the highlight going on to the next.
 
-Stopping ends the terminal a conversation lives in, so it is the one key on the menu that asks
+Stopping ends the terminal a conversation lives in, so it is the one act on the menu that asks
 first, says what goes with it and where the seat goes, and stands on Keep until told otherwise.
 The mark is what keeps a stopped seat closed: nothing brings back a seat its owner stopped.
 Black-box: ak runs in a terminal of tests/fixtures/akterm.py over real seats of
@@ -21,7 +21,7 @@ from fixtures.akbin import Home
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
 
-KEYS = "  ↑↓←→ move   ⏎ open   n new   x stop   c config   esc leave"
+KEYS = "  ↑↓←→ move   ⏎ stop   n new   c config   esc leave"     # on the option again
 CARD = ["  Stop atoll-fix and everything it runs?",
         "  No runs stop with it; the session moves to past sessions, p, where it reopens where"
         " it stopped.",
@@ -39,8 +39,7 @@ class StopCard(unittest.TestCase):
              record={"created": NOW - 900})
         Seat(self.home, "atoll-ask", screen="claude-prompt-pane.txt",
              record={"created": NOW - 600})
-        self.menu = Terminal(self.home, "attach", "--overlay", size=(100, 30),
-                             env={"AGENTKIT_SESSION": "atoll-fix"})
+        self.menu = Terminal(self.home, size=(100, 30))
         self.menu.wait(lambda screen: "› 1  atoll-fix  " in screen and "● working" in screen)
 
     def alive(self, name):
@@ -54,12 +53,12 @@ class StopCard(unittest.TestCase):
         """The menu with the card open under atoll-fix, once the card has counted its runs and
         the screen is drawn to its last line, the card's key line: rows are written top down, so
         a screen read part way through the draw has the card over the menu's key line."""
-        self.menu.keys("x")
+        self.menu.press("atoll-fix", "stop")
         return self.menu.wait(lambda screen: all(line in screen.splitlines() for line in CARD)
                               and [line for line in screen.splitlines() if line][-1] == CARD_KEYS
                               ).splitlines()
 
-    def test_x_asks_under_the_row_standing_on_keep_and_esc_keeps_the_seat(self):
+    def test_it_asks_under_the_row_standing_on_keep_and_esc_keeps_the_seat(self):
         lines = self.asked()
         at = lines.index(CARD[0])
         self.assertEqual(lines[at:at + len(CARD)], CARD)
@@ -80,7 +79,7 @@ class StopCard(unittest.TestCase):
         self.menu.keys("j")
         self.menu.wait("› × Stop")
         self.menu.keys("Enter")
-        self.assertEqual(self.menu.exit_code(), 0)
+        self.menu.wait(lambda screen: "atoll-fix" not in screen and "  atoll-ask  " in screen)
         deadline = time.monotonic() + 30
         while (self.alive("atoll-fix") or "stopped_at" not in self.seat_file("atoll-fix")) \
                 and time.monotonic() < deadline:

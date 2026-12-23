@@ -7,7 +7,7 @@ a retry button and then a receipt email; its plan holds the button alone, every 
 owner moves it to Grok, another harness and provider, on xAI's named account `night`: a restart
 onto a new conversation, which holds nothing of the owner's.  The seat does not read done, and
 `ak orch check` names the email, quoting the owner.  A move whose restart fails leaves the
-record's `left` as it was.  Black-box: `AK_BIN`, as the popup over the seat, its pane keeping
+record's `left` as it was.  Black-box: `AK_BIN`, as the menu over the seat, its pane keeping
 each line typed into it, as tests/test_key_seat_switches_in_place.py drives it, with fake
 harnesses (tests/fixtures/fakeadapter.py); fails against `/bin/false`.
 """

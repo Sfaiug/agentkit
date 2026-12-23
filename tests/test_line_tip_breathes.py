@@ -84,7 +84,7 @@ class Breathes(Sandbox):
     def test_draft_glyphs_stay_still(self):
         self.seats = self.seats[:1]
         self.records = self.records[:1]
-        for width in (100, 59, 40):
+        for width in (120, 59, 40):
             for draft in ("explain ━ please", "explain ■□□ please",
                           "example " * 8 + "╸ ■□□ ■■□ ■■■"):
                 with self.subTest(width=width, draft=draft), patch.object(
@@ -92,11 +92,10 @@ class Breathes(Sandbox):
                                                              "unsent": draft, "since": None}):
                     lines, clock = self.drawn("acme-api", width)
                     dot = self.cell(lines, lambda line: " acme-api " in line, "●")
-                    # beside its dot only the row's progress line breathes, where its options
-                    # leave that the room
+                    # the row keeps its own progress line beside the mark, its tip breathing
+                    bar = next(n for n, line in enumerate(lines, 1) if "2 of 4" in line)
                     self.assertIn(dot, clock.cells)
-                    self.assertLessEqual({row for row, _ in set(clock.cells) - {dot}},
-                                         {dot[0] + (width < 60)})
+                    self.assertEqual({row for row, _ in set(clock.cells) - {dot}}, {bar})
 
     def test_only_the_last_bar_cell_breathes_in_each_palette(self):
         for light in (False, True):

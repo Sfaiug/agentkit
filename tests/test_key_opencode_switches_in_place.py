@@ -5,7 +5,7 @@ a space), it asks `Restart` and restarts as before, and is typed nothing.
 
 The owner (30 Oct 2026), of a move within one harness: in place, with no restart, "for every
 harness".  OpenCode reads the variants a launch defines only as it starts.  Black-box: `AK_BIN`,
-as the popup over a seat on DeepSeek V4.1 Flash Free at `max` whose pane keeps each line typed
+as the menu over a seat on DeepSeek V4.1 Flash Free at `max` whose pane keeps each line typed
 into it, its harness a fake answering `variants` as adapters/opencode.sh does; fails against
 `/bin/false`."""
 
