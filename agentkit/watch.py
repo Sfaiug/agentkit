@@ -10131,7 +10131,8 @@ def revive_seats(cfg, log):
     closed that died owing, or a marker to clear.  Every tick files a seat with
     no project from the run records read here (`orch.file_projectless`), a run going or not.
     A failed reopening stands beside the marker (`unopened`), never as a question of the
-    conversation's: over as the seat is seen live, or has nothing left to be reopened for.
+    conversation's: over as the seat is seen live or closed, or as the run it was about ends,
+    which hands itself back.  Background work that ends tells nobody, so that failure stands.
     """
     going, states = {}, []
     for run_dir in run_record.run_dirs():
@@ -10165,10 +10166,10 @@ def revive_seats(cfg, log):
                 # live again: the next death is a new one
                 seat_write(name, reopened_at=None, unopened=None)
             continue
-        if (name not in going and name not in cut
-                or seat_closed(name) or marks.get("closed_by_owner")):
-            if marks.get("unopened"):
-                seat_write(name, unopened=None)     # over with what it was reopened for
+        closed = seat_closed(name) or marks.get("closed_by_owner")
+        if closed or name not in going and name not in cut:
+            if (failed := marks.get("unopened")) and (closed or failed["run"]):
+                seat_write(name, unopened=None)
             continue
         died, deaths = time.time(), marks.get("reopened_at") or []
         deaths = deaths if isinstance(deaths, list) else [deaths]   # an older install kept one
@@ -10203,7 +10204,8 @@ def revive_seats(cfg, log):
             continue
         text = (f"Its orchestrator session {name} is gone {owed}. agentkit tried to reopen the "
                 f"seat and could not: {why}. Press its number in the menu, then say: {say}.")
-        seat_write(name, unopened={"text": " ".join(text.split()), "at": died})
+        seat_write(name, unopened={"text": " ".join(text.split()), "at": died,
+                                   "run": name in going})
         notify.transition(name, log=log, wait=0)     # paged at once: nobody is in it to wait for
         log(f"could not reopen {name}; asked the user to {about}")
 

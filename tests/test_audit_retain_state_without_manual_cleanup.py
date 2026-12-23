@@ -795,6 +795,8 @@ if not review:
             watch.seat_write("gone", unopened=failed)
             orch.sweep(lambda _: None)
             self.assertEqual(config.session_path("gone").exists(), bool(failed))
+            # no pane and no conversation of its own: the row the owner was paged to press stays
+            self.assertEqual([row["name"] for row in orch.listing()], ["gone"] * bool(failed))
 
     def test_automatic_collection_is_detached_daily_and_skips_unknown_output_early(self):
         _, wt = self.receipt("build-output")
@@ -868,9 +870,9 @@ if not review:
                          for key in ("dead", "running", "queued", "recovery")]
                 stack.enter_context(patch.object(orch, "sessions", return_value=seats))
                 retire = stack.enter_context(patch.object(orch, "retire_exited", return_value=True))
-                self.assertFalse(orch.unread_question(names["done"]))
-                self.assertFalse(orch.unread_question(names["seen"]))
-                self.assertTrue(orch.unread_question(names["question"]))
+                self.assertFalse(orch.needs_owner(names["done"]))
+                self.assertFalse(orch.needs_owner(names["seen"]))
+                self.assertTrue(orch.needs_owner(names["question"]))
                 listed = {row["name"] for row in orch.listing()}
                 self.assertNotIn(names["done"], listed)
                 self.assertNotIn(names["seen"], listed)

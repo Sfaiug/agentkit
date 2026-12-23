@@ -205,26 +205,34 @@ class V5s(Sandbox):
         for rows, state in ([self.live()], "queued"), ([self.exited()], "fail"):
             self.rows = rows
             run_record.save_state(run_dir, {**run_record.read_state(run_dir), "state": state})
-            watch.seat_write(SEAT, reopened_at=[1], unopened={"text": "could not", "at": 1})
+            watch.seat_write(SEAT, reopened_at=[1],
+                             unopened={"text": "could not", "at": 1, "run": True})
             watch.revive_seats(self.cfg, self.logs.append)
             self.assertIsNone(watch.seat_read(SEAT).get("unopened"))
 
     def test_v5s_a_seat_that_died_holding_work_is_read_once_and_the_owner_told_what_it_held(self):
         # its harness, asked what still runs, answers once: a second ask finds the work gone
-        answers = iter((["shell"], []))
+        answers = iter([["shell"]])
         plugin = orch.harness_plugin("fable")
         self.stack.enter_context(patch.object(type(plugin), "holds",
-                                              lambda _self, _record: next(answers)))
+                                              lambda _self, _record: next(answers, [])))
         watch.seat_write(SEAT, holds=["shell"])
         self.rows = [self.exited()]
         self.back = config.Error("no session 'seat' to reopen and no record of one")
         self.stack.enter_context(patch.object(notify, "transition"))
         watch.revive_seats(self.cfg, self.logs.append)
         self.assertEqual(self.reopened, [(SEAT, True)])
-        self.assertEqual(self.word(), ("needs you", (
+        needs = ("needs you", (
             f"Its orchestrator session {SEAT} is gone while it held background work. agentkit "
             "tried to reopen the seat and could not: no session 'seat' to reopen and no record "
-            "of one. Press its number in the menu, then say: continue.")))
+            "of one. Press its number in the menu, then say: continue."))
+        self.assertEqual(self.word(), needs)
+        # its work gone by the next tick, which nobody was told: it stands until the seat is back
+        watch.revive_seats(self.cfg, self.logs.append)
+        self.assertEqual(self.word(), needs)
+        self.rows = [self.live()]
+        watch.revive_seats(self.cfg, self.logs.append)
+        self.assertIsNone(watch.seat_read(SEAT).get("unopened"))
 
     def test_v5s_a_seat_that_could_not_be_reopened_pages_the_owner_while_its_run_goes_on(self):
         # its run going would read `working`, but ak reopens once per death: only the owner
