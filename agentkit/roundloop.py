@@ -1042,7 +1042,7 @@ def target_fails(lp, upstream, dw_log):
         staged = gitcall._listing(
             lp.wt, "-c", "core.warnAmbiguousRefs=false", "diff", "--cached",
             "--ignore-submodules=none", "--no-renames", "--name-only", "-z", "--",
-            check=True, decode=gitcall.probe_decode)
+            check=True)
     except gitcall.Stopped:
         raise
     except config.Error:

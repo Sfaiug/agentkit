@@ -1,4 +1,4 @@
-"""A reviewer's edits are archived, then undone before any next turn or round."""
+"""A reviewer's edits are archived and go with its copy, before any next turn or round."""
 
 from contextlib import ExitStack, chdir, contextmanager
 import json
@@ -459,15 +459,6 @@ class ReviewerEdits(unittest.TestCase):
         self.assertIn("+reviewer commit", self.archive.read_text())
 
     def test_branch_switches_and_detached_head_do_not_reach_the_fixer(self):
-        real_changes = gitcall.reviewer_changes
-
-        @contextmanager
-        def check_reset(wt, out, log, **_kw):
-            with real_changes(wt, out, log):
-                yield
-            self.assertEqual(run.git(wt, "symbolic-ref", "--short", "HEAD"), "ak/fix-api")
-            self.assertEqual(run.git(wt, "rev-parse", "HEAD"), self.head)
-
         for row in (
                 {"git": [["switch", "-q", "-c", "probe"]]},
                 {"git": [["switch", "-q", "-c", "probe"]],
@@ -475,8 +466,7 @@ class ReviewerEdits(unittest.TestCase):
                 {"git": [["checkout", "-q", "--detach", "HEAD~1"]]}):
             with self.subTest(row=row):
                 try:
-                    with patch.object(gitcall, "reviewer_changes", side_effect=check_reset):
-                        self.assertEqual(self.review(row), "PASS")
+                    self.assertEqual(self.review(row), "PASS")
                     self.assert_restored()
                     self.assertIn("# checkout:", self.archive.read_text())
                     (self.wt / "fixer.txt").write_text("fixer work\n")
@@ -489,6 +479,23 @@ class ReviewerEdits(unittest.TestCase):
                     self.git("reset", "--hard", self.head)
                     if self.git("branch", "--list", "probe"):
                         self.git("branch", "-D", "probe")
+
+    def test_an_alias_moves_no_other_branch(self):
+        release = self.git("rev-parse", "HEAD~1")
+        self.git("branch", "release", release)
+        real_changes = gitcall.reviewer_changes
+
+        @contextmanager
+        def watched(wt, out, log):
+            with real_changes(wt, out, log):
+                yield
+            self.assertEqual(run.git(wt, "rev-parse", "refs/heads/release"), release)
+
+        alias = ["symbolic-ref", "refs/heads/ak/fix-api", "refs/heads/release"]
+        with patch.object(gitcall, "reviewer_changes", side_effect=watched):
+            self.assertEqual(self.review({"git": [alias]}), "PASS")
+        self.assert_restored()
+        self.assertIn("refs/heads/release", self.archive.read_text())
 
     def test_conflicted_indexes_are_archived_and_reset_before_the_next_turn(self):
         base = self.git("rev-parse", "HEAD~1")
@@ -504,7 +511,7 @@ class ReviewerEdits(unittest.TestCase):
         self.head = self.git("rev-parse", "HEAD")
         (self.harness / "head").write_text(self.head)
         self.lp.validation = run.commit_identity(self.wt)
-        real_call, real_changes = worker.call, gitcall.reviewer_changes
+        real_call = worker.call
 
         def unstaged(cfg, name, body, workspace, out, role, session, **kwargs):
             result = real_call(cfg, name, body, workspace, out, role, session, **kwargs)
@@ -512,15 +519,6 @@ class ReviewerEdits(unittest.TestCase):
             if run.git(workspace, "ls-files", "--unmerged"):
                 (Path(workspace) / "staged.txt").write_text("working edit\n")
             return result
-
-        @contextmanager
-        def check_reset(wt, out, log, **_kw):
-            with real_changes(wt, out, log):
-                yield
-            self.assertEqual(run.git(wt, "rev-parse", "HEAD"), self.head)
-            self.assertEqual(run.git(wt, "symbolic-ref", "--short", "HEAD"), "ak/fix-api")
-            self.assertEqual(run.git(wt, "ls-files", "--unmerged"), "")
-            self.assertEqual((Path(wt) / "tracked.txt").read_text(), "executor work\n")
 
         for command, setup in (
                 (["merge", "--no-edit", "other"], []),
@@ -536,8 +534,7 @@ class ReviewerEdits(unittest.TestCase):
                 if self.archive.exists():
                     self.archive.unlink()
                 self.logs.clear()
-                with patch.object(worker, "call", side_effect=unstaged), \
-                        patch.object(gitcall, "reviewer_changes", side_effect=check_reset):
+                with patch.object(worker, "call", side_effect=unstaged):
                     self.assertEqual(self.review(
                         {"git": setup, "conflict": command, "files": {"staged.txt": "index edit\n"},
                          "stage": True}), "PASS")

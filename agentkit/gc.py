@@ -727,7 +727,7 @@ def inner_repository(wt, private):
             return submodule
     for folder in sorted({up for each in folders for up in (Path(each), *Path(each).parents)}):
         if folder != Path() and os.path.lexists(Path(wt, folder, ".git")):
-            return f"{folder}/ is a repository of its own"
+            return f"{gitcall.shown(str(folder))}/ is a repository of its own"
     return ""
 
 
@@ -1199,7 +1199,7 @@ def record_gc(message):
     path, previous = config.STATE / "gc.log", config.STATE / "gc.log.1"
     if any(retention.present(p) and not retention.safe(p) for p in (path, previous)):
         raise OSError("unsafe collection log")
-    line = f"{datetime.now():%Y-%m-%d %H:%M:%S} {message}\n".encode()
+    line = gitcall.shown(f"{datetime.now():%Y-%m-%d %H:%M:%S} {message}\n").encode()
     if retention.present(path) and path.stat().st_size + len(line) > GC_LOG_LIMIT:
         path.replace(previous)
     with path.open("ab") as output:
@@ -1694,7 +1694,7 @@ def cmd_gc(argv):
         plan += [item for item in gc_plan() if item["path"] not in listed]
         trees = {item["path"] for item in plan if item["kind"].endswith("-worktree")}
         for item in plan:
-            print(f"gc: would {item['action']} {item['kind']} {item['path']}{gc_why(item)}")
+            gitcall.tell(f"gc: would {item['action']} {item['kind']} {item['path']}{gc_why(item)}")
             if item.get("remote_branch") and item.get("remote_tree") not in trees:
                 print(f"gc: would remove remote-branch {item['remote_branch']}: "
                       f"{REMOTE_BRANCH_IF}")
@@ -1704,8 +1704,8 @@ def cmd_gc(argv):
     # The sweep goes first, so every merged checkout and day-old sandbox `ak run gc` removes
     # is counted on the one line below; the collector's own pass then finds its logs to gzip.
     with worktrees.removal_pass() as refused:
-        swept = sweep(print)
-        removed = gc(print)
+        swept = sweep(gitcall.tell)
+        removed = gc(gitcall.tell)
     if swept:
         trees = sum(item["kind"] == "merged-worktree" for item in swept)
         boxes = len(swept) - trees

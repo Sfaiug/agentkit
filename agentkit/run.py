@@ -55,7 +55,7 @@ from .turns import (Blocked, Dead, Exhausted, Killed, NotNeeded, QuotaDry, _scop
     shell_foreground_note, stop_run_tree)
 from .gitcall import (Stopped, TOOL_CAP, _RUN_CONTEXT, commit_identity,
     default_base, exclude_junk, fetch, git, git_out, log_is_stdout, logger, make_worktree, origin_default, repo_line, repo_rules, round_commands, run_depth, say,
-    slugify, stopped, tool_env, tool_run, with_suite)
+    shown, slugify, stopped, tool_env, tool_run, with_suite)
 
 _PICKUP_START = None    # the version this queued launch was judged on
 _CHECKOUT_CHECKED_ENV = "AK_CHECKOUT_CHECKED"   # run_dir whose pre-slot checkout check already ran
@@ -1410,7 +1410,7 @@ def note_in(path):
     def note(message):
         try:
             with Path(path).open("a") as fh:
-                fh.write(f"[{datetime.now():%H:%M:%S}] {message}\n")
+                fh.write(shown(f"[{datetime.now():%H:%M:%S}] {message}\n"))
         except OSError:
             pass
     return note

@@ -160,7 +160,7 @@ def _drop_told(state, log, run_dir=None):
                 gitcall.refuse_undone_deletions(wt, artifacts)
                 gitcall.refuse_mixed_staged(wt, artifacts)
             except (config.Error, OSError) as exc:
-                log(f"WARN left worktree {wt}: {exc}")
+                log(gitcall.shown(f"WARN left worktree {wt}: {exc}"))
                 return
         drop_checkout(state, log, keep_branch=False)
         return
@@ -375,11 +375,11 @@ def _restore_cleaned(wt, run_dir, artifacts, env):
     # Never forced: what the line wrote where a file was stays. It fails for a file that is there
     # too, so what is still missing decides, not its exit code.
     gitcall.git_out(wt, "checkout-index", "--all", "--quiet", env=env)
-    lost = [path for path in map(gitcall._text_name, gitcall._diff_paths(
-                wt, "--diff-filter=D", env=env, check=True))
+    lost = [path for path in gitcall._diff_paths(wt, "--diff-filter=D", env=env, check=True)
             if path not in artifacts and not gitcall.leftover_junk(wt, path)]
     if lost:
-        raise config.Error(f"git could not bring back {', '.join(lost[:3])}, which the cleanup deleted")
+        raise config.Error(f"git could not bring back {gitcall.shown(', '.join(lost[:3]))}, "
+                           "which the cleanup deleted")
     done.touch()
 
 
@@ -402,16 +402,14 @@ def preserve_checkout(state, wt, log):
         if paths:
             # --only takes these paths, leaving staged junk and done-when artifacts out.
             # Hooks may rewrite or refuse work; saving it must do neither.
-            gitcall.add_paths(wt, paths)
-            literal = [f":(literal){path}" for path in paths]
-            gitcall.git(wt, "-c", f"core.hooksPath={os.devnull}", "commit", "--only", "-m",
-                        state.get("title") or "Save run work", "--", *literal)
+            gitcall.add_paths(wt, paths, env=env)
+            gitcall._edit_index(wt, "-c", f"core.hooksPath={os.devnull}", "commit", "--only", "-m",
+                                state.get("title") or "Save run work", paths=paths, env=env)
             paths, junk = gitcall.committable_paths(wt, artifacts, env, check=True)
         # Work staged differently from the working file may be invisible to diff HEAD.
         # It must stay too, unless the classifier already left it out as junk or an artifact.
         staged = gitcall._diff_paths(wt, "--cached", "HEAD", env=env, check=True)
-        if paths or any(gitcall._text_name(path) not in junk
-                        and gitcall._text_name(path) not in artifacts
+        if paths or any(path not in junk and path not in artifacts
                         and not gitcall.leftover_junk(wt, path) for path in staged):
             raise config.Error("uncommitted work remains")
         if (gitcall.git(state["repo"], "rev-parse", "--verify", f"refs/heads/{branch}")
@@ -426,7 +424,7 @@ def preserve_checkout(state, wt, log):
                     current["checkout_kept"] = True
             except OSError:
                 pass
-        log(f"WARN left worktree {wt}: could not save its work on {branch}: {exc}")
+        log(gitcall.shown(f"WARN left worktree {wt}: could not save its work on {branch}: {exc}"))
         return False
     return True
 

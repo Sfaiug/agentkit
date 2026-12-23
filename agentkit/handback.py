@@ -2495,10 +2495,10 @@ def record_result(run_dir, state, log=None, cfg=None):
 
 def _logged(run_dir, log, line):
     """`log(line)`, else `line` escaped straight into the run's log.txt: a terminal that cannot
-    print it, as a C locale's, or a full or closed one never keeps it from a log that can take
+    print it, full or closed, never keeps it from a log that can take
     it, and a full log only loses it, never stopping the cleanup that follows."""
     try:
         log(line)
-    except (ValueError, OSError):       # UnicodeEncodeError is a ValueError, as a closed stream's is
+    except (ValueError, OSError):       # a closed stream's is a ValueError
         with suppress(OSError), (run_dir / "log.txt").open("a", encoding="ascii", errors="backslashreplace") as fh:
             fh.write(f"[{datetime.now():%H:%M:%S}] {line}\n")

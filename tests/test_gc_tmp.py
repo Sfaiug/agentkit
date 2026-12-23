@@ -9,15 +9,18 @@ import io
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
+import sys
 import tarfile
 import time
 import unittest
 from unittest.mock import patch
+import warnings
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, gc, orch, proc_snapshot, retention, run
+from agentkit import config, gc, orch, owner, proc_snapshot, retention, run
 from agentkit.harness import claude
 
 DAY = 86400
@@ -127,6 +130,33 @@ class GcTmp(Sandbox):
             self.assertIn(str(path), removed)
             self.assertFalse(path.exists())
             self.assertEqual(logged.count(f"gc: remove tmp-entry {path}:"), 1)
+
+    def test_a_name_that_is_no_text_ends_no_pass(self):
+        def collect():
+            with patch.object(sys, "argv", ["retention", "collect"]), patch.object(owner, "mark"), \
+                    warnings.catch_warnings(action="ignore"):     # runpy's, of a module loaded already
+                runpy.run_module("agentkit.retention", run_name="__main__")
+
+        for ran, told in ((lambda: gc.cmd_gc(["--dry-run"]), "would remove"),
+                          (lambda: gc.cmd_gc([]), "remove"), (collect, "remove")):
+            paths = [self.entry(os.fsdecode(name)) for name in (b"caf\xe9", b"plain")]
+            self.now += 3 * DAY
+            strict = io.TextIOWrapper(io.BytesIO(), "utf-8", write_through=True)
+            with redirect_stdout(strict):
+                ran()
+            self.assertIn(f"gc: {told} tmp-entry {self.tmp}/caf\\xe9:", strict.buffer.getvalue().decode())
+            self.assertEqual([path.exists() for path in paths], [told == "would remove"] * 2)
+            for path in paths:
+                shutil.rmtree(path, ignore_errors=True)
+
+    def test_a_reader_that_left_stops_no_pass(self):
+        paths = [self.entry(name) for name in ("one", "two")]
+        self.now += 3 * DAY
+        read, write = os.pipe()
+        os.close(read)
+        with io.TextIOWrapper(os.fdopen(write, "wb", 0), write_through=True) as left, redirect_stdout(left):
+            self.assertEqual(gc.cmd_gc([]), 0)
+        self.assertEqual([path.exists() for path in paths], [False, False])
 
     def test_open_files_and_working_directories_stay(self):
         held = self.entry("held")

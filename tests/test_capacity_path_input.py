@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import config, gitcall
+from agentkit import gitcall
 
 LONG = [f"{i:04}-" + "x" * 190 for i in range(795)]
 
@@ -52,8 +52,6 @@ class PathInput(unittest.TestCase):
     def test_one_add_beyond_the_argument_limit(self):
         names = LONG + ["line\nbreak", "--all", ":(exclude)keep", "file*", "case", os.fsdecode(b"raw-\xff")]
         deleted = os.fsdecode(b"deleted\r\n-\xfe\r")
-        # the spelling a text-mode listing gave: no file has it, so git must refuse the whole add
-        legacy = "deleted\n-\ufffd\n"
 
         for index in ("normal", "split", "private"):
             with self.subTest(index=index):
@@ -74,12 +72,6 @@ class PathInput(unittest.TestCase):
                 hook = repo / ".git/hooks/post-index-change"
                 hook.write_text("#!/bin/sh\necho changed >> .git/updates\n")
                 hook.chmod(0o755)
-                listed = gitcall.git_bytes(repo, "ls-files", "--stage", "-z", env=env)
-                with self.assertRaises(config.Error):
-                    gitcall.add_paths(repo, [*names, legacy], env=env)
-                self.assertEqual(gitcall.git_bytes(repo, "ls-files", "--stage", "-z", env=env), listed)
-                self.assertFalse((repo / ".git/updates").exists())
-
                 gitcall.add_paths(repo, [*names, deleted, "missing"], env=env)
                 staged = gitcall.git_bytes(repo, "diff", "--cached", "--no-renames",
                                            "--name-only", "-z", env=env)
@@ -106,12 +98,6 @@ class PathInput(unittest.TestCase):
                 (repo / plain).unlink()
                 for name in [*neighbors, "worker"]:
                     (repo / name).write_text("edited")
-
-                # Both lost names fold to LF, but only the CR deletion is staged.
-                before = gitcall.git_bytes(repo, "ls-files", "--stage", "-z", env=env)
-                with self.assertRaises(config.Error):
-                    gitcall.add_paths(repo, ["worker", old, "lost\n"], env=env)
-                self.assertEqual(gitcall.git_bytes(repo, "ls-files", "--stage", "-z", env=env), before)
 
                 gitcall.add_paths(repo, ["renamed", old, removed, plain, "worker"], env=env)
                 staged = gitcall.git_bytes(repo, "diff", "--cached", "--no-renames",
