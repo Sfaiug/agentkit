@@ -136,10 +136,10 @@ class ReopenedSeatDiesAgain(unittest.TestCase):
         end(home, "dying")
         earlier(home, "dying", PAUSE)
         cls.tick()
-        cls.notice = state(home, "notify-dying.json")
+        cls.unopened = state(home, "seat-dying.json").get("unopened")
         cls.row = row(home, "dying")
         cls.tick()
-        cls.notice_after = state(home, "notify-dying.json")
+        cls.unopened_after = state(home, "seat-dying.json").get("unopened")
 
     @classmethod
     def tick(cls):
@@ -170,10 +170,8 @@ class ReopenedSeatDiesAgain(unittest.TestCase):
     def test_its_third_death_inside_the_hour_asks_the_owner_once(self):
         self.assertEqual(self.reopens[3:], [2, 2])
         self.assertEqual(dead(self.home, "dying"), "1")
-        self.assertIsNotNone(self.notice, "the owner was not asked")
-        self.assertEqual((self.notice.get("session"), self.notice.get("kind")),
-                         ("dying", "needs"))
-        self.assertEqual(self.notice_after, self.notice)
+        self.assertIsNotNone(self.unopened, "the owner was not asked")
+        self.assertEqual(self.unopened_after, self.unopened)
         self.assertIn("needs you", self.row)
 
     def test_a_seat_the_owner_closed_stays_closed(self):

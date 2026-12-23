@@ -1820,7 +1820,7 @@ def listing(reconcile=True):
         plugin = seat_plugin(record, cfg=cfg)
         owned = resumable(record, cfg=cfg)
         row = ghost(name, record)
-        if owned or row["closed"] or plugin.always_offered or unread_question(name):
+        if owned or row["closed"] or plugin.always_offered or needs_owner(name):
             row["resumable"] = owned
             if not owned:
                 row["restart"] = plugin.restart_word(record) or (
@@ -3832,7 +3832,12 @@ def seatless(name):
     return name not in seated(None, {name: (sid, mark)})
 
 
-def unread_question(name):
+def needs_owner(name):
+    """Whether that seat's row and record stand for the owner though nothing else keeps them: a
+    question of its own unread, or a reopening that failed (`watch.revive_seats`)."""
+    from . import watch   # here, not at the top: watch imports this module
+    if watch.seat_read(name).get("unopened"):
+        return True
     path = config.notify_path(name)
     if not retention.present(path):
         return False
@@ -3959,7 +3964,7 @@ def sweep(log):
         seat = found.get(name)
         since = (record.get("exited_since") if seat
                  else watch.seat_stopped_at(name) or record.get("seen"))
-        if (name in protected or unread_question(name) or watch.slept(name)
+        if (name in protected or needs_owner(name) or watch.slept(name)
                 or not retention.expired(since, now, config.SESSION_STALE)):
             continue
         # Resolve the configured directory, not the record itself: linked home directories

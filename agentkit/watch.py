@@ -4548,10 +4548,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # ... and so is a seat ak could not reopen over a run of its own still going: it tries once
     # per death (`revive_seats`), so the run going says nothing moves the seat back but the owner.
     # One the owner closed since is no failure: rung 4 has it.
-    if (gone and last and str(last.get("source") or "").startswith("revive:")
-            and not notify.resolved(last) and not seat_closed_by_owner(name)):
-        return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
-                "since": last.get("time")}
+    left = seat_read(name) if gone else {}
+    if (failed := left.get("unopened")) and not left.get("closed_by_owner"):
+        return {"word": "needs you", "reason": failed["text"], "since": failed["at"]}
     # The owner, 21 Dec 2026: "pause and play is good".  What only they can settle is above.
     if paused and not gone:
         return {"word": "paused", "reason": "nothing new starts until play", "since": None}
@@ -10131,6 +10130,9 @@ def revive_seats(cfg, log):
     seat keeps dying.  tmux is asked only with something to do: a run going, a seat not
     closed that died owing, or a marker to clear.  Every tick files a seat with
     no project from the run records read here (`orch.file_projectless`), a run going or not.
+    A failed reopening stands beside the marker (`unopened`), never as a question of the
+    conversation's: over as the seat is seen live or closed, or as the run it was about ends,
+    which hands itself back.  Background work that ends tells nobody, so that failure stands.
     """
     going, states = {}, []
     for run_dir in run_record.run_dirs():
@@ -10161,10 +10163,13 @@ def revive_seats(cfg, log):
                 # rounds on 24 Oct 2026: no one signal says a turn ended on every harness (an
                 # unsent draft, a permission card and a question asked mid-turn each misread
                 # it).  Repeated deaths are bounded by time instead, as a run's are, below.
-                seat_write(name, reopened_at=None)   # live again: the next death is a new one
+                # live again: the next death is a new one
+                seat_write(name, reopened_at=None, unopened=None)
             continue
-        if (name not in going and name not in cut
-                or seat_closed(name) or marks.get("closed_by_owner")):
+        closed = seat_closed(name) or marks.get("closed_by_owner")
+        if closed or name not in going and name not in cut:
+            if (failed := marks.get("unopened")) and (closed or failed["run"]):
+                seat_write(name, unopened=None)
             continue
         died, deaths = time.time(), marks.get("reopened_at") or []
         deaths = deaths if isinstance(deaths, list) else [deaths]   # an older install kept one
@@ -10176,13 +10181,13 @@ def revive_seats(cfg, log):
             run_dir, state = going[name]
             run_id, title = run_dir.name, state.get("title") or run_dir.name
             owed, about = f"while run {run_id} ({title}) is still going", f"continue {run_id}"
-            say, event = f"continue {title}", run_id
+            say = f"continue {title}"
         else:
             owed, about = ("in the middle of a turn or a question to you", "go on with its turn"
                            ) if cutoff == "turn" else (
                 "while it held background work", "pick up its background work")
-            say, event = "continue", cutoff
-        seat_write(name, reopened_at=[*deaths, died])
+            say = "continue"
+        seat_write(name, reopened_at=[*deaths, died], unopened=None)
         if len(deaths) == 2:
             why = "it died again both times it was reopened within the hour"
         elif line:
@@ -10199,11 +10204,10 @@ def revive_seats(cfg, log):
             continue
         text = (f"Its orchestrator session {name} is gone {owed}. agentkit tried to reopen the "
                 f"seat and could not: {why}. Press its number in the menu, then say: {say}.")
-        if notify.shaped("needs", text, session=name,
-                         event_id=f"revive:{name}:{event}:{int(died)}") == 0:
-            log(f"could not reopen {name}; asked the user to {about}")
-        else:
-            log(f"WARN {name}: notification was not accepted; retry required")
+        seat_write(name, unopened={"text": " ".join(text.split()), "at": died,
+                                   "run": name in going})
+        notify.transition(name, log=log, wait=0)     # paged at once: nobody is in it to wait for
+        log(f"could not reopen {name}; asked the user to {about}")
 
 
 def gh_json(cwd, *args, timeout=120):

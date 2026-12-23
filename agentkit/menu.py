@@ -8201,7 +8201,7 @@ def apply_defaults(cfg, grid, back, clock=None, roles=()):
                 break
         else:
             missing = {name for name in missing if name in stopped or not (
-                orch.seat_plugin(records[name], cfg).always_offered or orch.unread_question(name)
+                orch.seat_plugin(records[name], cfg).always_offered or orch.needs_owner(name)
                 or orch.resumable(records[name], cfg))}
         if enter or listed != (cfg, records, stopped, missing):
             closed = {s["name"]: s.get("closed") for s in orch.listing(reconcile=False)}
