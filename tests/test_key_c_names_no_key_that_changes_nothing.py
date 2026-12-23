@@ -80,12 +80,13 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, detail())
             time.sleep(0.05)
 
-    def check_grid(self, term, tail, saved, marks=True):
-        no_press = f"  ↑↓←→ move   {tail}"
-        orch_step = f"  ↑↓←→ move   ␣ step   {tail}"
+    def check_grid(self, term, tail, saved, marks=True, opens=""):
+        no_press = f"  ↑↓←→ move   {opens}{tail}"
+        orch_step = f"  ↑↓←→ move   ␣ step   {opens}{tail}"
         w_tail = f"w ▒ continue with   {tail}" if marks else tail
         mark_keys = f"  ↑↓←→ move   ␣ {'main' if marks else 'mark'}   {w_tail}"
-        step_keys = f"  ↑↓←→ move   ␣ step   {w_tail}"
+        ticked_keys = mark_keys.replace(w_tail, opens + w_tail)      # with a list to open
+        step_keys = f"  ↑↓←→ move   ␣ step   {opens}{w_tail}"
         one_effort_keys = f"  ↑↓←→ move   {w_tail}"
         before = [path.read_bytes() for path in saved]
 
@@ -107,7 +108,7 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
         self.assertIn("␣ step", last_line(on_orch_effort))
         self.assertNotIn("w ", last_line(on_orch_effort))
         term.keys("w", "Right")
-        after_w = calm(term, lambda s: starts(s, "› Opus 5.5") and last_line(s) == mark_keys)
+        after_w = calm(term, lambda s: starts(s, "› Opus 5.5") and last_line(s) == ticked_keys)
         self.assertEqual(plain(after_w[opus_row - 1])[orch_col - 1], "●")
         self.assertEqual([path.read_bytes() for path in saved], before)
         term.keys("Left")
@@ -152,23 +153,24 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
         term.keys("Right", "Right")
         moved_right = calm(term, lambda s: starts(s, "› Haiku 4.5")
                            and haiku_reviews_mark in lit_rows(s).get(haiku_row, []))
-        self.assertEqual(last_line(moved_right), mark_keys)
+        self.assertEqual(last_line(moved_right), ticked_keys)
 
         # One-effort word at an effort it does not take (`xhigh`): lights under the pointer, key
-        # line names `␣ step`, and a click steps it onto `none`, where it stops lighting.
+        # line names `␣ step`, and a click steps it onto `none`, where it stops lighting; new
+        # seats' opens its efforts on a click, so Space steps it there.
         term.type(point(haiku_xhigh_col + 1, haiku_row))
         lit_xhigh = calm(term, lambda s: starts(s, "› Haiku 4.5")
                          and haiku_xhigh_col in lit_rows(s).get(haiku_row, []))
         self.assertEqual(last_line(lit_xhigh), step_keys)
         self.assertIn("␣ step", last_line(lit_xhigh))
-        term.type(click(haiku_xhigh_col + 1, haiku_row))
-        stepped = calm(term, lambda s: "xhigh" not in plain(s[haiku_row - 1])
-                       and not starts(s, "›") and not lit_rows(s))
-        self.assertEqual(plain(stepped[haiku_row - 1]).count("none"), 2)
+        term.keys("Space") if opens else term.type(click(haiku_xhigh_col + 1, haiku_row))
+        stepped = calm(term, lambda s: plain(s[haiku_row - 1]).count("none") == 2
+                       and (opens or not starts(s, "›") and not lit_rows(s)))
+        self.assertNotIn("xhigh", plain(stepped[haiku_row - 1]))
 
     def test_new_seats_c(self):
         term = self.open_c()
-        self.check_grid(term, NEW_TAIL, (self.config,))
+        self.check_grid(term, NEW_TAIL, (self.config,), opens="⏎ efforts   ")
         self.wait_until(lambda: "review_effort" not in akconfig.read(self.home)["models"]["haiku"],
                         self.config.read_text)
         self.assertEqual(akconfig.read(self.home)["models"]["haiku"]["effort"], "none")

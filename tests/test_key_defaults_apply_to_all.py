@@ -24,7 +24,7 @@ from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal, models_page
 from test_key_orch_list_rows import bar
 
-KEYS = "  ↑↓←→ move   a apply to current sessions   esc back"
+KEYS = "  ↑↓←→ move   ⏎ efforts   a apply to current sessions   esc back"
 MODELS = {"fable": {"harness": "claude", "effort": "xhigh"}, "opus": "claude",
           "astra": {"harness": "codex", "effort": "high", "review_effort": "medium"}}
 # on [defaults]'s orchestrator at its effort, so it restarts nowhere, gone from tmux or not
@@ -131,7 +131,7 @@ class DefaultsApplyToAll(unittest.TestCase):
         (self.home.path / ".agentkit/state/session-acme-bare.json").unlink()
         term = models_page(self, self.home, "acme-bare", env={"NO_COLOR": "1"}, menu="c config")
         term.wait(lambda screen: "  For  new seats" in lines(screen) and key_line(screen)
-                  == "  ↑↓←→ move   esc back")
+                  == "  ↑↓←→ move   ⏎ efforts   esc back")
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,7 +14,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 from agentkit import config, menu, terminal
 from fixtures.sandbox import Sandbox
-from test_config_matrix import Screen
+from test_config_matrix import RIGHT, SPACE, Screen
 
 
 def cell_slice(line, first, last):
@@ -118,10 +118,8 @@ class ConfigLabelFolding(Sandbox):
                                  ["orch", "builds", "reviews"])
                 self.assertIn(orch_mark, role_lines[0])
                 self.assertIn("experimental", role_lines[1])
-                # Clicking the folded effort word steps it and saves; shorter effort then fits inline.
-                builds_row = opus_at + 3          # 1-based terminal row
-                col = role_lines[1].index("experimental") + 1
-                after = screen.click(col, builds_row,
+                # Space on the folded effort steps it and saves; shorter effort then fits inline.
+                after = screen.press(RIGHT * 3 + SPACE,
                                      lambda shown: any("Opus 5.5" in line and "low" in line
                                                        for line in shown))
                 self.assertTrue(all(terminal.cells(line) <= 40 for line in after), after)
