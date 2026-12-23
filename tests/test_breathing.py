@@ -24,7 +24,7 @@ import unittest
 
 from fixtures.clock import Clock
 from fixtures.sandbox import Sandbox, menu_input
-from agentkit import config, menu, motion, orch, terminal
+from agentkit import config, menu, motion, orch, seat_options, terminal
 
 Key = terminal.Key
 TERMINAL = terminal.Keyboard       # the real one, for a stdin that is a pipe
@@ -36,6 +36,7 @@ DOT = re.compile(r"\x1b\[(\d+);(\d+)H(?:\x1b\[48;2;8;48;93m\x1b\[1;48;2;8;48;93m
                  r"\x1b\[0(?:;1m\x1b\[0)?m")
 # one cell of a line with no plan yet rewritten, as its light goes round it: set aside here
 LIGHT = re.compile(r"\x1b\[\d+;\d+H(?:\x1b\[[\d;]*m)*[━─](?:\x1b\[[\d;]*m)*")
+STOP = *[Key("right")] * seat_options.ALONG.index("stop"), Key("enter")    # the lit row's `stop`
 WORDS = {"fix-api": "working", "tidy-docs": "working", "web-portal": "needs you"}
 
 
@@ -93,9 +94,9 @@ class MainScreen(Sandbox):
     def sleep(self, seconds):
         self.now += seconds
 
-    def run_menu(self, answer, own=None):
-        """`menu.loop` with every wait answered by `answer(timeout)`, in the popup over `own` if
-        named; each wait's timeout, when it was asked, and what was written before it."""
+    def run_menu(self, answer):
+        """`menu.loop` with every wait answered by `answer(timeout)`: each wait's timeout, when it
+        was asked, and what was written before it."""
         out, waits = io.StringIO(), []
         out.isatty = lambda: True           # a terminal, as far as colour is concerned
 
@@ -105,9 +106,8 @@ class MainScreen(Sandbox):
             out.truncate()
             return answer(timeout)
 
-        with menu_input(wait=wait_key, return_value="q"), redirect_stdout(out), \
-                patch.object(config, "current_session", return_value=own):
-            self.assertEqual(menu.loop(self.cfg, dry_run=True, overlay=own is not None), 0)
+        with menu_input(wait=wait_key, return_value="q"), redirect_stdout(out):
+            self.assertEqual(menu.loop(self.cfg, dry_run=True), 0)
         return waits
 
     def dots(self, screen):
@@ -213,11 +213,10 @@ class Breathing(MainScreen):
         self.assert_breathing(waits[0][2], waits[1:redrawn])
         self.assertGreater(opened - redrawn, 2)
         self.assert_breathing(waits[redrawn][2], waits[redrawn + 1:opened])
-        # `x` in the popup over fix-api asks under its row, and the dots breathe where that screen
-        # put them, once the card is up and the highlight it took off that row has faded there
-        # (tests/test_a_cards_highlight.py)
-        script = iter([Key("char", "x"), *[None] * 8, Key("esc"), ""])
-        waits = self.run_menu(answer, own="fix-api")
+        # `stop` on fix-api's row asks under it, and the dots breathe where that screen put them,
+        # once the card is up (tests/test_a_card_comes_up.py)
+        script = iter([*STOP, *[None] * 8, Key("esc"), ""])
+        waits = self.run_menu(answer)
         asked = next(n for n, (_, _, written) in enumerate(waits)
                      if "Stop fix-api and everything it runs?" in terminal.ANSI.sub("", written))
         self.assertEqual(waits[asked + 9][2][:3], "\033[H")          # Esc kept it: the list
