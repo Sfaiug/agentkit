@@ -5,6 +5,7 @@ records unpaid revisions through `verification_coverage.outstanding`. A pass obs
 that bounded window: it never authorizes release or certifies history before `checkpoint`.
 """
 
+from contextlib import contextmanager
 import errno
 import hashlib
 import json
@@ -13,10 +14,12 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
-from . import (gate, gitcall, landing_history, local_objects, retention, verification,
-               verification_coverage, verification_history)
+from . import (config, delivery_latency, gate, gitcall, landing_history, local_objects, machines,
+               owner, record, retention, verification, verification_admission,
+               verification_coverage, verification_history, verification_worker, worker)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _SUITE = "whole"
@@ -385,3 +388,126 @@ def _account(repo, revisions, probe, pin=()):
     trees = dict(revisions)
     return {"commit": newest, "tree": tree, "outcome": outcome, "command_sha256": digest,
             "seconds": seconds, "unanswered": [[commit, trees[commit]] for commit, _ in owed]}
+
+
+def _allowed():
+    if os.environ.get("AK_MAX_RUNS") == "0":
+        return False
+    try:
+        return "tests" in machines.work(machines.HERE)
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    except (config.Error, OSError, ValueError):
+        return False
+
+
+def _child_env():
+    dropped = {*verification_worker.DROPPED, config.SESSION_ENV, config.JOB_DIR_ENV,
+               worker.RUN_MARKER, "AK_HEAVY_TURN", "AK_SHARD", "AK_RUN_ROLE", "AK_RUN_LOG",
+               "AK_PARENT_RUN", "AK_RUN_DEPTH"}
+    return {key: value for key, value in owner.unmarked(config.child_env()).items()
+            if key not in dropped and not key.startswith(("GIT_", "PYTHON"))}
+
+
+def _outstanding(keys):
+    """Unattempted valid shadow requests for `keys`, or None when optional state is missing,
+    unreadable or busy."""
+    if not keys:
+        return None
+    rows = verification._requests(keys)
+    if not rows or not any(rows.values()):
+        return None
+    ledger = config.STATE / "verification-ledger.json"
+    try:
+        with config.seat_file_lock(ledger.with_suffix(".lock"), wait=False) as held:
+            if not held:
+                return None
+            attempts = verification._ledger(ledger)["attempts"]
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    except verification._STORAGE_ERRORS:
+        return None
+    return {key: row for key, row in rows.items()
+            if row and not verification._reserved(attempts.get(key), row)}
+
+
+def tick(registered):
+    """Start one detached local child for a shadow poll when this host may test and requests await."""
+    if not _allowed():
+        return
+    try:
+        paths = sorted({str(p) for p in registered
+                        if isinstance(p, (str, os.PathLike)) and Path(p).is_absolute()})
+    except (TypeError, ValueError):
+        return
+    if not _outstanding(set(paths)):
+        return
+    try:
+        payload = json.dumps(paths, separators=(",", ":")).encode()
+        if len(payload) > verification.STATE_BYTES:
+            return
+        with tempfile.TemporaryFile(dir=config.STATE) as inp:
+            inp.write(payload)
+            inp.flush()
+            inp.seek(0)
+            subprocess.Popen(
+                [sys.executable, "-s", "-E", "-m", "agentkit.verification_service"],
+                cwd=config.REPO, env=_child_env(), stdin=inp,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True)
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    except (config.Error, OSError, ValueError):
+        return
+
+
+def poll(registered):
+    """Consume at most one measured compatible default-branch check on a spare turn."""
+    if not _allowed():
+        return
+    registered = list(registered)
+    pending = _outstanding(set(map(str, registered)))
+    if not pending:
+        return
+    budget = max(delivery_latency.TARGETS)
+    eligible = {
+        Path(key) for key, row in pending.items()
+        if verification_admission.measured(Path(key), row["target"], row["tip"], budget, budget)
+    }
+    while eligible:
+        declined = None
+
+        @contextmanager
+        def admit(repo, row):
+            nonlocal declined
+            with verification_admission.turn(repo, row, None, budget, budget) as slot:
+                if slot is None:
+                    declined = repo
+                yield slot
+
+        verification.consume(
+            registered, eligible, admit,
+            lambda repo, row, prior, slot: visit(repo, row, prior, slot, check=verification_worker.check))
+        if declined is None or declined not in eligible:
+            break
+        eligible.remove(declined)
+
+
+def _main():
+    if sys.argv[1:]:
+        return
+    owner.mark("default check")
+    try:
+        raw = sys.stdin.buffer.read(verification.STATE_BYTES + 1)
+        if not raw or len(raw) > verification.STATE_BYTES:
+            return
+        paths = json.loads(raw.decode())
+    except verification._STORAGE_ERRORS:
+        return
+    if type(paths) is not list or not all(type(p) is str and p and Path(p).is_absolute() for p in paths):
+        return
+    poll(paths)
+
+
+if __name__ == "__main__":
+    _main()
