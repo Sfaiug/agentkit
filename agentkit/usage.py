@@ -996,7 +996,7 @@ def _store(cfg, providers, now, fetched_at=None, counted=None):
     return _write(change, fetched_at)
 
 
-def _patch(provider, prov, account=None, *, mark=None):
+def _patch(provider, prov, account=None, *, mark=None, keep_balance=False):
     """Put one freshly read provider -- or account of one -- into the cache as it stands now,
     leaving the others and their age alone, and return the record as written.
 
@@ -1005,6 +1005,9 @@ def _patch(provider, prov, account=None, *, mark=None):
     `mark` is a refusal's change instead of a reading: those fields go onto the record the
     file holds, or onto `prov` where it holds none, beside the refusals in force there --
     unless that record's last reset lifts it (`_lifts`), however late the refusal is written.
+    `keep_balance` is for a meter-only write (a reset or turn): it carries the latest
+    display-established balance (or its absence) from the disk row for that same account
+    instead of letting a stale pre-call snapshot supply one.
     """
     def change(providers, now):
         old = _record(providers.get(provider))
@@ -1013,8 +1016,9 @@ def _patch(provider, prov, account=None, *, mark=None):
         base = mine or prov
         if mark and _lifts(base, mark):
             return base
+        incoming = _carry_balance(mine, prov) if keep_balance and not mark else prov
         record = (_with(base, [mark, *_in_force(base, _marks(base), now)]) if mark
-                  else _onto(mine, prov, now))
+                  else _onto(mine, incoming, now))
         providers[provider] = (record if account is None
                                else {**old, "accounts": {**theirs, account: record}})
         return record
@@ -1350,7 +1354,7 @@ def replenish(cfg, provider, account=None, kind=None):
                          kind: {"spent_at": spent_at, "names": names}}
     else:
         fresh["reset_spent_at"] = spent_at
-    fresh = _patch(provider, fresh, account)
+    fresh = _patch(provider, fresh, account, keep_balance=True)
     if account is not None:
         fresh = {**fresh, "accounts": {**_record(prov.get("accounts")), account: fresh},
                  "account": account}
@@ -1714,7 +1718,7 @@ def _record_turn_meters(cfg, provider, fresh, account, measured, asked):
     for key in ("fetched_at", "measured_at", "probe_error", "probe_failed_at", "stale_since",
                 "logged_in"):
         prov.pop(key, None)
-    _patch(provider, prov, account)
+    _patch(provider, prov, account, keep_balance=True)
     return True
 
 
@@ -2058,6 +2062,46 @@ def _balance_value(value):
     return "unlimited" if value == "unlimited" else _number(value)
 
 
+def _display_balance(record):
+    """The display-established balance of `record`, or None when hidden or absent.
+
+    Returns `{"credits", "at", ...}` (with `"currency"` when set), reusing one rule for
+    `display_reading` and meter-only updates carrying the latest disk balance.
+    """
+    row = _record(record)
+    has_probed = "probed_credits" in row
+    probed = row.get("probed_credits")
+    if (row.get("logged_in") is False or (has_probed and not isinstance(probed, dict))
+            or (not has_probed and _windows_hidden(row))):
+        return None
+    source = probed if has_probed else row
+    credits = _balance_value(source.get("credits"))
+    if credits is None:
+        return None
+    currency = _text(source.get("currency"))
+    if has_probed:
+        at = _number(source.get("at"))
+    elif "credits_at" in row:
+        at = _number(row.get("credits_at"))
+    elif "measured_at" in row:
+        at = _number(row.get("measured_at"))
+    else:
+        at = _taken(row)
+    return {"credits": credits, **({"currency": currency} if currency else {}), "at": at}
+
+
+def _carry_balance(old, new):
+    """Carry the latest display-established balance (or its absence) from `old` onto `new`
+    for a meter-only update, leaving `new`'s scheduler fields untouched."""
+    balance = _display_balance(old)
+    out = {k: v for k, v in new.items() if k not in ("probed_credits", "credits_at")}
+    if balance is not None:
+        out["probed_credits"] = balance
+    elif "credits" in out:
+        out["probed_credits"] = None
+    return out
+
+
 def display_reading(record, now=None):
     """The human view of one account's reading at `now`, without mutating `record`.
 
@@ -2076,38 +2120,18 @@ def display_reading(record, now=None):
               else [dict(m) for m in legible(out, now) if not m.get("retained")])
     out["meters"] = meters
     out["pace"] = max((m["pace"] for m in meters if m.get("pace") is not None), default=None)
-    has_probed = "probed_credits" in out
-    probed = out.pop("probed_credits", None)
-    if (out.get("logged_in") is False or (has_probed and not isinstance(probed, dict))
-            or (not has_probed and hidden)):
-        out.pop("credits", None)
-        out.pop("currency", None)
-        out.pop("credits_at", None)
-    elif has_probed:
-        credits = _balance_value(probed.get("credits"))
-        out.pop("currency", None)
-        if credits is None:
-            out.pop("credits", None)
-            out.pop("credits_at", None)
-        else:
-            out["credits"] = credits
-            if isinstance(probed.get("currency"), str) and probed["currency"]:
-                out["currency"] = probed["currency"]
-            out["credits_at"] = _number(probed.get("at"))
-    elif _balance_value(out.get("credits")) is None:
-        out.pop("credits", None)
-        out.pop("currency", None)
-        out.pop("credits_at", None)
+    balance = _display_balance(out)
+    for key in ("probed_credits", "credits", "currency", "credits_at"):
+        out.pop(key, None)
+    if balance is not None:
+        out["credits"] = balance["credits"]
+        if "currency" in balance:
+            out["currency"] = balance["currency"]
+        out["credits_at"] = balance["at"]
     has_measured = "measured_at" in out
     measured = _number(out.pop("measured_at", None))
     if not meters:
-        if "credits" in out:
-            if "credits_at" in out:
-                out["fetched_at"] = _number(out["credits_at"])
-            elif has_measured:
-                out["fetched_at"] = measured
-        else:
-            out["fetched_at"] = None
+        out["fetched_at"] = balance["at"] if balance is not None else None
     elif has_measured:
         out["fetched_at"] = measured
     return out
