@@ -1102,14 +1102,22 @@ def add_model(cfg, entry, label, row=None):
 def passed_over(defaults, cfg):
     """`defaults` as load() reads them over `cfg`'s models, the first model left taking a place
     one gone empties; as given while every model they name is there.  save writes them so: a
-    removed model's place moves on every screen and in the file alike."""
+    removed model's place moves on every screen and in the file alike.  Its ticks among several
+    orchestrators are the mark itself and go too, or the model added again would be drawn
+    unticked; a builder's or reviewer's are its efforts alone, kept for when it is marked again."""
     left = offered(cfg)
-    named = [defaults.get("orchestrator"), *(defaults.get("workers") or []),
+    pool = role_choices.ticks(defaults, "orchestrator")
+    named = [defaults.get("orchestrator"), *pool, *(defaults.get("workers") or []),
              *(defaults.get("reviewers") or [])]
     if not left or all(name in left for name in named):
         return defaults
     defaults = dict(defaults)     # _fall_back puts new lists in, never changing one given
     _fall_back(defaults, left, "workers" in defaults)
+    if any(name not in left for name in pool):
+        table = defaults[role_choices.FIELD]
+        kept = {name: levels for name, levels in table["orchestrator"].items() if name in left}
+        defaults = role_choices.checked(
+            {**defaults, role_choices.FIELD: {**table, "orchestrator": kept}}, "[defaults]")
     return defaults
 
 
