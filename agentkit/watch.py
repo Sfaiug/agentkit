@@ -7963,7 +7963,7 @@ def restart_elsewhere(cfg, name, log, waiting=True):
     A move that failed is made again by the next tick finding the seat spent, as a failed reopen
     of another login is (`seat_account`), and one its pane frozen for the respawn (`still`)
     finds with something to lose (`nothing_to_lose`).  `waiting` None, one waiting for nothing
-    back to its main (`continue_with`): only where that login was read since it moved, and only
+    back to its main (`continue_with`): only onto a login read since it moved, and only
     paused, as the tick looks and again on that frozen pane; else the next tick looks again.
     Whether it moved."""
     try:
@@ -7982,8 +7982,8 @@ def restart_elsewhere(cfg, name, log, waiting=True):
     def still(at, said):
         if config.paused(name):
             return False
-        if not waiting:
-            return paused(at)
+        if not waiting:     # the move picks its login again: only the one judged below
+            return paused(at) and (config.session_record(name) or {}).get("account") == account
         return nothing_to_lose({"name": name, "pane": at}, harness, lambda: _last_prompt(said))
 
     for mark, home in continue_marks(record, waiting):
@@ -7993,12 +7993,17 @@ def restart_elsewhere(cfg, name, log, waiting=True):
                 # its own provider's is moved to in place (`continue_with`), but the main a
                 # return comes for, on another harness, which `continue_with` sends here
                 continue
+            theirs, moved = providers.get(other) or {}, _stamp(record.get("auto_moved_at")) or 0
+            if not waiting:     # a login not read since would lead on the room it kept
+                theirs = {**theirs, "accounts": {
+                    a: each for a, each in (theirs.get("accounts") or {}).items()
+                    if usage.read_since(each, moved)}}
+                providers = {**providers, other: theirs}
             # a note: off, not installed, or no login of its provider signed in
             note, account = orch._switch_plan(cfg, name, mark, providers)
-            theirs = providers.get(other) or {}
             read = theirs if account is None else (theirs.get("accounts") or {}).get(account, {})
-            if (note or spent_on(cfg, mark, other, read) or not waiting and not usage.read_since(
-                    read, _stamp(record.get("auto_moved_at")) or 0)):
+            if (note or spent_on(cfg, mark, other, read)
+                    or not (waiting or usage.read_since(read, moved))):
                 continue
         except (config.Error, OSError):
             continue    # a model that cannot be read

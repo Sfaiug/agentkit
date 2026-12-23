@@ -60,15 +60,18 @@ class ASeatGoesBackToItsMainOnAnotherLogin(unittest.TestCase):
                 "conversation": str(uuid.uuid4()), "back_to": "acme-one", "auto_moved_at": now - 3660,
                 "continue_with": {"orchestrator": [name]}})
             os.utime(home.tmux("display-message", "-p", "-t", seat.pane, "#{pane_tty}").out.strip(), (now - 600,) * 2)
-        def run(failure):
+        def run(**failed):
             week = {"resets": 0, "meters": [{"name": "weekly_all", "window_secs": 604800, "used": 20, "resets_at": now + 86400}]}
             home.write(".agentkit/state/usage.json", {"fetched_at": now, "reset_checked_at": now, "providers": {
-                "xai": week, "anthropic": {"accounts": dict.fromkeys(("default", "second"), {**week, **failure})}}})
+                "xai": week, "anthropic": {"accounts": {
+                    login: {**week, **failed.get(login, {})} for login in ("default", "second")}}}})
             assert (done := home.tick()).code == 0, done.out + done.err
-            return [json.loads((home.path / f".agentkit/state/session-{name}.json").read_text())["orchestrator"] for name in seats]
+            records = [json.loads((home.path / f".agentkit/state/session-{name}.json").read_text()) for name in seats]
+            return [(r["orchestrator"], r.get("account")) for r in records]
         # a cancelled login keeps its last week beside the failure
-        self.assertEqual(run({"probe_error": "unknown: HTTP 429", "fetched_at": now - 3700, "stale_since": now - 3600}), list(seats))
-        self.assertEqual(run({}), ["acme-one", "acme-one"])
+        cancelled = {"probe_error": "unknown: HTTP 429", "fetched_at": now - 3700, "stale_since": now - 3600}
+        self.assertEqual(run(default=cancelled, second=cancelled), [(name, None) for name in seats])
+        self.assertEqual(run(default=cancelled), [("acme-one", "second")] * 2)
 
 if __name__ == "__main__":
     unittest.main()
