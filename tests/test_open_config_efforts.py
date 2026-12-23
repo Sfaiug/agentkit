@@ -19,12 +19,13 @@ kept.mkdir(parents=True, exist_ok=True)
 (kept / "default.json").write_text(json.dumps({"models": [
     {"id": "claude-opus-5-5", "label": "Opus 5.5", "efforts": %s}]}))
 config.catalog_now = lambda harness, cfg=None: config.catalog_held(harness, cfg)
-save = config.save
-def refusing(*args, **kwargs):
-    if os.path.exists(os.path.join(os.environ["HOME"], "refuse")):
-        raise config.Error("refused")
-    return save(*args, **kwargs)
-config.save = refusing
+def refusing(save):
+    def saved(*args, **kwargs):
+        if os.path.exists(os.path.join(os.environ["HOME"], "refuse")):
+            raise config.Error("refused")
+        return save(*args, **kwargs)
+    return saved
+config.save, config.change_session = refusing(config.save), refusing(config.change_session)
 usage.collect =""", 1)
 BUILDS = '\n[defaults.role_choices]\nexecutor = { opus = ["high", "xhigh"] }\n'
 OFFERED = ("low", "medium", "high", "xhigh")
@@ -37,9 +38,9 @@ def listed(lines):
     return " ".join(found[1].split()) if found else ""
 
 
-class OpenConfigEfforts(unittest.TestCase):
-    def open(self, text=TEXT, offered=OFFERED, **kwargs):
-        screen = Screen(self, session=None, text=text, child=KEPT % json.dumps(offered), **kwargs)
+class Lists(unittest.TestCase):
+    def open(self, text=TEXT, offered=OFFERED, session=None, child=KEPT, **kwargs):
+        screen = Screen(self, session=session, text=text, child=child % json.dumps(offered), **kwargs)
         screen.frame()
         return screen
 
@@ -56,6 +57,8 @@ class OpenConfigEfforts(unittest.TestCase):
                            for number, line in enumerate(screen.frame(), 1) if text in line)
         return self.shows(screen, f"\x1b[<0;{col};{number}M\x1b[<0;{col};{number}m".encode(), shown)
 
+
+class OpenConfigEfforts(Lists):
     def test_two_efforts_ticked_in_each_role_are_there_when_opened_again(self):
         screen = self.open(TEXT + HAIKU)
         saved, start = screen.saved(), screen.frame()
@@ -156,13 +159,9 @@ class OpenConfigEfforts(unittest.TestCase):
         screen.through(ESC)
         screen.leave()
 
-    def test_one_effort_or_a_sessions_own_page_opens_nothing_and_a_click_there_steps(self):
-        for screen in (self.open(offered=("high",)), Screen(self)):
-            lines = screen.through(DOWN + RIGHT + ENTER)
-            self.assertEqual((listed(lines), "⏎" in lines[-1]), ("", False))
-        self.click_on(screen, "xhigh", "")
-        screen.leave()
-        self.assertEqual(screen.effort("opus"), "max")
+    def test_one_effort_opens_nothing(self):
+        lines = self.open(offered=("high",)).through(DOWN + RIGHT + ENTER)
+        self.assertEqual((listed(lines), "⏎" in lines[-1]), ("", False))
 
 
 if __name__ == "__main__":

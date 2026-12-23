@@ -129,13 +129,13 @@ class ConfigEffortWords(ConfigBodyHelpers):
                 self.assertEqual(cells["opus", 4].split()[-1] if width > 40 else cells["opus", 4],
                                  word if width > 40 else folded)
 
-    def test_bar_level_clicks_count_only_visible_levels_and_combinations_or_counts_step(self):
+    def test_bar_level_clicks_count_only_visible_levels_and_combinations_or_counts_open(self):
         wide = {"orchestrator": "opus", "workers": ["opus"], "reviewers": ["opus"],
                 FIELD: {"executor": {"opus": ["high", "xhigh"]}}}
         compact = {"orchestrator": "opus", "workers": ["opus"], FIELD: {"executor": {"opus": EVERY}}}
         for width, record, col, offset, key, want in (
                 (120, wide, 3, 0, "effort", "low"), (120, wide, 3, 5, "effort", "max"),
-                (120, wide, 4, 0, "exec_effort", "max"), (40, compact, 4, 0, "exec_effort", "max")):
+                (120, wide, 4, 0, None, None), (40, compact, 4, 0, None, None)):
             picked = copy.deepcopy(record)
             with self.subTest(width=width, col=col, offset=offset), \
                     patch.object(terminal, "layout_width", return_value=width), \
@@ -146,11 +146,14 @@ class ConfigEffortWords(ConfigBodyHelpers):
                 line, first = next((ln, s) for ln, (r, cs) in places.items()
                                    if r == ("model", "opus") for s, _, n in cs if n == col)
                 keys = [terminal.Key("click", row=line + 3, col=first + offset), terminal.Key("esc")]
-                with patch.object(terminal, "read_key", side_effect=keys), redirect_stdout(io.StringIO()):
+                keys += [terminal.Key("esc")] * (key is None)       # the first folds the list
+                with patch.object(terminal, "read_key", side_effect=keys) as read, redirect_stdout(io.StringIO()):
                     menu.config_matrix(self.cfg, None, "abc1234", selected=picked, born=True)
-            self.assertEqual(picked["efforts"]["opus"][key], want)
+                self.assertEqual(read.call_count, len(keys))
+            self.assertEqual(picked, {**record, "efforts": picked["efforts"]} if key else record)
+            self.assertEqual(picked.get("efforts", {}).get("opus", {}).get(key), want)
 
-    def test_a_row_too_wide_for_its_words_and_multiword_click(self):
+    def test_a_row_too_wide_for_its_words(self):
         record = {"orchestrator": "astra", "back_to": "opus", "workers": ["astra"],
                   FIELD: {role: {"astra": [*EVERY, "ultra"]} for role in ROLES[1:]}}
         for width, utf8, page, rows, cells in self.shapes(record):
@@ -158,14 +161,6 @@ class ConfigEffortWords(ConfigBodyHelpers):
             if width > 40:
                 self.assertEqual((len(rows["astra"]), rows["astra"][0].endswith("in use")), (2, False))
                 self.assertEqual(cells["astra", 5], " + ".join([*EVERY, "ultra"]))
-        child = CHILD.replace("usage.collect =", "if session:\n    config.update_session(session, "
-                              "role_choices={'executor': {'opus': ['high', 'xhigh']}})\nusage.collect =", 1)
-        screen = Screen(self, workers=["opus"], child=child, cols=40, rows=100)
-        number, line = next((n, ln) for n, ln in enumerate(screen.frame(), 1) if "high + xhigh" in ln)
-        col = line.index("high + xhigh") + 1
-        screen.through(f"\x1b[<0;{col};{number}M\x1b[<0;{col};{number}m".encode())
-        screen.leave()
-        self.assertEqual(screen.record()["efforts"]["opus"]["exec_effort"], "max")
 
     def test_wrapped_status_paging_hides_offscreen_edits_and_bar_click_survives_resize(self):
         wide = {"orchestrator": {"opus": ["xhigh"], "fable": EVERY}, "executor": {"fable": EVERY}}
