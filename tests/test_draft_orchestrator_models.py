@@ -202,11 +202,9 @@ class ToggleOrchestratorIntegration(Sandbox):
         fable_chg, astra_chg, same_chg = (
             current_roles.changes(self.cfg, seat, both, draft, roles)
             for seat in (fable_seat, astra_seat, astra_same))
-        self.assertEqual((fable_chg.roles, fable_chg.switch_orchestrator, fable_chg.preserve_reviewers),
-                         ({"orchestrator": {"astra": ["xhigh", "high"]}}, True, None))
-        self.assertEqual((astra_chg.roles, astra_chg.switch_orchestrator, astra_chg.preserve_reviewers),
-                         ({"orchestrator": {"astra": ["xhigh", "high"]}}, False, None))
-        self.assertEqual((bool(same_chg), same_chg.switch_orchestrator), (False, False))
+        self.assertEqual((fable_chg, astra_chg, bool(same_chg), same_chg.switch_orchestrator),
+                         (current_roles.SessionChanges(switch_orchestrator=True),
+                          current_roles.SessionChanges(), False, False))
 
     def test_save_boundary_round_trips_valid_pool_and_refuses_unlisted_scalar(self):
         self.stack.enter_context(patch.object(config, "catalog", side_effect=AssertionError("live catalog")))

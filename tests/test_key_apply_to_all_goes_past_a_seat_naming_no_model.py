@@ -41,8 +41,10 @@ class ApplyGoesPastASeatNamingNoModel(unittest.TestCase):
         term.wait("c config")
         term.keys("c")
         term.wait(lambda screen: key_line(screen) == KEYS)
-        term.keys("a", "Enter")
-        screen = term.wait(lambda screen: key_line(screen) == KEYS and "  acme-a: " in screen)
+        term.keys("Right", "Right", "a")
+        term.wait("⏎ apply to 1")
+        term.keys("Enter")
+        screen = term.wait(lambda screen: "a apply to current sessions" in key_line(screen) and "  acme-a: " in screen)
         self.assertIn("orchestrator must be a model name",
                       " ".join(line.strip() for line in lines(screen)))
 
@@ -50,9 +52,9 @@ class ApplyGoesPastASeatNamingNoModel(unittest.TestCase):
             record = json.loads((home.path / f".agentkit/state/session-{name}.json").read_text())
             return {role: record.get(role) for role in ROLES}
         self.assertEqual(roles("acme-a"),
-                         {"orchestrator": ["fable"], "workers": ["fable"], "reviewers": ["astra"]})
+                         {"orchestrator": ["fable"], "workers": ["opus"], "reviewers": ["opus"]})
         self.assertEqual(roles("acme-b"),
-                         {"orchestrator": "fable", "workers": ["fable"], "reviewers": ["astra"]})
+                         {"orchestrator": "fable", "workers": ["opus", "fable"], "reviewers": ["opus"]})
 
 
 if __name__ == "__main__":

@@ -47,9 +47,11 @@ class ApplyToAllCountsInTheHeader(unittest.TestCase):
                         server=SERVER)
         term.wait("c config")
         term.keys("c")
-        before = lines(term.wait(lambda screen: key_line(screen) == KEYS))
+        term.keys("Right", "Right")
+        before = lines(term.wait(lambda screen: "[■]" in screen))
+        keys_before = key_line("\n".join(before))
         term.keys("a")
-        term.wait("No session restarts.")
+        term.wait("3 of 3 sessions will change")
         state = home.path / ".agentkit/state"
         with ExitStack() as stack:
             held = {}
@@ -71,7 +73,7 @@ class ApplyToAllCountsInTheHeader(unittest.TestCase):
                     heavy = round(100 * done / 3)          # 0, 33, 67
                     self.assertEqual(shown[1], "━" * heavy + "─" * (100 - heavy))
                     # `c` as it was under its meters, whose readings move on their own
-                    self.assertEqual(shown[3:], ["" if line == KEYS else line
+                    self.assertEqual(shown[3:], ["" if line == keys_before else line
                                                  for line in before[3:]])
                 fcntl.flock(held.pop(name), fcntl.LOCK_UN)
         after = lines(term.wait(lambda screen: re.match(r"agentkit · config +\d\d:\d\d$",
@@ -79,7 +81,7 @@ class ApplyToAllCountsInTheHeader(unittest.TestCase):
         self.assertEqual(after[1], "─" * 100)
         for name in SEATS:
             record = json.loads((state / f"session-{name}.json").read_text())
-            self.assertEqual((record["workers"], record["reviewers"]), (["fable"], ["astra"]))
+            self.assertEqual((record["workers"], record["reviewers"]), (["opus", "fable"], ["opus"]))
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ class ApplyRestartText(Sandbox):
                 (orch, "listing", lambda reconcile=True: [{"name": "fix-api", "closed": False}]),
                 (orch, "switch_orchestrator", self.switch),
                 (orch, "switch_lines", Mock(return_value=None)),
-                (handback, "redress_seat", Mock()), (usage, "held", Mock()),
+                (handback, "redress_seat", Mock()), (usage, "held", Mock(return_value={})),
                 (terminal, "counting", Mock())):
             self.stack.enter_context(patch.object(target, name, value))
         config.save_session(self.cfg, "fix-api", "opus", ["opus"], {"created": 1, "cwd": "/x/acme"})
@@ -54,7 +54,7 @@ class ApplyRestartText(Sandbox):
                 patch.object(menu, "_held", (self.cfg, menu.NOT_READ)), \
                 patch.object(terminal, "read_key", read_key), \
                 patch.object(menu, "moving", read_key), redirect_stdout(out):
-            self.assertEqual(menu.apply_defaults(self.cfg, lambda _cfg: ([], [], []), lambda: None), {})
+            self.assertEqual(menu.apply_defaults(self.cfg, lambda _cfg: ([], [], []), lambda: None, roles=("orchestrator",)), {})
         self.assertEqual(list(keys), [])
         printed = out.buffer.getvalue()
         frames = [printed[a:b].decode(encoding) for a, b in zip(ends, ends[1:])]

@@ -142,7 +142,7 @@ from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 
 from . import command_help, config, gitcall, handback, history, ledger, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
-from . import apply_panel, carried, done_check, effort_row, live_sync, logins, look, machines, money, open_runs, parsed
+from . import apply_panel, carried, current_roles, done_check, effort_row, live_sync, logins, look, machines, money, open_runs, parsed
 from . import popup_swap, pty_relay, record, releases, role_choices, seat_options, session_rosters, size_table, standby, takers, warm
 from .harness import load as harness_plugin
 
@@ -4109,7 +4109,6 @@ CONFIG_ORDER = (0, 3, 1, 4, 2, 5)
 APPLY_KEY = "a apply to current sessions"     # new seats' `c` alone: a seat's marks are its own
 CONTINUE_KEY = "w {} continue with"     # `c`'s on a model, not the born row's: `▒`'s legend
 ROLE_MARKS = ("●○■□▒—", "*.x.%-")     # `c`'s (orch.role_texts), then without UTF-8; last is barred
-APPLY_ASK = "Apply these models and efforts to {}?"
 # Whom `c`'s marks are for, over a seat, when they are no seat's: [defaults], what the next `n`
 # starts from.  A window of its own edits nothing but these, so names no one.
 NEW_SEATS = "new seats"
@@ -5635,9 +5634,10 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
         try:
             if act == "a" and fresh:
                 clock.forget()            # what moved ends as the sessions open
+                role = (list(config.ROLE_EFFORTS)[column % 3],) if here[0] == "model" else ()
                 # once Enter applies, `c` as this draw left it, its note where a card goes, and
                 # no key line: none is read while the count runs, as on a wait (waited)
-                refused = apply_defaults(cfg, grid, lambda: around(note_lines(told), ""), clock)
+                refused = apply_defaults(cfg, grid, lambda: around(note_lines(told), ""), clock, role)
                 continue
             if act == "enter" and opens(here):
                 clock.forget()            # another screen: the matrix back from it replays nothing
@@ -8186,32 +8186,13 @@ def defaults_saved(cfg, selected, changed, before):
 
 
 @terminal.clicks_its_own
-def apply_defaults(cfg, grid, back, clock=None):
-    """`a` on a fresh window's `c`: Choose sessions opens under the models, `grid(cfg)` giving the
-    meters, the models' lines and their moves (config_matrix) to read alone, so no press here
-    reaches a default.  Space or a click on it folds and opens its list, Esc folds an open one,
-    its ticks kept, and Esc on a folded one leaves.
-
-    Every listed seat with a record but the weekly audit's takes
-    [defaults]'s executors and reviewers, what new seats continue with in place of its own
-    (config.new_session), and the entries' efforts for the models it then runs,
-    if ticked when Enter answers the question under the rows, which names each
-    ticked seat that restarts.  One not running [defaults]'s orchestrator
-    at its entry's effort then moves to it at that effort (orch.switch_orchestrator), the only
-    way a seat's orchestrator effort changes, so a move refused or failed leaves its record on
-    the one its harness runs, its other changes kept.  Listed: it has a row on the main
-    screen, gone from tmux too, as each draw of the page and then Enter read it: one renamed
-    meanwhile is the same seat, one made anew under its name another.  Each one's bar names
-    what it took at once (handback.redress_seat).  Before each is
-    changed, `back()` having drawn `c` again, its header counts it and the rule fills by those
-    done (terminal.counting), and once the count has gone through the last session, `clock`
-    sweeps the header's rule once (motion.Clock.sweep).  config.toml is not written.  What to
-    say under the rows (said_once): {each reason a seat was refused for: the seats it held}, in
-    the order the seats are listed, a reason no seat holds said alone."""
+def apply_defaults(cfg, grid, back, clock=None, roles=()):
+    """`a` on new seats' `c`: apply ticked roles (`roles` first) of ticked sessions via `current_roles.batch`."""
     from . import audit, watch     # both import this module
 
     listed, closed, labels = None, {}, None
     selection = apply_panel.SessionSelection()
+    included = set(roles)
 
     def read_live(enter=False):
         """Read records after the listing to follow a seat renamed between the two."""
@@ -8247,67 +8228,54 @@ def apply_defaults(cfg, grid, back, clock=None):
         return {name: {k: v for k, v in records[name].items() if k != "seen"}
                 for name in names if name in records and not closed.get(name)}, records
 
-    def applied():
-        """What [defaults] gives ticked seats: the orchestrator destination, roles and efforts."""
-        defaults = cfg["defaults"]
-        lead = defaults["orchestrator"]
-        effort = config.efforts_of(cfg["models"][lead])["effort"]
-        runs = [lead, *defaults["workers"], *defaults.get("reviewers", defaults["workers"])]
-        taken = {model: config.efforts_of(cfg["models"][model]) for model in runs}
-        destination = (lead, *config.worker_model(cfg, lead), effort)
-        roles = (list(defaults["workers"]),
-                 list(defaults["reviewers"]) if "reviewers" in defaults else None,
-                 copy.deepcopy(defaults.get("continue_with")))
-        return defaults, destination, taken, roles
-
-    def sessions(names):
-        return f"{len(names)} session{'s' * (len(names) != 1)}"
-
     destinations = {}
-    previous, question, moves = None, None, {}
+    previous, question, work = None, None, {}
 
     def ask(enter):
-        nonlocal previous, question, moves
+        nonlocal previous, question, work
         ticked = selection.selected(read_live(enter=True)[0] if enter else None)
         # switch_lines asks tmux about every moving seat.  Enter always checks again.
-        if not enter and previous == (cfg, ticked):
+        if not enter and previous == (cfg, ticked, frozenset(included)):
             return question
-        previous = cfg, ticked
-        if not ticked:
-            question = None
+        previous = cfg, ticked, frozenset(included)
+        draft, checked_records = cfg["defaults"], dict(ticked)
+        proposed, refused = current_roles.batch(cfg, checked_records, checked_records, draft, draft, included)
+        if not proposed:
+            question, work = None, {}
             return None
-        _, destination, taken, roles = applied()
-        lead, harness, model, effort = destination
-
-        def plan(name, record):
+        def why(n):
             try:
-                efforts = config.session_efforts(name, record)
+                config._as_read(cfg, n, copy.deepcopy(checked_records[n]))
             except config.Error as exc:
-                return str(exc)     # refused as confirmed: no move was asked for
-            return (record.get("orchestrator") != lead
-                    or config.at_efforts(cfg, {"efforts": efforts})["models"][lead]["effort"] != effort)
-
-        moves = {name: plan(name, record) for name, record in ticked}
-        restarts = [name for name, moving in moves.items()
-                    if moving is True and not orch.switch_lines(cfg, name, lead, effort)]
-        means = "No session restarts."
+                return str(exc)
+            return f"{config.session_path(n)}: orchestrator must be a model name"
+        work = {n: proposed[n] if n in proposed else why(n) for n in checked_records if n in proposed or n in refused}
+        pool = role_choices.marked(cfg, draft, "orchestrator") if "orchestrator" in included else {}
+        moving = [n for n, c in proposed.items() if c.switch_orchestrator]
+        restarts = [n for n in moving if any(not orch.switch_lines(cfg, n, m, e) for m, es in pool.items() for e in es)]
+        means = ""
         if restarts:
-            label = labels[lead]
-            shown = session_rosters._display(label)
-            # A live redraw can reuse a label even after the old snapshot leaves the config.
-            seen = destinations.setdefault(shown, set())
-            seen.add((lead, harness, model))
-            if len(seen) > 1 or [*map(session_rosters._display, labels.values())].count(shown) > 1:
-                label += f" [{lead}, {harness}, {model or config.DEFAULT_MODEL}]"
+            parts = []
+            for lead, efforts in pool.items():
+                harness, model = config.worker_model(cfg, lead)
+                label = labels[lead]
+                shown = session_rosters._display(label)
+                # A live redraw can reuse a label even after the old snapshot leaves the config.
+                seen = destinations.setdefault(shown, set())
+                seen.add((lead, harness, model))
+                if len(seen) > 1 or [*map(session_rosters._display, labels.values())].count(shown) > 1:
+                    label += f" [{lead}, {harness}, {model or config.DEFAULT_MODEL}]"
+                parts.extend(f"{label} at {effort}" for effort in efforts)
             means = (f"{', '.join(restarts)} restart{'s' * (len(restarts) == 1)} on "
-                     f"{label} at {effort}.")
-        # Compare what Apply will write even when no seat restarts, and the effort by itself
-        # because a label ending in part of it can make the same sentence.  A name applied may
-        # mean another model since the draw; one to continue with may be offered no more.
-        runs = {name: (cfg["models"].get(name, {}).get("provider"), *config.worker_model(cfg, name))
-                for name in (*taken, *sum((roles[2] or {}).values(), []))}
-        question = (f"apply to {len(ticked)}", APPLY_ASK.format(sessions(ticked)),
-                    means, (destination, roles, taken, runs))
+                     f"{', '.join(parts)}.")
+        models = (set(pool) if moving else set()).union(
+            *(role_choices.marked(cfg, draft, r) for c in proposed.values() for r in c.roles),
+            *((draft.get("continue_with") or {}).get(k, ()) for c in proposed.values() for k in c.continues))
+        runs = {n: (cfg["models"].get(n, {}).get("provider"), *config.worker_model(cfg, n)) for n in models}
+        tok = apply_panel.SessionSelection.seat_token
+        question = (f"apply to {len(proposed)}", means, (
+            len(checked_records), [(tok(checked_records[n]), v) for n, v in work.items()],
+            tuple((m, tuple(es)) for m, es in pool.items()) if moving else (), runs))
         return question
 
     here, top, opened, turn = ("all",), 0, True, True
@@ -8317,23 +8285,24 @@ def apply_defaults(cfg, grid, back, clock=None):
             if not seats:
                 return {"no session to apply them to": []}
             here = selection.refresh(seats, records, here=here)
+            asked = ask(False)
+            changed = sum(not isinstance(m, str) for m in work.values())
             panel, hits, targets = apply_panel.render(
-                cfg, None, seats, selection.checked, expanded=opened, labels=labels,
-                at=None if terminal.away() else here)
+                cfg, included, seats, selection.checked, changed, expanded=opened,
+                labels=labels, at=None if terminal.away() else here)
+            width = terminal.layout_width() - 2
+            n = len(terminal.wrap(apply_panel._status(included, len(selection.checked), changed), width))
+            panel, under = panel[:-n], panel[-n:]
             if here not in targets:
                 here = targets[0]
                 continue
-            asked = ask(False)
             space = "mark" if here != ("choose",) else "fold" if opened else "open"
             keys = terminal.keys("esc back", space=space, enter=asked and asked[0])
-            under = []
             if asked:
-                _, prompt, meaning, _ = asked
-                # Escaped only as drawn: the live recheck compares `asked` as it is.
-                meaning = session_rosters._display(terminal.plain(meaning))
-                width = terminal.layout_width() - 2
-                under = ["", *("  " + line for line in terminal.wrap(prompt, width)),
-                         *(terminal.styled("  " + line, "dim") for line in terminal.wrap(meaning, width))]
+                if asked[1]:
+                    # Escaped only as drawn: the live recheck compares `asked` as it is.
+                    meaning = session_rosters._display(terminal.plain(asked[1]))
+                    under.extend(terminal.styled("  " + line, "dim") for line in terminal.wrap(meaning, width))
                 # Never answer a question scrolled off the screen.
                 if page_room(under, keys) < 0:
                     asked = None
@@ -8344,9 +8313,10 @@ def apply_defaults(cfg, grid, back, clock=None):
             over, _, body, places, moves = meters_led((over, {}), [*body, "", *panel], places,
                                                       under, keys, moves)
             if turn:     # a list just opened shows from its heading, whatever the page showed
-                top, turn = len(body) - len(panel), False
+                choose_line = next(ln for ln, (_, cs) in places.items() if any(c[3] == ("choose",) for c in cs))
+                top, turn = choose_line if here == ("choose",) else len(body) - len(panel), False
                 if matrix_page(body, places, here, top, under, keys, over)[0] > top:
-                    here, turn = ("choose",), True     # no room for All under it
+                    here, top = ("choose",), choose_line
                     continue
             act, here, _, top = matrix_key("config", body, places, targets, here, top, "", keys,
                                            timeout=STIR, clock=clock, moves=moves, under=under,
@@ -8363,45 +8333,29 @@ def apply_defaults(cfg, grid, back, clock=None):
                 here = session_rosters.adjacent(places, here, 1 if act == "right" else -1)
             elif act == "space" and here == ("choose",):
                 opened = turn = not opened
+            elif act == "space" and here[0] == "role":
+                included ^= {here[1]}
             elif act == "space":
                 selection.mark(here, targets)
 
-    defaults, (lead, _, _, effort), taken, _ = applied()
+    draft = cfg["defaults"]
     providers = usage.held(cfg)       # what orders a move's logins, as `c` reads them
-
-    def given(name, held):
-        """`held`'s efforts at the entries', its orchestrator's own effort where it stands."""
-        prior = config.session_efforts(name, held)
-        own = held.get("orchestrator")
-        if not isinstance(own, str):
-            own = None      # a hand-edited one that names no model: the move refuses it
-        # its orchestrator's entry too, as before, but for the effort it runs at, which only a
-        # move at another changes
-        efforts = {**prior, **{
-            model: config.efforts_of(cfg["models"][model])
-            for model in (own,) if model in cfg["models"]}, **taken}
-        if own not in cfg["models"]:
-            return efforts
-        at = config.at_efforts(cfg, {"efforts": prior})["models"][own]["effort"]
-        return config.orchestrating_at(cfg["models"], {"efforts": efforts}, own, at)
-
     held = {}
     back()
-    for done, (name, moving) in enumerate(moves.items()):
-        terminal.counting("applying", done, len(moves))
+    for done, (name, moving) in enumerate(work.items()):
+        terminal.counting("applying", done, len(work))
         if isinstance(moving, str):
             note = moving
         else:
             try:
-                config.change_efforts(name, lambda data, seat=name: given(seat, data))
-                # reviewers [defaults] does not name follow the executors there and here alike
-                config.update_session(name, workers=defaults["workers"],
-                                      reviewers=defaults.get("reviewers"),
-                                      continue_with=defaults.get("continue_with"))
+                if moving.roles or moving.continues or moving.drop_back_to:
+                    config.change_session(name, lambda data, _now, c=moving: c.with_workers(cfg, data))
             except (config.Error, OSError) as exc:
                 note = str(exc)
             else:
-                note = moving and orch.switch_orchestrator(cfg, name, lead, providers, effort=effort)
+                lead = moving.switch_orchestrator and orch.choose({**cfg, "defaults": draft}, providers)[0]
+                note = lead and orch.switch_orchestrator(
+                    cfg, name, lead, providers, effort=role_choices.draw(cfg, draft, "orchestrator", lead))
                 # after the move, a restart's launch dressing a bar with no roles yet
                 handback.redress_seat(name)
         if note:

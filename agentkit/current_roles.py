@@ -10,29 +10,27 @@ _LISTS = {"orchestrator": "orchestrator", **dict(_WORKER_ROLES)}    # each role'
 
 @dataclass(frozen=True)
 class SessionChanges:
-    roles: dict[str, dict[str, list[str]]]
+    roles: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     switch_orchestrator: bool = False
     preserve_reviewers: dict[str, list[str]] | None = None
     continues: dict[str, list[str]] = field(default_factory=dict)
+    drop_back_to: bool = False
 
     def __bool__(self):
-        return bool(self.roles or self.continues)
-
-    def _continued(self, session, *keys):
-        """A copy of `session` with this change's continue-with lists under `keys`."""
-        lists = {key: self.continues[key] for key in keys if key in self.continues}
-        return {**session, **({"continue_with": {**(session.get("continue_with") or {}), **lists}}
-                              if lists else {})}
+        return bool(self.roles or self.switch_orchestrator or self.continues or self.drop_back_to)
 
     def with_workers(self, cfg, session):
         """Return `session` with this change's builder and reviewer updates applied sparsely."""
         updates = [(role, key, self.roles[role]) for role, key in _WORKER_ROLES if role in self.roles]
-        if not updates and self.preserve_reviewers is None and not self.continues:
+        if not updates and self.preserve_reviewers is None and not self.continues and not self.drop_back_to:
             return session
         if not isinstance(session, dict):
             raise config.Error("session must be a table")
-        updated = self._continued(session, "workers", "reviewers")
+        updated = {**session, **({"continue_with": {**(session.get("continue_with") or {}), **self.continues}}
+                                 if self.continues else {})}
         changed = updated != session
+        if self.drop_back_to:
+            changed |= updated.pop("back_to", None) is not None
         for role, key, target in updates:
             changed |= _apply_role(cfg, session, updated, role, key, target)
         if "reviewer" not in self.roles and self.preserve_reviewers is not None:
@@ -45,25 +43,6 @@ class SessionChanges:
             # Empty builders are valid only once reviewers is explicit on the record.
             updated["reviewers"] = []
         return updated if changed else session
-
-    def applied(self, cfg, session):
-        """Return `session` with this whole change on it, the orchestrator pool exactly as
-        proposed.  Moving the seat into that pool is orch.switch_orchestrator's: this refuses a
-        seat not yet running one of its pairs, as a record claiming a failed move would hide it."""
-        updated = self._continued(self.with_workers(cfg, session), "orchestrator")
-        pool = self.roles.get("orchestrator")
-        if pool is None:
-            return updated
-        if _running_orchestrator(cfg, session) not in _pairs(pool):
-            raise config.Error("the session runs no pair of the proposed orchestrator pool yet")
-        updated = dict(updated)
-        table = updated.get(role_choices.FIELD)
-        updated[role_choices.FIELD] = {**(table if isinstance(table, dict) else {}),
-                                       "orchestrator": {m: list(e) for m, e in pool.items()}}
-        if _running_orchestrator(cfg, session, "back_to") not in _pairs(pool):
-            # an automatic return to a main outside the pool would undo the owner's choice
-            updated.pop("back_to", None)
-        return updated
 
 
 def _merged(held, original, target):
@@ -146,20 +125,21 @@ def changes(cfg, session, original, draft, selected):
 
 
 def _changes(cfg, session, original, draft, targets):
-    roles, switch_orchestrator, continues = {}, False, {}
+    roles, switch_orchestrator, drop_back_to, continues = {}, False, False, {}
     for role, target in targets.items():
         # A marked model may stay in this list: readers let the mark win, and a seat moved off its
         # main returns there only while the model it runs is in it (watch.continue_marks).
         lists = [(one.get("continue_with") or {}).get(_LISTS[role], []) for one in (session, original, draft)]
         if (names := _merged(*lists)) != lists[0]:
             continues[_LISTS[role]] = names
-        current = _pairs(role_choices.marked(cfg, session, role))
         if role == "orchestrator":
-            target_set = set(target)
-            switch_orchestrator = _running_orchestrator(cfg, session) not in target_set
-            if set(current) != target_set or switch_orchestrator:
-                roles[role] = _grouped(target)
+            target_set, running = set(target), _running_orchestrator(cfg, session)
+            has_back = isinstance(session.get("back_to"), str) and bool(session["back_to"])
+            if (_running_orchestrator(cfg, session, "back_to") if has_back else running) not in target_set:
+                drop_back_to = has_back and running in target_set
+                switch_orchestrator = not drop_back_to
             continue
+        current = _pairs(role_choices.marked(cfg, session, role))
         merged = _merged(current, _pairs(role_choices.marked(cfg, original, role)), target)
         if set(merged) != set(current):
             roles[role] = _grouped(merged)
@@ -167,7 +147,8 @@ def _changes(cfg, session, original, draft, targets):
                 if "executor" in roles and "reviewer" not in roles
                 and role_choices.implicit_reviewers(session) else None)
     return SessionChanges(roles=roles, switch_orchestrator=switch_orchestrator,
-                          preserve_reviewers=preserve, continues=continues)
+                          preserve_reviewers=preserve, continues=continues,
+                          drop_back_to=drop_back_to)
 
 
 def batch(cfg, records, checked, original, draft, selected):
