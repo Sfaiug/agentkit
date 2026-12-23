@@ -1262,8 +1262,8 @@ def _main_target(name, expected, deadline, confirm):
     thread, path, cwd = found
     remote = receipt["remote"]
     link = remote_home(remote) / "sessions"
-    # Its server has the last continuation open: the one a reopened seat's start names, unlike
-    # the record, or one its owner's edit began since that start.
+    # Its server has open the last continuation written since the recorded rollout, whether an
+    # edit, a reopening or a /resume back began it.
     path = max(_continued(Path(path), thread, newer=True), default=(0, path))[1]
     sessions, rollout = link.resolve(strict=True), Path(path).resolve(strict=True)
     if ("\x00" in thread or "\x00" in cwd or _remote_of(rollout) not in (None, remote)
