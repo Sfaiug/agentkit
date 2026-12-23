@@ -4926,9 +4926,6 @@ def _write_config(cfg, table, before, defaults=None):
                 table.update(before)
                 raise Changed
             config.save(cfg, defaults)
-            if defaults is None and role_choices.FIELD in cfg.get("defaults", {}):
-                # the save drops a removed model's choices when another takes its name
-                cfg["defaults"] = config.load()["defaults"]
             if _held[0] is not None:
                 _held = cfg, config_mark()
     except (config.Error, OSError) as exc:
@@ -5936,9 +5933,11 @@ def config_add(cfg, keyboard, through):
             if taken:
                 note = f"{', '.join(taken)} runs {model['id']} at {effort} already"
                 continue
-            name, before = config.short_name(cfg, model["label"]), copy.deepcopy(cfg)
-            cfg["models"][name] = entry = config.model_entry(
+            before = copy.deepcopy(cfg)
+            entry = config.model_entry(
                 harness, model["id"], model["label"], effort=effort, provider=provider)
+            name = config.short_name(cfg, model["label"], entry)
+            cfg["models"][name] = entry
             config.take_in(cfg, entry, next(row for row in listed if row[0] == provider))
             note = _saved(cfg, cfg, before)
             if not note:
@@ -7098,15 +7097,17 @@ def models_page(cfg, keyboard):
                 ran[harness][model["id"]] = model["label"]
             return _saved(cfg, cfg, before)
         first = next((cfg["models"][name] for name in on(harness)), {})
-        # never a name one taken out here comes back under
-        taken = {"models": [*cfg["models"], *(name for kept in gone.values() for name, _ in kept)]}
-        entries = gone.get(key) or [(config.short_name(taken, model["label"]), config.model_entry(
-            harness, model["id"], model["label"],
-            effort=_nearest(first.get("effort", "high"), model["efforts"]),
-            provider=row[0] if row else first.get("provider", runs[harness])))]
-        if row and key not in gone:
-            config.take_in(cfg, entries[0][1], row)
-            tables.setdefault(row[0], copy.deepcopy(cfg["providers"][row[0]]))
+        if key in gone:
+            entries = gone[key]
+        else:
+            entry = config.model_entry(
+                harness, model["id"], model["label"],
+                effort=_nearest(first.get("effort", "high"), model["efforts"]),
+                provider=row[0] if row else first.get("provider", runs[harness]))
+            entries = [(config.short_name(cfg, model["label"], entry), entry)]
+            if row:
+                config.take_in(cfg, entry, row)
+                tables.setdefault(row[0], copy.deepcopy(cfg["providers"][row[0]]))
         for name, entry in entries:
             cfg["models"][name] = entry
             cfg["providers"].setdefault(entry["provider"], copy.deepcopy(tables[entry["provider"]]))

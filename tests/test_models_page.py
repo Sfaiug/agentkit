@@ -109,7 +109,9 @@ class ModelsPage(unittest.TestCase):
             "provider": "anthropic"})
         self.assertEqual(opened(screen, SPACE, "□ Haiku 5"), "□ Haiku 5")
         self.assertEqual(opened(screen, UP * 2 + SPACE, "■ Opus 5.5"), "■ Opus 5.5")
-        self.assertEqual(screen.saved(), tomllib.loads(text))
+        self.assertEqual(screen.saved(), {**tomllib.loads(text), "removed_models": {
+            "sonnet": ["acme", "claude", "claude-sonnet-5-5"],
+            "haiku": ["anthropic", "claude", "claude-haiku-5"]}})
         screen.press(ESC + ESC, lambda lines: lines[0].startswith("agentkit · config  "))
         screen.leave()
 
