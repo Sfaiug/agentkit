@@ -7297,10 +7297,10 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             if not still():
                 return True
             try:
-                # the turn a login since removed refused goes on here, and is not charged here
-                cut = refusal and not (handled or done)
-                _resume_on(cfg, name, log, target, cut, still)
-                if cut:
+                # the turn a login since removed refused goes on here, unless that refusal was
+                # acted on or the plan is done; its transcript still ends on it, charged to nobody
+                _resume_on(cfg, name, log, target, refusal and not (handled or done), still)
+                if refusal:
                     seat_write(name, usage_refusal={"line": line, "at": now, "handled": True})
             except orch.Kept:
                 pass    # kept at its last look, as at its first: nothing failed

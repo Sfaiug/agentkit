@@ -1,5 +1,6 @@
 """A removed login gets no more turns while the seat waits for a safe move."""
 
+import os
 import unittest
 from unittest.mock import patch
 
@@ -67,6 +68,30 @@ class RemovedSubscription(unittest.TestCase):
         self.default_used(30)
         self.seat.pane = (seats.REPO / "tests/fixtures/claude-draft-pane.txt").read_text()
         self.stays_then_moves()
+
+    def moves_silently_and_uncharged(self):
+        seat = self.seat
+        self.default_used(30)
+        seat.tick()
+        self.assertEqual(config.session_record(NAME)["account"], "default")
+        self.assertNotIn(watch.ACCOUNT_LINE, seat.commands[0])
+        config.plan_path(NAME).write_text("- [ ] Finish the endpoint\n")
+        seat.pane = seats.LIMIT
+        seat.tick()
+        self.assertIsNone(watch.seat_read(NAME).get("usage_wait"))
+        self.assertFalse(usage.held(seat.cfg)["anthropic"]["accounts"]["default"]["exhausted"])
+        self.assertEqual((len(seat.commands), seat.typed), (1, []))
+
+    def test_a_refusal_acted_on_before_is_not_charged_to_the_next_login(self):
+        watch.seat_write(NAME, usage_refusal={
+            "line": "Usage limit reached", "at": self.seat.now - 600, "handled": True})
+        self.moves_silently_and_uncharged()
+
+    def test_a_done_plan_s_refusal_is_not_charged_to_the_next_login(self):
+        plan = config.plan_path(NAME)
+        plan.write_text("- [x] Finish the endpoint\n")
+        os.utime(plan, (self.seat.now - 120,) * 2)
+        self.moves_silently_and_uncharged()
 
     def test_a_late_reading_brings_no_removed_login_back(self):
         self.default_used(30)
