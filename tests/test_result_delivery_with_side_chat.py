@@ -1,5 +1,6 @@
 """A line ak sends a Codex seat is queued once on its main conversation, and no key goes to that seat."""
 import fcntl
+import json
 import socket
 import unittest
 from unittest.mock import patch
@@ -84,11 +85,11 @@ class SideChat(MainResult):
         lines = lambda: watch.seat_read("acme").get("owed_lines")
         return lambda: watch.tell_owed("acme", QUIET), lambda: lines()[0].get("typed"), lambda: not lines()
 
-    def told_once(self, send, mark, told):
+    def told_once(self, send, mark, told, thread="main"):
         before = mark()
         for self.status, done in ("active", False), ("idle", True), ("idle", True):
             send()
-            self.assertEqual((told(), self.queued, done or mark()), (done, ["main"] * done, done or before))
+            self.assertEqual((told(), self.queued, done or mark()), (done, [thread] * done, done or before))
         self.queued.clear()
 
     def test_told_once_main_is_idle(self):
@@ -141,6 +142,27 @@ class SideChat(MainResult):
         self.told_once(send, mark, told)
         codex.prepare("acme", self.root, "main")    # reopened on main: its queue can still hold the line
         self.assertFalse(handback.finish_typed("acme", left | {"conversation": "main"}, QUIET))
+
+    def test_a_line_goes_to_the_conversation_the_seat_is_in(self):
+        elsewhere = self.root / "elsewhere"
+
+        def goes_on_in(thread):     # `/new`, or `/resume` back
+            path = self.paths.setdefault(thread, self.path.with_name(f"rollout-{thread}.jsonl"))
+            path.write_text(self.path.read_text().replace('"main"', f'"{thread}"'))
+            with patch.object(orch, "owns_hook", return_value=True):
+                codex.follow("acme", self.event | {"session_id": thread, "transcript_path": str(path)}, 1)
+            return thread
+
+        def reopened(thread):
+            launch = codex.prepare("acme", elsewhere, thread)
+            self.connection.write_text(json.dumps({"socket": self.sock, "launch": codex.read(
+                config.session_record("acme"))["launch"]}))
+            codex.capture(launch, self.event | {"source": "resume", "cwd": str(elsewhere)})
+            return thread
+
+        self.told_once(*self.run_ending(), goes_on_in("next"))
+        self.told_once(*self.job_result(), goes_on_in("main"))
+        self.told_once(*self.wait_end(), reopened("main"))
 
     def test_a_busy_seat_holds_up_no_other(self):
         self.start("beta", "beta-main")

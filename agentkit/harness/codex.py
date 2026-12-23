@@ -295,6 +295,13 @@ def _first_start(record, receipt):
     return sid, transcript, cwd
 
 
+def _open_thread(record, receipt):
+    """`claimed`, of a launch whose own first start is on its receipt (an older one could inherit its
+    predecessor's): the thread its Codex has open now, after `/new` or `/resume` too."""
+    begun = receipt.get("event") and receipt.get("event_launch") == receipt.get("launch")
+    return claimed(record, receipt) if begun and not receipt.get("ambiguous") else None
+
+
 def claim(record, cwd=None):
     """The thread the seat claims (`claimed`), beside the launch receipt and the rollout whose
     first line `conversation` proves it by."""
@@ -1233,17 +1240,10 @@ def _main_target(name, expected, deadline, confirm):
             or record.get("id_source") not in (None, SOURCE)
             or config.current_model(record.get("orchestrator"), read=local)[0] != "codex"):
         return None
-    saved = record.get("transcript")
 
     def start(receipt, fh):
-        found = _first_start(record, receipt)
+        found = _open_thread(record, receipt)
         if not found or found[0] != expected:
-            return None
-        if saved is None:
-            if receipt["expected"] is not None or receipt["event"]["source"] != "startup":
-                return None
-        elif (record.get("id_source") != SOURCE or receipt["expected"] != expected
-              or receipt["event"]["source"] != "resume" or receipt.get("event_launch") != receipt["launch"]):
             return None
         return receipt, found, _launch_socket(receipt, fh, read=local)
 
@@ -1261,9 +1261,7 @@ def _main_target(name, expected, deadline, confirm):
     # the record, or one its owner's edit began since that start.
     path = max(_continued(Path(path), thread, newer=True), default=(0, path))[1]
     sessions, rollout = link.resolve(strict=True), Path(path).resolve(strict=True)
-    if (saved not in (None, str(rollout))
-            and rollout not in (p for _, p in _continued(Path(saved), thread))
-            or "\x00" in thread or "\x00" in cwd or _remote_of(rollout) not in (None, remote)
+    if ("\x00" in thread or "\x00" in cwd or _remote_of(rollout) not in (None, remote)
             or not rollout.parent.is_relative_to(sessions)):
         return None
 
@@ -1323,7 +1321,7 @@ class Client:
     """The Unix transport is WebSocket, including its HTTP upgrade and masking."""
     @staticmethod
     def main_target(name, expected, deadline=None, *, confirm=None):
-        """Local evidence for the current launch's first startup or resume, without connecting."""
+        """Local evidence for the thread the current launch has open, without connecting."""
         try:
             return _main_target(name, expected, deadline, confirm)
         except (OSError, ValueError, TypeError, KeyError, RuntimeError, MemoryError, config.Error):
@@ -1745,14 +1743,14 @@ def _bounded_receipt(fh):
 
 
 def result_thread(record):
-    """The thread a result queues on (`Harness.queues_on`): this launch's first start as its
-    receipt names it, None while the receipt is missing, held or doubtful, or False for a
+    """The thread a result queues on (`Harness.queues_on`): the one its launch has open
+    (`_open_thread`), None while the receipt is missing, held or doubtful, or False for a
     launch from before `prepare` marked it or not prompted yet.  Never its rollout, which a FIFO would hold up."""
     if not record.get("codex_queues"):
         return False
 
     try:    # `read` raises inside `harness.strictly`; a route only waits
-        found = _first_start(record, receipt := read(record, blocking=False, load=_bounded_receipt))
+        found = _open_thread(record, receipt := read(record, blocking=False, load=_bounded_receipt))
     except (OSError, ValueError, RecursionError):
         return None
     if receipt and not receipt.keys() & {"event", "ambiguous"}:

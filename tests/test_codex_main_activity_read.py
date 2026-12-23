@@ -50,12 +50,7 @@ class MainActivity(LocalPeer, FreshStart):
             self.assertIsNone(self.activity("acme", "side"))
             self.assertIsNone(self.activity("acme", "main", deadline=100))
             with codex._locked_receipt(self.receipt) as receipt:
-                receipt["event"] = self.event | {"source": "resume"}
-            self.assertIsNone(self.activity("acme", "main"))
-            with codex._locked_receipt(self.receipt) as receipt:
-                receipt["event"] = self.event
-            config.update_session("acme", conversation="main", id_source=codex.SOURCE,
-                                  transcript=str(self.path))
+                receipt["event_launch"] = "0" * 32
             self.assertIsNone(self.activity("acme", "main"))
             connect.assert_not_called()
 
