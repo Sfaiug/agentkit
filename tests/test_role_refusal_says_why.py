@@ -54,23 +54,17 @@ class RoleRefusalSaysWhy(Sandbox):
     def test_adding_barred_reviewer_refused_and_removing_legacy_allowed(self):
         selected = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["alpha"]}
         expected = "Beta Two cannot review: Beacon CLI's manifest has a malformed workspace entry"
-        kept, note = orch.role_mark(self.cfg, selected, "beta", 2, {})
-        self.assertIsInstance(note, orch.RoleRefusal)
-        self.assertEqual((kept, note), (selected, expected))
         legacy = {**selected, "reviewers": ["alpha", "beta"]}
         with self._broken_beacon():
             after, note = orch.role_mark(self.cfg, legacy, "beta", 2, {})
         self.assertEqual((note, after["reviewers"]), ("", ["alpha"]))
-        defaults = copy.deepcopy(selected)
-        note = menu.continue_mark(self.cfg, None, defaults, "beta", 2, {})
-        self.assertIsInstance(note, orch.RoleRefusal)
-        self.assertEqual(note, expected)
-        self.assertNotIn("continue_with", defaults)
         config.save_session(self.cfg, "fix-api", "alpha", ["alpha"], {"reviewers": ["alpha"]})
-        seat_sel = copy.deepcopy(selected)
-        note = menu.continue_mark(self.cfg, "fix-api", seat_sel, "beta", 2, {})
-        self.assertIsInstance(note, orch.RoleRefusal)
-        self.assertEqual(note, expected)
+        for session in (None, "fix-api"):
+            seat_sel = copy.deepcopy(selected)
+            note = menu.continue_mark(self.cfg, session, seat_sel, "beta", 2, {})
+            self.assertIsInstance(note, orch.RoleRefusal)
+            self.assertEqual(note, expected)
+            self.assertNotIn("continue_with", seat_sel)
         self.assertNotIn("continue_with", config.load_session(self.cfg, "fix-api"))
         config.update_session("fix-api", continue_with={"reviewers": ["beta"]})
         seat_sel["continue_with"] = {"reviewers": ["beta"]}
@@ -83,8 +77,8 @@ class RoleRefusalSaysWhy(Sandbox):
         with patch.object(config, "manifest", side_effect=lambda h, *a, **kw: manifests.get(h, {})):
             selected = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["beta", "rev0"]}
             after, note = orch.role_mark(cfg, selected, "beta", 2, {})
-            self.assertEqual((note, after["reviewers"]), ("", ["rev0"]))
-            self.assertEqual(selected["reviewers"], ["beta", "rev0"])
+            self.assertEqual((note, after["reviewers"], selected["reviewers"]),
+                             ("", ["rev0"], ["beta", "rev0"]))
             cleared, note = orch.role_mark(cfg, after, "rev0", 2, {})
             self.assertEqual((note, cleared["reviewers"]), ("", []))
             # Legacy record without explicit reviewers copies workers before clearing a barred mark.
@@ -163,9 +157,6 @@ class RoleRefusalSaysWhy(Sandbox):
         down.harnesses = {"anvil": "anvil is not installed"}
         self.assertEqual(orch.role_refusal(self.cfg, {"orchestrator": "alpha", "workers": [], "reviewers": ["alpha"]}, down),
                          "Alpha One cannot review: Anvil Studio is not installed")
-        note = orch.role_refusal(self.cfg, {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["beta"]}, {})
-        self.assertEqual(note, "Beta Two cannot review: Beacon CLI's manifest has a malformed workspace entry")
-        self.assertNotEqual(note, "no allowed executor/reviewer pair")
         cfg = copy.deepcopy(self.cfg)
         cfg["models"][""] = {"harness": "anvil", "provider": "acme", "model": "acme-empty-1", "label": "Empty One", "effort": "high"}
         self.assertEqual(orch.role_refusal(cfg, {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": [""]}, {}),

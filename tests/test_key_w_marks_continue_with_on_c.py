@@ -50,6 +50,14 @@ def under_version(screen):
     return [*filter(None, shown[version + 1:])]
 
 
+def loads(manifest, workspace):
+    """Has `manifest` say its harness loads `workspace` of a checkout, where given; its name."""
+    if workspace:
+        manifest.write_text(manifest.read_text().replace(
+            "[instructions]\n", f"[instructions]\nworkspace = {workspace}\n", 1))
+    return tomllib.loads(manifest.read_text())["name"]
+
+
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class ContinueWith(unittest.TestCase):
     def opened(self, workers, reviewers, workspace=None):
@@ -57,11 +65,7 @@ class ContinueWith(unittest.TestCase):
         self.home = Home()
         self.addCleanup(self.home.close)
         fakes = fakeadapter.install(self.home, claude="pass", codex="pass")
-        if workspace:       # what codex's manifest says it loads of a checkout
-            manifest = fakes["codex"].manifest
-            manifest.write_text(manifest.read_text().replace(
-                "[instructions]\n", f"[instructions]\nworkspace = {workspace}\n", 1))
-            self.harness_name = tomllib.loads(manifest.read_text())["name"]
+        self.harness_name = loads(fakes["codex"].manifest, workspace)
         akconfig.write(self.home, MODELS, workers=workers, reviewers=reviewers)
         self.term = Terminal(self.home, size=(100, 30), env={"NO_COLOR": "1"})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,

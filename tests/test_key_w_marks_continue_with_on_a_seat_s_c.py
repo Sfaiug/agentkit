@@ -11,7 +11,6 @@ moving.  Black-box, the program `AK_BIN` names as the menu over a seat
 import json
 import sys
 from pathlib import Path
-import tomllib
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -19,25 +18,12 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import models_page
+from test_key_w_marks_continue_with_on_c import key_line, loads, row, under_version
 
 SEAT = "acme-fix"
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"     # on a mark
 ORCH_KEYS = "  ↑↓←→ move   esc back"     # on the orchestrator in use
 MODELS = {"fable": "claude", "opus": "claude", "astra": "codex"}
-
-
-def lines(screen):
-    return [line.rstrip() for line in screen.split("\n")]
-
-
-def key_line(screen):
-    return ([*filter(None, lines(screen))] or [""])[-1]
-
-
-def row(screen, label):
-    """A model's row past its label, word by word, or empty while a wait screen covers it."""
-    line = next((line for line in lines(screen) if label in line), None)
-    return line.split(label)[1].split() if line else []
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -47,11 +33,7 @@ class ContinueWithOnASeat(unittest.TestCase):
         self.home = Home()
         self.addCleanup(self.home.close)
         fakes = fakeadapter.install(self.home, claude="pass", codex="pass")
-        if workspace:       # what codex's manifest says it loads of a checkout
-            manifest = fakes["codex"].manifest
-            manifest.write_text(manifest.read_text().replace(
-                "[instructions]\n", f"[instructions]\nworkspace = {workspace}\n", 1))
-            self.harness_name = tomllib.loads(manifest.read_text())["name"]
+        self.harness_name = loads(fakes["codex"].manifest, workspace)
         self.config = akconfig.write(self.home, MODELS)
         self.given = self.config.read_bytes()
         self.seat = Seat(self.home, SEAT, model="fable",
@@ -90,7 +72,8 @@ class ContinueWithOnASeat(unittest.TestCase):
         self.assertEqual(record["workers"], ["fable"])
         given = self.record()
         self.term.keys("Right", "Right", "w")       # its reviews mark: refused as Space is
-        screen = self.term.wait(f"6 Astra cannot review: {self.harness_name}'s manifest has a malformed workspace entry")
+        screen = self.term.wait(f"6 Astra cannot review: {self.harness_name}'s manifest has a "
+                                "malformed workspace entry")
         self.assertIn("[■]", row(screen, "Opus 5.5"))
         self.assertEqual(self.record(), given)
 
@@ -106,9 +89,7 @@ class ContinueWithOnASeat(unittest.TestCase):
         self.term.keys("w", "Down")         # on Fable 5.1's orchestrator mark, then off it
         screen = self.term.wait(lambda screen: row(screen, "Opus 5.5")[:1] == ["[○]"])
         self.assertEqual(row(screen, "Fable 5.1")[:1], ["●"])
-        shown = lines(screen)
-        version = next(at for at, line in enumerate(shown) if line.strip().startswith("Version"))
-        self.assertEqual([*filter(None, shown[version + 1:])], [KEYS])     # nothing said
+        self.assertEqual(under_version(screen), [KEYS])     # nothing said
         self.assertEqual(self.record(), given)
         self.assertEqual(self.config.read_bytes(), self.given)
 
