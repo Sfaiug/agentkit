@@ -117,8 +117,7 @@ class V5s(Sandbox):
     def test_v5s_an_ending_waits_for_a_seat_that_cannot_be_started(self):
         directory, job_dir = self.ended("run-1", owner=SEAT), config.JOBS / "job-1"
         job_dir.mkdir(parents=True)
-        jobs.save_job(job_dir, {"seat": SEAT, "tasks": [], "finished_at": 9990,
-                                "handback_pending": "its line"})
+        jobs.save_job(job_dir, {"seat": SEAT, "finished_at": 9990, "handback_pending": "its line"})
         self.back = config.Error(f"tmux could not start the session {SEAT} in /gone: no server")
         for tries in (1, 2):            # each pass tries again, and each ending says why once
             run.announce(run_record.read_state(directory), directory, self.logs.append)

@@ -83,7 +83,8 @@ class EndingsRidePrompt(Sandbox):
                 "job_id": name, "seat": SEAT, "finished_at": 9980, "opts": {}, "tasks": [],
                 "handback_pending": f"job {name}: all 2 tasks finished.", **extra})
         self.waiting("fix-parser")
-        with handback.delivery_lock(config.JOBS / "typing"):
+        (linked := self.root / "linked").symlink_to(self.root)      # its harness's way home
+        with handback.delivery_lock(config.JOBS / "typing"), patch.object(self, "root", linked):
             told = self.hook().splitlines()[1:]
         self.assertEqual(told[0], "job done: all 2 tasks finished.")
         self.assertIn("run fix-parser FAIL (", told[1])

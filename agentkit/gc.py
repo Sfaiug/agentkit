@@ -129,7 +129,7 @@ def stale_seat_files(now):
                 held.add(transitions.launched_session(state))
             except config.Error:
                 pass
-    held.update(jobs.pending_handbacks())
+    held.update(jobs.pending_handbacks(planning=True))
     found = []
     for path in retention.children(config.STATE):
         try:

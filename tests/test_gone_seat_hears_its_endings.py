@@ -35,10 +35,8 @@ class GoneSeatHearsItsEndings(unittest.TestCase):
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertEqual([path.name for path in
                           (self.home.path / ".agentkit/state").glob("notify-*.json")], [])
-        return done.out
 
     def told(self, name):
-        """That the seat was told of its job and its run, each once."""
         lines = self.seats[name].wait_lines(2)
         self.assertEqual(len(lines), 2, lines)
         for word in (f"job job-{name}: 1 task needs you", f"run-{name}"):
@@ -91,8 +89,7 @@ class GoneSeatHearsItsEndings(unittest.TestCase):
         self.assertTrue(self.record("run", NOTHING)["reported"])
 
         # its owner opens the one again, and the other's record can be read again
-        back = home.ak("orch", CLOSED, tty=True)
-        self.assertEqual(back.code, 0, back.out + back.err)
+        self.assertEqual(home.ak("orch", CLOSED, tty=True).code, 0)
         home.write(f".agentkit/state/session-{TORN}.json", self.seats[TORN].record)
         for _ in range(2):
             self.tick()

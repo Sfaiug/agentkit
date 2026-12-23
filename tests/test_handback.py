@@ -549,18 +549,22 @@ class HandBack(Sandbox):
         job_dir = config.JOBS / "job-enter"
         job_dir.mkdir(parents=True)
         line = "job job-enter: 1 task(s) need you. Result: x. Decide the next step."
-        jobs.save_job(job_dir, {"job_id": "job-enter", "seat": SEAT, "tasks": [],
+        jobs.save_job(job_dir, {"job_id": "job-enter", "seat": "old", "tasks": [],
                                "finished_at": 9990, "handback_pending": line})
+        config.rename_session("old", SEAT)      # renamed since, and back without its conversation
+        watch.seat_write(SEAT, wait={"kind": "job", "on": "job-enter", "over": watch.FRESH_NOTE})
+        told = line + watch.FRESH_NOTE
         self.rows = [self.live()]
         seat = self.claude()
         seat.fails = True           # the text goes in and its Enter does not
         self.tick()
-        self.assertEqual((seat.read, seat.composer), ([], line))
+        self.assertEqual((seat.read, seat.composer), ([], told))
         self.assertEqual(jobs.read_job(job_dir)["handback_pending"], line)
         seat.enter()                # the owner sends it before the next pass
+        watch.seat_write(SEAT, wait=None)
         self.tick()
         self.tick()
-        self.assertEqual((seat.read, seat.typed), ([line], 1))
+        self.assertEqual((seat.read, seat.typed), ([told], 1))
         self.assertNotIn("handback_pending", jobs.read_job(job_dir))
         self.assertEqual(self.cards, [])
 
@@ -913,8 +917,7 @@ class HandBack(Sandbox):
                                 {"cwd": str(self.root), "created": 100, "seen": 9990,
                                  "conversation": f"thread-{name}", "id_source": orch.LAUNCHER})
             (config.JOBS / name).mkdir(parents=True)
-            jobs.save_job(config.JOBS / name, {"seat": name, "tasks": [], "finished_at": 9990,
-                                               "handback_pending": "its line"})
+            jobs.save_job(config.JOBS / name, {"seat": name, "handback_pending": "its line"})
         watch.seat_write("closed", stopped_at=9990, closed_by_owner=True)
         self.ended("run-closed", owner="closed", state="fail", verdict="FAIL", handback_pending=True)
         with patch.object(orch, "sweep_finished"), \

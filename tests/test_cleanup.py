@@ -17,9 +17,8 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import (browser, config, gc, gitcall, handback, job as jobs, orch, retention, run,
-                      stop, transitions, watch, worktrees)
-from agentkit import record as run_record
+from agentkit import browser, config, gc, gitcall, handback, orch, retention, run, stop, transitions, watch, worktrees
+from agentkit import job as jobs, record as run_record
 
 DAY = 86400
 DEAD = 99999999

@@ -694,11 +694,16 @@ def _marked(job_dir, job, **marks):
         raise config.Error(f"job {job_dir.name} has moved on: its delivery mark was refused")
 
 
-def pending_handbacks():
-    """The jobs whose result waits for each seat, in the tick's delivery order."""
+def pending_handbacks(planning=False):
+    """The jobs whose result waits for each seat, in the tick's delivery order; for gc's `planning`
+    by its own reads, which leave no trace but find nothing on macOS or in a linked home."""
     pending = {}
-    for directory in retention.children(config.JOBS):   # gc plans on this: it leaves no trace
-        job = read_job_safely(directory)
+    try:
+        directories = retention.children(config.JOBS) if planning else job_dirs()
+    except OSError:
+        return pending
+    for directory in directories:
+        job = read_job_safely(directory) if planning else read_job(directory)
         if not job or not job.get("handback_pending"):
             continue
         seat = job.get("seat")
@@ -747,10 +752,13 @@ def deliver_job_handbacks(log):
             seat = (job or {}).get("seat")
             if not line or not seat or waits_live(job):
                 continue
+            typed = job.get("handback_typed")
             try:    # a line offered directly is never typed again: it needs no preparing
-                line = line if _direct(job.get("handback_typed")) else seat_line(
-                    job_dir, line + watch.started_fresh(seat, job_dir.name))
-            except OSError as exc:
+                if not _direct(typed):  # one typed stays as typed, whatever its seat waits on since
+                    fresh = watch.started_fresh(config.resolve_session(seat), job_dir.name)
+                    line = (typed or {}).get("line") or line
+                    line = seat_line(job_dir, line.removesuffix(fresh) + fresh)
+            except (OSError, config.Error) as exc:
                 log(f"WARN job {job_dir.name}: cannot prepare its handback: {exc}")
                 continue
             if _hand_back_pending(job_dir, job, line, log, busy) == "sent":

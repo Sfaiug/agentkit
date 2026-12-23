@@ -6912,7 +6912,7 @@ def revive(name, line, log, cfg=None, *, prepare):
     except (config.Error, OSError) as exc:
         return str(exc)
     if back == "fresh":
-        line += FRESH_NOTE
+        line = line.removesuffix(FRESH_NOTE) + FRESH_NOTE
     name = config.resolve_session(name)
     owe_line(name, None, {"line": prepare(line)})
     if back:

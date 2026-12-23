@@ -222,6 +222,10 @@ class JobEndingFitsComposer(Sandbox):
         saved = jobs.read_job(self.job_dir)
         self.assertEqual(saved["card_sent"]["kind"], "needs")
         self.assertNotIn("handback_pending", saved)
+        # nor is one no seat launched
+        job = {"job_id": "job-acme", "seat": None, "tasks": [{"name": "a.md", "state": "merged"}]}
+        self.assertEqual(jobs.run_job_loop({}, self.job_dir, job), 0)
+        self.assertEqual(jobs.read_job(self.job_dir)["card_sent"]["kind"], "needs")
 
     def test_an_unreadable_renamed_seat_waits_while_later_jobs_deliver(self):
         config.rename_session("old-acme", SEAT)
@@ -333,40 +337,22 @@ class JobEndingFitsComposer(Sandbox):
     def test_a_job_moved_on_while_its_seat_was_looked_for_reopens_nothing(self):
         path = jobs.receipt_path(self.job_dir)
         owed = {"seat": SEAT, "finished_at": 9990, "handback_pending": "done"}
-        answered = {"seat": SEAT, "finished_at": 9990, "card_sent": {"kind": "resumed"}}
-        for left in ("", "{", json.dumps({**owed, "finished_at": 9999}), json.dumps(answered)):
+        for left in ("", "{", json.dumps({**owed, "finished_at": 9999}),
+                     json.dumps({**owed, "handback_pending": None}), json.dumps(owed)):
             def gone(*_args, **_kw):
                 path.write_text(left) if left else path.unlink()
                 return "gone"
 
-            with self.subTest(left=left), patch.object(watch, "revive") as revive, \
-                    patch.object(jobs, "job_hand_back", side_effect=gone):
+            with self.subTest(left=left), patch.object(jobs, "job_hand_back", side_effect=gone), \
+                    patch.object(watch, "revive", side_effect=OSError("full")) as revive:
                 jobs.save_job(self.job_dir, owed)
-                jobs.deliver_job_handbacks(self.logs.append)
-                revive.assert_not_called()
+                jobs.deliver_job_handbacks(self.logs.append)    # a telling that fails ends no pass
+                self.assertEqual(revive.called, left == json.dumps(owed))
                 self.assertEqual(path.read_text() if path.exists() else "", left)
 
-    def test_a_job_launched_from_no_seat_is_told_to_nobody_and_records_its_end(self):
-        job = {"job_id": "job-acme", "seat": None, "tasks": [{"name": "a.md", "state": "merged"}]}
-        self.assertEqual(jobs.run_job_loop({}, self.job_dir, job), 0)
-        self.assertEqual(jobs.read_job(self.job_dir)["card_sent"]["kind"], "needs")
-
-    def test_a_cut_line_told_to_a_seat_started_fresh_keeps_its_note_and_its_whole_reason(self):
-        """And one whose telling fails waits, holding up no other seat's."""
+    def test_a_cut_line_cut_again_keeps_its_note_and_its_whole_reason(self):
         line = jobs.seat_line(self.job_dir, f"job job-acme: b.md: BLOCKED: {REASON}. Result: x")
-        later = config.JOBS / "job-next"
-        later.mkdir()
-        config.save_session(self.cfg, "next", "fable", ["astra"], {"cwd": str(self.root)})
-        for directory, seat, said in ((self.job_dir, SEAT, line), (later, "next", "done")):
-            jobs.save_job(directory, {"seat": seat, "finished_at": 9990, "handback_pending": said})
-        with patch.object(orch, "sessions", return_value=[]), \
-                patch.object(orch, "ensure", return_value="fresh"), \
-                patch.object(watch, "owe_line", side_effect=[OSError("full"), True, True]) as owed:
-            jobs.deliver_job_handbacks(self.logs.append)
-            self.assertEqual(jobs.read_job(self.job_dir)["handback_pending"], line)
-            self.assertNotIn("handback_pending", jobs.read_job(later))
-            jobs.deliver_job_handbacks(self.logs.append)
-        told = owed.call_args.args[2]["line"]
+        told = jobs.seat_line(self.job_dir, line + watch.FRESH_NOTE)
         self.assertIsNone(watch.too_long(told))
         self.assertTrue(told.endswith(watch.FRESH_NOTE), told)
         self.assert_fits(told.removesuffix(watch.FRESH_NOTE), REASON)
