@@ -5320,7 +5320,7 @@ def handover(name, record, old_model, plugin, owned, said, cut, resumes=None):
     """What seat `name` moving to another harness adds to its handover file, the one its rulebook
     points at (`config.seat_rulebook`): the conversation it leaves as its harness reads it back
     (`said`), or where that conversation's raw transcript is when its harness reads none back,
-    then, moved mid-turn (`cut`), the calls since its owner last wrote (`calls`), then where its work
+    then, moved mid-work (`cut`), the calls since its owner last wrote (`calls`), then where its work
     stood in ak, then the summary its harness last compacted it to with what was said since
     (`compacted`), then every word its owner said to it, whole, where those read: moving to
     resume one it had (`resumes`, its harness and id), those said in the ones it had after it
@@ -5704,8 +5704,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     old harness's per-seat evidence goes with it. This is a new conversation under a saved
     name, so the watch state is reset the way a created seat's is, and what the old one said
     goes on the end of the file its rulebook ends naming (`handover`), before the launch
-    writes it: nothing is typed for it.  A turn it was in is told to go on, the line the new
-    harness opens on (`watch.relaunched`).
+    writes it: nothing is typed for it.  A turn it was in is told to go on, and what its old
+    harness ran in the background is named, the line the new one opens on (`watch.relaunched`).
     The record names the new model before the harness is up, so no redress draws the old
     one after it. Nothing on its screen refuses the move: the owner moving it knows what is
     there, and their unsent text goes on into the new composer (`watch.carry_draft`), or the
@@ -5826,7 +5826,10 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         waited = watch.seat_read(name).get("usage_wait")
         # A pending line belongs to the conversation. Reading a handover between turns
         # leaves nothing for another conversation to continue.
-        pending = watch.marked_line(name)
+        # The background work it names ended with its harness: no turn, and owed wherever it goes.
+        pending, names, kinds = (watch.marked_line(name) or "").partition(
+            watch.HELD_LINE.partition("{}")[0])
+        pending = pending.rstrip()
         cut = (pending and not pending.endswith(watch.REOPENED_READ)
                or (waited or {}).get("continue")
                or not still and watch._turn_in_flight(old_harness or new_harness, live)[0])
@@ -5834,6 +5837,13 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             line = pending or (watch.MIDTURN_LINE if cut else None)
         else:
             line = watch.MOVED_LINE if cut else None
+        # The owner, 27 Oct 2026: background work is never lost silently (`watch.cut_off`). What
+        # its harness still runs ends here, so a move names it as a relaunch does, and goes on
+        work = [kind for kind in watch.holding(
+                    cfg, name, watch.hook_facts(name), old_harness, record) if kind != watch.WATCH]
+        ended = " ".join(filter(None, (
+            names + kinds, work and watch.HELD_LINE.format(", ".join(work)))))
+        line = " ".join(filter(None, (line, ended))) or None
         handed = config.seat_file("handover", name)
         try:
             before = handed.read_bytes()
@@ -5848,7 +5858,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             said = (plugin.said(record, record.get("cwd"), owned)
                     if owned and (not kept or still and cut) else None)
             given = None if kept else handover(
-                name, record, old_model, plugin, owned, said, bool(cut),
+                name, record, old_model, plugin, owned, said, bool(line),
                 (new_harness, again) if resumed else None)
             if given:
                 replace_file(handed, (before or b"") + given.encode())
@@ -5866,8 +5876,9 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                     above = (before or b"").count(b"\n")
                     opens_on = watch.REOPENED_LINE.format(
                         old_model, handed, above + 1, above + given.count("\n"),
-                        watch.REOPENED_CUT if cut else watch.REOPENED_READ)
-                    if cut or not takes_line(new_harness):
+                        watch.REOPENED_CUT if line else watch.REOPENED_READ)
+                    opens_on = " ".join(filter(None, (opens_on, ended)))
+                    if line or not takes_line(new_harness):
                         line = opens_on
                 with for_seat(name):
                     cmd = command(held, model, again, account=account, line=opens_on, cwd=cwd,
