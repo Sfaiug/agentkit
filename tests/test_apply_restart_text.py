@@ -14,6 +14,7 @@ from fixtures.sandbox import Sandbox  # noqa: E402
 from agentkit import config, handback, menu, orch, terminal, usage  # noqa: E402
 
 LABEL, EFFORT = "Fable Édition", "élevé"
+LINES = orch.switch_lines
 ASCII = {"LC_ALL": "C", "PYTHONIOENCODING": "ascii"}
 UTF8 = {"LC_ALL": "C.UTF-8", "PYTHONIOENCODING": "utf-8"}
 
@@ -75,6 +76,23 @@ class ApplyRestartText(Sandbox):
                     self.assertIn(f"fix-api restarts on {said}", frame)
         self.assertEqual(files(), before)
         self.switch.assert_not_called()
+
+    def test_one_question_a_server_tells_which_of_many_sessions_restart(self):
+        names, asked = [f"seat-{n}" for n in range(9)], []
+        for name in names:
+            config.save_session(self.cfg, name, "opus", ["opus"], {"created": 1, "cwd": "/x/acme"})
+
+        def tmux(command, *_args, socket=None, **_kw):
+            asked.append(command)
+            return (1, "no server running on x") if socket == "" else (0, "\n".join(
+                names if command == "list-sessions" else
+                [f"{name}\t%{n}\t%{n}\t{int(name == 'seat-4')}" for n, name in enumerate(names)]))
+
+        with patch.object(orch, "tmux_out", tmux), patch.object(orch, "switch_lines", LINES), \
+                patch.object(orch, "listing", return_value=[{"name": name} for name in names]):
+            frame, _ = self.apply(UTF8, 80, (None, "esc"), (None, "esc"))
+        self.assertIn(f"9 of 9 sessions will change seat-4 restarts on {LABEL} at {EFFORT}.", frame)
+        self.assertEqual((asked.count("list-panes"), set(asked)), (2, {"list-sessions", "list-panes"}))
 
     def moved(self):
         """The model, label and effort of the one move asked for."""

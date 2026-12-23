@@ -8209,7 +8209,7 @@ def apply_defaults(cfg, grid, back, clock=None, roles=()):
     def ask(enter):
         nonlocal previous, question, work
         ticked = selection.selected(read_live(enter=True)[0] if enter else None)
-        # switch_lines asks tmux about every moving seat.  Enter always checks again.
+        # running_panes asks tmux about every seat.  Enter always checks again.
         if not enter and previous == (cfg, ticked, frozenset(included)):
             return question
         previous = cfg, ticked, frozenset(included)
@@ -8227,7 +8227,8 @@ def apply_defaults(cfg, grid, back, clock=None, roles=()):
         work = {n: proposed[n] if n in proposed else why(n) for n in checked_records if n in proposed or n in refused}
         pool = role_choices.marked(cfg, draft, "orchestrator") if "orchestrator" in included else {}
         moving = [n for n, c in proposed.items() if c.switch_orchestrator]
-        restarts = [n for n in moving if any(not orch.switch_lines(cfg, n, m, e) for m, es in pool.items() for e in es)]
+        pane_of = (orch.running_panes() if moving else {}).get
+        restarts = [n for n in moving if any(not orch.switch_lines(cfg, n, m, e, pane_of) for m, es in pool.items() for e in es)]
         means = ""
         if restarts:
             parts = []
