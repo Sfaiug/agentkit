@@ -415,12 +415,12 @@ def stop_checkout(state, log, keep_branch=False):
     A kept branch takes the checkout's committable work first, without repository hooks;
     a checkout whose work cannot reach that branch stays. The repo's `cleanup:` line runs
     while the checkout is still there, and what it wrote is saved the same way; then
-    `git worktree remove --force`; then what git left of the run's own tree under
-    ~/.agentkit/wt -- a registration pruned, a repo cloned afresh -- and `git worktree
-    prune` for what git still lists; the branch last, since it is checked out in the
-    tree.  A branch already gone is not a failure worth warning about.  A loop that is
-    still alive, and anything under ~/code, is not this run's to delete.  `ak run stop`,
-    `ak run clean`, an ending and the collector all come here.
+    `git worktree remove --force`; then what git left of
+    the run's own tree under ~/.agentkit/wt -- a registration pruned, a repo cloned
+    afresh -- and `git worktree prune` for what git still lists; the branch last, since
+    it is checked out in the tree.  A branch already gone is not a failure worth warning
+    about.  A loop that is still alive, and anything under ~/code, is not this run's to
+    delete.  `ak run stop`, `ak run clean`, an ending and the collector all come here.
 
     True when nothing asked to go is left: the worktree is gone and the branch is
     gone or kept on purpose.  Anything still on disk -- a live loop, a checkout
