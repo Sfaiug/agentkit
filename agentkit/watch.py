@@ -3007,6 +3007,7 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
             # and which event said it, so a Stop on background work is not a turn in flight
             # for his own unsent text
             "hooked": hooked, "hooked_at": when, "hooked_event": event if hooked else None,
+            "screen_working": seen == "working",
             # the owner stopped its last turn, as recorded or by a hook event its manifest marks
             # `interrupt`: until their next prompt the seat rests
             "interrupted": stopped or event in marked_events(harness, "interrupt")}
@@ -3314,7 +3315,8 @@ def word_from(found, asks=None):
     hidden = _question_ids(found.get("hidden_questions"))
     clipped = _question_ids(found.get("clipped_questions"))
     return [found.get("state"), found.get("rule"), said, *([hidden] if hidden else ()),
-            *([{"clipped": clipped}] if clipped else ()), *([{"first": asks}] if asks else ())]
+            *([{"clipped": clipped}] if clipped else ()), *([{"first": asks}] if asks else ()),
+            *([{"screen_working": True}] if found.get("screen_working") and found.get("authority") == "hook" else ())]
 
 
 def _first_asks(name, record):
@@ -3355,14 +3357,15 @@ def _turn_in_flight(harness, found):
 
 
 def _background_wait(harness, found):
-    """Is that seat resting at its composer on a Stop marked `background`, not in a new turn?"""
+    """Is that seat resting on a Stop marked `background`, not in a new turn the screen sees?"""
     return (found.get("hooked_event") in marked_events(harness, "background")
-            and found.get("state") != "working" and found.get("rule") != "none")
+            and not (found.get("screen_working")
+                     or found.get("authority") == "screen" and found.get("state") == "working"))
 
 
 def _composer_open(harness, found):
     """Is that seat's turn over with its composer open: no turn in flight, or a Stop on
-    background work whose screen is not working."""
+    background work whose screen does not show a new turn."""
     return not _turn_in_flight(harness, found)[0] or _background_wait(harness, found)
 
 

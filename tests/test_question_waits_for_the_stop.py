@@ -132,6 +132,17 @@ class QuestionWaitsForTheStop(Sandbox):
         fact = self.stop(background_tasks=[{"id": "b1", "type": "local_bash"}])
         answer = self.looked(PROMPT, fact)
         self.assertEqual((answer["word"], answer["reason"]), ("needs you", QUESTION))
+        # an unrecognised screen at Stop/background is still that stop, not a new turn
+        for pane in ("claude-stop-hooks-running-pane.txt", "claude-folded-line-pane.txt"):
+            with self.subTest(pane=pane):
+                self.setUp()
+                self.hook("UserPromptSubmit", prompt="Build the acme parser.")
+                self.asks()
+                fact = self.stop(background_tasks=[{"id": "b1", "type": "subagent", "status": "running"}])
+                answer = self.looked((FIX / pane).read_text(encoding="utf-8"), fact)
+                self.assertEqual((answer["word"], answer["reason"]), ("needs you", QUESTION))
+                self.assertNotIn("in_turn", answer)
+                self.assertEqual(self.carded(notify.CARD_WAIT), [CARD])
 
     def test_a_run_going_does_not_hide_a_question_the_seat_stopped_on(self):
         self.hook("UserPromptSubmit", prompt="Build the acme parser.")
