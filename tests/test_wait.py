@@ -320,9 +320,12 @@ class Wait(Sandbox):
         self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
 
     def test_direct_wait_confirmation(self):
-        """Only the offered line's own turn counts, even with no input receipt and the seat
-        gone or now on Claude. A reply is for the mark that was read before asking. A seat gone
-        since is reopened, as its harness still holds the line, and offered no other."""
+        """Only the offered line's own turn counts while the seat holds that conversation, even
+        with no input receipt and the seat gone. A reply is for the mark that was read before
+        asking. A seat gone since is reopened, as its harness still holds the line, and offered no
+        other."""
+        for name in (SEAT, OTHER):
+            config.update_session(name, conversation="main")
         self.seats.pop(SEAT)
         mark = {"harness": "codex", "conversation": "main", "message_id": "message-1",
                 "text": "the original line", "at": NOW - 10}

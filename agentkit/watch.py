@@ -4951,8 +4951,8 @@ def wait_over(cfg, log):
             heard = jobs.job_hand_back(name, typed["text"], log, typed=typed) == "sent"
             if heard and wait_mark(name, wait, expected_typed=typed, told=time.time()):
                 log(f"{name}: told that {wait['over']}; its wait is over")
-            if heard or not (closed and known_kind):
-                continue        # a seat gone since is reopened: its harness still holds the line
+            if heard or not known_kind or not closed and _offer_held(name, typed, cfg):
+                continue        # a seat gone since is reopened, and one on another conversation told
         if not known_kind:
             # the record `ak wait <session>` wrote before waits named a pull request or run:
             # no fact can end it, so it is over, and there is nothing to type
@@ -5014,11 +5014,8 @@ def wait_over(cfg, log):
                 continue
             log(f"{name}: reopened to hear that {wait['over']}")
             if fresh:
-                # a line offered to its earlier conversation went with it: offered again
                 wait = {**wait, "over": wait["over"].removesuffix(FRESH_NOTE) + FRESH_NOTE}
-                if not wait_mark(name, wait, expected_typed=typed, over=wait["over"], typed=None):
-                    continue
-                typed = None
+                wait_mark(name, wait, over=wait["over"])
             time.sleep(INBOX_WARMUP)     # the TUI has to be listening before it is typed into
             session = orch.find(name)
             if not session or session.get("exited"):
@@ -6371,6 +6368,15 @@ def _offer_seen(name, mark, deadline=None):
         return False
 
 
+def _offer_held(name, mark, cfg):
+    """Whether the conversation the line of that mark was queued on (`_offer_main`) can still take
+    it: the seat's main one, or nothing can say yet.  One the seat has left never will."""
+    main = _main_route(name, cfg)[1]
+    # a seat reopened on that conversation names it before its launch does (`queues_on`)
+    kept = (config.session_record(name) or {}).get("conversation")
+    return main is None or mark.get("conversation") in (main, kept)
+
+
 def _offer_main(session, mark, receipt, stale, cfg):
     """Queue the line of that mark on the seat's main conversation: keys go to whichever chat its
     pane has open.  True once a turn there has it.  `receipt` keeps the mark before the line goes,
@@ -6465,13 +6471,10 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
     """
     text = terminal_mod.keyed(text)    # as `type_checked` types it: marks match
     if isinstance(typed, dict) and "message_id" in typed:
-        main = _main_route(session["name"], cfg)[1]
-        # a seat reopened on that conversation names it before its launch does (`queues_on`)
-        kept = (config.session_record(session["name"]) or {}).get("conversation")
         if _offer_seen(session["name"], typed):
             if typed["text"] == text:
                 return True     # an earlier line's arrival tells nothing of this one
-        elif main is None or typed.get("conversation") in (main, kept):
+        elif _offer_held(session["name"], typed, cfg):
             return False    # its line can still stand in that conversation's queue
         elif receipt is None:
             return True     # another conversation has none of it left to finish (`finish_typed`)
