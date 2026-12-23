@@ -102,6 +102,9 @@ class PrivateTemp(unittest.TestCase):
                "SSH_AUTH_SOCK": "/tmp/private/agent", "BASH_ENV": "/var/tmp/gone"}
         self.assertFalse(plan.fails(self.tree, "true", env))
 
+    def test_ssh_starts_where_root_s_files_show_another_owner(self):
+        self.assertFalse(plan.fails(self.tree, "ssh -G -F /etc/ssh/ssh_config host.example", {}))
+
     def test_no_fallback_to_a_different_tool_or_empty_index(self):
         external = Path("/tmp/tools")
         for directory, status in ((self.tree, 0), (external, 7), (Path("/opt/seven"), 7)):
