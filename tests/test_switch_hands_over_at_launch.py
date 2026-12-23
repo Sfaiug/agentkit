@@ -47,10 +47,10 @@ class HandsOver(SeatMove):
         config.record_hook_fact(SEAT, {"session": SEAT, "event": "UserPromptSubmit",
                                        "at": time.time(), "kind": "", "text": ""})
 
-    def move_on(self, model):
+    def move_on(self, model, effort=None):
         """A move off the Codex seat, on the thread its launch hook would have reported."""
         with patch.object(Harness, "conversation", new=lambda *_a: "thread-of-astra"):
-            return self.move(model)
+            return self.move(model, effort)
 
     def test_moved_to_another_harness_it_reads_what_was_said_and_nothing_is_typed(self):
         self.assertEqual(self.move("astra"), "")
@@ -154,15 +154,23 @@ class HandsOver(SeatMove):
         self.assertIn("The parser still needs work.", self.handover())
 
     def test_a_question_its_owner_dismissed_stays_dismissed_on_the_new_model(self):
+        def relaunched(name, *_a):      # a launch has a receipt of its own, with no skip on it
+            config.update_session(name, codex_launch="b" * 32)
+            return self.root / "receipt"
         self.move("astra")
-        record = config.session_record(SEAT)
-        config._write_json(codex.path_for(record),
-                           {**codex.read(record), "skipped_questions": ["dismissed"]})
-        self.mid_turn()
-        watch.keep(SEAT, "Rename the endpoint?", "dismissed")
-        watch.keep(SEAT, "Drop the old one?", "open")
-        self.assertEqual(self.move_on("fable"), "")
-        self.assertEqual(questions.pending(SEAT), ["Drop the old one?"])
+        self.ended = True       # a move within its harness restarts it, on its own conversation
+        for model, effort in (("astra", "low"), ("fable", None)):
+            with self.subTest(model=model), patch.object(codex, "prepare", new=relaunched):
+                record = config.session_record(SEAT)
+                config._write_json(codex.path_for(record),
+                                   {"launch": record["codex_launch"],
+                                    "skipped_questions": ["dismissed"]})
+                self.mid_turn()
+                watch.seat_write(SEAT, unasked=None)
+                watch.keep(SEAT, "Rename the endpoint?", "dismissed")
+                watch.keep(SEAT, "Drop the old one?", "open")
+                self.assertEqual(self.move_on(model, effort), "")
+                self.assertEqual(questions.pending(SEAT), ["Drop the old one?"])
 
     def test_moved_on_again_it_keeps_the_first_conversation_ahead_of_the_second(self):
         self.move("astra")

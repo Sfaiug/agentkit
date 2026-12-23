@@ -5717,6 +5717,9 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     goes on the end of the file its rulebook ends naming (`handover`), before the launch
     writes it: nothing is typed for it.  A turn it was in is told to go on, and what its old
     harness ran in the background is named, the line the new one opens on (`watch.relaunched`).
+    What its owner has yet to answer stays on record, and between turns that line has the new
+    model put it in its chat (`questions.reminder`); moved while ak asked how it goes on, it is
+    told to go on.
     The record names the new model before the harness is up, so no redress draws the old
     one after it. Nothing on its screen refuses the move: the owner moving it knows what is
     there, and their unsent text goes on into the new composer (`watch.carry_draft`), or the
@@ -5807,7 +5810,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         return None
     if not config.lists(cfg, config.model(cfg, model)["provider"], record.get("account")):
         homed = {"home_account": account}
-    from . import notify, questions, turn_end
+    from . import notify, questions
     # the conversation it leaves stays the seat's, for its done check to read the owner's words
     # in (`notify.conversations_of`); a restart that fails puts every one of these back as the
     # move found them: a tick's move made while the owner was asked keeps its main (`back_to`)
@@ -5838,7 +5841,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                 if pane and pane.strip() else {})
         waited = watch.seat_read(name).get("usage_wait")
         standing = questions.pending(name)
-        own = [q for q in standing if not q.startswith(turn_end.STUCK)]
+        own = questions.own(standing)
         stuck = not kept and own != standing    # ak's own, how it goes on: this move is the answer
         asks = " ".join(questions.reminder(name, "", own).split())  # what its owner has yet to answer
         # A pending line belongs to the conversation. Reading a handover between turns
@@ -5969,8 +5972,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                     ).encode("utf-8", "replace"))
         if line and not failed:
             watch.relaunched(name, new_harness, line, at, tick=True)
-        if not (kept or failed):    # while the lock is the switch's: past it the text's
-            questions.moved(name, skipped)  # return may hold it a while
+        if not failed:      # while the lock is the switch's: past it the text's return may
+            questions.moved(name, skipped, bool(kept))      # hold it a while
     if failed:
         try:
             if session:

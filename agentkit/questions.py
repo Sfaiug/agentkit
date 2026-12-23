@@ -17,6 +17,13 @@ def pending(name):
     return list(dict.fromkeys([*standing, *(q["text"] for q in kept)]))
 
 
+def own(items):
+    """Those of `items` the seat itself asks: how a stuck seat goes on (`turn_end.STUCK`) is ak's
+    question."""
+    from . import turn_end
+    return [q for q in items if not q.startswith(turn_end.STUCK)]
+
+
 def dismissed(name, kept):
     """The native ids of `kept` (`watch.questions_kept`) the seat's launch has recorded
     skipped: the owner dismissed those."""
@@ -36,21 +43,22 @@ def unskipped(name, kept, skipped=None):
     return [q for q in kept if not (isinstance(q.get("id"), str) and q["id"] in skipped)]
 
 
-def moved(name, skipped):
-    """That seat runs a new conversation now, and the caller holds its notice lock: what its
-    owner has yet to answer stays, standing or kept back for a turn's end.  ak's own goes, how a
-    stuck seat goes on, as the watcher's own alert does, and so do those `skipped`, `dismissed`
-    as read before the launch that recorded it was replaced."""
+def moved(name, skipped, kept):
+    """That seat runs on another model now, and the caller holds its notice lock: what its owner
+    has yet to answer stays, standing or kept back for a turn's end, but those `skipped`,
+    `dismissed` as read before the launch that recorded it was replaced.  Unless its conversation
+    goes on (`kept`), ak's own goes, how a stuck seat goes on, as the watcher's own alert does."""
     from . import config, notify, turn_end, watch
-    notify.clear(name, prefix=turn_end.STUCK)
-    notice = notify.last(name)
-    if notice and not watch.owner_question(notice):
-        notify.clear(name, notice=notice["text"])
+    if not kept:
+        notify.clear(name, prefix=turn_end.STUCK)
+        notice = notify.last(name)
+        if notice and not watch.owner_question(notice):
+            notify.clear(name, notice=notice["text"])
     with suppress(OSError, config.Error), watch.seat_lock(name):
         data = watch.seat_read(name)
-        kept = watch.questions_kept(data.get("unasked"))
-        left = unskipped(name, kept, skipped)
-        if left != kept:
+        unasked = watch.questions_kept(data.get("unasked"))
+        left = unskipped(name, unasked, skipped)
+        if left != unasked:
             watch._seat_put(name, data, {"unasked": watch._kept(left)})
 
 
