@@ -1,15 +1,15 @@
 """A menu opened from a shell (`ak`, `ak attach`) draws its first frame from the warm server's
-last read (`agentkit/warm.py`, `latest`) and reads again behind it, under the same checkout and
-environment rule as a forked popup (`warm._menu`) and only where this user and its own code
-(`menu.CODE`) made the read.  With another environment, other code, no socket, a silent server,
-a foreign peer, or after a popup's own fallback, it reads first; where none answered it and an
-install is stamped, it starts a server for the next.
+last read (`agentkit/warm.py`, `latest`) and reads again behind it, only where the same checkout,
+the same environment (`warm._answer`), this user and its own code (`menu.CODE`) made the read.
+With another environment, other code, no socket, a silent server or a foreign peer, it reads first;
+where none answered it and an install is stamped, it starts a server for the next, unless a dry
+run.
 """
 
-import _socket
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
 import ctypes
 import fcntl
+import io
 import os
 from pathlib import Path
 import pickle
@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 import unittest
-from unittest.mock import ANY, patch
+from unittest.mock import ANY, call, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -173,16 +173,19 @@ class ShellWarmRead(Sandbox):
         self.assertEqual(shown, [])
         read_now.assert_called_once_with(look=True, began=ANY)
 
-    def test_with_none_up_only_the_installed_checkout_starts_a_server(self):
+    def test_with_none_up_a_menu_of_the_installed_checkout_starts_a_server_and_a_dry_run_none(self):
         live = Path.home() / "agentkit"
-        for starts, before in ((False, lambda: None),        # no install is stamped
-                               (True, lambda: (config.STATE / "installed-at").write_text("1\n")),
-                               (False, live.mkdir)):         # another checkout is the installed one
+        for starts, dry_run, before in (
+                (False, False, lambda: None),        # no install is stamped
+                (True, False, lambda: (config.STATE / "installed-at").write_text("1\n")),
+                (False, True, lambda: None),
+                (False, False, live.mkdir)):         # another checkout is the installed one
             before()
-            with patch.object(warm.os, "posix_spawn") as started:
-                self.watch_cold()
-            self.assertEqual([call.args[1][1:] for call in started.mock_calls],
-                             [[str(REPO / "agentkit" / "warm.py"), "serve"]] * starts)
+            with patch.object(menu.Live, "watch"), patch.object(menu, "wait_key", return_value=""), \
+                    patch.object(menu.orch, "listing", return_value=[]), \
+                    patch.object(warm, "_start") as started, redirect_stdout(io.StringIO()):
+                self.assertEqual(menu.loop(self.cfg, dry_run=dry_run), 0)
+            self.assertEqual(started.mock_calls, [call(str(REPO))] * starts)
 
     def test_a_silent_or_trickling_server_never_waits_past_wait_and_reads_first(self):
         clock = FakeClock()
@@ -220,30 +223,6 @@ class ShellWarmRead(Sandbox):
         decode.assert_not_called()
         read_now.assert_called_once_with(look=True, began=ANY)
 
-    def test_a_popup_fallen_back_from_a_silent_server_never_waits_a_second_time(self):
-        waits = []
-
-        def silent(_size):
-            waits.append(peer.timeouts[-1])
-            raise TimeoutError("silent")
-
-        peer = PeerDouble(os.geteuid(), recv=silent)
-
-        def exec_menu(_python, _argv):
-            shown, read_now = self.watch_cold()
-            self.assertEqual(shown, [])
-            read_now.assert_called_once_with(look=True, began=ANY)
-            raise SystemExit(0)
-
-        with patch.dict(os.environ), patch.object(_socket, "socket", return_value=peer), \
-                patch.object(socket, "socket", return_value=peer), \
-                patch.object(warm.os, "execv", side_effect=exec_menu):
-            with self.assertRaises(SystemExit) as ended:
-                warm.client(str(config.REPO), ["attach", "--overlay"])
-        self.assertEqual(ended.exception.code, 0)
-        self.assertEqual(len(waits), 1)
-        self.assertNotIn(warm.COLD, os.environ)
-
     def test_darwin_peer_uid_check_accepts_same_user_and_refuses_foreign_user(self):
         # Darwin CPython exposes LOCAL_PEERCRED or native getpeereid, never SO_PEERCRED.
         for with_local_peercred in (True, False):
@@ -276,7 +255,7 @@ class ShellWarmRead(Sandbox):
         self.warm_state_path = Path(self.warm_state)
         self.warm_state_path.chmod(0o700)
         request = os.fsencode(config.REPO) + b"\0read\0HOME=" + os.fsencode(str(self.root))
-        incoming = request
+        incoming = len(request).to_bytes(4, "big") + request
 
         def recv(size):
             nonlocal incoming
@@ -296,15 +275,13 @@ class ShellWarmRead(Sandbox):
                      if hasattr(socket, k)}
             with patch.dict(vars(socket), {**saved, "LOCAL_PEERCRED": 1}), \
                     patch.object(socket, "socket", return_value=from_server), \
-                    patch.object(socket, "recv_fds",
-                                 return_value=(len(request).to_bytes(4, "big"), [], 0, None)), \
                     patch.object(signal, "signal"), \
                     patch.object(warm.os, "_exit", side_effect=sys.exit):
                 if hasattr(socket, "SO_PEERCRED"):
                     del socket.SO_PEERCRED
                 self.assertIsNone(warm.latest(menu.CODE))
                 with self.assertRaises(SystemExit) as ended:
-                    warm._menu(from_shell, pickle.dumps(READ), ["HOME"], [str(self.root)])
+                    warm._answer(from_shell, pickle.dumps(READ), ["HOME"], [str(self.root)])
                 self.assertEqual(ended.exception.code, 0)
         self.assertEqual(from_server.sent, [])
         self.assertEqual(from_shell.sent, [])

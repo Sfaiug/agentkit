@@ -85,7 +85,7 @@ listener.listen(16)
         self.look.mkdir()
         self.start()
         self.heard("reader first")
-        self.check_popup()
+        self.check_warm()
         subprocess.run([sys.executable, self.home.warm.with_name("looker.py"), "acme", "",
                         "PermissionRequest", "Bash"], input=b"\0", env=self.home.env, check=True)
         self.assertEqual(json.loads((self.home.state / "hook-acme.json").read_text())["kind"], "Bash")

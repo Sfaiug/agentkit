@@ -89,19 +89,18 @@ class LiveHub(Pair, Sandbox):
         self.clock.now += 1
         return OWN[0], [], OWN[1]
 
-    def live(self, primed=None, handed=None, latest=None):
-        """A menu up on its first read, `primed`, `handed`, `latest` or its own; no watcher."""
+    def live(self, handed=None, latest=None):
+        """A menu up on its first read, `handed`, `latest` or its own; no watcher."""
         live, shown = menu.Live(self.cfg), [[], None]
         self.addCleanup(live.close)
         live.watcher = object()
-        with patch.object(warm, "primed", return_value=primed), \
-                patch.object(warm, "handed", return_value=handed), \
+        with patch.object(warm, "handed", return_value=handed), \
                 patch.object(warm, "_last", return_value=latest and (latest, None)):
             live.watch(shown)
         return live, shown
 
     def test_subscribing_draws_a_read_the_server_made_before_it_but_after_its_own(self):
-        for source, caught in (("primed", True), ("latest", True), ("handed", False)):
+        for source, caught in (("latest", True), ("handed", False)):
             with self.subTest(source):
                 live, shown = self.live(**{source: FIRST})
                 self.frame = (NEWER, live.fresh_at - 1)    # begun before the frame it handed
@@ -109,13 +108,6 @@ class LiveHub(Pair, Sandbox):
                 self.assertEqual((shown, live.drain()), (NEWER, True) if caught else (FIRST, False))
                 self.frame = (FIRST, live.fresh_at - 1)    # its stamp known since
                 self.assertFalse(live.apply_hub(catch_up=True))
-
-    def test_a_popup_gone_cold_never_subscribes(self):
-        with patch.dict(os.environ, {warm.COLD: "1"}):
-            live, _ = self.live()                          # `latest` takes the mark ...
-            self.assertNotIn(warm.COLD, os.environ)
-            live.connect_hub()                             # ... and the menu still knows
-        self.assertEqual((self.peers, live.wake_fds()), ([], live.reader))
 
     def test_a_word_draws_the_servers_newer_read_its_switch_rows_handed_on(self):
         live, shown = self.live()
@@ -129,7 +121,7 @@ class LiveHub(Pair, Sandbox):
         self.assertEqual((shown, live.fresh_at, menu._HANDED), (*self.frame, {"/acme": switches}))
 
     def test_none_older_nor_while_away_is_drawn(self):
-        live, shown = self.live(primed=FIRST)
+        live, shown = self.live(latest=FIRST)
         live.read()                                        # its own: the stamp is known since
         for read_at in (live.fresh_at, live.fresh_at - 1):
             self.frame = (NEWER, read_at)

@@ -1,9 +1,9 @@
 """The warm server's last read with when it began (`agentkit/warm.py`, `latest_stamped`): the
 server's reader stamps each read on the host's monotonic clock as it starts (`_read`), the server
 keeps that stamp beside the read, dropping a frame with none it can trust (`serve`), and answers
-`read_stamped` with it (`_menu`), so a menu keeps the newer of that read and its own.  Under
-`latest`'s rule: another code, environment, a popup's fallback (`COLD`), a stamp no clock reads,
-a truncated frame or a wait spent gives None.  `latest` and an unstamped reader stay as they were.
+`read_stamped` with it (`_answer`), so a menu keeps the newer of that read and its own.  Under
+`latest`'s rule: another code, environment, a stamp no clock reads, a truncated frame or a wait
+spent gives None.  `latest` and an unstamped reader stay as they were.
 """
 
 import fcntl
@@ -110,7 +110,6 @@ class Reader(unittest.TestCase):
 class LiveServer(Sandbox):
     def setUp(self):
         super().setUp()
-        os.environ.pop(warm.COLD, None)            # the Sandbox puts the environment back
         self.warm_state, self.warm_base = warm.place(str(config.REPO))
         Path(self.warm_state).mkdir(parents=True, exist_ok=True)
 
@@ -151,27 +150,20 @@ class LiveServer(Sandbox):
         self.assertTrue(before <= read_at <= time.monotonic())   # the host's clock, in the reader
         self.assertEqual(warm.latest(menu.CODE), READ)
 
-    def test_another_code_or_environment_or_a_popup_s_fallback_gets_none(self):
+    def test_another_code_or_environment_gets_none(self):
         self.start_server(code="other-code")
         self.assertIsNone(warm.latest_stamped(menu.CODE))
         self.assertEqual(warm.latest_stamped("other-code")[0], READ)
         with patch.dict(os.environ, {"CODEX_HOME": str(self.root / "other-codex")}):
             self.assertIsNone(warm.latest_stamped("other-code"))
-        with patch.dict(os.environ, {warm.COLD: "1"}):
-            self.assertIsNone(warm.latest_stamped("other-code"))
-            self.assertEqual(os.environ.get(warm.COLD), "1")   # left for `latest` to take
 
     def test_a_frame_with_no_stamp_to_trust_never_replaces_the_last_read(self):
-        def head(at, began_on=pickle.dumps(None), size=None):   # when it began, on what
-            return struct.pack("!dI", at, len(began_on) if size is None else size) + began_on
-
-        def reader(out, server=None, stamped=False, with_stamp=False, **_kw):
-            self.assertTrue(stamped and with_stamp)
-            other = pickle.dumps(["other"])
-            os.write(out, framed(head(7.0) + pickle.dumps(READ), b"short", head(8.0),
-                                 *(head(at) + other for at in (math.nan, math.inf, -math.inf)),
-                                 *(head(8.0, b"\xff" * 3, size) + other
-                                   for size in (0, 3, 1 << 20))))
+        def reader(out, server=None, stamped=False, **_kw):
+            self.assertTrue(stamped)
+            os.write(out, framed(struct.pack("!d", 7.0) + pickle.dumps(READ), b"short",
+                                 struct.pack("!d", 8.0),
+                                 *(struct.pack("!d", at) + pickle.dumps(["other"])
+                                   for at in (math.nan, math.inf, -math.inf))))
             while os.getppid() == server:
                 time.sleep(0.01)
             os._exit(0)
@@ -181,11 +173,10 @@ class LiveServer(Sandbox):
 
 
 class Answers(Sandbox):
-    """`latest_stamped` and the server's fork (`_menu`) against an in-process peer."""
+    """`latest_stamped` and the server's fork (`_answer`) against an in-process peer."""
 
     def setUp(self):
         super().setUp()
-        os.environ.pop(warm.COLD, None)
         Path(warm.place(str(config.REPO))[0]).mkdir(parents=True, exist_ok=True)
         self.stack.enter_context(patch.object(warm, "_same_uid", lambda _conn: True))
         self.stack.enter_context(patch.object(warm, "time", SimpleNamespace(monotonic=lambda: 0.0)))
@@ -221,12 +212,10 @@ class Answers(Sandbox):
         def answer(word, read_at):
             peer = Peer(framed(b"\0".join([os.fsencode(str(config.REPO)), word,
                                             b"HOME=" + os.fsencode(home)])))
-            with patch.object(socket, "recv_fds",
-                              lambda conn, size, _n: (conn.recv(size), [], 0, None)), \
-                    patch.object(signal, "signal"), \
+            with patch.object(signal, "signal"), \
                     patch.object(warm.os, "_exit", side_effect=SystemExit), \
                     self.assertRaises(SystemExit):
-                warm._menu(peer, pickle.dumps(READ), ["HOME"], [home], read_at=read_at)
+                warm._answer(peer, pickle.dumps(READ), ["HOME"], [home], read_at=read_at)
             return b"".join(peer.sent)
 
         self.assertEqual(answer(b"read_stamped", 5.0), stamped(5.0))
