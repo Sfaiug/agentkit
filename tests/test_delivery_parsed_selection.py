@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox, parses
-from agentkit import config, parsed, record
+from agentkit import config, parsed, record, transitions
 
 BULK, PR, EIO = 20_000, "https://example.invalid/pr/7", OSError(errno.EIO, "io")
 _boom = lambda exc=EIO: (_ for _ in ()).throw(exc)
@@ -82,6 +82,16 @@ class DeliveryParsedSelection(Selection):
         with patch.object(parsed, "FRESH", 10**9), patch.object(parsed.time, "time_ns", return_value=fresh_path.stat().st_ctime_ns):
             self.assertEqual((*self.traced(lambda: self.notes(lambda s: s.get("run_id") == "match-fresh", exclude=skip_dir)), parsed.kept(fresh_path, record._named), parsed.kept(fresh_path, record._state)), ([(fresh_dir, "x" * BULK)], ["match-fresh"], None, None))
         self.assertEqual((self.notes(lambda s: not s.get("notes"), name="match-fresh"), parsed.kept(fresh_path, record._state)), ([], None))
+
+    def test_a_seats_runs_are_found_without_parsing_an_ended_one_again(self):
+        mine = {"launched_session": "fix-api"}
+        for ending in record.ENDED:
+            self.receipt(f"ended-{ending}", state=ending, **mine)
+        self.receipt("elsewhere", state="running", launched_session="tidy")
+        live = [self.receipt(state, state=state, recovery_pending=True, **mine)[0] for state in ("error", "queued")]
+        record.branches(self.repo)
+        self.assertEqual(self.traced(lambda: transitions.seat_runs("fix-api")),
+                         (live, ["elsewhere", "ended-error", "error", "queued"]))
 
     def test_warm_reuse_and_transient_second_stat_failure(self):
         for warm in ("whole", "compact"):
