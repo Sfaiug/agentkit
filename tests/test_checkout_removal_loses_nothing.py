@@ -5,6 +5,7 @@ Each case is work Git's ordinary listing of the checkout does not show, or shows
 
 import subprocess
 import unittest
+from unittest.mock import patch
 
 import test_checkout_removal_keeps_work as removal
 from test_checkout_removal_keeps_work import config, record, worktrees
@@ -39,19 +40,23 @@ class LosesNothing(unittest.TestCase):
         """A repository of its own, made over what the folder holds already."""
         folder.mkdir(exist_ok=True)
         self.git(folder, "init", "-q")
-        for key, value in (("user.name", "Fixture"), ("user.email", "fixture@localhost")):
-            self.git(folder, "config", key, value)
         if commit:
-            self.git(folder, "commit", "-q", "--allow-empty", "-m", "Nested")
+            self.commit_only_here(folder)
+
+    def commit_only_here(self, folder):
+        self.git(folder, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost",
+                 "commit", "-q", "--allow-empty", "-m", "Only here")
+
+    def declare(self, cleanup):
+        (self.repo / "AGENTS.md").write_text(f"---\ncleanup: {cleanup}\n---\n")
+        self.git(self.repo, "add", ".")
+        self.git(self.repo, "commit", "-qm", "Declare", "--allow-empty")
 
     def test_what_the_cleanup_line_wrote_is_on_the_branch(self):
         for name, end in (("done", "true"), ("failed", "exit 3"), ("killed", "kill -9 $$"),
                           ("unlisted", "git rm -q --cached tracked.txt")):
             with self.subTest(name):
-                (self.repo / "AGENTS.md").write_text(
-                    f"---\ncleanup: printf late > late.txt; rm tracked.txt; {end}\n---\n")
-                self.git(self.repo, "add", "AGENTS.md")
-                self.git(self.repo, "commit", "-qm", name)
+                self.declare(f"printf late > late.txt; rm tracked.txt; {end}")
                 directory, wt, state = self.checkout(name)
                 (wt / "early.txt").write_text("early")
                 (wt / "deleted.txt").unlink()
@@ -63,17 +68,43 @@ class LosesNothing(unittest.TestCase):
                 self.assertNotIn("deleted.txt", files)      # the run's is
 
     def test_a_cleanup_line_that_leaves_work_no_commit_takes_keeps_the_checkout(self):
-        (self.repo / "AGENTS.md").write_text(
-            "---\ncleanup: echo ran >> ../ran; git init -q inner; echo draft > inner/draft\n---\n")
-        self.git(self.repo, "add", "AGENTS.md")
-        self.git(self.repo, "commit", "-qm", "Declare")
+        self.declare("echo ran >> ../ran; rm tracked.txt; git init -q inner; echo draft > inner/draft")
         directory, wt, state = self.checkout()
         self.assert_kept(directory, wt, state, "inner/ is a repository of its own")
         (wt / "inner" / "draft").rename(wt / "draft")
         subprocess.run(["rm", "-rf", str(wt / "inner")], check=True)
+        self.assertEqual((wt / "tracked.txt").read_text(), "base\n")
+        (wt / "deleted.txt").unlink()                   # by the run, going on in the kept checkout
         self.assert_goes(wt, state)
+        self.assertEqual(self.git(self.repo, "ls-tree", "--name-only", state["branch"]).splitlines(),
+                         ["AGENTS.md", "draft", "tracked.txt"])
         self.assertEqual(self.show(state, "draft"), "draft")
         self.assertEqual((config.WT / "ran").read_text(), "ran\n")
+
+    def test_a_removal_cut_short_in_the_cleanup_line_keeps_the_branch_files(self):
+        self.declare("rm tracked.txt")
+        directory, wt, state = self.checkout()
+        line = worktrees._run_cleanup_line
+
+        def cut_short(*args):
+            line(*args)
+            raise KeyboardInterrupt
+
+        with patch.object(worktrees, "_run_cleanup_line", cut_short), \
+                self.assertRaises(KeyboardInterrupt):
+            self.remove(state)
+        self.assert_goes(wt, state)
+        self.assertEqual(self.show(state, "tracked.txt"), "base")
+
+    def test_a_branch_file_git_cannot_bring_back_keeps_the_checkout(self):
+        self.declare("rm tracked.txt; mkdir tracked.txt; echo late > tracked.txt/late")
+        directory, wt, state = self.checkout()
+        for _ in range(2):                              # a second removal is no way around it
+            self.assert_kept(directory, wt, state, "could not bring back tracked.txt")
+        (wt / "tracked.txt").rename(wt / "moved")
+        self.assert_goes(wt, state)
+        self.assertEqual((self.show(state, "tracked.txt"), self.show(state, "moved/late")),
+                         ("base", "late"))
 
     def test_an_unfinished_cherry_pick_or_revert_keeps_its_steps(self):
         for how in ("cherry-pick", "revert"):
@@ -119,8 +150,7 @@ class LosesNothing(unittest.TestCase):
 
         directory, wt, state = self.checkout("commit")
         self.git(wt, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init")
-        self.git(wt / "lib", "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost",
-                 "commit", "-q", "--allow-empty", "-m", "Only here")
+        self.commit_only_here(wt / "lib")
         self.git(wt, "commit", "-qam", "Use it")
         self.git(wt, "submodule", "deinit", "-q", "-f", "lib")
         self.assertEqual(list((wt / "lib").iterdir()), [])      # its commit is in modules/ alone
@@ -141,8 +171,7 @@ class LosesNothing(unittest.TestCase):
     def test_a_repository_made_over_tracked_files_keeps_the_checkout(self):
         (self.repo / "docs" / "api").mkdir(parents=True)
         (self.repo / "docs" / "api" / "guide.txt").write_text("guide\n")
-        self.git(self.repo, "add", "docs")
-        self.git(self.repo, "commit", "-qm", "Guide")
+        self.declare("true")
         directory, wt, state = self.checkout()
         self.nested(wt / "docs")
         self.assertEqual(self.git(wt, "status", "--porcelain"), "")

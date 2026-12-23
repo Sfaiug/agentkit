@@ -341,10 +341,28 @@ def _run_cleanup_line(wt, run_dir, cmd, fh):
         return                          # a cleanup never stops a removal, whatever it meets
 
 
-def preserve_checkout(state, wt, log, cleaned=False):
-    """Put the checkout's work on its branch, or hold it for the seven-day clock. A branch file
-    the `cleanup:` line just `cleaned` away, `git rm` included, comes back first: that is no
-    change of the run's."""
+def _restore_cleaned(wt, run_dir, artifacts, env):
+    """Bring back the branch's files the `cleanup:` line deleted, `git rm` included: that is no
+    change of the run's. `cleanup.log` says the line ran, even in a removal cut short;
+    `cleanup.restored` that they are back, so what a run going on here deletes later is its own."""
+    done = run_dir / "cleanup.restored"
+    if done.exists() or not (run_dir / "cleanup.log").exists():
+        return
+    gitcall._edit_index(wt, "reset", "-q", env=env, paths=gitcall._diff_paths(
+        wt, "--cached", "--diff-filter=D", "HEAD", env=env, check=True))
+    # Never forced: what the line wrote where a file was stays. It fails for a file that is there
+    # too, so what is still missing decides, not its exit code.
+    gitcall.git_out(wt, "checkout-index", "--all", "--quiet", env=env)
+    lost = [path for path in map(gitcall._text_name, gitcall._diff_paths(
+                wt, "--diff-filter=D", env=env, check=True))
+            if path not in artifacts and not gitcall.leftover_junk(wt, path)]
+    if lost:
+        raise config.Error(f"git could not bring back {', '.join(lost[:3])}, which the cleanup deleted")
+    done.touch()
+
+
+def preserve_checkout(state, wt, log):
+    """Put the checkout's work on its branch, or hold it for the seven-day clock."""
     from . import gc
     branch, artifacts = state.get("branch"), state.get("artifacts", ())
     try:
@@ -352,13 +370,10 @@ def preserve_checkout(state, wt, log, cleaned=False):
         if (gitcall.git(wt, "symbolic-ref", "--quiet", "HEAD") != f"refs/heads/{branch}"
                 or gitcall.in_progress(wt, *gitcall.STOPS)):
             raise config.Error(f"the checkout is off {branch} or a git operation is unfinished")
+        if state.get("run_id"):
+            _restore_cleaned(wt, config.RUNS / state["run_id"], artifacts, env)
         if inner := gc.inner_repository(wt, gitcall.git_dir(wt, env)):
             raise config.Error(inner)
-        if cleaned:
-            gitcall._edit_index(wt, "reset", "-q", env=env, paths=gitcall._diff_paths(
-                wt, "--cached", "--diff-filter=D", "HEAD", env=env, check=True))
-            # Never forced: what the line wrote where a file was stays, and is saved below.
-            gitcall.git_out(wt, "checkout-index", "--all", "--quiet", env=env)
         # A listing git could not finish is not an empty one: what it missed would go with the checkout.
         paths, junk = gitcall.committable_paths(wt, artifacts, env, check=True)
         gitcall.refuse_mixed_staged(wt, artifacts, env)
@@ -441,8 +456,7 @@ def stop_checkout(state, log, keep_branch=False):
             with suppress(OSError):
                 log(f"WARN left worktree {wt}: could not confirm the same checkout and branch after cleanup")
             return None
-        if (cleaned and keep_branch and wt.exists()
-                and not preserve_checkout(state, wt, log, cleaned=True)):
+        if cleaned and keep_branch and wt.exists() and not preserve_checkout(state, wt, log):
             return False
     try:
         code, out = run.git_out(repo, "worktree", "remove", "--force", str(wt))
