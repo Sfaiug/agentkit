@@ -566,10 +566,12 @@ class Live:
 
     def decide(self, name):
         """Look at seat `name` alone, off the draw, and put its row as it then stands: a pass over
-        every seat takes seconds on a busy host, and one going may be past it already."""
+        every seat takes seconds on a busy host, and one going may be past it already.  The menu's
+        own first read may still be going too, the rows drawn the warm server's (`watch`)."""
         def run():
             try:
-                (found, records), now = self.read_from, time.time()
+                found, now = self.last[0], time.time()
+                records = self.read_from[1] if self.read_from else run_records(rest_may_lag=True)
                 index, mine, silent = FOLDS.of(records, now)
                 self.put(name, next(v5o_seat_info(self.cfg, number, seat, records, silent, {}, now,
                                                   index, mine=mine)
@@ -577,6 +579,7 @@ class Live:
             except (StopIteration, config.Error, OSError, ValueError, TypeError, KeyError):
                 pass    # its row keeps what its record says, as after a pass (`_look`)
             self._wake()
+            self.ask()      # a read begun before the put is not drawn, whatever else it found
         threading.Thread(target=run, daemon=True).start()
 
     def meet(self, look=False):

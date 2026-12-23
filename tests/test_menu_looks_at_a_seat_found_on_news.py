@@ -155,6 +155,31 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
         row = {row["name"]: row for row in live.last[1][1]}[SEAT]
         self.assertEqual(row["number"], "2")
 
+    def test_news_in_a_read_that_a_look_at_one_seat_lands_over_is_read_again(self):
+        found, asked = [self.seat("acme-docs"), self.seat(SEAT)], threading.Event()
+        live = self.menu(found)
+        live.read(look=True)
+        live.looker.join()
+        listed, asks = menu.rows, live.ask
+
+        def ask(*args):
+            asks(*args)
+            asked.set()
+
+        def rows(*args):
+            read = listed(*args)
+            live.decide("acme-docs")        # puts its row while this read is going
+            self.assertTrue(asked.wait(30), "no read was asked for")
+            return read
+
+        watch.seat_write(SEAT, word="done", reason="", word_since=None)
+        live.asked.clear()
+        with patch.object(live, "ask", side_effect=ask), patch.object(menu, "rows", rows):
+            live.read()
+        self.assertTrue(live.asked.is_set())
+        live.read()
+        self.assertEqual({row["name"]: row["word"] for row in live.last[1][1]}[SEAT], "done")
+
     def test_a_seat_found_while_a_pass_is_going_is_looked_at_once_that_pass_is_over(self):
         """Even when the watcher reads on the pass's own ask before the pass's thread has ended:
         the pass is over before it asks, so that read is the one that starts the next."""
