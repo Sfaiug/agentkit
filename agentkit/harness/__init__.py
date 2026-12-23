@@ -1063,12 +1063,11 @@ class Harness:
                              and message["text"] == sent.get("text") and (named, index) not in taken), None)
             named = self.went_into(sent)
             # another only where the one it names was read: one the seat no longer holds, or
-            # that cannot be read, may hold its line.  By its time in that one too: agy drops a
-            # long conversation's first messages, so each later one is before its place
+            # that cannot be read, may hold its line
             fits = [(into, index) for at, into, index in lines
                     if (into, index) not in taken and said[into][index]["text"] == sent.get("text")
-                    and (into == named and index >= sent.get("after", math.inf)
-                         or named in said and at > sent.get("at", math.inf))]
+                    and (index >= sent.get("after", math.inf) if into == named
+                         else named in said and at >= sent.get("at", math.inf))]
             # the first in the conversation it names, else the first after it
             return min(fits, key=lambda fit: fit[0] != named, default=None)
 

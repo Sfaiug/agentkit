@@ -16,7 +16,7 @@ def steps(events):
     for nanos, event in enumerate(events, 250_000_001):  # one ns after card()'s answer
         at = nested(1, number(1, EPOCH) + number(2, nanos))
         if isinstance(event, str):
-            yield 14, at, nested(19, nested(2, event.encode()))
+            yield 14, at, nested(19, nested(3, nested(1, event.encode())))
             continue
         name, args = event
         text = args if isinstance(args, str) else json.dumps(args)

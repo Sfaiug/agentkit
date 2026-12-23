@@ -46,7 +46,7 @@ SCREENS = {"muse": ("spark", "❯", ("muse-prompt-pane.txt", "muse-working-pane.
                             "antigravity-tall-line-pane.txt"))}
 # step_type and payload fields of an agy user input and of its model's answer, and the schema
 # of its steps table as agy 1.2.13 wrote it
-USER, MODEL = (14, 19, 2), (15, 20, 1)
+USER, MODEL = (14, 19, 3), (15, 20, 1)
 STEPS = ("CREATE TABLE `steps` (`idx` integer,`step_type` integer NOT NULL DEFAULT 0,"
          "`status` integer NOT NULL DEFAULT 0,`metadata` blob,`step_payload` blob,"
          "PRIMARY KEY (`idx`))")
@@ -103,7 +103,8 @@ class Conversation:
             stamp = number(1, int(seconds)) + number(2, round(fraction * 1e9))
             metadata = nested(1, stamp) if date is ... else date
             kind, field, inner = MODEL if model else USER
-            payload = number(1, kind) + nested(field, nested(inner, text.encode()))
+            words = text.encode() if model else nested(1, text.encode())
+            payload = number(1, kind) + nested(field, nested(inner, words))
             with contextlib.closing(sqlite3.connect(self.path)) as db, db:
                 db.execute("INSERT INTO steps (idx, step_type, status, metadata, step_payload)"
                            " VALUES (?, ?, 3, ?, ?)", (self.steps, kind, metadata, payload))
