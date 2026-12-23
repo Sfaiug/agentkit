@@ -81,10 +81,10 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
 
     calm, row_of = staticmethod(calm), staticmethod(row_of)
 
-    def check_c(self, term, tail, saved):
-        no_press = f"  ↑↓←→ move   {tail}"
+    def check_c(self, term, tail, saved, opens=""):
+        no_press = f"  ↑↓←→ move   {opens}{tail}"
         mark_keys = f"  ↑↓←→ move   ␣ main   w ▒ continue with   {tail}"
-        orch_step_keys = f"  ↑↓←→ move   ␣ step   {tail}"
+        orch_step_keys = f"  ↑↓←→ move   ␣ step   {opens}{tail}"
         before = [path.read_bytes() for path in saved]
 
         # Opens on Fable 5.1's orchestrator mark (●, in use): key line offers neither Space nor `w`.
@@ -150,7 +150,7 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
         self.assertEqual([path.read_bytes() for path in saved], before)
 
     def test_new_seats_c_orchestrator_in_use_neither_lights_nor_offers_space_or_w(self):
-        self.check_c(self.open_c(), NEW_TAIL, (self.config,))
+        self.check_c(self.open_c(), NEW_TAIL, (self.config,), opens="⏎ efforts   ")
 
     def test_seat_c_orchestrator_in_use_neither_lights_nor_offers_space_or_w(self):
         term = models_page(self, self.home, SEAT, env={"COLORTERM": "truecolor"})
