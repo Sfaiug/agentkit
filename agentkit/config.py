@@ -2309,16 +2309,17 @@ def followed_session(name):
 
 
 def typed_session(name):
-    """The seat a person means by the `name` they typed: the one a file has it for literally,
-    a legacy tmux seat's with its spaces included, else the slug the launcher made of it. Only
-    for a typed name: one read from a listing or a record is that seat's and no slug's."""
+    """The seat a person means by the `name` they typed: the one a file or tmux has it for
+    literally, spaces included, else the slug the launcher made of it. Only for a typed name:
+    one read from a listing or a record is that seat's and no slug's."""
     name = normalize_session(name)
     if " " in name:
         try:
             os.lstat(session_path(name))
         except FileNotFoundError:
             from . import orch
-            return orch.session_name(name)
+            seat = orch.find(name)      # one made by hand has no file
+            return normalize_session(seat["name"]) if seat else orch.session_name(name)
         except (OSError, ValueError):
             pass
     return name
