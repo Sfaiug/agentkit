@@ -8,7 +8,7 @@ with no model in config.toml claiming the meter.  A meter naming no scope gates 
 What a cap has left keeps none of the shared week from another model: from 27 Nov to 23 Dec 2026
 ak held that part back, and runs marked Opus stood still beside logins with 18 to 38% left.
 
-Black-box: the program `AK_BIN` names runs `ak usage --json` from outside through
+Black-box: the program `AK_BIN` names runs `ak usage` from outside through
 tests/fixtures/akbin.py, its Claude adapter over a fake `curl` answering the endpoint's shared
 week and a second weekly limit as on 11 Nov 2026, both resetting in three days.
 This test fails against `/bin/false`.
@@ -33,10 +33,10 @@ SCHEMA = ("CREATE TABLE meter_readings (provider TEXT, account TEXT, meter TEXT,
           "PRIMARY KEY (provider, account, meter, at))")
 
 
-def pick_order(case, week, cap, scope=FABLE_ONLY, kept=()):
-    """`ak usage --json`'s pick order over one Claude login whose shared week reads `week`% used
-    beside a second weekly limit at `cap`% in `scope`, two workers naming no `meter`; `kept` is
-    what ak read of the two before, (hours ago, week, cap) each."""
+def _home(case, week, cap, scope=FABLE_ONLY, kept=()):
+    """A fresh home over one Claude login whose shared week reads `week`% used beside a second
+    weekly limit at `cap`% in `scope`, two workers naming no `meter`; `kept` is what ak read of
+    the two before, (hours ago, week, cap) each."""
     made = Home()
     case.addCleanup(made.close)
     akconfig.write(made, {OPUS: "claude", FABLE: "claude"})
@@ -59,7 +59,12 @@ def pick_order(case, week, cap, scope=FABLE_ONLY, kept=()):
             for name, used, named in zip(("weekly_all", "weekly_scoped"), read, (None, "Fable"))])
     made.fake("curl", f"#!/bin/sh\ncat '{answer}'\nprintf '\\n200'\n")
     made.fake("security", "#!/bin/sh\nexit 1\n")     # no Keychain login on any host
-    done = made.ak("usage", "--json")
+    return made
+
+
+def pick_order(case, week, cap, scope=FABLE_ONLY, kept=()):
+    """`ak usage --json`'s pick order for `_home`."""
+    done = _home(case, week, cap, scope, kept).ak("usage", "--json")
     case.assertEqual(done.code, 0, done.out + done.err)
     return sorted(json.loads(done.out)["pick_order"])
 
@@ -76,8 +81,31 @@ class NamedCap(unittest.TestCase):
 
     def test_a_cap_with_room_keeps_none_of_the_shared_week_from_opus(self):
         # Fable's cap took 4 of the week for 11 of its own: it could still use far more than 1%
-        self.assertEqual(pick_order(self, 99, 0, kept=((30, 0, 0), (20, 4, 11))),
-                         sorted([OPUS, FABLE]))
+        made = _home(self, 99, 0, kept=((30, 0, 0), (20, 4, 11)))
+        done = made.ak("usage", "--json")
+        self.assertEqual(done.code, 0, done.out + done.err)
+        data = json.loads(done.out)
+        self.assertEqual(sorted(data["pick_order"]), sorted([OPUS, FABLE]))
+        self.assertFalse(any("held" in m for m in data["providers"]["anthropic"]["meters"]))
+        shown = made.ak("usage")
+        self.assertEqual(shown.code, 0, shown.out + shown.err)
+        self.assertNotIn("kept for", shown.out)
+        # A state/usage.json written by an older ak may still carry `held`: read as ignored.
+        path = made.path / ".agentkit/state/usage.json"
+        cached = json.loads(path.read_text())
+        for meter in cached["providers"]["anthropic"]["meters"]:
+            if meter.get("scope"):
+                meter["used"], meter["held"] = 20, 40
+            else:
+                meter["used"] = 60
+        path.write_text(json.dumps(cached))
+        legacy = made.ak("usage", "--json")
+        self.assertEqual(legacy.code, 0, legacy.out + legacy.err)
+        self.assertEqual(sorted(json.loads(legacy.out)["pick_order"]), sorted([OPUS, FABLE]))
+        shown = made.ak("usage")
+        self.assertEqual(shown.code, 0, shown.out + shown.err)
+        self.assertIn("40%", shown.out)
+        self.assertNotIn("kept for", shown.out)
 
     def test_a_full_cap_naming_no_scope_stops_both(self):
         self.assertEqual(pick_order(self, 82, 100, scope=None), [])

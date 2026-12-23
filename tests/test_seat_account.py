@@ -680,6 +680,33 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
         self.tick()
         self.assertEqual(config.session_records()[NAME]["account"], "second")
 
+    def test_a_legacy_held_key_on_another_models_cap_neither_moves_nor_skips_the_login(self):
+        for usual, spare, holding, credits, want in (
+                (60, 0, "default", None, "default"),
+                (100, 60, "second", 12, "second")):
+            self.meters(usual, spare)
+
+            def add(providers):
+                logins = providers["anthropic"]["accounts"]
+                logins[holding]["meters"].append({**usage._normalized({
+                    "name": "weekly_scoped", "used": 20, "window_secs": 604800,
+                    "resets_at": self.now + 86400}, self.now), "scope": "Fable", "held": 40})
+                logins["default"]["credits"] = credits
+            self.cached(add)
+            providers = usage.collect(self.cfg)
+            self.assertEqual((orch.listed_login(self.cfg, "opus", providers)[0],
+                              orch.opening_account(self.cfg, "opus", providers, False)),
+                             (want, want), (usual, credits))
+        self.meters(60, 0)
+        self.cached(lambda p: p["anthropic"]["accounts"]["default"]["meters"].append({
+            **usage._normalized({"name": "weekly_scoped", "used": 20, "window_secs": 604800,
+                                 "resets_at": self.now + 86400}, self.now),
+            "scope": "Fable", "held": 40}))
+        self.tick()
+        self.assertEqual(self.commands, [])
+        self.assertEqual(config.session_records()[NAME]["account"], "default")
+        self.assertFalse(watch.seat_read(NAME).get("usage_wait"))
+
     def test_reset_deadline_ignores_other_models_scoped_meter(self):
         self.meters(100, 100)
         self.scoped_meters()
