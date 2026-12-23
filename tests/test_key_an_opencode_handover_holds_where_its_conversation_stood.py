@@ -1,7 +1,7 @@
 """A seat moved off an OpenCode model finds, in its handover file, the summary its session's last
 completed compaction left, dated when its row was written, and the turns said since, as
 test_key_a_grok_build_handover_holds_where_its_conversation_stood.py checks for Grok Build; a
-compaction still running or holding no summary hands on none.  Black-box: `AK_BIN`'s popup moves
+compaction still running or holding no summary hands on none.  Black-box: `AK_BIN`'s menu moves
 a seat on its `c` page to Grok, its session as OpenCode 2.4.6 writes one after `/compact`."""
 
 from contextlib import closing

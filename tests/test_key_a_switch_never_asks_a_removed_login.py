@@ -4,7 +4,7 @@ login is never asked.
 
 On 12 Nov 2026 `a` on `c` moved no seat: each one still recorded on a subscription the owner had
 removed, which signs it out, answered "claude: no OAuth credentials … run /login" with four other
-subscriptions signed in.  Black-box: `AK_BIN`, as the popup over a seat on Opus 5.5 recorded on
+subscriptions signed in.  Black-box: `AK_BIN`, as the menu over a seat on Opus 5.5 recorded on
 `pro`, gone from the provider's `accounts`, its harness the fake whose `auth` says no for `pro`
 alone; fails against `/bin/false`."""
 

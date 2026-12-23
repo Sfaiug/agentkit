@@ -1,6 +1,6 @@
 """`/effort` typed inside a seat becomes that seat's own orchestrator effort: once ak has looked
 at it, its record holds the effort its latest answer since the launch ran at, and its `c` shows
-it beside the orchestrator mark (the owner, 20 Oct 2026).  Black-box: `AK_BIN` as the popup over
+it beside the orchestrator mark (the owner, 20 Oct 2026).  Black-box: `AK_BIN` over
 an akseat.py seat orchestrated by Opus 5.5 at `xhigh`, whose transcript, written where Claude
 Code keeps it, ends on an answer at `low`; it fails against `/bin/false`."""
 
@@ -42,8 +42,7 @@ class EffortFollowedFromInside(unittest.TestCase):
         home.write(f".claude/projects/{project}/{seat.record['conversation']}.jsonl",
                    json.dumps({"type": "assistant", "timestamp": stamp(now - 60), "effort": "low",
                                "message": {"model": "claude-opus-5-5"}}) + "\n")
-        term = Terminal(home, "attach", "--overlay", size=(100, 30),
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": "acme-fix"})
+        term = Terminal(home, size=(100, 30), env={"NO_COLOR": "1"})
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.wait("esc leave")
@@ -53,7 +52,7 @@ class EffortFollowedFromInside(unittest.TestCase):
                 "effort") != "low":
             self.assertLess(time.monotonic(), deadline, path.read_text())
             time.sleep(0.05)
-        term.keys("c")
+        term.press("acme-fix", "models")
         term.wait(lambda screen: "esc back" in screen and opus_effort(screen) == "low")
 
 

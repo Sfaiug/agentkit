@@ -7,7 +7,7 @@ it goes cold, or to the looker of the server the install's starts.
 
 Black-box: Claude's hooks as ak's adapter registers them, fired as Claude fires them
 (tests/fixtures/hookdrive.py), at a seat of tests/fixtures/akseat.py; the warm server is the
-checkout's beside the program `AK_BIN` names, started as the first popup after an install starts
+checkout's beside the program `AK_BIN` names, started as the first menu after an install starts
 it.  Each Python of the hook's and of the server's writes down what it opens or lists, by an
 audit hook, and the hook's waits on no clock for the server (`warm.WAIT`).
 """

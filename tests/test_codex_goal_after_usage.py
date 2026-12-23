@@ -33,8 +33,9 @@ class GoalAfterUsage(unittest.TestCase):
                               'Its goal:\nactive: Checkout answers\nin a second.\n\n'),
                              (None, None)):      # none, as once its owner cleared it
             (seat.root / 'goal.json').write_text(json.dumps(goal))
-            given = orch.handover('acme-seat', record, 'astra', plugin, 'acme-thread', [], None)
-            self.assertIn(handed, given) if goal else self.assertNotIn('Its goal', given or '')
+            given = ''.join(orch.handover(
+                'acme-seat', record, 'astra', plugin, 'acme-thread', [], None) or ())
+            self.assertIn(handed, given) if goal else self.assertNotIn('Its goal', given)
         seat.stop(*running)
         self.assertIsNone(plugin.goal(record))      # no server left to ask
 

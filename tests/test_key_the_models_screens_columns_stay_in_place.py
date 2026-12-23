@@ -1,5 +1,5 @@
 """The models screen's role columns stay in place whatever is marked and whatever effort each
-mark runs at (the owner, 26 Nov 2026).  Black-box: `AK_BIN` as the popup over akseat.py seats
+mark runs at (the owner, 26 Nov 2026).  Black-box: `AK_BIN` as the menu over akseat.py seats
 in an akterm.py terminal, its harness fakeadapter.py's; it fails against `/bin/false`."""
 
 import json

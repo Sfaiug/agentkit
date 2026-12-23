@@ -108,13 +108,13 @@ class RoleGroups(unittest.TestCase):
                         config.save_session(self.cfg, "bad", "seat", ["alpha"], {"reviewers": bad})
 
     def test_new_seats_with_no_reviewer_leave_a_run_outside_any_seat_as_where_none_is_named(self):
-        night = self.root / "night"
+        night, ticks = self.root / "night", {"role_choices": {"orchestrator": {"seat": ["high"]}}}
         night.mkdir()
         with patch.object(config, "active_session", return_value=None):
             for workers in (["alpha", "beta"], []):    # none: the first model builds
                 bound = []
                 for none in ({}, {"reviewers": []}):
-                    config.save(self.cfg, {"orchestrator": "seat", "workers": workers, **none})
+                    config.save(self.cfg, {"orchestrator": "seat", "workers": workers, **none, **ticks})
                     self.cfg = config.load()
                     name = f"{len(workers)}-{len(none)}"
                     states = [self.capture(f"{name}-{job}", job)[1] for job in (None, "batch")]
@@ -131,6 +131,7 @@ class RoleGroups(unittest.TestCase):
                                   launch.call_args.args[1]))
                 with self.subTest(workers=workers):
                     self.assertEqual(bound[1], bound[0])
+                    self.assertLessEqual(ticks.items(), bound[0][-1].items())     # the run draws from them
 
     def test_the_only_explicit_reviewer_cannot_be_removed(self):
         self.groups(reviewers=("delta",))

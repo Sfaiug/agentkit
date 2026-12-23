@@ -2,7 +2,7 @@
 typed `/model <id> --reasoning=<level>` in its harness's process, and runs on.
 
 The owner (30 Oct 2026), of a move within one harness: in place, with no restart, "for every
-harness".  Black-box: `AK_BIN`, as the popup over a seat on 6 Astra whose pane keeps each
+harness".  Black-box: `AK_BIN`, as the menu over a seat on 6 Astra whose pane keeps each
 line typed into it, its harness a fake; fails against `/bin/false`."""
 
 import json

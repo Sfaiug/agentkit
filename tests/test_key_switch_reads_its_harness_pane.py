@@ -5,7 +5,7 @@ that pane is the one selected as the move is made, whichever the owner selects a
 
 ak read the selected window's empty field as the seat's and respawned the harness's pane, losing
 its text; with none recorded, it read one window and respawned whichever was selected by then.
-Black-box: `AK_BIN`, as the popup over a seat whose record names a model the config no longer
+Black-box: `AK_BIN`, as the menu over a seat whose record names a model the config no longer
 has, its pane tests/fixtures/akpane.py running as `claude`, and a second window, the same program.
 Judged by each pane's process, what it shows and the seat's record."""
 
@@ -69,7 +69,7 @@ class SwitchReadsItsHarnessPane(unittest.TestCase):
         return other
 
     def asked(self):
-        """The popup's card asking to restart the seat on Opus 5.5."""
+        """The card asking to restart the seat on Opus 5.5."""
         term = models_page(self, self.home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
         term.wait(lambda screen: key_line(screen) == KEYS and "› Opus 5.5" in screen)
         term.keys("Space")             # Opus 5.5's orchestrator mark

@@ -1,7 +1,7 @@
 """A seat moved to another harness's model finds, in its handover file, the summary its last
 compaction left its conversation, dated, between that conversation and its owner's words: the
 account of where the work stood that its model worked from, which its conversation as its
-harness reads it back leaves out.  Black-box: `AK_BIN`'s popup moves a seat from Claude to Grok
+harness reads it back leaves out.  Black-box: `AK_BIN`'s menu moves a seat from Claude to Grok
 as test_key_a_handover_ends_on_what_its_owner_said.py moves one, its conversation written as
 Claude Code writes a compacted one."""
 
