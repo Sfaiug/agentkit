@@ -238,25 +238,12 @@ class NoReplay(Sandbox):
         config.update_session(SEAT, seen=5000)
         self.assertFalse(watch.orphan_fresh(record.read_state(directory), SEAT))
         run.announce(record.read_state(directory), directory, self.logs.append)
-        self.assertEqual((self.reopened, self.typed), ([], []))
-        self.assertEqual(len(self.cards), 1)
-        self.assertNotIn("tried to reopen", self.cards[0][1])
-
-    def test_stuck_card_on_history_retries_without_reopening(self):
-        directory = self.ended("run-card", owner=SEAT, finished_at=1000,
-                               notification_pending=True)
-        self.rows = []
-        self.assertTrue(watch.is_preexisting(record.read_state(directory)))
-        self.assertTrue(watch.orphan_fresh(record.read_state(directory), SEAT))
-        self.assertEqual(watch.sweep_preexisting(self.logs.append), 0)
-        self.assertTrue(record.read_state(directory)["notification_pending"])
-        run.announce(record.read_state(directory), directory, self.logs.append)
-        self.assertEqual((self.reopened, self.typed), ([], []))
-        self.assertEqual(len(self.cards), 1)
-        self.assertNotIn("tried to reopen", self.cards[0][1])
-        state = record.read_state(directory)
-        self.assertTrue(state["reported"])
-        self.assertNotIn("handback_note", state)
+        self.assertEqual((self.reopened, self.typed, self.cards), ([], [], []))
+        # it waits for the owner to reopen that seat, and is told then
+        self.assertTrue(record.read_state(directory)["handback_pending"])
+        self.rows = [self.live()]
+        self.tick()
+        self.assertEqual(len(self.typed), 1)
 
 
 if __name__ == "__main__":

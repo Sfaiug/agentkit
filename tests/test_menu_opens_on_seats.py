@@ -224,22 +224,21 @@ class MenuOpensOnTheSeats(Sandbox):
         self.assertNotIn("recovery_notified", record.read_state(dead))
         self.assertEqual(shaped.call_count, 0)
         self.assertNotIn("recovery_notified", record.read_state(nobody))
-        # ... and once its seat is gone, the needs card is what it always was
+        # ... and with nothing left of its seat nobody is told, the owner least of all
         self.live.discard(SEAT)
-        with patch.object(notify, "shaped", return_value=0) as gone, \
-                redirect_stdout(io.StringIO()):
+        with patch.object(notify, "shaped") as gone:
             handback.notify_recovery(dead, record.read_state(dead))
-        self.assertEqual(record.read_state(dead)["recovery_notified"], "needs")
-        self.assertEqual(gone.call_count, 1)
-        self.assertEqual(gone.call_args.kwargs["session"], SEAT)
+        self.assertEqual(record.read_state(dead)["recovery_notified"], "nobody")
+        gone.assert_not_called()
 
     def test_v5m_announce_marks_an_ending_told_and_the_menu_marks_none(self):
-        orphan = self.receipt("run-4-orphan", "An ending of a gone seat", owner="gone-seat")
+        orphan = self.receipt("run-4-orphan", "An ending of a gone seat", owner="gone-seat", state="fail")
         listed = self.receipt("run-5-listed", "Another ending of a gone seat", owner="gone-seat")
         with patch.object(notify, "shaped", return_value=0) as shaped:
             run.announce(record.read_state(orphan), orphan, lambda _: None)
-        self.assertEqual(shaped.call_args.kwargs["session"], "gone-seat")
+        shaped.assert_not_called()
         self.assertTrue(record.read_state(orphan)["reported"])
+        self.assertTrue(menu.v5o_needs_look(record.read_state(orphan)))     # it stays in the runs list
         self.assertFalse(record.read_state(listed)["reported"])
         with redirect_stdout(io.StringIO()):
             menu.draw(self.cfg, [])

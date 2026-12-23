@@ -1156,7 +1156,7 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         return budget + (text if note in text else f"{note}\n\n{text}")
     body = opened(body)
     entry = config.model(cfg, name)
-    # Mark only the worker child; the loop's orphaned-orchestrator fallback may still speak.
+    # Mark only the worker child; the loop itself still tells its seat how the run ended.
     # Every role (and retry) lives under <run>/round-N/<role> and inherits this audit log.
     env = {**gitcall.run_child_env(), "AK_RUN_ROLE": "worker",
            "AK_RUN_LOG": str(run_dir / "log.txt")}

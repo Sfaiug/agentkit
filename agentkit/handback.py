@@ -535,7 +535,7 @@ def stamp_origin(state):
     """Stamp this launch's test origin on a run state going to disk, if it has one.
 
     A run launched while the sink marker is set records the marker's value in
-    run.json, so everything that later speaks for the run obeys the record --
+    run.json, so everything that later counts or resumes the run knows it for a suite's --
     the launching seat may be long gone and the reaping process unmarked.
     A run.json without the record is the owner's run and behaves as today: an
     empty stamp writes nothing.
@@ -544,30 +544,6 @@ def stamp_origin(state):
     if marker:
         state.setdefault("notify_sink", marker)
     return state
-
-
-@contextmanager
-def speaking_for(state):
-    """The destination anything said for this run goes to: its launch record.
-
-    A run launched under the sink marker sends its notices to that sink or
-    nowhere, never to the owner's webhook -- even when `ak watch` reaps it
-    hours later with no marker in its own environment.  A run.json without the
-    record leaves the environment alone, which is today's behaviour exactly.
-    """
-    marker = state.get("notify_sink") if isinstance(state, dict) else None
-    if not marker:
-        yield
-        return
-    previous = os.environ.get(notify.SINK_ENV)
-    os.environ[notify.SINK_ENV] = marker
-    try:
-        yield
-    finally:
-        if previous is None:
-            os.environ.pop(notify.SINK_ENV, None)
-        else:
-            os.environ[notify.SINK_ENV] = previous
 
 
 def redress_seat(session):
@@ -941,7 +917,7 @@ def owes_ending(state):
     """Whether this ending still has to be said, and nothing has said it.
 
     `handed_back` is the orchestrator having been told and `reported` is the ending having
-    been given to the owner instead -- an orphan notice that landed, or the runs list handing
+    been settled without it -- nothing left of its seat to tell, or the runs list handing
     a gone seat's ending over when he opened it.  An ending with neither has been heard by
     nobody -- a resumed attempt that ended carries no pending flag at all, because `reap`
     leaves an ending to `announce` -- so the tick keeps offering it until one of them is true.
@@ -979,7 +955,7 @@ def clear_delivery(state):
     fold the new ending out of the menu.  Every one of them is the last attempt's word.
     """
     for key in ("handed_back", "handback_pending", "handback_typed", "handback_note",
-                "handback_wait_reason", "notification_pending", "recovery_notified"):
+                "handback_wait_reason", "recovery_notified"):
         state.pop(key, None)
     state["reported"] = False
     return state
@@ -1081,8 +1057,7 @@ def printed_at_launch(run_dir, state, log):
     again until it was."""
     if transitions.launched_session(state) and mark_delivery(
             run_dir, state, handed_back=time.time(), reported=True, handback_note=PRINTED_NOTE,
-            handback_pending=None, handback_typed=None, handback_wait_reason=None,
-            notification_pending=None):
+            handback_pending=None, handback_typed=None, handback_wait_reason=None):
         log(f"run {run_dir.name} {PRINTED_NOTE}")
 
 
@@ -1131,7 +1106,7 @@ def printed_at_look(run_dir, state):
                 live = {"live_notified": time.time(), "live_note": LOOKED_NOTE}
             mark_delivery(run_dir, said, handed_back=time.time(), reported=True,
                           handback_note=LOOKED_NOTE, handback_pending=None,
-                          handback_wait_reason=None, notification_pending=None, **live)
+                          handback_wait_reason=None, **live)
 
 
 def seat_owes_nothing(state):
@@ -1772,7 +1747,7 @@ def _finish_hand_back(state, run_dir, log, session, *, live=False, offer=None):
     from . import worktrees
     now = time.time()
     marks = dict(handed_back=now, reported=True, handback_pending=None, handback_typed=None,
-                 handback_note=None, handback_wait_reason=None, notification_pending=None)
+                 handback_note=None, handback_wait_reason=None)
     if offer is not None:
         def onto(current):
             if (current is None or not same_attempt(state, current)
@@ -1815,10 +1790,7 @@ def hand_back(state, run_dir, log, cfg=None, busy=None, records=None):
 
     Exactly once, whoever gets here first: the deciding, the typing and the mark are one
     stretch under `delivery_lock`, and whoever arrives second reads the record as it stands,
-    sees the line was said and says nothing.  A delivered hand-back ends every other errand
-    this run had -- `handed_back` says the ending is the orchestrator's for good, and an
-    orphan notice left pending from a death the seat has since come back from is over,
-    because the thing it was pending about has just been said.
+    sees the line was said and says nothing.
     """
     from . import harness, job as jobs, watch, worktrees  # here, not at the top: they reach run
     with delivery_lock(run_dir):
@@ -1853,10 +1825,10 @@ def hand_back(state, run_dir, log, cfg=None, busy=None, records=None):
                 return False
             typed = None        # the seat left that conversation: offer the line to its current one
         if (said.get("state") in run_record.ENDED and not said.get("handback_pending")
-                and not said.get("notification_pending") and watch.is_preexisting(said)):
+                and watch.is_preexisting(said)):
             mark_delivery(run_dir, state, handed_back=time.time(),
                           handback_note=watch.PREEXISTING_NOTE, handback_pending=None,
-                          handback_wait_reason=None, notification_pending=None)
+                          handback_wait_reason=None)
             log(f"run {run_dir.name} is a {watch.PREEXISTING_NOTE}")
             # The seat is not going to read the tree: the ending is history.
             worktrees._drop_told(run_record.read_state(run_dir) or state, log, run_dir)
@@ -1871,13 +1843,14 @@ def hand_back(state, run_dir, log, cfg=None, busy=None, records=None):
                                              run_dir, state, handback_typed=mark,
                                              **({"live_typed": mark} if live else {}))):
             return _finish_hand_back(state, run_dir, log, session, live=live)
-        first = not said.get("handback_pending") or state.get("handed_back")
+        first = (not said.get("handback_pending") or state.get("handed_back")
+                 or said.get("handback_wait_reason"))      # why it waited for a seat now back
         if first:
             # an ending is either said or waiting to be, never both: a mark the attempt
             # before this one left is neither, and goes with the same write.  Marked before
             # the seat is read for why: a read that fails leaves no ending for the sweep
             mark_delivery(run_dir, state, handback_pending=True, handed_back=None,
-                          handback_note=None)
+                          handback_note=None, handback_wait_reason=None)
         at_prompt = False
         if read:
             busy[session], at_prompt = watch.untyped(seat, cfg)
@@ -1929,7 +1902,7 @@ def riding(session, records=None):
                                        session, said, run_dir)
                     if mark_delivery(run_dir, said, handed_back=time.time(), reported=True,
                                      handback_pending=None, handback_note=None,
-                                     handback_wait_reason=None, notification_pending=None,
+                                     handback_wait_reason=None,
                                      **({"live_notified": time.time()} if live else {})):
                         lines.append((said.get("finished_at") or 0, line))
                 if live_owed(said, records) and not said.get("live_typed"):
@@ -1953,7 +1926,7 @@ def announce_safely(state, run_dir, log, cfg=None):
 
 
 def announce(state, run_dir, log, cfg=None, busy=None, records=None):
-    """The one message a run sends when it ends: to its orchestrator, or about a gone one.
+    """The one message a run sends when it ends: to its orchestrator, brought back to hear it.
 
     A routine ending (`routine_ending`) -- merged, or not needed, with no move waiting on it
     and no prompt context to ride, or while its seat owes no work
@@ -1967,11 +1940,9 @@ def announce(state, run_dir, log, cfg=None, busy=None, records=None):
     run ended and that the next step is its own -- because the ending is the orchestrator's and
     never the owner's.  A run launched from no seat at all -- by hand, over ssh, from cron,
     from a test -- has nobody to hand back to and nobody to ping: its result is on the terminal
-    it was started from and in `ak run status`.  Only an orphan
-    speaks to the owner, and first to its own seat: the seat is reopened on its saved
-    conversation and told to continue, and the owner hears only when that fails -- or when
-    there is no seat to reopen, one `ak orch stop` ended or one nothing is left of, which is
-    asked of them as before.
+    it was started from and in `ak run status`.  A seat gone on its own is reopened on its saved
+    conversation and told to continue, or the ending waits for it (`watch.tell_gone`).  Where
+    nothing is left of the seat, nobody is told: the ending stays in the runs list, as those do.
 
     A run that reached a final state is an ending whatever else its record carries: a resume
     leaves `recovery_pending` behind it, and that is not unfinished work -- there is nothing
@@ -2015,8 +1986,7 @@ def announce(state, run_dir, log, cfg=None, busy=None, records=None):
             if not already_handed_back(current):
                 mark_delivery(run_dir, state, handed_back=time.time(), reported=True,
                               handback_note=ROUTINE_NOTE, handback_pending=None,
-                              handback_typed=None, handback_wait_reason=None,
-                              notification_pending=None)
+                              handback_typed=None, handback_wait_reason=None)
         word = "merged" if state.get("merged") else str(state.get("state")).replace("_", " ")
         log(f"run {run_dir.name} ended {word}: recorded, not typed")
         # The seat reads result.md and its plan, never the checkout: the ending is history.
@@ -2041,7 +2011,7 @@ def announce(state, run_dir, log, cfg=None, busy=None, records=None):
         return
     if state.get("state") == "not_needed":
         mark_delivery(run_dir, state, reported=True, handback_pending=None,
-                      handback_wait_reason=None, notification_pending=None)
+                      handback_wait_reason=None)
         return
     if getattr(jobs._JOB_MUTE, "depth", 0) or jobs.job_started(state):
         # a job task's orphan is on the job's own card, never a per-task one -- and the
@@ -2049,86 +2019,34 @@ def announce(state, run_dir, log, cfg=None, busy=None, records=None):
         # process with no thread-local mute of its own, would offer it again on every pass
         mark_delivery(run_dir, state, reported=True, handback_pending=None)
         return
-    # History is never replayed, even when the run's own loop meets it directly -- but only
-    # when first seen unmarked; a pending mark is the record of having been seen.
-    with delivery_lock(run_dir):
+    # Held until told: the loop, the tick and the reopened seat's first prompt (`riding`) race here.
+    # Never wait on the seat's lock under it (`watch.say` takes the reverse): the tick offers again.
+    with delivery_lock(run_dir), notify.session_lock(session, wait=False) as held:
         current = run_record.read_state(run_dir) or state
         if not same_attempt(state, current):
             log(f"run {run_dir.name} has moved on since this ending; nothing to hand back")
             return
-        if (not current.get("handback_pending") and not current.get("notification_pending")
-                and watch.is_preexisting(current)):
+        _apply_marks(state, {k: current.get(k) for k in (
+            "handed_back", "handback_pending", "handback_note", "handback_wait_reason",
+            "reported")})
+        if not held or not owes_ending(state):
+            return
+        # History is never replayed, even when the run's own loop meets it directly -- but only
+        # when first seen unmarked; a pending mark is the record of having been seen.
+        if not state.get("handback_pending") and watch.is_preexisting(state):
             mark_delivery(run_dir, state, handed_back=time.time(),
                           handback_note=watch.PREEXISTING_NOTE, handback_pending=None,
-                          handback_wait_reason=None, notification_pending=None)
+                          handback_wait_reason=None)
             log(f"run {run_dir.name} is a {watch.PREEXISTING_NOTE}")
             return
-        state.update({k: current[k] for k in (
-            "handed_back", "handback_pending", "handback_note", "handback_wait_reason",
-            "notification_pending", "reported") if k in current})
-    # A seat the owner closed stays closed: the hand-back waits for its reopening, recorded as
-    # waiting with the reason, and never as a revival.  Already waiting is left alone: no
-    # rewrite and no second line every tick.
-    if watch.seat_closed_by_owner(session):
-        with delivery_lock(run_dir):
-            current = run_record.read_state(run_dir) or state
-            if not same_attempt(state, current):
-                log(f"run {run_dir.name} has moved on since this ending; nothing to hand back")
-                return
-            if (current.get("handed_back") is False and current.get("handback_pending")
-                    and current.get("handback_wait_reason") == watch.OWNER_CLOSED_REASON):
-                state.update(current)
-                return
-            mark_delivery(run_dir, state, handed_back=False, handback_pending=True,
-                          handback_wait_reason=watch.OWNER_CLOSED_REASON, handback_note=None,
-                          notification_pending=None)
-        log(f"run {run_dir.name} waits for the {session} seat "
-            f"({watch.OWNER_CLOSED_REASON})")
-        return
-    # One whose `ak wait` names this run is reopened by that wait's end (`watch.wait_over`), however
-    # long gone, and then handed back to as any open seat is
-    if not watch.seat_closed(session) and watch.waited_on(session, *_wait_facts(state, run_dir)):
-        if not state.get("handback_pending"):
-            mark_delivery(run_dir, state, handback_pending=True)
-        return
-    if state.get("review_pr"):
-        # A review has no executor task for the owner to continue, so no orphan card asks them
-        # to; GitHub and the inbox carry the verdict, and the watcher retries an unpublished one.
-        return
-    # the seat is gone, so a hand-back left pending for it is over: whatever happens below
-    # is what this run says now, and the tick must not come back here every pass for it
-    waited = state.get("handback_pending")
-    mark_delivery(run_dir, state, handback_pending=None, handback_wait_reason=None)
-    task = state.get("title") or state.get("run_id") or run_dir.name
-    verdict = "PASS" if transitions.delivery(state, transitions.report_config(cfg)).startswith("PASS") else "FAIL"
-    why = ""
-    # A pre-existing ending with a stuck card keeps its retry below, but never wakes its seat.
-    # One that waited for its seat mid-turn is no history, however long it waited.
-    if (not watch.seat_closed(session) and watch.orphan_fresh(state, session)
-            and (waited or not watch.is_preexisting(state))):
-        log(f"the orchestrator session {session} this run was launched from is gone; "
-            "reopening it")
-        why = watch.revive(session, f"continue {task}: run {run_dir.name} finished {verdict}, "
-                                    f"result at {run_dir / 'result.md'}", log,
-                           prepare=lambda line: seat_notice(
-                               line, state, run_dir, f"run {run_dir.name} finished {verdict}."))
-        if why is None:
-            log(f"reopened {session} and asked it to continue {run_dir.name}")
-            mark_delivery(run_dir, state, reported=True, notification_pending=None)
-            return
-    log(f"the orchestrator session {session} this run was launched from is gone; "
-        "asking the user to continue the task")
-    line = (f"Its orchestrator session {session} is gone. Run finished: {verdict}. "
-            f"Press n in the menu, then say: continue {task}."
-            + (f" agentkit tried to reopen the seat and could not: {why}" if why else ""))
-    mark_delivery(run_dir, state, notification_pending=True)
-    event_id = f"orphan:{run_dir.name}:{state.get('started_at')}:{state.get('finished_at')}"
-    with speaking_for(state):
-        done = notify.shaped("needs", line, session=session, event_id=event_id) == 0
-    if done:
-        mark_delivery(run_dir, state, reported=True, notification_pending=None)
-    else:
-        log("WARN orphan notification was not accepted; retry required")
+        task = state.get("title") or state.get("run_id") or run_dir.name
+        verdict = "PASS" if transitions.delivery(state, transitions.report_config(cfg)).startswith("PASS") else "FAIL"
+        opening = f"run {run_dir.name} finished {verdict}"
+        if watch.tell_gone(state, run_dir, held, f"continue {task}: {opening}, "
+                           f"result at {run_dir / 'result.md'}", f"{opening}.", log,
+                           tried=None if busy is None else busy.setdefault(None, {})):
+            mark_delivery(run_dir, state, reported=True, handback_pending=None,
+                          handback_wait_reason=None)
 
 
 def _owes_recovery(state):
@@ -2141,7 +2059,7 @@ def _owes_recovery(state):
 
 
 def notify_recovery(run_dir, state):
-    """Hand an unfinished run to its seat once, or use the existing needs-you fallback.
+    """Hand an unfinished run to its seat once, brought back to hear of it where it is gone.
 
     Only for work that stopped without a verdict.  A run that reached a final state is an
     ending, `recovery_pending` or not, and `announce` owns it: saying it here too would hand
@@ -2197,38 +2115,10 @@ def _deliver_recovery(run_dir, state, owner, log):
     line = (f"Run {run_dir.name} ({notice_title(state)}) is unfinished: {transitions.recovery_reason(state)} "
             f"Run `ak run status {run_dir.name}` to look and `ak run resume {run_dir.name}` to resume. "
             "Do not automatically rerun it; check for effects from the interrupted attempt.")
-    # A seat the owner closed stays closed: the interruption waits with the endings, for
-    # the reopening that delivers them, and never reopens the seat itself.  Already waiting is
-    # left alone: no rewrite and no second line every tick.
-    if watch.seat_closed_by_owner(owner):
-        if (state.get("handback_pending")
-                and state.get("handback_wait_reason") == watch.OWNER_CLOSED_REASON):
-            return
-        mark_delivery(run_dir, state, handback_pending=True,
-                      handback_wait_reason=watch.OWNER_CLOSED_REASON)
-        log(f"run {run_dir.name} waits for the {owner} seat "
-            f"({watch.OWNER_CLOSED_REASON})")
-        return
-    # The seat is gone, so it is brought back on its own conversation and told, exactly as an
-    # ending's orphan path does; the owner hears only when there is no seat to bring back.  An
-    # interruption old enough to be history keeps its card retry below, but never wakes its seat.
-    why = ""
-    if (not watch.seat_closed(owner) and watch.orphan_fresh(state, owner)
-            and not watch.is_preexisting(state)):
-        log(f"the orchestrator session {owner} this run was launched from is gone; reopening it")
-        why = watch.revive(owner, line, log, prepare=lambda line: seat_notice(
-            line, state, run_dir, f"run {run_dir.name} is unfinished."))
-        if why is None:
-            log(f"reopened {owner} and asked it to take up {run_dir.name}")
-            mark_delivery(run_dir, state, recovery_notified="orchestrator",
-                          handback_pending=None, handback_wait_reason=None)
-            return
-        line += f" agentkit tried to reopen the seat and could not: {why}"
-    event_id = f"recovery:{run_dir.name}:{state.get('interrupted_at')}"
-    with speaking_for(state):
-        if notify.shaped("needs", line, session=owner, event_id=event_id) == 0:
-            mark_delivery(run_dir, state, recovery_notified="needs", handback_pending=None,
-                          handback_wait_reason=None)
+    told = watch.tell_gone(state, run_dir, owner, line, f"run {run_dir.name} is unfinished.", log)
+    if told:
+        mark_delivery(run_dir, state, recovery_notified=told, handback_pending=None,
+                      handback_wait_reason=None)
 
 
 def conclude_memory_cap(run_dir, state, reason):

@@ -58,7 +58,7 @@ def staged(case, used, **turns):
 
 
 def seat(case, name, held):
-    # stopped, so a run's ending asks the owner rather than reopen it on a fake harness
+    # stopped, so a run's ending waits for it rather than reopen it on a fake harness
     case.home.write(f".agentkit/state/seat-{name}.json", {"stopped_at": 1})
     case.home.write(f".agentkit/state/session-{name}.json",
                     {**held, "cwd": str(case.rig.path), "created": 1})

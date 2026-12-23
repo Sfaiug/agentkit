@@ -10,7 +10,7 @@ import os
 import sys
 import tempfile
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -141,21 +141,17 @@ class OrphanAnnounce(unittest.TestCase):
         self.assertEqual(lines, [])
         handed.assert_called_once()
 
-    def test_gone_launcher_still_reports(self):
+    def test_gone_launcher_is_told_to_nobody(self):
         lines = []
-        # v5s changed announce's orphan path: a gone launcher is reopened first and the needs
-        # fires only when the seat cannot be reopened.  seat_closed=True pins that surviving
-        # case -- no seat to reopen, so the needs still goes out with its text -- and, because
-        # this class deliberately does not isolate config.STATE, also keeps announce from
-        # reading the real state and reopening the real seat this name happens to match.
+        # seat_gone=True: config.STATE is not isolated here, and announce must reopen no real seat
         with patch.dict(os.environ, REDIRECT), \
                 patch.object(orch, "watching", return_value=False), \
-                patch.object(watch, "seat_closed", return_value=True), \
-                patch.object(notify, "shaped", return_value=1) as shaped:
+                patch.object(watch, "seat_gone", return_value=True), \
+                patch.object(notify, "session_lock", lambda name, **_kw: nullcontext(name)), \
+                patch.object(notify, "shaped") as shaped:
             run.announce(dict(self.state), self.run_dir, lines.append)
         self.assertTrue(any("is gone" in line for line in lines), lines)
-        shaped.assert_called_once()
-        self.assertEqual(shaped.call_args.kwargs.get("session"), "herdr")
+        shaped.assert_not_called()
 
 
 if __name__ == "__main__":

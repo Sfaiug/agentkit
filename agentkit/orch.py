@@ -3987,11 +3987,16 @@ def sweep(log):
     protected = set()
     for directory in run_record.run_dirs():
         state = run_record.read_state(directory)
-        if state and transitions.unfinished(state):
-            try:
-                protected.add(transitions.launched_session(state))
-            except (config.Error, TypeError, ValueError, AttributeError) as exc:
-                log(f"WARN cannot identify the owner of {directory.name}: {exc}")
+        if not state:
+            continue
+        try:
+            unfinished = transitions.unfinished(state)
+            if unfinished or watch.unheard(((directory, state),)):
+                owner = transitions.launched_session(state)
+                if unfinished or owner and not watch.seat_closed_by_owner(owner):
+                    protected.add(owner)
+        except (config.Error, TypeError, ValueError, AttributeError) as exc:
+            log(f"WARN cannot identify the owner of {directory.name}: {exc}")
     now = time.time()
     for name, record in records().items():
         seat = found.get(name)

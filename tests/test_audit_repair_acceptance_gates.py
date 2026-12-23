@@ -262,7 +262,7 @@ skip_unavailable() { return 1; }
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         # 31d/31e: no shared browser is a host's absence, counted as passed; the rest are not.
         self.assertIn(f'2 passed, 0 failed, {len(manifests) + 5} skipped', result.stdout)
-        self.assertIn('4d no dead orchestrator seat: prerequisite', result.stdout)
+        self.assertIn('4d a run asks its owner nothing: prerequisite', result.stdout)
         self.assertIn('acceptance: INCOMPLETE', result.stdout)
         self.assertNotIn('PASS ', result.stdout)
 
