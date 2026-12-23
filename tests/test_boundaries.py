@@ -243,10 +243,12 @@ RULES = [
      "max": 0},
     # A job's receipt has one home: every read, write, path or fingerprint of it -- gc's,
     # status's, resume's and the menu's included -- asks its job module, so a line elsewhere that
-    # names its file, in code or in a comment, is a second idea of where a job keeps it.
+    # names its file, in code or in a comment, is a second idea of where a job keeps it.  So is one
+    # that writes, moves or removes the file `receipt_path(` gives; reading or printing it is not.
     {"name": "job receipt",
      "flags": (),
-     "pattern": r"job\.json",
+     "pattern": r"job\.json|receipt_path\(.*\)\.(write_|touch|unlink|rename|replace)\w*\(|"
+                r"(replace|rename|move|copy\w*|write_text|write_json|replace_file)\(.*receipt_path\(",
      "home": ("agentkit/job.py",),
      "max": 0},
     # Kept machine readings live in state/readings/*.jsonl and only readings.py reads or writes
@@ -271,6 +273,22 @@ RULES = [
      "flags": (),
      "pattern": r"run_repo_cleanup\(",
      "home": ("agentkit/worktrees.py",),
+     "max": 0},
+    # A checkout whose work could not be saved is marked, and stays while it is: unmarked
+    # elsewhere, the only copy could go.  Counted where a line sets, passes, pops or deletes it.
+    {"name": "kept checkout",
+     "flags": (),
+     "pattern": r"""checkout_kept(["']\] *=|["']:|=)([^=]|$)|(pop\(|del .*)["']checkout_kept""",
+     "home": ("agentkit/worktrees.py",),
+     "max": 0},
+    # How a seat's `ak wait` ended, and that it was told, is `wait_mark`'s to write, which first
+    # makes sure the seat still has that wait.  Counted where a line sets either on `wait`, or
+    # gives `seat_write` a wait; `wait=None` only clears one.
+    {"name": "how a wait ended",
+     "flags": (),
+     "pattern": r"""\bwait(["']\])?\[["'](over|told)["']\] *=([^=]|$)|\bseat_write\(.*\bwait=""",
+     "names": r"\bwait=None\b",
+     "home": ("agentkit/watch.py",),
      "max": 0},
     # A recovery helper is its module's alone: each call of one elsewhere, or use as a callback,
     # is one more way into recovery that a change to it has to find (a from-import of one fails

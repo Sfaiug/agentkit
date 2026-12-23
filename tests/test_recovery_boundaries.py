@@ -132,6 +132,36 @@ class Recovery(unittest.TestCase):
         self.assertEqual(found, [edited | {sweep: edited[sweep][:-1] + ["tools/acme_sweep.py:2"]},
                                  edited])
 
+    def finds(self, rule, writes, reads):
+        """In a module outside its home, `rule` counts each line of `writes` and none of `reads`."""
+        with tempfile.TemporaryDirectory() as tmp, patch.object(boundaries, "REPO", Path(tmp)):
+            write(Path(tmp), {"agentkit/acme.py": "\n".join((*writes, *reads)), "skipped": ""})
+            track(tmp, "skipped")
+            self.assertEqual([line.split(":", 2)[2] for line in counts()[rule]], [*writes])
+
+    def test_kept_checkout(self):
+        self.finds("kept checkout", (
+            "state['checkout_kept'] = False", "entry.update(checkout_kept=False)",
+            'entry.update({"checkout_kept": False})', 'entry.pop("checkout_kept", None)',
+            'del entry["checkout_kept"]'), (
+            'if state.get("checkout_kept") or state["checkout_kept"] == 1: pass',
+            """log(f"{label.replace('cleanup.log', 'log')}: {state['checkout_kept']}")"""))
+
+    def test_job_receipt_write(self):
+        self.finds("job receipt", (
+            "os.replace(staged, jobs.receipt_path(job_dir))", "staged.replace(receipt_path(job_dir))",
+            "jobs.receipt_path(config.JOBS / name).write_text(text)",
+            "jobs.receipt_path(job_dir).unlink()"), (
+            "if jobs.receipt_path(config.JOBS / name).exists(): print(jobs.receipt_path(job_dir))",
+            "text = jobs.receipt_path(job_dir).read_text()"))
+
+    def test_wait_completion(self):
+        self.finds("how a wait ended", (
+            "wait['told'] = now", 'record["wait"]["over"] = reason',
+            "watch.seat_write(name, wait={**wait, 'told': now})"), (
+            "if wait['over'] == reason and not wait.get('told'): watch.seat_write(name, wait=None)",
+            "watch.seat_write(name, usage_wait={**usage_wait, 'told': now})"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
