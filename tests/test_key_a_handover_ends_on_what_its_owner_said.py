@@ -29,6 +29,7 @@ OPTIONS = [{"label": "Upload", "description": "where the files go"},
 ASKED = {"questions": [{"question": QUESTION, "options": OPTIONS}]}
 SECOND = "Also email me a receipt after every upload.\n\n\n"     # two blank lines, kept
 THIRD = "And keep the receipts a year."
+LAST = "/srv/acme/logo.png is the logo to use."     # a path, no command
 # the card as the done check shows it: the seat's question and choices, then the owner's pick
 CARD = (f"The seat asked on its question card: {QUESTION}\n- Upload: where the files go\n"
         "- Settings\n\nThe owner answered:\nUpload\n")
@@ -123,15 +124,28 @@ class AHandoverEndsOnWhatItsOwnerSaid(unittest.TestCase):
 
     def test_what_claude_still_held_in_its_queue_comes_last(self):
         self.said_on_claude()
+        notice, composer = "<task-notification>done", "Back in the composer."
         with conversation(self.home, self.seat).open("a") as kept:
-            for change, *text in (("enqueue", "Back in the composer."), ("popAll",), ("enqueue", FIRST),
-                                  ("enqueue", THIRD), ("enqueue", SECOND), ("dequeue",),
-                                  ("remove", SECOND), ("enqueue", "<task-notification>done"),
-                                  ("enqueue",)):        # a picture alone: no words
-                kept.write(line(type="queue-operation", operation=change, content=(text or [None])[0]))
+            def queued(change, text=None):
+                kept.write(line(type="queue-operation", operation=change,
+                                **({"content": text} if text else {})))
+            queued("enqueue", notice)
+            queued("enqueue", THIRD)
+            queued("enqueue", FIRST)
+            # its process ended with these; the one resuming it starts with none, and is sent FIRST again
+            queued("enqueue", FIRST)
+            queued("dequeue")
+            kept.write(line(type="user", message={"role": "user", "content": FIRST}))
+            for text, left in ((SECOND, "remove"), (composer, "popAll"), ("/theme dark", "dequeue")):
+                queued("enqueue", text)
+                queued(left, text if left != "dequeue" else None)
+            queued("enqueue", LAST)
+            queued("enqueue", notice)
+            queued("enqueue")       # a picture alone: no words
         self.moved("Down", "grok", "│ ❯")
-        self.assertRegex(self.handed.read_text(), re.escape(CARD) + r"\n\n### \S+ \S+ · sent while opus "
-                         rf"worked, which never read it\n{THIRD}\n\n$")
+        never = r"### \S+ \S+ · sent while opus worked, which never read it\n"
+        self.assertRegex(self.handed.read_text(), rf"{re.escape(CARD)}\n\n### \S+ \S+\n{FIRST}\n\n"
+                         rf"{never}{THIRD}\n\n{never}{LAST}\n\n$")
 
     def test_moved_with_only_a_card_answered_it_ends_on_that_answer(self):
         # its conversation holds no message of its owner's, one card

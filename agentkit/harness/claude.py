@@ -363,23 +363,25 @@ def calls(record, cwd, conversation, after=None):
 
 
 def unread(record, cwd, conversation):
-    """Claude Code 2.1.356 records its queue: a line `enqueue`d leaves by the `remove` naming it, the
-    `dequeue` of the oldest, or the `popAll` of them all, back into the composer.  A process that
-    resumes the conversation is given none of what the last one's still held."""
+    """Claude Code 2.1.357 records its queue: a line `enqueue`d leaves by the `remove` or `popAll`
+    (back into the composer) naming it, or by a `dequeue` naming none, told by the user line that
+    follows.  Its place never tells: a process that resumes the conversation starts with an empty
+    queue, so an older line here can be one the last process ended with, never read.  Words read
+    after they were queued twice, as when sent again to that next process, are read."""
     from . import entries, moment
     queue = []
-    for entry in entries(read_by(record, cwd, conversation), holding=b'"queue-operation"'):
-        change, text = entry.get("operation"), entry.get("content")
-        if change == "enqueue":
+    for entry in entries(read_by(record, cwd, conversation),
+                         holding=(b'"queue-operation"', b'"user"')):
+        kind, text = entry.get("type"), entry.get("content")
+        if kind == "queue-operation" and entry.get("operation") == "enqueue":
             queue.append((moment(entry.get("timestamp")), text))
-        elif change == "popAll":
-            queue.clear()
-        elif change:
-            for line in [line for line in queue if change == "dequeue" or line[1] == text][:1]:
-                queue.remove(line)
-    # queued as the owner's lines are, and none of theirs; one of a picture alone holds no words
-    return [line for line in queue
-            if line[1] and not line[1].startswith(("<task-notification>", "[Cross-session"))]
+        elif kind in ("queue-operation", "user"):
+            gone = prompt(entry) if kind == "user" else text
+            queue = [line for line in queue if line[1] != gone]
+    # queued as the owner's words are, and none: a notice, another session's message, a command
+    # to Claude Code itself (no user line tells it was taken); a picture alone holds no words
+    return [line for line in queue if line[1] and not re.match(
+        r"<task-notification>|\[Cross-session|/[\w:-]+(\s|$)", line[1])]
 
 
 def user_messages(record, cwd, conversation):

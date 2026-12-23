@@ -272,9 +272,9 @@ def _opened(path):
     return open(last, "rb")
 
 
-def entries(path, holding=b""):
+def entries(path, holding=(b"",)):
     """Complete JSON objects in a growing record, by its first name there (`_opened`); an
-    unfinished last line can wait.  Only lines `holding` those bytes are parsed: most of the time
+    unfinished last line can wait.  Only lines `holding` one of those are parsed: most of the time
     a long record takes to read."""
     if not path:
         return
@@ -331,12 +331,12 @@ def input_receipt(name, sent):
         os.close(fd)
 
 
-def objects(path, *, check_lines=False, holding=b""):
+def objects(path, *, check_lines=False, holding=(b"",)):
     """`entries`, but FileNotFoundError where none of the record's names is there.
     With `check_lines`, every finished line must hold a JSON object."""
     with _opened(path) as fh:
         for number, line in enumerate(fh, 1):
-            if holding not in line:
+            if not any(part in line for part in holding):
                 continue
             try:
                 entry = json.loads(line)
