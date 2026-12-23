@@ -38,6 +38,7 @@ def read():
     (held / "read").touch()
     while not (held / "go").exists():
         time.sleep(.05)
+    return check()
 
 def saved(job_dir, receipt, *rest, **named):
     save(job_dir, receipt, *rest, **named)
@@ -50,9 +51,13 @@ runpy.run_path(ak, run_name="__main__")
 """
 
 
-def until(reached, bound=300):
+def until(reached, running=None, bound=300):
     deadline = time.monotonic() + bound
     while not reached():
+        if running is not None and running.done():
+            if reached():
+                return
+            raise AssertionError(f"resume ended early: {running.result()}")
         if time.monotonic() > deadline:
             raise AssertionError("the resumes did not get there")
         time.sleep(.05)
@@ -70,7 +75,7 @@ class RecoveryThroughHandback(unittest.TestCase):
         held.mkdir()
         done = self.pool.submit(self.home.run, sys.executable, "-c", DRIVER, Path(AK).resolve(),
                                 held, JOB, timeout=600)
-        until((held / "read").exists)
+        until((held / "read").exists, done)
         return held / "go", done
 
     def state(self, path):
@@ -102,7 +107,7 @@ class RecoveryThroughHandback(unittest.TestCase):
 
         (first, dies), (second, refused) = self.resume("first"), self.resume("second")
         first.touch()
-        until(lambda: builder.n)
+        until(lambda: builder.n, dies)
         second.touch()
         self.assertEqual((dies.result().code, refused.result().code), (9, 2),
                          (dies.result(), refused.result()))
@@ -111,14 +116,17 @@ class RecoveryThroughHandback(unittest.TestCase):
 
         self.ak("wait", "until", "2099-01-01", "the release")
         newer = self.state("state/seat-acme.json")["wait"]
+        self.assertEqual((newer["kind"], newer["on"]), ("until", "the release"))
         for _ in range(3):      # the first ends the job; no later one has news
             done = home.tick()
             self.assertEqual(done.code, 0, done.out + done.err)
+            self.assertIsNotNone(self.state(f"jobs/{JOB}/job.json")["finished_at"])
         self.ak("run", "resume", JOB, code=1)       # it has ended, with a task undelivered
         run = taskfile.only_run(home)
         self.assertEqual(builder.n, 1)
-        self.assertEqual(sum(JOB in line or run.name in line for line in seat.lines()), 1,
-                         seat.lines())
+        lines = [line for line in seat.lines() if JOB in line or run.name in line]
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn(JOB, lines[0])
         self.assertEqual(self.state("state/seat-acme.json")["wait"], newer)
 
         self.ak("run", "clean", run.name)
