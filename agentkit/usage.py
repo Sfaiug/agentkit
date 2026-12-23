@@ -1175,7 +1175,7 @@ def collect(cfg, *, refresh=False):
                     try:
                         harness, _ = config.provider_harness(cfg, name)
                     except config.Error:
-                        continue      # a provider whose models were all removed: nothing to ask
+                        continue      # a provider no harness runs: nothing to ask
                     counted[name] = _resets(harness, providers[name].get("account"))
                     providers[name].update(counted[name])
                 if rolled or missing:
@@ -1293,9 +1293,7 @@ def replenish(cfg, provider, account=None, kind=None):
     if account is not None:
         prov = {**prov, "account": account}
     available = _number(prov.get("resets"))
-    try:
-        config.provider_harness(cfg, provider)
-    except config.Error:
+    if provider not in {entry.get("provider") for entry in config.model_entries(cfg).values()}:
         return False, available or 0.0
     harness = prov.get("harness")
     if not harness_plugin(harness).usage["reset"] or not available or available <= 0:

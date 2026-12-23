@@ -2,7 +2,8 @@
 `ak usage`'s `a month` cell (`$8 · no role marks its models`) and is `marked` false in
 `ak usage --json`.  A login whose provider has a model marked in `[defaults]` or a seat's
 record reads as today and is `marked` true; one with no price says `-` either way, and on a narrow
-terminal the `a month` cell folds at words as any cell does.
+terminal the `a month` cell folds at words as any cell does.  A login with every model of its
+provider off is read like any other.
 
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, each of
 the `claude`, `codex`, `antigravity` and `grokbuild` harnesses being tests/fixtures/meters.py's
@@ -105,6 +106,15 @@ class UsageSaysAPlanNoRoleMarks(unittest.TestCase):
                          (True, "$8"))
         self.assertEqual((found["openai"]["marked"], meters.cell(text, "ChatGPT", "a month")),
                          (False, "$200 · no role marks its models"))
+
+    def test_a_login_with_every_model_off_still_says_what_it_has_left(self):
+        found, text = self.run_usage(models={"anvil": "claude"})
+        self.assertEqual({name: (found[name]["error"], meters.cell(text, label, "left"),
+                                 meters.cell(text, label, "a month").partition(" ")[2])
+                          for name, (label, _) in PLANS.items()},
+                         {"anthropic": (None, "50%", ""),
+                          **dict.fromkeys(("openai", "google", "xai"),
+                                          (None, "50%", "· no role marks its models"))})
 
     def test_an_unpriced_login_says_nothing_more_in_a_month(self):
         self.plans["xai"] = None

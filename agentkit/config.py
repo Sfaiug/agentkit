@@ -3771,10 +3771,14 @@ def harness_providers(cfg, harness):
 
 
 def provider_harness(cfg, provider):
-    """The harness of the first model of a provider -- that adapter owns its usage call."""
+    """The harness of the first model of a provider and that model's name -- that adapter owns its
+    usage call.  With every model of it off, the harness the shipped default runs it on and None:
+    its owner still pays for the subscription, so what it has left and its plan are still read."""
     for name, entry in model_entries(cfg).items():
         if entry.get("provider") == provider and isinstance(entry.get("harness"), str):
             return entry["harness"], name
+    for harness in provider_harnesses(cfg, provider):
+        return harness, None
     raise Error(f"~/.agentkit/config.toml: [providers.{provider}] has no model")
 
 
