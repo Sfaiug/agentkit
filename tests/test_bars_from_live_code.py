@@ -113,6 +113,7 @@ class BarsFromLiveCode(Sandbox):
         self.assertEqual(restarts(), 1)
 
     def test_new_code_comes_up_on_the_meter_the_old_left(self):
+        self.metered("default", "tide")
         (config.STATE / "installed-at").write_text(str(int(config.STARTED) + 5))
         handed = {}
         def restart(_program, _argv, env):

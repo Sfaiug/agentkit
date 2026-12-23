@@ -50,6 +50,8 @@ def said(block):
 class UnsentTextWhole(Sandbox):
     def setUp(self):
         super().setUp()
+        del self.cfg["providers"]["mimo"]       # five readings are one line at these widths
+        self.metered()
         self.stack.enter_context(patch.dict(os.environ, {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
                                                          "NO_COLOR": "1"}))
 

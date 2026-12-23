@@ -26,6 +26,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 from agentkit import box, host, config, gc, menu, orch, terminal, watch
 from agentkit import record as run_record
+from fixtures import meters
 from fixtures.hand_in import records
 
 
@@ -147,6 +148,10 @@ class Sandbox(unittest.TestCase):
         system_tmp.mkdir(exist_ok=True)
         self.stack.enter_context(patch.object(gc, "TMP_BASE", system_tmp))
         self.stack.enter_context(patch.object(gc, "VAR_TMP_BASE", system_tmp))
+
+    def metered(self, *accounts):
+        """A reading of every provider, and of its `accounts`, for the usage grid to draw."""
+        meters.read(config.STATE, self.cfg["providers"], accounts)
 
     def x_from_a_pipe(self, seats, *answers, stop=None):
         """`x` read from a pipe in the popup over the first of `seats`, answered with `answers`,

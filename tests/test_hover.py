@@ -206,6 +206,7 @@ class Screens(Sandbox):
 
     def setUp(self):
         super().setUp()
+        self.metered()
         self.selected = {"orchestrator": "opus", "workers": ["opus"], "reviewers": ["astra"]}
 
     def matrix(self, *keys):
