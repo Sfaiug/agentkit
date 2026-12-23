@@ -321,9 +321,10 @@ def start(out_dir, workspace, previous=None, role="reviewer", findings=None, che
 
 
 def checked_site(site, workspace, quote=None, masked=(), commit=None):
-    """The checkout, file and line `site` names.  A path in `masked`, or below one, is a file ak
-    left out of the reviewer's checkout: it is read at the reviewed `commit` alone, whatever
-    HEAD or the checkout holds there later, and never through a link to it."""
+    """The checkout, file and line `site` names.  A path in `masked`, or below one, is one the
+    reviewer's checkout holds as the base has it (`gitcall.base_rules`): it is read at the
+    reviewed `commit` alone, whatever HEAD or the checkout holds there, and never through a link
+    to it."""
     name, colon, line = site.rpartition(":")
     if not colon or not name or not line.isdecimal():
         raise config.Error("name the location as path:line with a numeric line")

@@ -64,9 +64,9 @@ class ReviewerReadsNoBranchRules(unittest.TestCase):
         with patch.dict(os.environ, {"AGENTKIT_ADAPTER_DIR": ""}):
             found = {name: config.workspace_rules(name) for name, _ in config.manifests()
                      if config.workspace_rules(name)}
-        self.assertEqual(found, {"grokbuild": ["AGENTS.md", "CLAUDE.md"],
-                                 "antigravity": ["AGENTS.md", "GEMINI.md", ".agents/rules",
-                                                 ".agent/rules"]})
+        self.assertEqual(found, {"grokbuild": ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md",
+                                               ".grok"],
+                                 "antigravity": ["AGENTS.md", "GEMINI.md", ".agents", ".agent"]})
 
     def test_no_reviewer_pick_takes_a_model_that_reads_the_branchs_rules(self):
         both = ["acme-reads", "beta-plain"]

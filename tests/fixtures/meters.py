@@ -87,6 +87,20 @@ def install(home, *, reset=False):
     return Meters(directory)
 
 
+def read(state, providers, accounts=()):
+    """Leave in ak's state directory `state` a reading of each of `providers`, and of each of its
+    `accounts`: 60% of its week left, and its endpoint's Retry-After a day off, so that no refresh,
+    which a test's fake refuses, takes it off the screen meanwhile."""
+    now = time.time()
+    week = {"meters": [{"name": "weekly", "used": 40, "window_secs": WEEK,
+                        "resets_at": now + WEEK}]}
+    logins = {"accounts": dict.fromkeys(accounts, week)} if accounts else {}
+    (state / "usage.json").write_text(json.dumps({
+        "fetched_at": now, "providers": {name: {**week, **logins} for name in providers}}))
+    for login in (*providers, *(f"{name}.{account}" for name in providers for account in accounts)):
+        (state / f"{login}-probe.retry").write_text(str(now + 86400))
+
+
 def cell(out, label, heading):
     """What `ak usage` printed in its table's row for `label` (`Acme II`) under `heading`
     (`held`, `a month`): from where that heading starts to where the next one does."""

@@ -1081,7 +1081,8 @@ def note_turn_meters(cfg, name, out_dir, account):
 
 def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit=None,
                   fresh_body=None, resume_note=None, handover=None, previous=None, findings=None,
-                  base=None, checks=None, where=lambda _checkout: "", carry_records=False):
+                  base=None, checks=None, where=lambda _checkout: "", carry_records=False,
+                  rules_at=None):
     """worker.call, retried while the harness keeps dying on the provider instead of the task.
 
     Returns (code, text, session, dead): `dead` stays False -- a transient answer is resumed
@@ -1128,6 +1129,10 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
     `where(checkout)` gives the line (`Loop.where`) that opens every prompt this turn sends, a
     resumed conversation's too, read in the checkout the turn runs in as each is written
     (`worker.call`).
+
+    A reviewer whose harness loads the checkout's own instruction files (`config.workspace_rules`)
+    finds them in its private copy as the commit `rules_at` has them, never as the branch wrote
+    them, and may cite the branch's.  With no commit to take them from, its box hides them.
     """
     from . import usage     # here, not at the top: usage reaches turns
     limit = 60 * run_record.SILENCE_MINUTES if limit is None else limit
@@ -1161,6 +1166,7 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         env[hand_in.CHECKS_ENV] = json.dumps(checks)
     if base:
         env[worker.BASE_ENV] = base
+    rules = (config.workspace_rules(entry["harness"]) or ()) if role.startswith("reviewer") else ()
     attempt, calls, last_kill, account, span = 1, 0, None, None, None
     handover_tried = False
     last_dir, last_sid = Path(previous) if previous is not None else None, session
@@ -1179,12 +1185,31 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         named = env if account is None else {**env, **config.account_env(account)}
         if last_dir is not None and (carry_records or (session and session == last_sid)):
             named = {**named, hand_in.CONTINUE: str(last_dir / hand_in.FILE)}
+        masked, hidden = None, []
+
+        def prepare(checkout):
+            nonlocal masked
+            if rules and rules_at:
+                masked = gitcall.base_rules(checkout, rules, rules_at)
         try:
-            with gitcall.reviewer_checkout(workspace, target, log) if role in (
+            with gitcall.reviewer_checkout(workspace, target, log, prepare) if role in (
                     "reviewer", "reviewer-pr") else nullcontext(workspace) as cwd:
-                result = worker.turn(cfg, name, text.replace(str(Path(workspace).resolve()), str(cwd)), cwd,
-                                     target, role, session, env=named, limit=limit, log=log,
-                                     places=places, where=where)
+                text = text.replace(str(Path(workspace).resolve()), str(cwd))
+                if masked:
+                    commit = gitcall.git(cwd, "rev-parse", "HEAD")
+                    named = {**named, hand_in.CHECKS_ENV: json.dumps(
+                        {**(checks or {}), "masked": masked, "commit": commit})}
+                    text = (f"This copy has {', '.join(masked)} as the base commit has them, links "
+                            f"left out; `git show {commit}:<path>` holds the branch's own, and a "
+                            f"finding there cites the branch's lines.\n\n{text}")
+                elif masked is None:
+                    hidden = [name for name in rules if os.path.lexists(Path(cwd, name))]
+                    if hidden:
+                        text = (f"ak hides {', '.join(hidden)} in this workspace from you: your "
+                                f"harness would load them as your own instructions.\n\n{text}")
+                result = worker.turn(cfg, name, text, cwd, target, role, session, env=named,
+                                     limit=limit, log=log, places=places, where=where,
+                                     hidden=[Path(cwd, name) for name in hidden])
         except worker.LoginExpired as expired:
             log(f"{role} {name} cannot authenticate: {expired.why}; the run waits for that "
                 "login rather than retrying into it")

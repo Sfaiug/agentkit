@@ -315,6 +315,11 @@ class Home:
             "started_at": ended - 12.5, "ended_at": ended,
             "slowest": {"pass": "incoming prs", "seconds": 9.1}}})
 
+    def metered(self, *providers, accounts=()):
+        """A reading of each of `providers`, and of its `accounts`, for the usage grid to draw."""
+        from fixtures import meters     # here, as the reaper runs this file without the fixtures
+        meters.read(self.path / ".agentkit/state", providers, accounts)
+
     def tree(self):
         """Every file and directory under HOME, with each file's bytes: what a command left."""
         return {str(path.relative_to(self.path)): path.read_bytes() if path.is_file() else None

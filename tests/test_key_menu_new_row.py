@@ -145,6 +145,7 @@ class NewRowPage(unittest.TestCase):
         self.addCleanup(home.close)
         fakeadapter.install(home, claude="pass", codex="pass")
         akconfig.write(home, {"fable": {}, "astra": {"effort": "high"}})
+        home.metered("anthropic", "openai")
         names = ("acme", "beta", "delta", "gamma", "kappa", "omega", "theta",
                  "zeta", "eta", "sigma", "tau", "rhea", "iris", "nova")
         for i, name in enumerate(names):

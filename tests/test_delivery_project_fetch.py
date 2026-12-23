@@ -1,13 +1,15 @@
 """Project fetches overlap across Git stores and publish the defaults seen in each pass."""
 
 from contextlib import ExitStack, contextmanager, nullcontext
-import errno, hashlib, json, os, subprocess, tempfile, threading, time, unittest
+import errno, hashlib, json, os, stat, subprocess, sys, tempfile, threading, time, unittest
 from functools import partial
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, gitcall, host, orch, record, verification, verification_history, verification_service
+from agentkit import (config, gate, gitcall, host, machines, orch, owner, record, verification,
+                      verification_admission, verification_history, verification_service,
+                      verification_worker, watch, worker)
 
 
 class ProjectFetch(Sandbox):
@@ -799,6 +801,139 @@ class ProjectFetch(Sandbox):
         bounded, b_st = self.trace_fetch(lambda _, n: barrier.wait() if n <= cap else None)
         fetched = self.run_fetch(9, patch.object(threading.Thread, "start", lambda t: (spawned.__setitem__(0, spawned[0] + 1), real_start(t))[1]), bounded)
         self.assertEqual((spawned[0], b_st["peak"], fetched), (cap, cap, set(repos)))
+
+    def test_watch_pass_launches_detached_child_only_after_fresh_publication(self):
+        _, repo = self.make_repo("acme")
+        up_bad, bad = self.make_repo("acme-bad")
+        up_bad.rename(self.root / "offline")
+        pass_fn = dict((n, s) for n, s, _ in watch.local_passes({}, False, lambda _: None))["project rules"]
+        real_popen, launched, boom = subprocess.Popen, [], [None]
+
+        def fake_popen(argv, *args, **kw):
+            if argv[0] != sys.executable:
+                return real_popen(argv, *args, **kw)
+            if boom[0] is not None:
+                raise boom[0]
+            inp = kw["stdin"]
+            mode = stat.S_IMODE(os.fstat(inp.fileno()).st_mode)
+            launched.append((argv, kw["cwd"], kw["env"], inp.read(), mode,
+                             kw["stdout"], kw["stderr"], kw["start_new_session"]))
+            return Mock()
+
+        dirty = {owner.MARK: "1 2 3 4 ak", owner.TMUX_OWNER: "seat", "PYTHONPATH": "/tmp/bad",
+                 "GIT_DIR": "/tmp/bad", config.SESSION_ENV: "seat", worker.RUN_MARKER: "/tmp/run",
+                 "AK_HEAVY_TURN": "1", "AK_SHARD": "1/2", "AK_RUN_ROLE": "worker"}
+        with patch.dict(os.environ, dirty), patch.object(machines, "work", return_value=["tests"]), \
+             patch.object(subprocess, "Popen", side_effect=fake_popen):
+            os.environ.pop("AK_MAX_RUNS", None)
+            verification.publish({repo: gitcall.project_env(repo)})
+            with self.assertRaisesRegex(config.Error, bad.name):
+                self.run_fetch(1)
+            self.assertEqual(launched, [])
+            with self.assertRaisesRegex(config.Error, bad.name):
+                pass_fn()
+            self.assertEqual(len(launched), 1)
+            argv, cwd, env, payload, mode, out, err, detached = launched[0]
+            self.assertEqual((argv, cwd, mode, out, err, detached), (
+                [sys.executable, "-s", "-E", "-m", "agentkit.verification_service"],
+                config.REPO, 0o600, subprocess.DEVNULL, subprocess.DEVNULL, True))
+            self.assertEqual(json.loads(payload.decode()), sorted([str(repo), str(bad)]))
+            self.assertFalse(set(dirty) & set(env))
+            # Refusals: AK_MAX_RUNS=0, disabled for tests, failed publish, busy lock, corrupt ledger.
+            with patch.dict(os.environ, {"AK_MAX_RUNS": "0"}), self.assertRaises(config.Error):
+                pass_fn()
+            with patch.object(machines, "work", return_value=["turns"]), self.assertRaises(config.Error):
+                pass_fn()
+            with patch.object(orch, "replace_file", side_effect=OSError("full")), self.assertRaises(config.Error):
+                self.shadow.write_bytes(b"{")
+                pass_fn()
+            with config.seat_file_lock(config.STATE / "verification-ledger.lock", wait=False):
+                with self.assertRaises(config.Error):
+                    pass_fn()
+            ledger = config.STATE / "verification-ledger.json"
+            ledger.write_bytes(b"{")
+            with self.assertRaises(config.Error):
+                pass_fn()
+            ledger.unlink()
+            self.assertEqual(len(launched), 1)
+            # Launch error leaves fetch behavior intact; explicit stop propagates.
+            boom[0] = OSError("fork")
+            with self.assertRaisesRegex(config.Error, bad.name):
+                pass_fn()
+            boom[0] = record.StopRequested("stop")
+            with self.assertRaises(record.StopRequested):
+                pass_fn()
+        for args, data in ((["extra"], b"[]"), ([], b""), ([], b"not-json"), ([], b'["relative"]')):
+            res = subprocess.run([sys.executable, "-s", "-E", "-m", "agentkit.verification_service", *args],
+                                 cwd=config.REPO, input=data, capture_output=True)
+            self.assertEqual((res.returncode, res.stdout, res.stderr), (0, b"", b""))
+
+    def test_poll_checks_one_priced_default_skips_ineligible_and_records_isolated_result(self):
+        def project(name, line, cost):
+            up, w = self.make_repo(name, self.root / name, update=f"---\ntests: {line}\n---\n")
+            self.git(w, "fetch", "-q", "origin")
+            if cost:
+                gate.checked_green(w, {line: cost})
+            return up, w
+
+        up_a, a = project("first", "true", (8, 12))
+        _, b = project("next", "exit 1", (14, 16))
+        _, unpriced = project("unpriced", "true", None)
+        _, expensive = project("expensive", "true", (20, 402))
+        _, split = project("split", "export AK_SHARD; true", (2, 1))
+        up_m, moving = project("moving", "true", (4, 4))
+        regs = [moving, a, b, unpriced, expensive, split]
+        # Give `first` a multi-revision backlog: only one check runs on its tip, keeping earlier debt.
+        (up_a / "extra").write_text("1\n"); self.git(up_a, "add", "extra"); self.git(up_a, "commit", "-qm", "e1")
+        self.git(a, "fetch", "-q", "origin"); verification.publish(dict.fromkeys(regs, {}))
+        (up_a / "extra").write_text("2\n"); self.git(up_a, "commit", "-qam", "e2")
+        mid = self.revision(up_a)
+        (up_a / "extra").write_text("3\n"); self.git(up_a, "commit", "-qam", "e3")
+        self.git(a, "fetch", "-q", "origin"); verification.publish(dict.fromkeys(regs, {}))
+        (up_m / "m").write_text("moved\n"); self.git(up_m, "add", "m"); self.git(up_m, "commit", "-qm", "move")
+        self.git(moving, "fetch", "-q", "origin")
+
+        seen_turns, blocked, move_in_turn = [], {a}, [False]
+        @contextmanager
+        def spare(repo, path, command=None):
+            seen_turns.append((repo, command))
+            if repo in blocked:
+                yield None; return
+            if move_in_turn[0] and repo == a:
+                move_in_turn[0] = False
+                self.git(a, "update-ref", "refs/remotes/origin/main", "HEAD")
+            yield {**gate.suite_env(), "AK_HEAVY_TURN": "1"}
+
+        with patch.dict(os.environ), patch.object(machines, "work", return_value=["tests"]), \
+             patch.object(gate, "spare_turn", side_effect=spare), \
+             patch.object(verification_worker, "check", wraps=verification_worker.check) as checked:
+            os.environ["AK_MAX_RUNS"] = "0"
+            verification_service.poll(regs)
+            os.environ.pop("AK_MAX_RUNS", None)
+            with patch.object(machines, "work", return_value=["turns"]):
+                verification_service.poll(regs)
+            self.assertEqual((seen_turns, checked.call_count), ([], 0))
+            verification_service.poll(regs)
+            self.assertEqual(([r for r, _ in seen_turns], checked.call_count), ([a, b], 1))
+            verification_service.poll(regs)
+            self.assertEqual(checked.call_count, 1)
+            saved_tip = self.git(a, "rev-parse", "refs/remotes/origin/main")
+            blocked.clear(); move_in_turn[0] = True
+            verification_service.poll(regs)
+            self.assertEqual(checked.call_count, 1)
+            self.git(a, "update-ref", "refs/remotes/origin/main", saved_tip)
+            verification_service.poll(regs); verification_service.poll(regs)
+            self.assertEqual((checked.call_count, all(r in (a, b) for r, _ in seen_turns)), (2, True))
+            self.shadow.write_text(json.dumps({str(unpriced): self.request("a", 1)}))
+            with patch.object(verification_admission, "measured", side_effect=gitcall.Stopped("stop")), \
+                 self.assertRaises(gitcall.Stopped):
+                verification_service.poll([unpriced])
+        paid = json.loads((config.STATE / "verification-ledger.json").read_bytes())["attempts"]
+        self.assertEqual(set(paid), {str(a), str(b)})
+        self.assertEqual((paid[str(b)]["completed"], paid[str(b)]["report"]["outcome"]), (True, "fail"))
+        self.assertEqual((paid[str(a)]["completed"], paid[str(a)]["report"]["outcome"],
+                          paid[str(a)]["report"]["commit"], paid[str(a)]["report"]["coverage"]["unanswered"]),
+                         (True, "pass", saved_tip, [mid]))
 
 
 if __name__ == "__main__":

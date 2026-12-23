@@ -20,7 +20,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.seats import NOW, SEAT, SENDER, Seats
-from agentkit import config, record, watch
+from agentkit import config, orch, record, watch
 
 REPO = Path(__file__).resolve().parents[1]
 AK_MAIN = runpy.run_path(str(REPO / "bin/ak"))["main"]
@@ -91,9 +91,9 @@ class WaitEndsWhenPlanDone(Seats):
 
     def test_a_gone_seat_is_told_without_reopening_and_reads_done(self):
         self.seat["exited"] = True
-        with patch.object(watch, "revive") as revive:
+        with patch.object(orch, "ensure") as ensure:
             self.assertEqual(self.ticked(), [])
-        revive.assert_not_called()
+        ensure.assert_not_called()
         self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
         self.assertEqual(watch.session_state(SEAT, NOW, session=self.seat, cfg=self.cfg)["word"],
                          "done")

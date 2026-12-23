@@ -153,10 +153,11 @@ def publish(fetched):
         if hashlib.sha256(data).digest() != digest:
             path.parent.mkdir(parents=True, exist_ok=True)
             orch.replace_file(path, data)
+        return bool(requests)
     except record.StopRequested:
         raise
     except Exception:
-        pass
+        return False
 
 
 def _revision(target, tip):
