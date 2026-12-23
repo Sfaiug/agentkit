@@ -153,9 +153,9 @@ def ask_inbox(cfg, question, url, sha, log, asked=False, typed=lambda: None):
             + f" --squash --delete-branch --match-head-commit {sha}` -- it refuses if the author "
             "has pushed since the review, and then the PR needs a new review, not a merge; on no "
             "leave the PR as it is and say so.")
-    # `=name:` -- the session, exactly, and its current pane: send-keys wants a pane target,
-    # on whichever server holds the seat, which for a legacy one is not agentkit's own
-    session = orch.find(name) or {"name": name}
+    # The harness pane ak launched, on whichever server holds the seat (for a legacy one, not
+    # agentkit's own); where none is named, `=name:` falls back to its current pane.
+    session = _harness_session(orch.find(name) or {"name": name})
     try:
         harness, _ = seat_model(cfg, name)
     except (config.Error, OSError):
@@ -5476,6 +5476,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
         seat = dict(session, name=config.resolve_session(session["name"]))
     except (config.Error, OSError):
         seat = dict(session)
+    seat = _harness_session(seat)
     name = seat["name"]
     if harness is None:
         try:
@@ -5539,7 +5540,7 @@ def type_into(session, text, log, stale=lambda held: False, *, source="ak", aske
     refused = lambda held: (not asked and owner_question(notify.last(held))) or stale(held)
     if _main_route(session["name"], None)[1] is not False:
         return _offer_main(session, {"line": terminal_mod.keyed(text)}, None, refused, None) or None
-    return type_checked(_harness_session(session), text, log, None,
+    return type_checked(session, text, log, None,
                         guard=lambda: notify.session_lock(session["name"]),
                         veto=refused, source=source)
 
@@ -5880,6 +5881,8 @@ def sync_title(session, log=lambda _: None, *, force=False):
             return False
         pending = (plugin.title_command(attempt["name"])
                    if attempt and attempt.get("tries") and attempt.get("pending", True) else None)
+        if pending:
+            session = _harness_session(session)
         composed = [True] if pending and composer_draft(
             plugin.name, pane_text(session)) == re.sub(r"\s+", "", pending) else []
         if composed:
@@ -5900,6 +5903,8 @@ def sync_title(session, log=lambda _: None, *, force=False):
                 log(f"WARN {name}: title did not take after three tries; leaving it until its name changes")
                 config.update_session(name, title_sync=dict(attempt, failed=True))
             return False
+
+    session = _harness_session(session)
 
     def veto(held):
         # A rename or another sender may have won while we waited. The receipt and each
