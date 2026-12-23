@@ -372,8 +372,8 @@ class Antigravity(unittest.TestCase):
             "conversation": "c-1", "id_source": "launcher", "resumable": True}))
         prompt = {"invocationNum": 0, "lastUserInput": "go", "conversationId": "c-1"}
         step, = json.loads(fire(pre["command"], prompt))["injectSteps"]
-        self.assertEqual(list(step), ["ephemeralMessage"])
-        self.assertIn("Your current rulebook follows, whole", step["ephemeralMessage"])
+        self.assertEqual(list(step), ["systemMessage"])
+        self.assertIn("Your current rulebook follows, whole", step["systemMessage"]["systemMessage"])
         self.assertEqual(fire(pre["command"], prompt), "")      # said once
         # an unnamed seat's Stop goes back to name it, unless agy cancelled the turn
         (state / "session-fakesession.json").write_text(json.dumps({"unnamed": True}) + "\n")
