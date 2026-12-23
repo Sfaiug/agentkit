@@ -27,6 +27,18 @@ class MarkedCells(ConfigBodyHelpers):
                 self.assertEqual((cells["opus", 3], cells["fable", 3].split()),
                                  ("high + xhigh", self.single("fable", "max", width, utf8)))
                 self.assertNotRegex(" ".join(sum(rows.values(), [])), r"\buse|pool|select|fallback")
+        # `w` is neither offered nor saved on a marked orchestrator, while an unmarked one toggles.
+        record = {"orchestrator": "opus", "workers": ["opus"], "reviewers": ["opus"],
+                  FIELD: {"orchestrator": {"opus": ["xhigh"], "fable": ["max"]}}}
+        for name, col, acts in (("opus", 0, False), ("fable", 0, False), ("fable", 3, False),
+                                ("spark", 0, True)):
+            self.assertEqual(menu.cell_acts(self.cfg, record, record, name, col, "w"), acts, (name, col))
+        self.assertIsNone(menu.continue_mark(self.cfg, None, record, "fable", 0, {}))
+        self.assertNotIn("continue_with", record)
+        self.assertEqual(menu.continue_mark(self.cfg, None, record, "spark", 0, {}), "")
+        self.assertEqual(record["continue_with"]["orchestrator"], ["spark"])
+        self.assertEqual(menu.continue_mark(self.cfg, None, record, "spark", 0, {}), "")
+        self.assertEqual(record["continue_with"]["orchestrator"], [])
 
     def test_only_a_moved_seat_says_what_it_runs_and_why_not_its_main(self):
         reset = time.time() + 2 * 86400

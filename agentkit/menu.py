@@ -7972,14 +7972,23 @@ class Unchanged(str):
 
 def cell_acts(cfg, drawn, selected, model, column, key="space", levels=None, marks=None):
     """Whether `key` (`space` -- a click too -- or `w`) acts on `model`'s cell `column` on `c`:
-    the orchestrator drawn or in use, or the main a tick moved its seat off (`back_to`), takes
-    neither on its mark nor `w` on its effort, but Space on the one that seat runs makes it its
-    main; and a model of one effort already at that effort takes no Space or click on it
+    any marked orchestrator, the one in use, or the main a tick moved its seat off (`back_to`),
+    takes no `w` on its mark or effort; the orchestrator in use or that main takes no Space on
+    its mark, while Space on the one a moved seat runs makes it its main; and a model of one
+    effort already at that effort takes no Space or click on it
     (config_body, _config_matrix, flip_mark, continue_mark)."""
     if key == "w" or column < 3:
-        return bool(column % 3) or not any(
+        if column % 3:
+            return True
+        if key == "w":
+            offered = config.offered(cfg)
+            return not any(
+                has and (model in (has.get("orchestrator"), has.get("back_to"))
+                         or model in role_choices.names(has, "orchestrator", offered))
+                for has in (drawn, selected))
+        return not any(
             has and model in (has.get("orchestrator"), has.get("back_to"))
-            and (key == "w" or has.get("back_to") in (None, model))
+            and has.get("back_to") in (None, model)
             for has in (drawn, selected))
     levels = effort_levels(cfg["models"][model], cfg) if levels is None else levels
     shown = cell_efforts(cfg, drawn, model, list(config.ROLE_EFFORTS)[column - 3], marks)
@@ -8051,8 +8060,8 @@ def continue_mark(cfg, session, selected, model, column, providers):
     orch.role_mark numbers them and read where they are saved: a model off in that role goes
     last into its `continue_with` list, one `▒` out of it, and a main builder or reviewer is
     taken off as Space takes it off (orch.role_mark on `providers`), refused where that is, then
-    into the list unless there already; the main orchestrator and the one in use are refused,
-    saying nothing, as a seat needs one (cell_acts), so `w` never moves a seat, and a release
+    into the list unless there already; any marked orchestrator and the one in use are refused,
+    saying nothing (cell_acts), so `w` never moves a seat or saves a hidden fallback, and a release
     with a newer one goes into no list (_superseded_note).  Saved as a mark is, on the
     seat's record as it stands (roles_saved), else [defaults] (defaults_saved).  What to say
     under the rows, "", or None where refused unsaid."""
