@@ -215,8 +215,8 @@ def tool_run(cmd, cwd=None, timeout=None, env=None, once=False, *, decode=None, 
         except subprocess.TimeoutExpired:
             if attempt or not retry:
                 tries = " on both attempts" if attempt else ""
-                return None, "", (f"`{' '.join(cmd[:3])}` was killed after {timeout:g}s{tries}: "
-                                  "the remote did not answer")
+                return None, "", shown(f"`{' '.join(cmd[:3])}` was killed after {timeout:g}s"
+                                       f"{tries}: the remote did not answer")
             time.sleep(1)
             if before_retry is not None:
                 before_retry()
@@ -224,8 +224,9 @@ def tool_run(cmd, cwd=None, timeout=None, env=None, once=False, *, decode=None, 
     err = proc.stderr.decode(errors="replace") if decode else proc.stderr
     text_out = out.decode(errors="replace") if isinstance(out, bytes) else out
     if proc.returncode != 0 and PROMPTED.search(text_out + err):
-        err = (err.rstrip() + f"\n`{' '.join(cmd[:3])}` asked for a credential it may not ask for: "
-               "check `gh auth status` and the remote's credentials by hand")
+        err = (err.rstrip() + shown(f"\n`{' '.join(cmd[:3])}` asked for a credential it may not "
+                                    "ask for: check `gh auth status` and the remote's credentials "
+                                    "by hand"))
     return proc.returncode, out, err
 
 
@@ -251,7 +252,7 @@ def git(repo, *args, check=True, env=None, decode=None, data=None):
     halted = stopped(code, err)
     if (check or halted) and code != 0:
         raise (Stopped if halted else config.Error)(
-            f"git {' '.join(args)} failed in {repo}: {err.strip()}")
+            shown(f"git {' '.join(args)} failed in {repo}: {err.strip()}"))
     return out if decode else trimmed(args, out)
 
 
@@ -270,7 +271,7 @@ def git_out(repo, *args, timeout=None, env=None, before_retry=None):
     extra = {"before_retry": before_retry} if before_retry is not None else {}
     code, out, err = tool_run(["git", "-C", str(repo), *args], timeout=timeout, env=env, **extra)
     if stopped(code, err):
-        raise Stopped(f"git {' '.join(args)} stopped in {repo}: {(out + err).strip()}")
+        raise Stopped(shown(f"git {' '.join(args)} stopped in {repo}: {(out + err).strip()}"))
     return code, trimmed(args, out + err)
 
 
@@ -639,7 +640,7 @@ def _listing(wt, *args, check=False, env=None, decode=None):
     halted = stopped(code, err)
     if halted or (check and (code != 0 or err.strip())):
         raise (Stopped if halted else config.Error)(
-            f"git {' '.join(args)} failed in {wt}: {err.strip() or f'exit {code}'}")
+            shown(f"git {' '.join(args)} failed in {wt}: {err.strip() or f'exit {code}'}"))
     return trimmed(args, out)
 
 
@@ -1756,10 +1757,10 @@ def _git_stdout(repo, *args, env=None):
                               env={name: value for name, value in {**tool_env(), **(env or {})}.items()
                                    if value is not None})
     except subprocess.TimeoutExpired as exc:
-        raise Stopped(f"git {' '.join(args[:2])} ran past {exc.timeout:g}s in {repo}")
+        raise Stopped(shown(f"git {' '.join(args[:2])} ran past {exc.timeout:g}s in {repo}"))
     if proc.returncode:
-        raise config.Error(f"git {' '.join(args[:2])} failed in {repo}: "
-                           f"{proc.stderr.decode(errors='replace').strip()}")
+        raise config.Error(shown(f"git {' '.join(args[:2])} failed in {repo}: "
+                                 f"{proc.stderr.decode(errors='replace').strip()}"))
     return proc.stdout
 
 

@@ -90,6 +90,14 @@ class UncommittedNames(unittest.TestCase):
             self.assertFalse(worktrees.preserve_checkout(state, repo.path, gc.record_gc))
         self.assertIn(b"caf\\xe9-sub/ is a repository of its own",
                       (state_dir / "gc.log").read_bytes())
+        # A git call that stops or fails on a non-text name spells it out in its exception too.
+        with patch.object(gitcall, "tool_run", return_value=(128, "", "terminal prompts disabled")):
+            with self.assertRaises(gitcall.Stopped) as stopped:
+                gitcall.git_out(repo.path, "check-ignore", "-q", "--", f"./{name}")
+        self.assertIn(b"./caf\\xe9 stopped in ", str(stopped.exception).encode())
+        with self.assertRaises(config.Error) as failed:
+            gitcall.git(repo.path, "update-index", "--add", "--cacheinfo", "100644", "0" * 40, name)
+        self.assertIn(b"caf\\xe9 failed in ", str(failed.exception).encode())
 
     def test_cleanup_and_reviewer_keep_exact_names(self):
         repo = Rig(self.home, files={ICON: "base\n", OTHER: "base\n"})
