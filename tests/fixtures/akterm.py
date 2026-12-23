@@ -9,7 +9,7 @@ terminal a person started it from.
     from fixtures.akterm import Terminal
     with Home() as home:
         menu = Terminal(home, size=(100, 40))
-        menu.wait("no login")
+        menu.wait("esc leave")
         menu.keys("q")
 """
 

@@ -183,10 +183,10 @@ class Projects(Sandbox):
         # No run row at any height: the menu at rest is the projects and their seats.
         full = self.draw(100, 30)[0]
         self.assertNotIn("↳", full)
-        self.assertIn("no reading yet", full)                # the grid
+        self.assertIn("21% left", full)                      # the grid
         folded, pages = self.draw(100, 12)
         # The grid folds to every share left, each whole, and every seat keeps its row.
-        self.assertNotIn("no reading yet", folded)
+        self.assertNotIn("21% left", folded)
         self.assertIn("Claude 21% · ChatGPT 69% · Muse 50%", folded)
         self.assertNotIn("↳", folded)
         self.assertIn("atoll-fix", folded)

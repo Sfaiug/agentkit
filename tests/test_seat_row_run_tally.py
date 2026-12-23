@@ -226,7 +226,7 @@ class Tallies(Sandbox):
     def test_v5g_f_at_40_columns_the_count_stays_and_every_row_fits(self):
         screen, pages = self.draw(40, 24)
         self.assertEqual(screen, (REPO / "tests/fixtures/v5g-40.txt").read_text())
-        self.assertEqual(pages, (0, 1))
+        self.assertEqual(pages, (0, 2))
         # No count of running work, never merges, never a run reason.
         self.assertNotIn("1 running", screen)
         self.assertNotIn("merged", screen)
