@@ -241,7 +241,7 @@ Path.write_text = paused_write
             # Project folders often have the seat's name; pairing chooses the seat.
             (self.root / 'acme-seat').mkdir()
             (self.root / 'acme-before').mkdir()
-            for target in ('acme-seat', 'acme-before', str(home)):
+            for target in ('acme-seat', 'Acme seat', 'acme-before', str(home)):
                 result = subprocess.run([sys.executable, str(REPO / 'tools/codex-seat.py'),
                                          '--pair', target], capture_output=True, text=True,
                                         env=os.environ, cwd=self.root, timeout=10)
@@ -249,7 +249,7 @@ Path.write_text = paused_write
                 self.assertEqual(result.stdout, 'Pairing code: ACME-1234\n')
             requests = [json.loads(line) for line in
                         (self.root / 'pairings.jsonl').read_text().splitlines()]
-            self.assertEqual(requests, [{'manualCode': True}] * 3)
+            self.assertEqual(requests, [{'manualCode': True}] * 4)
             self.assertEqual(notify_events(), [])
             self.assertIsNone(proc.poll())
             self.stop(proc, home)
