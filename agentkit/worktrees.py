@@ -320,14 +320,15 @@ def run_repo_cleanup(wt, run_dir):
         return after == () or (before is not None and before == after)
 
 
-def _line_mark(run_dir):
-    """What all a `cleanup:` line starts carries, however far it detaches (`worker.run_pids`)."""
-    return f"{worker.run_marker(Path(run_dir).name)}/cleanup"
+def _line_mark(wt):
+    """What all a `cleanup:` line starts carries, however far it detaches (`worker.run_pids`): its
+    checkout, never its run or below it, as an ended run is swept while a removal runs the line."""
+    return str(wt)
 
 
 def _run_cleanup_line(wt, run_dir, cmd, fh):
     from . import run
-    mark, until = _line_mark(run_dir), time.monotonic() + CLEANUP_LIMIT
+    mark, until = _line_mark(wt), time.monotonic() + CLEANUP_LIMIT
     try:
         with fh:
             fh.write(f"$ {cmd}\n")
@@ -490,7 +491,7 @@ def _remove_checkout(state, wt, log, keep_branch):
     repo, branch, run_id = state.get("repo"), state.get("branch"), state.get("run_id")
     run_dir = config.RUNS / run_id if isinstance(run_id, str) and run_id else None
     if run_dir and (run_dir / "cleanup.log").exists():
-        worker.kill_marked(_line_mark(run_dir))     # the ak that ran it can have been killed
+        worker.kill_marked(_line_mark(wt))     # the ak that ran it can have been killed
     if keep_branch and wt.exists() and not preserve_checkout(state, wt, log):
         return False
     if run_dir:

@@ -98,12 +98,13 @@ class CleanupWriters(unittest.TestCase):
             self.remove(state, True)
         self.assert_saved(wt, state)
 
-    def test_a_second_removal_leaves_a_running_line_alone(self):
+    def test_a_reap_and_a_second_removal_leave_a_running_line_alone(self):
         directory, wt, state = self.declare("rm tracked.txt; echo half > late.txt; "
                                             "read _ < {go}; echo whole > late.txt")
         first = threading.Thread(target=self.remove, args=(dict(state), True))
         first.start()
         self.until((wt / "late.txt").exists)
+        self.assertTrue(worker.kill_marked(worker.run_marker(state["run_id"])))     # as a reap does
         head = self.git(self.repo, "rev-parse", state["branch"])
         with worktrees.removal_pass() as refused:
             self.remove(state, None)
