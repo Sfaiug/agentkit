@@ -53,7 +53,7 @@ class PausedIsASeatsWord(Sandbox):
                 word = self.word(state)
                 notify.transition("acme", seat={"name": "acme"})
                 seen.append((word, notify._card_read("acme")["episode"]))
-        self.assertEqual([word for word, _ in seen], ["needs you", "paused", "needs you"])
+        self.assertEqual([word for word, _ in seen], ["needs you", "needs you", "needs you"])
         self.assertEqual(len({episode for _, episode in seen}), 1)
 
 

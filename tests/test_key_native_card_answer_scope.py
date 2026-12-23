@@ -3,8 +3,9 @@
 A seat's questions recorded with `ak notify needs`, standing or kept back mid-turn, wait for
 the owner.  Claude Code's AskUserQuestion card hands its PostToolUse hook the owner's answers
 keyed by the card's own question words, the choices it showed beside them: a recorded question
-it names is answered, whether recorded with those choices or without, every other stands, and
-the turn's end shows it as `needs you` again until the owner answers it.  A card cancelled or
+it names is answered, whether recorded with those choices or without, every other stands --
+a standing one reading `needs you` at once, a kept one at the turn's end -- until the owner
+answers it.  A card cancelled or
 left empty, or showing other choices, answers nothing.  Black-box: the program `AK_BIN` names runs from outside through
 tests/fixtures/akbin.py, before seats of tests/fixtures/akseat.py whose hooks fire as their
 harness fires them (tests/fixtures/hookdrive.py).
@@ -123,7 +124,8 @@ class NativeCardAnswerScope(unittest.TestCase):
         self.standing(seat, ASKED[LAYOUT], ASKED[NAMING])
         self.answer(seat, card(LAYOUT, SCOPE, answers={LAYOUT: "Compact (Recommended)",
                                                        SCOPE: "Local (Recommended)"}))
-        self.assertEqual(settled(self.home, "acme", "working"), ("acme  working", "-"))
+        self.assertEqual(settled(self.home, "acme", "needs you", ASKED[NAMING]),
+                         ("acme  needs you", ASKED[NAMING]))
         self.naming_remains(seat)
 
     def test_a_card_answers_its_kept_question_and_leaves_the_other_kept(self):

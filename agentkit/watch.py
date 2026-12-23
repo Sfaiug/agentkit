@@ -3729,8 +3729,8 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
       harness, because any seat's next turn on it can be the one that fails;
     * a question on its screen is him even during a turn, and so is one it asked with `ak
       notify needs` that nothing has answered, from the end of the turn it asked in
-      (`keeps_back`) whenever no later turn runs; so is a move to another account that
-      failed, whatever its runs do;
+      (`keeps_back`), through any turn the owner did not open and paused or not; so is a move
+      to another account that failed, whatever its runs do;
     * the owner paused it (`paused`), whatever of it still runs out;
     * a run it launched is unfinished and resumes itself, so the seat is working;
     * a harness turn is in flight, so the seat is working (a turn past three hours says so
@@ -4477,37 +4477,6 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         return {"word": "needs you", "reason": clipped[1] or "waiting for you", "since": found.get("began"),
                 "question": True, **({"question_source": "clipped", "question_rule": notify.QUEUED_RULE,
                                       "question_ids": clipped[0]} if card else {})}
-    # A question its closing message left out is not the owner's yet: it goes back (`stop_nudge`)
-    if (not paused and not gone and harness and not waiting and _composer_open(harness, found)
-            and questions.unseen(name, harness, found)):
-        return {"word": "working", "reason": "repeating its question in the chat",
-                "since": found.get("began")}
-    # ... and so is a question it asked with `ak notify needs` that nothing has answered, once
-    # the turn it stood through has stopped: its runs going say nothing of it, but a turn a
-    # run's result opened works without him until it stops on the question again (2b).  A
-    # seat nobody is in names its number below, and a watcher's own alert about the seat
-    # waits for its prompt (rung 5).
-    if not gone and owner_question(last) and (
-            not harness or waiting or _composer_open(harness, found)):
-        source = ({"question_source": "chat", "question_ids": notify.notice_question_ids(last)}
-                  if card else {})
-        return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
-                "since": last.get("time"), "question": True, **source}
-    # ... and so is a move to another account that failed: no wait ends it by itself, so
-    # neither its runs nor its `ak wait` going says he was not needed.
-    if waiting and not waiting.get("until"):
-        return {"word": "needs you", "reason": waiting["reason"], "since": waiting["since"]}
-    # ... and so is a seat ak could not reopen over a run of its own still going: it tries once
-    # per death (`revive_seats`), so the run going says nothing moves the seat back but the owner.
-    # One the owner closed since is no failure: rung 4 has it.
-    if (gone and last and str(last.get("source") or "").startswith("revive:")
-            and not notify.resolved(last) and not seat_closed_by_owner(name)):
-        return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
-                "since": last.get("time")}
-    # The owner, 21 Dec 2026: "pause and play is good".  What only they can settle is above.
-    if paused and not gone:
-        return {"word": "paused", "reason": "nothing new starts until play", "since": None}
-    # What ak moves in the seat besides what it waits on, each read at its own rung below.
     def turn():
         """2b. a turn in flight, which only a seat somebody is still in has a screen to show"""
         if not harness or gone or waiting:
@@ -4525,6 +4494,41 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
                     and at - began > TURN_SECS)
             return {"word": "working", "since": began, "reason":
                     f"turn running {terminal_mod.format_age(at - began)}" if long else ""}
+
+    # A question its closing message left out is not the owner's yet: it goes back (`stop_nudge`)
+    if (not paused and not gone and harness and not waiting and _composer_open(harness, found)
+            and questions.unseen(name, harness, found)):
+        return {"word": "working", "reason": "repeating its question in the chat",
+                "since": found.get("began")}
+    # ... and so is a question it asked with `ak notify needs` that nothing has answered: it
+    # stays `needs you`, paused or not, through any turn the owner did not open and whatever
+    # its runs do, once a seat with no blocking Stop has shown it in the chat (`questions.shown`).
+    # A seat nobody is in names its number below, and a watcher's own alert about the seat
+    # waits for its prompt (rung 5).
+    if (not gone and owner_question(last)
+            and (not harness or waiting or _composer_open(harness, found)
+                 or questions.shown(name, harness, found, notify.questions(last)))):
+        source = ({"question_source": "chat", "question_ids": notify.notice_question_ids(last)}
+                  if card else {})
+        in_turn = bool(turn()) and found.get("hooked_event") not in marked_events(harness, "background")
+        return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
+                "since": last.get("time"), "question": True,
+                **({"in_turn": True} if in_turn else {}), **source}
+    # ... and so is a move to another account that failed: no wait ends it by itself, so
+    # neither its runs nor its `ak wait` going says he was not needed.
+    if waiting and not waiting.get("until"):
+        return {"word": "needs you", "reason": waiting["reason"], "since": waiting["since"]}
+    # ... and so is a seat ak could not reopen over a run of its own still going: it tries once
+    # per death (`revive_seats`), so the run going says nothing moves the seat back but the owner.
+    # One the owner closed since is no failure: rung 4 has it.
+    if (gone and last and str(last.get("source") or "").startswith("revive:")
+            and not notify.resolved(last) and not seat_closed_by_owner(name)):
+        return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
+                "since": last.get("time")}
+    # The owner, 21 Dec 2026: "pause and play is good".  What only they can settle is above.
+    if paused and not gone:
+        return {"word": "paused", "reason": "nothing new starts until play", "since": None}
+    # What ak moves in the seat besides what it waits on, each read at its own rung below.
 
     def done():
         """`done_unprompted`, which runs it could not read never prove"""
