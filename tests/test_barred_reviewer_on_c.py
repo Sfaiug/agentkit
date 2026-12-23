@@ -77,13 +77,14 @@ class BarredReviewerOnC(Sandbox):
         alone = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": []}
         for born, session in ((True, None), (False, None), (False, "fix-api")):
             def screen(selected):
-                config.save(self.cfg)
+                config.save(self.cfg, defaults=copy.deepcopy(alone))
                 config.save_session(self.cfg, "fix-api", "alpha", ["alpha"], {"reviewers": []})
                 return self._screen(selected, born, session, config.load())
             _, screens = run(screen(copy.deepcopy(alone)), DOWN + RIGHT * 2, ESC)
             row = at(screens[-1], "Beta Two")[1]
             spot = click(lit_col(screens[-1], row), row)
-            for key, mark in ((SPACE, "■"), (spot, "■"), (CONTINUE, "▒")):
+            # `w` is no key of `n`'s
+            for key, mark in ((SPACE, "■"), (spot, "■"), *(() if born else ((CONTINUE, "▒"),))):
                 with self.subTest(born=born, session=session, key=key):
                     selected = copy.deepcopy(alone)
                     _, screens = run(screen(selected), DOWN + RIGHT * 2 if key != spot else DOWN,

@@ -92,7 +92,7 @@ class ReviewerReadsNoBranchRules(unittest.TestCase):
                  "reviewers": ["beta-plain"]}
         marks = {"orchestrator": "beta-plain", "workers": ["beta-plain"], "reviewers": ["acme-reads"]}
         def picked():
-            return watch.parked_pick(self.cfg, self.providers, state, ["beta-plain"], time.time())
+            return watch.parked_pick(self.cfg, self.providers, ["beta-plain"], state, time.time())
         with patch.object(staffing, "resume_needs_executor", return_value=False), \
                 patch.object(staffing, "collect_usage", return_value=self.providers), \
                 patch.object(config, "selection", return_value=marks):
@@ -155,7 +155,8 @@ class ReviewerReadsNoBranchRules(unittest.TestCase):
                   "pr_writer": (True, "acme-reads", "high"), "own_pr_budget": (3, None),
                   "checkout_for": checkout, "origin_default": "main", "git": "a" * 40, "plan_context": "",
                   "make_worktree": (checkout, "ak/pr-7"),
-                  "own_pr_first_review": None, "unanswered_head": None}
+                  "own_pr_first_review": None, "unanswered_head": None,
+                  "rules_check": None, "review": "PASS", "settle_pr_round": None}
         with ExitStack() as stack:
             for name, value in values.items():
                 stack.enter_context(patch.object(run, name, return_value=value))
