@@ -102,8 +102,10 @@ at_prompt = "hooks"
 name = "UserPromptSubmit"
 state = "working"
 # what its hook prints as `hookSpecificOutput.additionalContext` reaches the model with the
-# prompt (Codex 0.160): a changed rulebook is carried there (`orch.rulebook_news`)
+# prompt (Codex 0.160): a changed rulebook is carried there (`orch.rulebook_news`).  0.179.0
+# cuts the middle out of one longer than `context_bytes` and names the file it saved it all to
 context = true
+context_bytes = 10000
 
 [[hooks.event]]
 name = "Stop"
