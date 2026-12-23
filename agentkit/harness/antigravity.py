@@ -326,6 +326,10 @@ def compacted(record, cwd, conversation):
             return None
 
 
+def compactions(conversation):
+    return len(steps(conversation, COMPACTION) or ())
+
+
 def calls(record, cwd, conversation, after=None):
     """agy 1.5.27 repeats each planner call in metadata 4 of its own tool step."""
     made = []
