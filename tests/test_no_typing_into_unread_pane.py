@@ -42,7 +42,7 @@ class UnreadPane(Seats):
     def tmux(self, *args, **kwargs):
         if args[0] == "list-buffers":
             return 0, ""      # no text ak's editor keeps
-        if args[-1] == "#{pane_id}\t#{pane_pid}":
+        if args[-1] in (orch.PANE_OPTION, "#{pane_id}", "#{pane_id}\t#{pane_pid}"):
             return 1, ""      # no pane named: keys go to the seat's current one
         self.assertEqual(args[args.index("-t") + 1], f"={self.seat['name']}:")
         if reads_cursor(args) or args[0] == "capture-pane":
