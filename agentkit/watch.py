@@ -5014,10 +5014,14 @@ def wait_over(cfg, log):
                 continue
             log(f"{name}: reopened to hear that {wait['over']}")
             if fresh:
+                # a line its earlier conversation was offered went with it: this one is offered its own
                 wait = {**wait, "over": wait["over"].removesuffix(FRESH_NOTE) + FRESH_NOTE}
-                wait_mark(name, wait, over=wait["over"])
+                if not wait_mark(name, wait, expected_typed=typed, over=wait["over"], typed=None):
+                    continue
+                typed = None
             time.sleep(INBOX_WARMUP)     # the TUI has to be listening before it is typed into
-            if not (session := orch.find(name)):
+            session = orch.find(name)
+            if not session or session.get("exited"):
                 continue
 
         def receipt(mark):
@@ -5026,8 +5030,8 @@ def wait_over(cfg, log):
             return wait_mark(name, wait, expected_typed=was, typed=mark)
 
         if type_at_prompt(session, wake_line(wait["over"]), log, cfg=cfg, typed=typed,
-                          receipt=receipt,
-                          stale=lambda held: not same_wait(seat_read(held).get("wait"), wait)):
+                          receipt=receipt, stale=lambda held: not same_wait(
+                              seat_read(held).get("wait"), wait)):
             if wait_mark(name, wait, told=time.time()):
                 log(f"{name}: told that {wait['over']}; its wait is over")
 

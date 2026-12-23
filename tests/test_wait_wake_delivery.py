@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from test_wait import ENDED, NOW, OTHER, PR, SEAT, THEIRS, Wait
-from agentkit import config, notify, orch, watch
+from agentkit import config, harness, notify, orch, watch
 
 
 class WakeDelivery(Wait):
@@ -88,6 +88,20 @@ class WakeDelivery(Wait):
             self.dies(watch.DEAD_WINDOW)
         self.assertEqual(self.reopens(), (1, [watch.wake_line(
             f"run {THEIRS} ended PASS, merged{watch.FRESH_NOTE}")]))
+
+    def test_a_line_only_the_lost_conversation_was_offered_is_offered_to_the_fresh_one(self):
+        self.reopens(config.Error("tmux exited"))
+        ended = watch.seat_read(SEAT)["wait"]
+        offered = {"harness": "codex", "conversation": "lost", "message_id": "message-1",
+                   "text": ENDED, "at": NOW - 10}
+        for back, told in (("resumed", 0), ("fresh", 1)):
+            with self.subTest(back=back), \
+                    patch.object(harness.Harness, "result_seen", return_value=False):
+                self.seats[SEAT]["exited"] = True
+                watch.seat_write(SEAT, wait={**ended, "typed": offered})
+                with patch.object(watch, "type_at_prompt", return_value=False):
+                    self.reopens(back)      # its prompt is not drawn yet
+                self.assertEqual(len(self.reopens()[1]), told)
 
     def test_the_seats_own_state_sends_its_one_card(self):
         self.reopens(config.Error("tmux exited"))
