@@ -3,7 +3,7 @@ types its lines into the running harness without running that adapter's `auth`, 
 would answer no; a move that restarts the seat or moves to another provider's model asks `auth`
 first, and refuses on its no, leaving the seat as it was.
 
-Black-box: `AK_BIN`, as the popup over a seat whose pane keeps each line typed into it, its
+Black-box: `AK_BIN`, as the menu over a seat whose pane keeps each line typed into it, its
 harnesses fakes; fails against `/bin/false`."""
 
 import json

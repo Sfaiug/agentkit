@@ -1,6 +1,6 @@
 """A seat moved to another harness's model finds, in `## Where its work stood in ak`, the
 project checkout it is filed under and, on each open run's line, that run's worktree and pull
-request URL (`pr`, else `review_pr`), as ak holds them at the move.  Black-box: `AK_BIN`'s popup
+request URL (`pr`, else `review_pr`), as ak holds them at the move.  Black-box: `AK_BIN`'s menu
 moves a seat from Claude to Grok as test_key_a_handover_holds_where_the_seat_s_work_stood.py
 moves one."""
 

@@ -72,10 +72,10 @@ class CWaitsForNoUsageProbe(unittest.TestCase):
         return self.usage_runs()
 
     def test_a_seat_s_c_draws_its_rows(self):
-        term = self.terminal("attach", "--overlay", AGENTKIT_SESSION=SEAT)
+        term = self.terminal()
         term.wait("esc leave")
         before = self.probed()
-        term.keys("c")
+        term.press(SEAT, "models")
         screen = term.wait(lambda screen: key_line(screen) == KEYS)
         self.assertTrue(any(line.lstrip("› ").startswith("Opus 5.5") for line in rows(screen)),
                         screen)

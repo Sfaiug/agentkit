@@ -6,7 +6,7 @@ page is back with the seat on the other model and nothing acted on by those keys
 shows `restarting`.
 
 The owner (24, 28 Nov 2026): every wait shows the header rule's light.  Black-box: the program
-`AK_BIN` names, as the popup over a seat on Opus 5.5 (tests/fixtures/akseat.py), in a person's
+`AK_BIN` names, as the menu over a seat on Opus 5.5 (tests/fixtures/akseat.py), in a person's
 true-colour terminal (tests/fixtures/akterm.py) with its motion clock held (`AK_MOTION_CLOCK`),
 its harnesses the fakes of tests/fixtures/fakeadapter.py.  The switch is held on the seat's
 record's lock, taken and let go once ak waits on it.  Judges the screen only at held moments

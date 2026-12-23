@@ -297,6 +297,14 @@ class Switch(Sandbox):
         self.assertEqual(menu.session_mark(self.cfg, "fix-api", selected, "opus", 0, {}), "")
         self.assertEqual(self.calls, [])
 
+    def test_a_seat_gone_while_the_next_login_is_asked_is_refused(self):
+        def asked(*_args):
+            config.session_path("fix-api").unlink()
+            return None, (True, "")
+        with patch.object(orch, "listed_login", side_effect=asked):
+            self.assertEqual(menu.session_mark(self.cfg, "fix-api", self.selected(), "astra", 0, {}),
+                             "session: fix-api has no saved models")
+
     def test_a_spent_model_takes_the_move(self):
         spent = {"openai": {"meters": [{"name": "weekly_all", "used": 100,
                                         "resets_at": time.time() + 86400,

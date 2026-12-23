@@ -4,7 +4,7 @@ Opus, its record holding no effort for Fable and nothing typed, and moved there 
 Fable's config effort is low is typed `/effort low`, never the effort Fable's entry held when
 the move failed.
 
-Black-box: `AK_BIN`, as the popup over a seat whose pane keeps each line typed into it, its
+Black-box: `AK_BIN`, as the menu over a seat whose pane keeps each line typed into it, its
 harness a fake (tests/fixtures/akpane.py), the file its live state is copied through a directory
 so no line owed to it can be written (as tests/test_key_tick_time_is_visible.py makes a seat's
 record unwritable); fails against `/bin/false`."""
@@ -58,7 +58,7 @@ class ARefusedMoveKeepsNoEffort(unittest.TestCase):
         akconfig.write(home, {"opus": {}, "fable": {"effort": "low"}}, workers=["opus"])
         term.keys("Escape")
         term.wait("esc leave")
-        term.keys("c")
+        term.press(SEAT, "models")
         term.wait(lambda screen: key_line(screen) == KEYS and "› Opus 5.5" in screen)
         term.keys("Down", "Space")
         term.wait("  × Switch")

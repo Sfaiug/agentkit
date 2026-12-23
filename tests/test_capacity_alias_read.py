@@ -174,10 +174,11 @@ class AliasRead(Sandbox):
                 if found and not raw:
                     self.assertEqual(plan.path("first").read_text(), "- [ ] Ship invoices\n")
 
-    def test_resolved_record_keeps_literal_spaced_names(self):
+    def test_only_a_typed_name_is_slugged(self):
         config.save_session(self.cfg, "fix-api", "opus", ["opus"])
         self.assertIsNone(config.resolved_record("fix api"))
-        self.assertEqual(config.followed_session("fix api")[0], "fix-api")
+        self.assertEqual(config.followed_session("fix api"), ("fix api", None))
+        self.assertEqual(config.typed_session("fix api"), "fix-api")
 
     def test_a_rename_back_between_pointer_reads_is_not_a_loop(self):
         record = config.resolved_record("old")

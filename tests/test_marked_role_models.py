@@ -143,6 +143,14 @@ class MarkedRoleModels(unittest.TestCase):
             self.assertEqual(config.marked_models(cfg, continued=False), {"bolt", "crux"})
             self.assertEqual(usage.marked_providers(cfg), {"p_bolt", "p_crux"})
             self.assertEqual(config.marked_models(cfg, continued=True), {"acme", "bolt", "crux"})
+            self.assertEqual(config.marked_models(cfg, records={}), {"bolt"})
+        pooled = make_cfg(defaults={
+            "orchestrator": "acme", "workers": ["bolt"],
+            "continue_with": {"workers": ["crux"]},
+            role_choices.FIELD: {"orchestrator": {"bolt": ["low"]}},
+        })
+        self.assertEqual(config.marked_models(pooled, continued=False, records={}), {"bolt"})
+        self.assertEqual(config.marked_models(pooled, continued=True, records={}), {"bolt", "crux"})
 
     def test_sparse_callers_and_malformed_raw_records_agree_with_usage(self):
         with patch.object(config, "session_records", return_value={}):

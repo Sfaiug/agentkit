@@ -760,13 +760,16 @@ def resume_models(cfg, providers, state, log=None, *, repo=None, workers=None, s
     draw = state.get("run_id")   # the tick and a resume's admission pick outside its thread
     bound, reviewers = config.role_groups(cfg, run_workers(cfg, state), state.get("reviewers"))
     workers = bound if bound is not None else workers
+    writer = state.get("own_orchestrator") if state.get("own_pr") else None
+    executor, reviewer = state.get("executor"), state.get("reviewer")
+    allowed = workers is None or executor in workers or executor == writer
     if record.review_off(state):
-        executor = state.get("executor")
-        if executor in skip or (executor and (usage.unready(cfg, executor, providers)
-                                               or usage.model_exhausted(cfg, executor, providers)[0])):
+        if (not allowed or executor in skip
+                or (executor and (usage.unready(cfg, executor, providers)
+                                  or usage.model_exhausted(cfg, executor, providers)[0]))):
             executor = None
-        group = ([*workers, executor] if workers is not None and state.get("own_pr")
-                 and executor == state.get("own_orchestrator") else workers)
+        group = ([*workers, executor] if workers is not None and executor
+                 and executor == writer else workers)
         return pick_models(cfg, providers, executor, False, log, resuming=True,
                            quiet=True, repo=repo, workers=group, draw=draw, skip=skip)
     # a resume that needs no executor keeps it, so the reviewer is picked beside its writers
@@ -781,15 +784,14 @@ def resume_models(cfg, providers, state, log=None, *, repo=None, workers=None, s
     # yet is picked again where nobody else can review, so a review all failed still resumes
     failed = (state.get("review_pending") or {}).get("failed")
     review_order = (ready_reviewers(failed) if failed else []) or ready_reviewers()
-    executor, reviewer = state.get("executor"), state.get("reviewer")
     if not needs:
         order = reviewer_order(cfg, review_writers(state), review_order)
         if order:
             return executor, reviewer if reviewer in order else order[0]
         raise turns.QuotaDry("no eligible reviewer; waiting for review")
-    # one the config no longer defines (`config.as_launched`) is none to keep, and is refused by
-    # that name below unless the run waits
-    kept = (known(cfg, executor) and executor not in skip
+    # one the config no longer defines (`config.as_launched`), or one rebound builders left out,
+    # is none to keep; a dropped one still in the builders is refused by name below unless waiting
+    kept = (allowed and known(cfg, executor) and executor not in skip
             and not usage.model_exhausted(cfg, executor, providers)[0]
             and not usage.unready(cfg, executor, providers))
 
@@ -798,7 +800,7 @@ def resume_models(cfg, providers, state, log=None, *, repo=None, workers=None, s
     if kept:
         if reviewer not in reviewer_order(cfg, executor, review_order):
             reviewer = None
-        group, writer = workers, state.get("own_orchestrator") if state.get("own_pr") else None
+        group = workers
         if workers is not None and executor == writer:
             # A seat's own PR is fixed by the model that wrote it (`run.review_pr`), which no
             # worker list holds: the pick takes it as one, and who may review stays as it was.
@@ -809,7 +811,7 @@ def resume_models(cfg, providers, state, log=None, *, repo=None, workers=None, s
     # model the run recorded, as its review reads it
     pair = best_pair(config.as_launched(cfg, state), order, review_order,
                      writers=head_writers(state))
-    if executor:
+    if executor and allowed:
         if executor not in skip:
             config.model(cfg, executor)
         if pair is None:

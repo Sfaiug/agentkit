@@ -34,8 +34,7 @@ class CountingCard(unittest.TestCase):
         self.addCleanup(self.home.close)
         Seat(self.home, NAME, screen="claude-working-pane.txt",
              record={"created": int(time.time()) - 900})
-        self.menu = Terminal(self.home, "attach", "--overlay", size=(100, 8),
-                             env={"AGENTKIT_SESSION": NAME})
+        self.menu = Terminal(self.home, size=(100, 8))
         self.menu.wait(NAME)
         held = self.home.path / ".agentkit" / "runs" / "20260101-0000-held"
         held.mkdir(parents=True)
@@ -59,7 +58,7 @@ class CountingCard(unittest.TestCase):
         return ANSI.sub("", said).count(QUESTION)
 
     def test_the_card_its_runs_still_counted_is_drawn_once(self):
-        self.menu.keys("x")
+        self.menu.press(NAME, "stop")
         screen = self.menu.wait(QUESTION)
         self.assertIn(COUNTING, screen)        # still counted
         time.sleep(WHOLE)

@@ -50,8 +50,8 @@ class SubscriptionActs(Sandbox):
 
     def test_enter_on_a_meter_on_c_opens_its_row_on_subscriptions(self):
         drawn = self.keyed(lambda: menu.config_matrix(self.cfg, None, "abc1234"),
-                           [*(act for number in range(1, len(self.rows) + 1)
-                              for act in [("enter", ("usage", number)), ("back", None)]),
+                           [*(act for whose in map(menu.subscription, menu.usage_rows(self.cfg))
+                              for act in [("enter", ("usage", whose)), ("back", None)]),
                             ("back", None)])
         # the row each page opened on, of the pages drawn
         self.assertEqual([re.split(r"\s{2,}", line[2:])[0] for lines in drawn
@@ -128,7 +128,7 @@ class SubscriptionActs(Sandbox):
         receipt.parent.mkdir()
         wait = {"state": "waiting_login", "waiting_for": "relay", "login_wait": {
             "provider": "openai", "account": "default", "after": time.time_ns()}}
-        number = self.rows.index("ChatGPT") + 1
+        whose = "openai", config.DEFAULT_ACCOUNT
 
         def keys():
             receipt.write_text(json.dumps(wait))
@@ -138,7 +138,7 @@ class SubscriptionActs(Sandbox):
             yield "back", None
 
         with patch.object(menu, "_adapter_verbs", return_value=menu._CANCELLED) as run:
-            frames = self.keyed(lambda: menu.config_subscriptions(self.cfg, None, number), keys())
+            frames = self.keyed(lambda: menu.config_subscriptions(self.cfg, None, whose), keys())
         self.assertEqual(["physical security key" in "\n".join(frame) for frame in frames],
                          [False, True, False])
         for frame in frames:

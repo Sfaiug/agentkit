@@ -105,7 +105,7 @@ def _start(checkout, started, names, tests):
     directory.mkdir(parents=True)
     (directory / "task.md").write_text(task.read_text())
     (directory / "log.txt").touch()
-    run.launch_for_seat(directory, {"workers": workers,
+    run.launch_for_seat(directory, {**defaults, "workers": workers,
                                     "reviewers": defaults.get("reviewers", workers)},
                         {"night": started, "repo": str(checkout)}, cfg, task_file=task,
                         pick_first=True)

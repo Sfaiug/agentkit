@@ -1,4 +1,4 @@
-"""Move acme from Muse to Claude mid-turn through the popup. Its handover keeps just the
+"""Move acme from Muse to Claude mid-turn through the menu. Its handover keeps just the
 calls Muse committed after the owner's steer, in session and batch order."""
 
 import json

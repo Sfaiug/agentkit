@@ -11,7 +11,7 @@ composer after it keeps the line owed with its mark, nothing of ak's left on it,
 tick to find its composer back delivers it; one whose seat is renamed meanwhile, the move's own
 passes deliver under its new name.
 
-Black-box: `AK_BIN`, as the popup over a seat and the menu (tests/fixtures/akterm.py) and as
+Black-box: `AK_BIN`, as the menu over a seat (tests/fixtures/akterm.py) and as
 `ak watch` ticks (tests/fixtures/akbin.py), the seat's pane tests/fixtures/akpane.py drawing what
 its harness shows after `/model <id>` until `1` arrives, then its empty composer.  Judged by what
 the pane took, the lines the seat's record owes it and the processes on the machine."""
@@ -61,7 +61,7 @@ class AMoveIsInWithoutATick(unittest.TestCase):
         return term
 
     def move_from_c(self, asks):
-        """`SEAT`, on Opus 5.5 and asking `asks`, moved to Fable 5.1 on its popup's `c`."""
+        """`SEAT`, on Opus 5.5 and asking `asks`, moved to Fable 5.1 on its models page."""
         akconfig.write(self.home, ["opus", "fable"], workers=["opus"])
         seat = Seat(self.home, SEAT, model="opus", asks=asks)
         term = models_page(self, self.home, SEAT, env={"NO_COLOR": "1", **OFFLINE})

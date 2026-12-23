@@ -10,7 +10,7 @@ the move waited on its record, leaves it on acme-three, its main acme-one.  A st
 acme-three, in place, picks no main: it keeps acme-one.  `a apply to current sessions` makes
 acme-three, [defaults]'s orchestrator, its main, moving it in place to that entry's effort.
 
-Black-box: `AK_BIN` as the popup over the seat (tests/fixtures/akterm.py), the seat as
+Black-box: `AK_BIN` as the menu over the seat (tests/fixtures/akterm.py), the seat as
 tests/fixtures/akseat.py stages it, its harnesses the fakes of tests/fixtures/fakeadapter.py.  A
 restart is held on the seat's record's lock, as tests/test_key_restart_says_restarting.py holds it.
 """

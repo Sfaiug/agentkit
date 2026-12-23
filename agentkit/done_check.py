@@ -516,7 +516,7 @@ def gaps(cfg, name, launch):
 def main(argv):
     if len(argv) != 1:
         raise config.Error("usage: ak orch check SEAT")
-    name, launch = config.followed_session(argv[0])
+    name, launch = config.followed_session(config.typed_session(argv[0]))
     started = time.monotonic()
     # a record ak cannot read leaves the seat unchecked, exit 2: an uncaught one would exit 1,
     # which says a gap
