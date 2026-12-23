@@ -187,7 +187,7 @@ def _parcel(cwd, default, known, files, parcel, turn=None):
 
 
 def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, files=None,
-          prepared=None, useful=None):
+          prepared=None, useful=None, trees=None):
     """(the suite sent to a helper that takes it, reason): an Away, or (None, why it runs here).
     `command` is what each of its pieces runs there (`piece`): one whose line is longer than one
     argument holds keeps the suite here; `files`, {variable: text}, go in the parcel, of any
@@ -197,9 +197,13 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     With `one`, a probe of a red stack's narrowing (land._probe), it holds only the CPUs its one
     piece gets, so the probes of its round started beside it find the rest (`places`).
     A running suite asks `useful(alias)` after probing, just before sending its tree.
-    `prepared` gets the seconds to send and prepare it, by the key all its pieces share."""
+    `prepared` gets the seconds to send and prepare it, by the key all its pieces share.
+    `trees`, {alias: Away}, are those a list's commands of one checkout and `files` share: the
+    tree one prepared on a machine serves the next there, each asking for room anew; the list
+    finishes them, those of a machine that had no room or role for a command too."""
+    work, trees = "turns" if turn else "tests", {} if trees is None else trees
     try:
-        aliases = _takers("turns" if turn else "tests")
+        aliases = _takers(work)
         caps = {alias: machines.max_runs(alias) for alias in aliases} if turn else {}
     except config.Error:  # a config.toml mid-edit fails no run's suite: it runs here
         aliases, caps = [], {}
@@ -218,13 +222,23 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     programs = {program for names in orch.agent_programs().values() for program in names
                 if config.harness_binary(program)}
     wide = 2 ** 64 - 1    # the shard, CPUs and MiB, unknown before the probe, at their widest
-    away = Away("", secrets.token_hex(6), repo, image, wide, wide, wide, wide,
-                "" if code else branch,
-                "" if named else default.removeprefix("origin/"), " ".join(sorted(programs)))
-    size = len(os.fsencode(piece(away, f"{wide}/{wide}", command)[-1]))
-    if size >= MAX_ARG_STRLEN:
-        return None, (f"a piece's line to the suite helper would take {size} bytes, more than "
-                      f"one argument holds ({MAX_ARG_STRLEN}, Linux's MAX_ARG_STRLEN)")
+    fresh = Away("", secrets.token_hex(6), repo, image, wide, wide, wide, wide,
+                 "" if code else branch,
+                 "" if named else default.removeprefix("origin/"), " ".join(sorted(programs)))
+
+    def too_long(tree):
+        """Why `tree`'s pieces cannot go, or ""."""
+        size = len(os.fsencode(piece(tree._replace(cpus=wide, memory_mb=wide), f"{wide}/{wide}",
+                                     command)[-1]))
+        return (f"a piece's line to the suite helper would take {size} bytes, more than one "
+                f"argument holds ({MAX_ARG_STRLEN}, Linux's MAX_ARG_STRLEN)"
+                if size >= MAX_ARG_STRLEN else "")
+    # A list's tree keeps the branches its parcel holds; one whose line cannot take this command
+    # gives way to a fresh one there that can.
+    longs = {tree: too_long(tree) for tree in {fresh, *map(trees.get, aliases)} if tree}
+    aliases = [alias for alias in aliases if not longs[fresh] or not longs[trees.get(alias, fresh)]]
+    if not aliases:
+        return None, longs[fresh]
     rooms = {alias: room(alias, piece_cpus, piece_mem_mb, _least(repo), bool(turn))
              for alias in aliases}
     handed = {name: (0o644, text.encode()) for name, text in (files or {}).items()}
@@ -238,36 +252,62 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
         if useful and not useful(alias):
             continue
         fit = rooms[alias][0]
-        away = away._replace(alias=alias, count=fit[0], cpus=fit[1], memory_mb=fit[2], most=fit[3])
-        began = time.monotonic()
-        sent, known = LOST, _known(alias, repo)
-        try:
-            while known is not None:
-                with tempfile.TemporaryFile() as parcel:
-                    _parcel(cwd, away.default, known, {**recipe, **handed}, parcel, turn)
-                    parcel.seek(0)
-                    # a new recipe's build fetches packages, a first suite sends the whole history
-                    holds = ([piece_cpus, *([caps[alias]] if caps.get(alias) else [])] if turn
-                             else [fit[1]] if one else [])
-                    sent = _remote(alias, "prepare", away.key, image, repo, *holds,
-                                   stdin=parcel, timeout=1800).returncode
-                # The copy went since `known` answered: the whole history, once.
-                known = [] if known and sent == LACKS else None
-        except (OSError, subprocess.SubprocessError):
-            sent = LOST
-        if not sent:
-            if prepared is not None:
-                prepared[away.key] = time.monotonic() - began
+        # A machine whose role went is sent nothing more, nor granted what it answers after;
+        # `sent` stays None while nothing was sent.
+        sent, kept = None, trees.get(alias)
+        if kept and longs[kept]:    # cannot take this command: a fresh one replaces it
+            kept = None
+        if kept and alias in _takers(work):
+            try:
+                sent = _remote(alias, "keep", kept.key, repo, timeout=30).returncode
+            except (OSError, subprocess.SubprocessError):
+                sent = LOST
+            if sent == BROKEN:    # it expired there: a fresh one replaces it
+                sent, kept = None, None
+        away = (kept or fresh)._replace(alias=alias, count=fit[0], cpus=fit[1], memory_mb=fit[2],
+                                        most=fit[3])
+        if why := longs[kept or fresh]:
+            rooms[alias] = None, why
+            continue
+        elapsed = 0.0
+        if not kept and alias in _takers(work):
+            began = time.monotonic()
+            sent, known = LOST, _known(alias, repo)
+            try:
+                while known is not None:
+                    with tempfile.TemporaryFile() as parcel:
+                        _parcel(cwd, away.default, known, {**recipe, **handed}, parcel, turn)
+                        parcel.seek(0)
+                        # a new recipe's build fetches packages, a first suite sends the whole history
+                        holds = ([piece_cpus, *([caps[alias]] if caps.get(alias) else [])] if turn
+                                 else [fit[1]] if one else [])
+                        sent = _remote(alias, "prepare", away.key, image, repo, *holds,
+                                       stdin=parcel, timeout=1800).returncode
+                    # The copy went since `known` answered: the whole history, once.
+                    known = [] if known and sent == LACKS else None
+            except (OSError, subprocess.SubprocessError):
+                sent = LOST
+            elapsed = time.monotonic() - began
+        if sent == 0 and not kept and alias in trees and alias in _takers(work):
+            finish(trees.pop(alias))
+        if sent == 0 and alias in _takers(work):
+            if prepared is not None and not kept:
+                prepared[away.key] = elapsed
+            trees[alias] = away
             log(f"suite on {alias}: {fit[0]} pieces, {fit[1]} CPUs and {fit[2]} MiB each")
             return away, ""
-        finish(away)
-        rooms[alias] = None, failure(sent)   # its room is gone
+        if not kept and sent is not None:
+            finish(away)
+        rooms[alias] = None, failure(sent) if sent else f"takes no {work}"   # its room is gone
     return None, " · ".join(f"helper {alias} {reason}" for alias, (_, reason) in rooms.items())
 
 
 def _takers(work):
-    """The machines that take `work`; config.Error where a config.toml is mid-edit."""
-    return [alias for alias in machines.helpers() if work in machines.work(alias)]
+    """The machines that take `work`, none while a config.toml is mid-edit."""
+    try:
+        return [alias for alias in machines.helpers() if work in machines.work(alias)]
+    except config.Error:
+        return []
 
 
 def places(piece_cpus, piece_mem_mb, cwd):

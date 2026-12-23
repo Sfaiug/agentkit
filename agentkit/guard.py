@@ -82,7 +82,7 @@ import sys
 import time
 
 from . import config
-from .warm import TMUX_OWNER   # its home there, as the warm client imports no agentkit
+from .warm import TMUX_OWNER   # its home there, as the looker's client imports no agentkit
 
 ENDS = ("kill-server", "kill-session", "kill-window", "kill-pane")
 TYPES = ("send-keys", "paste-buffer", "send-prefix", "pipe-pane")

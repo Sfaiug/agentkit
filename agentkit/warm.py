@@ -1,71 +1,53 @@
-"""`Ctrl-b m`'s menu, warm: its first frame drawn by a process that was up before the key.
+"""The menu's first frame, warm: a read of the seats made by a process that was up before it.
 
-A cold `ak attach --overlay` starts Python, imports the menu and reads every seat, run and plan
-before it draws: a second or more on a busy host.  `serve` is up with the imports done, one per
-HOME and checkout, and beside it a reader keeps the last read of the seats (`menu.rows`), read
-again within POLL of what a read reads changing (`live_sync.ChangeTracker`), at most DUTY of
-one core.  The popup's `client`, Python without its site or agentkit, hands the server the
-popup's terminal, directory, environment and words over a socket in STATE; the server forks a
-menu onto that terminal under a fork that waits for it and hands the client its code.  The menu
-draws the last read at once and reads again behind it, as a menu back from a seat does
-(`menu.Live.back`), where the popup's environment is the reader's in what a seat's is made of
-(`orch.seat_env`), or a read begun after, where what it reads moved since that one began
-(`_prime_fresh`).  A menu started from a shell asks the server for that last read over the same
-socket (`latest`), under the same checkout and environment rule and only for its own code, drawing
-it at once and reading again behind it too.  An open screen subscribes over that socket as well
+A cold menu reads every seat, run and plan before it draws: a second or more on a busy host.
+`serve` is up with the imports done, one per HOME and checkout, and beside it a reader keeps the
+last read of the seats (`menu.rows`), read again within POLL of what a read reads changing
+(`live_sync.ChangeTracker`), at most DUTY of one core.  A menu asks the server for that last read
+over a socket in STATE (`latest`), where its checkout, its code and what its environment makes a
+seat's of (`orch.seat_env`) are the server's, and draws it at once, reading again behind it as a
+menu back from a seat does (`menu.Live.back`).  An open screen subscribes over that socket as well
 (`subscribe`), under the same rule, and hears a byte at each new read, to ask `latest` for it rather
 than poll.  `stop_seat` stops a seat through that socket, under the same rule, in a fork with the
-imports done.  The menu leads a session of its own, which takes the terminal once the client lets it
-go (`_take_terminal`): what the menu runs, a login, opens /dev/tty and hears the terminal's
-signals, a resize, a hang-up, a Ctrl-C, as on a terminal of its own; the client forwards to the
-menu's process group whatever signal still reaches it.  The reader parses the runs before it
-forks the looker (`looker`), so both reuse the same parse of each unchanged run.json (`parsed`).
+imports done.  The reader parses the runs before it forks the looker (`looker`), so both reuse
+the same parse of each unchanged run.json (`parsed`).
 
-Anything amiss goes cold: with no server, or one silent for WAIT, the client runs `bin/ak`.  It,
-or a menu from a shell, then starts a server where an install is stamped -- only there can one
+Anything amiss goes cold: with no server, or one silent for WAIT, a menu reads for itself, and
+starts a server behind its first frame (`start`) where an install is stamped -- only there can one
 tell its code is old (`update.outdated`).  A server leaves once the install is newer than its
 code, starting the next, or once its socket is not its own or its checkout is gone: an update
 never serves old code, and a dead server costs one slow open, never a broken one.  It stays one
 thread, so each fork is a whole copy of it: the reads, whose feature switches run in threads of
 their own, are the reader's, a process apart.  And it stays in memory (`_resident`): a server idle
-for hours is what a busy host swaps out first, and a menu forked from it read it back page by
-page before its first frame, most of a second.  This file is the client too, run as a script, so
-nothing above `serve` imports agentkit.  To swap popups without exiting, a menu uses
-`claim_release`, `can_release`, `release_client`, `reattach`, `set_client`, `hand_popup` and `finish`.
+for hours is what a busy host swaps out first, and a fork of it read it back page by page before
+it answered, most of a second.  The looker's client imports this file by its bare name, so
+nothing it takes from here imports agentkit.
 """
 
 import os
 import sys
 import time
 
-WAIT = 1.0      # how long a client waits on the server before it goes cold
+WAIT = 1.0      # how long a menu waits on the server before it goes cold
 CHUNK = 1 << 20  # how much of its memory the server reads back at a time (`_resident`)
-# The owner, 13 Dec 2026, chose to keep this 50 ms four-stat check (plus the popup's instant
-# nudge pipe) and drop OS-level inotify/kqueue watching: ~0.1 ms per check, identical on Linux
-# and macOS, without ctypes/symlink-TOCTOU/kqueue complexity.
+# The owner, 13 Dec 2026, chose to keep this 50 ms four-stat check and drop OS-level
+# inotify/kqueue watching: ~0.1 ms per check, identical on Linux and macOS, without
+# ctypes/symlink-TOCTOU/kqueue complexity.
 POLL = 0.05     # how often the reader looks for news: four stats (`live_sync.ChangeTracker`)
 FULL_EVERY = 1.0   # ... and how often every file's: a change within a stamp's grain moves none
 LIST_EVERY = 5.0   # ... and the longest between reads: tmux's sessions move no file of ak's
 DUTY = 0.25     # the reader's share of one core at most: a read's CPU / DUTY before the next
 NICE = 10       # ... and it gives way to the rest of the host meanwhile
-FRESH_WAIT = 0.35   # how long a popup waits for a read begun after what it found moved
 MAX_SUBSCRIBERS = 64   # the most screens a server wakes (`subscribe`): the oldest goes for another
-# What the terminal signals the process in its session, the client, and the menu has to hear.
-FORWARDED = ("SIGWINCH", "SIGHUP", "SIGTERM", "SIGINT", "SIGQUIT", "SIGTSTP", "SIGCONT")
-_PRIMED = None  # in a forked menu: the reader's last read, for its first frame
-_RELEASE_FD = _CLIENT_CONN = None  # popup release pipe / current reattached client socket
-MARK = "AK_OWNER"   # what an `ak` command marks all it starts with (`owner`): the client's too
+MARK = "AK_OWNER"   # what an `ak` command marks all it starts with (`owner`): the menu's too
 TMUX_OWNER = "AK_TMUX_OWNER"   # the seat that tagged a side session (`guard`), no start of ak's
 READ = "AK_MENU_READ"   # the descriptor a menu starting itself again leaves its last read on
-COLD = "AK_WARM_COLD"   # set by `cold` so a popup fallen back from the server never waits again
-POPUP_SWAP_ENV, POPUP_REATTACH_ENV, RELEASE_ENV, CLIENT_FD_ENV = (
-    "AGENTKIT_POPUP_SWAP", "AGENTKIT_POPUP_REATTACH", "AK_POPUP_RELEASE_FD", "AK_POPUP_CLIENT_FD")
-_STRIP = (MARK, TMUX_OWNER, COLD, POPUP_SWAP_ENV, POPUP_REATTACH_ENV, RELEASE_ENV, CLIENT_FD_ENV)
+_STRIP = (MARK, TMUX_OWNER)
 
 
 def place(repo):
-    """STATE, spelled from $HOME as config spells it, since the client imports no config, and
-    the name checkout `repo`'s socket, lock and log share in it."""
+    """STATE, spelled from $HOME as config spells it, since the looker's client imports no config,
+    and the name checkout `repo`'s socket, lock and log share in it."""
     import zlib
     return (os.path.join(os.path.expanduser("~"), ".agentkit", "state"),
             "menu-%08x" % zlib.crc32(os.fsencode(repo)))
@@ -74,90 +56,6 @@ def place(repo):
 def hook_name(base):
     # A looker from an earlier install can still wake and unlink base + ".look".
     return base + "-hook.look"
-
-
-def _forward(pid):
-    import _signal
-    def forward(number, _frame):
-        try:
-            os.kill(-pid, number)   # the menu's group: it and what it runs
-        except OSError:
-            pass                 # it has ended: its code is on the way
-    for signame in FORWARDED:
-        _signal.signal(getattr(_signal, signame), forward)
-
-
-def _let_terminal_go():
-    """The terminal on 0 no longer this process's controlling terminal, nor its session's where
-    it leads that session, as a popup's command does (`orch.popup_command`): one a menu's own
-    session can take (`_take_terminal`).  A leader letting it go hangs up its foreground group,
-    itself alone here, which ignores that."""
-    import _signal
-    hup = _signal.signal(_signal.SIGHUP, _signal.SIG_IGN)
-    try:
-        import fcntl, termios
-        fcntl.ioctl(0, termios.TIOCNOTTY)
-    except (AttributeError, OSError):
-        pass                     # not its controlling terminal: none to let go
-    finally:
-        _signal.signal(_signal.SIGHUP, hup)
-
-
-def _take_terminal():
-    """The terminal on 0 the controlling terminal of the session this process leads, where no
-    other session holds it (`_let_terminal_go`)."""
-    try:
-        import fcntl, termios
-        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
-    except (AttributeError, OSError):
-        pass                     # held still, by the session of a shell the client runs
-                                 # under: it forwards the terminal's signals (`_forward`)
-
-
-def client(repo, argv, sock=None):
-    """The popup's command: `ak <argv>` from the warm server, else from `bin/ak` (`cold`)."""
-    import _socket
-    folder, target = os.path.split(sock) if sock is not None else place(repo)
-    target = target if sock is not None else target + ".sock"
-    here = conn = None
-    try:
-        here = os.open(".", getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY)))
-        if folder:
-            os.chdir(folder)         # the socket by its name: a sandbox's path is past 108 bytes
-        conn = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
-        conn.settimeout(WAIT)
-        conn.connect(target)
-        # NUL is in no argument and no variable
-        data = b"\0".join([os.fsencode(repo), b"%d" % len(argv), *map(os.fsencode, argv),
-                           *(key + b"=" + value for key, value in os.environb.items())])
-        data = len(data).to_bytes(4, "big") + data
-        fds = b"".join(fd.to_bytes(4, sys.byteorder) for fd in (0, 1, 2, here))   # C ints
-        sent = conn.sendmsg([data], [(_socket.SOL_SOCKET, _socket.SCM_RIGHTS, fds)])
-        conn.sendall(data[sent:])
-        ready = _exactly(conn, 5)
-        if ready[:1] != b"R":
-            raise OSError("refused")
-        pid = int.from_bytes(ready[1:], "big")
-        if pid <= 1 or pid >= 1 << 31 or pid == os.getpgrp():
-            raise OSError("bad pid")
-        _let_terminal_go()
-        _forward(pid)
-        conn.sendall(b"G")       # the terminal is the menu's from here: nothing goes cold after
-    except OSError:
-        if sock is not None:
-            os._exit(1)
-        if hasattr(conn, "close"):
-            conn.close()
-        if here is not None:
-            os.fchdir(here)
-            os.close(here)
-        cold(repo, argv, folder)
-    conn.settimeout(None)
-    try:
-        code = conn.recv(1)
-    except OSError:
-        code = b""
-    os._exit(code[0] if code else 1)   # none: the server went before its menu ended
 
 
 def _exactly(conn, size, deadline=None):
@@ -175,143 +73,23 @@ def _exactly(conn, size, deadline=None):
     return data
 
 
-def _wait_code(pid):
-    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
-    return (code if code >= 0 else 128 - code) & 0xFF
-
-
-def cold(repo, argv, state):
-    """`bin/ak <argv>` here, as the popup ran it before there was a server, and a server for the
-    next popup where an install is stamped, in a session of its own.  Never returns."""
-    if os.path.exists(os.path.join(state, "installed-at")):
-        _start(repo)
-    os.environ[COLD] = "1"   # the popup already waited on the server: no second wait in `latest`
-    cmd = [sys.executable, os.path.join(repo, "bin", "ak"), *argv]
-    if POPUP_SWAP_ENV not in os.environ:
-        _take_terminal()         # back, where `client` let it go to a server that then failed
-        os.execv(sys.executable, cmd)
-    _let_terminal_go()
-    import _signal
-    sigs = [getattr(_signal, name) for name in FORWARDED]
-    swap_r, swap_w = os.pipe()
-    old_mask = _signal.pthread_sigmask(_signal.SIG_BLOCK, sigs)
-    old_chld = _signal.signal(_signal.SIGCHLD, _signal.SIG_DFL)
-    pid = os.fork()
-    if pid == 0:
-        os.close(swap_r)
-        os.setsid()              # own session & pgrp so releasing this popup leaves the menu up
-        _take_terminal()
-        os.write(swap_w, b"R")
-        _signal.signal(_signal.SIGCHLD, old_chld)
-        _signal.pthread_sigmask(_signal.SIG_SETMASK, old_mask)
-        os.set_inheritable(swap_w, True)
-        os.environ[RELEASE_ENV] = str(swap_w)
-        os.execv(sys.executable, cmd)
-    os.close(swap_w)
-    ready = os.read(swap_r, 1)   # wait for setsid() before forwarding signals to -pid
-    _forward(pid)
-    _signal.pthread_sigmask(_signal.SIG_SETMASK, old_mask)
-    swap = os.read(swap_r, 1) if ready == b"R" else b""
-    os.close(swap_r)
-    os._exit(0 if swap == b"S" else _wait_code(pid))
-
-
 def _start(repo):
     """A server, unmarked: it outlives whatever `ak` started it.  Beside another it ends at once."""
+    import subprocess
     try:
-        os.posix_spawn(sys.executable,
-                       [sys.executable, os.path.join(repo, "agentkit", "warm.py"), "serve"],
-                       {key: value for key, value in os.environ.items() if key not in _STRIP},
-                       setsid=True,
-                       file_actions=[(os.POSIX_SPAWN_OPEN, fd, os.devnull, os.O_RDWR, 0)
-                                     for fd in (0, 1, 2)])
-    except (OSError, NotImplementedError):
+        subprocess.Popen([sys.executable, os.path.join(repo, "agentkit", "warm.py"), "serve"],
+                         env={key: value for key, value in os.environ.items() if key not in _STRIP},
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
         pass             # the menu opens all the same, and the next one starts one
 
 
-def _send_code(conn, code):
-    try:
-        try:
-            conn.sendall(bytes([(code if code >= 0 else 128 - code) & 0xFF]))
-        finally:
-            conn.close()
-    except OSError:
-        pass
-
-
-def claim_release():
-    """Claim `RELEASE_ENV` / `CLIENT_FD_ENV` from a swap popup or exec with O_CLOEXEC."""
-    global _RELEASE_FD, _CLIENT_CONN
-    try:
-        fd = int(os.environ.pop(RELEASE_ENV))
-        if fd >= 0:
-            os.set_inheritable(fd, False)
-            _RELEASE_FD = fd
-    except (KeyError, ValueError, OSError):
-        pass
-    try:
-        fd = int(os.environ.pop(CLIENT_FD_ENV))
-        if fd >= 0:
-            import socket
-            os.set_inheritable(fd, False)
-            _CLIENT_CONN = socket.socket(fileno=fd)
-    except (KeyError, ValueError, OSError):
-        pass
-
-
-def hand_popup():
-    """Env additions marking `_RELEASE_FD` and `_CLIENT_CONN` inheritable across `os.execve`."""
-    out = {}
-    for key, fd in ((RELEASE_ENV, _RELEASE_FD),
-                    (CLIENT_FD_ENV, _CLIENT_CONN.fileno() if _CLIENT_CONN is not None else -1)):
-        if fd is not None and fd >= 0:
-            try:
-                os.set_inheritable(fd, True)
-                out[key] = str(fd)
-            except OSError:
-                pass
-    return out
-
-
-def can_release():
-    """Whether this menu has a popup client to let go (`claim_release`, `set_client`)."""
-    return _RELEASE_FD is not None or _CLIENT_CONN is not None
-
-
-def set_client(conn):
-    """Record the current reattached popup client socket to close on swap or exit."""
-    global _CLIENT_CONN
-    _CLIENT_CONN = conn
-
-
-def finish(code):
-    """Send exit `code` to the current reattached popup client, if any, and close it."""
-    global _CLIENT_CONN
-    conn, _CLIENT_CONN = _CLIENT_CONN, None
-    if conn is not None:
-        _send_code(conn, code)
-
-
-def release_client():
-    """Release the current popup client with exit 0 while keeping this menu process alive."""
-    global _RELEASE_FD
-    finish(0)
-    fd, _RELEASE_FD = _RELEASE_FD, None
-    if fd is not None:
-        try:
-            try:
-                os.write(fd, b"S")
-            finally:
-                os.close(fd)
-        except OSError:
-            pass
-
-
-def primed():
-    """The reader's last read, once, in a menu the server forked; None in any other."""
-    global _PRIMED
-    taken, _PRIMED = _PRIMED, None
-    return taken
+def start():
+    """A server for the menus to come, by the live checkout alone and where an install is stamped."""
+    from . import config, notify, update
+    if notify.installed_at() and update.publishes():
+        _start(str(config.REPO))
 
 
 def cross(variable, data):
@@ -380,12 +158,13 @@ def serve(lock):
     import selectors
     import signal
     import socket
-    # the menu, and what `menu.main` and its fork (`_menu`) import on the way to its first frame
-    from . import config, macbridge, menu, notify, orch, record, terminal, update, watch  # noqa: F401
-    import math, pickle, pkgutil, runpy, struct  # noqa: E401, F401
+    # the menu, and what its reads and a seat's stop (`_stop`) import on their way
+    from . import config, menu, notify, orch, record, update, watch  # noqa: F401
+    import math
+    import struct
     config.load()                      # what it parses with, imported once here
-    for name in (config.SESSION_ENV, "TMUX", "TMUX_PANE", terminal.PAD_ENV, orch.MENU_ENV, *_STRIP):
-        os.environ.pop(name, None)     # the popup's that started it: no seat is the reader's
+    for name in (config.SESSION_ENV, "TMUX", "TMUX_PANE", orch.MENU_ENV, *_STRIP):
+        os.environ.pop(name, None)     # the menu's that started it: no seat is the reader's
     # each `ak` marks itself (`MARK`) and drops any seat's tag (`TMUX_OWNER`), so neither is the
     # reader's to match
     names = sorted(set(orch.seat_env("", "")) - {config.SESSION_ENV, MARK, TMUX_OWNER})
@@ -404,16 +183,12 @@ def serve(lock):
     except OSError:
         hook = None                    # hooks go cold, the menu still serves
     reads, written = os.pipe()
-    nudge_r, nudge_w = os.pipe()       # a popup's nudge (`_prime_fresh`), never one waited on
-    os.set_blocking(nudge_r, False)
-    os.set_blocking(nudge_w, False)
     server = os.getpid()               # before the fork: a reader orphaned at once would take 1
     reader = os.fork()
     if reader == 0:
         listener.close()
         os.close(lock)
         os.close(reads)
-        os.close(nudge_w)
         try:
             # share the parses, and their equal text, without taking SQLite across a fork
             with record.share_strings():
@@ -428,17 +203,15 @@ def serve(lock):
             looker_pid = os.fork()
             if looker_pid == 0:
                 os.close(written)
-                os.close(nudge_r)
                 from . import looker
                 looker.serve(hook, hook_ino, reader, server)
             hook.close()
-        _read(written, server, stamped=True, nudge=nudge_r, with_stamp=True, looker=looker_pid)
+        _read(written, server, stamped=True, looker=looker_pid)
     if hook is not None:
         hook.close()
     os.close(written)
-    os.close(nudge_r)
-    # Made after the reader's fork so only the server and its menus hold them. A menu hands
-    # the server each subscriber it lets in (`_menu`).
+    # Made after the reader's fork so only the server and its forks hold them. A fork hands
+    # the server each subscriber it lets in (`_answer`).
     sub_rx, sub_tx = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
     subscribers = []                   # oldest first
     watched = selectors.DefaultSelector()   # no FD_SETSIZE cap on its descriptors, as select has
@@ -450,8 +223,8 @@ def serve(lock):
         watched.unregister(subscriber)
         subscriber.close()
 
-    signal.signal(signal.SIGCHLD, signal.SIG_IGN)   # each menu's fork reaped as it ends
-    latest, read_at, latest_stamp, heard, moved = None, None, None, b"", False
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)   # each fork reaped as it ends
+    latest, read_at, heard, moved = None, None, b"", False
     while True:
         _resident()
         ready = {key.fileobj for key, _ in watched.select(menu.STIR)}
@@ -471,15 +244,11 @@ def serve(lock):
             while len(heard) >= 4 and len(heard) >= 4 + int.from_bytes(heard[:4], "big"):
                 end = 4 + int.from_bytes(heard[:4], "big")
                 body, heard = heard[4:end], heard[end:]
-                # when it began, what it began on, sized, and the read (`_read`): else no read
-                stamp, size = struct.unpack("!dI", body[:12]) if len(body) >= 12 else (math.nan, 0)
-                if not math.isfinite(stamp) or not 0 < size < len(body) - 12:
+                # when it began, and the read (`_read`): else no read
+                stamp = struct.unpack("!d", body[:8])[0] if len(body) > 8 else math.nan
+                if not math.isfinite(stamp):
                     continue
-                try:
-                    began_on = pickle.loads(body[12:12 + size])
-                except Exception:      # bytes that are no stamp can raise anything out of pickle
-                    continue
-                read_at, latest_stamp, latest = stamp, began_on, body[12 + size:]
+                read_at, latest = stamp, body[8:]
                 for subscriber in subscribers[:]:
                     try:
                         subscriber.send(b".")
@@ -514,12 +283,11 @@ def serve(lock):
                     each.close()       # each subscriber the server's alone to let go
                 os.close(lock)
                 os.close(reads)
-                _menu(conn, latest, names, own, sub_tx, read_at=read_at,
-                      latest_stamp=latest_stamp, nudge_w=nudge_w)
+                _answer(conn, latest, names, own, sub_tx, read_at=read_at)
             conn.close()
     try:
         if os.stat(sock).st_ino == ino:
-            os.unlink(sock)            # the next popup goes cold rather than wait on this one
+            os.unlink(sock)            # the next menu goes cold rather than wait on this one
     except OSError:
         pass
     listener.close()
@@ -532,7 +300,6 @@ def serve(lock):
     except OSError:
         pass                           # gone already
     os.close(lock)
-    os.close(nudge_w)
     # the new code's, but for an install stamped ahead of the clock: the next would be as stale
     # as this one, and start another
     if moved and notify.installed_at() <= time.time():
@@ -572,14 +339,12 @@ def _resident():
         os.close(mem)
 
 
-def _read(out, server=None, stamped=False, nudge=None, with_stamp=False, looker=None):
+def _read(out, server=None, stamped=False, looker=None):
     """The reader, forked from `server`: each read framed onto `out` as it lands, `stamped` with
-    when it began and `with_stamp` with what it began on (`live_sync.quick_stamp`), under a mark
-    of its own, as the server is unmarked, until the server or its pipe is gone.  A byte on
-    `nudge` wakes it to read at once, its share's wait aside (`_prime_fresh`).  Its child `looker`
-    is reaped once gone, alone: what a read runs is that read's to wait on."""
+    when it began, under a mark of its own, as the server is unmarked, until the server or its
+    pipe is gone.  Its child `looker` is reaped once gone, alone: what a read runs is that
+    read's to wait on."""
     import pickle
-    import selectors
     import struct
     from . import config, live_sync, menu, owner
     owner.mark("menu reader")
@@ -588,8 +353,7 @@ def _read(out, server=None, stamped=False, nudge=None, with_stamp=False, looker=
     tracker, kept = live_sync.ChangeTracker(), {}   # `kept`: each seat's row a read reuses
     dirty, due, last_read, last_full, seen = True, 0.0, 0.0, 0.0, None
     while os.getppid() == server:
-        urgent = nudge is not None and _drain_nudge(nudge)
-        if full := urgent or time.monotonic() - last_full >= FULL_EVERY:
+        if full := time.monotonic() - last_full >= FULL_EVERY:
             last_full = time.monotonic()
             if looker:
                 try:
@@ -603,15 +367,12 @@ def _read(out, server=None, stamped=False, nudge=None, with_stamp=False, looker=
                          entry["asked"] if menu.switches_due(entry) else None)
                         for key, entry in menu._SWITCHES.items()]
         now = time.monotonic()          # after the poll: a slow one's time counts toward both waits
-        dirty = dirty or urgent or moved or switches != seen or now - last_read >= LIST_EVERY
-        if dirty and (urgent or now >= due):
+        dirty = dirty or moved or switches != seen or now - last_read >= LIST_EVERY
+        if dirty and now >= due:
             began = sum(os.times()[:4])    # its CPU, its ended children's with it
             try:
                 # when the read begins: a stamp never later than what it sees
                 stamp = struct.pack("!d", time.monotonic()) if stamped else b""
-                if with_stamp:
-                    began_on = pickle.dumps(live_sync.quick_stamp())
-                    stamp += len(began_on).to_bytes(4, "big") + began_on
                 found, _, groups = menu.rows(config.load(), kept=kept)
                 frame = stamp + pickle.dumps([found, groups])
             except (config.Error, OSError, ValueError, TypeError, KeyError):
@@ -625,24 +386,8 @@ def _read(out, server=None, stamped=False, nudge=None, with_stamp=False, looker=
                     os._exit(0)             # the server's end is gone: nobody to read for
                 dirty, last_read, seen = False, now, switches
             due = time.monotonic() + (sum(os.times()[:4]) - began) / DUTY
-        if nudge is None:
-            time.sleep(POLL)
-            continue
-        try:        # no FD_SETSIZE cap on its descriptor, as select has
-            with selectors.DefaultSelector() as waits:
-                waits.register(nudge, selectors.EVENT_READ)
-                waits.select(POLL)
-        except (OSError, ValueError):
-            time.sleep(POLL)
+        time.sleep(POLL)
     os._exit(0)
-
-
-def _drain_nudge(nudge):
-    """Whether a popup nudged the reader since it last looked, the nudges waiting read."""
-    try:
-        return bool(os.read(nudge, 4096))
-    except OSError:
-        return False            # BlockingIOError: none
 
 
 def _environ(items):
@@ -655,46 +400,36 @@ def _same_env(environ, names, own):
             for name in names] == own
 
 
-def _menu(conn, latest, names, own, subs=None, read_at=None, latest_stamp=None, nudge_w=None):
-    """In a fork of the server: answer a shell menu's `read` with `latest`, and its
-    `read_stamped` with `read_at`, when that read began, before it, where this checkout and its
-    compared environment (`names`, `own`) match; hand a screen's `subscribe` to the server
-    on `subs` where they do and its code is this one's; stop a seat for `stop` where they do,
-    once its client says go (`_stop`); else run the popup's menu in a fork of
-    this one, on the client's terminal, its first frame `latest` under the same rule or fresher
-    (`_prime_fresh`), while this one waits and tells the client its code.  Never returns."""
+def _answer(conn, latest, names, own, subs=None, read_at=None):
+    """In a fork of the server: answer a menu's `read` with `latest`, and its `read_stamped` with
+    `read_at`, when that read began, before it, where this checkout and its compared environment
+    (`names`, `own`) match; hand a screen's `subscribe` to the server on `subs` where they do and
+    its code is this one's; stop a seat for `stop` where they do, once its client says go
+    (`_stop`).  Never returns."""
     import math
-    import runpy
     import signal
     import socket
     import struct
-    from . import config, menu as menu_mod
-    global _PRIMED, _RELEASE_FD
-    signal.signal(signal.SIGCHLD, signal.SIG_DFL)   # the menu waited on, and what it starts
+    from . import config, menu
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)   # what a stop starts is waited on
     try:
         conn.settimeout(WAIT)
-        head, fds, _, _ = socket.recv_fds(conn, 4, 4)   # the descriptors come with its first
-        head += _exactly(conn, 4 - len(head))            # byte, its length in its first four
-        fields = _exactly(conn, int.from_bytes(head, "big")).split(b"\0")
-        if len(fds) != 4 and nudge_w is not None:
-            os.close(nudge_w)       # only a popup's menu nudges the reader (`_prime_fresh`)
+        fields = _exactly(conn, int.from_bytes(_exactly(conn, 4), "big")).split(b"\0")
         if os.fsdecode(fields[0]) != str(config.REPO):
             raise OSError("not this checkout's")
-        if not fds and fields[1] in (b"read", b"read_stamped"):
+        if fields[1] in (b"read", b"read_stamped"):
             stamped = fields[1] == b"read_stamped"
             if (latest and (not stamped or read_at is not None and math.isfinite(read_at))
                     and _same_uid(conn) and _same_env(_environ(fields[2:]), names, own)):
                 stamp = struct.pack("!d", read_at) if stamped else b""
-                frame = os.fsencode(menu_mod.CODE) + b"\0" + stamp + latest
+                frame = os.fsencode(menu.CODE) + b"\0" + stamp + latest
                 conn.sendall(len(frame).to_bytes(4, "big") + frame)
-            os._exit(0)
-        if not fds and fields[1] == b"subscribe":
-            if (_same_uid(conn) and len(fields) >= 3 and os.fsdecode(fields[2]) == menu_mod.CODE
+        elif fields[1] == b"subscribe":
+            if (_same_uid(conn) and len(fields) >= 3 and os.fsdecode(fields[2]) == menu.CODE
                     and _same_env(_environ(fields[3:]), names, own)):
                 socket.send_fds(subs, [b"S"], [conn.fileno()])
-            os._exit(0)
-        if not fds and fields[1] == b"stop":
-            # a dry run prints what it would stop, which nobody behind the popup reads
+        elif fields[1] == b"stop":
+            # a dry run prints what it would stop, which nobody behind the menu reads
             if (_same_uid(conn) and len(fields) >= 4 and fields[2] and fields[3] == b"0"
                     and _same_env(_environ(fields[4:]), names, own)):
                 # where a cold stop runs (`menu.stop_behind`), a PATH's relative entries with it:
@@ -704,120 +439,9 @@ def _menu(conn, latest, names, own, subs=None, read_at=None, latest_stamp=None, 
                 conn.settimeout(None)   # its go or its end: one given up on as it said go is lost
                 if _exactly(conn, 1) == b"G":
                     _stop(conn, os.fsdecode(fields[2]), _environ(fields[4:]))
-            os._exit(0)
-        count = int(fields[1])
-        if len(fds) != 4:
-            raise OSError("not this checkout's")
-        go, went = os.pipe()
-        swap_r, swap_w = os.pipe()
-        menu = os.fork()
-        if menu:
-            os.close(go)
-            os.close(swap_w)
-            if os.read(swap_r, 1) != b"R":   # its own session, before the client signals it
-                raise OSError("no menu")
-            conn.sendall(b"R" + menu.to_bytes(4, "big"))
-            if _exactly(conn, 1) != b"G":
-                raise OSError("not taken")
-            os.write(went, b"G")
-            os.close(went)
     except (OSError, ValueError, IndexError):
-        os._exit(1)        # the client goes cold, and a menu not told to go ends unseen
-    if menu:
-        for fd in (*fds, nudge_w):
-            os.close(fd)   # the terminal is the menu's, and so is the reader's nudge
-        swap = os.read(swap_r, 1)
-        os.close(swap_r)
-        _send_code(conn, 0 if swap == b"S" else _wait_code(menu))
-        if swap == b"S":
-            os.waitpid(menu, 0)
-        os._exit(0)
-    os.setsid()            # a session of its own, to take the terminal (`_take_terminal`)
-    os.write(swap_w, b"R")
-    conn.close()
-    os.close(went)
-    os.close(swap_r)
-    if os.read(go, 1) != b"G":
-        os._exit(1)
-    os.close(go)
-    _RELEASE_FD = swap_w
-    for number, fd in enumerate(fds[:3]):
-        os.dup2(fd, number)
-    _take_terminal()
-    try:
-        os.fchdir(fds[3])
-    except OSError:
-        pass
-    for fd in fds:
-        os.close(fd)
-    environ = _environ(fields[2 + count:])
-    environ.pop(os.fsencode(RELEASE_ENV), None)
-    environ.pop(os.fsencode(CLIENT_FD_ENV), None)
-    os.environb.clear()
-    os.environb.update(environ)
-    sys.argv = [str(config.REPO / "bin" / "ak"), *map(os.fsdecode, fields[2:2 + count])]
-    if latest and _same_env(environ, names, own):
-        _PRIMED = _prime_fresh(latest, latest_stamp, nudge_w, menu_mod.CODE)
-    else:
-        os.close(nudge_w)
-    sys.stdout.reconfigure(line_buffering=True)   # a terminal's now, as a cold menu's is
-    try:
-        runpy.run_path(sys.argv[0], run_name="__main__")
-        code = 0
-    except SystemExit as exc:
-        code = 0 if exc.code is None else exc.code if isinstance(exc.code, int) else 1
-    except BaseException:
-        sys.excepthook(*sys.exc_info())
-        code = 1
-    try:
-        sys.stdout.flush()
-    except (OSError, ValueError):
-        pass               # the terminal went with the popup
-    finish(code)
-    os._exit(code)         # Python's teardown would go over all the server holds, for nothing
-
-
-def _prime_fresh(latest, latest_stamp, nudge_w, code):
-    """A popup menu's first frame once its client said go: `latest`, begun on `latest_stamp`,
-    where nothing it reads moved since (`live_sync.quick_stamp`); else the first read begun after
-    this saw that, the reader nudged on `nudge_w` for one, where it lands within FRESH_WAIT."""
-    import pickle
-    import selectors
-    from . import live_sync
-    try:
-        if latest_stamp is None or live_sync.quick_stamp() == latest_stamp:
-            return pickle.loads(latest)
-        deadline = time.monotonic() + FRESH_WAIT
-        sub = subscribe(code, wait=FRESH_WAIT)    # before the nudge: the read it makes wakes it
-        need_after = time.monotonic()             # a read begun later sees what moved
-        try:
-            os.write(nudge_w, b"!")
-        except OSError:
-            pass                # a full pipe holds a nudge already
-    finally:
-        os.close(nudge_w)
-    try:        # the clock read after each step that can block: none left, the wait is over
-        while (left := deadline - time.monotonic()) > 0:
-            got = latest_stamped(code, wait=left)
-            if time.monotonic() >= deadline:
-                break                   # landed too late to draw
-            if got is not None and got[1] >= need_after:
-                return got[0]
-            if sub is None:
-                break
-            with selectors.DefaultSelector() as waits:   # no FD_SETSIZE cap, as select has
-                waits.register(sub, selectors.EVENT_READ)
-                if (left := deadline - time.monotonic()) <= 0:
-                    break
-                woken = waits.select(left)
-            if woken and time.monotonic() < deadline and not sub.recv(4096):
-                break                   # let go: no wake will come
-    except (OSError, ValueError):
-        pass                    # a wait cut short: the last read it is
-    finally:
-        if sub is not None:
-            sub.close()
-    return pickle.loads(latest)
+        os._exit(1)        # the client goes cold
+    os._exit(0)
 
 
 def _stop(conn, name, environ):
@@ -827,7 +451,7 @@ def _stop(conn, name, environ):
     from . import config, menu, orch, owner
     conn.close()
     os.setsid()
-    # the popup's own seat, named, would make the stop of any other a seat's, refused
+    # a seat the menu was started in, named, would make the stop of any other a seat's, refused
     # (`config.owner_env`)
     for key in (*_STRIP, config.SESSION_ENV):
         environ.pop(os.fsencode(key), None)
@@ -917,7 +541,7 @@ def _ask(conn, *words, environ=os.environb, wait=None):
     _at(conn.connect, state, name + ".sock")
     if not _same_uid(conn):
         raise PermissionError("not this user's")
-    # NUL is in no variable, as in `client`
+    # NUL is in no variable
     data = b"\0".join([os.fsencode(repo), *words, *(os.fsencode(key) + b"=" + os.fsencode(value)
                                                     for key, value in environ.items())])
     if deadline is not None:
@@ -931,24 +555,15 @@ def _ask(conn, *words, environ=os.environb, wait=None):
 
 def latest(code, wait=None):
     """The warm server's last read, where this checkout, its compared environment, this user and
-    `code` match and the server answers within `_limit(wait)`; else None, and the live checkout
-    starts one."""
-    if os.environ.pop(COLD, None):
-        return None
+    `code` match and the server answers within `_limit(wait)`; else None."""
     got = _last(code, wait, b"read")
-    if got:
-        return got[0]
-    from . import config, notify, update
-    if notify.installed_at() and update.publishes():
-        _start(str(config.REPO))
-    return None
+    return got[0] if got else None
 
 
 def latest_stamped(code, wait=None):
     """`latest`'s (read, read_at): read_at when the server's reader began that read, on this
-    host's monotonic clock, for a menu to keep the newer of it and its own read; else None.  A
-    popup's fallback (`COLD`) stays, for the `latest` its menu asks first."""
-    return None if os.environ.get(COLD) else _last(code, wait, b"read_stamped")
+    host's monotonic clock, for a menu to keep the newer of it and its own read; else None."""
+    return _last(code, wait, b"read_stamped")
 
 
 def _last(code, wait, word):
@@ -989,7 +604,7 @@ def subscribe(code, wait=None):
     import socket
     limit = _limit(wait)
     # NUL would end the code the server compares and start the environment
-    if (not isinstance(code, str) or "\0" in code or os.environ.get(COLD)
+    if (not isinstance(code, str) or "\0" in code
             or (limit is not None and not (limit > 0))):
         return None
     conn, keep = None, False
@@ -1016,9 +631,9 @@ def stop_seat(name, dry_run=False, wait=None):
     import socket
     from . import config, owner
     limit = _limit(wait)
-    # a dry run prints what it would stop, which nobody behind the popup reads; NUL would end the
+    # a dry run prints what it would stop, which nobody behind the menu reads; NUL would end the
     # name the server stops and start the environment
-    if (dry_run or not isinstance(name, str) or not name or "\0" in name or os.environ.get(COLD)
+    if (dry_run or not isinstance(name, str) or not name or "\0" in name
             or (limit is not None and not (limit > 0))):
         return False
     went = False
@@ -1051,6 +666,3 @@ if __name__ == "__main__":
         sys.path[0] = REPO             # the package, not this directory's modules by bare names
         from agentkit import warm
         warm.serve(lock)
-    if sys.argv[1:] == ["reattach"]:
-        client(REPO, [], sock=os.environ.get(POPUP_REATTACH_ENV, ""))
-    client(REPO, sys.argv[1:])

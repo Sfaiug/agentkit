@@ -14,7 +14,8 @@ from unittest.mock import patch
 
 from fixtures.clock import Clock
 from fixtures.sandbox import REPO, Sandbox
-from agentkit import config, done_check, hand_in, menu, notify, orch, statusbar, watch, worker
+from agentkit import (config, done_check, hand_in, menu, notify, orch, questions, statusbar,
+                      turn_end, watch, worker)
 from agentkit.harness import claude
 
 SEAT = "acme-fix"
@@ -234,6 +235,22 @@ class SeatMove(Sandbox):
                                        watch.ACCOUNT_LINE])
         self.assertIsNone(watch.seat_read(SEAT).get("usage_wait"))
 
+    def test_moved_to_another_model_while_ak_asks_how_it_goes_on_it_goes_on(self):
+        stuck = f"{turn_end.STUCK} The parser still needs work."
+        notify.record(SEAT, "needs", stuck)
+        self.move("opus", effort="low")
+        self.assertEqual(questions.pending(SEAT), [stuck])      # the same model answers nothing
+        with patch.object(watch, "owe_line", side_effect=OSError("disk full")):
+            self.assertIn("disk full", self.move("fable"))
+        self.assertEqual(questions.pending(SEAT), [stuck])
+        self.assertEqual(self.move("fable"), "")
+        self.assertEqual((questions.pending(SEAT), self.owed()[-1]), ([], watch.CONTINUE_LINE))
+        notify.record(SEAT, "needs", stuck)
+        self.ended = True       # its harness gone, the move resumes its conversation
+        self.assertEqual(self.move("opus"), "")
+        self.assertEqual(questions.pending(SEAT), [])
+        self.assertEqual(watch.seat_read(SEAT)["midturn"]["line"], watch.MIDTURN_LINE)
+
     def test_a_move_in_place_that_cannot_end_its_usage_wait_is_not_made(self):
         # a wait left beside the move's lines is a turn account recovery would continue again
         wait = {"reason": "anthropic out of usage", "since": NOW - 60, "continue": True}
@@ -374,6 +391,11 @@ class SeatMove(Sandbox):
         self.assertIn(SEAT, note)
         self.assertNotIn("\n", note)
         self.assertEqual((self.respawned, self.record()), ([], before))
+
+    def test_a_question_over_its_field_refuses_the_move_and_says_to_answer_it(self):
+        self.pane = capture("claude-question-pane.txt")
+        self.assertEqual(self.move("astra"), f"{SEAT} stays on opus: answer its question first")
+        self.assertEqual(self.respawned, [])
 
     def test_a_redress_while_the_new_harness_comes_up_draws_the_new_model(self):
         self.ended = True

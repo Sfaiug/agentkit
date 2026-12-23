@@ -115,9 +115,9 @@ class AkMarksWhatItStarts(Sandbox):
         self.assertEqual(ran.stdout.split()[:1], ["unmarked"], ran.stderr)
 
     def test_the_warm_server_starts_unmarked(self):
-        with patch.object(warm.os, "posix_spawn") as spawn:
+        with patch("subprocess.Popen") as spawn:
             warm._start(str(REPO))
-        env = spawn.call_args.args[2]
+        env = spawn.call_args.kwargs["env"]
         self.assertIn("PATH", env)
         self.assertNotIn(owner.MARK, env)
 

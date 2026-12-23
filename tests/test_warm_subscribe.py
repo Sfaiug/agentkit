@@ -2,8 +2,8 @@
 `subscribe`): the server sends each subscriber b"." per frame, for it to ask `latest`.  Only this
 user, this checkout's compared environment and its own code (`menu.CODE`) subscribe; a subscriber
 gone is let go; past MAX_SUBSCRIBERS the oldest goes, and only for one that heard its b"S".  Each
-server here reads again every POLL and shares with the test the channel its menus' forks hand it
-subscribers on (`_menu`), so the test hands it what no client could on cue: an end already
+server here reads again every POLL and shares with the test the channel its forks hand it
+subscribers on (`_answer`), so the test hands it what no client could on cue: an end already
 closed, one that cannot take a byte more, or no socket at all: a pipe or a file, never written.
 """
 
@@ -78,7 +78,7 @@ class Subscribe(Sandbox):
         return tx
 
     def admit(self, tx):
-        """A subscriber handed the server as `_menu` hands one: the test's end, once it heard
+        """A subscriber handed the server as `_answer` hands one: the test's end, once it heard
         b"S"."""
         ours, theirs = socket.socketpair()
         socket.send_fds(tx, [b"S"], [theirs.fileno()])
@@ -123,7 +123,7 @@ class Subscribe(Sandbox):
         self.serve()
         with patch.object(warm.os, "geteuid", return_value=os.geteuid() + 1):
             self.assertIsNone(warm.subscribe(menu.CODE))
-        # a menu's fork as the server runs it, for a foreign peer, then for this user's
+        # a fork as the server runs it, for a foreign peer, then for this user's
         rx, tx = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         self.addCleanup(rx.close)
         self.addCleanup(tx.close)
@@ -136,7 +136,7 @@ class Subscribe(Sandbox):
             with patch.object(warm.os, "geteuid", return_value=uid), \
                     patch.object(warm.os, "_exit", side_effect=sys.exit), \
                     self.assertRaises(SystemExit):
-                warm._menu(theirs, None, [], [], tx)
+                warm._answer(theirs, None, [], [], tx)
         handed, fds, _, _ = socket.recv_fds(rx, 1, 1)   # this user's alone
         for fd in fds:
             os.close(fd)

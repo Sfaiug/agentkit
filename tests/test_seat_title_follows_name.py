@@ -70,7 +70,7 @@ class SeatTitle(Sandbox):
         elif args[0] == "display-message" and args[-1] == "#{pane_id}":
             return 0, "%7"
         elif args[0] == "send-keys":
-            self.assertEqual(args[2], f"={self.seat['name']}:")
+            self.assertEqual(args[2], "%7")
             if self.fail_send:
                 return 1, "fake send failure"
             if "-l" in args:
@@ -433,7 +433,7 @@ class SeatTitle(Sandbox):
         orch.rename("lagoon", "quay", log=self.logs.append)
         orch.rename("quay", "reed", log=self.logs.append)
         self.drop_enter = False
-        self.tmux("send-keys", "-t", "=reed:", "Enter")
+        self.tmux("send-keys", "-t", "%7", "Enter")
         self.tick()
         self.assertEqual(self.seat["name"], "reed")
         self.assertEqual(self.typed, ["/rename quay", "/rename reed"])
@@ -600,6 +600,50 @@ class SeatTitle(Sandbox):
         with redirect_stdout(io.StringIO()) as output:
             orch.cmd_rename(["lagoon", "quay"])
         self.assertIn("WARN could not type into the quay seat", output.getvalue())
+
+    def test_title_line_and_pending_enter_go_to_harness_pane_with_another_window_selected(self):
+        prompt, other_draft = self.fixture("prompt"), self.fixture("draft")
+        panes, targets = {"%7": prompt, "%8": other_draft}, []
+        self.drop_enter = True
+
+        def tmux(*args, **kwargs):
+            if args[0] == "rename-session":
+                self.seat = dict(self.seat, name=args[-1])
+                return 0, ""
+            if args[0] == "show-options" and args[-1] == orch.PANE_OPTION:
+                return 0, "%7"
+            if args[0] == "display-message" and args[-1] == "#{session_name}":
+                return 0, self.seat["name"]
+            if args[0] == "display-message" and args[-1] == "#{pane_id}":
+                return 0, "%8"
+            target = args[args.index("-t") + 1] if "-t" in args else ""
+            pane = target if target in panes else "%8"
+            if args[0] == "capture-pane":
+                return 0, panes[pane]
+            if args[0] == "send-keys":
+                targets.append((target, args[-1]))
+                if "-l" in args:
+                    self.typed.append(args[-1])
+                    panes[pane] = panes[pane].replace("❯\u00a0\n", self.composer(args[-1]))
+                elif args[-1] == "Enter" and not self.drop_enter:
+                    panes[pane] = panes[pane].replace(self.composer(self.typed[-1]), "❯\u00a0\n")
+                    self.title(self.typed[-1].removeprefix("/rename "))
+                return 0, ""
+            return 0, ""
+
+        with patch.object(orch, "tmux_out", side_effect=tmux):
+            # Rename while %8 is selected and holds a draft: /rename goes to %7; its Enter drops.
+            orch.rename("lagoon", "quay", log=self.logs.append)
+            self.assertEqual(self.typed, ["/rename quay"])
+            self.assertEqual(panes["%8"], other_draft)
+            # Next tick (health -> sync_title before health binds the seat) sends Enter to %7.
+            self.drop_enter = False
+            self.tick()
+        self.assertEqual([t for t, _ in targets], ["%7"] * len(targets))
+        self.assertEqual(targets[0], ("%7", "/rename quay"))
+        self.assertEqual(targets[-1], ("%7", "Enter"))
+        self.assertEqual(self.record()["session_title"], "quay")
+        self.assertEqual(panes["%8"], other_draft)
 
 
 if __name__ == "__main__":

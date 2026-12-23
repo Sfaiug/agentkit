@@ -92,8 +92,8 @@ class StopSeat(Sandbox):
 
     def test_a_stop_runs_as_a_cold_one_would_in_a_fork_of_the_server(self):
         self.serve()
-        # in the popup over seat `popup-seat`, under `ak attach`'s mark
-        with patch.dict(os.environ, {config.SESSION_ENV: "popup-seat",
+        # in a menu started inside seat `docs-seat`, under `ak attach`'s mark
+        with patch.dict(os.environ, {config.SESSION_ENV: "docs-seat",
                                      warm.MARK: "1 2 3 4 ak attach"}):
             environ = owner.unmarked(config.owner_env())
             self.assertTrue(warm.stop_seat("fix-api"))
@@ -148,14 +148,14 @@ class StopSeat(Sandbox):
 
     def test_the_server_strips_any_seat_a_caller_sends(self):
         self.serve()
-        with patch.dict(os.environ, {config.SESSION_ENV: "popup-seat",
-                                     warm.TMUX_OWNER: "popup-seat", warm.COLD: "1"}), \
+        with patch.dict(os.environ, {config.SESSION_ENV: "docs-seat",
+                                     warm.TMUX_OWNER: "docs-seat"}), \
                 socket.socket(socket.AF_UNIX) as conn:
             warm._ask(conn, b"stop", b"fix-api", b"0")     # this environment, whole
             self.assertEqual(conn.recv(1), b"R")
             conn.sendall(b"G")
         [stop] = self.stops(1)
-        for name in (config.SESSION_ENV, warm.TMUX_OWNER, warm.COLD):
+        for name in (config.SESSION_ENV, warm.TMUX_OWNER):
             self.assertNotIn(name, stop["env"])
 
     def test_a_foreign_peer_is_never_ready(self):
@@ -168,7 +168,7 @@ class StopSeat(Sandbox):
             with patch.object(warm.os, "geteuid", return_value=uid), \
                     patch.object(warm.os, "_exit", side_effect=sys.exit), \
                     self.assertRaises(SystemExit):
-                warm._menu(theirs, None, [], [])
+                warm._answer(theirs, None, [], [])
             theirs.close()
             self.assertEqual(ours.recv(1), ready)
 

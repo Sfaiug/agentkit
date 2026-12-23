@@ -77,6 +77,10 @@ class V5s(Sandbox):
     def live(self):
         return self.exited(exited=False)
 
+    def word(self):
+        found = watch.session_state(SEAT, session=self.rows[0])
+        return found["word"], found["reason"]
+
     def old_needs(self, verdict="PASS", name="run-1"):
         return (f"Its orchestrator session {SEAT} is gone. Run finished: {verdict}. "
                 f"Press n in the menu, then say: continue Finished {name}.")
@@ -179,36 +183,56 @@ class V5s(Sandbox):
         self.going("run-2", state="queued")
         self.rows = [self.exited()]
         self.back = config.Error("no session 'seat' to reopen and no record of one")
+        paged = self.stack.enter_context(patch.object(notify, "transition"))
         watch.revive_seats(self.cfg, self.logs.append)
         self.assertEqual(self.reopened, [(SEAT, True)])
-        self.assertEqual(self.owed, [])
-        self.assertEqual(len(self.cards), 1)
-        kind, text, extra = self.cards[0]
-        self.assertEqual((kind, text), ("needs", (
+        self.assertEqual((self.owed, self.cards), ([], []))
+        needs = ("needs you", (
             f"Its orchestrator session {SEAT} is gone while run run-2 (Going) is still going. "
             "agentkit tried to reopen the seat and could not: no session 'seat' to reopen and "
-            "no record of one. Press its number in the menu, then say: continue Going.")))
-        self.assertEqual(extra["session"], SEAT)
-        self.assertTrue(extra["event_id"].startswith(f"revive:{SEAT}:run-2:"))
+            "no record of one. Press its number in the menu, then say: continue Going."))
+        self.assertEqual(self.word(), needs)
+        # said with a question of its own standing too, and never beside it as one
+        notify.record(SEAT, "needs", "Ship the beta?", source=None, watcher=False)
+        self.assertEqual(self.word(), needs)
         # once: the marker stands until the seat is seen live
         watch.revive_seats(self.cfg, self.logs.append)
-        self.assertEqual((len(self.reopened), len(self.cards)), (1, 1))
+        self.assertEqual((len(self.reopened), self.word(), paged.call_count), (1, needs, 1))
+        self.assertEqual(notify.last(SEAT)["text"], "Ship the beta?")
+        # over as the seat is seen live, or as the run it was about has ended
+        config.notify_path(SEAT).unlink()
+        run_dir = config.RUNS / "run-2"
+        for rows, state in ([self.live()], "queued"), ([self.exited()], "fail"):
+            self.rows = rows
+            run_record.save_state(run_dir, {**run_record.read_state(run_dir), "state": state})
+            watch.seat_write(SEAT, reopened_at=[1],
+                             unopened={"text": "could not", "at": 1, "run": True})
+            watch.revive_seats(self.cfg, self.logs.append)
+            self.assertIsNone(watch.seat_read(SEAT).get("unopened"))
 
     def test_v5s_a_seat_that_died_holding_work_is_read_once_and_the_owner_told_what_it_held(self):
         # its harness, asked what still runs, answers once: a second ask finds the work gone
-        answers = iter((["shell"], []))
+        answers = iter([["shell"]])
         plugin = orch.harness_plugin("fable")
         self.stack.enter_context(patch.object(type(plugin), "holds",
-                                              lambda _self, _record: next(answers)))
+                                              lambda _self, _record: next(answers, [])))
         watch.seat_write(SEAT, holds=["shell"])
         self.rows = [self.exited()]
         self.back = config.Error("no session 'seat' to reopen and no record of one")
+        self.stack.enter_context(patch.object(notify, "transition"))
         watch.revive_seats(self.cfg, self.logs.append)
         self.assertEqual(self.reopened, [(SEAT, True)])
-        self.assertEqual([text for _kind, text, _kw in self.cards], [
+        needs = ("needs you", (
             f"Its orchestrator session {SEAT} is gone while it held background work. agentkit "
             "tried to reopen the seat and could not: no session 'seat' to reopen and no record "
-            "of one. Press its number in the menu, then say: continue."])
+            "of one. Press its number in the menu, then say: continue."))
+        self.assertEqual(self.word(), needs)
+        # its work gone by the next tick, which nobody was told: it stands until the seat is back
+        watch.revive_seats(self.cfg, self.logs.append)
+        self.assertEqual(self.word(), needs)
+        self.rows = [self.live()]
+        watch.revive_seats(self.cfg, self.logs.append)
+        self.assertIsNone(watch.seat_read(SEAT).get("unopened"))
 
     def test_v5s_a_seat_that_could_not_be_reopened_pages_the_owner_while_its_run_goes_on(self):
         # its run going would read `working`, but ak reopens once per death: only the owner

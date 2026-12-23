@@ -15,7 +15,7 @@ effort = "low"
 # line; a worker turn's box knows the account's name)
 unswitched = ["${GROK_HOME:-~/.grok}/AGENTS.md", "~/.grok-$AGENTKIT_ACCOUNT/AGENTS.md"]
 # nor for these of the checkout's, which `grok inspect` lists in a trusted folder (1.0.116; of
-# .grok, rules/*.md), so it never reviews
+# .grok, rules/*.md), so a reviewer gets them as the base has them
 workspace = ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".grok"]
 
 [launch]

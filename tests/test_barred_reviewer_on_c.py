@@ -1,4 +1,6 @@
-"""Barred review cells draw dim `—` (ASCII `-`) and are skipped on `c` and `Tab` on `n`, unless legacy-marked. Offline."""
+"""A review cell is marked on `c` and `Tab` on `n` whatever its harness says it loads of a checkout.
+Where the manifest's `workspace` entry is malformed it draws dim `—` (ASCII `-`) and is skipped,
+unless legacy-marked. Offline."""
 
 import copy
 from pathlib import Path
@@ -9,7 +11,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
-from agentkit import config, menu, orch, terminal, watch
+from agentkit import config, menu, staffing, terminal, usage, watch
 from fixtures.sandbox import Sandbox
 from test_hover import DOWN, ESC, RIGHT, at, highlighted, marked, move, run, texts
 
@@ -35,7 +37,7 @@ class BarredReviewerOnC(Sandbox):
         super().setUp()
         self.manifests = {
             "anvil": {"name": "Anvil Studio", "instructions": {}},
-            "beacon": {"name": "Beacon CLI", "instructions": {"workspace": ["AGENTS.md"]}},
+            "beacon": {"name": "Beacon CLI", "instructions": {"workspace": "AGENTS.md"}},
             "cobalt": {"name": "Cobalt Runner", "instructions": {}},
         }
         self.cfg = {
@@ -69,6 +71,26 @@ class BarredReviewerOnC(Sandbox):
             born_row = {"cfg": cfg, "selected": selected, "providers": {}}
             return lambda: menu.born_models(born_row, None)
         return lambda: menu.config_matrix(cfg, None, "test", session, selected, {})
+
+    def test_a_harness_naming_what_it_loads_is_marked_and_drawn(self):
+        self.manifests["beacon"]["instructions"] = {"workspace": ["AGENTS.md"]}
+        for born, session in ((True, None), (False, None), (False, "fix-api")):
+            def marked_by(*keys):
+                selected = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": []}
+                config.save(self.cfg, defaults=copy.deepcopy(selected))
+                config.save_session(self.cfg, "fix-api", "alpha", ["alpha"], {"reviewers": []})
+                _, screens = run(self._screen(selected, born, session, config.load()), *keys, ESC)
+                return screens[-1], (selected if born else config.load_session(self.cfg, session)
+                                     if session else config.load()["defaults"])["reviewers"]
+            grid, _ = marked_by(DOWN + RIGHT * 2)
+            row = at(grid, "Beta Two")[1]
+            for keys in ((DOWN + RIGHT * 2, SPACE), (DOWN, click(lit_col(grid, row), row))):
+                with self.subTest(born=born, session=session, keys=keys):
+                    grid, reviewers = marked_by(*keys)
+                    self.assertIn("■", texts(grid)[row - 1].split()[-3:])
+                    self.assertEqual(staffing.pick_models(
+                        self.cfg, usage.Readings({}), None, None, lambda _: None,
+                        workers=["alpha"], reviewers=reviewers), ("alpha", "beta"))
 
     def test_unmarked_barred_reviewer_renders_dim_dash_on_c_and_n_normal_and_40col_folded(self):
         selected = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["alpha"],
@@ -138,18 +160,13 @@ class BarredReviewerOnC(Sandbox):
                         _, places = menu.config_body(self.cfg, selected=selected,
                                                      rows=() if born else menu.CONFIG_ROWS)
                     builds_span = column_bounds(places, "beta")[1]
-                    # On alpha (col 0,3,1,4,2,5): 4 RIGHTs reach reviews (col 2); DOWN onto beta.
-                    _, down_screens = run(self._screen(copy.deepcopy(selected), born),
-                                          RIGHT * 4, DOWN, ESC)
-                    beta_row = at(down_screens[-1], "Beta Two")[1]
-                    self.assertIn("Beta Two", highlighted(down_screens[-1])[0])
-                    self.assertTrue(builds_span[0] <= lit_col(down_screens[-1], beta_row) <= builds_span[1])
-                    # From gamma (col 0,1,2): 2 RIGHTs reach reviews (col 2); UP onto beta.
-                    _, up_screens = run(self._screen(copy.deepcopy(selected), born),
-                                        DOWN * 2 + RIGHT * 2, UP, ESC)
-                    beta_row = at(up_screens[-1], "Beta Two")[1]
-                    self.assertIn("Beta Two", highlighted(up_screens[-1])[0])
-                    self.assertTrue(builds_span[0] <= lit_col(up_screens[-1], beta_row) <= builds_span[1])
+                    # Reviews (col 2) is 4 RIGHTs along alpha (0,3,1,4,2,5) and 2 along gamma (0,1,2).
+                    for reviews, onto_beta in ((RIGHT * 4, DOWN), (DOWN * 2 + RIGHT * 2, UP)):
+                        _, screens = run(self._screen(copy.deepcopy(selected), born),
+                                         reviews, onto_beta, ESC)
+                        beta_row = at(screens[-1], "Beta Two")[1]
+                        self.assertIn("Beta Two", highlighted(screens[-1])[0])
+                        self.assertTrue(builds_span[0] <= lit_col(screens[-1], beta_row) <= builds_span[1])
 
     def test_legacy_barred_reviewer_in_main_or_continue_with_clears_to_dash(self):
         cases = (
@@ -174,30 +191,6 @@ class BarredReviewerOnC(Sandbox):
                 self.assertEqual(marked(screens[-2], "lit"), {beta_row: "□"})
                 self.assertEqual(lit_col(screens[-1], beta_row), lit_col(screens[-2], beta_row))
                 self.assertTrue(cleared(config.load_session(self.cfg, "fix-api")))
-
-    def test_malformed_manifest_draws_dash_without_crashing(self):
-        selected = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["alpha"]}
-        for bad in ({"workspace": True}, {"workspace": [True]}, {"workspace": [""]}, True):
-            self.manifests["beacon"] = {"name": "Beacon CLI", "instructions": bad}
-            for utf8, glyph in ((True, "—"), (False, "-")):
-                with self.subTest(bad=bad, utf8=utf8), patch.object(terminal, "utf8", return_value=utf8), \
-                        patch.object(terminal, "layout_width", return_value=80):
-                    self.assertEqual(menu.config_columns(self.cfg, selected, "beta"), (0, 1))
-                    lines, places = menu.config_body(self.cfg, selected=selected)
-                    beta_line = next(n for n, (row, _) in places.items() if row == ("model", "beta"))
-                    self.assertEqual(terminal.plain(lines[beta_line], True).split()[-1], glyph)
-                    self.assertNotIn(2, column_bounds(places, "beta"))
-                    self.assertIn(2, column_bounds(places, "alpha"))
-            # A mark made on a frame drawn before the manifest changed is refused as the draw is:
-            # Space on c and n (role_mark) and `w` alike, nothing saved and nothing raised.
-            with self.subTest(bad=bad, mark=True):
-                saved = config.load()["defaults"]
-                self.assertTrue(menu.continue_mark(self.cfg, None, selected, "beta", 2, {}))
-                self.assertEqual(orch.role_mark(self.cfg, selected, "beta", 2, {})[0], selected)
-                self.assertEqual(config.load()["defaults"], saved)
-        _, screens = run(self._screen(copy.deepcopy(selected), born=True), ESC)
-        beta_row = at(screens[0], "Beta Two")[1]
-        self.assertEqual(texts(screens[0])[beta_row - 1].split()[-1], "—")
 
     def test_a_manifest_that_will_not_parse_draws_dash_and_every_name(self):
         adapters = config.STATE / "adapters"
@@ -225,7 +218,7 @@ class BarredReviewerOnC(Sandbox):
         seen, hold = [], menu.held_over
         def flip_mid_frame(*args):
             if len(seen) == 1:
-                self.manifests["beacon"] = {"name": "Beacon CLI", "instructions": {"workspace": ["AGENTS.md"]}}
+                self.manifests["beacon"] = {"name": "Beacon CLI", "instructions": {"workspace": "AGENTS.md"}}
             return hold(*args)
         def fake_key(_title, lines, places, _rows, here, top, *_a, keyed, **_kw):
             beta = ("model", "beta")

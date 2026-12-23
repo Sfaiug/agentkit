@@ -1205,7 +1205,12 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
                 elif masked is None:
                     hidden = [name for name in rules if os.path.lexists(Path(cwd, name))]
                     if hidden:
-                        text = (f"ak hides {', '.join(hidden)} in this workspace from you: your "
+                        # The box hides what a link leads to as well, so that is named too.
+                        root = Path(os.path.realpath(cwd))
+                        led = [real for name in hidden if (
+                            real := Path(os.path.realpath(root / name))) != root / name]
+                        said = ", ".join(dict.fromkeys(map(str, [*hidden, *led])))
+                        text = (f"ak hides {said} in this workspace from you: your "
                                 f"harness would load them as your own instructions.\n\n{text}")
                 result = worker.turn(cfg, name, text, cwd, target, role, session, env=named,
                                      limit=limit, log=log, places=places, where=where,

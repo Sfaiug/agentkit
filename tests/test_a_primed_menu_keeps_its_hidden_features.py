@@ -26,7 +26,7 @@ class Handed(Sandbox):
         self.stack.enter_context(patch.dict(menu._HANDED, clear=True))
         # a list not yet answered
         self.stack.enter_context(patch.object(menu, "_list_switches", lambda *_: None))
-        with patch.object(warm, "_PRIMED", read):
+        with patch.object(warm, "latest", return_value=read):
             live.watch([])
 
     def test_the_first_frames_feature_rows_stay_until_this_menus_list_answers(self):

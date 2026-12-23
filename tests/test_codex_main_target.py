@@ -68,22 +68,19 @@ class MainTarget(FreshStart):
         self.assertIsNone(target("acme", "main"))
         self.assertIsNotNone(target("moved", "main"))
 
-    def test_only_first_startup(self):
+    def test_a_fresh_launch_needs_its_own_first_start(self):
         for thread in ("side", None, "", "-x"):
             self.assertIsNone(target("acme", thread))
         launch = json.loads(self.receipt.read_text())
-        for fields in ({"expected": "main"}, {"ambiguous": True}, {"launch": "0" * 32},
-                       {"socket": "/other"}, {"event": None},
+        for fields in ({"expected": "side"}, {"ambiguous": True}, {"launch": "0" * 32},
+                       {"socket": "/other"}, {"event": None}, {"event_launch": "0" * 32},
                        *({"event": self.event | change} for change in (
-                           {"source": "resume"}, {"cwd": "/other"}, {"session_id": "other"},
+                           {"cwd": "/other"}, {"session_id": "other"},
                            {"hook_event_name": "UserPromptSubmit"}))):
             self.receipt.write_text(json.dumps(launch | fields))
             self.assertIsNone(target("acme", "main"), fields)
-        self.receipt.write_text(json.dumps({k: v for k, v in launch.items() if k != "expected"}))
-        self.assertIsNone(target("acme", "main"))
         self.receipt.write_text(json.dumps(launch))
-        for fields in ({"conversation": "other"}, {"conversation": "main", "id_source": "other"},
-                       {"id_source": codex.SOURCE, "transcript": str(self.path)}, {"transcript": []}):
+        for fields in ({"conversation": "other"}, {"conversation": "main", "id_source": "other"}):
             config.update_session("acme", **fields)
             self.assertIsNone(target("acme", "main"), fields)
 
@@ -110,22 +107,18 @@ class MainTarget(FreshStart):
 
         other = self.path.with_name("copy.jsonl")
         other.write_bytes(self.path.read_bytes())
-        for fields in ({"conversation": None}, {"conversation": "side"}, {"id_source": None},
-                       {"id_source": "other"}, {"transcript": None}, {"transcript": str(other)}):
+        for fields in {"conversation": None}, {"conversation": "side"}, {"id_source": "other"}:
             config.update_session("acme", **fields)
             self.assertIsNone(target("acme", "main"), fields)
             config.update_session("acme", conversation="main", id_source=codex.SOURCE, transcript=str(self.path))
-        for fields in ({"expected": None}, {"expected": "side"}, {"ambiguous": True},
-                       {"event_launch": before.launch},
-                       *({"event": event | change} for change in (
-                           {"source": "startup"}, {"session_id": "side"}, {"cwd": "/other"},
-                           {"transcript_path": str(other)}))):
+        for fields in {"ambiguous": True}, {"event_launch": before.launch}, {"event": None}:
             receipt.write_text(json.dumps(resumed | fields))
             self.assertIsNone(target("acme", "main"), fields)
-        receipt.write_text(json.dumps({k: v for k, v in resumed.items() if k != "expected"}))
-        self.assertIsNone(target("acme", "main"))
-        receipt.write_text(json.dumps(resumed | {"event": event | {"transcript_path": str(self.path)}}))
-        self.assertEqual(target("acme", "main"), current)
+        # whatever this launch started on or in, the seat's record says where it is now
+        for fields in ({"expected": None}, {"expected": "side"}, *({"event": event | change} for change in (
+                {"source": "startup"}, {"session_id": "side"}, {"cwd": "/other"}, {"transcript_path": str(other)}))):
+            receipt.write_text(json.dumps(resumed | fields))
+            self.assertEqual(target("acme", "main"), current, fields)
 
         def switch(candidate):
             self.assertEqual(candidate, current)
@@ -172,7 +165,7 @@ class MainTarget(FreshStart):
         self.assertEqual(found(), edited.resolve())     # reopened: its start names that one
         self.assertEqual(config.session_record("acme")["transcript"], str(first.resolve()))
         self.assertEqual((again := rollout(12, "_again")) and found(), again.resolve())
-        for header in ({"id": "other"}, {"thread_source": "subagent"}, {"cwd": "/other"}):
+        for header in ({"id": "other"}, {"thread_source": "subagent"}):
             rollout(13, "_not", **header)
             self.assertIsNone(found(), header)
 

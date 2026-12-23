@@ -13,7 +13,7 @@ import sys
 import time
 import unittest
 
-from test_warm_menu import Home, WARM
+from test_warm_menu import REPO, Home
 from agentkit import host, warm
 
 
@@ -101,7 +101,7 @@ def serve():
 
     record._parsed, menu.run_records = parse, census
     os.fork, os.waitpid = fork, waitpid
-    runpy.run_path(str(WARM), run_name="__main__")
+    runpy.run_path(str(REPO / "agentkit" / "warm.py"), run_name="__main__")
 
 
 class WarmProcesses(unittest.TestCase):
@@ -165,13 +165,11 @@ class WarmProcesses(unittest.TestCase):
         self.shared(**env)
         self.until(lambda: len(self.pids("looker first")) >= 2, "listening looker")
 
-    def check_popup(self):
-        client, master = self.home.popup()
-        # A cold popup would already have become bin/ak.
-        argv = Path(f"/proc/{client.pid}/cmdline").read_bytes().split(b"\0")
-        os.write(master, b"\x1b")
-        self.assertEqual(client.wait(timeout=20), 0)
-        self.assertIn(os.fsencode(WARM), argv)
+    def check_warm(self):
+        """The server hands a menu here its last read, once it has one."""
+        subprocess.run([sys.executable, "-c", "import time; from agentkit import menu, warm\n"
+                        "while not warm.latest(menu.CODE): time.sleep(0.05)"], env=self.home.env,
+                       cwd=REPO, timeout=60, check=True)
         self.assertIsNone(self.server.poll())
 
     def lose_server(self):
@@ -185,12 +183,12 @@ class SharedArchive(WarmProcesses):
     def test_looker_keeps_listening_above_the_select_descriptor_limit(self):
         self.listening(WIDE="1121")
 
-    def test_one_parse_then_both_read_a_replacement_and_the_popup_is_warm(self):
+    def test_one_parse_then_both_read_a_replacement_and_a_menu_is_warm(self):
         self.shared()
         self.write("second")
         self.assertEqual(self.heard("reader second"), self.reader)
         self.assertEqual(self.heard("looker second"), self.looker)
-        self.check_popup()
+        self.check_warm()
 
     def check_reaping(self, event, **env):
         self.listening(**env)
@@ -207,7 +205,7 @@ class SharedArchive(WarmProcesses):
 
     def test_reader_keeps_reading_when_sigchld_is_ignored_and_looker_ends(self):
         self.check_reaping("missing", IGNORE="1")
-        self.check_popup()
+        self.check_warm()
 
     def test_orphaned_reader_starts_no_looker_after_slow_prime(self):
         self.start(PAUSE="prime first")

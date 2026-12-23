@@ -154,11 +154,11 @@ class SubscriptionReportWindows(SubscriptionProbe):
             cached, self.ask([self.meter("session", 100, SESSION, resets_at=NOW + SESSION)], at), at))
         self.assert_layouts(self.report(undated, at)[1], absent=("as of",))
 
-    def test_scoped_cap_evidence_reserved_share_and_unchanged_pricing_and_json(self):
+    def test_scoped_cap_evidence_and_unchanged_pricing_and_json(self):
         self.cfg["money"] = {"currency": "USD", "paid": {"USD": {"acme": {"pro": 20}}}}
         self.cfg["defaults"] = {"workers": ["beta"], "reviewers": ["beta"]}
         week = self.meter("weekly_all", 58, WEEK, resets_at=NOW + WEEK)
-        cap = self.meter("weekly_scoped", 100, WEEK, resets_at=NOW + WEEK, scope="Alpha", held=3)
+        cap = self.meter("weekly_scoped", 100, WEEK, resets_at=NOW + WEEK, scope="Alpha")
         session = self.meter("session", 20, SESSION, resets_at=NOW + SESSION)
         want_reset = usage.reset_when(week, NOW)
         history.keep_readings([("acme", "default", "weekly_all", 0, NOW + WEEK, WEEK,
@@ -172,16 +172,15 @@ class SubscriptionReportWindows(SubscriptionProbe):
                 self.assertNotIn(row["outlook"], ("exhausted", "on credits"))
                 self.assertIn("$20", row["a month"])
                 self.assertIn("no use read in a month", row["a month"])
-                self.assert_layouts(layouts, ("kept for Alpha", "3%"))
 
-                # Hidden exhausted private cap and hidden shared week leave no spent/credits or reserve.
+                # Hidden exhausted private cap and hidden shared week leave no spent/credits.
                 failed = self.roundtrip(usage._kept(
                     first, self.ask([], NOW + 60, error="unknown: HTTP 429"), NOW + 60))
                 row, layouts = self.report(failed, NOW + 60)
                 self.assertEqual((row["left"], row["resets"], row["outlook"]),
                                  ("-", "-", "unknown"))
                 self.assertIn("no use read in a month", row["a month"])
-                self.assert_layouts(layouts, absent=("kept for Alpha", want_reset, "42%"))
+                self.assert_layouts(layouts, absent=(want_reset, "42%"))
 
                 # Raw worker choice and `--json` still read the original disk record.
                 flagged = usage._gate_flags({"acme": copy.deepcopy(failed)}, NOW + 60, self.cfg)
@@ -201,15 +200,15 @@ class SubscriptionReportWindows(SubscriptionProbe):
                 row, layouts = self.report(sess_rec, NOW + 120)
                 self.assertEqual((row["left"], row["resets"], row["session"], row["outlook"]),
                                  ("-", "-", "75%", "unknown"))
-                self.assert_layouts(layouts, absent=("kept for Alpha", want_reset))
+                self.assert_layouts(layouts, absent=(want_reset,))
 
-                # Fresh shared week restores 42%, keeps the reserved 3%, and stays unspent/off credits.
+                # Fresh shared week restores 42% and stays unspent/off credits.
                 fresh_week = self.turn([self.meter("weekly_all", 58, WEEK, resets_at=NOW + WEEK)],
                                        NOW + 180)
                 row, layouts = self.report(fresh_week, NOW + 180)
                 self.assertEqual((row["left"], row["resets"]), ("42%", want_reset))
                 self.assertNotIn(row["outlook"], ("exhausted", "on credits"))
-                self.assert_layouts(layouts, ("kept for Alpha", "3%"), ("Acme: Alpha",))
+                self.assert_layouts(layouts, absent=("Acme: Alpha",))
 
 
 if __name__ == "__main__":

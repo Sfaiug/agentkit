@@ -80,6 +80,7 @@ class CodexShadedComposer(unittest.TestCase):
             self.assertEqual(watch._composer_rows("codex", pane, exact=True), exact)
             with (patch.object(watch, "pane_text", return_value=pane),
                   patch.object(watch.config, "resolve_session", return_value="acme"),
+                  patch.object(watch.orch, "harness_pane", return_value=None),
                   patch.object(watch, "_send_line", return_value=False) as send):
                 self.assertIsNone(watch.type_checked({"name": "acme"}, "/goal resume", print, "codex"))
                 self.assertFalse(send.called)
@@ -94,6 +95,7 @@ class CodexShadedComposer(unittest.TestCase):
                                                  *STATUS_PAIRS[1][1]]))):
             with (self.subTest(name), patch.object(watch, "pane_text", return_value=pane),
                   patch.object(watch.config, "resolve_session", return_value="acme"),
+                  patch.object(watch.orch, "harness_pane", return_value=None),
                   patch.object(watch, "_send_line", return_value=False) as send):
                 self.assertIsNone(watch.composer_draft("codex", pane))
                 self.assertIsNone(watch._composer_rows("codex", pane, exact=True))

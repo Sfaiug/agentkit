@@ -11,7 +11,6 @@ moving.  Black-box, the program `AK_BIN` names as the menu over a seat
 import json
 import sys
 from pathlib import Path
-import tomllib
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -19,6 +18,7 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import models_page
+from test_key_w_marks_continue_with_on_c import key_line, loads, row, under_version
 
 SEAT = "acme-fix"
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"     # on a mark
@@ -26,32 +26,14 @@ ORCH_KEYS = "  ↑↓←→ move   esc back"     # on the orchestrator in use
 MODELS = {"fable": "claude", "opus": "claude", "astra": "codex"}
 
 
-def lines(screen):
-    return [line.rstrip() for line in screen.split("\n")]
-
-
-def key_line(screen):
-    return ([*filter(None, lines(screen))] or [""])[-1]
-
-
-def row(screen, label):
-    """A model's row past its label, word by word, or empty while a wait screen covers it."""
-    line = next((line for line in lines(screen) if label in line), None)
-    return line.split(label)[1].split() if line else []
-
-
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class ContinueWithOnASeat(unittest.TestCase):
-    def opened(self, workers, reviewers, barred=False):
+    def opened(self, workers, reviewers, workspace=None):
         """`SEAT`'s own `c`, Fable orchestrating it, the highlight on Fable 5.1's mark."""
         self.home = Home()
         self.addCleanup(self.home.close)
         fakes = fakeadapter.install(self.home, claude="pass", codex="pass")
-        if barred:      # codex loads the branch's own AGENTS.md: Astra never reviews
-            manifest = fakes["codex"].manifest
-            manifest.write_text(manifest.read_text().replace(
-                "[instructions]\n", '[instructions]\nworkspace = ["AGENTS.md"]\n', 1))
-            self.barred_name = tomllib.loads(manifest.read_text())["name"]
+        self.harness_name = loads(fakes["codex"].manifest, workspace)
         self.config = akconfig.write(self.home, MODELS)
         self.given = self.config.read_bytes()
         self.seat = Seat(self.home, SEAT, model="fable",
@@ -82,17 +64,24 @@ class ContinueWithOnASeat(unittest.TestCase):
         self.assertEqual(record["orchestrator"], "fable")
 
     def test_w_takes_a_main_builder_off_as_space_does_into_the_list(self):
-        # Astra is barred: with Opus not reviewing, no reviewer is left that may
-        self.opened(["fable", "opus"], ["astra", "opus"], barred=True)
+        # Astra's entry is malformed: with Opus not reviewing, no reviewer is left that may
+        self.opened(["fable", "opus"], ["astra", "opus"], workspace='"AGENTS.md"')
         self.term.keys("Down", "Right", "w")        # Opus 5.5's builds mark, one of two
         self.term.wait(lambda screen: row(screen, "Opus 5.5")[1:2] == ["[▒]"])
         record = self.saved(lambda record: record.get("continue_with") == {"workers": ["opus"]})
         self.assertEqual(record["workers"], ["fable"])
         given = self.record()
         self.term.keys("Right", "Right", "w")       # its reviews mark: refused as Space is
-        screen = self.term.wait(f"6 Astra cannot review: {self.barred_name} loads branch rules")
+        screen = self.term.wait(f"6 Astra cannot review: {self.harness_name}'s manifest has a "
+                                "malformed workspace entry")
         self.assertIn("[■]", row(screen, "Opus 5.5"))
         self.assertEqual(self.record(), given)
+
+    def test_w_marks_a_reviewer_whose_harness_loads_the_checkouts_own_files(self):
+        self.opened(["fable"], ["fable"], workspace='["AGENTS.md"]')
+        self.term.keys("Down", "Down", "Right", "Right", "w")       # 6 Astra's reviews cell
+        self.term.wait(lambda screen: "[▒]" in row(screen, "6 Astra")[2:])
+        self.saved(lambda record: record.get("continue_with") == {"reviewers": ["astra"]})
 
     def test_w_on_the_main_orchestrator_changes_nothing(self):
         self.opened(["fable"], ["astra"])
@@ -100,9 +89,7 @@ class ContinueWithOnASeat(unittest.TestCase):
         self.term.keys("w", "Down")         # on Fable 5.1's orchestrator mark, then off it
         screen = self.term.wait(lambda screen: row(screen, "Opus 5.5")[:1] == ["[○]"])
         self.assertEqual(row(screen, "Fable 5.1")[:1], ["●"])
-        shown = lines(screen)
-        version = next(at for at, line in enumerate(shown) if line.strip().startswith("Version"))
-        self.assertEqual([*filter(None, shown[version + 1:])], [KEYS])     # nothing said
+        self.assertEqual(under_version(screen), [KEYS])     # nothing said
         self.assertEqual(self.record(), given)
         self.assertEqual(self.config.read_bytes(), self.given)
 

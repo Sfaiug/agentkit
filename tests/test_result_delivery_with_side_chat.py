@@ -1,5 +1,7 @@
 """A line ak sends a Codex seat is queued once on its main conversation, and no key goes to that seat."""
 import fcntl
+import json
+import os
 import socket
 import unittest
 from unittest.mock import patch
@@ -84,11 +86,11 @@ class SideChat(MainResult):
         lines = lambda: watch.seat_read("acme").get("owed_lines")
         return lambda: watch.tell_owed("acme", QUIET), lambda: lines()[0].get("typed"), lambda: not lines()
 
-    def told_once(self, send, mark, told):
+    def told_once(self, send, mark, told, thread="main"):
         before = mark()
         for self.status, done in ("active", False), ("idle", True), ("idle", True):
             send()
-            self.assertEqual((told(), self.queued, done or mark()), (done, ["main"] * done, done or before))
+            self.assertEqual((told(), self.queued, done or mark()), (done, [thread] * done, done or before))
         self.queued.clear()
 
     def test_told_once_main_is_idle(self):
@@ -141,6 +143,48 @@ class SideChat(MainResult):
         self.told_once(send, mark, told)
         codex.prepare("acme", self.root, "main")    # reopened on main: its queue can still hold the line
         self.assertFalse(handback.finish_typed("acme", left | {"conversation": "main"}, QUIET))
+
+    def goes_on_in(self, thread, cwd=None, edit=""):    # `/new`, or `/resume` back
+        day, cwd = self.path.parent / "2026/12/17", str(cwd or self.root)
+        day.mkdir(parents=True, exist_ok=True)
+        path = (self.path if thread == "main" else
+                day / f"rollout-2026-12-17T17-1{len(edit)}-00-{thread}{edit}.jsonl")
+        header = json.loads(self.path.read_text())
+        header["payload"] |= {"id": thread, "cwd": cwd}
+        path.write_text(json.dumps(header) + "\n")
+        os.utime(path, (10 + len(edit),) * 2)
+        self.paths[thread] = path
+        event = self.event | {"session_id": thread, "cwd": cwd, "transcript_path": str(path)}
+        codex.capture(codex.path_for(config.session_record("acme")), event)
+        with patch.object(orch, "owns_hook", return_value=True):
+            codex.follow("acme", event, 1)
+        return thread
+
+    def reopened(self, thread, cwd):
+        launch = codex.prepare("acme", cwd, thread)
+        self.connection.write_text(json.dumps({"socket": self.sock, "launch": codex.read(
+            config.session_record("acme"))["launch"]}))
+        return launch
+
+    def test_a_line_goes_to_the_conversation_the_seat_is_in(self):
+        elsewhere = self.root / "elsewhere"
+        self.told_once(*self.run_ending(), self.goes_on_in("next"))
+        self.told_once(*self.job_result(), self.goes_on_in("main"))
+        launch = self.reopened("main", elsewhere)
+        codex.capture(launch, self.event | {"source": "resume", "cwd": str(elsewhere)})
+        self.told_once(*self.wait_end())
+        self.told_once(*self.interruption(), self.goes_on_in("after", elsewhere))
+
+    def test_a_line_goes_to_one_opened_before_any_prompt_after_a_reopening_elsewhere(self):
+        self.reopened("main", self.root / "elsewhere")
+        self.told_once(*self.run_ending(), self.goes_on_in("next", self.root / "elsewhere"))
+
+    def test_a_line_goes_back_to_a_conversation_its_owner_edited(self):
+        self.goes_on_in("next")
+        first = self.paths["next"]
+        self.goes_on_in("main")
+        self.told_once(*self.run_ending(), self.goes_on_in("next", edit="_edit"))   # its start names the edit
+        self.assertEqual(config.session_record("acme")["transcript"], str(first.resolve()))
 
     def test_a_busy_seat_holds_up_no_other(self):
         self.start("beta", "beta-main")
