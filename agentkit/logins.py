@@ -185,15 +185,11 @@ def _known_login(login):
 
 def _auth(login, ok, now):
     """Keep when `auth seat` first refused a login that had been in (`out_since`), until it
-    says yes (None, so a login with no `login-end` stays known); None changes nothing.  A yes
-    for a login that names nobody, as an API key, forgets the owner `known` before it: signed
-    out later, it is still not theirs.  A refusal on a login never made is ignored, so unused
-    providers never read as ended."""
+    says yes (None, so a login with no `login-end` stays known); None changes nothing.  A
+    refusal on a login never made is ignored, so unused providers never read as ended."""
     if ok is True:
-        login = {**login, "out_since": None}
-        if login.get("email") is None and isinstance(login.get("known"), dict):
-            login["known"] = {key: value for key, value in login["known"].items() if key != "email"}
-        return login
+        return login if "out_since" in login and login["out_since"] is None else {
+            **login, "out_since": None}
     if ok is False and _known_login(login):
         return login if _number(login.get("out_since")) else {**login, "out_since": now}
     return login
@@ -286,8 +282,7 @@ def _answered(last, answer, now, at, renewed=False):
 
 def email(login):
     """Whose `login`, one of `read`'s, is: the email it names, or once signed out (`out_since`)
-    the last it named (`known`).  None where neither is: one signed in that names nobody, as an
-    API key, need not be the account before it."""
+    the last it named (`known`); None where neither is."""
     known = login.get("known") if _number(login.get("out_since")) else None
     return login.get("email") or (known.get("email") if isinstance(known, dict) else None)
 
