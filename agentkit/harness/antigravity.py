@@ -17,6 +17,7 @@ were read off agy 1.2.13's own databases.
 import contextlib
 import fcntl
 from fractions import Fraction
+import itertools
 import json
 from operator import eq, ge, gt, le, lt, ne
 import os
@@ -333,6 +334,22 @@ def calls(record, cwd, conversation, after=None):
                 args = json.loads(args)
             made.append((decoded(field(call, 2)), args))
     return made
+
+
+def unread(record, cwd, conversation):
+    """agy 1.5.27 keeps a line sent while it works in its process alone until the turn is over, and
+    each line sent in its login's home's `history.jsonl`: those after the last one a step holds."""
+    from . import entries
+    default = store(conversation).parents[1]
+    sent = sorted((line["timestamp"] / 1000, line["display"])
+                  for home in default.parent.glob(f"{default.name}*")
+                  for line in entries(home / "history.jsonl")
+                  if line.get("conversationId") == conversation and "type" not in line)
+    read = [(timestamp(field(metadata, 1)) or 0, words(USER, payload))
+            for _kind, metadata, payload in steps(conversation, USER)]
+    late = itertools.takewhile(lambda line: not any(
+        at >= line[0] and line[1].strip() in text for at, text in read), reversed(sent))
+    return [*late][::-1]
 
 
 def user_messages(record, cwd, conversation):

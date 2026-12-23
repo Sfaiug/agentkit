@@ -373,9 +373,10 @@ def _kept(cached, fresh, now):
     """`fresh` where the adapter answered with meters, else the reading it could not replace.
 
     An ask that brings back no meters -- a 429, a 401, a 5xx, a timeout, anything -- keeps the
-    last real reading: its meters, the moment they were really measured at, the resets counted
-    beside them and their own error, exactly as they stood.  Three things of the failed ask's
-    own are recorded beside them: `probe_error` is what the endpoint said, `probe_failed_at`
+    last real reading: its meters, the moment they were really measured at and their own error,
+    exactly as they stood, and where the ask counted no resets either, the last count of them,
+    with `resets_stale_since`, when an ask first failed to count them again.  Three things of
+    the failed ask's own are recorded beside them: `probe_error` is what the endpoint said, `probe_failed_at`
     is when it said it, and `stale_since` is when this reading stopped being refreshed -- the
     first failure after the last real answer, which is the age the picker measures its trust
     in the reading against.  Only an answer with meters replaces them -- or a meterless
@@ -414,7 +415,11 @@ def _kept(cached, fresh, now):
         return {**fresh, "meters": meters, "fetched_at": kept_at,
                 "measured_at": _taken(fresh), "probed_meters": asked}
     since = _number(cached.get("stale_since")) if cached.get("probe_error") else None
-    keys = ("meters", "resets", "reset_kinds", "credits", "currency", "notes", "none", "none_reason")
+    keys = ("meters", "credits", "currency", "notes", "none", "none_reason")
+    if _number(fresh.get("resets")) is None and _number(cached.get("resets")) is not None:
+        # The count's age is its own: a turn refreshes the meters and a spend the count.
+        fresh = {**fresh, "resets_stale_since": now}
+        keys += ("resets", "reset_kinds", "resets_stale_since")
     if cached.get("meters") and not cached.get("none"):
         # Only a reading with meters has an error of its own to keep over the failed ask's.
         keys += ("measured_at", "probed_meters", "error")
@@ -1276,6 +1281,11 @@ def harness_unready(harness, accounts=(None,), provider=None):
     return None
 
 
+def uses_resets(cfg, provider):
+    """Whether a model of this provider's is on, so a usage-limit reset has something to refill."""
+    return any(entry.get("provider") == provider for entry in config.model_entries(cfg).values())
+
+
 def replenish(cfg, provider, account=None, kind=None):
     """Spend one usage-limit reset on this provider -- or that account of it -- of `kind` where
     its reading names kinds (`reset_kinds`), and read its meters back.
@@ -1297,7 +1307,7 @@ def replenish(cfg, provider, account=None, kind=None):
     if account is not None:
         prov = {**prov, "account": account}
     available = _number(prov.get("resets"))
-    if provider not in {entry.get("provider") for entry in config.model_entries(cfg).values()}:
+    if not uses_resets(cfg, provider):
         return False, available or 0.0
     harness = prov.get("harness")
     if not harness_plugin(harness).usage["reset"] or not available or available <= 0:
@@ -1329,7 +1339,7 @@ def replenish(cfg, provider, account=None, kind=None):
     if not back and weekly and _number(used) is not None and _number(until) is not None:
         back = [_normalized({**weekly, "used": used, "resets_at": until}, now)]
     kept = {key: value for key, value in prov.items()
-            if key not in ("accounts", "account", "resets", "reset_kinds")
+            if key not in ("accounts", "account", "resets", "reset_kinds", "resets_stale_since")
             and (not back or key not in ("fetched_at", "measured_at", "probed_meters",
                                          "probe_error", "probe_failed_at", "stale_since"))}
     fresh = _without_past({**kept, "meters": back}, now, "the adapter")
@@ -2225,6 +2235,15 @@ def _stale(prov, now):
                                               or not 0 <= now - since <= PROBE_TRUSTED_FOR)
 
 
+def resets_held(prov, now):
+    """The usage-limit resets `prov`, one login's reading, says it holds, or None where it has no
+    count, or one no ask could renew for so long (PROBE_TRUSTED_FOR) that nobody can say."""
+    since = _number(prov.get("resets_stale_since"))
+    if since is not None and not 0 <= now - since <= PROBE_TRUSTED_FOR:
+        return None
+    return _number(prov.get("resets"))
+
+
 def trusted_for(cfg, name, prov, now):
     """Whether `prov`, one login's reading, can be trusted at `now` for what `name` has left: a
     meter of it gating `name` is `legible` and the reading not `_stale`, or it is a meterless
@@ -2850,7 +2869,7 @@ def rows(cfg, providers):
                     reset_when(shared, now) or "-",
                     _pct(week["elapsed"] if week else None),
                     _pct(_left(session["used"] if session else None)),
-                    _num(_number(prov.get("resets")), 0),
+                    _num(resets_held(prov, now), 0),
                     _num(provider_headroom(shown, cfg, name), 1),
                     _budget_label(*provider_budget(shown, now)), outlook(shown)))
     return out

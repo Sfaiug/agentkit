@@ -5,7 +5,7 @@ to each list price, to the cent, a half cent up.  Any other currency or `vat`, o
 is no table, is refused as the config loads, exit 2 and one line.
 
 A plan's price is what config.toml keeps for it in that currency under
-`[money.paid.<currency>.<provider>]`, above 0 up to 1,000,000.  Otherwise it is the harness's
+`[money.paid.<currency>.<provider>]`, from 0 to 1,000,000.  Otherwise it is the harness's
 list price in that currency with `[money] vat` percent added, null where it lists none.
 Claude's Pro is $20 or 18 euros, Max 5x $100 or 90 euros, Max 20x $200
 or 180 euros.  ChatGPT's Pro is $200 with no euro price, `promax` $500 or 429 euros.  Google's
@@ -113,7 +113,7 @@ class ModelsJsonMoney(WeekMeters):
         listed = {"currency": "USD", "month": {
             "anthropic": {"max 20x": 200, "team": None}, "openai": {"pro": 200}}}
         for paid in (
-            {"USD": {"anthropic": {"max 20x": "180", "team": 0}, "openai": {"pro": True}}},
+            {"USD": {"anthropic": {"max 20x": "180", "team": "0"}, "openai": {"pro": True}}},
             {"USD": {"anthropic": {"max 20x": -1, "team": 1_000_001}, "openai": {"pro": False}}},
             "not-a-table",
         ):

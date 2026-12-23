@@ -55,7 +55,7 @@ class ResetByHand(unittest.TestCase):
         # each subscription by the name its adapter is told: "" the usual login
         self.used, self.held, self.spent = {"": 100, "second": 100}, {"": 2, "second": 1}, []
         # the kinds a usage answer counts its resets by, where it does; the kinds each spend
-        # named; and whether every usage ask is refused
+        # named; and whether every read is refused
         self.kinds, self.named, self.refusing = {}, [], False
         until = time.time() + WEEK / 2
 
@@ -75,7 +75,8 @@ class ResetByHand(unittest.TestCase):
                     else {"meters": [{"name": "weekly", "used": self.used[account],
                                       "resets_at": until, "window_secs": WEEK}], **counted}
                     if verb == "usage"
-                    else {"available": self.held[account]} if verb == "reset-status"
+                    else {"available": None if self.refusing else self.held[account]}
+                    if verb == "reset-status"
                     else {"code": "reset", "available": self.held[account], "weekly_used": 0,
                           "resets_at": until})
             return subprocess.CompletedProcess(argv, 0, json.dumps(data), "")
@@ -141,6 +142,34 @@ class ResetByHand(unittest.TestCase):
         self.assertEqual(self.note, "ChatGPT I · 100% left · 1 weekly reset in hand")
         self.assertRegex(self.rows()[0], r" · 1 weekly reset in hand$")
 
+    def test_a_count_is_as_old_as_its_own_last_reading(self):
+        # refused for hours: a turn's meters bring no old count back, a spend's count is new,
+        # and so is one `reset-status` answers beside refused meters
+        now = [time.time()]
+
+        def later(hours):
+            now[0] += hours * 3600
+            usage.collect(self.cfg, refresh=True)
+            return menu.in_hand(usage.account_reading(usage.held(self.cfg)["openai"]))
+
+        with patch.object(time, "time", side_effect=lambda: now[0]):
+            self.assertEqual(later(0), "2 resets in hand")
+            self.refusing = True
+            self.assertEqual(later(0.1), "2 resets in hand")
+            self.assertEqual(later(5), "2 resets in hand")
+            with patch.object(usage, "_adapter_json", return_value={"code": "reset"}):
+                self.assertEqual(usage.replenish(self.cfg, "openai", "default"), (True, 1.0))
+            self.assertEqual(later(1.5), "1 reset in hand")
+            self.assertEqual(later(7), "")
+            week = {"name": "weekly", "used": 5, "resets_at": now[0] + WEEK / 2,
+                    "window_secs": WEEK}
+            self.assertTrue(usage.record_turn_meters(self.cfg, "openai", [week], "default",
+                                                     now=now[0]))
+            self.assertEqual(later(0.1), "")
+            with patch.object(usage, "_resets", return_value={"resets": 1.0}):
+                self.assertEqual(later(0.1), "1 reset in hand")
+            self.assertEqual(later(1), "1 reset in hand")
+
     def test_a_meter_reads_its_week_back_by_its_name_as_written(self):
         self.cfg["providers"]["openai"]["name"] = "Acme  Plan"     # spaced as its owner typed it
         usage.collect(self.cfg, refresh=True)
@@ -148,6 +177,8 @@ class ResetByHand(unittest.TestCase):
         self.assertEqual(self.note, "Acme  Plan II · 100% left")
 
     def test_of_two_subscriptions_of_one_name_a_meter_spends_its_own(self):
+        self.cfg["providers"]["acme"] = {"mode": "subscription"}
+        self.cfg["models"]["acme"] = {**next(iter(self.cfg["models"].values())), "provider": "acme"}
         rows = [("openai", "ChatGPT", {}, None), ("acme", "ChatGPT", {"resets": 1}, None)]
         with patch.object(menu, "usage_rows", return_value=rows), \
                 patch.object(usage, "replenish", return_value=(False, 1)) as replenish:
