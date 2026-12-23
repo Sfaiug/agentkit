@@ -244,11 +244,14 @@ RULES = [
     # A job's receipt has one home: every read, write, path or fingerprint of it -- gc's,
     # status's, resume's and the menu's included -- asks its job module, so a line elsewhere that
     # names its file, in code or in a comment, is a second idea of where a job keeps it.  So is one
-    # that writes, moves or removes the file `receipt_path(` gives; reading or printing it is not.
+    # that writes, moves or removes the file `receipt_path(` gives: handed whole to a call that
+    # does, opened for writing or changed by its own method.  Reading or printing it is not.
     {"name": "job receipt",
      "flags": (),
-     "pattern": r"job\.json|receipt_path\(.*\)\.(write_|touch|unlink|rename|replace)\w*\(|"
-                r"(replace|rename|move|copy\w*|write_text|write_json|replace_file)\(.*receipt_path\(",
+     "pattern": r"job\.json|((replace(_file)?|rename|move|unlink)\(([^(){]|\([^()]*\))*|"
+                r"copy\w*\(([^(){]|\([^()]*\))*,[^(){]*)receipt_path\(([^()]|\([^()]*\))*\)[,)]|"
+                r"receipt_path\(([^()]|\([^()]*\))*\)(\.(write_\w+|touch|unlink|rename|replace)\(|"
+                r"""(\.open\(|, *)(mode=)?["'][rbt]*[wax+][bt+]*["'])""",
      "home": ("agentkit/job.py",),
      "max": 0},
     # Kept machine readings live in state/readings/*.jsonl and only readings.py reads or writes
@@ -275,19 +278,25 @@ RULES = [
      "home": ("agentkit/worktrees.py",),
      "max": 0},
     # A checkout whose work could not be saved is marked, and stays while it is: unmarked
-    # elsewhere, the only copy could go.  Counted where a line sets, passes, pops or deletes it.
+    # elsewhere, the only copy could go.  Counted where a line sets, passes, pops or deletes it:
+    # a value follows, where a log line's `checkout_kept={kept}` or `=}` has none.
     {"name": "kept checkout",
      "flags": (),
-     "pattern": r"""checkout_kept(["']\] *=|["']:|=)([^=]|$)|(pop\(|del .*)["']checkout_kept""",
+     "pattern": r"""checkout_kept(["']\] *=|["']:|=) *(\w|\()|"""
+                r"""\b((pop|setdefault)\(|del .*)["']checkout_kept""",
      "home": ("agentkit/worktrees.py",),
      "max": 0},
     # How a seat's `ak wait` ended, and that it was told, is `wait_mark`'s to write, which first
-    # makes sure the seat still has that wait.  Counted where a line sets either on `wait`, or
-    # gives `seat_write` a wait; `wait=None` only clears one.
+    # makes sure the seat still has that wait.  Counted where a line sets, updates, pops or deletes
+    # either on `wait`, or gives `seat_write` or `_seat_put` a wait; None only clears one.
     {"name": "how a wait ended",
      "flags": (),
-     "pattern": r"""\bwait(["']\])?\[["'](over|told)["']\] *=([^=]|$)|\bseat_write\(.*\bwait=""",
-     "names": r"\bwait=None\b",
+     "pattern": r"""\bwait(["'][])])?(\[["'](over|told)["']\] *= *(\w|["'(])|"""
+                r"""\.update\(.*\b(over|told)(=|["']:) *(\w|["'(])|"""
+                r"""\.(pop|setdefault)\(["'](over|told)["'])|"""
+                r"""\bdel .*\bwait(["'][])])?\[["'](over|told)|"""
+                r"""\b_?seat_(write|put)\(.*\bwait(=|["']:)""",
+     "names": r"""\bwait(=|["']: *)None\b""",
      "home": ("agentkit/watch.py",),
      "max": 0},
     # A recovery helper is its module's alone: each call of one elsewhere, or use as a callback,

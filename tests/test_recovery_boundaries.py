@@ -143,24 +143,37 @@ class Recovery(unittest.TestCase):
         self.finds("kept checkout", (
             "state['checkout_kept'] = False", "entry.update(checkout_kept=False)",
             'entry.update({"checkout_kept": False})', 'entry.pop("checkout_kept", None)',
-            'del entry["checkout_kept"]'), (
+            'entry.setdefault("checkout_kept", True)', 'del entry["checkout_kept"]'), (
             'if state.get("checkout_kept") or state["checkout_kept"] == 1: pass',
-            """log(f"{label.replace('cleanup.log', 'log')}: {state['checkout_kept']}")"""))
+            """log(f"{label.replace('cleanup.log', 'log')}: {state['checkout_kept']}")""",
+            'log(f"cleanup: checkout_kept={kept}")',
+            'log(f"cleanup.log: {state["checkout_kept"]=}")'))
 
     def test_job_receipt_write(self):
         self.finds("job receipt", (
             "os.replace(staged, jobs.receipt_path(job_dir))", "staged.replace(receipt_path(job_dir))",
             "jobs.receipt_path(config.JOBS / name).write_text(text)",
-            "jobs.receipt_path(job_dir).unlink()"), (
+            "jobs.receipt_path(job_dir).unlink()", "os.unlink(jobs.receipt_path(job_dir))",
+            'open(jobs.receipt_path(job_dir), "w").write(text)',
+            'jobs.receipt_path(job_dir).open("w").write(text)',
+            "shutil.copy(backup, jobs.receipt_path(job_dir))"), (
             "if jobs.receipt_path(config.JOBS / name).exists(): print(jobs.receipt_path(job_dir))",
-            "text = jobs.receipt_path(job_dir).read_text()"))
+            "text = jobs.receipt_path(job_dir).read_text()",
+            'text = open(jobs.receipt_path(job_dir), "rb").read()',
+            'shown = str(jobs.receipt_path(job_dir)).replace(home, "~")',
+            'print(name.replace("-", " "), jobs.receipt_path(job_dir))',
+            "shutil.copy(jobs.receipt_path(job_dir), backup)"))
 
     def test_wait_completion(self):
         self.finds("how a wait ended", (
             "wait['told'] = now", 'record["wait"]["over"] = reason',
-            "watch.seat_write(name, wait={**wait, 'told': now})"), (
+            "wait.update(told=now)", 'data["wait"].update({"over": reason})',
+            "wait.pop('told', None)", "del data['wait']['told']",
+            "watch.seat_write(name, wait={**wait, 'told': now})",
+            'watch._seat_put(name, data, {"wait": dict(wait, told=now)})'), (
             "if wait['over'] == reason and not wait.get('told'): watch.seat_write(name, wait=None)",
-            "watch.seat_write(name, usage_wait={**usage_wait, 'told': now})"))
+            "watch.seat_write(name, usage_wait={**usage_wait, 'told': now})",
+            'watch._seat_put(name, data, {"wait": None})', """log(f"{wait['told']=}")"""))
 
 
 if __name__ == "__main__":
