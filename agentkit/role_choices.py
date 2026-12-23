@@ -47,7 +47,8 @@ def _table(record, role):
     return choices if isinstance(choices, dict) else {}
 
 
-def _choices(record, role):
+def ticks(record, role):
+    """Model name to the efforts `record` lists for it in `role`, none where it holds a plain one."""
     return {name: list(dict.fromkeys(levels)) for name, levels in _table(record, role).items()
             if isinstance(name, str) and _stored(levels)}
 
@@ -72,7 +73,7 @@ def names(record, role, offered=None):
     if not isinstance(record, dict):
         return []
     if role == "orchestrator":
-        pool = _choices(record, role)
+        pool = ticks(record, role)
         if pool and (chosen := [n for n in pool if offered is None or n in offered]):
             return chosen
         main = record.get("back_to")
@@ -95,7 +96,7 @@ def scalar_effort(cfg, record, role, name):
 
 def marked(cfg, record, role):
     """Model name to marked efforts, for [defaults] or a seat, before any eligibility check."""
-    choices = _choices(record, role)
+    choices = ticks(record, role)
     offered = set(config.offered(cfg))
     out = {}
     for name in names(record, role, offered):
@@ -131,14 +132,17 @@ def inherit(cfg, record, explicit):
 
 def plain(record):
     """A seat's `record` with a builder or reviewer ticked at one effort held at it as its plain one,
-    which a step on its page moves and a run's receipt keeps: ticks are for several."""
-    table, efforts = record.get(FIELD) or {}, dict(record.get("efforts") or {})
-    kept = {role: dict(choices) for role, choices in table.items()}
-    for role in kept.keys() - {"orchestrator"}:
-        for name, levels in table[role].items():
-            if len(levels) == 1 and name in efforts:
-                efforts[name] = {**efforts[name], config.ROLE_EFFORTS[role]: kept[role].pop(name)[0]}
-    return record if kept == table else checked({**record, "efforts": efforts, FIELD: kept}, FIELD)
+    which a step on its page moves: ticks are for several."""
+    held = record.get("efforts")
+    for role in ("executor", "reviewer"):
+        for name, levels in ticks(record, role).items():
+            if len(levels) == 1 and isinstance(held, dict) and isinstance(held.get(name), dict):
+                held = {**held, name: {**held[name], config.ROLE_EFFORTS[role]: levels[0]}}
+                table = dict(record[FIELD])
+                table[role] = {other: kept for other, kept in table[role].items() if other != name}
+                record = {**record, "efforts": held,
+                          FIELD: {each: kept for each, kept in table.items() if kept or each != role}}
+    return record if record.get(FIELD) != {} else {k: v for k, v in record.items() if k != FIELD}
 
 
 def _check_efforts(cfg, name, levels, prior, path):

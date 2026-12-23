@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from test_direct_session_efforts import DirectSessionEfforts, OTHER, PAIR
-from agentkit import config
+from agentkit import config, menu
 from agentkit.role_choices import FIELD, marked, set_choices
 
 POOL = PAIR | OTHER
@@ -80,6 +80,26 @@ class RoleChoices(DirectSessionEfforts):
         for table in ([], {"executor": PAIR}, {"reviewer": OTHER}, {"orchestrator": None}):
             with self.subTest(table=table):
                 self.refused(config.save_session, *args, {**extra, FIELD: table})
+
+    def test_an_older_records_one_tick_is_what_runs_until_a_newer_choice(self):
+        config.save(self.cfg)
+        config.save_session(self.cfg, "fix-api", "one", ["one"])
+        old = {**json.loads(self.seat.read_text()), FIELD: {"executor": {"one": ["low"]}}}
+        self.seat.write_text(json.dumps(old))
+        cfg = config.load()
+
+        def runs_and_shows(effort):
+            seat = config.load_session(cfg, "fix-api")
+            self.assertEqual((config.launched_effort(config.run_marks(cfg, seat), "one", "executor"),
+                              menu.seat_crew(cfg, seat)[0][0]), (effort, f"Acme One {effort}"))
+        runs_and_shows("low")
+        self.assertEqual(menu.efforts_saved(cfg, "fix-api", None, [("one", "exec_effort", "medium")]), "")
+        runs_and_shows("medium")
+        config.change_session("fix-api", lambda record, _now: {**record, "workers": ["one", "two"]})
+        runs_and_shows("medium")
+        config.update_session("fix-api", role_choices={"executor": {"one": ["xhigh"]}})
+        runs_and_shows("xhigh")
+        self.assertNotIn(FIELD, json.loads(self.seat.read_text()))
 
     def test_legacy_seats_and_scalar_efforts_stay_sparse(self):
         config.save(self.cfg)

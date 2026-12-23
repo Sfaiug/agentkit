@@ -2583,6 +2583,13 @@ def remember_defaults(record):
     return ""
 
 
+def _to_change(path):
+    """The seat record at `path` as its writers change it, None where it holds none: an effort an
+    older one ticks alone is settled first (role_choices.plain), so no step is lost under it."""
+    data = _read_json(path)
+    return role_choices.plain(data) if isinstance(data, dict) and "renamed" not in data else None
+
+
 def update_session(name, change=None, /, **fields):
     """Merge fields into an existing session record, or those `change` makes of it as it stands
     under its lock; a session with no record is left alone.
@@ -2599,8 +2606,8 @@ def update_session(name, change=None, /, **fields):
     # read and written under the record's lock: a concurrent writer of other fields
     # never writes back the record as it was before this one
     with _record_lock(path):
-        data = _read_json(path)
-        if not isinstance(data, dict) or "renamed" in data:
+        data = _to_change(path)
+        if data is None:
             return None
         if change:      # of its efforts as a read takes them, as change_efforts changes them
             record = copy.deepcopy(data)   # an in-place edit must not change its own comparison
@@ -2628,6 +2635,7 @@ def update_session(name, change=None, /, **fields):
             if isinstance(submitted, dict):
                 if merged := _preserve_empty_roles(data.get(field), stored, submitted):
                     data[field] = merged
+            data = role_choices.plain(own_efforts(cfg["models"], name, data))
         if data == previous:
             return data
         if fields.keys() & {"orchestrator", "workers", "reviewers"}:
@@ -2647,8 +2655,8 @@ def change_efforts(name, change):
     record as written, or None for a seat with no record."""
     path = session_path(name)
     with _record_lock(path):
-        data = _read_json(path)
-        if not isinstance(data, dict) or "renamed" in data:
+        data = _to_change(path)
+        if data is None:
             return None
         if "efforts" in data:
             data["efforts"] = _worded(data["efforts"])
@@ -2668,8 +2676,8 @@ def change_session(name, change):
     as written, or None for a seat with no record."""
     with locked_session_name(name) as name:
         path = session_path(name)
-        data = _read_json(path)
-        if not isinstance(data, dict) or "renamed" in data:
+        data = _to_change(path)
+        if data is None:
             return None
         cfg, field = load(), role_choices.FIELD
         record = _as_read(cfg, name, copy.deepcopy(data))
@@ -2912,7 +2920,8 @@ def load_session(cfg, name, required=True):
 
 def _as_read(cfg, name, data):
     """Seat `name`'s record `data` as load_session reads it over `cfg`."""
-    return own_efforts(cfg["models"], name, _validate_session(cfg, name, data, prune=True))
+    return role_choices.plain(
+        own_efforts(cfg["models"], name, _validate_session(cfg, name, data, prune=True)))
 
 
 def session_selections(cfg, records):
