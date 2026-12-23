@@ -876,11 +876,12 @@ class Harness:
         return (self.prompt_hook or {}).get("context") is True
 
     def context_fits(self, text):
-        """Does `text` reach the model whole from its prompt hook: no longer than `context_limit`
-        on that event, counted in UTF-16 code units as Claude Code counts it?  Where none is
-        declared, any length does."""
-        limit = (self.prompt_hook or {}).get("context_limit")
-        return limit is None or len(text.encode("utf-16-le")) // 2 <= limit
+        """Does `text` reach the model whole from its prompt hook: no longer than that event's
+        `context_limit`, in UTF-16 code units as Claude Code counts it, or `context_bytes`, in
+        bytes as Codex does?  Where neither is declared, any length does."""
+        hook = self.prompt_hook or {}
+        return (len(text.encode("utf-16-le")) // 2 <= hook.get("context_limit", math.inf)
+                and len(text.encode()) <= hook.get("context_bytes", math.inf))
 
     @property
     def title_facts(self):
