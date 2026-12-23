@@ -5419,6 +5419,7 @@ def handover(name, record, old_model, plugin, owned, said, cut, resumes=None):
     # to look, while `ak plan` and `ak run status` give the plan and runs as they are now.
     work = "".join((
         part("Its project", lambda: [one_line(plan.project_of(name))]),
+        part("Its goal", lambda: [goal for goal in [plugin.goal(record)] if goal]),
         part("Open plan lines", lambda: plan.open_lines(name)),
         part("Runs not ended", lambda: [run_line(run) for run in transitions.seat_runs(name)]),
         part("Waiting on", lambda: [wait["on"] for wait in [watch.waiting_on(name)] if wait]),
