@@ -465,6 +465,11 @@ def _source(session):
     return _query(session, *_SESSION_QUERY, pick=True)
 
 
+def transcript(record, cwd, conversation):
+    path = _source(conversation)
+    return str(path) if path else None
+
+
 def opened(cwd, conversation, account=None):
     """Any login's database can supply the session to carry into this launch."""
     return _source(conversation) is not None

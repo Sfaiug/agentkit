@@ -928,8 +928,8 @@ class Harness:
     def transcript(self, record, cwd, conversation):
         """Where that conversation's transcript is, for a model taking the seat over.
 
-        A path the new orchestrator can read the last exchange from, or None where this
-        harness keeps no file to read -- its session lives in a store, or it starts fresh.
+        A path the new orchestrator can read the last exchange from, a database where its
+        harness keeps it in one, or None where there is none yet or this harness names none.
         """
         hook = self._hook("transcript")
         return hook(record, cwd, conversation) if hook else None
@@ -975,6 +975,20 @@ class Harness:
             return None
         names = hook(record, cwd, conversation)
         return _names(names) if names else []
+
+    def raw(self, was):
+        """Where each command run in the conversation `was`, an entry of a seat's `left`, stands
+        with its output: every file it is read from now, one of two names once
+        (`claude.kept`), else the transcript recorded as the seat left it."""
+        conversation, found = was["conversation"], {}
+        for name in (self.read_by(was, was.get("cwd"), conversation)
+                     or filter(None, [was.get("transcript")])):
+            with contextlib.suppress(OSError):
+                info = os.stat(name)
+                found.setdefault((info.st_dev, info.st_ino), str(name))
+        # a database holds other conversations too
+        return [name if conversation in name else f"{name} (session {conversation})"
+                for name in found.values()]
 
     @property
     def reads_messages(self):

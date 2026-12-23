@@ -103,6 +103,13 @@ class AHandoverEndsOnWhatItsOwnerSaid(unittest.TestCase):
         self.assertEqual(self.ends_on(FIRST, SECOND, CARD), "## Its conversation on opus\n\n"
                          + "".join(f"**user:** {text}\n\n" for text in (FIRST, AK_LINE, SECOND)))
 
+    def test_its_rulebook_names_the_raw_transcript_of_the_conversation_it_left(self):
+        self.said_on_claude()
+        left = conversation(self.home, self.seat)
+        self.moved("Down", "grok", "│ ❯")
+        rules = (self.home.path / f".agentkit/state/rulebook-{SEAT}.md").read_text()
+        self.assertIn(f"\nEach command run before the move is, with its output, in {left}: ", rules)
+
     def test_moved_back_it_ends_on_every_message_once_the_last_one_last(self):
         self.said_on_claude()
         self.moved("Down", "grok", "│ ❯")
