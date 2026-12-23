@@ -31,8 +31,9 @@ class GoneSeatHearsItsEndings(unittest.TestCase):
                           .read_text())
 
     def tick(self):
-        done = self.home.ak("watch", boxed=True)
-        self.assertEqual(done.code, 0, done.out + done.err)
+        for _ in range(2):      # the second has nothing new to tell
+            done = self.home.ak("watch", boxed=True)
+            self.assertEqual(done.code, 0, done.out + done.err)
         self.assertEqual([path.name for path in
                           (self.home.path / ".agentkit/state").glob("notify-*.json")], [])
 
@@ -78,8 +79,7 @@ class GoneSeatHearsItsEndings(unittest.TestCase):
         home.write(f".agentkit/state/seat-{WAITS}.json",
                    {"wait": {"kind": "job", "on": f"job-{WAITS}", "at": time.time() - 9999}})
 
-        for _ in range(2):      # the second has nothing new to tell
-            self.tick()
+        self.tick()
         self.told(GONE)
         for name in (CLOSED, TORN):
             self.assertTrue(self.record("job", name)["handback_pending"], name)
@@ -91,8 +91,7 @@ class GoneSeatHearsItsEndings(unittest.TestCase):
         # its owner opens the one again, and the other's record can be read again
         self.assertEqual(home.ak("orch", CLOSED, tty=True).code, 0)
         home.write(f".agentkit/state/session-{TORN}.json", self.seats[TORN].record)
-        for _ in range(2):
-            self.tick()
+        self.tick()
         for name in (CLOSED, TORN, WAITS):
             self.told(name)
 

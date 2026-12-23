@@ -1762,8 +1762,8 @@ class HandBack(Sandbox):
             other.submit(jobs.deliver_job_handbacks, self.logs.append).result(timeout=10)
             self.assertEqual(self.reopened, [])
         self.tick()
-        self.assertEqual((self.reopened, self.typed), ([(SEAT, True)], [(SEAT, line)] * 2))
-        self.assertEqual(self.cards, [])
+        self.assertEqual((self.reopened, self.typed, self.cards),
+                         ([(SEAT, True)], [(SEAT, line)] * 2, []))
         self.assertEqual(jobs.read_job(job_dir)["card_sent"]["kind"], "handback")
 
     def test_a_blocked_merge_fixer_ends_the_delivery_retry_blocked(self):

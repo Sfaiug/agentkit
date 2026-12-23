@@ -235,7 +235,7 @@ class NoReplay(Sandbox):
     def test_orphan_grace_keeps_a_long_dead_seat_closed(self):
         directory, job_dir = self.fresh("run-old-death"), config.JOBS / "job-old-death"
         job_dir.mkdir(parents=True)
-        jobs.save_job(job_dir, {"seat": SEAT, "finished_at": time.time(), "handback_pending": "a line"})
+        jobs.save_job(job_dir, {"seat": SEAT, "finished_at": time.time(), "handback_pending": "end"})
         self.rows = []
         config.update_session(SEAT, seen=5000)
         self.assertFalse(watch.orphan_fresh(record.read_state(directory), SEAT))
@@ -247,8 +247,7 @@ class NoReplay(Sandbox):
         self.rows = [self.live()]
         self.tick()
         jobs.deliver_job_handbacks(self.logs.append)
-        self.assertEqual(len(self.typed), 2)
-        self.assertEqual(self.typed[1], (SEAT, "a line"))
+        self.assertEqual(self.typed[1:], [(SEAT, "end")])
 
 
 if __name__ == "__main__":

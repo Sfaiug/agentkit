@@ -350,9 +350,13 @@ class JobEndingFitsComposer(Sandbox):
                 self.assertEqual(revive.called, left == json.dumps(owed))
                 self.assertEqual(path.read_text() if path.exists() else "", left)
 
-    def test_a_cut_line_cut_again_keeps_its_note_and_its_whole_reason(self):
-        line = jobs.seat_line(self.job_dir, f"job job-acme: b.md: BLOCKED: {REASON}. Result: x")
-        told = jobs.seat_line(self.job_dir, line + watch.FRESH_NOTE)
+    def test_a_cut_line_told_to_a_seat_started_fresh_keeps_its_note_and_its_whole_reason(self):
+        jobs.save_job(self.job_dir, {"seat": SEAT, "finished_at": 9990, "handback_pending":
+                                     f"job job-acme: b.md: BLOCKED: {REASON}. Result: x"})
+        with patch.multiple(orch, sessions=lambda: [], ensure=lambda *_a, **_kw: "fresh"), \
+                patch.object(watch, "owe_line") as owed:
+            jobs.deliver_job_handbacks(self.logs.append)
+        told = owed.call_args.args[2]["line"]
         self.assertIsNone(watch.too_long(told))
         self.assertTrue(told.endswith(watch.FRESH_NOTE), told)
         self.assert_fits(told.removesuffix(watch.FRESH_NOTE), REASON)
