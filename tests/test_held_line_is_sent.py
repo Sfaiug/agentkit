@@ -506,6 +506,7 @@ class HeldLineIsSent(Seats):
         for then in ("drawn", "resumed", "lost"):
             with self.subTest(then=then), self.jobs_home(f"jobs-{then}"), redirect_stdout(io.StringIO()):
                 self.pane, self.keys, self.typed, self.undrawn = self.base, [], [], []
+                config.update_session(SEAT, launched=time.time())
                 prompted()
                 (directory := config.JOBS / "job-acme").mkdir()
                 jobs.run_job_loop({}, directory, {"job_id": "job-acme", "seat": SEAT, "tasks": [
@@ -526,6 +527,18 @@ class HeldLineIsSent(Seats):
                 jobs.deliver_job_handbacks(lambda _: None)
                 self.assertEqual(jobs.read_job(directory)["card_sent"]["kind"],
                                  "resumed" if then == "resumed" else "handback")
+
+    def test_a_stamp_from_before_the_launch_leaves_a_sent_line_delivered(self):
+        """A seat moved to a harness that stamps no prompt keeps the last one's stamp: the line
+        its pass gave an Enter is delivered once its composer reads empty, never typed again."""
+        config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": 5.0, "blocks": 0})
+        config.update_session(SEAT, launched=6.0)
+        marks = []
+        self.assertFalse(self.type(FIRST, receipt=marks.append))
+        self.draw(*self.undrawn)
+        self.assertFalse(self.type(FIRST, typed=marks[0], receipt=marks.append))
+        self.assertTrue(self.type(FIRST, typed=marks[0], receipt=marks.append))
+        self.assertEqual((self.typed, self.keys), ([FIRST], ["Enter"]))
 
     def test_job_receipt_eligibility(self):
         with self.jobs_home():

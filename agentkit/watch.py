@@ -958,11 +958,13 @@ def prompted_since(name, at):
 
 def _unprompted(name, text):
     """When ak last typed that line into that seat (`_send_line`'s receipt), where the seat has
-    taken no prompt since, though its harness stamps them: no Enter has sent it.  Else None: keys
-    are read in their order, so a prompt taken since took the line along."""
+    taken no prompt since, though it stamped one since its launch: no Enter has sent it.  Else
+    None: keys are read in their order, so a prompt taken since took the line along, and a stamp
+    from before the launch can be another harness's, where this one stamps none."""
     at = max((sent["at"] for sent in notify.typed_since(name, 0) if sent.get("text") == text),
              default=0)
-    return at if 0 < prompted_at(name) <= at else None
+    launched = (config.session_record(name) or {}).get("launched") or math.inf
+    return at if launched <= prompted_at(name) <= at else None
 
 
 def continue_turns(cfg, log, accounts=False, names=None):
