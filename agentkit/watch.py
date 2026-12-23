@@ -709,9 +709,11 @@ def cut_off(cfg, name, moved=None):
     alone owes `work` unless it is only a watch (`WATCH`).  (None, None) for a seat that was
     idle or done and held nothing.
     """
-    cut = (_cut_line(cfg, name) if moved is None else ACCOUNT_LINE if moved else None
+    # its record names no harness once its model left the config
+    harness = seat_model(cfg, name)[0] or orch.holder(name, config.session_records().get(name) or {})
+    cut = (_cut_line(cfg, name, harness) if moved is None else ACCOUNT_LINE if moved else None
            ) or marked_line(name)
-    work = holding(cfg, name, hook_facts(name))
+    work = holding(cfg, name, hook_facts(name), harness)
     line = " ".join(filter(None, (cut, work and HELD_LINE.format(", ".join(work))))) or None
     # The owner decided on 27 Oct 2026 that a seat holding background work is reopened and told
     # what it held, as a mid-turn seat is: background work is never lost silently, and some
@@ -736,8 +738,8 @@ def marked_line(name):
     return None
 
 
-def _cut_line(cfg, name):
-    harness = seat_model(cfg, name)[0]
+def _cut_line(cfg, name, harness=None):
+    harness = harness or seat_model(cfg, name)[0]
     if not harness:
         return None
     looked = seat_read(name)

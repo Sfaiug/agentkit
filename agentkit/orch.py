@@ -2672,8 +2672,9 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
 
     `hand_over=False` is the same way in for a caller with no terminal -- a run whose seat is
     gone, the tick -- and it answers what came back instead of an exit code: "resumed" for
-    the seat's own conversation, "fresh" for one under its name that has no past, and False
-    for a seat that was live all along.
+    the seat's own conversation, "fresh" for one under its name that has no past, "moved" for
+    one whose main left the list, on another and told `line` as a move tells it, and False for a
+    seat that was live all along.
 
     `account` reopens even a live pane on that subscription, without changing its selection
     or surrendering its conversation, and is its home from then on where its provider lists
@@ -2722,9 +2723,9 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
         providers = usage.collect(cfg)
         orchestrator = choose(cfg, providers)[0]
         if not dry_run:
-            if note := switch_orchestrator(cfg, name, orchestrator, providers):
+            if note := switch_orchestrator(cfg, name, orchestrator, providers, owed=line or ""):
                 raise config.Error(note)
-            return 0 if hand_over else "resumed"
+            return 0 if hand_over else "moved"
     harness = config.model(cfg, orchestrator)["harness"]
     recorded = seat_conversation(record, harness)
     provider = config.model(cfg, orchestrator)["provider"]
@@ -2847,7 +2848,7 @@ def reopen(cfg, name, **kw):
         watch.relaunched(name, watch.seat_model(cfg, name)[0], line, at, tick=True)
     elif line and back == "fresh":
         watch.owe_line(name, None, {"line": line + watch.FRESH_NOTE})
-    return back
+    return "resumed" if back == "moved" else back
 
 
 # --- the conversation a seat holds ------------------------------------------
@@ -2903,7 +2904,9 @@ def records(cfg=None):
     before a move never writes back the conversation the seat left."""
     kept = config.session_records()
     for name, record in kept.items():
-        reconcile = seat_plugin(record, cfg=cfg).reconcile
+        if not (harness := seat_harness(record, cfg=cfg)):
+            continue        # its model is gone: its conversation stays for `holder` to find
+        reconcile = harness_plugin(harness).reconcile
         if any(record.get(key) != value for key, value in reconcile(record).items()):
             kept[name] = config.update_session(name, reconcile) or record
     return kept
@@ -2923,14 +2926,21 @@ def seat_conversation(record, harness=None):
 
 
 def holder(name, record):
-    """The harness whose store holds that seat's conversation, each asked for its own, for a
-    seat whose model left the config and names none; None where no store does."""
+    """The harness that holds that seat's current conversation, in its store or in a file its
+    words are still read from, each asked for its own, for a seat whose model left the config and
+    names none; None where none does."""
+    current, cwd = record.get("conversation"), record.get("cwd")
+    left = [was.get("conversation") for was in record.get("left") or ()]
     with for_seat(name):
         for harness in storing():
             with suppress(OSError, ValueError):     # another harness's store does not decide it
                 held = seat_conversation(record, harness)
-                if held and opened(harness, Path(record.get("cwd") or ""), held,
-                                   record.get("account")):
+                # a harness the seat moved off still names the one it had there
+                if not held or (held != current if current else held in left):
+                    continue
+                if (opened(harness, Path(cwd or ""), held, record.get("account"))
+                        or any(Path(path).is_file() for path in
+                               harness_plugin(harness).read_by(record, cwd, held) or ())):
                     return harness
 
 
@@ -5721,7 +5731,7 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
 
 
 def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=None, main=None,
-                        still=None, resumes=None, stepped=False):
+                        still=None, resumes=None, stepped=False, owed=None):
     """Move the open seat to another orchestrator at once, under the same name: inside its
     running harness where that takes lines for it (`switch_lines`), else by a restart.
     A session's orchestrator mark asks before an in-place move (menu.session_mark).
@@ -5761,7 +5771,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     a new conversation is instead the one it last left on that harness, where that harness opens
     it again (`Harness.reopens`) in the seat's directory and `opened` finds it. Its first prompt
     points to the lines this move handed over (`watch.REOPENED_LINE`). The tick types it where
-    the harness takes no prompt at launch.
+    the harness takes no prompt at launch.  Given `owed`, a reopen's, the line its ended harness
+    is owed (`watch.cut_off`, "" for none) stands for what the seat's marks and hooks say of it.
     """
     from . import watch   # here, not at the top: watch imports this module
     picked = {"orchestrator": model, **({"back_to": main, "auto_moved_at": time.time()}
@@ -5861,8 +5872,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         # A pending line belongs to the conversation. Reading a handover between turns
         # leaves nothing for another conversation to continue.
         # The background work it names ended with its harness: no turn, and owed wherever it goes.
-        pending, names, kinds = (watch.marked_line(name) or "").partition(
-            watch.HELD_LINE.partition("{}")[0])
+        pending, names, kinds = ((watch.marked_line(name) or "") if owed is None else owed
+                                 ).partition(watch.HELD_LINE.partition("{}")[0])
         pending = pending.rstrip()
         cut = (pending and not pending.endswith(watch.REOPENED_READ)
                or (waited or {}).get("continue")
@@ -5874,7 +5885,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         # The owner, 27 Oct 2026: background work is never lost silently (`watch.cut_off`). What
         # its harness still runs ends here, so a move names it as a relaunch does, and goes on
         work = [kind for kind in watch.holding(
-                    cfg, name, watch.hook_facts(name), old_harness, record) if kind != watch.WATCH]
+                    cfg, name, watch.hook_facts(name), old_harness, record)
+                if kind != watch.WATCH] if owed is None else []
         ended = " ".join(filter(None, (
             names + kinds, work and watch.HELD_LINE.format(", ".join(work)))))
         line = " ".join(filter(None, (line, ended))) or None

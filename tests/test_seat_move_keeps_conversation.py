@@ -5,6 +5,7 @@ Offline: a temporary HOME and an invented seat, with tmux, the adapters and orch
 no real seat, process or transcript is touched.
 """
 
+import copy
 from datetime import datetime, timezone
 import json
 import threading
@@ -15,7 +16,7 @@ from unittest.mock import patch
 from fixtures.clock import Clock
 from fixtures.sandbox import REPO, Sandbox
 from agentkit import config, done_check, hand_in, menu, notify, orch, statusbar, watch, worker
-from agentkit.harness import claude
+from agentkit.harness import antigravity, claude, codex
 
 SEAT = "acme-fix"
 OWN = "0f5d6e2a-6a43-4c3e-9b0e-3a1f6c2d9e10"      # the conversation the seat's launch handed out
@@ -269,22 +270,83 @@ class SeatMove(Sandbox):
         self.assertIn("## Its conversation on opus", self.handover())
         self.assertIsNone(watch.seat_read(SEAT).get("midturn"))        # nothing typed
 
-    def test_a_seat_whose_model_left_the_list_opens_on_new_seats_main_with_its_past(self):
-        self.spoken()
+    def reopened(self, main, gone="opus"):
+        """The ended seat reopened once `gone`, its model, left the list, new seats' main `main`."""
         self.seat["exited"] = self.ended = True
-        self.cfg["defaults"]["orchestrator"] = "fable"
-        config.remove_model(self.cfg, "opus")
+        cfg = copy.deepcopy(self.cfg)
+        cfg["defaults"]["orchestrator"] = main
+        config.save(config.remove_model(cfg, gone))
         with (patch.object(orch, "opened", new=OPENED),
               patch.object(orch.usage, "collect", return_value={})):
-            for main, opens in (("fable", ["acme-tui", "fable", OWN]),
-                                ("astra", ["acme-tui", "astra"])):
-                with self.subTest(main=main):
-                    config.update_session(SEAT, orchestrator="opus")
-                    self.cfg["defaults"]["orchestrator"] = main
-                    orch.resume(self.cfg, SEAT, hand_over=False)
-                    self.assertEqual(self.respawned[-1][-len(opens):], opens)
-                    self.assertEqual(self.record()["orchestrator"], main)
-        self.assertIn("**user:** Fix the api", self.handover())      # astra's cannot resume it
+            self.assertEqual(orch.reopen(cfg, SEAT), "resumed")
+        self.assertEqual(self.record()["orchestrator"], main)
+        return self.respawned[-1]
+
+    def cut_mid_turn(self):
+        config.record_hook_fact(SEAT, {"session": SEAT, "event": "UserPromptSubmit",
+                                       "at": time.time(), "kind": "", "text": ""})
+
+    def test_a_seat_whose_model_left_the_list_resumes_on_new_seats_main_of_its_harness(self):
+        for source in ("launcher", claude.SOURCE):      # its launch's, or one it went on to
+            with self.subTest(source=source):
+                config.save(self.cfg)
+                config.update_session(SEAT, orchestrator="opus", id_source=source)
+                self.spoken()
+                self.assertEqual(self.reopened("fable")[-3:], ["acme-tui", "fable", OWN])
+        self.assertIsNone(watch.seat_read(SEAT).get("midturn"))     # it was cut off from nothing
+
+    def test_a_seat_whose_model_left_the_list_hands_its_past_to_another_harness(self):
+        self.spoken()
+        claude.keep(self.record(), str(self.root), OWN)
+        claude.transcript_path(self.record(), OWN).unlink()     # as cleanupPeriodDays does
+        self.assertEqual(self.reopened("astra")[-2:], ["acme-tui", "astra"])
+        self.assertIn("**user:** Fix the api", self.handover())
+
+    def test_a_codex_seat_whose_model_left_the_list_hands_its_past_on(self):
+        sid = "0199aaaa-6a43-7c3e-9b0e-3a1f6c2d9e10"
+        path = self.rollout("own", self.root, "2026-12-23T10:00:00Z", sid=sid,
+                            thread_source="user")
+        with path.open("a") as out:
+            out.write(json.dumps({"type": "event_msg", "timestamp": "2026-12-23T10:00:01Z",
+                                  "payload": {"type": "item_completed", "item": {
+                                      "type": "UserMessage", "content": [
+                                          {"type": "text", "text": "Fix the api"}]}}}) + "\n")
+        token = "a" * 32
+        codex.path_for({"codex_launch": token}).write_text(json.dumps({
+            "launch": token, "cwd": str(self.root), "expected": None, "event": {
+                "hook_event_name": "SessionStart", "source": "startup", "session_id": sid,
+                "transcript_path": str(path), "cwd": str(self.root)}}))
+        config.update_session(SEAT, orchestrator="astra", workers=["opus"], codex_launch=token,
+                              conversation=sid, id_source=codex.SOURCE)
+        self.reopened("fable", gone="astra")
+        self.assertIn("**user:** Fix the api", self.handover())
+
+    def test_a_seat_whose_model_left_the_list_hands_on_the_conversation_it_is_in_now(self):
+        old = "7c0a1b2c-6a43-4c3e-9b0e-3a1f6c2d9e10"     # had before, on Antigravity
+        antigravity.store(old).parent.mkdir(parents=True)
+        antigravity.store(old).write_bytes(b"")
+        config.update_session(SEAT, id_source=claude.SOURCE, antigravity_launch="t",
+                              antigravity_open={"launch": "t", "conversation": old},
+                              left=[{"harness": "antigravity", "conversation": old}])
+        self.spoken()
+        self.reopened("astra")
+        self.assertEqual([(was["harness"], was["conversation"]) for was in self.record()["left"]],
+                         [("antigravity", old), ("claude", OWN)])
+
+    def test_a_seat_cut_off_mid_turn_whose_model_left_the_list_is_told_to_go_on_once(self):
+        for main, told in (("fable", watch.MIDTURN_LINE), ("astra", watch.MOVED_LINE)):
+            with self.subTest(main=main):
+                config.save(self.cfg)
+                config.save_session(self.cfg, SEAT, "opus", ["astra"], {
+                    "cwd": str(self.root), "conversation": OWN, "id_source": "launcher"})
+                self.spoken()
+                self.cut_mid_turn()
+                config.record_hook_fact(SEAT, {**watch.hook_facts(SEAT), "background": [
+                    {"type": "shell", "command": "make"}]})
+                self.reopened(main)
+                line = watch.seat_read(SEAT)["midturn"]["line"]
+                self.assertTrue(line.startswith(told), line)
+                self.assertLessEqual(line.count("held background work"), 1)
 
     def test_a_conversation_cleared_before_left_kept_logins_is_read_after_a_provider_move(self):
         config.update_session(SEAT, account="work",      # as /clear kept it, with no login
