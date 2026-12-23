@@ -34,7 +34,8 @@ LOOKS = 360       # what that minute may cost, in plain looks: deciding every se
                   # cost about 430, deciding the changed ones about 305; with looks for news four
                   # times a second it is 265 to 330, with each draw laying its seats out once
                   # about 255, and with the kept theme checked once a pass, grown bars retired and
-                  # gone seats' bars skipped about 120 to 165
+                  # gone seats' bars skipped about 120 to 165; with every seat's record parsed
+                  # four times a second 320 to 395, and only its bytes compared 220 to 250
 
 
 class GoneSeatsCostAnOpenScreenLittle(OpenScreen):

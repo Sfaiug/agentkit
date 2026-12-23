@@ -876,11 +876,12 @@ class Harness:
         return (self.prompt_hook or {}).get("context") is True
 
     def context_fits(self, text):
-        """Does `text` reach the model whole from its prompt hook: no longer than `context_limit`
-        on that event, counted in UTF-16 code units as Claude Code counts it?  Where none is
-        declared, any length does."""
-        limit = (self.prompt_hook or {}).get("context_limit")
-        return limit is None or len(text.encode("utf-16-le")) // 2 <= limit
+        """Does `text` reach the model whole from its prompt hook: no longer than that event's
+        `context_limit`, in UTF-16 code units as Claude Code counts it, or `context_bytes`, in
+        bytes as Codex does?  Where neither is declared, any length does."""
+        hook = self.prompt_hook or {}
+        return (len(text.encode("utf-16-le")) // 2 <= hook.get("context_limit", math.inf)
+                and len(text.encode()) <= hook.get("context_bytes", math.inf))
 
     @property
     def title_facts(self):
@@ -1248,6 +1249,12 @@ class Harness:
         """The type of each piece of background work that seat's harness says it runs now, in
         `held_work`'s terms, or None where it cannot be asked: its last Stop's list stands."""
         hook = self._hook("holds")
+        return hook(record) if hook else None
+
+    def goal(self, record):
+        """The goal that seat's harness keeps it at, after how it stands (`active: ...`), or None
+        where it has none or cannot be asked now: its conversation may not say it."""
+        hook = self._hook("goal")
         return hook(record) if hook else None
 
     @property
