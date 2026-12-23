@@ -908,6 +908,19 @@ class HandBack(Sandbox):
         # a line typed into the composer it died with is heard by nobody
         typed = {**record.read_state(runs[0]), "handback_typed": {"line": "run run-9", "seat": 1}}
         self.assertTrue(watch.unheard([(runs[0], typed)]))
+        # the daily sweep past a week keeps a gone seat with waiting endings, never an owner-closed one
+        config.update_session(SEAT, seen=9990)
+        config.save_session(self.cfg, "closed", "fable", ["astra"],
+                            {"cwd": str(self.root), "created": 100, "seen": 9990,
+                             "conversation": "thread-closed", "id_source": orch.LAUNCHER})
+        watch.seat_write("closed", stopped_at=9990, closed_by_owner=True)
+        self.ended("run-closed", owner="closed", state="fail", verdict="FAIL", handback_pending=True)
+        with patch.object(orch, "sweep_finished"), \
+                patch.object(orch, "session_absent", return_value=True), \
+                patch.object(watch.time, "time", return_value=9990 + config.SESSION_STALE + 1):
+            orch.sweep(self.logs.append)
+        self.assertIn(SEAT, config.session_records())
+        self.assertNotIn("closed", config.session_records())
         # it comes back: one hand-back each, and nothing pending for any later tick to repeat
         self.rows = [self.live()]
         self.tick()
