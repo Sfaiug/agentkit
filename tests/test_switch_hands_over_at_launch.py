@@ -239,6 +239,17 @@ class HandsOver(SeatMove):
             self.assertEqual(self.move("astra"), "")
         self.assertRegex(self.handover(), rf"## What your owner said\n\n### \S+ \S+\n{said}\n\n$")
 
+    def test_only_a_card_s_answer_is_searched_for_its_owner_s_mac_files(self):
+        plan = "/Users/acme/plan.pdf"
+        cards = [{"at": NOW, "question": "Save it to /Users/acme/Desktop?", "choices": [],
+                  "answer": answer} for answer in ("To the server", f"As in {plan}")]
+        with (patch.object(Harness, "user_messages", return_value=[]),
+              patch.object(Harness, "answers", return_value=cards)):
+            self.assertEqual(self.move("astra"), "")
+        self.assertRegex(self.handover(), r"Desktop\?\n\nThe owner answered:\nTo the server\n\n\n### "
+                         rf"[^#]+Desktop\?\n\nThe owner answered:\nAs in {plan}\n\n\n"
+                         rf"ak: {plan} is on the Mac: ak fetch {plan}\n\n$")
+
     def test_moved_mid_turn_its_conversation_is_read_once_for_its_words_and_once_for_its_calls(self):
         def item(kind, part, text):
             return "event_msg", {"type": "item_completed", "item": {

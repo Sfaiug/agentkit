@@ -181,9 +181,10 @@ def fetch_one(path, timeout):
 
 # Where a Mac path starts among its owner's words.  Only a Mac has a /var/folders, so that is one
 # with no space before it too, as a screenshot is dropped behind a word ("it is gone/var/...").  A
-# /Users right after a name or a leading dot is the rest of another path or a URL: src/Users/a.tsx,
-# ./Users/a.tsx, https://acme.com/Users/42.
-MAC_PATH = re.compile(r"['\"]?(?:(?<![\w~*}])(?<!(?<!\w)\.)/Users|/var/folders)/")
+# /Users right after a name, or a `.` or `..` that ends no sentence, is the rest of another path or a
+# URL: src/Users/a.tsx, ../Users/a.tsx, https://acme.com/Users/42.
+MAC_PATH = re.compile(r"['\"]?(?:(?<![\w~*}])(?<!(?<![\w.)])\.)(?<!(?<![\w.)])\.\.)/Users"
+                      r"|/var/folders)/")
 
 
 def pasted(said):

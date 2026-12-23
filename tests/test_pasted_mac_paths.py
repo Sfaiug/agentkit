@@ -96,7 +96,8 @@ class PastedMacPaths(unittest.TestCase):
 
     def test_a_path_is_read_wherever_its_owner_dropped_it(self):
         plan, shot = "/Users/acme/plan.pdf", "/var/folders/ab/T/shot.png"
-        for before in ("", "- ", "-", "this:", "it is gone.", "file://", "@", "(", "--file="):
+        for before in ("", "- ", "-", "this:", "it is gone.", "like this...", "(as here).", "file://",
+                       "@", "(", "--file="):
             for path in (plan, shot):
                 with self.subTest(before=before, path=path):
                     self.assertEqual(macbridge.pasted(f"{before}{path} please"), [path])
@@ -105,8 +106,8 @@ class PastedMacPaths(unittest.TestCase):
                 self.assertEqual(macbridge.pasted(f"{before}{shot} please"), [shot])
 
     def test_a_users_folder_of_another_path_or_url_is_no_mac_path(self):
-        for before in ("src", "https://acme.com", "http://localhost:3000", ".", "..", "~", "**",
-                       "${ROOT}"):
+        for before in ("src", "https://acme.com", "http://localhost:3000", ".", "..", "src/..", "~",
+                       "**", "${ROOT}"):
             with self.subTest(before=before):
                 self.assertEqual(macbridge.pasted(f"{before}/Users/a.tsx"), [])
                 self.assertEqual(macbridge.pasted(f"Fix '{before}/Users/a.tsx'"), [])
