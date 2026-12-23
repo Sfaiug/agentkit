@@ -7,6 +7,7 @@ tests/fixtures/fakeadapter.py; this test fails against `/bin/false`.
 """
 
 import json
+import re
 import sys
 from pathlib import Path
 import time
@@ -27,7 +28,7 @@ SEATS = {"acme-api": {"model": "fable", "record": CALM},
          "acme-web": {"model": "fable", "record": {
              "workers": ["opus"], "reviewers": ["fable"],
              "efforts": {"fable": {"effort": "max"}, "opus": {"effort": "low"}}}}}
-QUESTION = ["  Apply these models and efforts to 3 sessions?",
+QUESTION = ["  2 of 3 sessions will change",
             "  acme-docs restarts on Fable 5.1 at xhigh."]
 PAGE = ["› ■ All (3)",
         "  ■ Fable 5.1 (2)  Only Fable 5.1",
@@ -38,7 +39,7 @@ PAGE = ["› ■ All (3)",
         "  ■ 6 Astra low (1)  Only 6 Astra",
         "    builds: 6 Astra low · reviews: 6 Astra low",
         "    ■ acme-docs"]
-PAGE_KEYS = "  ↑↓←→ move   ␣ mark   ⏎ apply to 3   esc back"
+PAGE_KEYS = "  ↑↓←→ move   ␣ mark   ⏎ apply to 2   esc back"
 WIDE = "acme-checkout-flow-for-the-mobile-app-v2"     # 40 characters
 
 
@@ -54,6 +55,7 @@ class Sessions(unittest.TestCase):
     def up(self, seats=SEATS, size=(100, 30)):
         """`c` over `seats`, from the ak screen in a terminal of `size`."""
         self.seats = {name: Seat(self.home, name, **seat) for name, seat in seats.items()}
+        self.before = self.records()
         self.term = Terminal(self.home, size=size, env={"NO_COLOR": "1"})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
@@ -61,19 +63,19 @@ class Sessions(unittest.TestCase):
         self.term.keys("c")
         self.term.wait("a apply to current sessions")
 
-    def asked(self):
-        self.term.keys("a")
+    def asked(self, *before):
+        self.term.keys(*before, "a")
         return lines(self.term.wait("⏎ apply to "))
 
     def page(self, *keys):
         self.up()
-        self.before = self.records()
         shown = self.asked()
         self.assertRegex(shown[0], r"^agentkit · config +\d\d:\d\d$")
         at = shown.index("  ↓ Choose sessions  All 3 selected")
-        self.assertRegex(shown[at - 2], r"^  6 Astra ")
-        self.assertEqual("\n".join(shown[at + 1:]).rstrip(),
-                         "\n".join([*PAGE, "", *QUESTION, "", PAGE_KEYS]))
+        self.assertRegex(shown[at - 3], r"^  6 Astra ")
+        self.assertEqual("\n".join(shown[at - 1:]).rstrip(), "\n".join([
+            "  Apply to current sessions    ■ orch   □ builds   □ reviews",
+            "  ↓ Choose sessions  All 3 selected", *PAGE, *QUESTION, "", PAGE_KEYS]))
         self.term.keys(*keys)
 
     def applied(self, *ticked, effort="xhigh"):
@@ -82,14 +84,20 @@ class Sessions(unittest.TestCase):
         for name, record in self.records().items():
             with self.subTest(seat=name):
                 if name in ticked:
-                    self.assertEqual((record["orchestrator"], record["efforts"]["fable"]["effort"]),
-                                     ("fable", effort))
-                    self.assertEqual((record["workers"], record["reviewers"],
-                                      record["efforts"]["astra"]["review_effort"]),
-                                     (["fable"], ["astra"], "medium"))
+                    self.assertEqual((record["orchestrator"], record["efforts"]["fable"]["effort"],
+                                      record["workers"], record["reviewers"]),
+                                     ("fable", effort, self.before[name]["workers"],
+                                      self.before[name]["reviewers"]))
                 else:
                     self.assertEqual(record, self.before[name])
         self.assertEqual(self.config.read_text(), self.given)
+
+    def click(self, label, text, nth=0):
+        """Click the `nth` `text` on the line holding `label`."""
+        shown = lines(self.term.screen())
+        row = next(n for n, line in enumerate(shown) if label in line)
+        col = [found.start() for found in re.finditer(re.escape(text), shown[row])][nth]
+        self.term.type("".join(f"\x1b[<0;{col + 1};{row + 1}{end}" for end in "Mm"))
 
     def records(self):
         return {name: {key: record.get(key) for key in ROLES} for name, record in (
@@ -114,19 +122,19 @@ class ApplyToAllListsItsSessions(Sessions):
 
     def test_a_seat_named_wider_than_its_line_keeps_to_its_own_row(self):
         self.up({WIDE: {"model": "fable", "record": CALM}}, size=(40, 30))
-        shown = self.asked()
+        shown = self.asked("Right", "Right")
         self.assertIn("  ■ Fable 5.1 xhigh (1)  Only Fable 5.1", shown)
         at = shown.index("    reviews: Opus 5.5 xhigh")
-        self.assertEqual(shown[at + 1:at + 4], [f"    ■ {WIDE[:34]}", f"      {WIDE[34:]}", ""])
+        self.assertEqual(shown[at + 1:at + 4], [f"    ■ {WIDE[:34]}", f"      {WIDE[34:]}", "  1 session will change"])
 
     def test_of_two_sessions_tmux_loses_only_the_resumable_one_stays(self):
         self.up({"acme-api": SEATS["acme-api"], "acme-web": {"model": "fable", "record": {
             **CALM, "conversation": None, "id_source": None, "resumable": False}}})
-        self.assertIn("  ■ Fable 5.1 xhigh (2)  Only Fable 5.1", self.asked())
+        self.assertIn("  ■ Fable 5.1 xhigh (2)  Only Fable 5.1", self.asked("Right", "Right"))
         for name in self.seats:
             self.assertEqual(self.home.tmux("kill-session", "-t", f"={name}").code, 0)
         self.term.keys("Down", "Down", "Down")
-        self.assertEqual(key_line(self.term.wait("  › ■ acme-api")), PAGE_KEYS.replace("3", "1"))
+        self.assertEqual(key_line(self.term.wait("  › ■ acme-api")), PAGE_KEYS.replace("2", "1"))
         self.assertNotIn("acme-web", self.term.screen())
 
     def test_enter_waits_for_the_whole_question_to_fit(self):

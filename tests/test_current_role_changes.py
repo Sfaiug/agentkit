@@ -4,12 +4,11 @@ listing, and no catalog/provider calls or live seats."""
 
 from contextlib import ExitStack
 import copy
-import json
 import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, current_roles, orch, role_choices, usage
+from agentkit import config, current_roles, role_choices, usage
 
 FIELD = role_choices.FIELD
 FORBIDDEN = ((config, "catalog"), (config, "catalog_held"), (config, "load"),
@@ -37,9 +36,6 @@ class CurrentRoleChanges(Sandbox):
 
     def diff(self, session, original, draft, selected):
         return self.pure(current_roles.changes, self.cfg, session, original, draft, selected)
-
-    def saved(self, change, session):
-        return self.pure(current_roles.SessionChanges.applied, change, self.cfg, session)
 
     def test_sixteen_sessions_add_neon_and_retain_session_specific_choices(self):
         draft = {**self.original, "workers": ["opus", "astra", "neon"]}
@@ -144,39 +140,28 @@ class CurrentRoleChanges(Sandbox):
         to_astra = {"orchestrator": "astra", "workers": ["opus", "astra"]}
         fable_seat = self.seat("acme-fable", orchestrator="fable", workers=["opus", "astra", "spark"])
         moved = self.diff(fable_seat, orig, to_astra, ("orchestrator", "executor", "reviewer"))
-        self.assertEqual((moved.roles, moved.switch_orchestrator, moved.preserve_reviewers),
-                         ({"orchestrator": {"astra": ["xhigh"]}}, True, None))
-        self.assertRaises(config.Error, self.saved, moved, fable_seat)
-        switched = {**fable_seat, "orchestrator": "astra"}    # as a switch at astra's own effort records it
-        self.assertFalse(self.diff(self.saved(moved, switched), orig, to_astra,
+        self.assertEqual(moved, current_roles.SessionChanges(switch_orchestrator=True))
+        self.assertFalse(self.diff({**fable_seat, "orchestrator": "astra"}, orig, to_astra,
                                    ("orchestrator", "executor", "reviewer")))
 
         # Adding another effort to the orchestrator pool keeps the already-running pair running.
         opus_seat = self.seat("acme-opus", orchestrator="opus")
         pool_draft = {**self.original, FIELD: {"orchestrator": {"opus": ["high", "xhigh"]}}}
-        expanded = self.diff(opus_seat, self.original, pool_draft, ("orchestrator",))
-        self.assertEqual((expanded.roles, expanded.switch_orchestrator),
-                         ({"orchestrator": {"opus": ["high", "xhigh"]}}, False))
-        self.assertFalse(self.diff(self.saved(expanded, opus_seat), self.original,
-                                   {**self.original, FIELD: {"orchestrator": {"opus": ["xhigh", "high"]}}},
-                                   ("orchestrator",)))
+        self.assertFalse(self.diff(opus_seat, self.original, pool_draft, ("orchestrator",)))
 
-        # Running outside the pool (back_to or effort mismatch) requires a switch without drawing.
+        # Fallback: ticked main stays alone; ticked running drops back_to; neither moves.
         fallen = {**opus_seat, "orchestrator": "fable", "back_to": "opus"}
-        for outside in (fallen, {**opus_seat, "efforts": {"opus": {"effort": "high"}}}):
-            need = self.diff(outside, orig, self.original, ("orchestrator",))
-            self.assertEqual((need.roles, need.switch_orchestrator), ({"orchestrator": {"opus": ["xhigh"]}}, True))
-            self.assertRaises(config.Error, self.saved, need, outside)
-        # A main an automatic return would run outside the pool goes, even when only its effort is
-        # outside; an unreadable one goes too.
-        narrowed = current_roles.SessionChanges({"orchestrator": {"fable": ["xhigh"], "opus": ["high"]}})
-        for main in ("opus", ["opus"]):
-            self.assertNotIn("back_to", self.saved(narrowed, {**fallen, "back_to": main}))
-        held_high = {**fallen, "efforts": {**fallen["efforts"], "opus": {"effort": "high"}}}
-        self.assertEqual(self.saved(narrowed, held_high)["back_to"], "opus")
+        keep_fb = self.diff(fallen, orig, orig, ("orchestrator",))
+        self.assertEqual((bool(self.diff(fallen, orig, self.original, ("orchestrator",))),
+                          keep_fb, "back_to" in keep_fb.with_workers(self.cfg, fallen)),
+                         (False, current_roles.SessionChanges(drop_back_to=True), False))
+        for outside, draft in ((fallen, to_astra),
+                               ({**opus_seat, "efforts": {"opus": {"effort": "high"}}}, self.original)):
+            self.assertEqual(self.diff(outside, orig, draft, ("orchestrator",)),
+                             current_roles.SessionChanges(switch_orchestrator=True))
         # A worker-only proposal leaves the orchestrator and its fallback alone.
         builders = self.diff(fallen, orig, {**orig, "workers": ["opus", "astra", "neon"]}, ("executor",))
-        kept = self.saved(builders, fallen)
+        kept = builders.with_workers(self.cfg, fallen)
         self.assertEqual((kept["orchestrator"], kept["back_to"], FIELD in kept, kept["workers"]),
                          ("fable", "opus", False, ["opus", "astra", "neon"]))
 
@@ -188,64 +173,6 @@ class CurrentRoleChanges(Sandbox):
         self.assertEqual(self.diff(opus_seat, self.original, incomplete, ("executor",)).roles,
                          {"executor": {"opus": ["xhigh"], "astra": ["xhigh"], "neon": ["high"]}})
 
-    def test_save_running_pool(self):
-        self.stack.enter_context(patch.object(config, "catalog", side_effect=AssertionError))
-        names = ("fable", "astra", "opus")
-        listing = config._kept("echo") / f"{config.DEFAULT_ACCOUNT}.json"
-        listing.parent.mkdir(parents=True)
-        listing.write_text(json.dumps({"models": [{"id": f"acme-{n}", "efforts": ["high", "xhigh"]} for n in names]}))
-        original = {"orchestrator": "fable", "workers": ["fable", "astra"]}
-        config.save({"defaults": original, "providers": {"acme": {}}, "models": {
-            n: dict(harness="echo", model=f"acme-{n}", effort="xhigh", provider="acme") for n in names}})
-        cfg = config.load()
-        # Ticks moved acme-1 off opus and acme-2 off astra: both run fable at xhigh.
-        for name, main in (("acme-1", "opus"), ("acme-2", "astra")):
-            config.save_session(cfg, name, "fable", ["fable", "astra"],
-                                {"back_to": main, "continue_with": {"orchestrator": ["fable"]}, "note": "keep"})
-
-        def proposals(draft, selected):
-            return current_roles.batch(cfg, config.session_records(), {"acme-1", "acme-2"}, original, draft, selected)
-
-        def save(name, change):
-            return config.change_session(name, lambda rec, now: change.applied(now, rec))
-
-        # Adding astra beside the running fable needs no restart and drops only a main outside the pool.
-        grow = {**original, FIELD: {"orchestrator": {"fable": ["xhigh"], "astra": ["high", "xhigh"]}}}
-        proposed, refused = proposals(grow, ("orchestrator",))
-        self.assertEqual(({n: c.switch_orchestrator for n, c in proposed.items()}, refused),
-                         ({"acme-1": False, "acme-2": False}, []))
-        before = config.session_records()
-        for name, change in proposed.items():
-            save(name, change)
-        self.assertEqual(config.session_records(), {
-            "acme-1": {**{k: v for k, v in before["acme-1"].items() if k != "back_to"}, FIELD: grow[FIELD]},
-            "acme-2": {**before["acme-2"], FIELD: grow[FIELD]}})
-        self.assertEqual(proposals(grow, ("orchestrator",)), ({}, []))
-
-        # Excluding fable asks for a switch: saving before one refuses and leaves each file as it was.
-        move = {"orchestrator": "astra", "workers": ["fable", "astra", "opus"],
-                FIELD: {"orchestrator": {"astra": ["high", "xhigh"]}}}
-        both = ("executor", "orchestrator")
-        proposed, _ = proposals(move, both)
-        self.assertEqual({n: (sorted(c.roles), c.switch_orchestrator) for n, c in proposed.items()},
-                         {n: (list(both), True) for n in ("acme-1", "acme-2")})
-        files = {n: config.session_path(n).read_bytes() for n in proposed}
-        for name, change in proposed.items():
-            self.assertRaises(config.Error, save, name, change)
-        self.assertEqual({n: config.session_path(n).read_bytes() for n in proposed}, files)
-
-        # After the switch records each new pair, the same change saves both roles beside it.
-        for name, effort in (("acme-1", "high"), ("acme-2", "xhigh")):
-            orch.take_move(cfg, name, "astra", effort, {"orchestrator": "astra", "back_to": None})
-            save(name, proposed[name])
-        self.assertEqual(proposals(move, both), ({}, []))
-        self.assertEqual({n: (r["orchestrator"], r["efforts"]["astra"]["effort"], "back_to" in r, r[FIELD],
-                              role_choices.marked(cfg, r, "executor"), r["continue_with"], r["note"])
-                          for n, r in config.session_records().items()},
-                         {n: ("astra", effort, False, move[FIELD], dict.fromkeys(names, ["xhigh"]),
-                              {"orchestrator": ["fable"]}, "keep")
-                          for n, effort in (("acme-1", "high"), ("acme-2", "xhigh"))})
-
     def test_a_ticked_role_carries_its_continue_with(self):
         original = {**self.original, "continue_with": {"workers": ["spark"], "reviewers": ["spark"]}}
         draft = {**self.original, "continue_with": {"orchestrator": ["astra"], "workers": ["neon", "opus"]}}
@@ -255,12 +182,13 @@ class CurrentRoleChanges(Sandbox):
                                  ("orchestrator", "orchestrator", ["fable", "astra"])):
             change = self.diff(seat, original, draft, (role,))
             self.assertEqual((change.roles, change.switch_orchestrator), ({}, False))
-            saved = self.saved(change, seat)
+            saved = change.with_workers(self.cfg, seat)
             self.assertEqual(saved, {**seat, "continue_with": {**own, key: names}})
             self.assertFalse(self.diff(saved, original, draft, (role,)))
-        # The orchestrator's list waits for the move its pool asks for.
         moving = self.diff(seat, original, {**draft, "orchestrator": "fable"}, ("orchestrator",))
-        self.assertRaises(config.Error, self.saved, moving, seat)
+        self.assertEqual((moving.switch_orchestrator, self.diff(
+            moving.with_workers(self.cfg, seat), original, {**draft, "orchestrator": "fable"},
+            ("orchestrator",))), (True, current_roles.SessionChanges(switch_orchestrator=True)))
 
     def test_latest_session_marks_differing_at_commit_versus_draft_time(self):
         draft = {**self.original, "workers": ["opus", "astra", "neon"]}
