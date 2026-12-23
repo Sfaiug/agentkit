@@ -182,7 +182,7 @@ reviewer = { acme = ["high"] }
         self.assertEqual(levels(seat), {"orchestrator": ["high"], "executor": ["high"],
                                        "reviewer": ["xhigh"]})
         seat["role_choices"] = {"executor": {"acme": ["xhigh", "high", "xhigh"]}}
-        self.assertEqual(levels(seat), {"orchestrator": ["high"], "executor": ["xhigh", "high"],
+        self.assertEqual(levels(seat), {"orchestrator": ["high"], "executor": ["high", "xhigh"],
                                        "reviewer": ["xhigh"]})
         seat["efforts"]["acme"]["review_effort"] = ""
         self.assertEqual(matrix.team_now(self.cfg, seat)["reviewer"],

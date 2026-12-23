@@ -1558,8 +1558,7 @@ def seat_crew(cfg, selection):
 
     def named(role, models):
         ticked = role_choices.ticks(selection, role)
-        return [config.model_said(cfg, model, " + ".join(
-                    session_rosters.sorted_efforts(ticked[model]))) if model in ticked
+        return [config.model_said(cfg, model, " + ".join(ticked[model])) if model in ticked
                 else config.model_at(cfg, selection, model, role) for model in models]
     return named("executor", workers), named("reviewer", selection.get("reviewers", workers))
 

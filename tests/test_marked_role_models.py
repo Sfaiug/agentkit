@@ -95,11 +95,11 @@ class MarkedRoleModels(unittest.TestCase):
         # Omitted reviewers follow workers by name only, not executor's multi-effort list.
         self.assertEqual(revs, {"acme": ["low"], "bolt": ["high"]})
         self.assertEqual((empty, exec_names, rev_names), ({}, ["acme", "bolt"], ["acme", "bolt"]))
-        # Repeated efforts deduplicate in all three roles.
+        # Repeated efforts deduplicate in all three roles, the lowest first.
         dup = {"orchestrator": "acme", "workers": ["acme"],
                role_choices.FIELD: {r: {"acme": ["high", "low", "high"]} for r in config.ROLE_EFFORTS}}
         self.assertEqual({r: role_choices.marked(cfg, dup, r) for r in config.ROLE_EFFORTS},
-                         {r: {"acme": ["high", "low"]} for r in config.ROLE_EFFORTS})
+                         {r: {"acme": ["low", "high"]} for r in config.ROLE_EFFORTS})
         # Mutating returned containers never leaks back into cfg, record, or later reads.
         orch["bolt"].append("xhigh")
         orch["acme"] = ["low"]

@@ -44,13 +44,13 @@ class LegacyDraftEfforts(unittest.TestCase):
                 cases = [
                     ([scalar], [scalar]),
                     ([scalar, "xhigh"], [scalar, "xhigh"]),
-                    (["xhigh", scalar], ["xhigh", scalar]),
+                    (["xhigh", scalar], [scalar, "xhigh"]),
                     ([scalar, "xhigh", scalar, "xhigh"], [scalar, "xhigh"]),
-                    (["xhigh", scalar, "xhigh", scalar], ["xhigh", scalar]),
+                    (["xhigh", scalar, "xhigh", scalar], [scalar, "xhigh"]),
                 ]
                 if scalar in ("", " "):
                     cases.extend([([scalar, "high"], [scalar, "high"]),
-                                  (["high", scalar], ["high", scalar])])
+                                  (["high", scalar], [scalar, "high"])])
                 for levels, want in cases:
                     with self.subTest(role=role, scalar=scalar, levels=levels):
                         draft = {**base, FIELD: {
