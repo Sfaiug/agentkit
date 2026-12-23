@@ -83,8 +83,12 @@ class UnreadableSubscriptionGrid(Sandbox):
             # a spent 5-hour window, gone at its reset from beside the week it did not measure
             spent = usage._kept({**openai, "meters": week(40)["meters"]}, {"meters": [
                 {**session, "used": 100, "resets_at": NOW + 60}], "fetched_at": NOW}, NOW)
-            self.cache({"openai": usage._without_past(spent, NOW + 61, "the cache")})
-            self.assertRegex(terminal.ANSI.sub("", self.draw()), r"ChatGPT +— ")
+            # and a week whose answer held a malformed window too, its error the one kept
+            odd = {**week(40, resets_at=NOW + 60), "error": "unknown: codex.sh reported a meter "
+                   "without a name and a numeric used%"}
+            for answer in (spent, odd):
+                self.cache({"openai": usage._without_past(answer, NOW + 61, "the cache")})
+                self.assertRegex(terminal.ANSI.sub("", self.draw()), r"ChatGPT +— ")
 
     def test_none_left_has_no_grid_and_no_gap(self):
         self.cache({"anthropic": {"accounts": {"default": {}, "second": {}, "third": {}}},
@@ -111,6 +115,11 @@ class UnreadableSubscriptionGrid(Sandbox):
         self.assertIn("\033[1;33m━━━━━━━", raw)
         self.assertNotRegex(plain, r"\bClaude II\b|ChatGPT|no login|no reading yet")
         self.assertIn("Claude I $17 credits left · Claude III 70%", terminal.ANSI.sub("", self.draw(10)))
+        empty = {"meters": [], "error": "unknown: adapter returned no meters", "fetched_at": NOW}
+        self.cache({"openai": usage._kept({}, {**empty, "credits": 0, "credits_at": NOW}, NOW),
+                    "anthropic": usage._kept({}, empty, NOW)})      # a spent balance is read too
+        self.assertRegex(terminal.ANSI.sub("", self.draw()), r"ChatGPT +— ")
+        self.assertNotIn("Claude", self.draw())
 
     def test_enter_and_a_click_open_the_drawn_login(self):
         gone = {"anthropic": {"accounts": {"default": week(20), "second": {}, "third": week(60)}},

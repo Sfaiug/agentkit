@@ -3644,11 +3644,12 @@ def reading(cfg, name, prov, now):
         live = [] if hidden else [m for m in raw if not (isinstance(m, dict) and m.get("retained"))]
         weekly = [m for m in live
                   if not isinstance(m, dict) or m.get("window_secs") != usage.SESSION_SECS]
-        # A window that has rolled over since counts too, read as of time 0.  Once off the cache its
-        # trace is the error noted for it or a window `retained` beside it, which only an answer
-        # with windows leaves: else a cell would go at each reset till the next reading.
-        read = bool(credits or not hidden and (usage.legible(prov, 0) or unread(prov, [], [], now)
-                                               == "window reset"))
+        # A balance counts at 0 too, and a window that has rolled over since, read as of time 0.
+        # Once off the cache its trace is a window `retained` beside it or the error noted, that
+        # all have reset or the answer's own of a malformed one beside it: an answer with no
+        # window is a failed refresh, `hidden`.  Else a cell would go at each reset till the next.
+        read = bool(view.get("credits") is not None or not hidden and (
+            usage.legible(prov, 0) or unread(prov, [], [], now) in ("window reset", "bad reading")))
         if (not weekly and view.get("logged_in") is not False and raw_weekly
                 and all(isinstance(m, dict) and usage._past(m, now) for m in raw_weekly)):
             weekly = raw_weekly
