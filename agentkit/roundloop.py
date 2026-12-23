@@ -1149,6 +1149,23 @@ def execute(lp, role, text, name):
     else:
         lp.state.update(step="executor", step_at=time.time())
         lp.save()
+    workers = lp.state.get("workers")
+    if (isinstance(workers, list) and workers and lp.executor not in workers
+            and not (lp.state.get("own_pr") and lp.executor == lp.state.get("own_orchestrator"))):
+        # A review-path rebind took this run's builders off `lp.executor` while it waited for
+        # review: pick from the run's builders now that another build turn is actually needed.
+        before = lp.executor
+        chosen, reviewer = staffing.resume_models(
+            lp.cfg, staffing.collect_usage(lp.cfg), lp.state, lp.log,
+            repo=lp.state.get("repo"))
+        staffing.note_handover(lp.state, before, "rebound",
+                               staffing.started_round(lp.run_dir, lp.state),
+                               to=chosen, reason="dry", unwritten=True)
+        lp.executor, lp.exec_sid = chosen, None
+        if reviewer and reviewer != lp.reviewer:
+            lp.reviewer, lp.review_sid = reviewer, None
+        lp.log(f"handing executor to {chosen}: {before} is no longer among this run's builders")
+        lp.save()
     if not getattr(lp, "scratch", False) and not lp.state.get("review_pr"):
         gitcall.sweep_sandboxes(lp.wt, lp.log)
     # Read the open attempt before free_dir creates the next one, or the empty new
@@ -1743,6 +1760,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check, proof_commits
                                                             lp.turn_limit,
                                                             handover=handover, findings=listed,
                                                             base=lp.state.get("target_sha") or lp.upstream,
+                                                            rules_at=None if lp.scratch else lp.base_sha,
                                                             where=getattr(lp, "where", lambda _checkout: ""), **resume)
         except worker.LoginExpired as expired:
             lp.review_sid = expired.session or lp.review_sid

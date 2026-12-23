@@ -1,10 +1,10 @@
-"""Wait reopen-failure alerts use watcher priority without hiding legacy question lists.
+"""A `wait:` alert an older ak left on disk keeps watcher priority and hides no question list.
 
-New `wait:` alerts join `auth:`, `stuck:` and `stall:` as watcher notices in both `_said` and
-`_remember`, keeping their `wait:` source. Older standalone `wait:` notices written with
-`watcher: False`, no `questions` field and no real question id normalize on read without editing
-disk; every legacy `questions` list (including a one-item list left by partial answer or clear)
-stays answerable.
+No wait raises an alert since its seat's own state says so (tests/test_wait_wake_delivery.py).
+One still standing is a watcher's in both `_said` and `_remember`, as `auth:`, `stuck:` and
+`stall:` are; a standalone one written with `watcher: False`, no `questions` field and no real
+question id normalizes on read without editing disk; every legacy `questions` list (including a
+one-item list left by partial answer or clear) stays answerable.
 """
 
 import json
@@ -16,7 +16,6 @@ from test_wait import NOW, OTHER, SEAT, THEIRS, Wait
 from agentkit import config, notify, questions, watch
 
 QUESTION = "Which parser should win?"
-SECOND = "20260101-1000-parser"
 ALERT = (f"Its orchestrator session {SEAT} is gone and its wait is over: run {THEIRS} ended PASS, "
          "merged. agentkit tried to reopen the seat and could not: tmux exited. "
          "Press its number in the menu.")
@@ -27,18 +26,6 @@ class WaitAlertPriority(Wait):
         with patch.dict(os.environ, {config.SESSION_ENV: ""}):
             self.assertEqual(notify.shaped("needs", text, session=seat), 0)
 
-    def fail_reopen(self, run_id=THEIRS, at=NOW, why="tmux exited"):
-        self.receipt(run_id, OTHER)
-        with patch.object(watch.time, "time", return_value=at):
-            code, _, err = self.wait(run_id)
-        self.assertEqual(code, 0, err)
-        self.seats[SEAT]["exited"] = True
-        self.ended(run_id)
-        with patch.object(watch, "revive", return_value=why):
-            self.assertEqual(self.tick(), [])
-        self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
-        return notify.last(SEAT)
-
     def write_legacy(self, text, *, seat=SEAT, source=f"wait:{SEAT}:{NOW}", **extra):
         path = config.notify_path(seat)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -46,39 +33,6 @@ class WaitAlertPriority(Wait):
                    "source": source, "watcher": False, **extra}
         path.write_text(json.dumps(payload) + "\n")
         return path
-
-    def test_failed_reopen_after_parser_question_keeps_only_the_question(self):
-        self.ask(QUESTION)
-        notice = self.fail_reopen()
-        self.assertEqual(notice["text"], QUESTION)
-        self.assertFalse(notice["watcher"])
-        self.assertNotIn("questions", notice)
-        self.assertEqual(questions.pending(SEAT), [QUESTION])
-
-    def test_parser_question_after_failed_reopen_becomes_only_standing_question(self):
-        alert = self.fail_reopen()
-        self.assertEqual(alert["source"], f"wait:{SEAT}:{NOW}")
-        self.assertTrue(alert["watcher"])
-        self.assertFalse(watch.owner_question(alert))
-        self.assertEqual(questions.pending(SEAT), [])
-        self.ask(QUESTION)
-        notice = notify.last(SEAT)
-        self.assertEqual(notice["text"], QUESTION)
-        self.assertFalse(notice["watcher"])
-        self.assertNotIn("questions", notice)
-        self.assertEqual(questions.pending(SEAT), [QUESTION])
-
-    def test_two_new_wait_alerts_leave_only_the_later_one(self):
-        first = self.fail_reopen(THEIRS, at=NOW, why="first error")
-        self.assertEqual(first["source"], f"wait:{SEAT}:{NOW}")
-        self.assertTrue(first["watcher"])
-        second = self.fail_reopen(SECOND, at=NOW + 60, why="second error")
-        self.assertEqual(second["source"], f"wait:{SEAT}:{NOW + 60}")
-        self.assertTrue(second["watcher"])
-        self.assertIn("second error", second["text"])
-        self.assertNotIn("first error", second["text"])
-        self.assertNotIn(notify.ALSO, second["text"])
-        self.assertNotIn("questions", second)
 
     def test_remember_classifies_wait_source_as_watcher(self):
         event = {"session": OTHER, "kind": "needs", "text": ALERT, "created_at": NOW,
@@ -121,14 +75,6 @@ class WaitAlertPriority(Wait):
         notice = notify.last(SEAT)
         self.assertEqual(notice["text"], QUESTION)
         self.assertNotIn("questions", notice)
-        # A newer wait alert also replaces a recovered standalone wait notice instead of joining it.
-        self.write_legacy(ALERT, question_ids={key: None})
-        later = self.fail_reopen(SECOND, at=NOW + 60, why="second error")
-        self.assertEqual(later["source"], f"wait:{SEAT}:{NOW + 60}")
-        self.assertTrue(later["watcher"])
-        self.assertIn("second error", later["text"])
-        self.assertNotIn(notify.ALSO, later["text"])
-        self.assertNotIn("questions", later)
         # A standalone wait-sourced notice with a real question id is not normalized.
         self.write_legacy(ALERT, question_ids={key: "req-1"})
         keep = notify.last(SEAT)

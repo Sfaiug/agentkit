@@ -53,7 +53,7 @@ from urllib.parse import urlsplit
 from . import (aside_editor, box, browser, change_rules, command_help, config, front, gitcall,
                hand_back, handback, history, host, lease, login_refusals, logins, look,
                machine_turn, notify, orch, owner, parsed, pause, questions, release_history,
-               seat_pass, seat_switch, seat_tokens, staffing,
+               role_choices, seat_pass, seat_switch, seat_tokens, staffing,
                standby, statusbar, step_down, transitions, turns, update, usage, versions, warm, worker)
 from . import record as run_record
 from . import terminal as terminal_mod
@@ -128,7 +128,6 @@ UNREAD_TICKS = 3
 # What `ak wait` waits on (`wait_fact`): a pull request, run or job, or, for someone outside ak
 # (a store reviewing a listing), a date the seat names (owner, 17 Nov 2026)
 WAIT_KINDS = ("pr", "run", "job", "until")
-WAIT_ORIGIN_KEYS = ("on", "at")
 # an `ak wait until` DATE, in the host's time
 DATES = ("%Y-%m-%d", "%Y-%m-%d %H:%M")
 
@@ -3080,7 +3079,7 @@ def same_wait(wait, other):
     """Whether those are one wait: the target and the moment `ak wait` named it, so a seat's
     newer `ak wait` is a new wait, on the same target too."""
     return isinstance(wait, dict) and isinstance(other, dict) and all(
-        wait.get(key) == other.get(key) for key in WAIT_ORIGIN_KEYS)
+        wait.get(key) == other.get(key) for key in ("on", "at"))
 
 
 def wait_mark(name, wait, *, expected_typed=None, **marks):
@@ -3092,9 +3091,11 @@ def wait_mark(name, wait, *, expected_typed=None, **marks):
     write are one stretch under the seat's lock.
 
     A new direct mark (`job._direct`) is the permission to offer the line, asked under the
-    caller's `notify.session_lock`: given once, on a completed wait, while nothing may be asking
-    the owner.  It waits for no lock, so a busy seat is tried again and holds up no other.  Once
-    given, only a caller naming that mark as `expected_typed` replaces it or takes it back.
+    caller's `notify.session_lock`: given once, on a completed wait, while no dialog of the
+    harness may be open.  A question the seat asked with `ak notify` holds nothing back, as at a
+    prompt typed into: it stands until its owner answers it.  It waits for no lock, so a busy
+    seat is tried again and holds up no other.  Once given, only a caller naming that mark as
+    `expected_typed` replaces it or takes it back.
     """
     from . import job as jobs
     offer = jobs._direct(marks.get("typed"))
@@ -3113,7 +3114,7 @@ def wait_mark(name, wait, *, expected_typed=None, **marks):
             if offer:
                 if (not current.get("over") or current.get("told") is not None
                         or typed != expected_typed or data.get("closed_by_owner")
-                        or data.get("unasked") or notify.may_ask(name)):
+                        or data.get("unasked")):
                     return False
                 # held through the write: a question its hook hears meanwhile comes after it
                 held.enter_context(config._record_lock(config.hook_facts_path(name), wait=False))
@@ -4215,8 +4216,7 @@ def _news_owed(name, mine, read=True, marks=None):
         return "working", "telling it what it missed while it was gone"
     if not read:
         return None, None
-    wait = marks.get("wait")
-    if isinstance(wait, dict) and wait.get("over") and not wait.get("told"):
+    if wait := wait_unheard(marks):
         return "idle", f"waiting to deliver end of wait on {wait.get('on')}"
     for run_dir, state in mine:
         if (handback.owes_ending(state) and not handback.routine_ending(state)
@@ -4226,6 +4226,12 @@ def _news_owed(name, mine, read=True, marks=None):
     if job_ids := look.once("pending job handbacks", jobs.pending_handbacks).get(name):
         return "idle", f"waiting to deliver job {job_ids[0]} result"
     return None, None
+
+
+def wait_unheard(marks):
+    """The wait in a seat's record `marks` that is over, until the seat has heard so; else None."""
+    wait = marks.get("wait")
+    return wait if isinstance(wait, dict) and wait.get("over") and not wait.get("told") else None
 
 
 def news_owed(name, mine, read=True):
@@ -4259,13 +4265,13 @@ def parked_runs(mine, index, at):
 
 def owes_work(name, mine, index, at):
     """Whether that seat still owes work: a question or a watcher's alert still standing, what
-    keeps any resting seat the owner's (`still_owed`), or a run of its own that does
-    (`runs_owe`).  It keeps a seat nobody is in the owner's, and, beside what it was cut off
-    owing (`cut_off`), brings one back after a reboot.  The done check its finished plan owes
-    is none of it: only the seat's own `ak plan` makes one, so a seat nobody is in waits for it
-    idle, and no reboot reopens one for it."""
+    keeps any resting seat the owner's (`still_owed`), the end of a wait it has yet to hear, or
+    a run of its own that does (`runs_owe`).  It keeps a seat nobody is in the owner's, and,
+    beside what it was cut off owing (`cut_off`), brings one back after a reboot.  The done check
+    its finished plan owes is none of it: only the seat's own `ak plan` makes one, so a seat
+    nobody is in waits for it idle, and no reboot reopens one for it."""
     return bool(notify.last(name) or still_owed(name, stopped=False, check=False) is not None
-                or runs_owe(mine, index, at))
+                or wait_unheard(seat_read(name)) or runs_owe(mine, index, at))
 
 
 def runs_owe(mine, index, at):
@@ -4662,9 +4668,6 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         title = " ".join(str(newest.get("title") or newest.get("run_id") or "").split())
         return {"word": "working", "reason": f"waiting on the live check · {title}".rstrip(" ·"),
                 "since": min(state["finished_at"] for state in pending)}
-    # A wait alert can ask for its seat to be reopened (4) or speak for itself (5).
-    source = ({"wait_origin": last["wait_origin"]}
-              if card and last and last.get("watcher") and last.get("wait_origin") else {})
     finished = None if unread else plan_mod.finished(name)
     # 4. nobody is in it: its number is the way back into the conversation.  A seat the
     # owner closed is `idle`: he ended it, so nothing in it is his to unblock, and a hand-back
@@ -4698,14 +4701,14 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         # done where its plan is finished, or rests.
         reason = closed(f"session closed: press {where} to reopen")
         if owes_work(name, mine, index, at):
-            return {"word": "needs you", "since": None, "reason": reason, **source}
+            return {"word": "needs you", "since": None, "reason": reason}
         if not finished:
             return {"word": "idle", "since": None, "reason": reason}
     # 5. at its prompt with nothing running: a watcher's alert, a question on its screen, or
     # nothing at all
     if last:
         return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
-                "since": last.get("time"), **source}
+                "since": last.get("time")}
     asked = " ".join(str(found.get("evidence") or "").split()) if found.get(
         "state") == "asking" else ""
     if asked:
@@ -4887,9 +4890,10 @@ def wait_over(cfg, log):
     is handed back; a seat mid-turn is tried again next tick.  It names the fact and nothing
     else: no other seat's words, no other seat's screen.  The send that took it is written on
     the wait as `told`, so it is typed once.  A seat gone without the owner closing it is
-    reopened with the line instead (`revive`), once, unless its work is done.  An ending its
-    own run or job hands back to the seat is that line already: none is typed
-    for it, and the wait is told once the hand-back is in.
+    reopened to hear it, unless its work is done: tried again the next tick where that fails,
+    twice an hour where it dies again unheard, and until then the seat reads `needs you`
+    (`owes_work`).  An ending its own run or job hands back to the seat is that line already:
+    none is typed for it, and the wait is told once the hand-back is in.
     """
     from . import job as jobs
     waiting = {}
@@ -4944,10 +4948,11 @@ def wait_over(cfg, log):
                     and all(isinstance(typed.get(key), str) and typed[key].strip()
                             for key in ("harness", "conversation", "text", "message_id"))):
                 continue
-            if (jobs.job_hand_back(name, typed["text"], log, typed=typed) == "sent"
-                    and wait_mark(name, wait, expected_typed=typed, told=time.time())):
+            heard = jobs.job_hand_back(name, typed["text"], log, typed=typed) == "sent"
+            if heard and wait_mark(name, wait, expected_typed=typed, told=time.time()):
                 log(f"{name}: told that {wait['over']}; its wait is over")
-            continue
+            if heard or not known_kind or not closed and _offer_held(name, typed, cfg):
+                continue        # a seat gone since is reopened, and one on another conversation told
         if not known_kind:
             # the record `ak wait <session>` wrote before waits named a pull request or run:
             # no fact can end it, so it is over, and there is nothing to type
@@ -4984,35 +4989,46 @@ def wait_over(cfg, log):
                     log(f"{name}: its own run's notice told it that {wait['over']}; its "
                         "wait is over")
                 continue
-        line = wake_line(wait["over"])
         if closed:
-            # a seat gone on its own hears it as a seat whose run ended does: reopened with the
-            # line, once.  One the owner closed stays closed, one out of usage wakes by itself,
-            # and one whose work is done has nothing to wake for: told, it reads done
+            # a seat gone on its own is reopened to hear it.  One the owner closed stays closed,
+            # one out of usage wakes by itself, and one whose work is done has nothing to wake
+            # for: told, it reads done
             if (seat_closed(name) or seat_closed_by_owner(name)
-                    or seat_read(name).get("usage_wait")
-                    or not wait_mark(name, wait, told=time.time())):
+                    or seat_read(name).get("usage_wait")):
                 continue
             if work_live(name):
-                log(f"{name}: told that {wait['over']}, left closed: its work is done")
+                if wait_mark(name, wait, told=time.time()):
+                    log(f"{name}: told that {wait['over']}, left closed: its work is done")
                 continue
-            why = revive(name, line, log, cfg, prepare=lambda line: line)
-            if why is None:
-                log(f"{name}: reopened and told that {wait['over']}; its wait is over")
-            elif notify.shaped("needs", f"Its orchestrator session {name} is gone and its wait "
-                               f"is over: {wait['over']}. agentkit tried to reopen the seat and "
-                               f"could not: {why}. Press its number in the menu.", session=name,
-                               event_id=f"wait:{name}:{wait.get('at')}",
-                               wait_origin={key: wait.get(key) for key in WAIT_ORIGIN_KEYS}) != 0:
-                log(f"WARN {name}: could not be reopened ({why}), and the owner was not told")
-            continue
+            now = time.time()
+            back = [at for at in wait.get("reopened") or [] if now - at < DEAD_WINDOW]
+            if len(back) > 1 or back and now - back[-1] < DEAD_BACKOFF:
+                continue        # back twice within the hour and dead again: its number is the way in
+            if not wait_mark(name, wait, reopened=[*back, now]):
+                continue
+            try:
+                fresh = orch.ensure(cfg, name, log, saved=True) == "fresh"
+            except (config.Error, OSError) as exc:
+                wait_mark(name, wait, reopened=back)        # it never came back: tried again next tick
+                log(f"WARN {name}: could not be reopened to hear that {wait['over']}: {exc}")
+                continue
+            log(f"{name}: reopened to hear that {wait['over']}")
+            if fresh:
+                wait = {**wait, "over": wait["over"].removesuffix(FRESH_NOTE) + FRESH_NOTE}
+                wait_mark(name, wait, over=wait["over"])
+            time.sleep(INBOX_WARMUP)     # the TUI has to be listening before it is typed into
+            session = orch.find(name)
+            if not session or session.get("exited"):
+                continue
+
         def receipt(mark):
             nonlocal typed      # a mark standing gives way only by its name (`wait_mark`)
             was, typed = typed, mark
             return wait_mark(name, wait, expected_typed=was, typed=mark)
 
-        if type_at_prompt(session, line, log, cfg=cfg, typed=typed, receipt=receipt,
-                          stale=lambda held: not same_wait(seat_read(held).get("wait"), wait)):
+        if type_at_prompt(session, wake_line(wait["over"]), log, cfg=cfg, typed=typed,
+                          receipt=receipt, stale=lambda held: not same_wait(
+                              seat_read(held).get("wait"), wait)):
             if wait_mark(name, wait, told=time.time()):
                 log(f"{name}: told that {wait['over']}; its wait is over")
 
@@ -6352,6 +6368,15 @@ def _offer_seen(name, mark, deadline=None):
         return False
 
 
+def _offer_held(name, mark, cfg):
+    """Whether the conversation the line of that mark was queued on (`_offer_main`) can still take
+    it: the seat's main one, or nothing can say yet.  One the seat has left never will."""
+    main = _main_route(name, cfg)[1]
+    # a seat reopened on that conversation names it before its launch does (`queues_on`)
+    kept = (config.session_record(name) or {}).get("conversation")
+    return main is None or mark.get("conversation") in (main, kept)
+
+
 def _offer_main(session, mark, receipt, stale, cfg):
     """Queue the line of that mark on the seat's main conversation: keys go to whichever chat its
     pane has open.  True once a turn there has it.  `receipt` keeps the mark before the line goes,
@@ -6447,13 +6472,10 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
     """
     text = terminal_mod.keyed(text)    # as `type_checked` types it: marks match
     if isinstance(typed, dict) and "message_id" in typed:
-        main = _main_route(session["name"], cfg)[1]
-        # a seat reopened on that conversation names it before its launch does (`queues_on`)
-        kept = (config.session_record(session["name"]) or {}).get("conversation")
         if _offer_seen(session["name"], typed):
             if typed["text"] == text:
                 return True     # an earlier line's arrival tells nothing of this one
-        elif main is None or typed.get("conversation") in (main, kept):
+        elif _offer_held(session["name"], typed, cfg):
             return False    # its line can still stand in that conversation's queue
         elif receipt is None:
             return True     # another conversation has none of it left to finish (`finish_typed`)
@@ -9599,7 +9621,10 @@ def resume_waiting_login(dry_run=False, log=print, now=None):
 
 def _continue_with(cfg, providers, state, own, *roles):
     """(lists, why) run `state` may resume on, in turn: every pick of each of `roles` on its main
-    marks or on its fallback, all on their main first.  A role it continued (`continued`) has the
+    marks or on its fallback, all on their main first.  What the seat it was launched from is
+    marked with now, where the config still offers any and they are not its main, comes ahead of
+    both and is its main from then on, so `continued` keeps nothing of that role.  A role it
+    continued (`continued`) has the
     marks it left as its main and its own (`own`) as its fallback; any other its own, and the
     continue-with marks of the seat it was launched from, or of [defaults] for a run of none, as
     they stand now, less its own and any the config no longer offers.  The lists hold both roles,
@@ -9608,27 +9633,42 @@ def _continue_with(cfg, providers, state, own, *roles):
     (`staffing.pair_refusal`'s rule: unready, barred, gone, or none marked, as reviewers of a run
     reviewing nothing) waits on no usage, so has nothing to continue from; a seat with no record,
     or one that will not read, nothing to continue with."""
-    continued, table = state.get("continued") or {}, {}
+    continued, table, marked = state.get("continued") or {}, {}, {}
     try:
-        seat = transitions.launched_session(state)
-        held = config.load_session(cfg, seat, required=False) if seat else cfg["defaults"]
-        table = (held or {}).get("continue_with") or {}
+        seat = transitions.launched_name(state)
+        if seat:
+            seat, held = config.followed_session(seat)
+            if held is not None:
+                # validate as load_session does without _fall_back inventing offered[0] for an
+                # emptied role
+                config._validate_session(cfg, seat, held, prune=True)
+                table = held.get("continue_with") or {}
+                marked = {"workers": held.get("workers"), "reviewers": role_choices.reviewers(held)}
+        else:
+            table = (cfg["defaults"] or {}).get("continue_with") or {}
     except config.Error:
         pass
     offered = config.offered(cfg)
     choices = []    # each role's (marks, what `continued` then keeps of it, why), main first
     for role in roles:
         stays = (own[role], continued.get(role), None)
+        # The owner, 22 Dec 2026, of a seat whose one reviewer was out for days: "make it have
+        # the same models as the other sessions, so it can also continue": its run already
+        # waiting stayed on the reviewer taken off it
+        now = [name for name in marked.get(role) or () if name in offered]
+        main = {name for name in continued.get(role, own[role]) if name in offered}
+        choices.append([(now, None, f"{role} are now {', '.join(now)}, as its session is marked")]
+                       if now and {*now} != main else [])
         if role in continued:
             left = continued[role]
-            choices.append([(left, None, f"{role} go back to {', '.join(left)}: one of them can "
-                                         "run again"), stays])
+            choices[-1] += [(left, None, f"{role} go back to {', '.join(left)}: one of them can "
+                                         "run again"), stays]
             continue
         marks = [name for name in table.get(role, ()) if name in offered and name not in own[role]]
         waits = any(name in offered and not usage.unready(cfg, name, providers)
                     and not (role == "reviewers" and staffing.barred_reviewer(cfg, name))
                     for name in own[role])
-        choices.append([stays])
+        choices[-1].append(stays)
         if waits and marks:
             choices[-1].append((marks, own[role], f"{role} continue with {', '.join(marks)}: "
                                                   f"none of {', '.join(own[role])} can run now"))
@@ -9656,23 +9696,31 @@ def parked_pick(cfg, providers, workers, state, now):
         cfg, staffing.run_workers(cfg, state), state.get("reviewers"))
     bound = bound if bound is not None else workers
     own = {"workers": bound, "reviewers": review_bound if review_bound is not None else bound}
+    backoff = staffing.refusal_backoff(state, now)
     if not staffing.resume_needs_executor(state):
-        for moved, why in _continue_with(cfg, providers, state, own, "reviewers"):
+        roles = ("reviewers",) if state.get("review_pr") else ("workers", "reviewers")
+        continued = state.get("continued") or {}
+        for moved, why in _continue_with(cfg, providers, state, own, *roles):
+            lists = {**own, **moved}
+            if ((lists["workers"], moved.get("continued", continued).get("workers"))
+                    != (own["workers"], continued.get("workers"))
+                    and not any(m not in backoff for m, _ in staffing.executable_models(
+                        cfg, providers, lists["workers"], now, reviewers=lists["reviewers"]))):
+                continue
             reviewers = staffing.reviewable_models(
-                cfg, providers, {**own, **moved}["reviewers"], now, executor=saved,
+                cfg, providers, lists["reviewers"], now, executor=saved,
                 writers=staffing.review_writers(state))
             if reviewers:
                 return why or f"reviewer {reviewers[0][0]} eligible again", moved, saved, None, []
         return None
-    backoff, refused, skipped = staffing.refusal_backoff(state, now), None, []
-    for moved, why in _continue_with(cfg, providers, state, own, "workers", "reviewers"):
-        # a saved builder the rebound builders leave out is none to keep
-        rebound = moved.get("workers", own["workers"]) != own["workers"]
+    refused, skipped = None, []
+    roles = ("workers",) if run_record.review_off(state) else ("workers", "reviewers")
+    for moved, why in _continue_with(cfg, providers, state, own, *roles):
         skipped.clear()     # the log names what the pick resuming it left out
         try:
             chosen, reviewer = staffing.resume_models(
                 cfg, providers, {**state, **moved}, skipped.append,
-                workers=workers, skip=(*backoff, saved) if rebound else backoff)
+                workers=workers, skip=backoff)
         except turns.QuotaDry:
             continue
         except config.Error as exc:
@@ -11615,8 +11663,16 @@ def local_passes(state, dry_run, log):
     tick to the next loses its race.
     """
     from . import (alive, cores, gc, history, job as jobs, logins, machine_setup, machines,
-                   night_review, nightly, retire, run, waiter)
+                   night_review, nightly, retire, run, verification_service, waiter)
     providers, fetched = {}, set()
+
+    def fetch_rules():
+        published = []
+        try:
+            orch.fetch_projects(fetched, published)
+        finally:
+            if published:
+                verification_service.tick(published)
 
     def read_usage():
         # Of the snapshot, not of the adapters: a provider is asked at most once per
@@ -11733,7 +11789,7 @@ def local_passes(state, dry_run, log):
         # longer than its ssh timeout.
         ("machine check", machines.check, False),
         # A merge to a project reaches its seats' rulebooks: their next prompts name it.
-        ("project rules", lambda: orch.fetch_projects(fetched), False),
+        ("project rules", fetch_rules, False),
         # ... and what each needs of this machine, made ready in the background: once here for
         # each version of its `setup:`, and again after a try that failed
         ("project setups", machine_setup.tick, False),

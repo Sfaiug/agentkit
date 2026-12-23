@@ -71,6 +71,7 @@ class ConfigScreen(unittest.TestCase):
         akconfig.write(home, {"fable": "claude", "astra": {"harness": "codex", "effort": "high"}},
                        orchestrator="fable")
         fakeadapter.install(home, claude="pass", codex="pass")
+        home.metered("anthropic", "openai")
         cls.seat = Seat(home, "atoll-ask", model="fable", screen="claude-question-pane.txt",
                         record={"workers": ["opus", "astra"]})
         cls.record_path = home.path / ".agentkit/state/session-atoll-ask.json"

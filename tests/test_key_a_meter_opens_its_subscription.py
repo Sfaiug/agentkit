@@ -150,6 +150,7 @@ class AMeterOpensItsSubscription(unittest.TestCase):
         new = self.config.with_name("config.toml.new")
         new.write_text(text)
         new.replace(self.config)
+        self.home.metered("anthropic", "openai", accounts=("default", "tide"))
 
     def test_a_subscription_added_meanwhile_moves_no_row_under_the_meter_pressed(self):
         self.on_chatgpt()

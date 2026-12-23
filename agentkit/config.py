@@ -1876,7 +1876,13 @@ def run_efforts(cfg, record):
 def run_marks(cfg, record):
     """What a run's receipt records of every model at launch: its `efforts` (run_efforts) and
     its `models` entry (as_launched)."""
-    return {**run_efforts(cfg, record),
+    marks = run_efforts(cfg, record)
+    # one drawn for the whole run where a role ticks others: its own receipt ticks none
+    for role in ("executor", "reviewer"):
+        for name, levels in role_choices.marked(cfg, record, role).items():
+            if levels != [role_choices.scalar_effort(cfg, record, role, name)]:
+                marks["efforts"][name][ROLE_EFFORTS[role]] = role_choices.draw(cfg, record, role, name)
+    return {**marks,
             # TOML holds dates, inf and nan JSON cannot, and no entry key a run reads is one
             "models": json.loads(json.dumps(cfg["models"], default=str), parse_constant=str)}
 
@@ -2519,7 +2525,7 @@ def new_session(cfg, name, orchestrator, workers, extra=None):
     `extra` is what the seat is besides its models -- its directory, the moment it was created,
     the harness conversation it holds -- because a record has to say enough to open the seat
     again once tmux is no longer holding it. New seats take `cfg`'s [defaults] reviewers,
-    continuation settings and role choices. Loading an older record never adds them.
+    continuation settings and worker choices. Loading an older record never adds them.
     """
     defaults = cfg.get("defaults", {})
     taken = {key: defaults[key] for key in ("reviewers", "continue_with")

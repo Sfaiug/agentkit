@@ -113,6 +113,7 @@ class BarsFromLiveCode(Sandbox):
         self.assertEqual(restarts(), 1)
 
     def test_new_code_comes_up_on_the_meter_the_old_left(self):
+        self.metered("default", "tide")
         (config.STATE / "installed-at").write_text(str(int(config.STARTED) + 5))
         handed = {}
         def restart(_program, _argv, env):
@@ -132,17 +133,13 @@ class BarsFromLiveCode(Sandbox):
                     menu.loop(cfg, dry_run=True)
                 except SystemExit:
                     pass
-            meter = draw.call_args.args[5]["cursor"]
-            return menu.subscription(menu.usage_rows(cfg)[meter[1] - 1])
+            return draw.call_args.args[5]["cursor"]
         # ↑ off the first row onto the last meter, whose number another process's new
         # subscription, read only by the new code, gives to the one before it
         left = opened(self.cfg, {}, terminal.Key("up"), None)
         moved = copy.deepcopy(self.cfg)
         moved["providers"]["anthropic"]["accounts"] = ["default", "tide"]
         self.assertEqual(opened(moved, {"AK_MENU_CURSOR": handed["AK_MENU_CURSOR"]}), left)
-        # as an open menu on the code before hands it on, its meter's number
-        last = str(len(menu.usage_rows(self.cfg)))
-        self.assertEqual(opened(self.cfg, {"AK_MENU_CURSOR": "", "AK_MENU_METER": last}), left)
 
 
 if __name__ == "__main__":

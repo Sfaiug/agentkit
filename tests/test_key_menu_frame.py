@@ -60,6 +60,7 @@ class Frame(unittest.TestCase):
         Seat(home, "atoll-fix", screen="claude-working-pane.txt", cwd=atoll, record=filed)
         Seat(home, "atoll-ask", screen="claude-question-pane.txt", cwd=atoll, record=filed)
         home.write(".agentkit/state/plan-atoll-fix.md", PLAN)
+        home.metered("anthropic")
         menu = Terminal(home, size=(WIDTH, HEIGHT))
 
         held = {}
@@ -117,6 +118,7 @@ class Frame(unittest.TestCase):
 class Empty(unittest.TestCase):
     def test_with_no_seat_the_menu_says_how_to_start_one_and_esc_leaves(self):
         with Home() as home:
+            home.metered("anthropic")
             height = 24     # not the frame's: the key line keeps to the bottom of any height
             menu = Terminal(home, size=(WIDTH, height))
             shown = rows(menu.wait(KEY_LINE, bound=60), height)

@@ -14,6 +14,7 @@ turn stops where its sandbox would start, with the command it was handed; nothin
 
 from contextlib import ExitStack, redirect_stdout
 import io
+import itertools
 import os
 from pathlib import Path
 import sys
@@ -23,7 +24,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, orch, terminal, watch, worker
+from agentkit import config, orch, role_choices, run, terminal, watch, worker
 
 ADAPTER = """#!/bin/sh
 case "$1" in
@@ -132,6 +133,20 @@ class EffortPerRole(Acme):
         block = config.dump(cfg).split("[models.acme]\n")[1].split("\n\n")[0]
         self.assertEqual([line.split(" = ")[0] for line in block.splitlines()],
                          ["harness", "model", "effort", "exec_effort", "review_effort", "provider"])
+
+    def test_a_launch_draws_each_worker_role_s_effort_from_its_marked_ones(self):
+        ticks = {"executor": {"acme": ["low", "medium"]}, "reviewer": {"acme": ["high", "max"]}}
+        config.save(self.write(""), {role_choices.FIELD: ticks})
+        cfg = config.load()
+        config.save_session(cfg, "fix-api", "acme", ["acme"], {role_choices.FIELD: ticks})
+        for seat in ({}, {config.SESSION_ENV: "fix-api"}):
+            with self.subTest(seat=seat), patch.dict(os.environ, seat):
+                drawn = [run.launch_lists(cfg)["efforts"] for _ in range(99)]
+                self.assertEqual({tuple(each["acme"][key] for key in config.ROLE_EFFORTS.values()) for each in drawn},
+                                 set(itertools.product(["xhigh"], *(ticks[role]["acme"] for role in ticks))))
+                # off the receipt of a run no session holds, as its follow-up's is written
+                self.assertEqual(config.run_marks(cfg, {"workers": ["acme"], "efforts": drawn[0]})["efforts"], drawn[0])
+        self.assertNotIn("review_effort", config.run_marks(cfg, {**cfg["defaults"], "reviewers": []})["efforts"]["acme"])
 
     def test_doctor_names_a_role_effort_the_model_does_not_take_by_its_key(self):
         text = CONFIG.format(roles='exec_effort = "ultra"\nreview_effort = "high"\n')

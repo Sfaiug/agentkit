@@ -60,6 +60,7 @@ class ANoteSaysItsFirstReason(unittest.TestCase):
                                    "astra": "codex"},
                        workers=["fable"], reviewers=["fable"],
                        providers={"anthropic": {"accounts": ["default", "acme-ii"]}})
+        self.home.metered("anthropic", "openai", accounts=("default", "acme-ii"))
 
     def applied(self, names):
         """The one line the rows leave the note once `a` held seats `names`, every row still up."""
