@@ -7394,7 +7394,7 @@ def config_money(cfg):
             if typed is None or terminal.is_esc(typed):
                 return ""
             value = money.parse(typed, 100) if typed else None
-            if typed and value is None:
+            if typed and not value:
                 return "a VAT is a percent like 19 or 8.1"
             was = money.vat(cfg)
             if value is None and was is None:
