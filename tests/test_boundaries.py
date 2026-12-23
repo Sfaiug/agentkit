@@ -243,23 +243,10 @@ RULES = [
      "max": 0},
     # A job's receipt has one home: every read, write, path or fingerprint of it -- gc's,
     # status's, resume's and the menu's included -- asks its job module, so a line elsewhere that
-    # names its file, in code or in a comment, is a second idea of where a job keeps it.  So is one
-    # that writes, moves or removes the file `receipt_path(` gives: handed to a call that does,
-    # opened for writing or changed by its own method.  Reading, printing or copying it elsewhere
-    # is not.  A `([^)]|\([^()]*\))*` stays inside the call it is in, and a `.replace` given the
-    # path as text is a file's only when that is its one argument: with two it is a string's.
+    # names its file, in code or in a comment, is a second idea of where a job keeps it.
     {"name": "job receipt",
      "flags": (),
-     "pattern": r"job\.json|"
-                r"\b(os|shutil)\.((replace|rename|unlink|remove|move)\(|"
-                r"copy\w*\(([^)]|\([^()]*\))*,)"
-                r"([^)]|\([^()]*\))*receipt_path\(|"
-                r"""\.(replace|rename)\([^),]*receipt_path\(([^)]|\([^()]*\))*\)(\)|\}["'])\)|"""
-                r"(write\w*|replace\w*|rename|remove|unlink)\((\w|[.=])*"
-                r"receipt_path\(([^)]|\([^()]*\))*\)[,)]|"
-                r"receipt_path\(([^)]|\([^()]*\))*\)(\.replace\(|"
-                r"\)*(\.(write_\w+|touch|unlink|rename)\(|"
-                r"""(, *|\.open\()(mode=)?["'][rbt]*[wax+][bt+]*["']))""",
+     "pattern": r"job\.json",
      "home": ("agentkit/job.py",),
      "max": 0},
     # Kept machine readings live in state/readings/*.jsonl and only readings.py reads or writes
@@ -285,28 +272,31 @@ RULES = [
      "pattern": r"run_repo_cleanup\(",
      "home": ("agentkit/worktrees.py",),
      "max": 0},
+    # The next three are asked elsewhere and written at home alone.  Each line naming one counts,
+    # whatever it does with it: a pattern of the ways to write one missed more at each review.
     # A checkout whose work could not be saved is marked, and stays while it is: unmarked
-    # elsewhere, the only copy could go.  Counted where a line sets, passes, pops or deletes it:
-    # a value follows, where a log line's `checkout_kept={kept}` or `=}` has none.
+    # elsewhere, the only copy could go.  gc.py asks three times.
     {"name": "kept checkout",
      "flags": (),
-     "pattern": r"""checkout_kept(["']\] *=|["']:|=) *(["']?\w|\()|"""
-                r"""\b((pop|setdefault)\(|del .*)["']checkout_kept""",
+     "pattern": r"\bcheckout_kept\b",
      "home": ("agentkit/worktrees.py",),
-     "max": 0},
+     "max": 3},
+    # A job's receipt written past job.py is written past the claim that keeps two schedulers off
+    # one job.  Three lines ask whether a job has that name, and three print where its receipt is.
+    {"name": "job receipt path",
+     "flags": (),
+     "pattern": r"\breceipt_path\(",
+     "home": ("agentkit/job.py",),
+     "max": 6},
     # How a seat's `ak wait` ended, and that it was told, is `wait_mark`'s to write, which first
-    # makes sure the seat still has that wait.  Counted where a line sets, updates, pops or deletes
-    # either on `wait`, or gives `seat_write` or `_seat_put` a wait; None only clears one.
+    # makes sure the seat still has that wait.  handback.py asks whether it was told, notify.py
+    # clears a wait, and deliver.py copies a mark of a run's own wait for its landing.
     {"name": "how a wait ended",
      "flags": (),
-     "pattern": r"""\bwait(["'][])])?(\[["'](over|told)["']\] *= *(\w|["'(])|"""
-                r"""\.update\(.*\b(over|told)(=|["']:) *(\w|["'(])|"""
-                r"""\.(pop|setdefault)\(["'](over|told)["'])|"""
-                r"""\bdel .*\bwait(["'][])])?\[["'](over|told)|"""
-                r"""\b_?seat_(write|put)\(.*\bwait(=|["']:)""",
-     "names": r"""\bwait(=|["']: *)None\b""",
+     "pattern": r"""\bwait\b.*\b(told|over)(["']|=)|\b(told|over)(["']|=).*\bwait\b|"""
+                r"seat_(write|put)\(.*\bwait\b",
      "home": ("agentkit/watch.py",),
-     "max": 0},
+     "max": 3},
     # A recovery helper is its module's alone: each call of one elsewhere, or use as a callback,
     # is one more way into recovery that a change to it has to find (a from-import of one fails
     # tests/every_file.py).  A spelling counts whatever it is bound to: following Python's
