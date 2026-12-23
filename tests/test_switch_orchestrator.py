@@ -203,8 +203,7 @@ class Switch(Sandbox):
         self.assertIn("fake-tui-codex", respawns[0][-1])
         handover = self.handover()
         self.assertIn("## Its conversation on opus", handover)
-        self.assertIn("cannot be read here", handover)   # nothing says where the old one is kept
-        self.assertNotIn(self.transcript, handover)
+        self.assertIn("**opus:** the endpoint", handover)    # Claude's own store still has it
 
     def test_the_tick_types_a_turn_on_after_the_warmup_where_no_first_prompt_carries_it(self):
         watch.seat_write("fix-api", state="at_prompt")
