@@ -402,8 +402,8 @@ def _allowed():
 
 
 def _child_env():
-    dropped = {*verification_worker.DROPPED, config.SESSION_ENV, config.JOB_DIR_ENV,
-               worker.RUN_MARKER, "AK_HEAVY_TURN", "AK_SHARD", "AK_RUN_ROLE", "AK_RUN_LOG",
+    dropped = {*gate.SUITE_CONTROLS, *verification_worker.DROPPED, config.SESSION_ENV,
+               config.JOB_DIR_ENV, worker.RUN_MARKER, "AK_RUN_ROLE", "AK_RUN_LOG",
                "AK_PARENT_RUN", "AK_RUN_DEPTH"}
     return {key: value for key, value in owner.unmarked(config.child_env()).items()
             if key not in dropped and not key.startswith(("GIT_", "PYTHON"))}
