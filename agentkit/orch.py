@@ -3161,6 +3161,26 @@ def launch_pane(name, server):
     return None
 
 
+def running_pane(name):
+    """That seat's `launch_pane` while its harness runs in it, else None."""
+    server = seat_socket(find(name))
+    pane = launch_pane(name, server)
+    ended = pane and tmux_out("display-message", "-p", "-t", pane, "#{pane_dead}", socket=server)
+    return pane if ended == (0, "0") else None
+
+
+def running_panes():
+    """{session: its `running_pane`} of every session, in one ask a server; agentkit's own last,
+    as its seat has a name both hold (`sessions`)."""
+    panes, said = {}, f"#{{session_name}}\t#{{pane_id}}\t#{{{PANE_OPTION}}}\t#{{pane_dead}}"
+    for server in ("", socket_name()):
+        rc, out = tmux_out("list-panes", "-a", "-F", said, socket=server, utf8=True)
+        rows = [line.split("\t") for line in out.splitlines()] if rc == 0 else []
+        panes.update(dict.fromkeys(row[0] for row in rows))
+        panes.update(row[:2] for row in rows if row[1:] == [*row[1:2] * 2, "0"])
+    return panes
+
+
 def harness_pane(name, server):
     """The pane our launch created (`launch_pane`); if it was removed, the session's current
     pane, as older launches used, by id: what is read there is what a respawn replaces,
@@ -5547,7 +5567,7 @@ def _one_line(exc):
     return " ".join(str(exc).split()) or type(exc).__name__
 
 
-def switch_lines(cfg, name, model, effort=None):
+def switch_lines(cfg, name, model, effort=None, pane_of=running_pane):
     """The lines owed to that seat's harness (`watch.owe_line`) in its launch's pane, which its
     prompt takes to run `model` at `effort`, else at the seat's own: `[switch]`'s `model` then
     `effort`, an effort of `none` typing none, and a step of effort on the model it runs only
@@ -5557,21 +5577,19 @@ def switch_lines(cfg, name, model, effort=None):
     a login its provider lists no more (`config.lists`: its process runs signed out),
     that pane ended or gone, no `model` line, a model with no id of its own (`default`: its
     launch names none, so the harness picks), or a move its harness takes only from a launch
-    (`switchable`)."""
+    (`switchable`).  `pane_of` is how to look its pane up: `running_panes` has many seats'."""
     record = config.session_records().get(name) or {}
     try:
         was, entry = config.model(cfg, record.get("orchestrator")), config.model(cfg, model)
     except config.Error:
         return None         # its model is gone: nothing says what runs in its pane
     block = config.manifest(entry["harness"]).get("switch") or {}
-    server = seat_socket(find(name))
-    pane = launch_pane(name, server)    # none once it is gone, whatever other window lives on
+    pane = pane_of(name)        # none once it is gone, whatever other window lives on
     if (was["harness"] != entry["harness"]
             or was["provider"] != entry["provider"] and not config.one_login(entry["harness"])
             or not config.lists(cfg, was["provider"], record.get("account"))
             or "model" not in block or entry["model"] in ("", config.DEFAULT_MODEL)
-            or not pane or tmux_out(
-                "display-message", "-p", "-t", pane, "#{pane_dead}", socket=server) != (0, "0")):
+            or not pane):
         return None
     at = effort or config.role_effort(config.at_efforts(cfg, record)["models"][model],
                                       "orchestrator")
