@@ -281,15 +281,18 @@ def _answered(last, answer, now, at, renewed=False):
 
 
 def whose(provider, account=None):
-    """(email, plan) of `provider`'s `account` login as last answered, either None where not
-    known, the plan in `login-end`'s own words: a screen names it as its harness does
-    (`Harness.plan_name`)."""
-    return since(provider, account)[:2]
+    """The email of `provider`'s `account` login, the last one named where it names none now, as
+    when signed out (`known`), None where it never named one."""
+    login = _kept(read(), provider, account or config.DEFAULT_ACCOUNT)
+    known = login.get("known")
+    return login.get("email") or (known.get("email") if isinstance(known, dict) else None)
 
 
 def since(provider, account=None):
-    """`whose`, and when that login replaced the one before it (`_answered`), None where it
-    replaced none known: from one read, so that time is always that plan's."""
+    """(email, plan) of `provider`'s `account` login as last answered, either None where not
+    known, the plan in `login-end`'s own words: a screen names it as its harness does
+    (`Harness.plan_name`); and when that login replaced the one before it (`_answered`), None
+    where it replaced none known: from one read, so that time is always that plan's."""
     login = _kept(read(), provider, account or config.DEFAULT_ACCOUNT)
     return login.get("email"), login.get("plan"), login.get("replaced_at")
 
