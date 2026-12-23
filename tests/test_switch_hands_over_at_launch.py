@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from test_seat_move_keeps_conversation import NOW, OWN, SEAT, SeatMove
-from agentkit import config, lifecycle, notify, orch, questions, watch
+from agentkit import config, lifecycle, notify, orch, questions, turn_end, watch
 from agentkit.harness import Harness, codex
 
 ASKED = {"who": "user", "text": "Make the endpoint answer 404 for a missing id"}
@@ -143,6 +143,15 @@ class HandsOver(SeatMove):
                 self.assertEqual(questions.pending(SEAT), [question])
                 self.assertIsNone(notify.last(SEAT))        # the watcher's own alert went
                 self.assertIn(f"Asked its owner, unanswered:\n{question}\n", self.handover())
+
+    def test_moved_while_ak_asks_how_it_goes_on_it_goes_on(self):
+        question = "Should acme keep both schema versions?"
+        notify.record(SEAT, "needs", f"{turn_end.STUCK} The parser still needs work.")
+        watch.keep(SEAT, question)
+        self.assertEqual(self.move("astra"), "")
+        self.assertEqual(self.lines[-1], watch.MOVED_LINE)
+        self.assertEqual(questions.pending(SEAT), [question])     # its own it still puts
+        self.assertIn("The parser still needs work.", self.handover())
 
     def test_a_question_its_owner_dismissed_stays_dismissed_on_the_new_model(self):
         self.move("astra")

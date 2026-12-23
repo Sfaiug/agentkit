@@ -38,10 +38,11 @@ def unskipped(name, kept, skipped=None):
 
 def moved(name, skipped):
     """That seat runs a new conversation now, and the caller holds its notice lock: what its
-    owner has yet to answer stays, standing or kept back for a turn's end.  The watcher's own
-    alert goes, and so do those `skipped`, `dismissed` as read before the launch that recorded
-    it was replaced."""
-    from . import config, notify, watch
+    owner has yet to answer stays, standing or kept back for a turn's end.  ak's own goes, how a
+    stuck seat goes on, as the watcher's own alert does, and so do those `skipped`, `dismissed`
+    as read before the launch that recorded it was replaced."""
+    from . import config, notify, turn_end, watch
+    notify.clear(name, prefix=turn_end.STUCK)
     notice = notify.last(name)
     if notice and not watch.owner_question(notice):
         notify.clear(name, notice=notice["text"])

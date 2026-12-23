@@ -5807,7 +5807,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         return None
     if not config.lists(cfg, config.model(cfg, model)["provider"], record.get("account")):
         homed = {"home_account": account}
-    from . import notify, questions
+    from . import notify, questions, turn_end
     # the conversation it leaves stays the seat's, for its done check to read the owner's words
     # in (`notify.conversations_of`); a restart that fails puts every one of these back as the
     # move found them: a tick's move made while the owner was asked keeps its main (`back_to`)
@@ -5837,7 +5837,10 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         live = (watch.look_at(session, cfg=cfg, pane=pane, held=True)[1]
                 if pane and pane.strip() else {})
         waited = watch.seat_read(name).get("usage_wait")
-        asks = " ".join(questions.reminder(name, "").split())   # what its owner has yet to answer
+        standing = questions.pending(name)
+        own = [q for q in standing if not q.startswith(turn_end.STUCK)]
+        stuck = not kept and own != standing    # ak's own, how it goes on: this move is the answer
+        asks = " ".join(questions.reminder(name, "", own).split())  # what its owner has yet to answer
         # A pending line belongs to the conversation. Reading a handover between turns
         # leaves nothing for another conversation to continue.
         # The background work it names ended with its harness: no turn, and owed wherever it goes.
@@ -5845,7 +5848,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             watch.HELD_LINE.partition("{}")[0])
         pending = pending.rstrip()
         cut = (pending and pending != asks and not pending.endswith(watch.REOPENED_READ)
-               or (waited or {}).get("continue")
+               or (waited or {}).get("continue") or stuck
                or not still and watch._turn_in_flight(old_harness or new_harness, live)[0])
         if kept:
             line = pending or (watch.MIDTURN_LINE if cut else None)
