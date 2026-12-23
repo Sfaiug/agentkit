@@ -125,7 +125,8 @@ def key_from_muse():
 
 
 def parse_frame(payload):
-    """Its meters, and the plan adapters/muse.toml's [tiers] names by the frame's tier."""
+    """Its meters, and the plan adapters/muse.toml's [tiers] names by the frame's tier, else that
+    tier itself, so a plan AK has no name for yet still reads as another one."""
     sub = payload.get("subscription") or {}
     meters = []
     win = sub.get("window")
@@ -141,8 +142,9 @@ def parse_frame(payload):
                        "used": max(0, min(100, int(round(float(week["used_percent"]))))),
                        "resets_at": int(week.get("resets_at") or 0),
                        "window_secs": 604800})
-    tiers = config.manifest("muse").get("tiers", {})
-    return {"meters": meters, "plan": tiers.get(str(sub.get("tier")))}
+    tier = str(sub.get("tier") or "")
+    named = config.manifest("muse").get("tiers", {}).get(tier, tier)
+    return {"meters": meters, "plan": named or None}
 
 
 def exhausted(body):
