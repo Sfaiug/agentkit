@@ -68,11 +68,15 @@ class ModelRowsFold(unittest.TestCase):
         self.term.keys("Escape")        # the page applies it as it closes
         self.stepped_to(exec_effort="high")
 
-    def test_a_click_on_a_folded_effort_steps_that_role_alone(self):
+    def test_a_click_on_a_folded_effort_opens_that_role_and_space_steps_it_alone(self):
         shown, label = opus(self.term.screen())
         column = shown[3].index("medium") + 1
         row = label + 3
         self.term.type(f"\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m")
+        self.term.wait("  Opus 5.5  reviews")
+        self.term.keys("Escape")
+        self.term.wait(lambda screen: "  Opus 5.5  reviews" not in screen)
+        self.term.keys("Space")
         self.term.wait(lambda screen: opus(screen)[0][1:] == ["    orch      ● medium",
                                                               "    builds    ■ medium",
                                                               "    reviews   ■ high"])

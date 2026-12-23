@@ -39,6 +39,7 @@ MODELS = {
 NEW_TAIL = "a apply to current sessions   esc back"
 SEAT_TAIL = "esc back"
 BORN_TAIL = "⏎ start   esc back"
+OPENS = "⏎ efforts   "
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -81,8 +82,9 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
             time.sleep(0.05)
 
     def check_grid(self, term, tail, saved, marks=True, opens="", orch="●"):
-        no_press = f"  ↑↓←→ move   {opens}{tail}"
-        orch_step = f"  ↑↓←→ move   ␣ step   {opens}{tail}"
+        orch_opens = opens if orch == "■" else ""       # a seat's orchestrator has no list
+        no_press = f"  ↑↓←→ move   {orch_opens}{tail}"
+        orch_step = f"  ↑↓←→ move   ␣ step   {orch_opens}{tail}"
         w_tail = f"w ▒ continue with   {tail}" if marks else tail
         mark_keys = f"  ↑↓←→ move   ␣ {'main' if marks else 'mark'}   {w_tail}"
         ticked_keys = mark_keys.replace(w_tail, opens + w_tail)      # with a list to open
@@ -156,21 +158,19 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
         self.assertEqual(last_line(moved_right), ticked_keys)
 
         # One-effort word at an effort it does not take (`xhigh`): lights under the pointer, key
-        # line names `␣ step`, and a click steps it onto `none`, where it stops lighting; new
-        # seats' opens its efforts on a click, so Space steps it there.
+        # line names `␣ step`, and Space steps it onto `none`, as a click opens its efforts.
         term.type(point(haiku_xhigh_col + 1, haiku_row))
         lit_xhigh = calm(term, lambda s: starts(s, "› Haiku 4.5")
                          and haiku_xhigh_col in lit_rows(s).get(haiku_row, []))
         self.assertEqual(last_line(lit_xhigh), step_keys)
         self.assertIn("␣ step", last_line(lit_xhigh))
-        term.keys("Space") if opens else term.type(click(haiku_xhigh_col + 1, haiku_row))
-        stepped = calm(term, lambda s: plain(s[haiku_row - 1]).count("none") == 2
-                       and (opens or not starts(s, "›") and not lit_rows(s)))
+        term.keys("Space")
+        stepped = calm(term, lambda s: plain(s[haiku_row - 1]).count("none") == 2)
         self.assertNotIn("xhigh", plain(stepped[haiku_row - 1]))
 
     def test_new_seats_c(self):
         term = self.open_c()
-        self.check_grid(term, NEW_TAIL, (self.config,), opens="⏎ efforts   ", orch="■")
+        self.check_grid(term, NEW_TAIL, (self.config,), opens=OPENS, orch="■")
         self.wait_until(lambda: "review_effort" not in akconfig.read(self.home)["models"]["haiku"],
                         self.config.read_text)
         self.assertEqual(akconfig.read(self.home)["models"]["haiku"]["effort"], "none")
@@ -189,7 +189,7 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
         term = models_page(self, self.home, SEAT, env={"COLORTERM": "truecolor"},
                            menu=measured(self.home))
         term.wait("Your runs")
-        self.check_grid(term, SEAT_TAIL, (self.config, self.record))
+        self.check_grid(term, SEAT_TAIL, (self.config, self.record), opens=OPENS)
         term.keys("Escape")
         term.wait("esc leave")
         self.wait_until(lambda: json.loads(self.record.read_text())["efforts"]["haiku"] == {
