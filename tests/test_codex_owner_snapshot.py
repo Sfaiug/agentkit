@@ -61,9 +61,13 @@ class CodexOwnerSnapshot(Seats):
         plugin, *seat = notify.conversation_of(SEAT)
         self.rollout.unlink()
         self.rollout.mkdir()
-        self.assertIsNone(plugin.said(*seat))
-        with harness.strictly(), self.assertRaises(IsADirectoryError):
-            done_check.owner_words(SEAT, [(plugin, *seat)])
+        with harness.one_read():
+            self.assertIsNone(plugin.said(*seat))
+            for check_lines in (True, False):
+                with (self.subTest(check_lines=check_lines),
+                      harness.strictly(check_lines=check_lines),
+                      self.assertRaises(IsADirectoryError)):
+                    done_check.owner_words(SEAT, [(plugin, *seat)])
 
     def test_broken_approval_holds_the_plan_and_stops_the_check(self):
         def bad_time(line):

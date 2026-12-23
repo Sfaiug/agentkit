@@ -479,89 +479,90 @@ def completed(entry, kind):
                      and isinstance(part.get("text"), str)) or None
 
 
+# One of these is on every line the readers below take anything from.  No other is parsed: most of
+# a long rollout.
+HOLDING = (b'"UserMessage"', b'"AgentMessage"', b'"compacted"', b'"function_call"',
+           b'"function_call_output"')
+
+
 def said(record, cwd, conversation):
-    from . import checking_lines, turns
-    if checking_lines():
-        return owner(record, cwd, conversation)[2]
-    found = [part for path in read_by(record, cwd, conversation)
-             if (part := turns(path, prompt, answer)) is not None]
-    return [one for part in found for one in part] if found else None
+    return owner(record, cwd, conversation, files_only=True)[2]
 
 
 def compacted(record, cwd, conversation):
-    from . import moment, turn
-    last, since = None, []
-    for entry in _entries(record, cwd, conversation):
-        if entry.get("type") == "compacted":
-            payload, at = entry.get("payload"), moment(entry.get("timestamp"))
-            if not isinstance(payload, dict) or at is None:
-                continue
-            try:
-                time.localtime(at)    # even a finite number can be too large to date
-            except (OverflowError, OSError, ValueError):
-                continue
-            text = payload.get("message")
-            # On 13 Dec 2026 the owner chose to mark the compaction when OpenAI encrypts
-            # the summary in replacement_history: a seat out of usage cannot ask for another.
-            if not isinstance(text, str) or not text:
-                text = ("Codex keeps this summary encrypted: it cannot be read here. "
-                        "What was said before it is in the conversation above.")
-            last, since = (text, at), []
-        elif last and (one := turn(entry, prompt, answer)):
-            since.append(one)
-    return (*last, since) if last else None
-
-
-def owner(record, cwd, conversation):
-    """The messages, card answers and exchange from one read of the rollouts."""
-    from . import objects, once, turn
-
-    def parse():
-        opened, asked = False, {}
-        def rows(path):
-            nonlocal opened
-            with contextlib.suppress(FileNotFoundError):
-                yield from lines(objects(path, check_lines=True), conversation, asked)
-                opened = True
-        messages, answered, exchange = [], [], []
-        for path in read_by(record, cwd, conversation):
-            for number, (entry, calls, kept, replies) in enumerate(rows(path), 1):
-                if kept:
-                    messages.append(kept)
-                if one := turn(entry, prompt, answer):
-                    if one["who"] == "user" and not kept:
-                        raise ValueError(f"{path}:{number}: invalid user message timestamp")
-                    exchange.append(one)
-                for card in card_answers(entry, calls, kept, replies):
-                    if card["at"] is None:
-                        raise ValueError(f"{path}:{number}: invalid card answer timestamp")
-                    answered.append(card)
-        return (messages, answered, exchange) if opened else ([], [], None)
-
-    # Closing the seat can remove both its sessions link and its launch receipt.
-    return once((owner, conversation, saved_transcript(record), path_for(record)), parse)
+    return owner(record, cwd, conversation)[3]
 
 
 def user_messages(record, cwd, conversation):
-    from . import checking_lines
-    if checking_lines():
-        yield from owner(record, cwd, conversation)[0]
-    else:
-        for _, _, kept, _ in lines(_entries(record, cwd, conversation), conversation):
-            if kept:
-                yield kept
+    return owner(record, cwd, conversation)[0]
 
 
 def answers(record, cwd, conversation):
     """Each card answer, beside the question and choices its call asked with: an async card's
     reply to a call that Codex 0.163 names, and whose options it lists, if it has any, and a
     Plan-mode card's (`picked`)."""
-    from . import checking_lines
-    if checking_lines():
-        yield from owner(record, cwd, conversation)[1]
-    else:
-        for row in lines(_entries(record, cwd, conversation), conversation):
-            yield from card_answers(*row)
+    return owner(record, cwd, conversation)[1]
+
+
+def owner(record, cwd, conversation, *, files_only=False):
+    """(`user_messages`, `answers`, `said`, `compacted`) of a conversation, from one pass over its
+    rollouts: the only one in `harness.one_read`."""
+    from . import checking_lines, once
+    if not checking_lines():
+        paths = read_by(record, cwd, conversation)
+        if files_only:
+            paths = [path for path in paths if Path(path).is_file()]
+        return once((_read, conversation, *paths), lambda: _read(paths, conversation))
+    # Closing the seat can remove both its sessions link and its launch receipt.
+    return once((owner, conversation, saved_transcript(record), path_for(record)),
+                lambda: _read(read_by(record, cwd, conversation), conversation, True))
+
+
+def _read(paths, conversation, strict=False):
+    from . import objects, turn
+    opened, asked, holding = False, {}, (b"",) if strict else HOLDING
+    def rows(path):
+        nonlocal opened
+        with contextlib.suppress(FileNotFoundError):
+            yield from lines(objects(path, check_lines=strict, holding=holding), conversation, asked)
+            opened = True
+    messages, answered, exchange, stood = [], [], [], None
+    for path in paths:
+        for number, (entry, calls, kept, replies) in enumerate(rows(path), 1):
+            if kept:
+                messages.append(kept)
+            if one := turn(entry, prompt, answer):
+                if strict and one["who"] == "user" and not kept:
+                    raise ValueError(f"{path}:{number}: invalid user message timestamp")
+                exchange.append(one)
+            for card in card_answers(entry, calls, kept, replies):
+                if card["at"] is None:
+                    raise ValueError(f"{path}:{number}: invalid card answer timestamp")
+                answered.append(card)
+            if summary := _summary(entry):
+                stood = *summary, len(exchange)
+    if not opened:
+        return [], [], None, None
+    return messages, answered, exchange, (*stood[:2], exchange[stood[2]:]) if stood else None
+
+
+def _summary(entry):
+    """The (text, when) of the compaction one rollout line records, or None for any other."""
+    from . import moment
+    payload, at = entry.get("payload"), moment(entry.get("timestamp"))
+    if entry.get("type") != "compacted" or not isinstance(payload, dict) or at is None:
+        return None
+    try:
+        time.localtime(at)    # even a finite number can be too large to date
+    except (OverflowError, OSError, ValueError):
+        return None
+    text = payload.get("message")
+    # On 13 Dec 2026 the owner chose to mark the compaction when OpenAI encrypts
+    # the summary in replacement_history: a seat out of usage cannot ask for another.
+    if not isinstance(text, str) or not text:
+        text = ("Codex keeps this summary encrypted: it cannot be read here. "
+                "What was said before it is in the conversation above.")
+    return text, at
 
 
 def card_answers(entry, calls, kept, replies):
@@ -622,19 +623,15 @@ def read_by(record, cwd, conversation):
     return [str(path) for path in sorted(found, key=lambda path: path.name)]
 
 
-def _entries(record, cwd, conversation):
-    from . import entries
-    return (entry for path in read_by(record, cwd, conversation) for entry in entries(path))
-
-
 def calls(record, cwd, conversation, after=None):
     """Keep calls written in the owner's millisecond even before the message, in rollout order."""
     def reject_constant(token):
         raise ValueError(token)
 
-    from . import moment
+    from . import entries, moment
     made = []
-    for entry in _entries(record, cwd, conversation):
+    for entry in (entry for path in read_by(record, cwd, conversation)
+                  for entry in entries(path, (b'"custom_tool_call"', b'"function_call"'))):
         with contextlib.suppress(KeyError, TypeError):
             if entry["type"] != "response_item" or (
                     after is not None and moment(entry["timestamp"]) < after):

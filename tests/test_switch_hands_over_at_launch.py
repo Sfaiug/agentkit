@@ -10,14 +10,15 @@ names that file, and only a turn it was in is told to go on.  `test_seat_move_ke
 stage.
 """
 
+import json
 import re
 import time
 import unittest
 from unittest.mock import patch
 
 from test_seat_move_keeps_conversation import NOW, OWN, SEAT, SeatMove
-from agentkit import config, lifecycle, notify, orch, questions, turn_end, watch
-from agentkit.harness import Harness, codex
+from agentkit import config, harness, lifecycle, notify, orch, questions, turn_end, watch
+from agentkit.harness import Harness, claude, codex
 
 ASKED = {"who": "user", "text": "Make the endpoint answer 404 for a missing id"}
 ANSWERED = {"who": "model", "text": "Done: it answers 404, and its test passes."}
@@ -202,6 +203,18 @@ class HandsOver(SeatMove):
         self.assertFalse(self.handed.exists())
         self.assertNotIn(str(self.handed), self.rulebook())
 
+    def test_a_seat_whose_claude_transcript_is_not_a_file_still_moves(self):
+        record = self.record()
+        claude.transcript_path(record, OWN).mkdir(parents=True)
+        with harness.one_read():
+            self.assertEqual(claude.said(record, str(self.root), OWN), [])
+            with self.assertRaises(IsADirectoryError):
+                claude.user_messages(record, str(self.root), OWN)
+        with patch.object(Harness, "said", new=SAID):
+            self.assertEqual(self.move("astra"), "")
+        self.assertEqual(self.record()["orchestrator"], "astra")
+        self.assertFalse(self.handed.exists())
+
     def test_moved_mid_turn_it_reads_what_was_done_while_its_handover_was_written(self):
         config.record_hook_fact(SEAT, {"session": SEAT, "event": "UserPromptSubmit",
                                        "at": time.time(), "kind": "", "text": ""})
@@ -218,6 +231,41 @@ class HandsOver(SeatMove):
             r'## What it did while this was written\n\nBash\n{"command": "git push"}\n\n'
             r'Bash\n{"command": "make live"}\n\n'
             rf"## What your owner said\n\n### \S+ \S+\n{said}\n\n$"))
+
+    def test_moved_mid_turn_its_conversation_is_read_once_for_its_words_and_once_for_its_calls(self):
+        def item(kind, part, text):
+            return "event_msg", {"type": "item_completed", "item": {
+                "type": kind, "content": [{"type": part, "text": text}]}}
+        rollout = self.root / "rollout.jsonl"
+        rollout.write_text("".join(json.dumps({"timestamp": NOW + at, "type": kind, "payload": row}) + "\n"
+                                   for at, (kind, row) in enumerate((
+            ("session_meta", {"id": "thread-of-astra", "cwd": str(self.root)}),
+            ("compacted", {"message": "The endpoint is half done."}),
+            item("UserMessage", "text", "Ship it"), item("AgentMessage", "Text", "Shipping."),
+            ("response_item", {"type": "custom_tool_call", "name": "shell", "input": "git push"})))))
+        path = claude.transcript_path(self.record(), OWN)
+        path.parent.mkdir(parents=True)
+        path.write_text("".join(json.dumps({"timestamp": NOW + at, **row}) + "\n" for at, row in enumerate((
+            {"type": "user", "isCompactSummary": True, "message": {
+                "role": "user", "content": "The endpoint is half done."}},
+            {"type": "user", "message": {"role": "user", "content": "Ship it"}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "Shipping."},
+                {"type": "tool_use", "name": "shell", "input": "git push"}]}}))))
+        real, opened = harness._opened, []
+        for read, move in ((path, lambda: self.move("astra")), (rollout, lambda: self.move_on("fable"))):
+            with (self.subTest(read=read.name), patch.object(Harness, "said", new=SAID),
+                  patch.object(harness, "_opened", side_effect=lambda names: (
+                      opened.append([*map(str, harness._names(names))]) or real(names)))):
+                self.mid_turn()
+                opened.clear()
+                self.assertEqual(move(), "")
+                for told in ("**user:** Ship it", "\nThe endpoint is half done.", 'shell\n"git push"'):
+                    self.assertIn(told, self.handover())
+                # and its calls again once its harness ended, as its turn went on meanwhile
+                self.assertEqual(sum(str(read) in names for names in opened), 3)
+            self.handed.unlink()
+            config.update_session(SEAT, conversation="thread-of-astra", transcript=str(rollout))
 
     def test_a_reopened_conversation_s_lines_end_on_its_owner_s_words(self):
         self.move("astra")
