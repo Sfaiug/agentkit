@@ -13,10 +13,11 @@ from test_key_defaults_apply_to_all import KEYS, key_line, lines
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class EnterOnApplyToAllAppliesAtOnce(Sessions):
     def two(self):
-        shown = lines(self.term.wait(lambda s: key_line(s) == PAGE_KEYS.replace("3", "2")))
-        end = shown.index("  Apply these models and efforts to 2 sessions?")
+        shown = lines(self.term.wait(lambda s: "  2 of 2 sessions will change" in lines(s)
+                                     and key_line(s) == PAGE_KEYS))
+        end = shown.index("  2 of 2 sessions will change")
         self.assertEqual(shown[end + 1], QUESTION[1])
-        return shown[next(n for n, line in enumerate(shown) if "↓ Choose" in line) + 1:end - 1]
+        return shown[next(n for n, line in enumerate(shown) if "↓ Choose" in line) + 1:end]
 
     def test_enter_gives_only_the_ticked_seats_the_defaults(self):
         self.page("Down", "Down", "Down", "Space")

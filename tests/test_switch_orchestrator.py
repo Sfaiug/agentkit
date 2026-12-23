@@ -227,7 +227,7 @@ class Switch(Sandbox):
         self.assertIn(watch.KEY_GAP, sleeps)         # ... text and Enter go separately
         sent = [args for args in self.calls if args[0] == "send-keys"]
         self.assertEqual([args[1:] for args in sent],
-                         [("-t", "=fix-api:", "-l", line), ("-t", "=fix-api:", "Enter")])
+                         [("-t", "%7", "-l", line), ("-t", "%7", "Enter")])
         self.assertIsNone(watch.seat_read("fix-api").get("midturn"))
         self.assertTrue(any(line in entry for entry in logs), logs)
 
