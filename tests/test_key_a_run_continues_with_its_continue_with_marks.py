@@ -185,6 +185,25 @@ class Replaced(unittest.TestCase):
         self.assertEqual(turns, [("executor", "acme-one"), ("reviewer", "acme-two"),
                                  ("fixer", "acme-two"), ("reviewer", "acme-two")])
 
+    def test_parked_again_after_review_rebind_it_hands_over_to_its_new_builders(self):
+        back = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 86400))
+        staged(self, {"claude": 10, "codex": 10}, claude=["work", PROVEN, FIX, "pass"],
+               codex={"final": f"{SPENT} Try again at {back}.", "exit": 1})
+        run = launch(self, "Add retry file", "fix-api", SEAT)
+        seat(self, "fix-api", {**SEAT, "workers": ["acme-two"]})
+        said = []
+        for _ in range(3):
+            said += [line for line in tick(self.home).splitlines() if run.name in line]
+            wait_for(lambda: record(run).get("state") not in ("queued", "running"), "stopped", 30)
+            if record(run)["state"] == "pass":
+                break
+        state = record(run)
+        turns = [(each["role"], each["argv"][0]) for each in self.fakes["claude"].runs()]
+        self.assertEqual((state["state"], state["executor"], state["workers"]),
+                         ("pass", "acme-two", ["acme-two"]), (said, turns))
+        self.assertEqual(turns, [("executor", "acme-one"), ("reviewer", "acme-two"),
+                                 ("fixer", "acme-two"), ("reviewer", "acme-two")])
+
 
 class Staged(unittest.TestCase):
     """Runs of seat fix-api parked as tests/test_key_exhausted_resume.py's OwnPrParked parks its

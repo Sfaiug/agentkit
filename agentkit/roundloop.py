@@ -1157,8 +1157,7 @@ def execute(lp, role, text, name):
         before = lp.executor
         chosen, reviewer = staffing.resume_models(
             lp.cfg, staffing.collect_usage(lp.cfg), lp.state, lp.log,
-            repo=lp.state.get("repo"),
-            skip=(*staffing.refusal_backoff(lp.state, time.time()), before))
+            repo=lp.state.get("repo"))
         staffing.note_handover(lp.state, before, "rebound",
                                staffing.started_round(lp.run_dir, lp.state),
                                to=chosen, reason="dry", unwritten=True)
