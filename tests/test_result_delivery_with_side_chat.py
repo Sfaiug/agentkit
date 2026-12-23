@@ -61,6 +61,12 @@ class SideChat(MainResult):
         return (lambda: handback.announce(state(), directory, QUIET, self.cfg),
                 lambda: state().get("handback_typed"), lambda: "handed_back" in state())
 
+    def interruption(self):
+        directory = self.ended("20260101-0900-db", "acme", state="interrupted", finished_at=None, interrupted_at=9990)
+        state = lambda: record.read_state(directory)
+        return (lambda: handback.notify_recovery(directory, state()), lambda: state().get("handback_typed"),
+                lambda: "recovery_notified" in state())
+
     def job_result(self):
         (directory := config.JOBS / "job-acme").mkdir(parents=True)
         jobs.save_job(directory, {"job_id": "job-acme", "seat": "acme", "tasks": [], "opts": {}, "pid": 1,
@@ -86,7 +92,7 @@ class SideChat(MainResult):
         self.queued.clear()
 
     def test_told_once_main_is_idle(self):
-        for caller in (self.run_ending, self.job_result, self.wait_end):
+        for caller in (self.run_ending, self.interruption, self.job_result, self.wait_end):
             self.told_once(*caller())
 
     def test_what_arrives_after_the_idle_read_holds_the_line(self):
