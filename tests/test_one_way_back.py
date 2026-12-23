@@ -42,9 +42,13 @@ class Back(unittest.TestCase):
         out = io.StringIO()
         with tempfile.TemporaryDirectory(prefix=".v5u-") as home, \
                 patch.object(config, "HOME", Path(home)), \
+                patch.object(config, "STATE", Path(home) / "state"), \
                 patch.object(config, "SECRETS", Path(home) / "secrets"), \
                 patch.object(menu, "read", side_effect=list(answers)) as read, \
                 redirect_stdout(out):
+            config.STATE.mkdir()
+            (config.STATE / "usage.json").write_text(
+                '{"providers": {"anthropic": {"meters": [{"name": "weekly", "used": 40}]}}}')
             menu.show_config(False)
         return out.getvalue(), read
 

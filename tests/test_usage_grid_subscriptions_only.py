@@ -3,7 +3,7 @@
 OpenCode's own free models run on a provider whose table says `mode = "free"`: the owner has no
 subscription there, so the grid has no row for it, whatever its reading says, and the pointer
 still lights the subscription it is on.  A subscription whose probe found no meter, as Grok's
-can, keeps its row and says so.  Offline, with invented readings.
+can, stays in `Subscriptions` saying so and has no cell on the grid.  Offline, with invented readings.
 """
 
 from contextlib import redirect_stdout
@@ -66,9 +66,10 @@ class SubscriptionsOnly(Sandbox):
                 self.assertEqual(said(self.cfg)["Grok"].split(), ["—", "no", "meter"])
                 for width in (120, 40):     # the grid, and the readings folded on a narrow screen
                     screen = self.draw(width)
-                    for shown in ("Claude II", "ChatGPT", "Grok"):
+                    for shown in ("Claude I", "Claude II", "ChatGPT"):
                         self.assertIn(shown, screen)
-                    self.assertNotIn("OpenCode", screen)
+                    for hidden in ("OpenCode", "Grok"):
+                        self.assertNotIn(hidden, screen)
                 for shown in ("ChatGPT", "Claude II", "Grok"):
                     self.assertTrue(terminal.plain(menu.usage_detail(
                         self.cfg, number(self.cfg, shown))).startswith(shown))

@@ -30,7 +30,7 @@ class Terminals(unittest.TestCase):
     def test_a_program_ended_by_ctrl_c_leaves_its_exit_status_and_its_screen(self):
         with Home() as home:
             menu = Terminal(home, size=(100, 40))
-            menu.wait("no login")      # the menu is up: no harness has a login in a Home
+            menu.wait("esc leave")     # the menu is up
             menu.keys("C-c")
             self.assertNotEqual(menu.exit_code(), 0)
             self.assertEqual(home.tmux("list-panes", "-a", server="agentkit-term").code, 0)
@@ -38,7 +38,7 @@ class Terminals(unittest.TestCase):
     def test_terminals_open_at_once_keep_their_own_exit_status(self):
         with Home() as home:
             menu = Terminal(home, size=(100, 40))
-            menu.wait("no login")
+            menu.wait("esc leave")
             self.assertEqual(Terminal(home, "--help").exit_code(), 0)
             menu.keys("C-c")
             self.assertNotEqual(menu.exit_code(), 0)

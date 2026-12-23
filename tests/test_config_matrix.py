@@ -33,6 +33,7 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from tests.fixtures import meters
 from tests.fixtures.draws import draws
 from agentkit import menu, terminal
 
@@ -142,7 +143,7 @@ class Screen:
     `env` over the child's own environment."""
 
     def __init__(self, case, workers=("opus", "astra"), rows=40, cols=100, child=CHILD, text=None,
-                 session="fix-api", env=None):
+                 session="fix-api", env=None, metered=True):
         self.case = case
         home = tempfile.TemporaryDirectory(prefix="config-matrix-")
         case.addCleanup(home.cleanup)
@@ -153,6 +154,10 @@ class Screen:
         if text is None:
             text = (REPO / "config.default.toml").read_text() + HAIKU
         self.path.write_text(text)
+        if metered:
+            self.session.parent.mkdir()
+            meters.read(self.session.parent,
+                        ("anthropic", "openai", "meta", "xai", "google", "mimo"))
         self.master, self.slave = os.openpty()
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         child_env = {key: value for key, value in os.environ.items() if key not in INHERITED}
@@ -330,7 +335,7 @@ class Matrix(unittest.TestCase):
         # each subscription's meter over the models, as on the main screen, once
         meters = " ".join(" ".join(lines[2:headings(lines) - 1]).split())
         for name in ("Claude", "ChatGPT", "Muse", "Grok", "Gemini", "MiMo"):
-            self.assertEqual(meters.count(f"{name} — no reading yet"), 1, meters)
+            self.assertEqual(len(re.findall(rf"\b{name} [━╸─]+ 60% left\b", meters)), 1, meters)
         self.assertEqual(lines[headings(lines) - 2], "")
         body = "\n".join(lines)
         for heading in ("Claude Code", "Codex", "Muse Code", "Grok Build", "Antigravity",
@@ -576,7 +581,7 @@ class Matrix(unittest.TestCase):
         self.assertEqual(screen.record()["efforts"]["opus"]["exec_effort"], "max")
 
     def test_a_models_name_at_a_pages_foot_its_marks_under_the_page_takes_no_click(self):
-        screen = Screen(self, rows=18, cols=20)
+        screen = Screen(self, rows=18, cols=20, metered=False)
         before = screen.frame()
         number = before.index("  Opus 5.5") + 1
         self.assertEqual(before[number], "", "Opus 5.5's name is not the page's last line")

@@ -3490,6 +3490,7 @@ mkdir -p -- "$NOTICEH/.agentkit/state"
 NOTICERC=0
 HOME="$NOTICEH" PYTHONPATH="$REPO" python3 - >"$WORK/menu-notice.log" 2>&1 <<'PY' || NOTICERC=1
 import io
+import json
 import re
 import time
 from contextlib import redirect_stdout
@@ -3498,6 +3499,8 @@ from unittest.mock import patch
 from agentkit import config, menu, orch, run, record, watch
 
 config.ensure_dirs()
+(config.STATE / "usage.json").write_text(json.dumps({"fetched_at": time.time(), "providers": {
+    "anthropic": {"meters": [{"name": "weekly", "used": 40, "window_secs": 604800}]}}}))
 LONG = ("Rewrite the finished-run notice so a phone can read it "
         "without scrolling through a merge error")
 PR = "https://github.com/caller/agentkit-smoke/pull/41"
@@ -3572,7 +3575,7 @@ assert WARNING not in "\n".join(screen + lines[again:]), lines
 assert not any(REAPED in line for line in lines) and REAPED in watch.log_path().read_text(), lines
 assert not [line for line in said if " — " in line], said   # no ending is handed back here
 assert any(line.strip().startswith("1  orch-notice") for line in screen), screen
-assert any("no reading yet" in line or "% left" in line for line in screen), screen
+assert any("% left" in line for line in screen), screen
 # The menu at rest is the projects and their seats: a run of nobody's is neither a
 # heading nor a row, whatever its repository, and `ak run status` is where it is looked up.
 assert any(line == menu.UNFILED for line in screen), screen

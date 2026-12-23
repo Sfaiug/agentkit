@@ -2370,7 +2370,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     # meter are of those cells, and a click signs in what was drawn amber
     now = time.time()
     providers = staffing._cached_providers()
-    rows = usage_rows(cfg, providers=providers)
+    rows = grid_rows(cfg, now, providers)
     # The row `n` makes says where its orchestrator has no usage left.  The owner picked on 17 Dec
     # 2026: "A new session opens on your marked orchestrator even when it is used up, with a
     # warning … and you switch if you want to."
@@ -2462,7 +2462,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         keys = (k_paged if paged else k_single) + (opens if opened is None else opened) + len(notice)
         if compact:
             return height - 2 - (keys + len(meters) + bool(standing))
-        chrome = 2 + len(meters) + 2 + 1 + keys
+        under = bool(meters or standing)      # neither: no line for them, nor the blank after it
+        chrome = 2 + len(meters) + under + bool(under or notice) + 1 + keys
         return height - 2 - chrome
 
     # The usage stays on top and the keys at the bottom, whatever the number of seats: those
@@ -2531,10 +2532,10 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                 terminal.rule_line(width, updating or 0)]
     grid = len(out) + 1 if reach else None     # its first row
     out += meters
-    if not compact or standing:
+    if (meters and not compact) or standing:
         out.append(standing)
     out.extend(notice)
-    if not compact:
+    if not compact and (meters or standing or notice):
         out.append("")             # one blank above the projects
     body = pages[page] if ordered else flat
     top, above = len(out), None
@@ -3527,6 +3528,12 @@ def usage_rows(cfg, providers=None):
     return rows
 
 
+def grid_rows(cfg, now, providers=None):
+    """The rows of `usage_rows` that have a cell on a usage grid at `now` (`reading`)."""
+    return [row for row in usage_rows(cfg, providers=providers)
+            if reading(cfg, row[0], row[2], now)[5]]
+
+
 def none_left(cfg, born, providers, now):
     """Whether no login has usage left for the new row's orchestrator, by `providers`, the cached
     meters: each holds a refusal in force that parks it (usage.parked_until), or a full meter
@@ -3617,11 +3624,12 @@ def _usable_window(meter):
 
 
 def reading(cfg, name, prov, now):
-    """(shared week or None, why it has none (`unread`), readable meters, age, credits) of `prov`."""
+    """(shared week or None, why it has none (`unread`), readable meters, age, credits, whether
+    its last refresh read anything, so it has a cell on a usage grid) of `prov`."""
     try:
         view = _visible_reading(prov, now)
         if view is None:
-            return None, "bad reading", [], "", ""
+            return None, "bad reading", [], "", "", False
         raw = prov.get("meters") or []
         readable = usage.readable(view, now)
         credits = usage.credits_note(view)
@@ -3629,20 +3637,24 @@ def reading(cfg, name, prov, now):
         usable = {**view, "meters": [m for m in view["meters"] if _usable_window(m)]}
         week = usage.shared_week(cfg, name, usable, now) or usage.shared_week(cfg, name, view, now)
         if week is not None:
-            return week, False, readable, usage.as_of(view, now), credits
+            return week, False, readable, usage.as_of(view, now), credits, True
         raw_weekly = [m for m in raw
                       if not isinstance(m, dict) or m.get("window_secs") != usage.SESSION_SECS]
-        live = ([] if usage._windows_hidden(view) else
-                [m for m in raw if not (isinstance(m, dict) and m.get("retained"))])
+        hidden = usage._windows_hidden(view)
+        live = [] if hidden else [m for m in raw if not (isinstance(m, dict) and m.get("retained"))]
         weekly = [m for m in live
                   if not isinstance(m, dict) or m.get("window_secs") != usage.SESSION_SECS]
+        # A window that has rolled over since counts too, read as of time 0 or, once off the cache,
+        # by the error noted for it: else a cell would go at each weekly reset till the next reading.
+        read = bool(credits or usage.legible({"meters": live}, 0)
+                    or not hidden and unread(prov, [], [], now) == "window reset")
         if (not weekly and view.get("logged_in") is not False and raw_weekly
                 and all(isinstance(m, dict) and usage._past(m, now) for m in raw_weekly)):
             weekly = raw_weekly
         return (None, unread({**prov, "meters": live}, weekly, readable, now), readable,
-                usage.as_of(view, now) if credits else "", credits)
+                usage.as_of(view, now) if credits else "", credits, read)
     except (AttributeError, KeyError, TypeError, ValueError):
-        return None, "bad reading", [], "", ""
+        return None, "bad reading", [], "", "", False
 
 
 def usage_cells(cfg, now=None, rows=None):
@@ -3653,7 +3665,7 @@ def usage_cells(cfg, now=None, rows=None):
     now = time.time() if now is None else now
     found = []
     for name, label, prov, _ in usage_rows(cfg) if rows is None else rows:
-        week, why, _, _, credits = reading(cfg, name, prov, now)
+        week, why, _, _, credits, _ = reading(cfg, name, prov, now)
         if week is None:
             found.append((name, label, 0, credits) if credits else (name, label, None, f"—  {why}"))
             continue
@@ -3907,7 +3919,7 @@ def limit_notes(cfg, name, prov, now):
     with no week or credits, why (`unread`), what each cap its provider names has left and its
     5-hour window, read apart from any week.  The line under the usage grid says them
     (usage_detail), and so does the one under Subscriptions' lit row."""
-    week, why, readable, age, credits = reading(cfg, name, prov, now)
+    week, why, readable, age, credits, _ = reading(cfg, name, prov, now)
     named, claimed = scoped_notes(cfg, name, readable, week)
     # a cap its provider names is one note with the reset time, or with why there is no week to
     # reset: it gives way only with it
@@ -5215,10 +5227,10 @@ def config_meters(cfg, at=None, moves=None):
     highlight, says what its cell has no room for (`usage_detail`), its meter lit as the pointer
     lights it there; none without a grid.  Each meter is one of `moves` where given, gliding to
     a new reading (`meter_moves`), the lines counted back from the page's first (matrix_key)."""
-    rows, width = usage_rows(cfg), terminal.layout_width()
-    at = metered(at[1], rows) if at and at[0] == "usage" else None
     # one reading of the wall clock, so the meters at rest and each frame are of these cells
     now = time.time()
+    rows, width = grid_rows(cfg, now), terminal.layout_width()
+    at = metered(at[1], rows) if at and at[0] == "usage" else None
     ending, cells = login_notes(rows, now), usage_cells(cfg, now, rows)
 
     def drawn(cells):

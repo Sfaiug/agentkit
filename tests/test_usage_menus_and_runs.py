@@ -156,7 +156,7 @@ class UsageLeft(Sandbox):
                     patch.dict(os.environ, {"TERM": "xterm-mono"}):
                 self.assertNotIn("\033", "\n".join(menu.usage_lines(self.cfg, 100)))
 
-    def test_missing_corrupt_or_unreadable_usage_keeps_every_provider_row(self):
+    def test_missing_corrupt_or_unreadable_usage_hides_grid_and_keeps_subscription_rows(self):
         path = self.cache()
         path.unlink()
         for raw in (None, "not json", "[]", '{"providers": []}', '{"providers": {}}'):
@@ -165,7 +165,7 @@ class UsageLeft(Sandbox):
             for width in (40, 100):
                 text = self.draw([], width)
                 self.assertIn("no sessions; n starts one", text)
-                self.assertEqual(text.count("—"), 6)
+                self.assertNotIn("—", text)
                 self.assertNotIn("% left", text)
         with patch.object(type(path), "read_text", side_effect=PermissionError):
             self.assertEqual("\n".join(menu.usage_lines(self.cfg, 40)).count("—"), 6)

@@ -46,7 +46,7 @@ import os, shutil, sys
 sys.path.insert(0, os.environ["MATRIX_REPO"])
 from contextlib import closing
 from pathlib import Path
-from agentkit import config, menu, terminal, update
+from agentkit import config, menu, terminal, update, usage
 
 home = Path(os.environ["HOME"])
 (home / "bin").mkdir()
@@ -67,6 +67,7 @@ config.catalog = lambda harness, cfg=None: [
 update.version = lambda harness: ""
 update.agentkit_version = lambda: "abc1234"
 update.agentkit_newer = lambda: ""
+usage.account_reading = lambda prov, account=None: {"meters": [{"name": "weekly", "used": 20}]}
 with closing(terminal.Keyboard()) as keyboard:
     menu.show_config(False, keyboard)
 print("<left>", flush=True)
