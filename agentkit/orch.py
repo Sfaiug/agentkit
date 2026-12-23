@@ -5328,8 +5328,8 @@ def handover(name, record, old_model, plugin, owned, said, cut, resumes=None):
     None where there are no turns, summary, calls or work in ak to hand over and its owner
     said nothing in the conversation it leaves, as on a new seat moved before its first word.
     """
-    def dated(text, at):        # an entry opening on a line of when it was written
-        return f"### {time.strftime(plan.STAMP, time.localtime(at))}\n{text}\n\n"
+    def dated(text, at, note=""):       # an entry opening on a line of when it was written
+        return f"### {time.strftime(plan.STAMP, time.localtime(at))}{note}\n{text}\n\n"
 
     def turns(lines, model=old_model):
         return "".join(f"**{'user' if turn['who'] == 'user' else model}:** {turn['text']}\n\n"
@@ -5368,6 +5368,13 @@ def handover(name, record, old_model, plugin, owned, said, cut, resumes=None):
         if resumes and seats is None:   # a failed proof of the current id need not hide earlier ones
             with suppress(Exception):
                 seats, start = conversations()
+    # What its owner sent while it worked can wait in its harness's process, and ends with it: in
+    # no conversation, though they saw it sent.  Where ak's own lines stood, it tells them again.
+    with suppress(Exception):
+        typed = {sent.get("text") for sent in notify.typed_since(name, 0)}
+        owner += "".join(dated(text, at, f" · sent while {old_model} worked, which never read it")
+                         for at, text in plugin.unread(record, record.get("cwd"), owned)
+                         if text not in typed)
     # Whether they said any in the conversation it leaves, where an answer on a card is no turn
     # of `said`: told among the words read, as a read of its own could fail or find other ones.
     leaving = (plugin.name, owned) if plugin else None
