@@ -218,16 +218,29 @@ def token_counts(usage, keys=TOKEN_TYPES):
 # Every reader here takes a record it cannot read for one that holds nothing, except inside
 # `strictly`: there, a record that is there and cannot be read is an error (`unread`).  The done
 # check reads so, since an owner it could not read is no owner who said nothing.  It is one read
-# of them, too: what any of its readers parsed, the next one asking takes (`once`).
-_STRICT = contextvars.ContextVar("strict", default=(None, False))
+# of them, too (`one_read`).
+_STRICT = contextvars.ContextVar("strict", default=(False, False))
+_READ = contextvars.ContextVar("read", default=None)
+
+
+@contextlib.contextmanager
+def one_read():
+    """What any reader here parsed, the next one asking takes (`once`), one opened inside another
+    being part of it: a long conversation takes seconds to go through."""
+    held = _READ.set({} if _READ.get() is None else _READ.get())
+    try:
+        yield
+    finally:
+        _READ.reset(held)
 
 
 @contextlib.contextmanager
 def strictly(*, check_lines=True):
     """Share one read and report file errors, even when skipping unreadable lines."""
-    held = _STRICT.set(({}, check_lines))
+    held = _STRICT.set((True, check_lines))
     try:
-        yield
+        with one_read():
+            yield
     finally:
         _STRICT.reset(held)
 
@@ -239,14 +252,14 @@ def checking_lines():
 def unread(exc):
     """Raise `exc`, a record failing to read, inside `strictly`, unless it says the record is
     not there: a record that is gone holds nothing either way."""
-    if _STRICT.get()[0] is not None and not isinstance(exc, FileNotFoundError):
+    if _STRICT.get()[0] and not isinstance(exc, FileNotFoundError):
         raise exc
 
 
 def once(key, parse):
-    """`parse()`; inside `strictly`, what it gave the first reader there asking for `key`, so only
+    """`parse()`; inside `one_read`, what it gave the first reader there asking for `key`, so only
     read."""
-    found, _ = _STRICT.get()
+    found = _READ.get()
     if found is None:
         return parse()
     if key not in found:
@@ -336,7 +349,7 @@ def objects(path, *, check_lines=False, holding=(b"",)):
     With `check_lines`, every finished line must hold a JSON object."""
     with _opened(path) as fh:
         for number, line in enumerate(fh, 1):
-            if not any(part in line for part in holding):
+            if not any(map(line.__contains__, holding)):
                 continue
             try:
                 entry = json.loads(line)

@@ -84,7 +84,7 @@ class ContinueWith(unittest.TestCase):
         self.opened(["fable"], ["astra"])
         self.term.keys("Down", "Right", "w")        # Opus 5.5's builds cell
         # each part of the draw waited for: tmux may be read part way through it
-        self.term.wait(lambda screen: row(screen, "Opus 5.5")[:2] == ["○", "[▒]"]
+        self.term.wait(lambda screen: row(screen, "Opus 5.5")[:2] == ["□", "[▒]"]
                        and len(row(screen, "Opus 5.5")) > 3     # its effort beside it
                        and key_line(screen) == KEYS)
         self.saved(lambda defaults: "continue_with" in defaults)
@@ -94,7 +94,7 @@ class ContinueWith(unittest.TestCase):
         self.term.keys("Right")
         self.term.wait(lambda screen: key_line(screen) == STEP_KEYS)
         self.term.keys("w")
-        self.term.wait(lambda screen: row(screen, "Opus 5.5") == ["○", "[□]", "□"])
+        self.term.wait(lambda screen: row(screen, "Opus 5.5") == ["□", "[□]", "□"])
         self.saved(lambda defaults: "opus" not in defaults["continue_with"]["workers"])
         self.assertEqual(self.defaults()["workers"], ["fable"])
 
@@ -121,8 +121,8 @@ class ContinueWith(unittest.TestCase):
         self.opened(["fable"], ["astra"])
         given = (self.home.path / ".agentkit/config.toml").read_bytes()
         self.term.keys("w", "Down")         # on Fable 5.1's orchestrator mark, then off it
-        self.term.wait(lambda screen: row(screen, "Opus 5.5")[:1] == ["[○]"]
-                       and row(screen, "Fable 5.1")[:1] == ["●"]
+        self.term.wait(lambda screen: row(screen, "Opus 5.5")[:1] == ["[□]"]
+                       and row(screen, "Fable 5.1")[:1] == ["■"]
                        and under_version(screen) == [KEYS])     # nothing said
         self.assertEqual((self.home.path / ".agentkit/config.toml").read_bytes(), given)
 

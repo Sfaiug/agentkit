@@ -86,6 +86,11 @@ class PlanPrices(unittest.TestCase):
     def test_a_grok_login_on_x_premium_costs_its_list_price(self):
         self.assertEqual(self.usage()[("xai", "default")], (8, "$8"))
 
+    def test_a_grok_login_without_a_subscription_costs_nothing(self):
+        self.plans[("xai", "default")] = "Free"
+        self.assertEqual(self.usage()[("xai", "default")], (0, "$0"))
+        self.assertEqual(self.usage(money={"currency": "EUR"})[("xai", "default")], (0, "€0"))
+
     def test_a_plan_not_listed_or_no_plan_has_no_price(self):
         self.plans[("anthropic", "second")] = "team"
         self.plans[("openai", "default")] = None

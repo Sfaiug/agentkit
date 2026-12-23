@@ -30,7 +30,8 @@ class ConfigBodyHelpers(Sandbox):
                 patch.object(terminal, "utf8", return_value=utf8), \
                 patch.object(role_choices, "marked", wraps=role_choices.marked) as marked:
             lines, places = menu.config_body(self.cfg, ("model", "opus"), 0, selected,
-                                             providers=providers, moves=moves, scope=scope, rows=())
+                                             providers=providers, moves=moves, scope=scope, rows=(),
+                                             pool=scope == menu.NEW_SEATS)
         self.assertEqual(marked.call_count, len(ROLES) if selected else 0)
         self.assertTrue(all(terminal.cells(line) <= width for line in lines), lines)
         rows, cells, row_lines = {}, {}, {}

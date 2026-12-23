@@ -20,7 +20,7 @@ class ApplyStaysOpen(Sessions):
     def test_builds_to_two_of_four_stays_open_then_reviews_to_the_same_two(self):
         self.up({n: {"model": "fable", "record": CALM} for n in ("acme-a", "acme-b", "acme-c", "acme-d")})
         self.term.keys("Right", "Right")
-        before_c = self.term.wait(lambda s: "[■]" in s)
+        before_c = self.term.wait("xhigh   [■]")
         self.asked()
         self.click("■ acme-c", "acme-c"); self.term.wait("□ acme-c")
         self.click("■ acme-d", "acme-d")

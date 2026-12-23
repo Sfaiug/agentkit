@@ -343,7 +343,7 @@ class OneConfigScreen(unittest.TestCase):
         self.assertEqual(lines[2].split(), ["orch", "builds", "reviews"])     # no For row
         # the shipped [defaults]: opus orchestrates, and it and astra build and review
         self.assertEqual([marks(model(lines, name)) for name in ("fable", "opus", "astra")],
-                         ["○□□", "●■■", "○■■"])
+                         ["□□□", "■■■", "□■■"])
         self.assertEqual(lines[-1], "  ↑↓←→ move   ␣ main   w ▒ continue with   "
                          "a apply to current sessions   esc back")
         menu.press(ESC)
@@ -380,7 +380,7 @@ class OneConfigScreen(unittest.TestCase):
         elsewhere = {"orchestrator": "astra", "workers": ["fable"], "reviewers": ["opus"]}
         self.assertEqual(menu.defaults(), elsewhere)
         menu.screen(lambda lines: title("config")(lines)
-                    and marks(model(lines, "opus")) == "○□■", after=mark)
+                    and marks(model(lines, "opus")) == "□□■", after=mark)
         menu.press(DOWN + RIGHT * 3 + SPACE,              # its review effort saved
                    lambda lines: model(lines, "opus").endswith(" max"))
         self.assertEqual(tomllib.loads(menu.config.read_text())["models"]["opus"]

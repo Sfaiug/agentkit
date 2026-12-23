@@ -74,8 +74,8 @@ class SeatsFromBefore(unittest.TestCase):
         Seat(self.home, name, model="fable", cwd=self.rig.path, alive=False, planned=True,
              record={"reviewers": ["astra"]})
 
-    def step_fable(self):
-        """A step of Fable's effort beside its orchestrator mark on a fresh window's `c`, waited
+    def step_fable(self, build=False):
+        """A step of Fable's effort on a fresh window's `c`, waited
         on until saved, a seat from before made while it is open."""
         config = self.home.path / ".agentkit/config.toml"
         term = Terminal(self.home, size=(100, 30), env={"NO_COLOR": "1"})
@@ -84,10 +84,14 @@ class SeatsFromBefore(unittest.TestCase):
         term.wait("c config")
         term.keys("c")
         term.wait("› Fable 5.1")
-        term.keys("Space")      # Fable orchestrates new seats: that effort is beside its mark
-        term.wait(lambda screen: any(line[2:].startswith("Fable 5.1 ")
-                                     and line[11:].split()[0].strip("[]") == "●"
-                                     for line in screen.split("\n")))
+        if build:
+            term.keys("Right", "Space")     # mark Fable to build so its entry effort steps
+            term.wait(lambda screen: any(line[2:].startswith("Fable 5.1 ")
+                                         and "■" in line for line in screen.split("\n")))
+        else:
+            term.wait(lambda screen: any(line[2:].startswith("Fable 5.1 ")
+                                         and line[11:].split()[0].strip("[]") == "■"
+                                         for line in screen.split("\n")))
         before = config.read_bytes()
         self.seat("atoll-new")
         term.keys("Right", "Space")     # onto that effort, and a step
@@ -95,11 +99,12 @@ class SeatsFromBefore(unittest.TestCase):
         while config.read_bytes() == before:
             self.assertLess(time.monotonic(), deadline, "the step was never saved")
             time.sleep(0.05)
-        self.assertEqual(akconfig.read(self.home)["models"]["fable"]["effort"], "max")
+        self.assertEqual(akconfig.read(self.home)["models"]["fable"][
+            "exec_effort" if build else "effort"], "max")
 
-    def keeps_its_effort(self):
+    def keeps_its_effort(self, build=False):
         self.assertEqual(run_in(self, "atoll-ran", "Build before")[1], {"xhigh"})
-        self.step_fable()
+        self.step_fable(build)
         self.assertEqual(run_in(self, "atoll-ran", "Build after")[1], {"xhigh"})
         self.assertEqual(run_in(self, "atoll-new", "Build first after")[1], {"xhigh"})
 
@@ -109,7 +114,7 @@ class SeatsFromBefore(unittest.TestCase):
 
     def test_with_no_model_tables(self):
         (self.home.path / ".agentkit/config.toml").write_text("# no tables: the shipped config\n")
-        self.keeps_its_effort()
+        self.keeps_its_effort(build=True)
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")

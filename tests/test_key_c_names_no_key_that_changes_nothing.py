@@ -80,7 +80,7 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, detail())
             time.sleep(0.05)
 
-    def check_grid(self, term, tail, saved, marks=True, opens=""):
+    def check_grid(self, term, tail, saved, marks=True, opens="", orch="●"):
         no_press = f"  ↑↓←→ move   {opens}{tail}"
         orch_step = f"  ↑↓←→ move   ␣ step   {opens}{tail}"
         w_tail = f"w ▒ continue with   {tail}" if marks else tail
@@ -95,7 +95,7 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
         opus_row = row_of(first, "Opus 5.5")[1]
         haiku_row = row_of(first, "Haiku 4.5")[1]
         opus_line, haiku_line = plain(first[opus_row - 1]), plain(first[haiku_row - 1])
-        orch_col = opus_line.index("●") + 1
+        orch_col = opus_line.index(orch) + 1
         haiku_builds_mark, haiku_reviews_mark = haiku_line.index("■") + 1, haiku_line.rindex("■") + 1
         haiku_none_col, haiku_xhigh_col = haiku_line.index("none") + 1, haiku_line.index("xhigh") + 1
         blank_row = row_of(first, "esc back")[1] - 1
@@ -109,7 +109,7 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
         self.assertNotIn("w ", last_line(on_orch_effort))
         term.keys("w", "Right")
         after_w = calm(term, lambda s: starts(s, "› Opus 5.5") and last_line(s) == ticked_keys)
-        self.assertEqual(plain(after_w[opus_row - 1])[orch_col - 1], "●")
+        self.assertEqual(plain(after_w[opus_row - 1])[orch_col - 1], orch)
         self.assertEqual([path.read_bytes() for path in saved], before)
         term.keys("Left")
         back_on_orch = calm(term, lambda s: starts(s, "› Opus 5.5") and last_line(s) == orch_step)
@@ -170,7 +170,7 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
 
     def test_new_seats_c(self):
         term = self.open_c()
-        self.check_grid(term, NEW_TAIL, (self.config,), opens="⏎ efforts   ")
+        self.check_grid(term, NEW_TAIL, (self.config,), opens="⏎ efforts   ", orch="■")
         self.wait_until(lambda: "review_effort" not in akconfig.read(self.home)["models"]["haiku"],
                         self.config.read_text)
         self.assertEqual(akconfig.read(self.home)["models"]["haiku"]["effort"], "none")

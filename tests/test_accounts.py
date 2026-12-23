@@ -6,10 +6,12 @@ with it.  A fake `claude` and a fake `curl` on PATH answer per token, a fake sec
 answers beside it, and HOME is temporary, so no real login, provider or endpoint is reached.
 """
 
+import contextlib
 from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import time
@@ -19,7 +21,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import stateful  # noqa: E402
-from agentkit import config, turns, usage  # noqa: E402
+from agentkit import config, history, money, turns, usage  # noqa: E402
 
 # The bearer token out of the `-H @file` header, and the answer from `resp-<token>`: the
 # code on the first line, the body on the rest.
@@ -166,6 +168,17 @@ class Accounts(unittest.TestCase):
             return []
         return [json.loads(line) for line in text.splitlines()]
 
+    def month(self):
+        """What each login costs a month, as Money adds it up."""
+        return [money.price(self.cfg, "anthropic", usage.plan("anthropic", name))
+                for name in ("default", "second")]
+
+    def plans(self):
+        """The plans its readings are kept under."""
+        with contextlib.closing(sqlite3.connect(history.path())) as db:
+            return db.execute("SELECT DISTINCT plan FROM meter_readings "
+                              "WHERE provider = 'anthropic'").fetchall()
+
     # --- the accounts -----------------------------------------------------
 
     # Across its provider's accounts, the next once it is spent or cannot run.
@@ -239,15 +252,36 @@ class Accounts(unittest.TestCase):
         self.configure()
         self.meters("tok-default", 90)
         self.meters("tok-second", 30)
+        (config.STATE / "logins.json").write_text(json.dumps(
+            {"anthropic": {name: {"plan": "max 20x"} for name in ("default", "second")}}))
         (self.fake / "ended-tok-second").touch()
         self.assertIn("Done on tok-default", self.turn()[1])
         second = usage.collect(self.cfg)["anthropic"]["accounts"]["second"]
         self.assertEqual((second["exhausted_meters"], second["meters"]), (None, []))   # no model runs
+        self.assertEqual(self.month(), [200, 0])
+        (self.fake / "resp-tok-default").write_text("429\n{}\n")
         (self.fake / "resp-tok-second").write_text("429\n{}\n")
-        for hours, login in ((1.1, "default"), (2.2, "second")):    # its park is over, then it reads
+        # its park is over, then it reads: it is paid for again, and one only unread always was
+        for hours, login, paid in ((1.1, "default", [200, 0]), (2.2, "second", [200, 200])):
             with patch.object(time, "time", return_value=time.time() + hours * usage.DRY_FOR):
                 self.assertEqual(usage.account(self.cfg, "anthropic", "opus"), (login, True))
+            self.assertEqual(self.month(), paid)
             self.meters("tok-second", 30)
+        self.assertEqual(self.plans(), [("max 20x",)])
+
+    def test_a_turn_answered_on_an_ended_subscription_is_paid_for_again(self):
+        self.configure()
+        self.meters("tok-default", 90)
+        self.meters("tok-second", 30)
+        (config.STATE / "logins.json").write_text(json.dumps(
+            {"anthropic": {name: {"plan": "max 20x"} for name in ("default", "second")}}))
+        usage.mark_exhausted(self.cfg, "anthropic", account="second", words="billing_error")
+        self.assertEqual(self.month(), [200, 0])
+        now = time.time() + 1
+        week = {"name": "weekly_all", "used": 31, "resets_at": now + 86400, "window_secs": 604800}
+        self.assertTrue(usage.record_turn_meters(self.cfg, "anthropic", [week], "second", now))
+        self.assertEqual(self.month(), [200, 200])
+        self.assertEqual(self.plans(), [("max 20x",)])
 
     def test_quota_only_a_failed_answer_names_parks_no_account(self):
         self.configure()

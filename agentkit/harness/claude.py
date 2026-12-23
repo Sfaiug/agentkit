@@ -319,47 +319,43 @@ def _text(parts):
                      and part.get("type") == "text" and isinstance(part.get("text"), str))
 
 
+# One of these is on every line the readers below take anything from.  No other is parsed: over
+# half of a long transcript.
+HOLDING = (b'"user"', b'"assistant"', b'"queued_command"', b'"queue-operation"')
+
+
 def said(record, cwd, conversation):
-    from . import turns
     names = read_by(record, cwd, conversation)
     # a conversation nobody typed into has no file yet: it said nothing
-    return (turns(names, prompt, answer) or []) if names else None
+    if not names:
+        return None
+    return _read(names)[0] if any(Path(name).is_file() for name in names) else []
 
 
 def compacted(record, cwd, conversation):
     """A compaction's summary is the line Claude Code writes in place of the turns it compacted."""
-    from . import last_compaction, moment
-
-    def summary(entry):
-        if not entry.get("isCompactSummary"):
-            return None
-        message = entry.get("message")
-        content = message.get("content") if isinstance(message, dict) else None
-        text = _text(content) if isinstance(content, list) else content
-        return text, moment(entry.get("timestamp"))
-    return last_compaction(read_by(record, cwd, conversation), prompt, answer, summary)
+    return _read(read_by(record, cwd, conversation))[1]
 
 
 def calls(record, cwd, conversation, after=None):
     """Each tool_use part of the model's lines since the owner's last word (`after`, None for
     all), as (name, input)."""
     from . import entries, moment
-    names = read_by(record, cwd, conversation)
-    mark, queued = (-1, False) if after is None else (None, False)
-    if after is not None:
-        # Find the boundary before collecting tool inputs, so earlier turns never stay in memory.
-        for index, entry in enumerate(entries(names)):
-            if moment(entry.get("timestamp")) == after:
-                mark = index
-                queued = entry.get("type") == "attachment" and prompt(entry) is not None
-    made = []
-    for index, entry in enumerate(entries(names)):
-        if (mark is not None and index > mark
-                or (mark is None or queued and index < mark)
-                and (at := moment(entry.get("timestamp"))) is not None and at > after):
-            made += [(part.get("name"), part.get("input")) for part in _parts(entry) or ()
+    # Past the owner's line (`marked`) a call counts whatever its time; one before `start` does not.
+    made, start, marked = [], 0, after is None
+    for entry in entries(read_by(record, cwd, conversation), HOLDING):
+        at = moment(entry.get("timestamp"))
+        later = after is not None and at is not None and at > after
+        if after is not None and at == after:
+            # Only a queued line, written once it was read, counts the calls before it made since
+            # it was sent; no other call before it stays in memory.
+            queued = entry.get("type") == "attachment" and prompt(entry) is not None
+            made = [one for one in made if one[0]]
+            start, marked = 0 if queued else len(made), True
+        elif marked or later:
+            made += [(later, (part.get("name"), part.get("input"))) for part in _parts(entry) or ()
                      if isinstance(part, dict) and part.get("type") == "tool_use"]
-    return made
+    return [call for _, call in made[start:]]
 
 
 def unread(record, cwd, conversation):
@@ -369,26 +365,15 @@ def unread(record, cwd, conversation):
     tells: a process that resumes the conversation starts with an empty queue, so an older line
     here can be one the last process ended with, never read.  Words read after they were queued
     twice, as when sent again to that next process, are read."""
-    from . import entries, moment
-    queue = []
-    for entry in entries(read_by(record, cwd, conversation),
-                         holding=(b'"queue-operation"', b'"user"')):
-        kind, text = entry.get("type"), entry.get("content")
-        if kind == "queue-operation" and entry.get("operation") == "enqueue":
-            queue.append((moment(entry.get("timestamp")), text))
-        elif kind in ("queue-operation", "user"):
-            if kind == "user":
-                text = (entry.get("message") or {}).get("content")
-                text = _text(text) if isinstance(text, list) else text
-            queue = [line for line in queue if line[1] != text]
     # queued as the owner's words are, and none: a notice, another session's message, a command
     # to Claude Code itself (no user line tells it was taken); a picture alone holds no words
-    return [line for line in queue if line[1] and not re.match(
-        r"<task-notification>|\[Cross-session|/[\w:-]+(\s|$)", line[1])]
+    return [line for line in _read(read_by(record, cwd, conversation))[4]
+            if line[1] and not re.match(
+                r"<task-notification>|\[Cross-session|/[\w:-]+(\s|$)", line[1])]
 
 
 def user_messages(record, cwd, conversation):
-    return owner(record, cwd, conversation)[0]
+    return _read(read_by(record, cwd, conversation))[2]
 
 
 # What a card's result records as the pick of a question the owner only wrote notes on (2.1.318).
@@ -401,62 +386,71 @@ def answers(record, cwd, conversation):
     or the words typed, then the notes added, then any free text written in place of a pick, as
     recorded when the owner sent the card or went idle on it.  A line no one said here (`UNSAID`),
     a subagent's card among them, holds no answer of the owner's."""
-    return owner(record, cwd, conversation)[1]
+    return _read(read_by(record, cwd, conversation))[3]
 
 
-def owner(record, cwd, conversation):
-    """(`user_messages`, `answers`) of that conversation, by the first of its transcript's names
-    there (`read_by`), from one parse of it in one read of the done check's (`harness.once`),
-    which asks for both."""
-    from . import once
-    names = read_by(record, cwd, conversation) or []
+def _read(names):
+    """(`said`, `compacted`, `user_messages`, `answers`, the lines still in its queue) of the
+    transcript under the first of `names` there (`read_by`), from one pass over it: the only one
+    in `harness.one_read`."""
+    from . import entries, moment, once, turn, user_message
 
     def parse():
-        for name in names:
-            try:
-                return _owner(name)
-            except FileNotFoundError:
-                continue        # gone since it was named: the next name is the same file
-        return [], []
-    return once((_owner, *names), parse)
+        exchange, summary, messages, answered, cards, queue = [], None, [], [], set(), []
+        for entry in entries(names, HOLDING):
+            message, kind = entry.get("message"), entry.get("type")
+            content = message.get("content") if isinstance(message, dict) else None
+            text = _text(content) if isinstance(content, list) else content
+            if one := turn(entry, prompt, answer):
+                exchange.append(one)
+                kept = one["who"] == "user" and user_message(entry.get("timestamp"), one["text"])
+                if kept:
+                    messages.append(kept)
+            if entry.get("isCompactSummary"):
+                summary = text, moment(entry.get("timestamp")), len(exchange)
+            if kind == "queue-operation" and entry.get("operation") == "enqueue":
+                queue.append((moment(entry.get("timestamp")), entry.get("content")))
+            elif kind in ("queue-operation", "user"):
+                gone = text if kind == "user" else entry.get("content")
+                queue = [line for line in queue if line[1] != gone]
+            answered += _answered(entry, content, cards)
+        text, at, then = summary or (None, None, 0)
+        stood = isinstance(text, str) and text.strip() and at is not None
+        return exchange, (text, at, exchange[then:]) if stood else None, messages, answered, queue
+    return once((_read, *(names or ())), parse)
 
 
-def _owner(path):
-    from . import moment, objects, user_message
-    messages, answered, cards = [], [], set()
-    for entry in objects(path):     # FileNotFoundError where it went since: `owner` reads on
-        kept = user_message(entry.get("timestamp"), prompt(entry))
-        if kept:
-            messages.append(kept)
-        if any(entry.get(key) for key in UNSAID):
-            continue
-        said = []
-        try:    # a line of any other shape answers nothing
-            parts = [part for part in entry["message"]["content"] if isinstance(part, dict)]
-            cards.update(part["id"] for part in parts if part.get("type") == "tool_use"
-                         and part.get("name") == "AskUserQuestion")
-            result, at = entry.get("toolUseResult"), moment(entry.get("timestamp"))
-            card = any(part.get("type") == "tool_result" and part.get("tool_use_id") in cards
-                       for part in parts)
-            if not card or at is None:
-                continue
-            picks, notes = result.get("answers", {}), result.get("annotations", {})
-            for asked in result["questions"]:
-                question = asked["question"]
-                pick = picks.get(question)
-                words = [text for text in (None if pick == NOTES_ONLY else pick,
-                                           notes.get(question, {}).get("notes"),
-                                           result.get("response"))
-                         if isinstance(text, str) and text.strip()]
-                if words:
-                    said.append({"at": at, "question": question, "answer": "\n".join(words),
-                                 "choices": [{"label": option["label"],
-                                              "description": option.get("description", "")}
-                                             for option in asked.get("options") or ()]})
-        except (AttributeError, KeyError, TypeError):
-            continue
-        answered.extend(said)
-    return messages, answered
+def _answered(entry, content, cards):
+    """The answers that line holds to a card `cards` names, the ids of those asked so far."""
+    from . import moment
+    if any(entry.get(key) for key in UNSAID) or not isinstance(content, list):
+        return []
+    said = []
+    try:    # a line of any other shape answers nothing
+        parts = [part for part in content if isinstance(part, dict)]
+        cards.update(part["id"] for part in parts if part.get("type") == "tool_use"
+                     and part.get("name") == "AskUserQuestion")
+        result, at = entry.get("toolUseResult"), moment(entry.get("timestamp"))
+        card = any(part.get("type") == "tool_result" and part.get("tool_use_id") in cards
+                   for part in parts)
+        if not card or at is None:
+            return []
+        picks, notes = result.get("answers", {}), result.get("annotations", {})
+        for asked in result["questions"]:
+            question = asked["question"]
+            pick = picks.get(question)
+            words = [text for text in (None if pick == NOTES_ONLY else pick,
+                                       notes.get(question, {}).get("notes"),
+                                       result.get("response"))
+                     if isinstance(text, str) and text.strip()]
+            if words:
+                said.append({"at": at, "question": question, "answer": "\n".join(words),
+                             "choices": [{"label": option["label"],
+                                          "description": option.get("description", "")}
+                                         for option in asked.get("options") or ()]})
+    except (AttributeError, KeyError, TypeError):
+        return []
+    return said
 
 
 def error(record, cwd, conversation, kind=True):

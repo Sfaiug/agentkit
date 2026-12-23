@@ -6,6 +6,7 @@ Black-box over the seats of tests/test_key_apply_to_all_lists_its_sessions.py; t
 against `/bin/false`.
 """
 
+import re
 import sys
 from pathlib import Path
 import unittest
@@ -35,14 +36,13 @@ class InlineSessionSelector(Sessions):
         self.up()
         self.before = self.records()
         self.term.keys("Down", "Right")
-        grid = self.term.wait("[□]")
-        self.assertRegex(grid, r"› Opus 5\.5 +○ +\[□\]")
+        grid = self.term.wait(lambda screen: re.search(r"› Opus 5\.5 +□ +\[□\]", screen))
         shown = self.asked()
         # the models as they were, under meters whose readings move on their own
         self.assertEqual(shown[3:shown.index("  ↓ Choose sessions  All 3 selected") - 2],
                          [line.replace("› Opus", "  Opus").replace("[□]", " □ ").rstrip()
                           for line in lines(grid)[3:lines(grid).index("  Models") - 1]])
-        for press in (("  Opus 5.5 ", "□"), ("  Opus 5.5 ", "□", 1), ("  Opus 5.5 ", "○"),
+        for press in (("  Opus 5.5 ", "□", 1), ("  Opus 5.5 ", "□", 2), ("  Opus 5.5 ", "□"),
                       ("  Fable 5.1 ", "━", 1), ("  Fable 5.1 ", "xhigh", 1), ("  6 Astra ", "medium")):
             self.click(*press)
         # each key's draw is waited for, so every press before it was read

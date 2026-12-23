@@ -71,7 +71,7 @@ class ApplySelectedRoles(Sessions):
                  "acme-take": {"model": "fable", "record": {**FABLE, "back_to": "astra"}}})
         snap, shown = self.raw(), self.asked()
         self.assertLessEqual({"  2 of 5 sessions will change",
-                              "  acme-a restarts on Fable 5.1 at xhigh, Opus 5.5 at xhigh."}, set(shown))
+                              "  acme-a restarts on Fable 5.1 at xhigh or Opus 5.5 at xhigh."}, set(shown))
         after = self.enter()
         m, tk = after["acme-a"], after["acme-take"]
         self.assertEqual(([self.raw()[n] for n in ("acme-f", "acme-o", "acme-keep")],

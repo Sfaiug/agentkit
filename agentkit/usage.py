@@ -387,7 +387,7 @@ def _kept(cached, fresh, now):
     and so does the moment they were measured at, the oldest the row now shows.
     The reading's `plan` is one value beside its meters, the last frame's to name: an answer
     holding the key read a frame and sets it, null included, its meters there or not, and
-    every other keeps it.
+    every other keeps it.  `unpaid_at` (`plan_on`) is a refusal's, and only meters end it.
     """
     cached = cached if isinstance(cached, dict) else {}
     if "plan" not in fresh and "plan" in cached:
@@ -415,7 +415,7 @@ def _kept(cached, fresh, now):
         return {**fresh, "meters": meters, "fetched_at": kept_at,
                 "measured_at": _taken(fresh), "probed_meters": asked}
     since = _number(cached.get("stale_since")) if cached.get("probe_error") else None
-    keys = ("meters", "credits", "currency", "notes", "none", "none_reason")
+    keys = ("meters", "credits", "currency", "notes", "none", "none_reason", "unpaid_at")
     if _number(fresh.get("resets")) is None and _number(cached.get("resets")) is not None:
         # The count's age is its own: a turn refreshes the meters and a spend the count.
         fresh = {**fresh, "resets_stale_since": now}
@@ -1439,7 +1439,8 @@ def _refusal_mark(cfg, provider, prov, until, model, words, now):
     return {"exhausted_until": float(until),
             "exhausted_at": float(now), "exhausted_ends": ends,
             "exhausted_used": levels, "exhausted_by": by,
-            **({"meters": [], "credits": None, "probed_credits": None} if ended else {}),
+            **({"meters": [], "credits": None, "probed_credits": None,
+                "unpaid_at": float(now)} if ended else {}),
             "exhausted_meters": named if (scoped or model) else None,
             **({"exhausted_model": model} if model and not named else {})}
 
@@ -1629,6 +1630,7 @@ def _record_turn_meters(cfg, provider, fresh, account, measured, asked):
     """The read-modify-write itself, with the account's probe lock held."""
     cached = _cached_provider(provider, account)
     cached = cached if isinstance(cached, dict) else {}
+    cached.pop("unpaid_at", None)       # a turn was answered on it (`plan_on`)
     logout_at = _logout_at(cached)
     # A turn measured at or before a confirmed logout cannot reopen or update windows.
     if logout_at is not None and measured <= logout_at:
@@ -2557,10 +2559,15 @@ def plan(provider, account=None):
 
 
 def plan_on(reading, named, replaced):
-    """The plan of a login: what its `reading` last named (`_kept`), null included, where that
-    was since the login `replaced` the one before it, else the one `named` by `login-end`, or
-    None.  ChatGPT's login goes on naming the plan it was made on for days after a change."""
+    """The plan of a login: `free` from a refusal as unpaid (`unpaid_at`, `_refusal_mark`) until
+    a meter is read on it again or a login `replaced` it; else what its `reading` last named
+    (`_kept`), null included, where that was since the login `replaced` the one before it, else
+    the one `named` by `login-end`, or None.  ChatGPT's login goes on naming the plan it was
+    made on for days after a change, and Claude's the paid one after its end.  The owner, 14 Dec
+    2026: "if we're still paying or not for it, and automatically adapt"."""
     at, replaced = _number(reading.get("plan_at")), _number(replaced)
+    if (_number(reading.get("unpaid_at")) or 0) > (replaced or 0) and not reading.get("meters"):
+        return "free"
     if "plan" in reading and (replaced is None or at is not None and at > replaced):
         return _text(reading["plan"])
     return _text(named)

@@ -42,9 +42,9 @@ class NoModelScreen(unittest.TestCase):
         term.wait(lambda screen: "› 6 Astra" in screen)
         term.keys("Left", "Space")
         screen = term.wait(lambda screen: "config · 6 Astra" in screen
-                           or mark(screen, "6 Astra") == "●")
+                           or mark(screen, "6 Astra") == "■")
         self.assertEqual(lines(screen)[0].split()[:-1], ["agentkit", "·", "config"], screen)
-        self.assertEqual(mark(screen, "6 Astra"), "●")
+        self.assertEqual(mark(screen, "6 Astra"), "■")
         self.assertEqual(akconfig.read(home)["defaults"]["orchestrator"], "astra")
 
 

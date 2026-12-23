@@ -64,7 +64,7 @@ class ModelsPageDefaults(unittest.TestCase):
         term.wait(lambda screen: "› Claude Code" in screen and "■" not in screen)
         term.keys("Escape")
         screen = term.wait(lambda screen: key_line(screen) == OPEN_KEYS and "› Models" in screen)
-        self.assertEqual(orch_mark(screen, "Fable 5.1"), "●")
+        self.assertEqual(orch_mark(screen, "Fable 5.1"), "■")
         self.assertEqual(akconfig.read(home), before)
 
 
