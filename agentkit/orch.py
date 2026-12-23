@@ -5363,6 +5363,16 @@ def handover(name, record, old_model, plugin, owned, said, calls, resumes=None):
     def dated(text, at, note=""):       # an entry opening on a line of when it was written
         return f"### {time.strftime(plan.STAMP, time.localtime(at))}{note}\n{text}\n\n"
 
+    # The owner, 23 Dec 2026, of a session moved to another company: "that the session have all of
+    # the context".  One message in eleven held a screenshot from their Mac, and where its copy
+    # here is was told with that prompt alone, which no reader of their words is given.
+    def theirs(text, at, note=""):
+        try:
+            files = "\n".join(f"ak: {line}" for line in macbridge.copies(text))
+        except OSError:     # one removed as it was looked for: their words go on without it
+            files = ""
+        return dated(f"{text}\n\n{files}" if files else text, at, note)
+
     def turns(lines, model=old_model):
         return "".join(f"**{'user' if turn['who'] == 'user' else model}:** {turn['text']}\n\n"
                        for turn in lines)
@@ -5379,7 +5389,7 @@ def handover(name, record, old_model, plugin, owned, said, calls, resumes=None):
             stood = ""
     except Exception:       # whatever its reader raises, the move hands on the rest
         stood = ""
-    from . import done_check, harness, notify, questions, watch
+    from . import done_check, harness, macbridge, notify, questions, watch
 
     def conversations():
         seats = notify.conversations_of(name)
@@ -5394,7 +5404,7 @@ def handover(name, record, old_model, plugin, owned, said, calls, resumes=None):
         with harness.strictly(check_lines=False):
             seats, start = conversations()
             words = done_check.owner_words(name, seats[start:])
-        owner = "".join(dated(shown, at) for at, _, shown, _ in words)
+        owner = "".join(theirs(shown, at) for at, _, shown, _ in words)
     except Exception:       # whatever its readers raise, the move hands on what it did before
         words, owner = [], ""
         if resumes and seats is None:   # a failed proof of the current id need not hide earlier ones
@@ -5404,7 +5414,7 @@ def handover(name, record, old_model, plugin, owned, said, calls, resumes=None):
     # no conversation, though they saw it sent.  Where ak's own lines stood, it tells them again.
     with suppress(Exception):
         typed = {sent.get("text") for sent in notify.typed_since(name, 0)}
-        owner += "".join(dated(text, at, f" · sent while {old_model} worked, which never read it")
+        owner += "".join(theirs(text, at, f" · sent while {old_model} worked, which never read it")
                          for at, text in plugin.unread(record, record.get("cwd"), owned)
                          if text not in typed)
     # Whether they said any in the conversation it leaves, where an answer on a card is no turn

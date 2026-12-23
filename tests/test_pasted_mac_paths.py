@@ -2,9 +2,11 @@
 
 from contextlib import redirect_stdout
 import io
+import os
 from pathlib import Path
 import shlex
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -61,6 +63,22 @@ class PastedMacPaths(unittest.TestCase):
                         redirect_stdout(io.StringIO()):
                     self.assertEqual(macbridge.fetch_main(argv[2:]), 0)
                 self.assertEqual(fetch.call_args.args[0], path)
+
+    def test_a_later_reader_is_told_of_the_copy_fetched_last(self):
+        path, copies = "/Users/acme/plan.pdf", []
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(macbridge, "home", return_value=Path(folder)):
+            for fetched in (300, 100, 200):     # of the same path, whatever its random part sorts as
+                with macbridge.ask(macbridge.directories(), path, 0) as answer:
+                    answer.dest.write_text(str(fetched))
+                    answer.delivered = True
+                os.utime(answer.dest, (fetched, fetched))
+                copies.append(answer.dest)
+            with macbridge.ask(macbridge.directories(), "/Users/acme/other.pdf", 0) as answer:
+                answer.dest.touch()
+                answer.delivered = True
+            self.assertEqual(macbridge.copies(f"Read {path} and {path}"), [f"{path} is at {copies[0]}"])
+            self.assertEqual(macbridge.copies(f"Read {folder} and /etc/hosts"), [])
 
 
 if __name__ == "__main__":

@@ -312,10 +312,9 @@ class Fetch(Sandbox):
         self.assertEqual(out, f"{dest}\n")
 
     def test_error_marker_fails_immediately_with_its_reason_and_is_removed(self):
-        ident = "0123456789abcdef"
+        ident, path = "89abcdef", "/Users/me/screenshot.png"
         root = macbridge.directories()
-        marker = root / "inbox" / f".{ident}.error"
-        path = "/Users/me/screenshot.png"
+        marker = root / "inbox" / f".{macbridge.mark(path)}{ident}.error"
         for text in ("scp: Operation not permitted\n", "", "\n"):
             with self.subTest(text=text):
                 marker.write_text(text)
