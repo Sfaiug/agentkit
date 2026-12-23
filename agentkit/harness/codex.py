@@ -486,7 +486,7 @@ HOLDING = (b'"UserMessage"', b'"AgentMessage"', b'"compacted"', b'"function_call
 
 
 def said(record, cwd, conversation):
-    return owner(record, cwd, conversation)[2]
+    return owner(record, cwd, conversation, files_only=True)[2]
 
 
 def compacted(record, cwd, conversation):
@@ -504,12 +504,14 @@ def answers(record, cwd, conversation):
     return owner(record, cwd, conversation)[1]
 
 
-def owner(record, cwd, conversation):
+def owner(record, cwd, conversation, *, files_only=False):
     """(`user_messages`, `answers`, `said`, `compacted`) of a conversation, from one pass over its
     rollouts: the only one in `harness.one_read`."""
     from . import checking_lines, once
     if not checking_lines():
-        paths = [path for path in read_by(record, cwd, conversation) if Path(path).is_file()]
+        paths = read_by(record, cwd, conversation)
+        if files_only:
+            paths = [path for path in paths if Path(path).is_file()]
         return once((_read, conversation, *paths), lambda: _read(paths, conversation))
     # Closing the seat can remove both its sessions link and its launch receipt.
     return once((owner, conversation, saved_transcript(record), path_for(record)),
