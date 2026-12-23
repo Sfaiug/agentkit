@@ -7,8 +7,8 @@ fades as the highlight does where it leaves (motion.LEAVES; the owner, 20 Nov 20
 open; Keep gives the row all its highlight back, glowing as it comes (motion.LANDS).  The owner,
 10 Nov 2026: "I want absolute consistency!!!"
 
-Each screen that asks on a clock of its own -- past sessions' `x`, the ak screen's `x` over a
-seat, removing a subscription and a seat's `c` moving its orchestrator (MOVE_ASK) -- runs in
+Each screen that asks on a clock of its own -- past sessions' `x`, the ak screen's `stop`,
+removing a subscription and a seat's models moving its orchestrator (MOVE_ASK) -- runs in
 this process as tests/test_a_card_comes_up.py runs them, on a true-colour terminal that sets no
 background, in the black theme, and a clock moving only as its waits run
 (tests/test_breathing.py): what each wait had written before it is played onto a grid of cells,
@@ -31,6 +31,7 @@ from agentkit import config, menu, motion, orch, terminal
 Key = terminal.Key
 SELECTION, COMES = "08305d", "2764a6"       # the black theme's, and where the highlight comes
 LANDS = 0.25                                # the seconds it takes to settle (motion.LANDS)
+LANDED = [None] * (round(LANDS / motion.FRAME) + 1)         # the frames past them
 TOKEN = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[78]|.", re.S)
 # Keep's lit cells (`terminal.choose`): its text and a cell each side, after the mark's
 KEEP = dict.fromkeys(range(2, terminal.cells("✓ Keep") + 4), SELECTION)
@@ -148,15 +149,14 @@ class CardsHighlight(test_breathing.MainScreen):
             self.cfg, found, keyboard=Mock()))
 
     def ak(self, *script):
-        """`x` in the popup over fix-api, its row highlighted, then `script` on its card."""
-        def run():
-            with patch.object(config, "current_session", return_value="fix-api"):
-                self.assertEqual(menu.loop(self.cfg, dry_run=True, overlay=True), 0)
-        return self.answered([Key("char", "x"), *script, Key("esc"), ""], run)
+        """`stop` of fix-api's row, the first, pressed once lit, then `script` on its card."""
+        *along, press = test_breathing.STOP
+        return self.answered([*along, *LANDED, press, *script, Key("esc"), ""],
+                             lambda: self.assertEqual(menu.loop(self.cfg, dry_run=True), 0))
 
     def move(self, *script, first=(), by=Key("space")):
-        """`by`, Space with the keys on the first model's orchestrator mark, on fix-api's own
-        `c`, the seat on the last model, after the keys `first`, then `script` on the card
+        """`by`, Space with the keys on the first model's orchestrator mark, on fix-api's
+        models, the seat on the last one, after the keys `first`, then `script` on the card
         asking whether to restart it on that first model (MOVE_ASK), which keeps it there."""
         last = list(self.cfg["models"])[-1]
         config.save_session(self.cfg, "fix-api", last, [last], {"cwd": "/", "created": 0})
@@ -227,40 +227,38 @@ class CardsHighlight(test_breathing.MainScreen):
         self.assertEqual(landed.backs(row), lit)
 
     def test_each_card_has_the_highlight_and_keep_gives_it_back_to_the_row(self):
-        frames = [None] * (round(LANDS / motion.FRAME) + 1)     # past the quarter second
         model = config.model_name(self.cfg, next(iter(self.cfg["models"])))    # its first row
-        for case, (run, answer, row) in {
-                "past sessions": (self.past, "Remove", ["1", "fix-api-1"]),
-                "the ak screen": (self.ak, "Stop", ["1", "fix-api"]),
-                "config": (self.move, "Restart", model.split()),
-                "a subscription": (self.remove, "Remove", None)}.items():     # the page's own: no row
+        # the lit row of the ak screen loses its options as its card comes up: no line to fade on
+        for case, (run, answer, row, fades) in {
+                "past sessions": (self.past, "Remove", ["1", "fix-api-1"], True),
+                "the ak screen": (self.ak, "Stop", ["1", "fix-api"], False),
+                "config": (self.move, "Restart", model.split(), True),
+                "a subscription": (self.remove, "Remove", None, False)}.items():    # the page's own
             with self.subTest(case):
-                shown = run(*frames, Key("enter"), *frames * 2)
-                up, read = self.asks(shown, answer, bool(row))
+                shown = run(*LANDED, Key("enter"), *LANDED * 2)
+                up, read = self.asks(shown, answer, fades)
                 self.assertEqual(bool(up), bool(row))
                 if row:             # asked over a screen, which Keep keeps
                     self.kept(shown, read, row)
 
     def test_a_row_of_lines_the_card_moves_up_one_is_lit_on_none(self):
         # the last: two more lines, reading alike, the second then where the first was
-        for case, (run, size, name, said) in {
-                "past sessions": (self.past, (30, 15), "fix-api-1", ()),
-                "the ak screen": (self.ak, (40, 16), "fix-api", ()),
-                "lines alike": (self.past, (30, 17), "fix-api-1", ("Run checks.",) * 2)}.items():
+        for case, (size, said) in {
+                "past sessions": ((30, 15), ()),
+                "lines alike": ((30, 17), ("Run checks.",) * 2)}.items():
             with self.subTest(case), patch.object(terminal, "width", return_value=size[0]), \
                     patch.object(terminal, "height", return_value=size[1]), \
-                    patch.object(menu, "past_said", lambda seat: said or ("", "")), \
-                    patch.dict(self.words, {"fix-api": "working"}):    # the seat's no plan line
-                shown = run(*[None] * 6)
-                up, _ = self.asks(shown, "Stop" if run == self.ak else "Remove")
+                    patch.object(menu, "past_said", lambda seat: said or ("", "")):
+                shown = self.past(*[None] * 6)
+                up, _ = self.asks(shown, "Remove")
                 before, grid = shown[up - 1][1], shown[up][1]
                 lit = [row for row in sorted(before.rows)
                        if SELECTION in before.backs(row).values()]
                 self.assertEqual(lit, list(range(lit[0], lit[0] + 2 + len(said))),
                                  [before.text(row) for row in before.rows])
-                self.assertIn(name, before.text(lit[0]))
+                self.assertIn("fix-api-1", before.text(lit[0]))
                 moved = [row - 1 for row in lit]
-                self.assertIn(name, grid.text(moved[0]))
+                self.assertIn("fix-api-1", grid.text(moved[0]))
                 self.assertEqual([[screen.text(row).strip() for row in rows[2:]]
                                   for screen, rows in ((before, lit), (grid, moved))],
                                  [list(said)] * 2)
@@ -284,7 +282,6 @@ class CardsHighlight(test_breathing.MainScreen):
 
     def test_the_pointer_moved_onto_an_answer_leaves_the_fade_as_it_goes(self):
         for case, (run, answer) in {"past sessions": (self.past, "Remove"),
-                                    "the ak screen": (self.ak, "Stop"),
                                     "config": (self.move, "Restart")}.items():
             with self.subTest(case):
                 (row,) = next(grid for _, grid, _ in run() if grid.find("✓ Keep")).find(

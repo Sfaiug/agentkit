@@ -1,6 +1,6 @@
 """A seat on a Grok Build model moved to another harness's model mid-turn finds, in its handover
 file, each tool call its `updates.jsonl` dates in the second its owner last wrote or later, oldest
-first, the one its cut turn never completed among them.  Black-box: `AK_BIN`'s popup moves a seat
+first, the one its cut turn never completed among them.  Black-box: `AK_BIN`'s menu moves a seat
 as test_key_a_cut_turn_s_handover_holds_what_was_done_since_the_owner_last_wrote.py moves one, its
 turn begun by Grok Build's UserPromptSubmit hook, its store as Grok Build 1.0.106 writes one."""
 

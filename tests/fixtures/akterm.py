@@ -79,6 +79,20 @@ class Terminal:
         """Type text as it is, a character at a time."""
         self._ask("send-keys", "-t", self.pane, "-l", text)
 
+    def press(self, seat, option):
+        """Click `option` of the row of `seat` on the main screen: a row pointed at shows its."""
+        def shown(screen):
+            at, row = next(((at, row) for at, row in enumerate(screen.splitlines(), 1)
+                            if seat in row), (0, ""))
+            if at and option not in row:
+                self.type(f"\033[<35;9;{at}M")
+            return option in row
+
+        rows = self.wait(shown).splitlines()
+        at = next(at for at, row in enumerate(rows) if seat in row)
+        place = f"{rows[at].index(option) + 1};{at + 1}"
+        self.type(f"\033[<0;{place}M\033[<0;{place}m")
+
     def resize(self, width, height):
         self._ask("resize-window", "-t", self.pane, "-x", str(width), "-y", str(height))
 
@@ -134,11 +148,10 @@ class Terminal:
 
 
 def models_page(case, home, seat, size=(100, 30), env=None, menu="esc leave"):
-    """The terminal over `seat`, `c` pressed for its models page once the menu before it shows
-    `menu` (`Terminal.wait`'s `shown`), ended at `case`'s cleanup."""
-    term = Terminal(home, "attach", "--overlay", size=size,
-                    env={**(env or {}), "AGENTKIT_SESSION": seat})
+    """The main screen's terminal, `models` pressed on the row of `seat` once it shows `menu`
+    (`Terminal.wait`'s `shown`), ended at `case`'s cleanup."""
+    term = Terminal(home, size=size, env=env)
     case.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400", server=SERVER)
     term.wait(menu)
-    term.keys("c")
+    term.press(seat, "models")
     return term

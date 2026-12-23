@@ -1,4 +1,4 @@
-"""Move acme from Antigravity to Claude through the popup, with agy 1.5.27's compaction steps."""
+"""Move acme from Antigravity to Claude through the menu, with agy 1.5.27's compaction steps."""
 
 import time
 import unittest

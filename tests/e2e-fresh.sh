@@ -620,7 +620,7 @@ TASK
 fi
 
 # ==== g) the needs-you notification, never posted ==========================
-# Here, not later: this runs while the seat from step d is still up, and step d's `x`
+# Here, not later: this runs while the seat from step d is still up, and step d's `stop`
 # closes it below. The card leads with its two words and the seat, the mention last.
 if doing g; then
   UID_WANT=$(cat "$UH/.agentkit/secrets/discord_user_id" 2>/dev/null)
@@ -640,19 +640,23 @@ if doing g; then
     "${UID_WANT:+mention <@$(printf '%s' "$UID_WANT" | cut -c1-4)...>, }two words and the seat, nothing posted"
 fi
 
-# ==== d, closing: x and Stop stop the seat ==================================
+# ==== d, closing: its row's stop and Stop stop the seat =====================
 if doing d && [ -n "$SEATLOGIN" ]; then
-  # x is the popup's over its own seat (`Ctrl-b m`): Stop closes the popup and stops the seat
-  # in a process of its own, which the popup does not wait for; the sleep ends as it closes.
+  # stop is the last option on the lit row, the arrows along to it: Stop stops the seat in a
+  # process of its own, which the menu does not wait for; the sleep ends as the menu is left.
   cat >"$WORK/menu3.exp" <<EXP
 expect 120 $MENU
-send x
+send \x1b[C\x1b[C\x1b[C\x1b[C
+expect 60 stop
+send \n
 expect 60 Stop $SEAT and everything it runs
 send j
 send \n
+expect 60 $MENU
+send \x1b
 sleep 30
 EXP
-  drive menu3 xterm-256color ak attach --overlay
+  drive menu3 xterm-256color ak
   D3=$?
   # A stopped seat stays listed, `idle`; only a seat whose process is gone reads closed by
   # the owner, so one Stop still running after a minute fails here whatever its word.
@@ -661,10 +665,10 @@ EXP
     grep -q '^  reason: *session closed by the owner' "$WORK/orch-after.txt" && break
     sleep 1
   done
-  must "x and Stop did not stop the seat" test "$D3" = 0
+  must "stop and Stop did not stop the seat" test "$D3" = 0
   must "atoll does not read closed by the owner" \
     grep -q '^  reason: *session closed by the owner' "$WORK/orch-after.txt"
-  verdict "d2 popup over the seat: x, Stop stops the session" "atoll stopped, it reads closed by the owner"
+  verdict "d2 the seat's row: stop, Stop stops the session" "atoll stopped, it reads closed by the owner"
   [ "$D3" = 0 ] || { sed 's/^/      /' "$WORK/menu3.log" | tail -4; tail -c 400 "$WORK/pty/menu3.txt" | sed 's/^/      | /'; }
 fi
 

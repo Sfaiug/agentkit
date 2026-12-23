@@ -1,6 +1,6 @@
 """A seat moved from Muse to another harness's model finds, in its handover file, the summary its
 last installed compaction left its conversation, dated, and only the turns after it.  Black-box:
-`AK_BIN`'s popup moves acme from Muse to Claude, its session logged as Muse 1.4.28 logs one."""
+`AK_BIN`'s menu moves acme from Muse to Claude, its session logged as Muse 1.4.28 logs one."""
 
 import json
 import time

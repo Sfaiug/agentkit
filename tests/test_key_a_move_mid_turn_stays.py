@@ -7,7 +7,7 @@ began with: one newer than the move moves nothing, and the seat's row and record
 chosen until a turn begun after the move answers -- at an effort typed inside the seat, which the
 record then follows, as before.
 
-Black-box: `AK_BIN`, as the popup over a seat whose turns its hooks begin and end
+Black-box: `AK_BIN`, as the menu over a seat whose turns its hooks begin and end
 (tests/fixtures/hookdrive.py), its conversation written where Claude Code keeps it, looked at by
 `ak orch list`.  Judged by the seat's record and its row on `c`."""
 
@@ -87,7 +87,7 @@ class AMoveMidTurnStays(unittest.TestCase):
         self.until(lambda: not self.live().get("owed_lines"), lambda: "its move is still owed")
         self.assertEqual(self.effort(), "max")
         term.wait("esc leave")
-        term.keys("c")                  # open again, it follows the seat
+        term.press(SEAT, "models")      # open again, it follows the seat
 
         self.answered("xhigh")
         self.assertEqual(self.effort(), "max")

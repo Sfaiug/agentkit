@@ -2,7 +2,7 @@
 holds once, as it closes or before a model is picked on it: the owner (17 Nov 2026), "see the
 closing of the hover menu as kind of like 'apply'".  It holds no mark: one made is in the seat's
 record before the page closes, and the close applies nothing of it.  Black-box: `AK_BIN`, as the
-popup over a seat on Opus 5.5 at `xhigh` in every role (tests/fixtures/akseat.py); fails against
+menu over a seat on Opus 5.5 at `xhigh` in every role (tests/fixtures/akseat.py); fails against
 `/bin/false`.
 """
 
@@ -48,7 +48,7 @@ class EffortsApplyWhenThePageCloses(unittest.TestCase):
         self.shown()
 
     def opened(self, *when):
-        self.term.keys("c")
+        self.term.keys("Enter")         # `models`, still lit
         self.shown(*when)
 
     def shown(self, *when):

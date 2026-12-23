@@ -2,12 +2,12 @@
 is typed `/model <id>` then `/effort <level>` in its harness's process, whichever window it shows,
 keeping its conversation; to another harness's model, or with that process's pane gone, it asks
 `Restart`, restarts, and the text in its input field goes on into the new harness's once that
-draws one, though the popup closed at once.
+draws one, though the menu closed at once.
 
 The owner (30 Oct 2026): "if its a different harness, then yes, a restart must happen, but if
 it is merely a model change or effort, or both, then the change should be able to happen inside
 the session, without any need to restart."  (12 Nov 2026): "Swithich providers, models, accounts,
-always the input in the text field must be preserved."  Black-box: `AK_BIN`, as the popup over a
+always the input in the text field must be preserved."  Black-box: `AK_BIN`, as the menu over a
 seat on Opus 5.5 whose pane keeps each line typed into it, its harnesses fakes, whose Ctrl-G
 hands their input field to $VISUAL as Claude Code's and Codex's do (tests/fixtures/akpane.py);
 fails against `/bin/false`."""
@@ -129,7 +129,7 @@ class SeatSwitchesInPlace(unittest.TestCase):
         self.home.tmux("send-keys", "-t", self.seat.pane, "-l", DRAFT)    # the owner's
         self.term.wait(lambda _: self.shows(f"› {DRAFT}"))
         self.restarted("Up", "Up", on="Opus 5.5")
-        self.term.keys("Escape", "Escape")      # the popup closes at once
+        self.term.keys("Escape", "Escape")      # the menu closes at once
         self.assertEqual(self.term.exit_code(), 0)
         self.term.wait(lambda _: self.orchestrator() == "opus"
                        and self.shows("Claude Code is starting"))

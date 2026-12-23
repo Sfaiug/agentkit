@@ -58,7 +58,7 @@ class LoginClick(Sandbox):
 
     def click(self, drawn, label):
         """A click on the middle of `label`'s cell in the grid as `drawn`."""
-        cell = ("usage", number(self.cfg, label))
+        cell = ("usage", menu.subscription(menu.usage_rows(self.cfg)[number(self.cfg, label) - 1]))
         return next(terminal.Key("click", col=(first + last) // 2, row=row)
                     for row, (_, places, *_) in drawn["spots"].items()
                     for first, last, at, *_ in places if at == cell)

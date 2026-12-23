@@ -1,6 +1,6 @@
 """A seat moved to another harness's model finds every message and answer of its owner's, whole,
 at the end of its handover file: a long file is read in part, and what they asked early was not.
-Black-box: `AK_BIN`'s popup moves a seat on its `c` page from Claude to Grok and back, its harness
+Black-box: `AK_BIN`'s menu moves a seat on its `c` page from Claude to Grok and back, its harness
 fakes, its conversations written as tests/fixtures/hookdrive.py and Grok Build 1.0.46 write them."""
 
 from datetime import datetime, timezone

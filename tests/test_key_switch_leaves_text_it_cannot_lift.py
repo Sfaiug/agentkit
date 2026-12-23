@@ -3,7 +3,7 @@ read empty, through the harness its pane runs; text it cannot read or lift stays
 
 ak answered such a seat's text kept without reading its field, and the restart took the text
 with the old harness; a capture of its pane that failed it took for a field read empty.
-Black-box: `AK_BIN`, as the popup over a seat whose record names a model the config no longer
+Black-box: `AK_BIN`, as the menu over a seat whose record names a model the config no longer
 has, its pane tests/fixtures/akpane.py running as `claude`.  Judged by the pane's process, what
 it shows and the seat's record."""
 

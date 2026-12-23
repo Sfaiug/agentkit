@@ -6,7 +6,7 @@ what the owner chose, the words what runs now.  Its main (`back_to`) reads `●`
 `▒` and `in use` after its row, `w` on either changing nothing, nor Space on its main; a seat
 never moved draws as before.  Space on the model it runs makes that its main where it stands: the
 owner, 22 Dec 2026, of seats off a spent model, "don't make them continue with" it, "Just switch
-fully".  Black-box, the program `AK_BIN` names as the popup over a seat (tests/fixtures/akterm.py,
+fully".  Black-box, the program `AK_BIN` names as the menu over a seat (tests/fixtures/akterm.py,
 tests/fixtures/akseat.py); fails against `/bin/false`.
 """
 

@@ -57,7 +57,7 @@ class RemoteHop(unittest.TestCase):
         top = self.home.ak("--help")
         self.assertEqual(top.code, 0, top.err)
         hops = len(self.home.calls("ssh"))
-        for args in (("--client", "--help"), ("--overlay", "--dry-run", "-h"), ("-h",)):
+        for args in (("--client", "--help"), ("--dry-run", "-h"), ("-h",)):
             with self.subTest(args=args):
                 done = self.home.ak(*args)
                 self.assertEqual((done.code, done.err), (0, ""))

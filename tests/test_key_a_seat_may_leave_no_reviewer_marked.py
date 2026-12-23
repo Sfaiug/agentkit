@@ -5,7 +5,7 @@ remember it so for the next new seat.
 A seat with no reviewer lands on its checks
 (tests/test_key_a_seat_with_no_reviewer_lands_on_its_checks.py), and new seats' own marks may
 leave none (tests/test_key_new_seats_may_start_with_no_reviewer.py).  Black-box: the program
-`AK_BIN` names, as the popup over a seat of tests/fixtures/akseat.py and as the menu in a
+`AK_BIN` names, as the menu over a seat of tests/fixtures/akseat.py and as the menu in a
 person's terminal (tests/fixtures/akterm.py), its harnesses the fakes of
 tests/fixtures/fakeadapter.py, judged by the terminal, the seats' records and config.toml; fails
 against `/bin/false`.  The terminal has no colour (NO_COLOR).

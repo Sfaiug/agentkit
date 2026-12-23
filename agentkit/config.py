@@ -1880,7 +1880,13 @@ def run_efforts(cfg, record):
 def run_marks(cfg, record):
     """What a run's receipt records of every model at launch: its `efforts` (run_efforts) and
     its `models` entry (as_launched)."""
-    return {**run_efforts(cfg, record),
+    marks = run_efforts(cfg, record)
+    # one drawn for the whole run where a role ticks others: its own receipt ticks none
+    for role in ("executor", "reviewer"):
+        for name, levels in role_choices.marked(cfg, record, role).items():
+            if levels != [role_choices.scalar_effort(cfg, record, role, name)]:
+                marks["efforts"][name][ROLE_EFFORTS[role]] = role_choices.draw(cfg, record, role, name)
+    return {**marks,
             # TOML holds dates, inf and nan JSON cannot, and no entry key a run reads is one
             "models": json.loads(json.dumps(cfg["models"], default=str), parse_constant=str)}
 
