@@ -151,8 +151,8 @@ POLICY = {
     "extra_rounds": (2, 0, "the further review rounds a change has while its last review left "
                      "one or two blocking findings",
                      "Off: a change has no further round, however few findings are left."),
-    "rescope_findings": (6, 0, "the blocking findings in one review that end a task, to be split "
-                         "or re-scoped", "Off: no stop for rescoping."),
+    "rescope_findings": (6, 0, "the blocking findings in one review that send a change back to "
+                         "be split or re-scoped", "Off: no stop for rescoping."),
 }
 POLICY_RENAMES = {"rounds": "review_rounds", "review_lines": "executor_lines",
                   "seat_lines": "orchestrator_lines"}

@@ -275,8 +275,9 @@ class HeldLineIsSent(Seats):
         return before
 
     def test_job_harness_pane(self):
-        """A job's result, or the line that continues a cut turn, and its Enter go to the pane ak's
-        launch made, whichever window the owner has selected by then: that one keeps its draft."""
+        """A job's result, a nudge, or the line that continues a cut turn, and its Enter go to the
+        pane ak's launch made, whichever window the owner has selected by then: that one keeps its
+        draft."""
         def server(*args, **_kw):
             pane = next((arg for arg in args if arg in panes), selected)
             if args[0] == "send-keys":
