@@ -3,8 +3,8 @@
 A coming fit measures, for each plan, how many points of a week a listed dollar of tokens takes,
 pooling every login on that plan, and an upgrade or a downgrade must start a fit of its own
 rather than blend two plans (owner, 5 Nov 2026).  So each row of history.db's `meter_readings`
-keeps `plan`: the login's plan as state/logins.json names it when the reading is kept, else the
-one the reading names itself, as Muse's does, NULL where neither names one.
+keeps `plan`: the one the reading names itself, as Muse's and ChatGPT's do, else the login's as
+state/logins.json names it when the reading is kept, NULL where neither names one.
 
 The tick asks a login's plan (`login-end`) at most once an hour and reads its meters at most
 once per probe interval, so the key moves past each by dating its last ask back where it is
@@ -94,14 +94,14 @@ class Plans(unittest.TestCase):
         self.read(20, 30)
         self.assertEqual(self.kept(), [("session", 20, None), ("weekly_all", 30, None)])
 
-    def test_a_reading_keeps_the_plan_it_names_itself_where_its_login_names_none(self):
+    def test_a_reading_keeps_the_plan_it_names_itself_whatever_its_login_names(self):
         self.on(None)
         self.read(20, 30, plan="flat")
         first = [("session", 20, "flat"), ("weekly_all", 30, "flat")]
         self.assertEqual(self.kept(), first)
         self.on("pro")
         self.read(25, 40, plan="flat")
-        self.assertEqual(self.kept(), first + [("session", 25, "pro"), ("weekly_all", 40, "pro")])
+        self.assertEqual(self.kept(), first + [("session", 25, "flat"), ("weekly_all", 40, "flat")])
 
 
 if __name__ == "__main__":

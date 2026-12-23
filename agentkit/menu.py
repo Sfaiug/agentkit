@@ -3842,18 +3842,18 @@ def login_notes(rows, now=None):
     """Of each of `rows`' (`usage_rows`') login, in one read of the logins, so all three are
     always one login's: when it ends while that is within logins.WARN_WITHIN or past, `ends Mon
     26 Oct 04:47 (in 2 days)` (logins.ending), its meter amber meanwhile, else None; its email as
-    kept, None where what is kept is no text or only spaces; and its plan as logins.whose has it."""
+    kept, None where what is kept is no text or only spaces; and its plan (usage.plan_on)."""
     now = time.time() if now is None else now
     found = logins.read()
     notes = []
-    for name, _, _, account in rows:
+    for name, _, prov, account in rows:
         login = found.get(name)
         login = login.get(account or config.DEFAULT_ACCOUNT) if isinstance(login, dict) else None
         login = login if isinstance(login, dict) else {}
         email = login.get("email")
         notes.append((logins.ending(login, now),
                       email if isinstance(email, str) and email.strip() else None,
-                      login.get("plan")))
+                      usage.plan_on(prov, login.get("plan"), login.get("replaced_at"))))
     return notes
 
 

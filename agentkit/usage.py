@@ -226,6 +226,8 @@ def _probe(cfg, provider, now, account=None):
         # something recognises this response, it is not a response with an age
         out["fetched_at"] = None
         harness_plugin(harness).usage_extra(out, data, config.STATE)
+    if "plan" in out:
+        out["plan_at"] = _taken(out)
     # An adapter error can accompany cached windows or a cached balance. Our own diagnostics
     # below affect only missing or malformed meters, not a genuine balance measurement.
     if not data.get("error"):
@@ -388,7 +390,7 @@ def _kept(cached, fresh, now):
     """
     cached = cached if isinstance(cached, dict) else {}
     if "plan" not in fresh and "plan" in cached:
-        fresh = {**fresh, "plan": cached["plan"]}
+        fresh = {**fresh, **{key: cached[key] for key in ("plan", "plan_at") if key in cached}}
     logout_at = _logout_at(cached)
     if fresh.get("meters") or fresh.get("none"):
         # Keep the past logout cutoff when the clock moved forward; drop it on clock step-back.
@@ -614,8 +616,8 @@ def _keep_probed(provider, account, cached, fresh):
     if not meters or at is None or (stood is not None and at < stood):
         return fresh
     if stood is None or at > stood:
-        named = {**_record(cached), **fresh}.get("plan")      # as `_kept` leaves it
-        return {**fresh, "meters": _keep(provider, account, meters, at, "probe", plan=named)}
+        return {**fresh, "meters": _keep(provider, account, meters, at, "probe",
+                                         {**_record(cached), **fresh})}      # as `_kept` leaves it
     if _holding_week(meters) is None:
         return fresh
     held = {_as_read(m): m["held"] for m in cached.get("meters") or []
@@ -639,14 +641,14 @@ def _holding_week(meters, now=None):
                  and not m.get("scope") and not _past(m, now)), None)
 
 
-def _keep(provider, account, meters, at, source, beside=(), plan=None):
+def _keep(provider, account, meters, at, source, reading, beside=()):
     """One fresh reading's meters, each a row of history.db's `meter_readings`, with the plan
-    its login is on now by state/logins.json, else `plan`, and the scope its provider names; and
+    its login is on now by `reading`, its record (`plan_on`), and the scope its provider names; and
     returned as the snapshot holds them: where they and the login's meters they stand `beside`
     hold its shared week (`_holding_week`), each model's own cap of them with the part of that
     week held for it (`cap_share.held`)."""
     account = account or config.DEFAULT_ACCOUNT
-    plan = logins.whose(provider, account)[1] or _text(plan)
+    plan = plan_on(reading, *logins.since(provider, account)[1:])
     history.keep_readings([(provider, account, meter["name"], meter["used"],
                             _number(meter.get("resets_at")), _number(meter.get("window_secs")),
                             at, source, plan, _text(meter.get("scope"))) for meter in meters])
@@ -1320,7 +1322,7 @@ def replenish(cfg, provider, account=None, kind=None):
     # history, and the owner, 21 Nov 2026, left that so.
     account = prov.get("account")
     back, _ = _reported(result.get("meters"), now)
-    back = _keep(provider, account, back, spent_at, "probe")
+    back = _keep(provider, account, back, spent_at, "probe", prov)
     weekly, used, until = _weekly(prov), result.get("weekly_used"), result.get("resets_at")
     if not back and weekly and _number(used) is not None and _number(until) is not None:
         back = [_normalized({**weekly, "used": used, "resets_at": until}, now)]
@@ -1671,7 +1673,7 @@ def _record_turn_meters(cfg, provider, fresh, account, measured, asked):
     if not fresh:
         return False
     turned = {_key(m) for m in fresh}
-    fresh = _keep(provider, account, fresh, measured, "turn",
+    fresh = _keep(provider, account, fresh, measured, "turn", cached,
                   beside=[m for m in old if _key(m) not in turned])
     # Normalized as a probed meter is, because every reader of the snapshot reads one.  A turn
     # asks of each cap it reads, not of every cap of its name as a probe does (`_meter_asked`),
@@ -2595,13 +2597,22 @@ def _num(value, places):
 
 
 def plan(provider, account=None):
-    """The plan `provider`'s login `account` (None, its usual one) is on now: the one `login-end`
-    names (state/logins.json), else the one its kept reading holds (`_kept`); or None."""
+    """The plan `provider`'s login `account` (None, its usual one) is on now (`plan_on`)."""
     # A login's plan is read where its adapter names one, never chosen by hand.  The owner, 12 Dec
     # 2026: "On each login the user should be able to chose what the sub type is, or ak reads it
     # itself if possible even better"; asked whether to still build the choice: "Don't build it".
-    return (logins.whose(provider, account)[1]
-            or _text(account_reading(_cached_provider(provider), account).get("plan")))
+    return plan_on(account_reading(_cached_provider(provider), account),
+                   *logins.since(provider, account)[1:])
+
+
+def plan_on(reading, named, replaced):
+    """The plan of a login: what its `reading` last named (`_kept`), null included, where that
+    was since the login `replaced` the one before it, else the one `named` by `login-end`, or
+    None.  ChatGPT's login goes on naming the plan it was made on for days after a change."""
+    at, replaced = _number(reading.get("plan_at")), _number(replaced)
+    if "plan" in reading and (replaced is None or at is not None and at > replaced):
+        return _text(reading["plan"])
+    return _text(named)
 
 
 def marked_providers(cfg):
