@@ -2230,6 +2230,12 @@ def _stale(prov, now):
                                               or not 0 <= now - since <= PROBE_TRUSTED_FOR)
 
 
+def resets_held(prov, now):
+    """The usage-limit resets `prov`, one login's reading, says it holds, or None where it counts
+    none or no probe could refresh it for so long that nobody can say (`_stale`)."""
+    return None if _stale(prov, now) else _number(prov.get("resets"))
+
+
 def trusted_for(cfg, name, prov, now):
     """Whether `prov`, one login's reading, can be trusted at `now` for what `name` has left: a
     meter of it gating `name` is `legible` and the reading not `_stale`, or it is a meterless
@@ -2855,7 +2861,7 @@ def rows(cfg, providers):
                     reset_when(shared, now) or "-",
                     _pct(week["elapsed"] if week else None),
                     _pct(_left(session["used"] if session else None)),
-                    _num(_number(prov.get("resets")), 0),
+                    _num(resets_held(prov, now), 0),
                     _num(provider_headroom(shown, cfg, name), 1),
                     _budget_label(*provider_budget(shown, now)), outlook(shown)))
     return out

@@ -3402,7 +3402,7 @@ def in_hand(prov):
     """`1 reset in hand`, `2 resets in hand`: the usage-limit resets this subscription holds,
     for the owner to spend on `c` (config_spend_reset); "" with none, or none known.  Where its
     reading names their kinds it says them in its order: `1 weekly, 3 Fable resets in hand`."""
-    held = int(usage._number(prov.get("resets")) or 0)
+    held = int(usage.resets_held(prov, time.time()) or 0)
     kinds = ", ".join(f"{kind['left']:g} {kind['kind']}" for kind in prov.get("reset_kinds") or [])
     said = f"{kinds or held} reset{'' if held == 1 else 's'} in hand" if held > 0 else ""
     # its kinds are the reading's words: drawn as limit_notes draws them, by which it is found
