@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, notify, orch, update, watch
+from agentkit import config, look, notify, orch, update, watch
 
 
 class PausedIsASeatsWord(Sandbox):
@@ -41,6 +41,13 @@ class PausedIsASeatsWord(Sandbox):
         for _ in range(2):
             found = watch.announce_state({"name": "acme"})
             self.assertEqual((found["word"], found["since"]), ("paused", None))
+
+    def test_a_pass_that_read_the_record_before_the_press_says_paused(self):
+        config.save_session(config.load(), "acme", "opus", ["opus"])
+        with look.one_look():
+            self.assertEqual(self.word("working"), "working")
+            config.set_seat_paused("acme", True)
+            self.assertEqual(self.word("working"), "paused")
 
     def test_a_pause_in_a_turn_a_question_stands_through_asks_it_no_second_time(self):
         config.save_session(config.load(), "acme", "opus", ["opus"])
