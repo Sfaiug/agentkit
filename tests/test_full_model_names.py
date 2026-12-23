@@ -30,7 +30,7 @@ class FullNames(Sandbox):
     def setUp(self):
         super().setUp()
         self.stack.enter_context(patch.dict(os.environ, {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}))
-        self.cfg = {"models": MODELS}
+        self.cfg = {"models": MODELS, "providers": {each["provider"]: {} for each in MODELS.values()}}
 
     def test_a_model_is_named_by_its_catalog_label_else_off_its_id(self):
         self.assertEqual([config.model_name(self.cfg, name) for name in MODELS],

@@ -1,6 +1,6 @@
 """Hide the extra effort lists behind a role's marks. Builders and reviewers still take
 their names from the record. An explicit orchestrator pool stands on its own in [defaults]:
-a seat runs one model at one effort, drawn from it, and keeps no pool (inherit).
+a seat runs one model at one effort, drawn from it, and inherits no pool (inherit).
 """
 
 import secrets

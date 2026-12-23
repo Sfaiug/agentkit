@@ -1547,17 +1547,19 @@ def running_for(runs, main, room=None):
 
 def seat_crew(cfg, selection):
     """(who builds, who reviews) a seat's work, from its saved selection: its workers; its
-    reviewers, else its workers, each named at the effort it runs that role at
-    (`config.model_at`).  A seat whose orchestrator builds alone names no builder, and nothing
-    says so: no `build` is the seat itself building (the owner's word of 21 Oct 2026).  No
+    reviewers, else its workers, each named at the effort it runs that role at, `high + max`
+    where a run draws one of them.  A seat whose orchestrator builds alone names no builder, and
+    nothing says so: no `build` is the seat itself building (the owner's word of 21 Oct 2026).  No
     selection: nobody.  The menu row and the seat's own bar both read this, as they read
     `seat_tasks`."""
     if not selection:
         return [], []
     workers = list(selection.get("workers") or [])
-    return ([config.model_at(cfg, selection, model, "executor") for model in workers],
-            [config.model_at(cfg, selection, model, "reviewer")
-             for model in selection.get("reviewers", workers)])
+
+    def named(role, models):
+        marked = role_choices.marked(cfg, selection, role)
+        return [config.model_said(cfg, model, " + ".join(marked.get(model, ()))) for model in models]
+    return named("executor", workers), named("reviewer", selection.get("reviewers", workers))
 
 
 def crew(info, tmux=False, room=None):
