@@ -3821,7 +3821,8 @@ def usage_lines(cfg, width, lit=None, rows=None, ending=None, columns=None, cell
     for start in range(0, len(found), columns):
         cells = []
         for number, (_, label, left, said) in enumerate(found[start:start + columns], start + 1):
-            warn = ending[number - 1][0]
+            ends, _, plan = ending[number - 1]
+            warn = ends or money.plan_before(cfg, rows[number - 1][0], rows[number - 1][3], plan)
             shown = terminal.cut(terminal.plain(label), label_room)
             text = shown + " " * (label_room - terminal.cells(shown) + 2)
             if not barred(left, said):  # no meter: `empty until`, or why there is none, or credits
@@ -3862,6 +3863,13 @@ def ending_note(email, when):
     """What a screen says of a login ending `when` (login_notes), naming `email` where given:
     `login owner@acme.test ends Mon 26 Oct 04:47 (in 2 days)`."""
     return " ".join(filter(None, ("login", email, when)))
+
+
+def price_note(cfg, provider, before, plan):
+    """Note for a login whose plan changed from `before` to `plan` with no price in currency."""
+    return (f"needs you: plan changed from {terminal.plain(plan_name(cfg, provider, before))} "
+            f"to {terminal.plain(plan_name(cfg, provider, plan))}, "
+            f"no price in {CURRENCY_NAMES[money.currency(cfg)]}")
 
 
 def _writes(text):
@@ -3921,22 +3929,27 @@ def usage_detail(cfg, number, width=None, now=None, rows=None, ending=None):
     rows = usage_rows(cfg) if rows is None else rows
     if not 0 < number <= len(rows):
         return ""
-    name, label, prov, _ = rows[number - 1]
+    name, label, prov, account = rows[number - 1]
     hand = in_hand(prov)
-    when, email, _ = (login_notes(rows[number - 1:number], now) if ending is None
-                      else ending[number - 1:number])[0]
+    when, email, plan = (login_notes(rows[number - 1:number], now) if ending is None
+                         else ending[number - 1:number])[0]
     # this line is written as kept, and what the screen's stream cannot write would end the menu
     email = email if email and _writes(email) else None
     login = when and ending_note(email, when)
+    before = money.plan_before(cfg, name, account, plan)
+    priced = before and price_note(cfg, name, before, plan)
+    priced = priced if priced and _writes(priced) else None
     # each note styled as it is made: an email is any text, so no note is known by its words
-    told = ([(-2, terminal.styled(login, "amber")), (-2, _note_styled("click to log in again"))]
-            if login else [(-2, terminal.styled(email, "dim"))] if email else [])
+    told = (([(-2, terminal.styled(login, "amber")), (-2, _note_styled("click to log in again"))]
+             + ([(-2, terminal.styled(priced, "amber"))] if priced else [])) if login
+            else [(-2, terminal.styled(priced, "amber")), (-2, _note_styled("click to enter it"))]
+            if priced else [(-2, terminal.styled(email, "dim"))] if email else [])
     notes = [*told, *((worth, terminal.styled(part, "info") if part == hand else
                        _note_styled(part)) for worth, part in limit_notes(cfg, name, prov, now))]
     room = 10 ** 6 if width is None else width - 4
     # a login ending is kept before the label, which the lit cell above already shows; a label
     # too long for the line gives way, as in its cell
-    held = terminal.cells(login or "")
+    held = terminal.cells(login or priced or "")
     label = terminal.cut(label, room - (held if held <= room else 0))
     room -= terminal.cells(label)
     return label + "  " + terminal.styled(" · ", "dim").join(fitting(notes, room))
@@ -4054,6 +4067,7 @@ LIMIT_NAMES = {"review_rounds": ("Review rounds", "review", "rounds", range(0, 6
 # Its line opens lit on `log in again`, where offered, and on nothing else: `spend a reset`
 # spends at once (config_spend_reset), so Enter lands on it only after a move or a click there.
 SUBSCRIPTION_ACTS = {"login": ("→ log in again", "log in again"),
+                     "price": ("→ enter its price", "enter its price"),
                      "spend": ("→ spend a {}reset", "spend a {}reset"),
                      "remove": ("− remove", "- remove")}
 
@@ -6340,14 +6354,15 @@ def config_spend_reset(cfg, picked, kind, on_spent):
                                     in_hand(prov))))
 
 
-def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None):
+def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None, price=None):
     """What subscription `row`, one of usage_rows', offers, keyed by (action, harness or reset kind).
     Each returns what to say under the screen or "". Offer `log in again` while its own login
     needs a security key (`key`, the waiting harness), ends soon or has ended (`ends`, login_notes'
     as drawn), where it can sign in afresh (config.signs_in_again), `spend a reset` while it
     holds one that a model of it can use (config_spend_reset, telling `on_spent`) -- where its
     reading names kinds, `spend a Fable reset` for each it can spend
-    now, in its order -- and `remove` (config_remove_provider).  A login whose harness's
+    now, in its order -- and `remove` (config_remove_provider), plus `enter its price` when `price`
+    gives `(plan, enter)`.  A login whose harness's
     `auth seat` refuses it reads as ended (`logins.ending`), so it is offered here through
     `ends` whether or not an end was recorded."""
     name, label, prov, account = row
@@ -6357,6 +6372,8 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None):
     acts = {}
     if harness and config.signs_in_again(harness, account):
         acts["login", key] = lambda: sign_in(cfg, keyboard, picked, key=key)
+    if price is not None:
+        acts["price", price[0]] = price[1]
     if in_hand(prov) and usage.uses_resets(cfg, name):
         kinds = prov.get("reset_kinds")
         spends = [item["kind"] for item in kinds if item.get("usable")] if kinds else [None]
@@ -6423,8 +6440,10 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         # a subscription's line, whichever row it is on now, opens lit as SUBSCRIPTION_ACTS says
         whose = subscription(subs[here[1] - 1]) if here[0] == "sub" else None
         key = key_harness(whose) if whose else None
-        if whose != opened or (key and on is None) or (on and on[0] == "login"):
-            opened, on = whose, ("login", key)
+        if here[0] != "sub":
+            opened, on = None, None
+        elif (key and on is None) or (on and on[0] == "login"):
+            on = ("login", key)
         at = None if terminal.away() else here
         lit = at[1] if at and at[0] == "sub" else None
         # one reading of the wall clock, so the lines at rest and each frame are of these cells
@@ -6473,19 +6492,38 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 moves.append((len(body), ("opened",), lit, motion.fading(shown)))
                 body.append(shown)
             # its acts, email and plan from the one read of the logins its meter was drawn by
-            ends, email, plan = ending[number - 1]
+            ends, email, raw_plan = ending[number - 1]
+            was_plan = money.plan_before(cfg, name, sub[3], raw_plan)
 
             def on_spent(login=subscription(sub)):
                 clock.touch(("spent", login))
                 if (was := (seen or {}).get(("usage", login))) is not None:
                     clock.seen = {("usage", login): (was[0], None, None)}
-            acts = subscription_acts(cfg, keyboard, sub, ends, on_spent, key=key)
+
+            def enter_price(provider=name, plan=raw_plan, row_here=here):
+                _, _, write = setting(cfg, "money", "money", money.currency)
+                keys = terminal.keys("esc back", enter="save", move=False)
+
+                def draw(lines):
+                    end = 1 + max((ln for ln, (r, _) in places.items() if r == row_here), default=-1)
+                    shown = [*body[:end], *lines, *body[end:]]
+                    first, room = matrix_page(shown, {end: ("lines", [])}, "lines", top, (), keys)
+                    terminal.frame("config · subscriptions", shown[first:first + room], keys)
+                    return 3 + end - first
+                return price_field(cfg, provider, plan, write, draw)
+
+            acts = subscription_acts(cfg, keyboard, sub, ends, on_spent, key=key,
+                                     price=(raw_plan, enter_price) if was_plan else None)
             choices = list(acts)
+            if whose != opened:
+                opened = whose
+                on = next((c for c in (("login", key), ("price", raw_plan)) if c in acts), None)
             on = on if on in acts else None
-            plan = plan_name(cfg, name, plan)
-            kind = "amber" if ends else "dim"
+            plan = plan_name(cfg, name, raw_plan)
             told = [(key and "physical security key required", "amber"),
-                    (ending_note(email, ends) if ends else email, kind), (plan, kind),
+                    (ending_note(email, ends) if ends else email, "amber" if ends else "dim"),
+                    (price_note(cfg, name, was_plan, raw_plan) if was_plan else plan,
+                     "amber" if ends or was_plan else "dim"),
                     (not beside and held, "info")]
             for shown, spans in opened_line(told, choices, on, width - 4):
                 targets = [(first, last, index, here, (whose, choices[index]))
@@ -7408,6 +7446,43 @@ def config_money(cfg):
     config_page("money", page)
 
 
+def price_field(cfg, provider, plan, write, draw):
+    """Open the shared `Money`/`Subscriptions` price field for `(provider, plan)` in `cfg`'s
+    currency, writing `[money.paid.<currency>.<provider>]` via `write` (`New()` on change)."""
+    code = money.currency(cfg)
+    typed = terminal.field("    ", "a month · empty: the list price",
+                           around=lambda line: draw([line]), tabs=True)
+    if typed is None or terminal.is_esc(typed):
+        return ""
+    value = money.parse(typed) if typed else None
+    if typed and value is None:
+        return "a price is a number like 180 or 180.50"
+    held = cfg.get("money", {}).get("paid") if isinstance(cfg.get("money"), dict) else None
+    if value is None:
+        if money.typed(cfg, provider, plan, code) is None:
+            return ""
+        updated = copy.deepcopy(held)
+        del updated[code][provider][plan]
+        if not updated[code][provider]:
+            del updated[code][provider]
+        if not updated[code]:
+            del updated[code]
+        return write("paid", updated or None) or New()
+    if held is not None and not isinstance(held, dict):
+        return "money: [money.paid] must be a table"
+    updated = copy.deepcopy(held) if isinstance(held, dict) else {}
+    table = updated
+    for depth, key in enumerate((code, provider)):
+        if key in table and not isinstance(table[key], dict):
+            where = ".".join(("money", "paid", *(code, provider)[:depth + 1]))
+            return f"money: [{where}] must be a table"
+        table = table.setdefault(key, {})
+    if isinstance(table.get(plan), dict):
+        return f"money: [money.paid.{code}.{provider}] {plan} is a table"
+    was, table[plan] = table.get(plan), value
+    return write("paid", updated) or ("" if _same_value(was, value) else New())
+
+
 def plan_rows(cfg, counts, counted, write):
     """One row per `(provider, plan)` in `counts`, named as `config · subscriptions` names the
     provider and plan (company_name, plan_name), or the provider alone, `plan not read yet`, where
@@ -7420,42 +7495,6 @@ def plan_rows(cfg, counts, counted, write):
     logins of a row with no price `not counted`, so a row with zero logins counts in neither.
     None where `counts` is empty."""
     code, rows, total, missed = money.currency(cfg), [], 0, 0
-
-    def take(provider, plan):
-        def field(draw):
-            typed = terminal.field("    ", "a month · empty: the list price",
-                                   around=lambda line: draw([line]), tabs=True)
-            if typed is None or terminal.is_esc(typed):
-                return ""
-            value = money.parse(typed) if typed else None
-            if typed and value is None:
-                return "a price is a number like 180 or 180.50"
-            held = cfg.get("money", {}).get("paid") if isinstance(cfg.get("money"), dict) else None
-            if value is None:
-                if money.typed(cfg, provider, plan, code) is None:
-                    return ""
-                updated = copy.deepcopy(held)
-                del updated[code][provider][plan]
-                if not updated[code][provider]:
-                    del updated[code][provider]
-                if not updated[code]:
-                    del updated[code]
-                return write("paid", updated or None) or New()
-            if held is not None and not isinstance(held, dict):
-                return "money: [money.paid] must be a table"
-            updated = copy.deepcopy(held) if isinstance(held, dict) else {}
-            table = updated
-            for depth, key in enumerate((code, provider)):
-                if key in table and not isinstance(table[key], dict):
-                    where = ".".join(("money", "paid", *(code, provider)[:depth + 1]))
-                    return f"money: [{where}] must be a table"
-                table = table.setdefault(key, {})
-            if isinstance(table.get(plan), dict):
-                return f"money: [money.paid.{code}.{provider}] {plan} is a table"
-            was, table[plan] = table.get(plan), value
-            return write("paid", updated) or ("" if _same_value(was, value) else New())
-        return field
-
     for (provider, on), count in counts.items():
         yours = None if on is None else money.typed(cfg, provider, on, code)
         price = (None if on is None
@@ -7476,7 +7515,8 @@ def plan_rows(cfg, counts, counted, write):
                                                else f" · {plan_name(cfg, provider, on)}")
         # the row is its provider's and plan's, whatever config.toml read again names them (who)
         rows.append(((named, (provider, on)), " · ".join(parts),
-                     None if on is None else take(provider, on)))
+                     None if on is None else lambda draw, p=provider, on=on: price_field(
+                         cfg, p, on, write, draw)))
     if rows:
         rows.append(("In all", f"{usage.amount(code, total)} a month" + (
             f" · {missed} login{'s' if missed > 1 else ''} not counted" if missed else ""), None))

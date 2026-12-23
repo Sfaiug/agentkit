@@ -3,11 +3,14 @@ written.  Otherwise the harness's list price for that plan in that currency appl
 `[money] vat` added to the cent, a half cent up.  No price is converted from another currency.
 """
 
+import contextlib
 import decimal
 import math
+import os
 import re
+import sqlite3
 
-from . import config, logins
+from . import config, history, logins
 
 # Each currency `[money] currency` may name, and the table of a harness's manifest holding each
 # plan its `login-end` names at its list price a month in that currency before tax.
@@ -109,3 +112,49 @@ def _price(value):
     if type(value) is int or isinstance(value, float) and math.isfinite(value):
         return value if 0 <= value <= MAX_PRICE else None
     return None
+
+
+_READ = object()
+_BEFORE = {}    # (provider, account) -> (plan, history stamp, plan before or None)
+
+
+def _mark(path, header=False):
+    """Stats and SQLite change counter of `path`, or None if unreadable."""
+    try:
+        st = os.stat(path)
+        change = None
+        if header and st.st_size >= 28:
+            with open(path, "rb") as handle:
+                handle.seek(24)
+                change = handle.read(4)
+        return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, change
+    except OSError:
+        return None
+
+
+def plan_before(cfg, provider, account=None, plan=_READ):
+    """Plan `provider`'s `account` was on before `plan` (`usage.plan` when omitted), while `plan`
+    is known and `price` is None in `cfg`'s currency (0 is priced); else None."""
+    if plan is _READ:
+        from . import usage
+        plan = usage.plan(provider, account)
+    if not isinstance(plan, str) or not plan or price(cfg, provider, plan, currency(cfg)) is not None:
+        return None
+    account, db = account or config.DEFAULT_ACCOUNT, str(history.path())
+    with contextlib.suppress(RuntimeError):
+        db = os.path.realpath(db)
+    stamp = db, _mark(db, True), _mark(f"{db}-wal")
+    cached = _BEFORE.get((provider, account))
+    if cached is not None and cached[:2] == (plan, stamp):
+        return cached[2]
+    before = None
+    if stamp[1] is not None:
+        with contextlib.suppress(OSError, sqlite3.Error), \
+                contextlib.closing(history._connect(readonly=True)) as conn:
+            row = conn.execute(
+                "SELECT plan FROM meter_readings WHERE provider = ? AND account = ? "
+                "AND plan IS NOT NULL AND plan != '' AND plan != ? ORDER BY at DESC LIMIT 1",
+                (provider, account, plan)).fetchone()
+            before = row[0] if row and isinstance(row[0], str) and row[0] else None
+    _BEFORE[provider, account] = (plan, stamp, before)
+    return before
