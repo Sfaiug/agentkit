@@ -146,11 +146,14 @@ class SideChat(MainResult):
     def test_a_line_goes_to_the_conversation_the_seat_is_in(self):
         elsewhere = self.root / "elsewhere"
 
-        def goes_on_in(thread):     # `/new`, or `/resume` back
+        def goes_on_in(thread, cwd=self.root):      # `/new`, or `/resume` back
             path = self.paths.setdefault(thread, self.path.with_name(f"rollout-{thread}.jsonl"))
-            path.write_text(self.path.read_text().replace('"main"', f'"{thread}"'))
+            header = json.loads(self.path.read_text())
+            header["payload"] |= {"id": thread, "cwd": str(cwd)}
+            path.write_text(json.dumps(header) + "\n")
             with patch.object(orch, "owns_hook", return_value=True):
-                codex.follow("acme", self.event | {"session_id": thread, "transcript_path": str(path)}, 1)
+                codex.follow("acme", self.event | {"session_id": thread, "cwd": str(cwd),
+                                                   "transcript_path": str(path)}, 1)
             return thread
 
         def reopened(thread):
@@ -163,6 +166,7 @@ class SideChat(MainResult):
         self.told_once(*self.run_ending(), goes_on_in("next"))
         self.told_once(*self.job_result(), goes_on_in("main"))
         self.told_once(*self.wait_end(), reopened("main"))
+        self.told_once(*self.interruption(), goes_on_in("after", elsewhere))
 
     def test_a_busy_seat_holds_up_no_other(self):
         self.start("beta", "beta-main")
