@@ -686,7 +686,7 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
 
 
 def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times=None, only=None,
-          failed=None, ran=None, flaky=None, absent=None, offline=False, **kwargs):
+          failed=None, ran=None, flaky=None, absent=None, offline=False, worktree_view=False, **kwargs):
     """The check watchdog and status, with worker walls and throwaway HOME writes.
 
     `cpu`, a list, gets the CPU seconds the command's processes needed, where the box says, and
@@ -701,7 +701,7 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
     suite cuts its shares from, into the file `AK_TIMES` names: a variable holds no more than
     131,072 bytes. `frozen_times`, offline only and never with `times`, mounts those exact UTF-8
     bytes read-only at a box-controlled `AK_TIMES` path. `offline` runs it in a network of its
-    own, holding only loopback."""
+    own, holding only loopback; `worktree_view`, then, shows it `cwd` under `config.WT`."""
     if times is not None and frozen_times is not None:
         raise ValueError("times and frozen_times cannot both be set")
     box._frozen_bytes(frozen_times, offline)
@@ -720,7 +720,8 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
             timed.write_text(times)
             env = {**env, "AK_TIMES": str(timed)}
         with box.command(cmd, env, out_dir, cwd=cwd, home_overlay=True, drain=True,
-                         offline=offline, frozen_times=frozen_times) as (cmd, env, spawn):
+                         offline=offline, frozen_times=frozen_times,
+                         worktree_view=worktree_view) as (cmd, env, spawn):
             began = time.monotonic()
             code, text, killed = limited(cmd, limit, env=env, cwd=cwd, **spawn, **kwargs)
             if cpu is not None and (spent := box.cpu_seconds(out_dir)) is not None:
