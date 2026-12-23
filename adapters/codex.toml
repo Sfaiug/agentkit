@@ -329,7 +329,9 @@ none = ["esc to interrupt"]
 # handing the round over.
 [stall]
 # Input over the app server's limit, 1 MiB on 3 Nov 2026: the same prompt never fits, so it is no wait.
-faults = ["input_too_large"]
+# Nor is a setting its model does not take (Codex 0.179.0, 21 Dec 2026): "Daybreak is unavailable
+# for model <model>; turn it off or choose a compatible model", again at every launch.
+faults = ["input_too_large", "choose a compatible model"]
 signatures = [
   "Selected model is at capacity",
   "Goal stalled",

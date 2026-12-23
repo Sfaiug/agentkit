@@ -9,6 +9,7 @@ stamp before), a turn that ended a day ago on 900,000 tokens: the wrapper from b
 stamps nothing for it to poll, and an update (install.sh) takes away every stamp left.
 """
 
+import ctypes
 import fcntl
 import json
 import os
@@ -36,7 +37,7 @@ QUIET = 12      # seconds the harness sits at its prompt: past the old wrapper's
 FAKE_TMUX = '''#!/usr/bin/env python3
 import json, os, sys, time
 with open(os.environ["FAKE_TMUX_LOG"], "a") as log:
-    log.write(json.dumps({"at": time.time(), "args": sys.argv[1:]}) + "\\n")
+    log.write(json.dumps({"at": time.monotonic(), "args": sys.argv[1:]}) + "\\n")
 if "capture-pane" in sys.argv:
     sys.stdout.write(open(os.environ["FAKE_PANE"]).read())
 '''
@@ -58,7 +59,7 @@ for frame in range(5):
 sys.stdout.write("> ")
 sys.stdout.flush()
 with open(os.environ["DRAWN"], "w") as handle:
-    handle.write(repr(time.time()))
+    handle.write(repr(time.monotonic()))
 typed = bytearray()
 until = time.monotonic() + float(os.environ["QUIET"])
 while time.monotonic() < until:
@@ -96,7 +97,7 @@ class Seat(unittest.TestCase):
         # reads, so a look at it is one capture and nothing more
         (state / "hook-acme.json").write_text(json.dumps(
             {"session": "acme", "event": "Stop", "kind": "", "text": "", "at": 1.0}))
-        reading = ["at_prompt", "prompt.composer", ""]
+        reading = ["at_prompt", "Stop", ""]
         (state / "seat-acme.json").write_text(json.dumps(
             {"word_from": reading, "looked_from": reading}))
         self.env = {key: value for key, value in os.environ.items()
@@ -111,6 +112,12 @@ class Seat(unittest.TestCase):
                         QUIET=str(QUIET))
 
     def test_a_seat_idle_long_on_a_large_context_is_typed_nothing_and_looked_at_at_rest(self):
+        # Adopt the detached ending look `idle-compact.py` starts as it exits, so it has
+        # finished calling the fake tmux before reading the log or removing `self.root`.
+        if sys.platform == "linux":
+            libc = ctypes.CDLL(None)
+            self.assertEqual(libc.prctl(36, 1, 0, 0, 0), 0)    # PR_SET_CHILD_SUBREAPER
+            self.addCleanup(libc.prctl, 36, 0, 0, 0, 0)
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
         proc = subprocess.Popen(
@@ -118,7 +125,26 @@ class Seat(unittest.TestCase):
              sys.executable, str(self.harness)],
             stdin=slave, stdout=slave, stderr=subprocess.PIPE, env=self.env, cwd=str(self.root))
         os.close(slave)
-        self.addCleanup(proc.kill)
+
+        def reap():
+            while True:
+                try:
+                    os.waitpid(-1, 0)
+                except ChildProcessError:
+                    return
+
+        def finish():
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            proc.stderr.close()
+            reap()
+
+        self.addCleanup(finish)
         try:
             while proc.poll() is None:
                 if select.select([master], [], [], 0.05)[0]:
@@ -131,6 +157,7 @@ class Seat(unittest.TestCase):
             os.close(master)
         status, stderr = proc.wait(timeout=30), proc.stderr.read().decode()
         proc.stderr.close()
+        reap()
         self.assertEqual((self.root / "typed").read_bytes(), b"")
         drawn = float((self.root / "drawn").read_text())
         calls = [json.loads(line) for line in

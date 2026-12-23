@@ -1,7 +1,7 @@
 """A seat moved to another harness's model finds its handover block stacked to read from its end in
 the order its owner approved on 8 Dec 2026: owner's words, last compaction with everything said
 since, where its work stood in ak, its cut turn's calls, then the full conversation for lookup.
-Black-box: `AK_BIN`'s popup moves a seat mid-turn from Claude to Grok as
+Black-box: `AK_BIN`'s menu moves a seat mid-turn from Claude to Grok as
 test_key_a_handover_holds_where_the_conversation_stood.py moves one."""
 
 import json

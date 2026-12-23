@@ -26,7 +26,6 @@ from fixtures.measured import measured_menu
 
 GONE = "◌✗↻⇄✎"     # the marks most terminal fonts do not carry
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
-POPUP_KEYS = "  ↑↓←→ move   ⏎ open   n new   x stop   c config   esc leave"
 NOW = time.time()
 BACK = r"(\w{3} )?\d\d:\d\d"     # when it comes back, its day where that is not today
 
@@ -93,14 +92,13 @@ class MarksEveryFontCarries(unittest.TestCase):
         self.none_gone(screen)
 
     def test_the_card_before_a_seat_is_stopped(self):
-        term = self.terminal("attach", "--overlay", AGENTKIT_SESSION="acme-draft")
-        term.wait(lambda screen: POPUP_KEYS in lines(screen))
-        term.keys("x")
+        term = self.terminal()
+        term.press("acme-draft", "stop")
         screen = term.wait(lambda screen: "  × Stop" in lines(screen))
         self.assertIn("› ✓ Keep", lines(screen))
         self.none_gone(screen)
         term.keys("Escape")     # kept: the other cases' seat stays
-        term.wait(lambda screen: POPUP_KEYS in lines(screen))
+        term.wait("esc leave")
 
 
 class FailedRun(unittest.TestCase):

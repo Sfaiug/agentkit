@@ -5,7 +5,8 @@ and executor's efforts, the harness and model id (`config.model_id`: none where 
 picks) each of the three names runs, and `reviewer_effort`.  The builder's and reviewer's are
 written where the builder's effort is, so a handover leaves the model that took over and a run
 ended before any review still carries its reviewer's effort; `ak models --json` counts such a
-task in a team whose reviewer has that effort.  Black-box: the program `AK_BIN` names runs from
+task in a team whose reviewer has that effort.  Of a model its seat ticks at several, they are the
+one the launch drew, which each turn runs at.  Black-box: the program `AK_BIN` names runs from
 outside through tests/fixtures/akbin.py, on a project from gitrig.py, a seat from akseat.py and
 scripted harnesses from fakeadapter.py, judged by history.db and `ak models --json`.
 """
@@ -88,6 +89,26 @@ class ARunRecordsEachRolesModel(unittest.TestCase):
                            "harness": "claude", "model": "acme-build-2"},
                           {"name": "judge", "effort": "low",
                            "harness": "codex", "model": "acme-judge-3"}, 1, 0))
+
+    def test_a_run_keeps_the_efforts_its_launch_drew(self):
+        ticks = {"executor": {"opus": ["low", "medium"]}, "reviewer": {"opus": ["xhigh", "max"]}}
+        spent = {"final": "You have hit your usage limit. Try again at {in 1}.", "exit": 1}
+        with Home() as home:
+            rig = Rig(home, "widgets")
+            akconfig.write(home, {"opus": {"effort": "high"}})
+            fake = fakeadapter.install(home, claude=[spent, "work", "pass"])["claude"]
+            seat = {"cwd": rig.path, "planned": True, "alive": False}
+            Seat(home, "acme", **seat, record={"role_choices": ticks})
+            home.ak("run", str(taskfile.write(home, rig.path)), "--no-merge", env=FROM_THE_SEAT, timeout=300)
+            Seat(home, "acme", **seat)      # ticked at none of them since
+            run_id = taskfile.only_run(home).name
+            done = home.ak("run", "resume", run_id, env=FROM_THE_SEAT, timeout=300)
+            turns = [(call["role"], call["argv"][1]) for call in fake.runs()]
+            row, _ = read_row(home, run_id)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        build, review = row["executor_effort"], row["reviewer_effort"]
+        self.assertEqual(turns, [("executor", build), ("executor", build), ("reviewer", review)])
+        self.assertTrue(build in ticks["executor"]["opus"] and review in ticks["reviewer"]["opus"], row)
 
     def test_a_name_with_no_model_id_records_its_harness_and_none(self):
         with Home() as home:

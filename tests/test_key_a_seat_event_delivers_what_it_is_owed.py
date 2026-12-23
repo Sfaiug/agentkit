@@ -8,7 +8,7 @@ takes it at once: tests/test_key_a_claude_seat_switches_mid_turn.py); the look i
 types them -- the model, the yes to the card drawn in its composer's place, the effort -- before
 any tick runs.  A seat owed nothing has nothing typed by its Stop's look.
 
-Black-box: `AK_BIN`, as the popup over a seat (tests/fixtures/akterm.py), Claude's hooks as its
+Black-box: `AK_BIN`, as the menu over a seat (tests/fixtures/akterm.py), Claude's hooks as its
 adapter registers them (tests/fixtures/hookdrive.py), and the seat's pane
 tests/fixtures/akpane.py drawing what its harness shows after `/model <id>` until `1` arrives.
 Judged by what the pane took, the lines the seat's record owes it and ak's processes on it."""

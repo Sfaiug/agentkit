@@ -107,7 +107,7 @@ class CodexOwnerSnapshot(Seats):
         with harness.strictly(), self.assertRaises(ValueError):
             plugin.answers(*seat)
         given = orch.handover(SEAT, self.record, "astra", plugin, "thread", plugin.said(*seat), False)
-        self.assertIn("The owner answered:\nBlue", given)
+        self.assertIn("The owner answered:\nBlue", "".join(given))
 
     def test_check_shows_the_exchange_and_card_after_close(self):
         read = notify.owner_messages

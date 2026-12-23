@@ -7,7 +7,7 @@ screen Enter opens the highlighted seat, `⏎ open`, and on the row `n` makes it
 -- `⏎ keep` on Keep, `⏎ stop` or `⏎ remove` on the other -- whatever screen it is asked on.  A
 field typed in on `c`'s Discord page saves on Enter, and the arrows move nothing there.
 Black-box: `AK_BIN`'s menu in a person's terminal (tests/fixtures/akterm.py) beside seats of
-tests/fixtures/akseat.py, the popup over one of them, a second one the owner stopped.
+tests/fixtures/akseat.py, a second one the owner stopped.
 """
 
 import sys
@@ -20,7 +20,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
 
-POPUP_KEYS = "  ↑↓←→ move   ⏎ open   n new   x stop   p past   c config   esc leave"
+KEYS = "  ↑↓←→ move   ⏎ open   n new   p past   c config   esc leave"
 ROW_KEYS = "  ⏎ start   tab models   esc back"
 KEEP, STOP, REMOVE = (f"  ↑↓←→ move   ⏎ {word}   esc back"
                       for word in ("keep", "stop", "remove"))
@@ -49,23 +49,22 @@ class EnterNamedEverywhere(unittest.TestCase):
             "resumable": True, "session_title": "beta"})
         home.write(".agentkit/state/seat-beta.json",
                    {"stopped_at": NOW - 9000, "closed_by_owner": True})
-        self.menu = Terminal(home, "attach", "--overlay", size=(100, 30),
-                             env={"AGENTKIT_SESSION": "atoll-fix"})
-        self.menu.wait(lambda screen: "atoll-fix" in screen and ends(POPUP_KEYS)(screen))
+        self.menu = Terminal(home, size=(100, 30))
+        self.menu.wait(lambda screen: "atoll-fix" in screen and ends(KEYS)(screen))
 
     def test_the_ak_screen_opens_and_the_new_row_starts(self):
         self.menu.keys("n")
         self.menu.wait(ends(ROW_KEYS))
         self.menu.keys("Escape")
-        self.menu.wait(ends(POPUP_KEYS))
+        self.menu.wait(ends(KEYS))
 
     def test_a_card_names_the_answer_enter_gives_and_nothing_of_the_screen_behind(self):
-        self.menu.keys("x")
+        self.menu.press("atoll-fix", "stop")
         self.menu.wait(lambda screen: "› ✓ Keep" in screen and ends(KEEP)(screen))
         self.menu.keys("Down")
         self.menu.wait(lambda screen: "› × Stop" in screen and ends(STOP)(screen))
         self.menu.keys("Escape")
-        self.menu.wait(ends(POPUP_KEYS))
+        self.menu.wait("p past")
         self.menu.keys("p")
         self.menu.wait(lambda screen: "beta" in screen and key_line(screen).endswith("esc back"))
         self.menu.keys("x")
@@ -100,10 +99,9 @@ class EnterNamedEverywhere(unittest.TestCase):
         for number in range(10):
             Seat(self.home, f"acme-{number:02d}", screen="claude-working-pane.txt")
         self.menu.keys("Escape")
-        menu = Terminal(self.home, "attach", "--overlay", size=(100, 16),
-                        env={"AGENTKIT_SESSION": "atoll-fix"})
-        menu.wait(lambda screen: PAGED in key_line(screen) and "x stop" in screen)
-        menu.keys("x")
+        menu = Terminal(self.home, size=(100, 16))
+        menu.wait(lambda screen: PAGED in key_line(screen))
+        menu.press("atoll-fix", "stop")
         menu.wait(lambda screen: "Stop atoll-fix" in screen and ends(KEEP)(screen))
         menu.keys("Escape")
         menu.wait(lambda screen: PAGED in key_line(screen) and "p past" in screen)

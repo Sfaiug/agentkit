@@ -1,6 +1,6 @@
 """A seat moved to another harness's model mid-turn finds, in its handover file, every tool call
 made since its owner's last word across any line ak typed into the seat since, or every call where
-the owner has not written.  Black-box: `AK_BIN`'s popup moves a seat from Claude to Grok as
+the owner has not written.  Black-box: `AK_BIN`'s menu moves a seat from Claude to Grok as
 test_key_a_handover_holds_what_a_cut_turn_was_doing.py moves one, ak's lines staged as
 test_key_a_handover_ends_on_what_its_owner_said.py stages its `AK_LINE`."""
 

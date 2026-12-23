@@ -1170,8 +1170,9 @@ def commit_leftovers(wt, log, artifacts, state):
     a copy of an enclosing `.git` file, would commit onto that checkout's branch and index.
     Nor is it the `.git` of another checkout a `.git` file's core.worktree names, as git reads
     it with no variable inherited: a copy of a `git init --separate-git-dir` checkout whose
-    storage names the original would rewrite the original's HEAD and index.  The caller's
-    config and choice of replacement objects name no repository, so they stay.
+    storage names the original would rewrite the original's HEAD and index.  So would a copy of
+    a linked worktree, whose git directory records the checkout it is of (`_backlink`).  The
+    caller's config and choice of replacement objects name no repository, so they stay.
     """
     alone = project_env(wt)     # asked once: every read below drops the same variables
     env = {name: value for name, value in alone.items() if name not in (
@@ -1180,6 +1181,11 @@ def commit_leftovers(wt, log, artifacts, state):
     env["GIT_WORK_TREE"] = str(Path(wt).absolute())
     try:
         own = own_git_dir(wt, env)
+        if os.path.lexists(own / "commondir"):      # a linked worktree's
+            try:
+                _backlink(own, wt)
+            except (OSError, ValueError) as exc:
+                raise config.Error(str(exc)) from exc
         for up in Path(os.path.realpath(wt)).parents:
             if os.path.lexists(up / ".git") and _selects(up, own, wt, alone):
                 raise config.Error(f"{own} is the git directory of {up}, which encloses {wt}")
@@ -1917,6 +1923,17 @@ def checkout_layout(repo):
         return None
 
 
+def _backlink(own, checkout):
+    """The record by which a linked worktree's git directory `own` names its checkout's `.git`, as
+    read: ValueError or OSError where that is not the one in `checkout`."""
+    backlink = _metadata_input(own / "gitdir")
+    # by its raw bytes: a Path would drop the end of `.git/` and `.git/.`
+    parent, slash, name = os.fsdecode(backlink[2]).rstrip("\r\n").rpartition("/")
+    if name != ".git" or not os.path.samefile(os.path.join(own, parent + slash), checkout):
+        raise ValueError(f"{own} is not registered to {checkout}")
+    return backlink
+
+
 def _registration(repo):
     """All that registers the checkout at `repo`, as it reads now: its layout, its backlink where
     it is a linked worktree, and the shared and own settings.  ValueError or OSError where that
@@ -1926,11 +1943,8 @@ def _registration(repo):
     checkout, own, common, _, (*_, commondir) = layout
     backlink, settings = None, []
     if commondir is not None:
-        backlink = _metadata_input(own / "gitdir")
-        # by its raw bytes: a Path would drop the end of `.git/` and `.git/.`
-        parent, slash, name = os.fsdecode(backlink[2]).rstrip("\r\n").rpartition("/")
-        if (name != ".git" or not os.path.samefile(own.parent, common / "worktrees")
-                or retention.resolved_directory(os.path.join(own, parent + slash)) != checkout):
+        backlink = _backlink(own, checkout)
+        if not os.path.samefile(own.parent, common / "worktrees"):
             raise ValueError(f"{own} is not registered to {checkout}")
     for path in (common / "config", own / "config.worktree"):
         try:

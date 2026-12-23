@@ -45,7 +45,7 @@ ROWS = ["Claude Code",
         ""]
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"   # a seat's, on a mark
 ORCH_KEYS = "  ↑↓←→ move   esc back"   # on the orchestrator in use
-MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   x stop   c config   esc leave"
+MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
 
 
 def lines(screen):

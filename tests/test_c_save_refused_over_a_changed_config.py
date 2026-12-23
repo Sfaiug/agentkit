@@ -94,7 +94,7 @@ class SaveRefusedOverAChangedConfig(Sandbox):
         # the ak screen's second meter: its row on Subscriptions
         with patch.object(terminal, "confirm", return_value=True):
             self.keyed(lambda: Key("right"), remove, opens=lambda: said.append(
-                menu.config_subscriptions(self.cfg, Keyboard(), 2)))
+                menu.config_subscriptions(self.cfg, Keyboard(), ("openai", "default"))))
         self.assertEqual(said, [menu.CHANGED])
         cfg = config.load()
         self.assertEqual(cfg["models"][added[0]]["model"], ADDED["model"])

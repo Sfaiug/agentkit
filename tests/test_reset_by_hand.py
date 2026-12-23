@@ -103,7 +103,8 @@ class ResetByHand(unittest.TestCase):
             return next(keys), here, None, top
         config.save(self.cfg)       # the page reads config.toml as it opens
         with patch.object(menu, "matrix_key", side_effect=matrix_key):
-            menu.config_subscriptions(self.cfg, None, number)
+            menu.config_subscriptions(self.cfg, None,
+                                      menu.subscription(menu.usage_rows(self.cfg)[number - 1]))
         self.note = drawn[-1][1]
         return drawn[0][0]
 

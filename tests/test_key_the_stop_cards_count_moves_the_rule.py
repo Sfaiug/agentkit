@@ -1,9 +1,9 @@
-"""While the Stop card `x` asks on counts the seat's runs, the header's rule says so: still
+"""While the Stop card counts the seat's runs, the header's rule says so: still
 before `motion.WAIT`, then its light glides, the card's lines as they were, and once the count
 lands the card says how many runs stop and the rule is still again.
 
-The owner (24 Nov 2026): every wait shows the header rule's light.  Black-box: ak runs as the
-popup over a real seat of tests/fixtures/akseat.py in a person's true-colour terminal
+The owner (24 Nov 2026): every wait shows the header rule's light.  Black-box: ak runs over a
+real seat of tests/fixtures/akseat.py in a person's true-colour terminal
 (tests/fixtures/akterm.py) with its motion clock held (`AK_MOTION_CLOCK`).  The count is held
 on a run whose record is a FIFO nobody writes until the test lets it go, as
 tests/test_key_a_card_counting_on_eight_rows_is_drawn_once.py holds it.  Judges the screen
@@ -55,9 +55,8 @@ class CountMovesTheRule(unittest.TestCase):
              record={"created": int(time.time()) - 900})
         self.clock = self.home.root / "clock"
         self.at(1000.0)
-        self.menu = Terminal(self.home, "attach", "--overlay", size=(100, 30),
-                             env={"COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock),
-                                  "AGENTKIT_SESSION": NAME})
+        self.menu = Terminal(self.home, size=(100, 30),
+                             env={"COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock)})
         # a client of the terminal's tmux sizing nothing, told ak's bytes as tmux reads them
         self.tap = subprocess.Popen([REAL_TMUX, "-L", SERVER, "-C", "attach-session", "-f",
                                      "ignore-size", "-t", self.menu.pane], env=self.home.env,
@@ -121,7 +120,7 @@ class CountMovesTheRule(unittest.TestCase):
         return shown[next(n for n, line in enumerate(shown) if QUESTION in line):]
 
     def test_the_rule_glides_while_the_runs_are_counted(self):
-        self.menu.keys("x")
+        self.menu.press(NAME, "stop")
         rows = self.wait_rule(lambda rows: all(text in plain(rows) for text in (
             QUESTION, COUNTING, "esc back")) and "esc leave" not in plain(rows),
             "the card never came up whole, its key line `esc back`")

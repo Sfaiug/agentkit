@@ -16,7 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import boxable
 from test_key_a_parked_run_goes_back_to_its_main_marks import left
-from test_key_a_run_continues_with_its_continue_with_marks import MODELS, TABLE, launch, staged
+from test_key_a_run_continues_with_its_continue_with_marks import (MODELS, TABLE, launch, seat,
+                                                                   staged)
 from test_key_exhausted_resume import SPENT, record, tick, wait_for
 from test_key_fixer_continues import FIX, PROVEN
 
@@ -60,6 +61,7 @@ class Round:
                        reviewers=["beta-one"], extra=TABLE)
         cls.directory, moment = launch(cls, "Add retry file", "fix-api", cls.held), time.time() + 4
         left(cls.directory, **cls.marks)
+        seat(cls, "fix-api", {**cls.held, **cls.marks})     # ak rebinds a run, never its seat
         wait_for(lambda: time.time() > moment, "reached the moment named", bound=60)
         back = signed_out(cls.fakes["claude"])
         cls.fakes["claude"].behave(cls.claude)

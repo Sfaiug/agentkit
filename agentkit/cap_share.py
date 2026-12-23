@@ -43,14 +43,26 @@ def held(provider, plan, account, week, meters, at):
     (`of`) takes of what it has left, or of the most it has been seen to rise in the time to its
     reset (`most`) where that is less.  Held to the week's last minute, a part its model never
     comes to spend is thrown away: on 7 Nov 2026 a login's week ended with all of Fable's cap
-    unspent.  A cap with no share known, or nothing held, is as read, and so is every meter
-    where the history cannot answer.
+    unspent.  A cap with no share known, nothing held or no model of its own in use (`_used_models`)
+    is as read, and so is every meter where the history cannot answer.
 
-    Reads history.db once, in one snapshot, and not at all for a reading holding no cap.
+    Reads history.db once, in one snapshot, and not at all for a reading holding no cap in use.
     `account`'s week is `week` whatever the snapshot of usage holds of it (`shared_weeks`'s
     `newest`): these are that login's newest meters, and the snapshot may hold none of them yet.
     """
     if not usage._text(plan) or not any(usage._text(m.get("scope")) for m in meters):
+        return meters
+    try:
+        cfg = config.load()
+        used = _used_models(cfg, provider)
+    except (config.Error, OSError):
+        return meters
+
+    def active(cap):
+        return bool(usage._text(cap.get("scope"))) and any(
+            usage.caps(cfg, name, cap) for name in used)
+
+    if not any(active(m) for m in meters):
         return meters
 
     def hold(db, weeks, cap):
@@ -64,9 +76,21 @@ def held(provider, plan, account, week, meters, at):
         return {**cap, "held": part} if part > 0 else cap
 
     def reading(db):
-        weeks = _weeks(db, provider, (provider, account, week))
-        return [hold(db, weeks, m) if usage._text(m.get("scope")) else m for m in meters]
+        weeks = _weeks(db, provider, (provider, account, week), cfg)
+        return [hold(db, weeks, m) if active(m) else m for m in meters]
     return _read(reading) or meters
+
+
+def _used_models(cfg, provider):
+    """Offered models of `provider` marked by default or in a session still open: a part held for
+    one marked nowhere is spent by nobody.  The owner, 23 Dec 2026: "it's fine when Fabel gets
+    unused. I don't want to use Fabel anymore"."""
+    from . import watch     # here, not at the top: watch imports this module, through usage
+    marked = config.marked_models(cfg, records={
+        name: record for name, record in config.session_records().items()
+        if not (watch.seat_stopped_at(name) or watch.seat_closed_by_owner(name))})
+    return [name for name in config.offered(cfg)
+            if name in marked and cfg["models"][name]["provider"] == provider]
 
 
 def _read(answer):
@@ -80,10 +104,11 @@ def _read(answer):
         return None
 
 
-def _weeks(db, provider, newest=None):
+def _weeks(db, provider, newest=None, cfg=None):
     """{account: its shared week} of `provider`'s logins (`week_meters.shared_weeks`)."""
     return {account: week for (prov, account), week in week_meters.shared_weeks(
-                config.load(), -math.inf, math.inf, db=db, newest=newest).items()
+                config.load() if cfg is None else cfg, -math.inf, math.inf,
+                db=db, newest=newest).items()
             if prov == provider}
 
 

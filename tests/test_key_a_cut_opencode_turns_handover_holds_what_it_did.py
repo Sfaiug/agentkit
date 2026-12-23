@@ -1,4 +1,4 @@
-"""Move acme from OpenCode to Claude mid-turn through the popup.  Its handover keeps each call
+"""Move acme from OpenCode to Claude mid-turn through the menu.  Its handover keeps each call
 OpenCode dates no earlier than the owner's last message, oldest first, wherever its session holds
 the call."""
 

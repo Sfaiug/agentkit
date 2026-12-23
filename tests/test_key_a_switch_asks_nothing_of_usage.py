@@ -3,7 +3,7 @@ switches as any seat does: its lines typed into its harness, nothing said under 
 
 The owner (12 Nov 2026): "Regardless of remaining usage I want to be able to switch model and
 effort of any role."  The mark costs nothing; a seat on a spent model reads out of usage and goes
-on by itself once it is back.  Black-box: `AK_BIN`, as the popup over a seat on Opus 5.5 whose
+on by itself once it is back.  Black-box: `AK_BIN`, as the menu over a seat on Opus 5.5 whose
 pane keeps each line typed into it, its harnesses fakes whose every Claude window is full; fails
 against `/bin/false`."""
 

@@ -1,6 +1,6 @@
 """A model with one effort has no bar on `c`, so its effort word sits beside its mark where a
 barred model's first cell stands, in all three role columns, and a click or Space on that word
-still steps it (the owner, 25 Nov 2026).  Black-box: `AK_BIN` as the popup over akseat.py seats
+still steps it (the owner, 25 Nov 2026).  Black-box: `AK_BIN` as the menu over akseat.py seats
 in an akterm.py terminal, its harness fakeadapter.py's; it fails against `/bin/false`."""
 
 import json
