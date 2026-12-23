@@ -46,7 +46,8 @@ def _table(record, role):
     return choices if isinstance(choices, dict) else {}
 
 
-def _choices(record, role):
+def ticks(record, role):
+    """Model name to the efforts `record` lists for it in `role`, none where it holds a plain one."""
     return {name: list(dict.fromkeys(levels)) for name, levels in _table(record, role).items()
             if isinstance(name, str) and _stored(levels)}
 
@@ -71,7 +72,7 @@ def names(record, role, offered=None):
     if not isinstance(record, dict):
         return []
     if role == "orchestrator":
-        pool = _choices(record, role)
+        pool = ticks(record, role)
         if pool and (chosen := [n for n in pool if offered is None or n in offered]):
             return chosen
         main = record.get("back_to")
@@ -94,7 +95,7 @@ def scalar_effort(cfg, record, role, name):
 
 def marked(cfg, record, role):
     """Model name to marked efforts, for [defaults] or a seat, before any eligibility check."""
-    choices = _choices(record, role)
+    choices = ticks(record, role)
     offered = set(config.offered(cfg))
     out = {}
     for name in names(record, role, offered):
