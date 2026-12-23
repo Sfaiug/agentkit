@@ -195,6 +195,12 @@ class RulebookNews(Sandbox):
         self.handed(BEFORE)
         self.assertEqual(self.prompt(conversation="acme-nested-thread"), "")
         self.assertIn(TOLD, self.prompt(conversation=thread))
+        # Codex counts bytes: 5,000 of these are past what its model is handed whole
+        for count, inline in ((4000, True), (5000, False)):
+            (config.HOME / "rules.md").write_text("é" * count + "\n")
+            told = json.loads(self.prompt(conversation=thread))["hookSpecificOutput"]
+            self.assertEqual("é" * count in told["additionalContext"], inline)
+        self.assertIn("é" * 5000, config.seat_file("change", SEAT).read_text())
 
     def test_a_prompt_typed_while_a_delivery_holds_the_seat_is_told(self):
         self.handed(BEFORE)
