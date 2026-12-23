@@ -114,7 +114,7 @@ class AWaitingSeatRestartsOnAnotherProvidersContinueWithModel(unittest.TestCase)
     def tick(cls, home):
         done = home.tick()
         assert done.code == 0, done.out + done.err
-        return done.out
+        return done.out + done.err
 
     @classmethod
     def state(cls, home, name, *keys):
@@ -131,7 +131,10 @@ class AWaitingSeatRestartsOnAnotherProvidersContinueWithModel(unittest.TestCase)
                 if call["env"].get("AGENTKIT_SESSION") == name]
 
     def test_it_restarts_on_beta_one_keeping_its_main_and_handing_over_what_it_said(self):
-        log = (self.room.path / ".agentkit/tmp/watch.log").read_text()
+        # A tick outside cron writes to stdout/stderr; watch.log exists only if something
+        # appended to it directly, so check both without requiring watch.log to exist.
+        path = self.room.path / ".agentkit/tmp/watch.log"
+        log = self.room.out + (path.read_text() if path.exists() else "")
         for name in ("restarts", "not-installed", "signed-out"):
             with self.subTest(name):
                 self.assertEqual(self.state(self.room, name), ("beta-one", "acme-one", True, False))
