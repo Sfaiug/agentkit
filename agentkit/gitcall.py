@@ -1756,16 +1756,21 @@ def shown(text):
     return re.sub("[\udc80-\udcff]", lambda byte: f"\\x{ord(byte[0]) - 0xDC00:02x}", text)
 
 
+def tell(line):
+    """Print `line`, spelling out what a strict stream refuses: no file's name ends the process."""
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:
+        encoding = sys.stdout.encoding
+        print(shown(line).encode(encoding, "backslashreplace").decode(encoding), flush=True)
+
+
 def say(message):
     """One line on standard output with its time, written through before this returns: a
     file there buffers whole blocks, and a log read while its process runs must be current."""
     line = f"[{datetime.now():%H:%M:%S}] {message}"
     try:
-        try:
-            print(line, flush=True)
-        except UnicodeEncodeError:      # a strict stream: no file's name ends the run
-            encoding = sys.stdout.encoding
-            print(shown(line).encode(encoding, "backslashreplace").decode(encoding), flush=True)
+        tell(line)
     except BrokenPipeError:
         # whoever read the launch stopped reading (`| head`): that ends the reading, never
         # the run, whose log keeps every line; later prints go nowhere

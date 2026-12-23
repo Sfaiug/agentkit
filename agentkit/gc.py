@@ -1694,7 +1694,7 @@ def cmd_gc(argv):
         plan += [item for item in gc_plan() if item["path"] not in listed]
         trees = {item["path"] for item in plan if item["kind"].endswith("-worktree")}
         for item in plan:
-            print(f"gc: would {item['action']} {item['kind']} {item['path']}{gc_why(item)}")
+            gitcall.tell(f"gc: would {item['action']} {item['kind']} {item['path']}{gc_why(item)}")
             if item.get("remote_branch") and item.get("remote_tree") not in trees:
                 print(f"gc: would remove remote-branch {item['remote_branch']}: "
                       f"{REMOTE_BRANCH_IF}")
@@ -1704,8 +1704,8 @@ def cmd_gc(argv):
     # The sweep goes first, so every merged checkout and day-old sandbox `ak run gc` removes
     # is counted on the one line below; the collector's own pass then finds its logs to gzip.
     with worktrees.removal_pass() as refused:
-        swept = sweep(print)
-        removed = gc(print)
+        swept = sweep(gitcall.tell)
+        removed = gc(gitcall.tell)
     if swept:
         trees = sum(item["kind"] == "merged-worktree" for item in swept)
         boxes = len(swept) - trees
