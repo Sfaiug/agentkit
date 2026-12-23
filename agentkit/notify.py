@@ -57,6 +57,10 @@ ASK_CAP = 80
 TITLES = {"needs": "Needs you", "done": "Done"}
 EMOJI = {"needs": "\U0001f64b", "done": "\u2705"}     # 🙋 a seat with its hand up, ✅ work done
 CARD_WAIT = 60
+# How long after a question, or his last key there, a terminal open on its seat is him reading.
+# Of 33 questions that stood five minutes behind an open terminal, half were answered within 24
+# and the rest stood from 32 minutes to 45 hours, no card sent (one host, 26 Nov to 22 Dec 2026).
+READING = 15 * 60
 SINK_ENV = "AK_NOTIFY_SINK"   # the suites' destination; it outranks the owner's webhook
 SINK_LOG_ENV = "AK_NOTIFY_SINK_LOG"   # where a diversion is written, for the suite to fail on
 WEBHOOK_ENV = "AGENTKIT_DISCORD_WEBHOOK"
@@ -2055,8 +2059,8 @@ def observe_displayed(session, ids):
 
 def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, poll=True):
     """One amber card once needs you has stood `wait`, the owner has typed nothing into the seat
-    for as long and, for a question, been out of it a minute, which stays `Needs you` for as
-    long as the seat does.
+    for as long and, for a question, been out of it a minute or `READING` without a key, which
+    stays `Needs you` for as long as the seat does.
 
     Never for an episode that is history, nor for a seat the owner closed himself -- `x`,
     `ak orch stop` or a pause script: its row says so and its number reopens it, and nobody
@@ -2103,16 +2107,17 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     # question's for as long as he is there: a seat works on with its question standing, so a
     # glance at it must not answer it.  The minute counts from his last key, though he left
     # between two ticks, and from the first look that found him gone, as tmux keeps no time
-    # he left.  A login or a failure is no question: he may be in the seat without seeing it.
+    # he left: not the seat, or not the terminal he left open on it.  A login or a failure is
+    # no question: he may be in the seat without seeing it.
     if seat is None:
         from . import orch
         seat = orch.find(session) or {}
-    present = bool(answer.get("question") and seat.get("attached"))
+    quiet = now - max(card["since"], _last_input(session, seat))
+    present = bool(answer.get("question") and seat.get("attached") and quiet < READING)
     if bool(card.get("present")) != present:
         card.update(present=present, left=now)
         _card_write(session, card)
-    if present or now - card.get("left", 0) < CARD_WAIT or now - max(
-            card["since"], _last_input(session, seat)) < wait:
+    if present or now - card.get("left", 0) < CARD_WAIT or quiet < wait:
         return 0
     from . import watch
     if _history(card) or watch.seat_closed_by_owner(session):

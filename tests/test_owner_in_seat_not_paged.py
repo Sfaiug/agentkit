@@ -1,6 +1,7 @@
-"""The owner in a seat is never paged for its question: a client in the seat holds its card,
-and once he has left it goes out a minute after he left or last typed, whichever is later.
-His keys hold back any card not out yet; only a question waits for him to leave.
+"""The owner in a seat is not paged for its question: a client in the seat holds its card, and
+once he has left it goes out a minute after he left or last typed, whichever is later.  A
+terminal nobody has touched for `READING` is no owner, only open.  His keys hold back any card
+not out yet; only a question waits for him to leave.
 
 Offline: a fake seat listing, a fake tmux answering `display-message`, and a fake sender.
 """
@@ -74,23 +75,31 @@ class OwnerInSeatNotPaged(Sandbox):
             self.assertEqual(notify.transition(SEAT, answer, now=NOW + elapsed,
                                                seat=self.seat), 0)
 
+    def card(self):
+        return json.loads(config.card_path(SEAT).read_text())
+
     def ask(self):
         """`ak notify needs QUESTION --session fix-api`, at NOW."""
         with patch.object(watch, "session_state", return_value=self.answer()):
             self.assertEqual(notify.shaped("needs", QUESTION, session=SEAT), 0)
 
-    def test_the_owner_in_the_seat_is_never_paged_however_long_he_is_silent(self):
-        self.clients = [(SEAT, int(NOW) - 600), ("other-seat", int(NOW) + 30)]
-        for elapsed in (0, notify.CARD_WAIT, 600, 3600):
+    def test_a_terminal_he_left_open_holds_the_card_only_while_he_may_be_reading(self):
+        # silent since before the question: he may still have been watching the seat work
+        self.clients = [(SEAT, int(NOW) - 6000), ("other-seat", int(NOW) + 30)]
+        for elapsed in (0, notify.CARD_WAIT, notify.READING - 1):
             self.tick(elapsed)
+        self.assertEqual(self.card()["present"], True)
+        self.tick(notify.READING)
+        self.assertEqual(self.card()["present"], False)
+        # a key before the card is out: he is back, and has as long again from there
+        back = notify.READING + 30
+        self.clients = [(SEAT, int(NOW) + back)]
+        for elapsed in (30, notify.READING - 1, notify.READING, notify.READING + 59):
+            self.tick(back + elapsed)
         self.assertEqual(self.posts, [])
-        self.clients = [("other-seat", int(NOW) + 30)]
-        self.tick(3700)
-        self.tick(3700 + notify.CARD_WAIT - 1)
-        self.assertEqual(self.posts, [])
-        self.tick(3700 + notify.CARD_WAIT)
-        self.tick(3700 + 300)
-        self.assertEqual(self.posts, [f"🙋 Needs you · {SEAT}"])
+        for elapsed in (60, 300, 3 * notify.READING):
+            self.tick(back + notify.READING + elapsed)
+            self.assertEqual(self.posts, [f"🙋 Needs you · {SEAT}"])
 
     def test_ak_notify_needs_waits_while_he_is_in_the_seat(self):
         self.clients = [(SEAT, int(NOW) - 600)]
