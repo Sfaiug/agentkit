@@ -2303,7 +2303,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     -- or the first one, when there is no such seat any more -- is highlighted, the page up is
     the one it is on, the screen is written over in place instead of cleared, and `drawn` is
     filled with what a key, a click or the pointer is read against: `order`, the grid's meters,
-    ("usage", number) each, then the seats' names top to bottom, with the checkout of a project
+    ("usage", subscription) each, then the seats' names in order, with the checkout of a project
     naming its feature switches where its heading is; `cursor`, the one highlighted; `spots`,
     the meter, seat or heading on each screen row and the key line's items (`terminal.under`),
     the one under the pointer lit; `seats`, each seat's `(checkout, name)` in screen order
@@ -2475,7 +2475,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                            in ((block, False), (summary, False), (summary, True))
                            if compact or _room(meters, True, compact, OPENS) >= least)
     # the grid's meters are rows the keys reach too, over the seats
-    reach = ([("usage", number) for number in range(1, len(rows) + 1)]
+    reach = ([("usage", subscription(row)) for row in rows]
              if meters and meters is meters_full else [])
     if cursor not in order and cursor not in reach:
         cursor, option = next((name for name in order if isinstance(name, str)),
@@ -2555,7 +2555,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     # the meter the pointer, else the highlight, is on
     usage_spots = meter_spots(layout, rows, grid) if grid else {}
     on = None if terminal.away() else terminal.pointer_spot(usage_spots).what or cursor
-    pointed = on[1] if on in reach else None
+    pointed = metered(on[1], rows) if on in reach else None
     # the options of the seat the owner points at, on its row's last line; none from a pipe, nor
     # where they leave its name fewer than eight cells
     beside_them = layout - sum(seat_options.rooms(layout).values())
@@ -3559,32 +3559,20 @@ def key_harness(whose):
             return harness
 
 
-def followed(meter, was, rows):
-    """`meter`, ("usage", number) of usage rows `was` (usage_rows), on `rows`: its
-    subscription's, wherever it went; None where it went, or where `was` has no such row."""
-    return metered(subscription(was[meter[1] - 1]) if meter[1] <= len(was) else None, rows)
-
-
 def metered(mine, rows):
-    """The meter, ("usage", number), of subscription `mine` (`subscription`) on usage rows
-    `rows`; None where they have none."""
-    return next((("usage", number) for number, row in enumerate(rows, 1)
-                 if subscription(row) == mine), None)
+    """The number, from 1, of subscription `mine` on usage rows `rows`, or None."""
+    return next((number for number, row in enumerate(rows, 1) if subscription(row) == mine), None)
 
 
-def restored(handed, meter, cfg):
+def restored(handed):
     """The highlight `loop`'s restart hands new code: in JSON, as a seat may be named anything,
-    a meter as its subscription, so it is that one's on `cfg` -- another process may change
-    config.toml before new code reads it -- or None.  Code from before handed a bare name, a
-    seat's, and a meter as its number, `meter`."""
-    if meter:
-        return "usage", int(meter)
+    a meter as its subscription.  Code from before handed a bare name, a seat's."""
     try:
         cursor = json.loads(handed)
     except ValueError:
         cursor = handed
     if isinstance(cursor, list):
-        return metered(tuple(cursor), usage_rows(cfg))
+        return "usage", tuple(cursor)
     cursor = cursor if isinstance(cursor, str) else handed    # a bare `123`, read as a number
     return Path(cursor) if cursor.startswith("/") else cursor
 
@@ -3888,12 +3876,11 @@ def _writes(text):
 
 def meter_spots(width, rows, first):
     """Each meter on the grid `usage_lines` draws from line `first`, on ak and `c` alike.
-    Its whole cell is a row of its own (`terminal.under`), numbered for the keys and
-    identified by subscription for a click across draws."""
+    Its whole cell is a row of its own (`terminal.under`), its subscription's on every draw."""
     columns, spots = usage_columns(width), {}
     for index, row in enumerate(rows):
         line, column = divmod(index, columns)
-        meter = ("usage", index + 1)
+        meter = ("usage", subscription(row))
         spots.setdefault(first + line, (None, []))[1].append(
             (*usage_cell(width, column), meter, meter, subscription(row)))
     return spots
@@ -5244,14 +5231,15 @@ def _offered(harness, *screen, provider=None, cfg=None, keep=(), extras=None, se
             for model in _newest_models(listed, provider=provider, keep=keep, extras=extras)]
 
 
-def config_meters(cfg, at=None, rows=None, moves=None):
+def config_meters(cfg, at=None, moves=None):
     """The lines over the `c` screen's page, on every page, and where its meters are on them
-    (meter_spots): each subscription's meter as the main screen draws it (`usage_lines`, of
-    `rows` where read already), and under them a line that, while `at`, from 1, has the
+    (meter_spots): each subscription's meter as the main screen draws it (`usage_lines`),
+    and under them a line that, while a meter is `at`, the row with the
     highlight, says what its cell has no room for (`usage_detail`), its meter lit as the pointer
     lights it there; none without a grid.  Each meter is one of `moves` where given, gliding to
     a new reading (`meter_moves`), the lines counted back from the page's first (matrix_key)."""
-    rows, width = usage_rows(cfg) if rows is None else rows, terminal.layout_width()
+    rows, width = usage_rows(cfg), terminal.layout_width()
+    at = metered(at[1], rows) if at and at[0] == "usage" else None
     # one reading of the wall clock, so the meters at rest and each frame are of these cells
     now = time.time()
     ending, cells = login_notes(rows, now), usage_cells(cfg, now, rows)
@@ -5521,7 +5509,6 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
     held = {}         # what it holds of them till it closes (held_over)
     here, column, top, clock = None, 0, 0, motion.Clock(page=True)
     refused = {}      # what the last `a` said (apply_defaults), fitted under the rows each draw
-    subs = []         # the subscriptions the meters were last drawn from
     while True:
         if not born and terminal.follow(ask=True):   # its terminal's new shades, as the ak screen
             clock.forget()
@@ -5531,13 +5518,9 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
             cfg = holding(_held[0])
         if not born and selected is not None:
             marks_read(cfg, session, selected)
-        drawn, subs = subs, usage_rows(cfg)
-        if here and here[0] == "usage":
-            here = followed(here, drawn, subs)
         # the meter the highlight or the pointer is on, lit as the main screen lights one
-        lit = here[1] if here and here[0] == "usage" and not terminal.away() else None
         moves = []
-        over, meters = config_meters(cfg, lit, subs, moves)
+        over, meters = config_meters(cfg, None if terminal.away() else here, moves)
         names = config_models(cfg)
         models = [*(("model", name) for name in names),
                   *(("row", row) for row in under)]
@@ -6385,11 +6368,11 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None):
 
 # The owner chose this layout on 26 Oct 2026, so the details stay calm until pointed at.
 @terminal.clicks_its_own
-def config_subscriptions(cfg, keyboard, number=None):
+def config_subscriptions(cfg, keyboard, whose=None):
     """`Subscriptions` on `c`: each subscription under its company (company_name), named bold as
     `c` names a harness and cut to the page when wider, as the main screen draws it (usage_lines),
     then `+ add a subscription`
-    (config_add_provider), opened on the row of subscription `number`, from 1 in `cfg`'s
+    (config_add_provider), opened on the row of subscription `whose`, wherever that is in
     usage_rows order, as Enter or a click on its meter opens it, on the ak screen, `c` and a
     new seat's models alike, else on the first.  The row the keys or the pointer are on
     says its resets in hand beside its meter where there is room, and opens a dim line of its
@@ -6413,8 +6396,6 @@ def config_subscriptions(cfg, keyboard, number=None):
     and closes the page; what was held before is held again after.  What to say under the
     screen back: CHANGED, or ""."""
     global _held
-    # found by company and account, so a subscription added meanwhile moves it to no other's row
-    whose = number and subscription(usage_rows(cfg)[number - 1])
     outer, _held = _held, (cfg, NOT_READ)
     try:
         with _HubWake() as hub:
@@ -6428,14 +6409,14 @@ def config_subscriptions(cfg, keyboard, number=None):
 def _subscriptions(cfg, keyboard, whose, hub=None):
     """config_subscriptions' page over `cfg`, read until Esc."""
     hub = hub or _HubWake()           # none handed: one never subscribed, no word wakes it
-    here = ("sub", next((number for number, sub in enumerate(usage_rows(cfg), 1)
-                         if subscription(sub) == whose), 1))
+    here = ("sub", metered(whose, usage_rows(cfg)) or 1)
     opened, on, top, said, seen = None, None, 0, "", None
     clock = motion.Clock(page=True)
     while True:
         was, cfg = cfg, _reread(cfg)
         if cfg is not was and here[0] == "sub":     # read again: the highlight stays on its login
-            here = ("sub", (followed(here, usage_rows(was), usage_rows(cfg)) or here)[1])
+            mine = dict(enumerate(map(subscription, usage_rows(was)), 1)).get(here[1])
+            here = ("sub", metered(mine, usage_rows(cfg)) or here[1])
         subs, width = usage_rows(cfg), terminal.layout_width()
         ids = [*(("sub", number) for number in range(1, len(subs) + 1)), ("row", "add")]
         here = here if here in ids else ids[-1]      # its row removed: onto the last
@@ -9045,7 +9026,7 @@ def pressed(key, drawn, found):
 
     Enter is the highlighted seat's number, and a click on any line of a seat is that seat's;
     on a project's heading either is that project's checkout, whose switches it opens, and on a
-    meter that meter, ("usage", number).
+    meter that meter, ("usage", subscription).
     A click on one of the row's options, or Space or Enter while it is lit, is that option.
     A click on the key line is the key of the item under it, `⏎ open` being Enter; Esc, a click
     on `esc leave` and a keyboard that is gone are ESC, which leaves; a character is itself;
@@ -9148,8 +9129,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
     """
     own = config.current_session(allow_unreadable=True) if overlay else None
     restarted = "AK_MENU_CURSOR" in os.environ    # by the exec below: the same screen, on new code
-    cursor = restored(os.environ.pop("AK_MENU_CURSOR", ""), os.environ.pop("AK_MENU_METER", ""),
-                      cfg) or own
+    cursor = restored(os.environ.pop("AK_MENU_CURSOR", "")) or own
     page, ahead, look, updating, updated = 0, None, False, None, False
     pointing = False                      # the highlight is where the owner points (`draw`)
     option = None                         # the lit row's option it is on, None the row itself
@@ -9172,9 +9152,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
         stood = []                        # the seats in screen order, as drawn last
         while True:
             live.configure()              # what `c` here saved, drawn at once
-            was, cfg = cfg, live.cfg
-            if isinstance(cursor, tuple):
-                cursor = followed(cursor, usage_rows(was), usage_rows(cfg))
+            cfg = live.cfg
             if back:
                 if newborn is None and not dry_run:
                     left = orch.left_seat()
@@ -9212,8 +9190,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                 live.close()
                 keyboard.give(held=True)
                 sys.stdout.flush()
-                here = (subscription(usage_rows(cfg)[cursor[1] - 1]) if isinstance(cursor, tuple)
-                        else cursor)      # as `restored` reads it
+                here = cursor[1] if isinstance(cursor, tuple) else cursor     # `restored` reads it
                 os.execve(sys.executable, [sys.executable, *sys.argv], {
                     **os.environ, **handing, "AK_MENU_CURSOR": json.dumps(here or "", default=str)})
             found, groups = last          # after any notice: what changed under it is drawn as is
@@ -9406,10 +9383,8 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     show_features(key, dry_run)    # read with the keys, on the screen the menu has
                     continue
                 if isinstance(key, tuple):
-                    if shown is not drawn:    # the digit wait read it on the previous config
-                        key = followed(key, usage_rows(was), usage_rows(cfg))
-                        if key is None:
-                            continue
+                    if metered(key[1], usage_rows(cfg)) is None:
+                        continue              # its login went while a digit waited
                     cursor = key              # the meter, highlighted again back from it
                     # a save it refused, in a notice: this screen has no line under it for one
                     note = config_subscriptions(cfg, keyboard, key[1])
