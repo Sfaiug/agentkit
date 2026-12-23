@@ -37,7 +37,7 @@ class NarrowHeaderKeepsWhereYouAre(unittest.TestCase):
         term.keys("c")
         term.wait(lambda screen: "  a apply to current sessions   esc back" in lines(screen))
         term.keys("a")
-        self.assertRegex(lines(term.wait("⏎ apply to 1"))[0], r"^agentkit · config +\d\d:\d\d$")
+        self.assertRegex(lines(term.wait("Already up to date"))[0], r"^agentkit · config +\d\d:\d\d$")
         term.keys("Escape", "Escape", "Down", "Down", "Down", "Down", "Enter")
         term.wait("+ add a subscription")
         term.keys("Down", "Down", "Enter")

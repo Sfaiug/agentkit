@@ -87,11 +87,11 @@ class Seats(unittest.TestCase):
         stack.enter_context(patch.object(watch, "time", clock))
 
     def tmux(self, *args, **_kw):
-        if args[0] == "list-buffers":
-            return 0, ""        # no text ak's editor keeps
+        if args[0] == "list-buffers" or args[-1] == orch.PANE_OPTION:
+            return 0, ""        # no text ak's editor keeps, nor a pane a launch marked its own
         target = args[args.index("-t") + 1]
         self.assertIn(target, (f"={self.seat['name']}:", PANE))
-        if args[0] == "display-message" and args[-1] == "#{pane_id}\t#{pane_pid}":
+        if args[0] == "display-message" and args[-1] in ("#{pane_id}", "#{pane_id}\t#{pane_pid}"):
             return 0, PANE      # naming no process: a mark is the line and the seat's birth
         if args[0] == "display-message" and args[-1].startswith("#{pane_tty}"):
             return 1, "no tty in this screen fixture"

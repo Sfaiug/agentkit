@@ -142,7 +142,7 @@ from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 
 from . import command_help, config, gitcall, handback, history, ledger, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
-from . import apply_panel, carried, done_check, effort_row, live_sync, logins, look, machines, money, open_runs, parsed
+from . import apply_panel, carried, current_roles, done_check, effort_row, live_sync, logins, look, machines, money, open_runs, parsed
 from . import popup_swap, pty_relay, record, releases, role_choices, seat_options, session_rosters, size_table, standby, takers, warm
 from .harness import load as harness_plugin
 
@@ -3821,7 +3821,9 @@ def usage_lines(cfg, width, lit=None, rows=None, ending=None, columns=None, cell
     for start in range(0, len(found), columns):
         cells = []
         for number, (_, label, left, said) in enumerate(found[start:start + columns], start + 1):
-            warn = ending[number - 1][0]
+            ends, _, plan = ending[number - 1]
+            warn = ends or (plan and number <= len(rows) and money.plan_before(
+                cfg, rows[number - 1][0], rows[number - 1][3], plan, rows[number - 1][2]))
             shown = terminal.cut(terminal.plain(label), label_room)
             text = shown + " " * (label_room - terminal.cells(shown) + 2)
             if not barred(left, said):  # no meter: `empty until`, or why there is none, or credits
@@ -3862,6 +3864,13 @@ def ending_note(email, when):
     """What a screen says of a login ending `when` (login_notes), naming `email` where given:
     `login owner@acme.test ends Mon 26 Oct 04:47 (in 2 days)`."""
     return " ".join(filter(None, ("login", email, when)))
+
+
+def price_note(cfg, provider, before, plan):
+    """Note for a login whose plan changed from `before` to `plan` with no price in currency."""
+    return (f"needs you: plan changed from {terminal.plain(plan_name(cfg, provider, before))} "
+            f"to {terminal.plain(plan_name(cfg, provider, plan))}, "
+            f"no price in {CURRENCY_NAMES[money.currency(cfg)]}")
 
 
 def _writes(text):
@@ -3921,22 +3930,27 @@ def usage_detail(cfg, number, width=None, now=None, rows=None, ending=None):
     rows = usage_rows(cfg) if rows is None else rows
     if not 0 < number <= len(rows):
         return ""
-    name, label, prov, _ = rows[number - 1]
+    name, label, prov, account = rows[number - 1]
     hand = in_hand(prov)
-    when, email, _ = (login_notes(rows[number - 1:number], now) if ending is None
-                      else ending[number - 1:number])[0]
+    when, email, plan = (login_notes(rows[number - 1:number], now) if ending is None
+                         else ending[number - 1:number])[0]
     # this line is written as kept, and what the screen's stream cannot write would end the menu
     email = email if email and _writes(email) else None
     login = when and ending_note(email, when)
+    before = money.plan_before(cfg, name, account, plan, prov)
+    priced = before and price_note(cfg, name, before, plan)
+    priced = priced if priced and _writes(priced) else None
     # each note styled as it is made: an email is any text, so no note is known by its words
-    told = ([(-2, terminal.styled(login, "amber")), (-2, _note_styled("click to log in again"))]
-            if login else [(-2, terminal.styled(email, "dim"))] if email else [])
+    told = (([(-2, terminal.styled(login, "amber")), (-2, _note_styled("click to log in again"))]
+             + ([(-2, terminal.styled(priced, "amber"))] if priced else [])) if login
+            else [(-2, terminal.styled(priced, "amber")), (-2, _note_styled("click to enter it"))]
+            if priced else [(-2, terminal.styled(email, "dim"))] if email else [])
     notes = [*told, *((worth, terminal.styled(part, "info") if part == hand else
                        _note_styled(part)) for worth, part in limit_notes(cfg, name, prov, now))]
     room = 10 ** 6 if width is None else width - 4
     # a login ending is kept before the label, which the lit cell above already shows; a label
     # too long for the line gives way, as in its cell
-    held = terminal.cells(login or "")
+    held = terminal.cells(login or priced or "")
     label = terminal.cut(label, room - (held if held <= room else 0))
     room -= terminal.cells(label)
     return label + "  " + terminal.styled(" · ", "dim").join(fitting(notes, room))
@@ -4054,6 +4068,7 @@ LIMIT_NAMES = {"review_rounds": ("Review rounds", "review", "rounds", range(0, 6
 # Its line opens lit on `log in again`, where offered, and on nothing else: `spend a reset`
 # spends at once (config_spend_reset), so Enter lands on it only after a move or a click there.
 SUBSCRIPTION_ACTS = {"login": ("→ log in again", "log in again"),
+                     "price": ("→ enter its price", "enter its price"),
                      "spend": ("→ spend a {}reset", "spend a {}reset"),
                      "remove": ("− remove", "- remove")}
 
@@ -4094,7 +4109,6 @@ CONFIG_ORDER = (0, 3, 1, 4, 2, 5)
 APPLY_KEY = "a apply to current sessions"     # new seats' `c` alone: a seat's marks are its own
 CONTINUE_KEY = "w {} continue with"     # `c`'s on a model, not the born row's: `▒`'s legend
 ROLE_MARKS = ("●○■□▒—", "*.x.%-")     # `c`'s (orch.role_texts), then without UTF-8; last is barred
-APPLY_ASK = "Apply these models and efforts to {}?"
 # Whom `c`'s marks are for, over a seat, when they are no seat's: [defaults], what the next `n`
 # starts from.  A window of its own edits nothing but these, so names no one.
 NEW_SEATS = "new seats"
@@ -5577,9 +5591,10 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
         try:
             if act == "a" and fresh:
                 clock.forget()            # what moved ends as the sessions open
+                role = (list(config.ROLE_EFFORTS)[column % 3],) if here[0] == "model" else ()
                 # once Enter applies, `c` as this draw left it, its note where a card goes, and
                 # no key line: none is read while the count runs, as on a wait (waited)
-                refused = apply_defaults(cfg, grid, lambda: around(note_lines(told), ""), clock)
+                refused = apply_defaults(cfg, grid, lambda: around(note_lines(told), ""), clock, role)
                 continue
             if act == "enter" and opens(here):
                 clock.forget()            # another screen: the matrix back from it replays nothing
@@ -6297,14 +6312,15 @@ def config_spend_reset(cfg, picked, kind, on_spent):
                                     in_hand(prov))))
 
 
-def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None):
+def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None, price=None):
     """What subscription `row`, one of usage_rows', offers, keyed by (action, harness or reset kind).
     Each returns what to say under the screen or "". Offer `log in again` while its own login
     needs a security key (`key`, the waiting harness), ends soon or has ended (`ends`, login_notes'
     as drawn), where it can sign in afresh (config.signs_in_again), `spend a reset` while it
     holds one that a model of it can use (config_spend_reset, telling `on_spent`) -- where its
     reading names kinds, `spend a Fable reset` for each it can spend
-    now, in its order -- and `remove` (config_remove_provider).  A login whose harness's
+    now, in its order -- and `remove` (config_remove_provider), plus `enter its price` when `price`
+    gives `(plan, enter)`.  A login whose harness's
     `auth seat` refuses it reads as ended (`logins.ending`), so it is offered here through
     `ends` whether or not an end was recorded."""
     name, label, prov, account = row
@@ -6314,6 +6330,8 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None):
     acts = {}
     if harness and config.signs_in_again(harness, account):
         acts["login", key] = lambda: sign_in(cfg, keyboard, picked, key=key)
+    if price is not None:
+        acts["price", price[0]] = price[1]
     if in_hand(prov) and usage.uses_resets(cfg, name):
         kinds = prov.get("reset_kinds")
         spends = [item["kind"] for item in kinds if item.get("usable")] if kinds else [None]
@@ -6380,8 +6398,10 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         # a subscription's line, whichever row it is on now, opens lit as SUBSCRIPTION_ACTS says
         whose = subscription(subs[here[1] - 1]) if here[0] == "sub" else None
         key = key_harness(whose) if whose else None
-        if whose != opened or (key and on is None) or (on and on[0] == "login"):
-            opened, on = whose, ("login", key)
+        if here[0] != "sub":
+            opened, on = None, None
+        elif (key and on is None) or (on and on[0] == "login"):
+            on = ("login", key)
         at = None if terminal.away() else here
         lit = at[1] if at and at[0] == "sub" else None
         # one reading of the wall clock, so the lines at rest and each frame are of these cells
@@ -6430,19 +6450,38 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 moves.append((len(body), ("opened",), lit, motion.fading(shown)))
                 body.append(shown)
             # its acts, email and plan from the one read of the logins its meter was drawn by
-            ends, email, plan = ending[number - 1]
+            ends, email, raw_plan = ending[number - 1]
+            was_plan = money.plan_before(cfg, name, sub[3], raw_plan, prov)
 
             def on_spent(login=subscription(sub)):
                 clock.touch(("spent", login))
                 if (was := (seen or {}).get(("usage", login))) is not None:
                     clock.seen = {("usage", login): (was[0], None, None)}
-            acts = subscription_acts(cfg, keyboard, sub, ends, on_spent, key=key)
+
+            def enter_price(provider=name, plan=raw_plan, row_here=here):
+                _, _, write = setting(cfg, "money", "money", money.currency)
+                keys = terminal.keys("esc back", enter="save", move=False)
+
+                def draw(lines):
+                    end = 1 + max((ln for ln, (r, _) in places.items() if r == row_here), default=-1)
+                    shown = [*body[:end], *lines, *body[end:]]
+                    first, room = matrix_page(shown, {end: ("lines", [])}, "lines", top, (), keys)
+                    terminal.frame("config · subscriptions", shown[first:first + room], keys)
+                    return 3 + end - first
+                return price_field(cfg, provider, plan, write, draw)
+
+            acts = subscription_acts(cfg, keyboard, sub, ends, on_spent, key=key,
+                                     price=(raw_plan, enter_price) if was_plan else None)
             choices = list(acts)
+            if whose != opened:
+                opened = whose
+                on = next((c for c in (("login", key), ("price", raw_plan)) if c in acts), None)
             on = on if on in acts else None
-            plan = plan_name(cfg, name, plan)
-            kind = "amber" if ends else "dim"
+            plan = plan_name(cfg, name, raw_plan)
             told = [(key and "physical security key required", "amber"),
-                    (ending_note(email, ends) if ends else email, kind), (plan, kind),
+                    (ending_note(email, ends) if ends else email, "amber" if ends else "dim"),
+                    (price_note(cfg, name, was_plan, raw_plan) if was_plan else plan,
+                     "amber" if ends or was_plan else "dim"),
                     (not beside and held, "info")]
             for shown, spans in opened_line(told, choices, on, width - 4):
                 targets = [(first, last, index, here, (whose, choices[index]))
@@ -7365,6 +7404,43 @@ def config_money(cfg):
     config_page("money", page)
 
 
+def price_field(cfg, provider, plan, write, draw):
+    """Open the shared `Money`/`Subscriptions` price field for `(provider, plan)` in `cfg`'s
+    currency, writing `[money.paid.<currency>.<provider>]` via `write` (`New()` on change)."""
+    code = money.currency(cfg)
+    typed = terminal.field("    ", "a month · empty: the list price",
+                           around=lambda line: draw([line]), tabs=True)
+    if typed is None or terminal.is_esc(typed):
+        return ""
+    value = money.parse(typed) if typed else None
+    if typed and value is None:
+        return "a price is a number like 180 or 180.50"
+    held = cfg.get("money", {}).get("paid") if isinstance(cfg.get("money"), dict) else None
+    if value is None:
+        if money.typed(cfg, provider, plan, code) is None:
+            return ""
+        updated = copy.deepcopy(held)
+        del updated[code][provider][plan]
+        if not updated[code][provider]:
+            del updated[code][provider]
+        if not updated[code]:
+            del updated[code]
+        return write("paid", updated or None) or New()
+    if held is not None and not isinstance(held, dict):
+        return "money: [money.paid] must be a table"
+    updated = copy.deepcopy(held) if isinstance(held, dict) else {}
+    table = updated
+    for depth, key in enumerate((code, provider)):
+        if key in table and not isinstance(table[key], dict):
+            where = ".".join(("money", "paid", *(code, provider)[:depth + 1]))
+            return f"money: [{where}] must be a table"
+        table = table.setdefault(key, {})
+    if isinstance(table.get(plan), dict):
+        return f"money: [money.paid.{code}.{provider}] {plan} is a table"
+    was, table[plan] = table.get(plan), value
+    return write("paid", updated) or ("" if _same_value(was, value) else New())
+
+
 def plan_rows(cfg, counts, counted, write):
     """One row per `(provider, plan)` in `counts`, named as `config · subscriptions` names the
     provider and plan (company_name, plan_name), or the provider alone, `plan not read yet`, where
@@ -7377,42 +7453,6 @@ def plan_rows(cfg, counts, counted, write):
     logins of a row with no price `not counted`, so a row with zero logins counts in neither.
     None where `counts` is empty."""
     code, rows, total, missed = money.currency(cfg), [], 0, 0
-
-    def take(provider, plan):
-        def field(draw):
-            typed = terminal.field("    ", "a month · empty: the list price",
-                                   around=lambda line: draw([line]), tabs=True)
-            if typed is None or terminal.is_esc(typed):
-                return ""
-            value = money.parse(typed) if typed else None
-            if typed and value is None:
-                return "a price is a number like 180 or 180.50"
-            held = cfg.get("money", {}).get("paid") if isinstance(cfg.get("money"), dict) else None
-            if value is None:
-                if money.typed(cfg, provider, plan, code) is None:
-                    return ""
-                updated = copy.deepcopy(held)
-                del updated[code][provider][plan]
-                if not updated[code][provider]:
-                    del updated[code][provider]
-                if not updated[code]:
-                    del updated[code]
-                return write("paid", updated or None) or New()
-            if held is not None and not isinstance(held, dict):
-                return "money: [money.paid] must be a table"
-            updated = copy.deepcopy(held) if isinstance(held, dict) else {}
-            table = updated
-            for depth, key in enumerate((code, provider)):
-                if key in table and not isinstance(table[key], dict):
-                    where = ".".join(("money", "paid", *(code, provider)[:depth + 1]))
-                    return f"money: [{where}] must be a table"
-                table = table.setdefault(key, {})
-            if isinstance(table.get(plan), dict):
-                return f"money: [money.paid.{code}.{provider}] {plan} is a table"
-            was, table[plan] = table.get(plan), value
-            return write("paid", updated) or ("" if _same_value(was, value) else New())
-        return field
-
     for (provider, on), count in counts.items():
         yours = None if on is None else money.typed(cfg, provider, on, code)
         price = (None if on is None
@@ -7433,7 +7473,8 @@ def plan_rows(cfg, counts, counted, write):
                                                else f" · {plan_name(cfg, provider, on)}")
         # the row is its provider's and plan's, whatever config.toml read again names them (who)
         rows.append(((named, (provider, on)), " · ".join(parts),
-                     None if on is None else take(provider, on)))
+                     None if on is None else lambda draw, p=provider, on=on: price_field(
+                         cfg, p, on, write, draw)))
     if rows:
         rows.append(("In all", f"{usage.amount(code, total)} a month" + (
             f" · {missed} login{'s' if missed > 1 else ''} not counted" if missed else ""), None))
@@ -8111,32 +8152,13 @@ def defaults_saved(cfg, selected, changed, before):
 
 
 @terminal.clicks_its_own
-def apply_defaults(cfg, grid, back, clock=None):
-    """`a` on a fresh window's `c`: Choose sessions opens under the models, `grid(cfg)` giving the
-    meters, the models' lines and their moves (config_matrix) to read alone, so no press here
-    reaches a default.  Space or a click on it folds and opens its list, Esc folds an open one,
-    its ticks kept, and Esc on a folded one leaves.
-
-    Every listed seat with a record but the weekly audit's takes
-    [defaults]'s executors and reviewers, what new seats continue with in place of its own
-    (config.new_session), and the entries' efforts for the models it then runs,
-    if ticked when Enter answers the question under the rows, which names each
-    ticked seat that restarts.  One not running [defaults]'s orchestrator
-    at its entry's effort then moves to it at that effort (orch.switch_orchestrator), the only
-    way a seat's orchestrator effort changes, so a move refused or failed leaves its record on
-    the one its harness runs, its other changes kept.  Listed: it has a row on the main
-    screen, gone from tmux too, as each draw of the page and then Enter read it: one renamed
-    meanwhile is the same seat, one made anew under its name another.  Each one's bar names
-    what it took at once (handback.redress_seat).  Before each is
-    changed, `back()` having drawn `c` again, its header counts it and the rule fills by those
-    done (terminal.counting), and once the count has gone through the last session, `clock`
-    sweeps the header's rule once (motion.Clock.sweep).  config.toml is not written.  What to
-    say under the rows (said_once): {each reason a seat was refused for: the seats it held}, in
-    the order the seats are listed, a reason no seat holds said alone."""
+def apply_defaults(cfg, grid, back, clock=None, roles=()):
+    """`a` on new seats' `c`: apply ticked roles (`roles` first) of ticked sessions via `current_roles.batch`."""
     from . import audit, watch     # both import this module
 
     listed, closed, labels = None, {}, None
     selection = apply_panel.SessionSelection()
+    included = set(roles)
 
     def read_live(enter=False):
         """Read records after the listing to follow a seat renamed between the two."""
@@ -8172,67 +8194,52 @@ def apply_defaults(cfg, grid, back, clock=None):
         return {name: {k: v for k, v in records[name].items() if k != "seen"}
                 for name in names if name in records and not closed.get(name)}, records
 
-    def applied():
-        """What [defaults] gives ticked seats: the orchestrator destination, roles and efforts."""
-        defaults = cfg["defaults"]
-        lead = defaults["orchestrator"]
-        effort = config.efforts_of(cfg["models"][lead])["effort"]
-        runs = [lead, *defaults["workers"], *defaults.get("reviewers", defaults["workers"])]
-        taken = {model: config.efforts_of(cfg["models"][model]) for model in runs}
-        destination = (lead, *config.worker_model(cfg, lead), effort)
-        roles = (list(defaults["workers"]),
-                 list(defaults["reviewers"]) if "reviewers" in defaults else None,
-                 copy.deepcopy(defaults.get("continue_with")))
-        return defaults, destination, taken, roles
-
-    def sessions(names):
-        return f"{len(names)} session{'s' * (len(names) != 1)}"
-
     destinations = {}
-    previous, question, moves = None, None, {}
+    previous, question, work = None, None, {}
 
     def ask(enter):
-        nonlocal previous, question, moves
+        nonlocal previous, question, work
         ticked = selection.selected(read_live(enter=True)[0] if enter else None)
         # switch_lines asks tmux about every moving seat.  Enter always checks again.
-        if not enter and previous == (cfg, ticked):
+        if not enter and previous == (cfg, ticked, frozenset(included)):
             return question
-        previous = cfg, ticked
-        if not ticked:
-            question = None
+        previous = cfg, ticked, frozenset(included)
+        draft, checked_records = cfg["defaults"], dict(ticked)
+        proposed, refused = current_roles.batch(cfg, checked_records, checked_records, draft, draft, included)
+        if not proposed:
+            question, work = None, {}
             return None
-        _, destination, taken, roles = applied()
-        lead, harness, model, effort = destination
-
-        def plan(name, record):
+        def why(n):
             try:
-                efforts = config.session_efforts(name, record)
+                config._as_read(cfg, n, copy.deepcopy(checked_records[n]))
             except config.Error as exc:
-                return str(exc)     # refused as confirmed: no move was asked for
-            return (record.get("orchestrator") != lead
-                    or config.at_efforts(cfg, {"efforts": efforts})["models"][lead]["effort"] != effort)
-
-        moves = {name: plan(name, record) for name, record in ticked}
-        restarts = [name for name, moving in moves.items()
-                    if moving is True and not orch.switch_lines(cfg, name, lead, effort)]
-        means = "No session restarts."
+                return str(exc)
+            return f"{config.session_path(n)}: orchestrator must be a model name"
+        work = {n: proposed[n] if n in proposed else why(n) for n in checked_records if n in proposed or n in refused}
+        pool = role_choices.marked(cfg, draft, "orchestrator") if "orchestrator" in included else {}
+        moving = [n for n, c in proposed.items() if c.switch_orchestrator]
+        restarts = [n for n in moving if any(not orch.switch_lines(cfg, n, m, e) for m, es in pool.items() for e in es)]
+        means = ""
         if restarts:
-            label = labels[lead]
-            shown = session_rosters._display(label)
-            # A live redraw can reuse a label even after the old snapshot leaves the config.
-            seen = destinations.setdefault(shown, set())
-            seen.add((lead, harness, model))
-            if len(seen) > 1 or [*map(session_rosters._display, labels.values())].count(shown) > 1:
-                label += f" [{lead}, {harness}, {model or config.DEFAULT_MODEL}]"
+            parts = []
+            for lead, efforts in pool.items():
+                harness, model = config.worker_model(cfg, lead)
+                label = labels[lead]
+                shown = session_rosters._display(label)
+                # A live redraw can reuse a label even after the old snapshot leaves the config.
+                seen = destinations.setdefault(shown, set())
+                seen.add((lead, harness, model))
+                if len(seen) > 1 or [*map(session_rosters._display, labels.values())].count(shown) > 1:
+                    label += f" [{lead}, {harness}, {model or config.DEFAULT_MODEL}]"
+                parts.extend(f"{label} at {effort}" for effort in efforts)
             means = (f"{', '.join(restarts)} restart{'s' * (len(restarts) == 1)} on "
-                     f"{label} at {effort}.")
-        # Compare what Apply will write even when no seat restarts, and the effort by itself
-        # because a label ending in part of it can make the same sentence.  A name applied may
-        # mean another model since the draw; one to continue with may be offered no more.
-        runs = {name: (cfg["models"].get(name, {}).get("provider"), *config.worker_model(cfg, name))
-                for name in (*taken, *sum((roles[2] or {}).values(), []))}
-        question = (f"apply to {len(ticked)}", APPLY_ASK.format(sessions(ticked)),
-                    means, (destination, roles, taken, runs))
+                     f"{', '.join(parts)}.")
+        runs = {n: (cfg["models"].get(n, {}).get("provider"), *config.worker_model(cfg, n))
+                for n in current_roles.given_models(cfg, checked_records, proposed, pool)}
+        tok = apply_panel.SessionSelection.seat_token
+        question = (f"apply to {len(proposed)}", means, (
+            len(checked_records), [(tok(checked_records[n]), v) for n, v in work.items()],
+            tuple((m, tuple(es)) for m, es in pool.items()) if moving else (), runs))
         return question
 
     here, top, opened, turn = ("all",), 0, True, True
@@ -8242,23 +8249,24 @@ def apply_defaults(cfg, grid, back, clock=None):
             if not seats:
                 return {"no session to apply them to": []}
             here = selection.refresh(seats, records, here=here)
+            asked = ask(False)
+            changed = sum(not isinstance(m, str) for m in work.values())
             panel, hits, targets = apply_panel.render(
-                cfg, None, seats, selection.checked, expanded=opened, labels=labels,
-                at=None if terminal.away() else here)
+                cfg, included, seats, selection.checked, changed, expanded=opened,
+                labels=labels, at=None if terminal.away() else here)
+            width = terminal.layout_width() - 2
+            n = len(terminal.wrap(apply_panel._status(included, len(selection.checked), changed), width))
+            panel, under = panel[:-n], panel[-n:]
             if here not in targets:
                 here = targets[0]
                 continue
-            asked = ask(False)
             space = "mark" if here != ("choose",) else "fold" if opened else "open"
             keys = terminal.keys("esc back", space=space, enter=asked and asked[0])
-            under = []
             if asked:
-                _, prompt, meaning, _ = asked
-                # Escaped only as drawn: the live recheck compares `asked` as it is.
-                meaning = session_rosters._display(terminal.plain(meaning))
-                width = terminal.layout_width() - 2
-                under = ["", *("  " + line for line in terminal.wrap(prompt, width)),
-                         *(terminal.styled("  " + line, "dim") for line in terminal.wrap(meaning, width))]
+                if asked[1]:
+                    # Escaped only as drawn: the live recheck compares `asked` as it is.
+                    meaning = session_rosters._display(terminal.plain(asked[1]))
+                    under.extend(terminal.styled("  " + line, "dim") for line in terminal.wrap(meaning, width))
                 # Never answer a question scrolled off the screen.
                 if page_room(under, keys) < 0:
                     asked = None
@@ -8269,9 +8277,10 @@ def apply_defaults(cfg, grid, back, clock=None):
             over, _, body, places, moves = meters_led((over, {}), [*body, "", *panel], places,
                                                       under, keys, moves)
             if turn:     # a list just opened shows from its heading, whatever the page showed
-                top, turn = len(body) - len(panel), False
+                choose_line = next(ln for ln, (_, cs) in places.items() if any(c[3] == ("choose",) for c in cs))
+                top, turn = choose_line if here == ("choose",) else len(body) - len(panel), False
                 if matrix_page(body, places, here, top, under, keys, over)[0] > top:
-                    here, turn = ("choose",), True     # no room for All under it
+                    here, top = ("choose",), choose_line
                     continue
             act, here, _, top = matrix_key("config", body, places, targets, here, top, "", keys,
                                            timeout=STIR, clock=clock, moves=moves, under=under,
@@ -8288,45 +8297,31 @@ def apply_defaults(cfg, grid, back, clock=None):
                 here = session_rosters.adjacent(places, here, 1 if act == "right" else -1)
             elif act == "space" and here == ("choose",):
                 opened = turn = not opened
+            elif act == "space" and here[0] == "role":
+                included ^= {here[1]}
             elif act == "space":
                 selection.mark(here, targets)
 
-    defaults, (lead, _, _, effort), taken, _ = applied()
+    draft = cfg["defaults"]
     providers = usage.held(cfg)       # what orders a move's logins, as `c` reads them
-
-    def given(name, held):
-        """`held`'s efforts at the entries', its orchestrator's own effort where it stands."""
-        prior = config.session_efforts(name, held)
-        own = held.get("orchestrator")
-        if not isinstance(own, str):
-            own = None      # a hand-edited one that names no model: the move refuses it
-        # its orchestrator's entry too, as before, but for the effort it runs at, which only a
-        # move at another changes
-        efforts = {**prior, **{
-            model: config.efforts_of(cfg["models"][model])
-            for model in (own,) if model in cfg["models"]}, **taken}
-        if own not in cfg["models"]:
-            return efforts
-        at = config.at_efforts(cfg, {"efforts": prior})["models"][own]["effort"]
-        return config.orchestrating_at(cfg["models"], {"efforts": efforts}, own, at)
-
     held = {}
     back()
-    for done, (name, moving) in enumerate(moves.items()):
-        terminal.counting("applying", done, len(moves))
+    for done, (name, moving) in enumerate(work.items()):
+        terminal.counting("applying", done, len(work))
         if isinstance(moving, str):
             note = moving
         else:
             try:
-                config.change_efforts(name, lambda data, seat=name: given(seat, data))
-                # reviewers [defaults] does not name follow the executors there and here alike
-                config.update_session(name, workers=defaults["workers"],
-                                      reviewers=defaults.get("reviewers"),
-                                      continue_with=defaults.get("continue_with"))
+                if moving.roles or moving.continues or moving.drop_back_to:
+                    config.change_session(
+                        name, lambda data, _now: current_roles.changes(
+                            cfg, data, draft, draft, included).with_workers(cfg, data))
             except (config.Error, OSError) as exc:
                 note = str(exc)
             else:
-                note = moving and orch.switch_orchestrator(cfg, name, lead, providers, effort=effort)
+                lead = moving.switch_orchestrator and orch.choose({**cfg, "defaults": draft}, providers)[0]
+                note = lead and orch.switch_orchestrator(
+                    cfg, name, lead, providers, effort=role_choices.draw(cfg, draft, "orchestrator", lead))
                 # after the move, a restart's launch dressing a bar with no roles yet
                 handback.redress_seat(name)
         if note:

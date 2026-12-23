@@ -40,6 +40,7 @@ class NoReplay(Sandbox):
         # no text ak's editor keeps, and no pane named: keys go to the seat's current one
         self.stack.enter_context(patch.object(watch, "_editor_kept", return_value={}))
         self.stack.enter_context(patch.object(watch, "pinned", side_effect=lambda seat: seat))
+        self.stack.enter_context(patch.object(orch, "harness_pane", return_value=None))
         self.stack.enter_context(patch.object(watch, "seat_model",
                                               return_value=("claude", "anthropic")))
         self.stack.enter_context(patch.object(

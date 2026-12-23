@@ -32,6 +32,7 @@ class BootReasks(Sandbox):
         self.pane, self.fail_enter = PROMPT, False
         self.stack.enter_context(patch.object(orch, "sessions", lambda: list(self.live)))
         self.stack.enter_context(patch.object(orch, "tmux_out", side_effect=self.tmux))
+        self.stack.enter_context(patch.object(orch, "harness_pane", return_value=None))
         # what changes once the send has its lock, after every look before it
         held = notify.session_lock
 

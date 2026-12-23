@@ -103,9 +103,9 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
     def wait_rule(self, term, test, why, bound=30):
         return self.wait_coloured(term, lambda s: test(s.splitlines()[1]), why, bound).splitlines()[1]
 
-    def apply_on(self, term):
-        term.keys("a")
-        term.wait("No session restarts.")
+    def apply_on(self, term, move=("Right", "Right")):
+        term.keys(*move, "a")
+        term.wait("1 session will change")
         term.keys("Enter")
         return term.wait(lambda screen: "a apply to current sessions" in key_line(screen))
 
@@ -164,10 +164,10 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
         # Seat now already has the defaults; Apply again sweeps the same light.
         record = json.loads((self.home.path / f".agentkit/state/session-{SEAT}.json").read_text())
         self.assertEqual((record["orchestrator"], record["workers"], record["reviewers"]),
-                         ("fable", ["fable"], ["astra"]))
+                         ("fable", ["opus", "fable"], ["opus"]))
         began = self.now + 1.0
         self.at(began)
-        self.apply_on(term)
+        self.apply_on(term, ("Up", "Up", "Right", "Right"))
         self.at(began + SWEEP / 2)
         again = self.wait_rule(
             term,
@@ -186,11 +186,11 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
         self.at(self.now + SWEEP / 2)
         self.wait_rule(term, lambda r: lit_cells(r, border), "no light before reopening the page")
         began = self.now
-        term.keys("a")
+        term.keys("Right", "Right", "a")
         term.wait("⏎ apply to 1")
         self.assertEqual(lit_cells(self.rule(term), border), {})
         term.keys("Escape", "Escape")
-        term.wait(lambda screen: key_line(screen) == KEYS)
+        term.wait(lambda screen: "a apply to current sessions" in key_line(screen))
         self.assertEqual(lit_cells(self.rule(term), border), {})
         self.at(began + SWEEP / 2)
         self.move_pointer_to(term, "Models")
@@ -200,6 +200,7 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
         for label, env in (("no_color", {"NO_COLOR": "1"}),
                            ("eight_colour", {"TERM": "xterm", "COLORTERM": ""})):
             with self.subTest(motion_off=label):
+                Seat(self.home, SEAT, model="fable", record=CALM, alive=False)
                 self.at(self.now + 10.0)
                 off = self.open_c(env=env)
                 rest = rule_colours(self.rule(off))

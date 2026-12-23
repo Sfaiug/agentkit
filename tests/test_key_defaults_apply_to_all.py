@@ -40,7 +40,7 @@ SEATS = {"acme-other": {"model": "astra", "screen": "codex-prompt-pane.txt",
          "acme-gone": {"model": "fable", "alive": False, "record": CALM}}
 MOVING = ("acme-other", "acme-same")
 RESTARTING = ("acme-other",)     # acme-same's Claude Code takes Fable at xhigh in place
-ROLES = ("orchestrator", "workers", "reviewers", "efforts")
+ROLES = ("orchestrator", "workers", "reviewers", "efforts", "role_choices")
 
 
 def lines(screen):
@@ -74,9 +74,9 @@ class DefaultsApplyToAll(unittest.TestCase):
                               .read_text())) for name in SEATS)}
 
     def applied(self):
-        self.term.keys("a")
+        self.term.keys("a", "Up", "Up", "Space", "Left", "Space")
         self.term.wait(lambda screen: {
-            "  Apply these models and efforts to 4 sessions?",
+            "  4 of 4 sessions will change",
             "  acme-other restarts on Fable 5.1 at xhigh."}
             <= set(lines(screen)))
         self.term.keys("Enter")
@@ -86,23 +86,26 @@ class DefaultsApplyToAll(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, "a seat never restarted on fable")
             time.sleep(0.2)
         self.term.wait(lambda screen: key_line(screen) == KEYS)
-        return self.records()
+        records = self.records()
+        for record in records.values():
+            self.assertIn("medium", (record.get("role_choices") or {}).get("reviewer", {}).get("astra")
+                          or [record["efforts"]["astra"]["review_effort"]])
+        return records
 
     def test_apply_gives_every_seat_gone_too_the_defaults_on_its_bar_at_once(self):
         self.assertIn("build and review: Opus 5.5 xhigh",            # drawn before `a`
                       bar(self.home, self.seats["acme-calm"]))
         for name, record in self.applied().items():
             with self.subTest(seat=name):
-                self.assertEqual((record["orchestrator"], record["workers"], record["reviewers"]),
-                                 ("fable", ["fable"], ["astra"]))
-                self.assertEqual(record["efforts"]["astra"]["review_effort"], "medium")
+                self.assertEqual((record["orchestrator"], "fable" in record["workers"],
+                                  "astra" in record["reviewers"]), ("fable", True, True))
         self.assertEqual(self.config.read_text(), self.given)
         deadline = time.monotonic() + 30    # no look runs on `c`: only `a` redraws the bar
-        while "review: 6 Astra medium" not in bar(self.home, self.seats["acme-calm"]):
+        while "6 Astra medium" not in bar(self.home, self.seats["acme-calm"]):
             self.assertLess(time.monotonic(), deadline, "the bar kept the models it had")
-        for name in MOVING:     # its move dresses its bar anew, which names them too
+        for name, want in (("acme-other", "Fable 5.1 xhigh"), ("acme-same", "6 Astra medium")):
             with self.subTest(seat=name):
-                while "review: 6 Astra medium" not in self.home.tmux(
+                while want not in self.home.tmux(
                         "show-options", "-qv", "-t", f"={name}:", "@ak_why").out:
                     self.assertLess(time.monotonic(), deadline, "the restart left a bare bar")
                     time.sleep(0.2)
@@ -111,8 +114,7 @@ class DefaultsApplyToAll(unittest.TestCase):
         launched = self.fakes["claude"].calls("interactive")
         for name, record in self.applied().items():
             with self.subTest(seat=name):
-                self.assertEqual((record["efforts"]["fable"]["effort"],
-                                  record["efforts"]["astra"]["review_effort"]), ("xhigh", "medium"))
+                self.assertEqual(record["efforts"]["fable"]["effort"], "xhigh")
         deadline = time.monotonic() + 30
         while len(self.fakes["claude"].calls("interactive")) < len(launched) + len(RESTARTING):
             self.assertLess(time.monotonic(), deadline, "a seat's harness never launched again")
