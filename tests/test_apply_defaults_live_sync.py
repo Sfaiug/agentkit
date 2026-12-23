@@ -386,6 +386,19 @@ class ApplyLive(Sandbox):
         drawn, _, taken = self.apply((meanwhile, "enter"), roles=("executor",))
         self.assertEqual((len(drawn), taken), (2, {"alpha", "beta", "gamma"}))
 
+    def test_retry_enter_counts_over_status_without_previous_outcome(self):
+        self.switch.return_value = "Claude is signed out"
+        counted, acts = [], iter(("enter", "enter", "back", "back"))
+        key = lambda _t, _b, _p, _r, here, top, *_a, **_k: (next(acts), here, None, top)
+        frame = lambda _n, body=(), *_a, **_k: counted.append("\n".join(map(terminal.plain, body)))
+        with patch.object(menu, "matrix_key", key), patch.object(terminal, "frame", frame), \
+                redirect_stdout(io.StringIO()):
+            menu.apply_defaults(self.cfg, GRID, roles=("orchestrator",))
+        self.assertEqual(len(counted), 2)
+        self.assertIn("3 of 3 sessions will change", counted[0])
+        self.assertIn("3 of 3 sessions will change", counted[1])
+        self.assertNotIn("signed out", counted[1])
+
 
 if __name__ == "__main__":
     unittest.main()

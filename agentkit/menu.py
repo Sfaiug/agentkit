@@ -8314,7 +8314,7 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
                 labels=labels, at=None if terminal.away() else here)
             width = terminal.layout_width() - 2
             n = len(terminal.wrap(apply_panel._status(included, len(selection.checked), changed), width))
-            panel, under = panel[:-n], panel[-n:]
+            panel, status = panel[:-n], panel[-n:]
             if here not in targets:
                 here = targets[0]
                 continue
@@ -8323,20 +8323,27 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
             over, body, moves = grid(cfg)
             places = {len(body) + 1 + line: place for line, place in hits.items()}
             body = [*body, "", *panel]
-            confirmed = True
+            if asked and asked[1]:
+                # Escaped only as drawn: the live recheck compares `asked` as it is.
+                meaning = session_rosters._display(terminal.plain(asked[1]))
+                status.extend(terminal.styled("  " + line, "dim") for line in terminal.wrap(meaning, width))
+            under, confirmed = status, True
             if outcome is not None:
                 updated, refused, seen_pool, seen_runs, seen_restarts = outcome
                 done = f"{terminal.glyph('done')} {updated} session{'s' * (updated != 1)} updated" if updated else ""
-                text = said_once(done, refused, page_room((), keys, over) - len(body) + 1)
-                under = ["  " + terminal.styled(part, "done" if i == 0 and done and line == done else "dim")
-                         for i, line in enumerate(text.splitlines()) for part in terminal.wrap(line, width)]
+                under = ["  " + terminal.styled(part, "done")
+                         for part in (terminal.wrap(done, width) if done else ())]
+                if refused:
+                    total = page_room((), keys, over) - len(under)
+                    budget = (total - len(body) if total > len(body) else
+                              total - len(panel) if total > len(panel) else
+                              max(1, total - max(LEAST, total // 2)))
+                    text = said_once("", refused, budget + 1)
+                    under.extend("  " + terminal.styled(part, "dim")
+                                 for line in text.splitlines() for part in terminal.wrap(line, width))
                 confirmed = not restarted or (
                     asked[2][2:] == (seen_pool, seen_runs) and restarted <= seen_restarts)
-            elif asked and asked[1]:
-                # Escaped only as drawn: the live recheck compares `asked` as it is.
-                meaning = session_rosters._display(terminal.plain(asked[1]))
-                under.extend(terminal.styled("  " + line, "dim") for line in terminal.wrap(meaning, width))
-            if asked and page_room(under, keys) < 0:
+            if asked and (page_room(under, keys) < 0 or page_room(status, keys) < 0):
                 # Never answer a question scrolled off the screen.
                 asked = None
                 keys = terminal.keys("esc back", space=space, enter=None)
@@ -8361,8 +8368,8 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
                     return {}
                 here, opened = ("choose",), False
             elif act == "enter" and asked and confirmed and ask(True) == asked and terminal.as_drawn():
-                first, room = matrix_page(body, places, here, top, under, keys, over)
-                outcome = (*apply_once([*over, *body[first:first + room], *under],
+                first, room = matrix_page(body, places, here, top, status, keys, over)
+                outcome = (*apply_once([*over, *body[first:first + room], *status],
                                        page_places(places, first, room, len(over))),
                            asked[2][2], asked[2][3], restarted)
             elif act in ("left", "right"):
