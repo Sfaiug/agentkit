@@ -1,0 +1,156 @@
+"""A subscription whose plan changed to one `money.price` cannot price asks for its price beside
+its meter, opens `Subscriptions` lit on `→ enter its price` into `Money`'s shared field, and goes
+quiet on every login of that plan once priced; on drawn screens with invented readings.
+"""
+
+from contextlib import redirect_stdout
+import io
+import json
+import os
+import sys
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+from fixtures.sandbox import Sandbox
+from fixtures.subscriptions import number
+from agentkit import config, history, menu, money, terminal
+
+DAY = 86400
+WEEK = {"name": "weekly", "resets_at": 10000 + 3 * DAY, "window_secs": 604800, "used": 50}
+
+
+class SubscriptionPriceQuestion(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.cfg["providers"] = {"anthropic": {"mode": "subscription",
+                                               "accounts": ["default", "second", "third"]}}
+        self.cfg["money"] = {"currency": "EUR"}
+        config.save(self.cfg)
+        self.write_state({"default": ("pro", None), "second": ("Max 40x", None),
+                          "third": ("Max 40x", None)},
+                         [("default", 9000, "max 5x"), ("second", 8000, "pro"),
+                          ("second", 9000, "max 20x"), ("third", 9000, "pro")])
+        self.addCleanup(time.tzset)
+        for patcher in (patch.object(terminal, "colour_depth", return_value=24),
+                        patch.object(terminal, "width", return_value=120),
+                        patch.dict(os.environ, {"TZ": "UTC", "LANG": "C.UTF-8", "LC_ALL": ""}),
+                        patch.dict(money._BEFORE, clear=True)):
+            self.stack.enter_context(patcher)
+        time.tzset()
+
+    def write_state(self, accounts, readings):
+        (config.STATE / "usage.json").write_text(json.dumps({"fetched_at": 10000, "providers": {
+            "anthropic": {"accounts": {a: {"meters": [WEEK]} for a in accounts}}}}))
+        (config.STATE / "logins.json").write_text(json.dumps({"anthropic": {
+            a: {"email": f"{a}@acme.test", "ends": ends, "plan": plan, "checked_at": 10000}
+            for a, (plan, ends) in accounts.items()}}))
+        history.path().unlink(missing_ok=True)
+        history.keep_readings([("anthropic", a, "weekly", 50.0, 10000 + 3 * DAY, 604800.0,
+                                float(at), "probe", plan, None) for a, at, plan in readings])
+
+    def cell(self, cfg, label):
+        return next(line for line in menu.usage_lines(cfg, 60)
+                    if terminal.plain(line).startswith(label + " "))
+
+    def test_cue_on_drawn_grid_quiet_neighbor_and_cached_across_draws(self):
+        amber = terminal.styled("━" * 5, "amber")
+        self.assertNotIn(amber, self.cell(self.cfg, "Claude I"))
+        self.assertTrue(all(amber in self.cell(self.cfg, n) for n in ("Claude II", "Claude III")))
+        self.assertNotIn("needs you", terminal.plain(
+            menu.usage_detail(self.cfg, number(self.cfg, "Claude I"), 120)))
+        detail_ii = menu.usage_detail(self.cfg, number(self.cfg, "Claude II"), 120)
+        want = "needs you: plan changed from ULTRA to Max 40x, no price in euros"
+        self.assertIn(terminal.styled(want, "amber"), detail_ii)
+        self.assertIn(f"Claude II  {want} · click to enter it", terminal.plain(detail_ii, True))
+        with patch.object(history, "_connect", wraps=history._connect) as connect:
+            for n in range(3):
+                history.keep_readings([("openai", "default", "weekly", 5.0, 1.0, 604800.0,
+                                        9100.0 + n, "probe", "plus", None)])
+                menu.usage_lines(self.cfg, 120)
+                menu.usage_detail(self.cfg, number(self.cfg, "Claude II"), 120)
+            self.assertEqual([c for c in connect.call_args_list if c.kwargs.get("readonly")], [])
+        cells = menu.usage_cells(self.cfg)
+        self.assertTrue(menu.usage_lines(self.cfg, 120, rows=[],
+                                         ending=[(None, None, None)] * len(cells), cells=cells))
+
+    def test_click_opens_act_esc_keeps_cue_and_price_clears_every_login_and_counts(self):
+        draws, frames, real_draw, real_frame = [], [], menu.draw, terminal.frame
+        amber, cell = terminal.styled("━" * 5, "amber"), ("usage", ("anthropic", "second"))
+        click_ii = lambda: next(terminal.Key("click", col=(a + b) // 2, row=r)
+                                for r, (_, ps, *_) in draws[-1]["spots"].items()
+                                for a, b, at, *_ in ps if at == cell)
+        key = lambda name, ch="": (lambda: terminal.Key(name, ch))
+        script = iter([click_ii, key("enter"), *(key("char", c) for c in "99"), key("esc"),
+                       key("enter"), *(key("char", c) for c in "360"), key("enter"),
+                       key("esc"), key("esc")])
+        for target, name, value in ((menu.orch, "listing", []), (menu.orch, "job_notices", []),
+                                    (menu.Live, "probe", False), (sys.stdin, "isatty", True),
+                                    (menu.usage, "collect", {}),
+                                    (terminal, "Keyboard", Mock(**{"take.return_value": True}))):
+            self.stack.enter_context(patch.object(target, name, return_value=value))
+        for target, name in ((menu.Live, "watch"), (terminal, "sense")):
+            self.stack.enter_context(patch.object(target, name))
+        with patch.object(menu, "draw", side_effect=lambda *a, **kw: (
+                draws.append(a[5]) or real_draw(*a, **kw))), \
+                patch.object(terminal, "frame", side_effect=lambda t, b, k, *a, **kw: (
+                    frames.append((t, "\n".join(b), terminal.plain(k)))
+                    or real_frame(t, b, k, *a, **kw))), \
+                patch.object(menu, "moving", side_effect=lambda *_a, **_kw: next(script)()), \
+                patch.object(terminal, "read_key", side_effect=lambda *_a, **_kw: next(script)()), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(menu.loop(self.cfg, dry_run=True), 0)
+
+        sub = [(b, k) for t, b, k in frames if t == "config · subscriptions"]
+        self.assertIn("→ enter its price", terminal.plain(sub[0][0]))
+        self.assertIn("⏎ enter its price", sub[0][1])
+        self.assertIn("a month · empty: the list price", terminal.plain(sub[1][0]))
+        self.assertIn("→ enter its price", terminal.plain(sub[4][0]))   # Esc kept cue and act
+        self.assertNotIn(amber, sub[-1][0])
+        self.assertFalse(any(w in terminal.plain(sub[-1][0])
+                             for w in ("enter its price", "needs you:")))
+        saved = config.load()
+        self.assertEqual(saved["money"]["paid"], {"EUR": {"anthropic": {"Max 40x": 360}}})
+        self.assertNotIn(amber, self.cell(saved, "Claude II") + self.cell(saved, "Claude III"))
+        rows = menu.plan_rows(saved, {("anthropic", "pro"): 1, ("anthropic", "Max 40x"): 2},
+                              {}, lambda *_: "")
+        self.assertEqual(rows[-1][:2], ("In all", "€738 a month"))
+
+    def test_ending_soon_comes_first_and_offers_both_acts(self):
+        self.cfg["providers"]["anthropic"]["accounts"] = ["default", "second"]
+        config.save(self.cfg)
+        self.write_state({"default": ("pro", None), "second": ("Max 40x", 10000 + 2 * DAY)},
+                         [("second", 9000, "pro")])
+        detail = terminal.plain(menu.usage_detail(self.cfg, number(self.cfg, "Claude II")))
+        self.assertLess(detail.index("ends "), detail.index("needs you: plan changed"))
+        frames, real_frame = [], terminal.frame
+        keys = iter(map(terminal.Key, ("down", "right", "enter", "esc", "esc")))
+        with patch.object(terminal, "frame", side_effect=lambda t, b, k, *a, **kw: (
+                frames.append((terminal.plain("\n".join(b)), terminal.plain(k)))
+                or real_frame(t, b, k, *a, **kw))), \
+                patch.object(terminal, "read_key", side_effect=lambda *_a, **_kw: next(keys)), \
+                redirect_stdout(io.StringIO()):
+            menu.config_subscriptions(self.cfg, None)
+        self.assertLess(frames[1][0].index("ends "), frames[1][0].index("needs you: plan changed"))
+        self.assertTrue(all(a in frames[1][0] for a in ("→ log in again", "→ enter its price")))
+        self.assertIn("⏎ log in again", frames[1][1])
+        self.assertIn("⏎ enter its price", frames[2][1])
+        self.assertIn("a month · empty: the list price", frames[3][0])
+
+    def test_never_asked_cases_stay_quiet_and_priced_skips_history(self):
+        self.cfg["providers"]["anthropic"]["accounts"] = ["first", "same", "free", "none"]
+        config.save(self.cfg)
+        self.write_state({"first": ("Max 40x", None), "same": ("Max 40x", None),
+                          "free": ("free", None), "none": (None, None)},
+                         [("other", 9000, "pro"), ("same", 9000, "Max 40x"),
+                          ("same", 8000, None), ("free", 9000, "pro"), ("none", 9000, "pro")])
+        self.assertNotIn(terminal.styled("━" * 5, "amber"), "\n".join(menu.usage_lines(self.cfg, 120)))
+        for idx in range(1, 5):
+            self.assertNotIn("needs you", terminal.plain(menu.usage_detail(self.cfg, idx, 120)))
+        with patch.object(history, "_connect", side_effect=AssertionError("history queried")):
+            self.assertIsNone(money.plan_before(self.cfg, "anthropic", "free"))
+            self.assertIsNone(money.plan_before(self.cfg, "anthropic", "none"))
+
+
+if __name__ == "__main__":
+    unittest.main()
