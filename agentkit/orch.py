@@ -2838,8 +2838,8 @@ def reopen(cfg, name, **kw):
     it (`watch.revive`).  A seat the owner closed or stopped ended on purpose: told nothing.
     """
     from . import watch   # here, not at the top: it imports this module
-    ended = watch.seat_stopped_at(name) or watch.seat_closed_by_owner(name)
-    at, line = time.time(), None if ended else watch.cut_off(cfg, name)[1]
+    at = time.time()
+    line = None if watch.seat_ended_by_owner(name) else watch.cut_off(cfg, name)[1]
     watch.asking_again(name, line)
     back = resume(cfg, name, hand_over=False, line=line, **kw)
     if line and back == "resumed":
@@ -5740,8 +5740,9 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     old harness's per-seat evidence goes with it. This is a new conversation under a saved
     name, so the watch state is reset the way a created seat's is, and what the old one said
     goes on the end of the file its rulebook ends naming (`handover`), before the launch
-    writes it: nothing is typed for it.  A turn it was in is told to go on, and what its old
-    harness ran in the background is named, the line the new one opens on (`watch.relaunched`).
+    writes it: nothing is typed for it.  A turn it was in, or died in, is told to go on, and
+    what its old harness ran in the background is named, the line the new one opens on
+    (`watch.relaunched`); neither where the owner closed the seat.
     What its owner has yet to answer stays on record, and between turns that line has the new
     model put it in its chat (`questions.reminder`); moved while ak asked how it goes on, it is
     told to go on.
@@ -5861,6 +5862,9 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         # it restarts can open another turn
         live = (watch.look_at(session, cfg=cfg, pane=pane, held=True)[1]
                 if pane and pane.strip() else {})
+        closed = watch.seat_ended_by_owner(name)
+        if not (live or closed) and old_harness:    # its process gone: what that cut off
+            live = watch.last_look(name, old_harness) or {}
         waited = watch.seat_read(name).get("usage_wait")
         # another model, or a new conversation at another effort, is told to go on where ak asked how
         goes_on = not kept or old_model != model
@@ -5875,14 +5879,16 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         pending = pending.rstrip()
         cut = (pending and pending != asks and not pending.endswith(watch.REOPENED_READ)
                or (waited or {}).get("continue") or goes_on and questions.stuck(name)
-               or not still and watch._turn_in_flight(old_harness or new_harness, live)[0])
+               or not still and (watch._turn_in_flight(old_harness or new_harness, live)[0]
+                                 or live.get("state") == "asking" and not asks))
         if kept:
             line = pending or (watch.MIDTURN_LINE if cut else None)
         else:
             line = watch.MOVED_LINE if cut else None
         # The owner, 27 Oct 2026: background work is never lost silently (`watch.cut_off`). What
         # its harness still runs ends here: a move names it, a watch too, as a new login does
-        work = watch.holding(cfg, name, watch.hook_facts(name), old_harness, record)
+        work = [] if closed else watch.holding(
+            cfg, name, watch.hook_facts(name), old_harness, record)
         ended = " ".join(filter(None, (
             names + kinds, work and watch.HELD_LINE.format(", ".join(work)))))
         line = " ".join(filter(None, (line, ended))) or None

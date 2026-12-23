@@ -735,19 +735,27 @@ def marked_line(name):
     return None
 
 
-def _cut_line(cfg, name):
-    harness = orch.seat_harness(config.session_records().get(name) or {}, cfg)
-    if not harness:
-        return None
+def last_look(name, harness):
+    """What that seat was last seen doing, for one with no screen left to read: its last look,
+    unless its hook has spoken since. None where its harness is not one ak can read."""
     looked = seat_read(name)
-    kept = looked.get("unasked")      # asked on its card, whatever a look found since
     try:
         hooked, event, _text, when = hook_state(harness, seat_fact(name, harness))
     except config.Error:
         return None
     if when is not None and when != looked.get("hooked_at"):
-        looked = {"state": hooked, "hooked": hooked, "hooked_at": when, "hooked_event": event}
-    if looked.get("state") == "asking" or kept or owner_question(notify.last(name)):
+        return {"state": hooked, "hooked": hooked, "hooked_at": when, "hooked_event": event}
+    return looked
+
+
+def _cut_line(cfg, name):
+    harness = orch.seat_harness(config.session_records().get(name) or {}, cfg)
+    looked = last_look(name, harness) if harness else None
+    if looked is None:
+        return None
+    # asked on its card, whatever a look found since
+    if (looked.get("state") == "asking" or seat_read(name).get("unasked")
+            or owner_question(notify.last(name))):
         return ASKED_LINE
     if _turn_in_flight(harness, looked)[0]:
         return MIDTURN_LINE
@@ -6677,6 +6685,11 @@ def seat_stopped_at(name):
     return seat_read(name).get("stopped_at") or None
 
 
+def seat_ended_by_owner(name):
+    """Whether that seat's harness ended on purpose: once back, it is owed nothing it was doing."""
+    return bool(seat_stopped_at(name) or seat_closed_by_owner(name))
+
+
 def seat_closed(name):
     """Whether that seat stays gone: `ak orch stop` ended it, or nothing of it is left.
 
@@ -10188,7 +10201,7 @@ def revive_seats(cfg, log):
     kept = config.session_records()
     orch.file_projectless([{**record, "name": name} for name, record in kept.items()], states)
     cut = {name: death for name, record in kept.items()
-           if not (seat_stopped_at(name) or seat_closed_by_owner(name))
+           if not seat_ended_by_owner(name)
            and orch.resumable(record) and (death := cut_off(cfg, name))[0]}
     if not going and not cut and not any(seat_read(name).get("reopened_at") for name in kept):
         return

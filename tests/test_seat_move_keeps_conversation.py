@@ -303,9 +303,28 @@ class SeatMove(Sandbox):
                 orch.resume(config.load(), SEAT)
                 self.assertEqual(self.respawned[-1][-1 - len(opens):], ["acme-tui", *opens])
                 self.assertEqual(self.record()["orchestrator"], opens[0])
-                if not moves:   # and is told to go on with the turn it died in
-                    self.assertEqual(watch.seat_read(SEAT)["midturn"]["line"], watch.MIDTURN_LINE)
+                # and is told to go on with the turn it died in
+                self.assertEqual(watch.seat_read(SEAT)["midturn"]["line"],
+                                 watch.MOVED_LINE if moves else watch.MIDTURN_LINE)
         self.assertIn("**user:** Fix the api", self.handover())
+
+    def test_a_dead_seat_moved_to_another_harness_goes_on_unless_its_owner_closed_it(self):
+        self.seat["exited"] = self.ended = True
+        for event, kind, closed, line in (
+                ("UserPromptSubmit", "", False, watch.MOVED_LINE),
+                ("Notification", "permission_prompt", False, watch.MOVED_LINE),
+                ("Stop", "", False, watch.HELD_LINE.format("shell")),
+                ("UserPromptSubmit", "", True, None), ("Stop", "", True, None)):
+            with self.subTest(event=event, closed=closed):
+                config.update_session(SEAT, orchestrator="opus", conversation=OWN)
+                watch.seat_write(SEAT, state="at_prompt", midturn=None)
+                config.record_hook_fact(SEAT, {
+                    "session": SEAT, "event": event, "at": time.time(), "kind": kind, "text": "",
+                    **({"holds": ["shell"]} if event == "Stop" else {})})
+                if closed:
+                    orch.mark_owner_closed(SEAT)
+                self.assertEqual(self.move("astra"), "")
+                self.assertEqual((watch.seat_read(SEAT).get("midturn") or {}).get("line"), line)
 
     def test_a_conversation_cleared_before_left_kept_logins_is_read_after_a_provider_move(self):
         config.update_session(SEAT, account="work",      # as /clear kept it, with no login
