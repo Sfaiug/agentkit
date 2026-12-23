@@ -209,6 +209,9 @@ def checked(record, where, cfg=None, *, marks=None, previous=None, prior_record=
                 continue
             # A replacement must support even a dormant pair, but need not be marked for it.
             accepted = raw_prior.get(name, shown.get(name))
+            if (accepted is None and role == "orchestrator" and prior_record is not None
+                    and levels == [scalar_effort(prior_cfg or cfg, prior_record, role, name)]):
+                accepted = levels
             _check_efforts(cfg, name, levels, accepted if name in same and _valid(accepted) else (), path)
     return {**record, FIELD: kept} if kept else record
 

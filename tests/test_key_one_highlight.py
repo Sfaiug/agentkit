@@ -153,7 +153,7 @@ class OneHighlight(unittest.TestCase):
         orch = next(column for column, char in enumerate(plain(first[fable - 1]), 1)
                     if char in MARKS)
         self.assertEqual((plain(first[fable - 1])[orch - 1], plain(first[astra - 1])[orch - 1]),
-                         ("●", "○"))                 # the orchestrator's mark, and one not set
+                         ("■", "□"))                 # the orchestrator's mark, and one not set
         # the keys' mark, set, over its column, and no other cell of its row: no band
         keyed = lit_rows(first)
         self.assertEqual(list(keyed), [fable])
@@ -180,14 +180,14 @@ class OneHighlight(unittest.TestCase):
                     if char in MARKS)
         # Astra's orchestrator mark by the first cell lit under the pointer, then Fable's by
         # the last: blanks either side of the mark, set or not, as `c` marks new seats'
-        for row, edge in ((astra, 0), (fable, -1)):
+        for row, edge, before, after in ((astra, 0, "□", "■"), (fable, -1, "■", "□")):
             self.term.type(point(orch, row))
             shown = self.calm(lambda shown: orch in lit_rows(shown).get(row, []))
-            self.assertEqual(plain(shown[row - 1])[orch - 1], "○")
+            self.assertEqual(plain(shown[row - 1])[orch - 1], before)
             column = lit_rows(shown)[row][edge]
             self.assertEqual(plain(shown[row - 1])[column - 1], " ")
             self.term.type(click(column, row))
-            self.calm(lambda shown: plain(shown[row - 1])[orch - 1] == "●")
+            self.calm(lambda shown: plain(shown[row - 1])[orch - 1] == after)
 
     def test_on_c_a_models_name_and_the_arrows_words_take_no_light_and_no_click(self):
         shown = self.config()

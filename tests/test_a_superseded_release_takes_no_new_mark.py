@@ -66,7 +66,7 @@ class ASupersededReleaseTakesNoNewMark(Sandbox):
                 self.assertEqual(path.read_bytes(), before)
 
     def test_a_standing_mark_comes_off_and_the_newest_release_goes_on(self):
-        pool = {"orchestrator": {"astra": ["xhigh"], "fable": ["xhigh"]}}       # both drawn ●
+        pool = {"orchestrator": {"astra": ["xhigh"], "fable": ["xhigh"]}}       # both drawn ■
         self.cfg["defaults"] = {"orchestrator": "astra", "workers": ["astra", "fable"],
                                 "reviewers": ["astra"], "continue_with": {"reviewers": ["fable"]},
                                 "role_choices": pool}
@@ -77,8 +77,9 @@ class ASupersededReleaseTakesNoNewMark(Sandbox):
         self.assertEqual((note, selected["continue_with"]["reviewers"]), ("", []))
         note, selected = self.press("opus", 1, selected=selected)
         self.assertEqual((note, selected["workers"]), ("", ["astra", "opus"]))
-        note, selected = self.press("fable", 0, selected=selected)     # a ● is selected
-        self.assertEqual((note, selected["orchestrator"]), ("", "fable"))
+        note, selected = self.press("fable", 0, selected=selected)     # a standing ■ comes off
+        self.assertEqual((note, selected["orchestrator"],
+                          list(selected["role_choices"]["orchestrator"])), ("", "astra", ["astra"]))
         self.assertEqual(config.load()["defaults"]["workers"], ["astra", "opus"])
 
     def test_with_no_listing_kept_it_marks_as_today(self):

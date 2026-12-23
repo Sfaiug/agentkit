@@ -69,7 +69,7 @@ class ReloadOnWake(Sandbox):
     def woken(self, row, change):
         """Enter on `c`'s `row`; on the page, the other save and the word; then Esc, and Space on
         `c`'s first model's orchestrator mark.  The page's draw after the word."""
-        config.save(self.cfg, self.cfg["defaults"])       # [defaults] too: save keeps the file's
+        config.save(self.cfg, {**self.cfg["defaults"], "role_choices": {}})  # reset defaults pool
         self.assertNotEqual(config.load()["defaults"]["orchestrator"], self.first)  # Space moves it
         drawn = self.keyed(key("enter", row), key(None, first=change), key("back"),
                            key("space", ("model", self.first)), key("back"))

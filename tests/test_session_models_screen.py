@@ -180,7 +180,7 @@ class SessionModels(Sandbox):
         screen = terminal.ANSI.sub("", out.getvalue())
         self.assertNotIn("nobody", screen)
         self.assertIn("For  new seats", screen)
-        self.assertEqual(self.rows(screen.splitlines())["Opus 5.5"], "●■■")     # [defaults]'
+        self.assertEqual(self.rows(screen.splitlines())["Opus 5.5"], "■■■")     # [defaults]'
 
     def test_no_key_line_or_sentence_offers_m(self):
         self.assertEqual(menu.KEYS, "n new   c config   esc leave")

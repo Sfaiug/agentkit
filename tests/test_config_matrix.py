@@ -366,7 +366,7 @@ class Matrix(unittest.TestCase):
         lines = screen.frame()
         self.assertTrue(lines[0].startswith("agentkit · config "), lines[0])
         self.assertEqual(lines[headings(lines) - 1], "")     # no seat's: no For row
-        self.assertEqual(row(lines, "opus")[1].split()[2::3], ["●", "■", "■"])
+        self.assertEqual(row(lines, "opus")[1].split()[2::3], ["■", "■", "■"])
         self.assertEqual(lines[-1], NEW_KEYS)
         lines = screen.press(DOWN + RIGHT, lambda lines: on_effort(lines, "opus"))
         self.assertEqual(screen.path.read_bytes(), before)
@@ -687,7 +687,7 @@ class Matrix(unittest.TestCase):
                         + haiku_none, session=None, rows=12, cols=26)
         folded.through(DOWN * 2)
         after = folded.through(RIGHT)
-        self.assertTrue(any(line.strip().startswith("orch") and "● none" in line for line in after))
+        self.assertTrue(any(line.strip().startswith("orch") and "■ none" in line for line in after))
         self.assertEqual(after.lit[1], "none")
         folded.leave()
         child = CHILD.replace("update.version =", (

@@ -103,8 +103,8 @@ class ConfigLabelFolding(Sandbox):
 
     def test_real_page_folds_at_40_columns_in_utf8_and_ascii(self):
         modes = (
-            ("utf8", {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}, "●"),
-            ("ascii", {"LANG": "C", "LC_ALL": "C"}, "*"),
+            ("utf8", {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}, "■"),
+            ("ascii", {"LANG": "C", "LC_ALL": "C"}, "x"),
         )
         for name, env, orch_mark in modes:
             with self.subTest(mode=name):

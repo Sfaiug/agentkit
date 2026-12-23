@@ -4575,12 +4575,12 @@ def _review_barred(cfg, name):
         return True
 
 
-def config_columns(cfg, selected, name):
+def config_columns(cfg, selected, name, pool=False):
     """The cells the keys stop on along `name`'s row of `c`, in CONFIG_ORDER: each role's mark
     of `selected` and, where it is marked, that role's effort beside it; with no marks, the
     three efforts.  A role it continues with shows its effort as a marked one does."""
     # 9 Dec 2026: barred reviewers show dim — and are skipped unless already marked in a legacy record.
-    texts = orch.role_texts(selected, name, ROLE_MARKS[0], config.offered(cfg)) if selected else "●●●"
+    texts = orch.role_texts(selected, name, ROLE_MARKS[0], config.offered(cfg), pool=pool) if selected else "●●●"
     barred = bool(selected and texts[2] not in "■▒" and _review_barred(cfg, name))
     return tuple(number for number in CONFIG_ORDER
                  if (selected and number < 3 and not (number == 2 and barred))
@@ -4630,7 +4630,7 @@ def _model_note(selected, name, spent):
 
 
 def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=None, scope=None,
-                rows=CONFIG_ROWS, shows=None, room=None, in_use=None, opened=None):
+                rows=CONFIG_ROWS, shows=None, room=None, in_use=None, opened=None, pool=False):
     """The `c` screen's lines, and where its rows sit on them: {line: (row, cells)}.
 
     Every offered model once, under its harness's name (model_heading), a line each: label,
@@ -4663,7 +4663,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     room, marks = (terminal.layout_width() if room is None else room), ROLE_MARKS[not terminal.utf8()]
     names = config_models(cfg)
     if shows is None:
-        shows = {name: config_columns(cfg, selected, name) for name in names}
+        shows = {name: config_columns(cfg, selected, name, pool=pool) for name in names}
     chosen = [role_choices.marked(cfg, selected, role) if selected else {}
               for role in config.ROLE_EFFORTS]
     cfg = config.at_efforts(cfg, selected)
@@ -4739,7 +4739,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
         lines.append(model_heading(harness))
         for name in (name for name in names if models[name]["harness"] == harness):
             row = ("model", name)
-            texts = orch.role_texts(selected, name, marks, names) if selected else ()
+            texts = orch.role_texts(selected, name, marks, names, pool=pool) if selected else ()
             spent = usage.spent_meter(cfg, name, providers) if providers else None
             shown = model_label(cfg, name, label)
             line = "  " + (terminal.styled(shown, "dim") if spent else shown) + " " * (
@@ -4776,7 +4776,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                 # a mark is its whole column, an effort its own text: only cells a press acts on
                 last = first - 1 + (width[number] if number < 3 else terminal.cells(text))
                 if cell_acts(cfg, selected, selected, name, number, "space", levels[name],
-                             chosen[number % 3]):
+                             chosen[number % 3], pool=pool):
                     cells.append((first, last, number))
                 if number >= 3 and moves is not None and len(levels[name]) > 1:
                     moves.append((len(lines) + len(parts), ("effort", name, number),
@@ -5500,6 +5500,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
     title, scope, under, marks = ("new session", None, (), False) if born else (
         "config", None if fresh else session or NEW_SEATS, CONFIG_ROWS, bool(selected))
     seat = (session, selected) if session or born else None     # whose efforts a step changes
+    pool = not seat                                             # new seats' page: any number of orchs
     held = {}         # what it holds of them till it closes (held_over)
     here, column, top, clock = None, 0, 0, motion.Clock(page=True)
     opened = None     # the model whose efforts are listed under it, and the column that opened them
@@ -5529,7 +5530,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
         elif opened:       # its model unmarked since, here or by another screen
             here, opened = ("model", opened[0]) if here[0] == "effort" else here, None
         here = here if here in rows else models[0]    # the highlight is the row itself
-        shows = {name: config_columns(cfg, selected, name) for name in names}
+        shows = {name: config_columns(cfg, selected, name, pool=pool) for name in names}
         columns = shows[here[1]] if here[0] == "model" else ()
         if here[0] == "model" and column not in columns:      # no effort or review here: step left
             mark = column - 3 if column >= 3 else column
@@ -5537,10 +5538,10 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                       max((col for col in columns if col < mark), default=columns[0]))
         as_drawn = held_over(cfg, selected, held)
         on_model = here[0] == "model"
-        acts = on_model and cell_acts(cfg, as_drawn, selected, here[1], column)
+        acts = on_model and cell_acts(cfg, as_drawn, selected, here[1], column, pool=pool)
         opens = lambda row: (row[0] not in ("model", "effort")     # else changed in place
                              and row != SAFETY_PAUSE and (row != YOUR_RUNS or marks))
-        continues = marks and on_model and cell_acts(cfg, as_drawn, selected, here[1], column, "w")
+        continues = marks and on_model and cell_acts(cfg, as_drawn, selected, here[1], column, "w", pool=pool)
 
         def listing():
             """The efforts ticked in the cell at hand, where new seats' and with a list to open."""
@@ -5563,7 +5564,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
         in_use = {}
         body, places = config_body(cfg, None if terminal.away() else here, column,
                                    as_drawn, providers, moves, scope, under, shows=shows,
-                                   room=drawn_room, in_use=in_use, opened=opened)
+                                   room=drawn_room, in_use=in_use, opened=opened, pool=pool)
 
         def keep_in_use(lines, visible):
             if any(row in in_use and part == in_use[row][0] for row, _, part in visible.values()):
@@ -5611,7 +5612,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
         def around(card, keys):   # the matrix laid out at this draw's size, the question under it
             over, meters, body, places, _ = meters_led(config_meters(cfg), *config_body(
                 cfg, None if terminal.away() else here, column, as_drawn, providers, scope=scope,
-                rows=under, shows=shows, opened=opened), card, keys)
+                rows=under, shows=shows, opened=opened, pool=pool), card, keys)
             first, room = matrix_page(body, places, here, top, card, keys, over,
                                       keyed=_model_keyed(places, here, column))
             shown = [*over, *body[first:first + room]]
@@ -5622,7 +5623,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
             shown, moves = {}, []
             marks_read(cfg, None, shown)
             over, _ = config_meters(cfg, moves=moves)
-            return over, config_body(cfg, None, 0, shown, providers, moves, rows=())[0], moves
+            return over, config_body(cfg, None, 0, shown, providers, moves, rows=(), pool=pool)[0], moves
         ask = asking(clock, around)
         if act == "back" and opened:
             here, column, opened = ("model", opened[0]), opened[1], None
@@ -8050,7 +8051,7 @@ def show_config(dry_run=False, keyboard=None, session=None):
         terminal.frame("config",
                        [*config_meters(cfg)[0],
                         *config_body(cfg, selected=selected, providers=providers,
-                                     scope=None if fresh else scope)[0],
+                                     scope=None if fresh else scope, pool=not session)[0],
                         *note_lines(f"Version {version or '?'}")],
                        "esc back")
         return cfg
@@ -8074,16 +8075,22 @@ class Unchanged(str):
     nothing (the owner, 28 Nov 2026: "A press that changes nothing blinks nothing")."""
 
 
-def cell_acts(cfg, drawn, selected, model, column, key="space", levels=None, marks=None):
+def cell_acts(cfg, drawn, selected, model, column, key="space", levels=None, marks=None, pool=False):
     """Whether `key` (`space` -- a click too -- or `w`) acts on `model`'s cell `column` on `c`:
-    any marked orchestrator, the one in use, or the main a tick moved its seat off (`back_to`),
-    takes no `w` on its mark or effort; the orchestrator in use or that main takes no Space on
+    on new seats' page (`pool`) the last ticked orchestrator takes neither on its mark, nor `w` on
+    its effort; on a seat's any marked one, the one in use, or the main a tick moved its seat off
+    (`back_to`), takes no `w` on its mark or effort, and the one in use or that main no Space on
     its mark, while Space on the one a moved seat runs makes it its main; and a model of one
     effort already at that effort takes no Space or click on it
     (config_body, _config_matrix, flip_mark, continue_mark)."""
     if key == "w" or column < 3:
         if column % 3:
             return True
+        if pool:
+            return not any(
+                has and set(marks if marks is not None and has is drawn else
+                            role_choices.marked(cfg, has, "orchestrator")) == {model}
+                for has in (drawn, selected))
         if key == "w":
             offered = config.offered(cfg)
             return not any(
@@ -8130,7 +8137,7 @@ def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=
     # over a config, login or record changing under the page, and the owner, 21 Nov 2026, asked
     # whether to drop it: "Keep marks instant".
     drawn = held_over(cfg, selected, held)
-    if not cell_acts(cfg, drawn, selected, model, column):
+    if not cell_acts(cfg, drawn, selected, model, column, pool=not (session or born)):
         return Unchanged()
     cfg, note = _check_mark(cfg, drawn, model, column)
     if note:
@@ -8148,12 +8155,28 @@ def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=
     return defaults_mark(cfg, selected, model, column)
 
 
+def _defaults_role_mark(cfg, selected, model, column, providers):
+    """Toggle one of new seats' marks, orchestrators via `role_draft.orchestrator`."""
+    if column != 0:
+        return orch.role_mark(cfg, selected, model, column, providers)
+    try:
+        changed = role_draft.orchestrator(cfg, selected, model)
+    except config.Error as exc:
+        return selected, str(exc)
+    if changed == selected:
+        return selected, ""
+    kept = role_choices.marked(cfg, changed, "orchestrator")
+    lead = model if model in kept else next(iter(kept))
+    changed, note = orch.role_groups(cfg, changed, providers, orchestrator=lead)
+    return (selected, note) if note else (changed, "")
+
+
 def defaults_mark(cfg, selected, model, column):
-    """Act on one of new seats' marks, `selected` being [defaults] (orch.role_mark): saved at
+    """Act on one of new seats' marks, `selected` being [defaults] (_defaults_role_mark): saved at
     once (defaults_saved) and into `cfg` and `selected`, no open seat changing.  What to say
     under the rows, or ""."""
     # a new seat takes `[defaults]` as marked (`born`), so no meter refuses one now
-    changed, note = orch.role_mark(cfg, selected, model, column, {})
+    changed, note = _defaults_role_mark(cfg, selected, model, column, {})
     if note or changed == selected:
         return note
     return defaults_saved(cfg, selected, changed, copy.deepcopy(cfg))
@@ -8162,21 +8185,23 @@ def defaults_mark(cfg, selected, model, column):
 def continue_mark(cfg, session, selected, model, column, providers):
     """`w` on one of `c`'s marks, seat `session`'s or else new seats' `selected`, numbered as
     orch.role_mark numbers them and read where they are saved: a model off in that role goes
-    last into its `continue_with` list, one `▒` out of it, and a main builder or reviewer is
-    taken off as Space takes it off (orch.role_mark on `providers`), refused where that is, then
-    into the list unless there already; any marked orchestrator and the one in use are refused,
-    saying nothing (cell_acts), so `w` never moves a seat or saves a hidden fallback, and a release
+    last into its `continue_with` list, one `▒` out of it, and a main builder or reviewer (or
+    one of several default orchestrators) is taken off as Space takes it off, refused where
+    that is, then into the list unless there already; the last default orchestrator, and on a
+    seat any marked one or the one in use, are refused, saying nothing (cell_acts), so `w` never
+    moves a seat or saves a hidden fallback, and a release
     with a newer one goes into no list (_superseded_note).  Saved as a mark is, on the
     seat's record as it stands (roles_saved), else [defaults] (defaults_saved).  What to say
     under the rows, "", or None where refused unsaid."""
     role = ("orchestrator", "workers", "reviewers")[column]     # the record's, in that order
     shown = (selected.get("continue_with") or {}).get(role, ())     # the list the page draws
+    pool = not session
     # Say so before a seat that moved to this model since the draw can silence the press.
     if model not in shown and (note := _superseded_note(cfg, model)):
         return note
 
     def change(record, now):
-        if not cell_acts(now, record, record, model, column, "w"):
+        if not cell_acts(now, record, record, model, column, "w", pool=pool):
             return record, None
         later = record.get("continue_with") or {}
         names = later.get(role, [])
@@ -8184,7 +8209,7 @@ def continue_mark(cfg, session, selected, model, column, providers):
         # or as saved since: `w` acts on it only where both hold it there already
         if not (model in shown and model in names) and (note := _superseded_note(cfg, model)):
             return record, note
-        mark = orch.role_texts(record, model, ROLE_MARKS[0], config.offered(now))[column]
+        mark = orch.role_texts(record, model, ROLE_MARKS[0], config.offered(now), pool=pool)[column]
         if column == 2 and mark != "▒":
             try:
                 if staffing.barred_reviewer(now, model):
@@ -8192,8 +8217,8 @@ def continue_mark(cfg, session, selected, model, column, providers):
                                     or "marked models cannot run here")
             except config.Error as exc:
                 return record, str(exc)
-        changed, note = (orch.role_mark(now, record, model, column, providers) if mark == "■"
-                         else (record, ""))
+        changed, note = ((_defaults_role_mark if pool else orch.role_mark)(
+            now, record, model, column, providers) if mark == "■" else (record, ""))
         return {**changed, "continue_with": {**later, role: (
             [name for name in names if name != model] if mark == "▒"
             else names if model in names else [*names, model])}}, note
@@ -8297,7 +8322,7 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
                     label += f" [{lead}, {harness}, {model or config.DEFAULT_MODEL}]"
                 parts.extend(f"{label} at {effort}" for effort in efforts)
             means = (f"{', '.join(restarts)} restart{'s' * (len(restarts) == 1)} on "
-                     f"{', '.join(parts)}.")
+                     f"{' or '.join(parts)}.")          # one of them, drawn for each
         runs = {n: (cfg["models"].get(n, {}).get("provider"), *config.worker_model(cfg, n))
                 for n in current_roles.given_models(cfg, checked_records, proposed, pool)}
         tok = apply_panel.SessionSelection.seat_token
