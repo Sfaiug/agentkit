@@ -44,10 +44,10 @@ class SpentProvidersExcludedLineNamesSoonestReturn(unittest.TestCase):
         self.home.write(".agentkit/state/usage.json", {"fetched_at": now, "reset_checked_at": now,
             "providers": {"anthropic": {**accounts["default"], "accounts": accounts}}})
 
-    def login(self, now, until=None, *, used=40, resets_at=..., extra=(), credits=0):
+    def login(self, now, until=None, *, used=40, resets_at=...):
         meter = {"name": "weekly_all", "used": used, "elapsed": 50, "window_secs": 604800,
                  "resets_at": now + 86400 if resets_at is ... else resets_at}
-        reading = {"provider": "anthropic", "resets": 0, "meters": [meter, *extra], **({"credits": credits} if credits else {})}
+        reading = {"provider": "anthropic", "resets": 0, "meters": [meter]}
         if until is not None:
             reading.update(exhausted_until=until, exhausted_at=now - 30, exhausted_ends={},
                            exhausted_used={}, exhausted_by=None, exhausted_meters=[["weekly_all", None]])
@@ -72,18 +72,9 @@ class SpentProvidersExcludedLineNamesSoonestReturn(unittest.TestCase):
         self.assertIn(f"out of usage until {fmt(soon)}", why.out)
         for other in (mid, late):
             self.assertNotIn(fmt(other), why.out)
-        # Spent meter outlasting refusal delays its login; cap hold ends at cap reset; expired credit window does not waive hold; huge cap reset does not crash.
+        # Spent meter outlasting refusal delays its login.
         self.put(now, {"default": self.login(now, mid), "third": self.login(now, late), "second": self.login(now, soon, used=100, resets_at=late)})
         self.assert_excluded(mid, (soon, late))
-        cap = lambda at: {"name": "weekly_scoped", "scope": "Fable", "used": 20, "held": 40, "elapsed": 50, "window_secs": 604800, "resets_at": at}
-        ses = {"name": "session", "used": 100, "elapsed": 50, "window_secs": 18000, "resets_at": now + 600}
-        for want, others, d_kw in (
-            (soon, (mid, late), {"used": 60, "extra": (cap(soon),)}),
-            (mid, (soon, late), {"used": 60, "credits": 12, "extra": (ses, cap(late))}),
-            (soon, (mid, late), {"used": 60, "resets_at": None, "extra": (cap(2**63 - 1),)}),
-        ):
-            self.put(now, {"default": self.login(now, soon, **d_kw), "second": self.login(now, mid), "third": self.login(now, late)})
-            self.assert_excluded(want, others)
         # With one login's refusal lifted, the model is not excluded.
         self.put(now, {"default": self.login(now, mid), "second": self.login(now, None), "third": self.login(now, late)})
         shown = self.home.ak("usage")

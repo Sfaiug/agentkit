@@ -40,7 +40,7 @@ def make_loop(root):
     return lp
 
 
-def crash(root, probe, phase):
+def crash(root, phase):
     with sandbox(root):
         real_git, real_out = run.git, run.git_out
 
@@ -71,10 +71,7 @@ def crash(root, probe, phase):
                 patch.object(worker, "limited", side_effect=die):
             lp = make_loop(root)
             if phase != "restore":
-                if probe == "target":
-                    roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n")
-                else:
-                    roundloop.regression_fails_before(lp)
+                roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n")
 
 
 class ProbeResume(unittest.TestCase):
@@ -117,9 +114,9 @@ class ProbeResume(unittest.TestCase):
         run.git(self.wt, "add", ".")
         run.git(self.wt, "commit", "-qm", message)
 
-    def kill_probe(self, probe, phase="probe"):
+    def kill_probe(self, phase="probe"):
         result = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--crash",
-                                 str(self.root), probe, phase], cwd=REPO,
+                                 str(self.root), phase], cwd=REPO,
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
 
@@ -141,25 +138,19 @@ class ProbeResume(unittest.TestCase):
         self.assert_restored()
 
     def test_dead_target_probe_resumes_verification_on_the_branch(self):
-        self.kill_probe("target")
+        self.kill_probe()
         self.assertEqual(run.git(self.wt, "rev-parse", "HEAD"), self.base)
-        self.resume_verification()
-
-    def test_dead_regression_probe_resumes_verification_on_the_branch(self):
-        self.kill_probe("regression")
-        self.assertEqual(run.git(self.wt, "rev-parse", "HEAD"), self.base)
-        self.assertFalse(record.read_state(self.directory).get("regression_checked"))
         self.resume_verification()
 
     def test_checkout_is_recorded_before_detaching(self):
-        self.kill_probe("regression", "before")
+        self.kill_probe("before")
         self.assertIn("probe_checkout", record.read_state(self.directory))
         make_loop(self.root)
         self.assert_restored()
 
     def test_recovery_survives_a_second_hard_exit(self):
-        self.kill_probe("target")
-        self.kill_probe("target", "restore")
+        self.kill_probe()
+        self.kill_probe("restore")
         self.assertIn("probe_checkout", record.read_state(self.directory))
         self.resume_verification()
 
@@ -167,7 +158,7 @@ class ProbeResume(unittest.TestCase):
         real_git = run.git
         for failed in ("checkout", "clean"):
             with self.subTest(failed=failed):
-                self.kill_probe("target")
+                self.kill_probe()
 
                 def refuse(repo, *args, **kwargs):
                     if args[:1] == (failed,):
@@ -193,7 +184,7 @@ class ProbeResume(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 5 and sys.argv[1] == "--crash":
-        crash(Path(sys.argv[2]), sys.argv[3], sys.argv[4])
+    if len(sys.argv) == 4 and sys.argv[1] == "--crash":
+        crash(Path(sys.argv[2]), sys.argv[3])
     else:
         unittest.main(verbosity=2)

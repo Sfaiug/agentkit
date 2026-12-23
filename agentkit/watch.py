@@ -54,7 +54,7 @@ from . import (aside_editor, box, browser, change_rules, command_help, config, f
                hand_back, handback, history, host, lease, login_refusals, logins, look,
                machine_turn, notify, orch, owner, parsed, pause, questions, release_history,
                role_choices, seat_pass, seat_switch, seat_tokens, staffing,
-               standby, statusbar, step_down, transitions, turns, update, usage, versions, warm, worker)
+               standby, statusbar, step_down, transitions, turns, update, usage, versions, worker)
 from . import record as run_record
 from . import terminal as terminal_mod
 from .harness import LIMITED, SPENT, _plugins, entries, input_receipt, load as harness_load, says
@@ -153,9 +153,9 @@ def ask_inbox(cfg, question, url, sha, log, asked=False, typed=lambda: None):
             + f" --squash --delete-branch --match-head-commit {sha}` -- it refuses if the author "
             "has pushed since the review, and then the PR needs a new review, not a merge; on no "
             "leave the PR as it is and say so.")
-    # `=name:` -- the session, exactly, and its current pane: send-keys wants a pane target,
-    # on whichever server holds the seat, which for a legacy one is not agentkit's own
-    session = orch.find(name) or {"name": name}
+    # The harness pane ak launched, on whichever server holds the seat (for a legacy one, not
+    # agentkit's own); where none is named, `=name:` falls back to its current pane.
+    session = _harness_session(orch.find(name) or {"name": name})
     try:
         harness, _ = seat_model(cfg, name)
     except (config.Error, OSError):
@@ -293,8 +293,7 @@ def _tick_env():
     dropped = {"TMUX", "TMUX_PANE", worker.RUN_MARKER, "AK_PARENT_RUN", "AK_RUN_LOG",
                "AK_RUN_ROLE", config.JOB_DIR_ENV, config.UNATTENDED_ENV, config.RULEBOOK_ENV,
                config.FIRST_PROMPT_ENV, config.PROVIDER_ENV, config.REMOTE_CONTROL_ENV,
-               orch.MENU_ENV, orch.POPUP_SWAP_ENV, orch.POPUP_REATTACH_ENV, warm.RELEASE_ENV,
-               warm.CLIENT_FD_ENV, terminal_mod.PAD_ENV, terminal_mod.BACKGROUND_ENV, TICK_FOLLOW_ENV}
+               orch.MENU_ENV, terminal_mod.PAD_ENV, terminal_mod.BACKGROUND_ENV, TICK_FOLLOW_ENV}
     # Escape HOME/STATE literally so brackets or wildcards in them never act as globs.
     def matches(value, base, pat):
         return bool(re.match("^" + re.escape(base) + ".*".join(re.escape(p) for p in pat.split("*")) + "$", value))
@@ -4548,10 +4547,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # ... and so is a seat ak could not reopen over a run of its own still going: it tries once
     # per death (`revive_seats`), so the run going says nothing moves the seat back but the owner.
     # One the owner closed since is no failure: rung 4 has it.
-    if (gone and last and str(last.get("source") or "").startswith("revive:")
-            and not notify.resolved(last) and not seat_closed_by_owner(name)):
-        return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
-                "since": last.get("time")}
+    left = seat_read(name) if gone else {}
+    if (failed := left.get("unopened")) and not left.get("closed_by_owner"):
+        return {"word": "needs you", "reason": failed["text"], "since": failed["at"]}
     # The owner, 21 Dec 2026: "pause and play is good".  What only they can settle is above.
     if paused and not gone:
         return {"word": "paused", "reason": "nothing new starts until play", "since": None}
@@ -4798,6 +4796,26 @@ def waiting_on(name, marks=None):
     return {"on": on, "kind": wait["kind"], "at": at, "since": at}
 
 
+def waited_on(name, *facts):
+    """That seat's `ak wait` where it names one of `facts`, a run or its pull request, and the seat
+    has yet to hear its end; else None."""
+    wait = seat_read(name).get("wait")
+    if not (isinstance(wait, dict) and wait.get("kind") in WAIT_KINDS
+            and wait.get("kind") != "until" and not wait.get("told")):
+        return None
+    targets = {wait.get("on"), wait.get("run"), transitions.pr_key(wait.get("on"))} - {None}
+    if any(fact and (fact in targets or transitions.pr_key(fact) in targets) for fact in facts):
+        return wait
+    return None
+
+
+def started_fresh(name, *facts):
+    """FRESH_NOTE where that seat's wait on one of `facts` brought it back without its conversation
+    (`wait_over`), for the line that tells it of the fact; else nothing."""
+    over = (waited_on(name, *facts) or {}).get("over")
+    return FRESH_NOTE if str(over).endswith(FRESH_NOTE) else ""
+
+
 def due(date):
     """The moment an `ak wait until` DATE comes, or None where it is no such date."""
     for form in DATES:
@@ -4964,7 +4982,7 @@ def wait_over(cfg, log):
             heard = jobs.job_hand_back(name, typed["text"], log, typed=typed) == "sent"
             if heard and wait_mark(name, wait, expected_typed=typed, told=time.time()):
                 log(f"{name}: told that {wait['over']}; its wait is over")
-            if heard or not known_kind or not closed and _offer_held(name, typed, cfg):
+            if heard or not known_kind or not closed and offer_held(name, typed, cfg):
                 continue        # a seat gone since is reopened, and one on another conversation told
         if not known_kind:
             # the record `ak wait <session>` wrote before waits named a pull request or run:
@@ -4987,13 +5005,15 @@ def wait_over(cfg, log):
                             "wait is over")
                     continue
         run = wait.get("run") and run_record.read_state(config.RUNS / wait["run"])
+        owed = False
         if run and transitions.launched_session(run) == name:
             # its own run hands this ending back with the verdict, PR and result: that line is
             # the one the seat hears, and a second for the same ending would join it in the
             # composer (22 Oct).  A routine ending, or one said elsewhere, is not typed to it;
             # its live notice or its seat's own look tells it as the hand-back would
-            if not handback.routine_ending(run) and (
-                    run.get("state") not in run_record.ENDED or handback.owes_ending(run)):
+            ended = run.get("state") in run_record.ENDED
+            owed = not handback.routine_ending(run) and (not ended or handback.owes_ending(run))
+            if owed and not (closed and ended):
                 continue        # the hand-back is on its way
             if (handback.already_handed_back(run) and run.get("handback_note") in (
                     None, handback.LOOKED_NOTE) or run.get("live_notified")
@@ -5009,7 +5029,7 @@ def wait_over(cfg, log):
             if (seat_closed(name) or seat_closed_by_owner(name)
                     or seat_read(name).get("usage_wait")):
                 continue
-            if work_live(name):
+            if not owed and work_live(name):
                 if wait_mark(name, wait, told=time.time()):
                     log(f"{name}: told that {wait['over']}, left closed: its work is done")
                 continue
@@ -5029,6 +5049,8 @@ def wait_over(cfg, log):
             if fresh:
                 wait = {**wait, "over": wait["over"].removesuffix(FRESH_NOTE) + FRESH_NOTE}
                 wait_mark(name, wait, over=wait["over"])
+            if owed:
+                continue        # the next tick finds it at its prompt and hands it back
             time.sleep(INBOX_WARMUP)     # the TUI has to be listening before it is typed into
             session = orch.find(name)
             if not session or session.get("exited"):
@@ -5477,6 +5499,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
         seat = dict(session, name=config.resolve_session(session["name"]))
     except (config.Error, OSError):
         seat = dict(session)
+    seat = _harness_session(seat)
     name = seat["name"]
     if harness is None:
         try:
@@ -5540,7 +5563,7 @@ def type_into(session, text, log, stale=lambda held: False, *, source="ak", aske
     refused = lambda held: (not asked and owner_question(notify.last(held))) or stale(held)
     if _main_route(session["name"], None)[1] is not False:
         return _offer_main(session, {"line": terminal_mod.keyed(text)}, None, refused, None) or None
-    return type_checked(_harness_session(session), text, log, None,
+    return type_checked(session, text, log, None,
                         guard=lambda: notify.session_lock(session["name"]),
                         veto=refused, source=source)
 
@@ -5881,6 +5904,8 @@ def sync_title(session, log=lambda _: None, *, force=False):
             return False
         pending = (plugin.title_command(attempt["name"])
                    if attempt and attempt.get("tries") and attempt.get("pending", True) else None)
+        if pending:
+            session = _harness_session(session)
         composed = [True] if pending and composer_draft(
             plugin.name, pane_text(session)) == re.sub(r"\s+", "", pending) else []
         if composed:
@@ -5901,6 +5926,8 @@ def sync_title(session, log=lambda _: None, *, force=False):
                 log(f"WARN {name}: title did not take after three tries; leaving it until its name changes")
                 config.update_session(name, title_sync=dict(attempt, failed=True))
             return False
+
+    session = _harness_session(session)
 
     def veto(held):
         # A rename or another sender may have won while we waited. The receipt and each
@@ -6382,13 +6409,23 @@ def _offer_seen(name, mark, deadline=None):
         return False
 
 
-def _offer_held(name, mark, cfg):
+def offer_held(name, mark, cfg):
     """Whether the conversation the line of that mark was queued on (`_offer_main`) can still take
-    it: the seat's main one, or nothing can say yet.  One the seat has left never will."""
+    it: the seat's main one, a damaged mark, or nothing can say yet.  One the seat has left never
+    will."""
+    if not (0 < (_stamp(mark.get("at")) or 0) < math.inf
+            and all(isinstance(mark.get(key), str) and mark[key].strip()
+                    for key in ("harness", "conversation", "text", "message_id"))):
+        return True
+    try:
+        record = config.resolved_record(name)
+    except (OSError, config.Error):
+        return True
+    if not record:
+        return True
     main = _main_route(name, cfg)[1]
     # a seat reopened on that conversation names it before its launch does (`queues_on`)
-    kept = (config.session_record(name) or {}).get("conversation")
-    return main is None or mark.get("conversation") in (main, kept)
+    return main is None or mark.get("conversation") in (main, record.get("conversation"))
 
 
 def _offer_main(session, mark, receipt, stale, cfg):
@@ -6491,7 +6528,7 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
         if _offer_seen(session["name"], typed):
             if typed["text"] == text:
                 return True     # an earlier line's arrival tells nothing of this one
-        elif _offer_held(session["name"], typed, cfg):
+        elif offer_held(session["name"], typed, cfg):
             return False    # its line can still stand in that conversation's queue
         elif receipt is None:
             return True     # another conversation has none of it left to finish (`finish_typed`)
@@ -7227,9 +7264,8 @@ def between_turns(name, harness, record, opened_at, pane=None, moving=False):
 
 def spent_on(cfg, model, provider, reading):
     """Whether `model` is out of window and of credits on the login of `provider` read as
-    `reading`, as a seat reads it: credits left still answer turns, and the part of a week held
-    for another model's cap parks no seat, only moves it (`usage.model_low`)."""
-    return usage.model_exhausted(cfg, model, usage.unheld({provider: reading}))[0]
+    `reading`: credits left still answer turns."""
+    return usage.model_exhausted(cfg, model, {provider: reading})[0]
 
 
 def _last_user_prompt(name):
@@ -7534,8 +7570,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     if not waiting and not refusal and not spent(current):
         # An idle seat comes home once home has a window, and leaves credits for any window; a
         # turn the limit ended goes on there, though the meters may not show that limit yet.
-        # One whose account runs low, past the part of its week held for another model's cap
-        # too (`usage.model_low`), moves to one that does not, between turns, so no turn of it
+        # One whose account runs low moves to one that does not, between turns, so no turn of it
         # is cut off when that account is spent; with every one low it spends its own, and
         # it comes home only to room it would not leave again at once.  None of it cuts off
         # background work: that waits until the account is spent (owner, 24 Oct 2026).
@@ -7775,13 +7810,12 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             if owned:
                 return "relaunched"
             return "continued" if continuing else True
-        # Each account needs all of this model's spent windows and parking refusals back, as read.
-        # Scoped meters and refusals belonging to another model, and the part of a week held for
-        # one, postpone no reset.
+        # Each account needs all of this model's spent windows and parking refusals back.
+        # Scoped meters and refusals belonging to another model postpone no reset.
         resets = []
         for account in (accounts or [current]) if owned else [current]:
             reading = readings.get(account, {})
-            ends = [usage.back_at(cfg, model, usage.unheld({provider: reading})[provider], now)]
+            ends = [usage.back_at(cfg, model, reading, now)]
             if account == current:
                 ends.append(marked)
             ends = [end for end in ends
@@ -10134,6 +10168,9 @@ def revive_seats(cfg, log):
     seat keeps dying.  tmux is asked only with something to do: a run going, a seat not
     closed that died owing, or a marker to clear.  Every tick files a seat with
     no project from the run records read here (`orch.file_projectless`), a run going or not.
+    A failed reopening stands beside the marker (`unopened`), never as a question of the
+    conversation's: over as the seat is seen live or closed, or as the run it was about ends,
+    which hands itself back.  Background work that ends tells nobody, so that failure stands.
     """
     going, states = {}, []
     for run_dir in run_record.run_dirs():
@@ -10164,10 +10201,13 @@ def revive_seats(cfg, log):
                 # rounds on 24 Oct 2026: no one signal says a turn ended on every harness (an
                 # unsent draft, a permission card and a question asked mid-turn each misread
                 # it).  Repeated deaths are bounded by time instead, as a run's are, below.
-                seat_write(name, reopened_at=None)   # live again: the next death is a new one
+                # live again: the next death is a new one
+                seat_write(name, reopened_at=None, unopened=None)
             continue
-        if (name not in going and name not in cut
-                or seat_closed(name) or marks.get("closed_by_owner")):
+        closed = seat_closed(name) or marks.get("closed_by_owner")
+        if closed or name not in going and name not in cut:
+            if (failed := marks.get("unopened")) and (closed or failed["run"]):
+                seat_write(name, unopened=None)
             continue
         died, deaths = time.time(), marks.get("reopened_at") or []
         deaths = deaths if isinstance(deaths, list) else [deaths]   # an older install kept one
@@ -10179,13 +10219,13 @@ def revive_seats(cfg, log):
             run_dir, state = going[name]
             run_id, title = run_dir.name, state.get("title") or run_dir.name
             owed, about = f"while run {run_id} ({title}) is still going", f"continue {run_id}"
-            say, event = f"continue {title}", run_id
+            say = f"continue {title}"
         else:
             owed, about = ("in the middle of a turn or a question to you", "go on with its turn"
                            ) if cutoff == "turn" else (
                 "while it held background work", "pick up its background work")
-            say, event = "continue", cutoff
-        seat_write(name, reopened_at=[*deaths, died])
+            say = "continue"
+        seat_write(name, reopened_at=[*deaths, died], unopened=None)
         if len(deaths) == 2:
             why = "it died again both times it was reopened within the hour"
         elif line:
@@ -10202,11 +10242,10 @@ def revive_seats(cfg, log):
             continue
         text = (f"Its orchestrator session {name} is gone {owed}. agentkit tried to reopen the "
                 f"seat and could not: {why}. Press its number in the menu, then say: {say}.")
-        if notify.shaped("needs", text, session=name,
-                         event_id=f"revive:{name}:{event}:{int(died)}") == 0:
-            log(f"could not reopen {name}; asked the user to {about}")
-        else:
-            log(f"WARN {name}: notification was not accepted; retry required")
+        seat_write(name, unopened={"text": " ".join(text.split()), "at": died,
+                                   "run": name in going})
+        notify.transition(name, log=log, wait=0)     # paged at once: nobody is in it to wait for
+        log(f"could not reopen {name}; asked the user to {about}")
 
 
 def gh_json(cwd, *args, timeout=120):

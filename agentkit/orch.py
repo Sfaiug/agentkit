@@ -58,11 +58,9 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
-from . import aside_editor, command_help, config, gitcall, guard, history, host, live_sync, look, open_runs, owner, plan, retention, role_choices, staffing, suite_times, terminal, transitions, update, usage, versions, warm
+from . import aside_editor, command_help, config, gitcall, guard, history, host, live_sync, look, open_runs, owner, plan, retention, role_choices, staffing, suite_times, terminal, transitions, update, usage, versions
 from . import record as run_record
 from .harness import LAUNCH_KEYS, LAUNCHER, claims, entries, input_receipt, load as harness_plugin, unread
-from .popup_swap import tmux_literal, tmux_word
-from .warm import POPUP_REATTACH_ENV, POPUP_SWAP_ENV
 
 # tmux refuses a client message past 16 KiB, its header included ("command too long"): the most
 # one call's words may hold, with room left for that header
@@ -224,9 +222,7 @@ def account_order(cfg, model, readings, first=None):
     login -- first while it has room for this model, the rest by room: a seat lives where
     its owner follows it, and only spills over when that one runs low.  An account on
     credits (`usage.on_credits`) has room only after every one with a window left, and one
-    running low (`usage.model_low`) only after every one that is not.  Its room and running
-    low are past the part of its week held for another model's cap, but it is spent only as
-    read (`usage.unheld`): a seat spends that part where every login runs low, waiting on none.
+    running low (`usage.model_low`) only after every one that is not.
     For a new seat, a login leading on a failed refresh that left no window to trust for
     `model` (`usage.failed_without_window`) goes after every one with room whose reading is
     `usage.trusted_for` it: it leads on being home alone, which had put a home answering a
@@ -238,7 +234,7 @@ def account_order(cfg, model, readings, first=None):
     def rank(account):
         providers = {provider: readings[account]}
         amount, unknown = usage.model_budget(cfg, model, providers)
-        return (usage.model_exhausted(cfg, model, usage.unheld(providers))[0],
+        return (usage.model_exhausted(cfg, model, providers)[0],
                 usage.on_credits(cfg, model, providers),
                 bool(usage.model_low(cfg, model, providers)), unknown is not None, -amount)
     accounts = config.accounts(cfg, provider) or list(readings)
@@ -1151,8 +1147,7 @@ def tmux_env(client=False):
     a pane takes the PATH of the client that spawns it, and both outlive the caller.
     """
     return {k: v for k, v in versions.unpinned(owner.unmarked()).items()
-            if k not in (MENU_ENV, POPUP_SWAP_ENV, POPUP_REATTACH_ENV, warm.RELEASE_ENV,
-                         warm.CLIENT_FD_ENV, terminal.TERM_ENV, terminal.PID_ENV, terminal.BACKGROUND_ENV)
+            if k not in (MENU_ENV, terminal.TERM_ENV, terminal.PID_ENV, terminal.BACKGROUND_ENV)
             and (client or k != "TMUX")}
 
 
@@ -1822,7 +1817,7 @@ def listing(reconcile=True):
         plugin = seat_plugin(record, cfg=cfg)
         owned = resumable(record, cfg=cfg)
         row = ghost(name, record)
-        if owned or row["closed"] or plugin.always_offered or unread_question(name):
+        if owned or row["closed"] or plugin.always_offered or needs_owner(name):
             row["resumable"] = owned
             if not owned:
                 row["restart"] = plugin.restart_word(record) or (
@@ -2205,6 +2200,18 @@ def tmux_format_literal(text):
     """Literal text for a format tmux expands once: each run of `#` is doubled, but for one
     before a `[`: that is a style, which tmux leaves as written for the drawing to come."""
     return re.sub(r"(#+)(?![#\[])", r"\1\1", text)
+
+
+def tmux_word(text):
+    """One word of a tmux config line: single-quoted unless `'`, else double-quoted."""
+    if "'" not in text: return f"'{text}'"
+    for ch in ("\\", '"', "$", "#"): text = text.replace(ch, "\\" + ch)
+    return f'"{text}"'
+
+
+def tmux_literal(word):
+    """Escape a trailing `;` so tmux CLI does not treat it as a command separator."""
+    return word[:-1] + "\\;" if word.endswith(";") else word
 
 
 def tmux_folder(path):
@@ -3154,6 +3161,26 @@ def launch_pane(name, server):
     return None
 
 
+def running_pane(name):
+    """That seat's `launch_pane` while its harness runs in it, else None."""
+    server = seat_socket(find(name))
+    pane = launch_pane(name, server)
+    ended = pane and tmux_out("display-message", "-p", "-t", pane, "#{pane_dead}", socket=server)
+    return pane if ended == (0, "0") else None
+
+
+def running_panes():
+    """{session: its `running_pane`} of every session, in one ask a server; agentkit's own last,
+    as its seat has a name both hold (`sessions`)."""
+    panes, said = {}, f"#{{session_name}}\t#{{pane_id}}\t#{{{PANE_OPTION}}}\t#{{pane_dead}}"
+    for server in ("", socket_name()):
+        rc, out = tmux_out("list-panes", "-a", "-F", said, socket=server, utf8=True)
+        rows = [line.split("\t") for line in out.splitlines()] if rc == 0 else []
+        panes.update(dict.fromkeys(row[0] for row in rows))
+        panes.update(row[:2] for row in rows if row[1:] == [*row[1:2] * 2, "0"])
+    return panes
+
+
 def harness_pane(name, server):
     """The pane our launch created (`launch_pane`); if it was removed, the session's current
     pane, as older launches used, by id: what is read there is what a respawn replaces,
@@ -3834,7 +3861,12 @@ def seatless(name):
     return name not in seated(None, {name: (sid, mark)})
 
 
-def unread_question(name):
+def needs_owner(name):
+    """Whether that seat's row and record stand for the owner though nothing else keeps them: a
+    question of its own unread, or a reopening that failed (`watch.revive_seats`)."""
+    from . import watch   # here, not at the top: watch imports this module
+    if watch.seat_read(name).get("unopened"):
+        return True
     path = config.notify_path(name)
     if not retention.present(path):
         return False
@@ -3961,7 +3993,7 @@ def sweep(log):
         seat = found.get(name)
         since = (record.get("exited_since") if seat
                  else watch.seat_stopped_at(name) or record.get("seen"))
-        if (name in protected or unread_question(name) or watch.slept(name)
+        if (name in protected or needs_owner(name) or watch.slept(name)
                 or not retention.expired(since, now, config.SESSION_STALE)):
             continue
         # Resolve the configured directory, not the record itself: linked home directories
@@ -5166,19 +5198,14 @@ class RoleRefusal(str):
 
 def role_note(cfg, stuck, providers):
     """Concise display-name refusal for `stuck` `[(model, "build"|"review")]`, or ""."""
-    active, barred, reasons = [], [], []
+    active, reasons = [], []
     try:
         for name, role in stuck:
             entry = config.model(cfg, name)
             harness = entry["harness"]
             display = terminal.plain(config.harness_name(harness)) or terminal.plain(harness)
             if role == "review" and staffing.barred_reviewer(cfg, name):
-                if config.workspace_rules(harness) is None:
-                    reason = ("harness", display, "'s manifest has a malformed workspace entry")
-                else:
-                    if display not in barred:
-                        barred.append(display)
-                    reason = ("barred",)
+                reason = ("harness", display, "'s manifest has a malformed workspace entry")
             elif role == "review" and not staffing.known(cfg, name):
                 reason = ("text", "its config.toml key is empty")
             elif (unready := usage.unready(cfg, name, providers)):
@@ -5205,11 +5232,7 @@ def role_note(cfg, stuck, providers):
         trim = lambda text: terminal.cut(text, cap) if cap is not None else text
         whys = []
         for reason in reasons:
-            if reason[0] == "barred":
-                first = trim(barred[0])
-                whys.append(f"{first} loads branch rules" if len(barred) == 1
-                            else f"{first} and {len(barred) - 1} more load branch rules")
-            elif reason[0] == "harness":
+            if reason[0] == "harness":
                 whys.append(f"{trim(reason[1])}{reason[2]}")
             else:
                 whys.append(reason[1])
@@ -5243,29 +5266,24 @@ def role_refusal(cfg, selected, providers):
         return "marked models cannot run here"
 
 
-def role_texts(selected, name, marks, offered, runs=None):
+def role_texts(selected, name, marks, offered):
     """The orch, exec and review marks of one model's row, of `marks`: pick-one on and off, any
     on and off, then continue with.  With no executor marked every exec
     mark is open, the orchestrator's too: drawn filled it would read as the orchestrator marked
     to launch tasks to itself (the owner, 25 Nov 2026).
-    Main builders and reviewers keep their marks even when also named in `continue_with`.
-    The orchestrator pool reads on, except for non-primary fallbacks which keep `▒` for `w`.
-    A moved seat keeps its `back_to` marked even outside the pool and shows `runs` outside
-    the pool as continued with. The owner, 11 Dec 2026, "Marks stay true", the marks what
+    A mark wins over `continue_with` in every role, decided here so no save keeps the two apart.
+    A seat a tick moved off its main (`back_to`) reads that main marked and the model it runs
+    continued with: the owner, 11 Dec 2026, "Marks stay true", the marks what
     the owner chose, the words what runs now (menu.config_body)."""
     table = selected.get("continue_with") or {}
     main, builds, reviews = (role_choices.names(selected, role, offered)
                              for role in config.ROLE_EFFORTS)
-    back = selected.get("back_to")
-    back = back if isinstance(back, str) and back else None
-    primary = back or selected.get("orchestrator")
-    orch_mark = (marks[0] if name == back or (name == primary and name in main) else
-                 marks[4] if name in table.get("orchestrator", ()) else
-                 marks[0] if name in main else marks[4] if name == runs else marks[1])
+    moved = [selected["orchestrator"]] if selected.get("back_to") else []
 
-    def text(role, group, on, off):
-        return on if name in group else marks[4] if name in table.get(role, ()) else off
-    return (orch_mark, text("workers", builds, *marks[2:4]), text("reviewers", reviews, *marks[2:4]))
+    def text(role, group, on, off, now=()):
+        return on if name in group else marks[4] if name in (*table.get(role, ()), *now) else off
+    return (text("orchestrator", main, *marks[:2], moved),
+            text("workers", builds, *marks[2:4]), text("reviewers", reviews, *marks[2:4]))
 
 
 def role_groups(cfg, selected, providers, **groups):
@@ -5549,7 +5567,7 @@ def _one_line(exc):
     return " ".join(str(exc).split()) or type(exc).__name__
 
 
-def switch_lines(cfg, name, model, effort=None):
+def switch_lines(cfg, name, model, effort=None, pane_of=running_pane):
     """The lines owed to that seat's harness (`watch.owe_line`) in its launch's pane, which its
     prompt takes to run `model` at `effort`, else at the seat's own: `[switch]`'s `model` then
     `effort`, an effort of `none` typing none, and a step of effort on the model it runs only
@@ -5559,21 +5577,19 @@ def switch_lines(cfg, name, model, effort=None):
     a login its provider lists no more (`config.lists`: its process runs signed out),
     that pane ended or gone, no `model` line, a model with no id of its own (`default`: its
     launch names none, so the harness picks), or a move its harness takes only from a launch
-    (`switchable`)."""
+    (`switchable`).  `pane_of` is how to look its pane up: `running_panes` has many seats'."""
     record = config.session_records().get(name) or {}
     try:
         was, entry = config.model(cfg, record.get("orchestrator")), config.model(cfg, model)
     except config.Error:
         return None         # its model is gone: nothing says what runs in its pane
     block = config.manifest(entry["harness"]).get("switch") or {}
-    server = seat_socket(find(name))
-    pane = launch_pane(name, server)    # none once it is gone, whatever other window lives on
+    pane = pane_of(name)        # none once it is gone, whatever other window lives on
     if (was["harness"] != entry["harness"]
             or was["provider"] != entry["provider"] and not config.one_login(entry["harness"])
             or not config.lists(cfg, was["provider"], record.get("account"))
             or "model" not in block or entry["model"] in ("", config.DEFAULT_MODEL)
-            or not pane or tmux_out(
-                "display-message", "-p", "-t", pane, "#{pane_dead}", socket=server) != (0, "0")):
+            or not pane):
         return None
     at = effort or config.role_effort(config.at_efforts(cfg, record)["models"][model],
                                       "orchestrator")
@@ -6046,17 +6062,12 @@ def select(cfg, providers, forced=None, forced_workers=None, prompting=True):
 
 def opening_account(cfg, model, providers, prompting):
     """The account a new seat of `model` opens on: the first in `account_order` whose seat
-    login passes, a login a turn of it reads as spent (`usage.model_exhausted`) after the rest,
-    and None for a provider that lists no accounts.  So a new seat, as a worker turn, leaves
-    the part of a week held for another model's cap even for credits; a seat already open
-    spends it before them."""
+    login passes, and None for a provider that lists no accounts."""
     provider = config.model(cfg, model)["provider"]
     accounts = config.accounts(cfg, provider)
     if not accounts:
         return None
-    readings = providers.get(provider, {}).get("accounts") or {}
-    order = sorted(account_order(cfg, model, readings), key=lambda a: usage.model_exhausted(
-        cfg, model, {provider: readings[a]})[0])
+    order = account_order(cfg, model, providers.get(provider, {}).get("accounts") or {})
     harness = harness_plugin(config.model(cfg, model)["harness"])
     account = next((a for a in [*order, *(a for a in accounts if a not in order)]
                     if harness.seat_auth(a, provider)[0] is True), None)

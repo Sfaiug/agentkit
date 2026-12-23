@@ -6,7 +6,7 @@ leaves it there.  The one test of the real `ensure(saved=True)` and
 `resume(hand_over=False)` fakes the launch itself and forbids an attach.
 """
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import io
 import os
 import re
@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import REPO, Sandbox
-from agentkit import config, handback, notify, orch, run, watch
+from agentkit import config, handback, harness, notify, orch, run, watch
 from agentkit import record as run_record
 
 SEAT = "seat"
@@ -76,6 +76,10 @@ class V5s(Sandbox):
 
     def live(self):
         return self.exited(exited=False)
+
+    def word(self):
+        found = watch.session_state(SEAT, session=self.rows[0])
+        return found["word"], found["reason"]
 
     def old_needs(self, verdict="PASS", name="run-1"):
         return (f"Its orchestrator session {SEAT} is gone. Run finished: {verdict}. "
@@ -179,36 +183,56 @@ class V5s(Sandbox):
         self.going("run-2", state="queued")
         self.rows = [self.exited()]
         self.back = config.Error("no session 'seat' to reopen and no record of one")
+        paged = self.stack.enter_context(patch.object(notify, "transition"))
         watch.revive_seats(self.cfg, self.logs.append)
         self.assertEqual(self.reopened, [(SEAT, True)])
-        self.assertEqual(self.owed, [])
-        self.assertEqual(len(self.cards), 1)
-        kind, text, extra = self.cards[0]
-        self.assertEqual((kind, text), ("needs", (
+        self.assertEqual((self.owed, self.cards), ([], []))
+        needs = ("needs you", (
             f"Its orchestrator session {SEAT} is gone while run run-2 (Going) is still going. "
             "agentkit tried to reopen the seat and could not: no session 'seat' to reopen and "
-            "no record of one. Press its number in the menu, then say: continue Going.")))
-        self.assertEqual(extra["session"], SEAT)
-        self.assertTrue(extra["event_id"].startswith(f"revive:{SEAT}:run-2:"))
+            "no record of one. Press its number in the menu, then say: continue Going."))
+        self.assertEqual(self.word(), needs)
+        # said with a question of its own standing too, and never beside it as one
+        notify.record(SEAT, "needs", "Ship the beta?", source=None, watcher=False)
+        self.assertEqual(self.word(), needs)
         # once: the marker stands until the seat is seen live
         watch.revive_seats(self.cfg, self.logs.append)
-        self.assertEqual((len(self.reopened), len(self.cards)), (1, 1))
+        self.assertEqual((len(self.reopened), self.word(), paged.call_count), (1, needs, 1))
+        self.assertEqual(notify.last(SEAT)["text"], "Ship the beta?")
+        # over as the seat is seen live, or as the run it was about has ended
+        config.notify_path(SEAT).unlink()
+        run_dir = config.RUNS / "run-2"
+        for rows, state in ([self.live()], "queued"), ([self.exited()], "fail"):
+            self.rows = rows
+            run_record.save_state(run_dir, {**run_record.read_state(run_dir), "state": state})
+            watch.seat_write(SEAT, reopened_at=[1],
+                             unopened={"text": "could not", "at": 1, "run": True})
+            watch.revive_seats(self.cfg, self.logs.append)
+            self.assertIsNone(watch.seat_read(SEAT).get("unopened"))
 
     def test_v5s_a_seat_that_died_holding_work_is_read_once_and_the_owner_told_what_it_held(self):
         # its harness, asked what still runs, answers once: a second ask finds the work gone
-        answers = iter((["shell"], []))
+        answers = iter([["shell"]])
         plugin = orch.harness_plugin("fable")
         self.stack.enter_context(patch.object(type(plugin), "holds",
-                                              lambda _self, _record: next(answers)))
+                                              lambda _self, _record: next(answers, [])))
         watch.seat_write(SEAT, holds=["shell"])
         self.rows = [self.exited()]
         self.back = config.Error("no session 'seat' to reopen and no record of one")
+        self.stack.enter_context(patch.object(notify, "transition"))
         watch.revive_seats(self.cfg, self.logs.append)
         self.assertEqual(self.reopened, [(SEAT, True)])
-        self.assertEqual([text for _kind, text, _kw in self.cards], [
+        needs = ("needs you", (
             f"Its orchestrator session {SEAT} is gone while it held background work. agentkit "
             "tried to reopen the seat and could not: no session 'seat' to reopen and no record "
-            "of one. Press its number in the menu, then say: continue."])
+            "of one. Press its number in the menu, then say: continue."))
+        self.assertEqual(self.word(), needs)
+        # its work gone by the next tick, which nobody was told: it stands until the seat is back
+        watch.revive_seats(self.cfg, self.logs.append)
+        self.assertEqual(self.word(), needs)
+        self.rows = [self.live()]
+        watch.revive_seats(self.cfg, self.logs.append)
+        self.assertIsNone(watch.seat_read(SEAT).get("unopened"))
 
     def test_v5s_a_seat_that_could_not_be_reopened_pages_the_owner_while_its_run_goes_on(self):
         # its run going would read `working`, but ak reopens once per death: only the owner
@@ -296,7 +320,184 @@ class V5s(Sandbox):
         self.assertEqual(self.logs, [f"the orchestrator session {SEAT} this run was launched from "
                                      "is gone; asking the user to continue the task"])
 
-    # (e) the log lines read as specified
+    # (e) a gone seat whose `ak wait` names its own run is handed that run's end, once
+
+    @contextmanager
+    def _reopen_harness(self):
+        ensure, heard = orch.ensure, []
+
+        def brought(*args, **kw):
+            back = ensure(*args, **kw)
+            self.rows = [self.live()]
+            return back
+
+        def typed(_seat, line, *_args, **_kw):
+            if self.rows:
+                heard.append(line)
+            return bool(self.rows)
+
+        with patch.object(orch, "ensure", side_effect=brought), \
+                patch.object(watch, "type_at_prompt", side_effect=typed):
+            yield heard
+
+    def _tick(self, *answers):
+        for self.back in answers or (self.back,):
+            watch.offer_endings(self.logs.append)
+            watch.wait_over(self.cfg, self.logs.append)
+
+    def test_v5s_a_gone_seat_waiting_on_its_run_is_handed_its_end_once(self):
+        # long gone when the run ended or just dead, refused at first, its conversation lost
+        for name, died, *answers in (("run-1", 5000, "resumed"),
+                                     ("run-2", 9950, config.Error("no server"), "resumed"),
+                                     ("run-3", 9950, "fresh")):
+            with self.subTest(name), self._reopen_harness() as heard:
+                self.rows = []
+                config.update_session(SEAT, exited_since=died)
+                watch.seat_write(SEAT, wait={"kind": "run", "on": name, "at": 9100})
+                self.ended(name, owner=SEAT, state="fail", verdict="FAIL")
+                self._tick(*answers, "resumed", "resumed")
+                line, = heard
+                self.assertTrue(line.startswith(f"run {name} FAIL"), line)
+                self.assertEqual(line.endswith(watch.FRESH_NOTE), "fresh" in answers)
+                self.assertEqual((self.owed, self.cards), ([], []))
+                self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
+
+    def test_v5s_a_gone_seat_waiting_on_a_pr_or_review_is_held_and_handed_once(self):
+        pr = "https://github.com/acme/api/pull/7"
+        with self._reopen_harness() as heard, patch.object(
+                watch, "gh_json", return_value=({"state": "OPEN", "number": 7,
+                                                 "mergeCommit": None}, "")):
+            # a wait on a PR holds the seat's own ending while another run on that PR is going
+            config.update_session(SEAT, exited_since=9950)
+            watch.seat_write(SEAT, wait={"kind": "pr", "on": pr, "at": 9100})
+            self.ended("run-pr", owner=SEAT, state="fail", verdict="FAIL", pr=pr + "/")
+            other = self.going("run-other", state="waiting")
+            run_record.save_state(other, {**run_record.read_state(other), "pid": None,
+                                          "waiting_on": {"line": "acme/api"},
+                                          "launched_session": "other", "review_pr": pr})
+            self._tick("fresh")
+            self.assertEqual((self.reopened, heard, self.cards), ([], [], []))
+            self.assertTrue(run_record.read_state(config.RUNS / "run-pr")["handback_pending"])
+            run_record.save_state(other, {**run_record.read_state(other), "state": "fail",
+                                          "verdict": "FAIL", "finished_at": 9980})
+            self._tick("fresh", "resumed")
+            line, = heard
+            self.assertTrue(line.startswith("run run-pr FAIL"), line)
+            self.assertTrue(line.endswith(watch.FRESH_NOTE), line)
+            self.assertEqual((self.owed, self.cards), ([], []))
+            self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
+
+            # a review run of its own: kept pending past an hour, reopened once, handed back once
+            self.rows = []
+            heard.clear()
+            watch.seat_write(SEAT, wait={"kind": "run", "on": "run-rev", "at": 9100})
+            self.ended("run-rev", owner=SEAT, state="pass", verdict="PASS", review_pr=pr)
+            self._tick(config.Error("no server"))
+            watch.sweep_preexisting(self.logs.append, now=15000)
+            self.assertIsNone(run_record.read_state(config.RUNS / "run-rev").get("handback_note"))
+            self._tick("resumed", "resumed")
+            line, = heard
+            self.assertTrue(line.startswith("run run-rev NOT MERGED"), line)
+            self.assertEqual((self.owed, self.cards), ([], []))
+            self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
+
+    def test_v5s_a_gone_seat_waiting_on_its_run_keeps_its_wait_until_heard_and_respects_rules(self):
+        with self._reopen_harness() as heard:
+            # dies again before hearing its hand-back, even with a finished plan: backoff, then
+            # reopened again and still told it started fresh; nothing marked told until heard
+            config.plan_path(SEAT).write_text("- [x] done\n")
+            watch.seat_write(SEAT, wait={"kind": "run", "on": "run-die", "at": 9100})
+            self.ended("run-die", owner=SEAT, state="fail", verdict="FAIL")
+            self._tick("fresh")
+            self.assertFalse(watch.seat_read(SEAT)["wait"].get("told"))
+            self.rows = []      # died again before the next tick
+            self._tick("resumed")
+            self.assertEqual((len(self.reopened), heard, self.cards), (1, [], []))
+            wait = watch.seat_read(SEAT)["wait"]
+            watch.wait_mark(SEAT, wait, reopened=[at - watch.DEAD_BACKOFF for at in wait["reopened"]])
+            self._tick("resumed", "resumed")
+            line, = heard
+            self.assertTrue(line.startswith("run run-die FAIL"), line)
+            self.assertTrue(line.endswith(watch.FRESH_NOTE), line)
+            self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
+
+            # usage out: left closed until usage returns, no owner card
+            self.rows = []
+            self.reopened.clear()
+            watch.seat_write(SEAT, usage_wait={"reason": "out", "until": 20000},
+                             wait={"kind": "run", "on": "run-usage", "at": 9100})
+            self.ended("run-usage", owner=SEAT, state="fail", verdict="FAIL")
+            self._tick("resumed")
+            self.assertEqual((self.reopened, self.cards), ([], []))
+            self.assertTrue(run_record.read_state(config.RUNS / "run-usage")["handback_pending"])
+
+            # a prompt starting before the next tick carries the ending with FRESH_NOTE
+            handback.mark_delivery(config.RUNS / "run-usage",
+                                   run_record.read_state(config.RUNS / "run-usage"),
+                                   handed_back=10000, handback_pending=None)
+            heard.clear()
+            watch.seat_write(SEAT, usage_wait=None,
+                             wait={"kind": "run", "on": "run-ride", "at": 9100})
+            self.ended("run-ride", owner=SEAT, state="fail", verdict="FAIL")
+            self._tick("fresh")
+            ridden = handback.riding(SEAT)
+            self.assertIn("run run-ride FAIL", ridden)
+            self.assertTrue(ridden.endswith(watch.FRESH_NOTE), ridden)
+            self._tick("resumed")
+            self.assertEqual(heard, [])
+            self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
+
+    def test_v5s_a_direct_offer_on_a_lost_conversation_is_handed_to_the_fresh_one(self):
+        ensure = orch.ensure
+        for label, back, conversation, told in (("fresh-empty", "fresh", None, 1),
+                                                ("fresh-new", "fresh", "new-thread", 1),
+                                                ("resumed", "resumed", "thread-seat", 0)):
+            with self.subTest(label):
+                heard, queued = [], {"harness": "codex", "conversation": "thread-seat",
+                                     "message_id": "m1", "source": "ak", "at": 9991}
+                name = f"run-{label}"
+
+                def send(_seat, line, *_a, receipt=None, **_k):
+                    if not queued.get("text"):
+                        queued["text"] = line
+                        receipt(dict(queued))
+                        return False
+                    heard.append(line)
+                    return True
+
+                def brought(*a, **k):
+                    got = ensure(*a, **k)
+                    self.rows = [self.live()]
+                    config.update_session(SEAT, conversation=conversation)
+                    return got
+
+                self.rows, self.reopened = [self.live()], []
+                config.update_session(SEAT, conversation="thread-seat")
+                watch.seat_write(SEAT, wait={"kind": "run", "on": name, "at": 9100})
+                self.ended(name, owner=SEAT, state="fail", verdict="FAIL")
+                with patch.object(orch, "ensure", side_effect=brought), \
+                        patch.object(watch, "type_at_prompt", side_effect=send), \
+                        patch.object(watch, "untyped", return_value=("queued", False)), \
+                        patch.object(harness.Harness, "result_seen", return_value=None):
+                    self._tick(back)            # live seat queues the direct offer
+                    self.assertEqual((heard, queued["text"][:len(f"run {name} ")]),
+                                     ([], f"run {name} "))
+                    self.rows = []              # seat dies before a turn takes it
+                    config.update_session(SEAT, exited_since=9995)
+                    self._tick(back, back, back)
+                self.assertEqual(self.reopened, [(SEAT, True)])
+                self.assertEqual((len(heard), self.cards), (told, []))
+                if told:
+                    self.assertTrue(heard[0].startswith(f"run {name} FAIL"), heard)
+                    self.assertTrue(heard[0].endswith(watch.FRESH_NOTE), heard)
+                    self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
+                else:
+                    self.assertFalse(watch.seat_read(SEAT)["wait"].get("told"))
+                    with patch.object(harness.Harness, "result_seen", return_value=True):
+                        self._tick(back)
+                    self.assertTrue(watch.seat_read(SEAT)["wait"]["told"])
+
+    # (f) the log lines read as specified
 
     def test_v5s_the_log_lines_read_as_specified(self):
         directory = self.ended("run-1", owner=SEAT)

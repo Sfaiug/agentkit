@@ -1,6 +1,6 @@
 """A foreground screen caps how long it waits on a silent warm server (`agentkit/warm.py`,
 `_limit`): `latest`, `subscribe` and `stop_seat` take `wait`, and the shorter of it and WAIT
-bounds the call, so a screen gives up within its own wait while a popup's start keeps WAIT.  A
+bounds the call, so a screen gives up within its own wait while a menu's start keeps WAIT.  A
 limit not above zero, NaN included, never connects.  The server is a fake socket and the clock
 stands at 0, so each timeout set on the socket is the limit itself, before and after connecting.
 """
@@ -68,7 +68,6 @@ class FakeConn:
 class BoundedWait(Sandbox):
     def setUp(self):
         super().setUp()
-        os.environ.pop(warm.COLD, None)   # the Sandbox puts the environment back
         state, _ = warm.place(str(config.REPO))
         Path(state).mkdir(parents=True, exist_ok=True)   # `_at` opens it where its path is long
         self.stack.enter_context(patch.object(warm, "_same_uid", lambda _conn: True))

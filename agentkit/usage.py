@@ -41,7 +41,7 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
-from . import (cap_share, command_help, config, gitcall, history, logins, money,
+from . import (command_help, config, gitcall, history, logins, money,
                staffing, terminal, turns, usage_probe, usage_turn, worker)
 from .harness import UNPAID, limited, load as harness_plugin, says
 
@@ -549,7 +549,7 @@ def _probe_gently(cfg, provider, account=None, turn=False):
         if fresh.get("logged_in") is False:
             fresh = {**fresh, "logged_out_at": max(now, done)}
         cached = _cached_provider(provider, account)
-        fresh = _keep_probed(provider, account, cached, fresh)
+        _keep_probed(provider, account, cached, fresh)
         return _onto(cached, _kept(cached, fresh, now), now)
     with handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
@@ -563,7 +563,7 @@ def _probe_gently(cfg, provider, account=None, turn=False):
             _note_retry(provider, fresh, done, account)
             if fresh.get("logged_in") is False:
                 fresh = {**fresh, "logged_out_at": max(now, done)}
-            fresh = _keep_probed(provider, account, cached, fresh)
+            _keep_probed(provider, account, cached, fresh)
             # The mark on disk travels with the record that replaces it (`_onto`), not the one
             # `cached` held: a mark made since, or a credit that lifted it since, is the later
             # word.
@@ -612,54 +612,23 @@ def _read_by_turn(cfg, provider, account, cached):
 
 
 def _keep_probed(provider, account, cached, fresh):
-    """`fresh`, its meters kept (`_keep`) when they were measured after the reading the
+    """Keep the meters a probe read (`_keep`) when they were measured after the reading the
     snapshot holds, spent or not: an adapter's own cache read again, or a refused probe, is no
-    new reading.  One read again is the snapshot's own reading, so a cap of it read as the
-    snapshot holds it, beside a shared week, holds what it held there."""
+    new reading."""
     at, stood = _taken(fresh), _taken(cached)
-    meters = fresh.get("meters")
-    if not meters or at is None or (stood is not None and at < stood):
-        return fresh
-    if stood is None or at > stood:
-        return {**fresh, "meters": _keep(provider, account, meters, at, "probe",
-                                         {**_record(cached), **fresh})}      # as `_kept` leaves it
-    if _holding_week(meters) is None:
-        return fresh
-    held = {_as_read(m): m["held"] for m in cached.get("meters") or []
-            if isinstance(m, dict) and "held" in m}
-    return {**fresh, "meters": [{**m, "held": held[_as_read(m)]} if _as_read(m) in held else m
-                                for m in meters]}
+    if fresh.get("meters") and at is not None and (stood is None or at > stood):
+        _keep(provider, account, fresh["meters"], at, "probe",
+              {**_record(cached), **fresh})      # as `_kept` leaves it
 
 
-def _as_read(meter):
-    """Which reading of which cap a meter is: two alike hold alike."""
-    return (_text(meter.get("name")), _text(meter.get("scope")), _number(meter.get("used")),
-            _number(meter.get("resets_at")))
-
-
-def _holding_week(meters, now=None):
-    """The shared week a cap's hold is in points of among `meters`: their `weekly_all`, no
-    model's own cap, still running now; None where they hold none."""
-    now = time.time() if now is None else now
-    return next((m for m in (meters if isinstance(meters, list) else ())
-                 if isinstance(m, dict) and m.get("name") == "weekly_all"
-                 and not m.get("scope") and not _past(m, now)), None)
-
-
-def _keep(provider, account, meters, at, source, reading, beside=()):
+def _keep(provider, account, meters, at, source, reading):
     """One fresh reading's meters, each a row of history.db's `meter_readings`, with the plan
-    its login is on now by `reading`, its record (`plan_on`), and the scope its provider names; and
-    returned as the snapshot holds them: where they and the login's meters they stand `beside`
-    hold its shared week (`_holding_week`), each model's own cap of them with the part of that
-    week held for it (`cap_share.held`)."""
+    its login is on now by `reading`, its record (`plan_on`), and the scope its provider names."""
     account = account or config.DEFAULT_ACCOUNT
     plan = plan_on(reading, *logins.since(provider, account)[1:])
     history.keep_readings([(provider, account, meter["name"], meter["used"],
                             _number(meter.get("resets_at")), _number(meter.get("window_secs")),
                             at, source, plan, _text(meter.get("scope"))) for meter in meters])
-    week = _holding_week([*meters, *beside])
-    return meters if week is None else cap_share.held(provider, plan, account, week["name"],
-                                                      meters, at)
 
 
 def _adapter_json(harness, verb, timeout, account=None, words=()):
@@ -690,17 +659,6 @@ def _timestamp(value):
     """`value` when it is a non-NaN number (preserving exact ints), else None."""
     return (value if isinstance(value, (int, float)) and not isinstance(value, bool)
             and value == value else None)
-
-
-def _clock_time(value):
-    """`value` when `time.localtime` accepts it (preserving exact ints), else None."""
-    if _timestamp(value) is None or (isinstance(value, float) and not math.isfinite(value)):
-        return None
-    try:
-        time.localtime(value)
-    except (OverflowError, OSError, ValueError):
-        return None
-    return value
 
 
 def _format_clock(value, fmt="%Y-%m-%d %H:%M"):
@@ -1334,7 +1292,7 @@ def replenish(cfg, provider, account=None, kind=None):
     # history, and the owner, 21 Nov 2026, left that so.
     account = prov.get("account")
     back, _ = _reported(result.get("meters"), now)
-    back = _keep(provider, account, back, spent_at, "probe", prov)
+    _keep(provider, account, back, spent_at, "probe", prov)
     weekly, used, until = _weekly(prov), result.get("weekly_used"), result.get("resets_at")
     if not back and weekly and _number(used) is not None and _number(until) is not None:
         back = [_normalized({**weekly, "used": used, "resets_at": until}, now)]
@@ -1691,9 +1649,7 @@ def _record_turn_meters(cfg, provider, fresh, account, measured, asked):
     fresh = [m for m in fresh if (at := held.get(_key(m))) is None or measured > at]
     if not fresh:
         return False
-    turned = {_key(m) for m in fresh}
-    fresh = _keep(provider, account, fresh, measured, "turn", cached,
-                  beside=[m for m in old if _key(m) not in turned])
+    _keep(provider, account, fresh, measured, "turn", cached)
     # Normalized as a probed meter is, because every reader of the snapshot reads one.  A turn
     # asks of each cap it reads, not of every cap of its name as a probe does (`_meter_asked`),
     # so its ask is that meter's own, and a cap of that name it did not read keeps the probe's.
@@ -1889,36 +1845,31 @@ def _split_week(cfg, provider, prov):
     return {"all_used": week["used"], "gap": gap, "scoped": scoped, "week": week}
 
 
-def caps(cfg, name, meter):
-    """Whether `meter`'s `scope` names that model: each word of it is a word of the model's id or
-    of the name every screen shows it by (`Fable` names `acme-fable-5-2`)."""
-    own = f"{cfg['models'][name].get('model') or ''} {config.model_name(cfg, name)}"
-    own, scope = (set(re.findall(r"[^\W_]+", str(text).lower())) for text in (own, meter["scope"]))
-    return bool(scope) and scope <= own
-
-
-def _gating_meters(cfg, name, providers, now=None):
+def _gating_meters(cfg, name, providers):
     """The meters that actually constrain this model.
 
     Never a cap that is another model's: `weekly_scoped` is Fable's, so it must not gate Opus
     -- otherwise the orchestrator fallback from Fable to Opus could never fire.  A cap is the
-    model's its provider names in its `scope` (`caps`); without a
+    model's its provider names in its `scope`, each word of which is a word of that model's id
+    or of the name every screen shows it by (`Fable` names `acme-fable-5-2`); without a
     `scope`, the model's whose `meter` claims it.  Of the rest, a model naming a `meter` is
     gated by that one, the shared weekly_all and the 5h session window, which every model of
     the subscription runs inside; any other model by all of them.  Read where `_read` reads it.
 
-    The shared week a cap's hold is in points of (`_holding_week`) reads as used by the part of
-    it held for each cap of another model (`_leaving`): Opus turns had taken the part of the
-    week Fable's cap needed, and on seven of eleven weeks to 26 Nov 2026 a login's week ended
-    at 0% left with 33% to 95% of Fable's cap unspent.
+    The shared week is every model's to its last point, whatever another model's cap has left.
+    From 27 Nov to 23 Dec 2026 ak kept back what Fable's cap could still take of it, and runs
+    waited for a model beside three weeks with room; the owner: "Opus as an executor and
+    reviewer should be used until all [...] subscriptions are gone. Nothing should be saved".
     """
     providers = _read(cfg, name, providers)
     entry = config.model(cfg, name)
-    every = providers.get(entry["provider"], {}).get("meters", [])
-    meters = [m for m in every if not m.get("scope") or caps(cfg, name, m)]
-    week = _holding_week(meters, now)
-    meters = [_leaving(m, [cap for cap in every if cap not in meters], now) if m is week else m
-              for m in meters]
+
+    def words(text):
+        return set(re.findall(r"[^\W_]+", str(text).lower()))
+
+    own = words(entry["model"]) | words(config.model_name(cfg, name))
+    meters = [m for m in providers.get(entry["provider"], {}).get("meters", [])
+              if not m.get("scope") or words(m["scope"]) <= own]
     want = entry.get("meter")
     if want:
         return [m for m in meters if m["name"] in (want, "weekly_all")
@@ -1926,51 +1877,6 @@ def _gating_meters(cfg, name, providers, now=None):
     claimed = {e["meter"] for n, e in config.model_entries(cfg).items()
                if n != name and e.get("meter") and e.get("provider") == entry["provider"]}
     return [m for m in meters if m.get("scope") or m["name"] not in claimed], PROVIDER_METERS
-
-
-def _leaving(week, caps, now=None):
-    """`week`, a login's shared week, as a model none of `caps` gates reads it: used as well by
-    the points of it each holds for its own model (`held`), at most 100, with `read`, what it
-    read, and `held_for`, whose that part is; as read where they hold none.  A copy, so no
-    reading changes: the held part decides what a model may spend, never what a meter says."""
-    now = time.time() if now is None else now   # a cap whose window has rolled over holds nothing
-    used = _number(week.get("used")) if isinstance(week, dict) else None
-    holding = [cap for cap in (caps if isinstance(caps, list) else ())
-               if isinstance(cap, dict) and _text(cap.get("scope"))
-               and (_number(cap.get("held")) or 0) > 0 and not _past(cap, now)]
-    if not holding or used is None or used >= 100:
-        return week
-    total = used + sum(cap["held"] for cap in holding)
-    until = {}
-    if total >= 100:
-        ends = sorted({e for cap in holding if (e := _clock_time(cap.get("resets_at"))) is not None and e > now})
-        first = next((end for end in ends
-                      if used + sum(cap["held"] for cap in holding if not _past(cap, end)) < 100), None)
-        until = {"held_until": min((t for t in (first, _clock_time(week.get("resets_at")))
-                                    if t is not None and t > now), default=None)}
-    return {**week, "used": min(100, total), "read": week["used"], **until,
-            "held_for": " and ".join(dict.fromkeys(str(cap["scope"]) for cap in holding))}
-
-
-def unheld(providers):
-    """`providers` as they are read, each login's too: no cap holding a part of its week
-    (`held`).  How a seat reads them spent, which the held part neither refuses nor parks -- the
-    owner, 12 Nov 2026: "Regardless of remaining usage I want to be able to switch model and
-    effort of any role" -- and wherever the provider alone decides: its credits, its refusal."""
-    def bare(reading):     # a provider, a login or a meter; whatever else, a bad reading as it is
-        if not isinstance(reading, dict):
-            return reading
-        meters, logins = reading.get("meters"), reading.get("accounts")
-        return {**{k: v for k, v in reading.items() if k != "held"},
-                **({"meters": [bare(m) for m in meters]} if isinstance(meters, list) else {}),
-                **({"accounts": {account: bare(login) for account, login in logins.items()}}
-                   if isinstance(logins, dict) else {})}
-    return {name: bare(prov) for name, prov in providers.items()}
-
-
-def _seen(meter):
-    """What `meter` read: the week as read where a model reads it with a part held (`_leaving`)."""
-    return meter.get("read", meter.get("used", 0))
 
 
 def _identity(meter):
@@ -2020,7 +1926,7 @@ def model_pace(cfg, name, providers):
     if not paces:
         return None, label
     worst = max(meters, key=lambda m: (m.get("pace") is not None, m.get("pace") or 0.0))
-    detail = label if label == PROVIDER_METERS else f"{label} {_seen(worst)}%"
+    detail = label if label == PROVIDER_METERS else f"{label} {worst['used']}%"
     return max(paces), detail
 
 
@@ -2258,7 +2164,7 @@ def trusted_for(cfg, name, prov, now):
     meters = [m for m in legible(prov, now) if isinstance(m.get("name"), str)]
     provider = config.model(cfg, name)["provider"]
     return not _stale(prov, now) and bool(
-        _gating_meters(cfg, name, {provider: {"meters": meters}}, now)[0])
+        _gating_meters(cfg, name, {provider: {"meters": meters}})[0])
 
 
 def failed_without_window(cfg, name, prov, now):
@@ -2329,13 +2235,12 @@ def credits_note(prov):
 
 
 def on_credits(cfg, name, providers):
-    """Whether this model runs on its provider's credits: a meter gating it, as read (`unheld`),
-    is spent.  The provider spends them only past a full window, never for a part held.
+    """Whether this model runs on its provider's credits: a meter gating it is spent.
 
     Credits cost money and the subscription is already paid, so every pick puts such a model
     after every model with a window left; it is spent only once the credits are gone too.
     """
-    providers = _read(cfg, name, unheld(providers))
+    providers = _read(cfg, name, providers)
     prov = providers.get(config.model(cfg, name)["provider"])
     return bool(credits_left(prov)) and any(m.get("used", 0) >= 100
                                             for m in _gating_meters(cfg, name, providers)[0])
@@ -2374,13 +2279,10 @@ def back_at(cfg, name, prov, now=None):
     now = time.time() if now is None else now
     provider = config.model(cfg, name)["provider"]
     reading = {k: v for k, v in prov.items() if k != "accounts"} if isinstance(prov, dict) else {}
-    spent = [m for m in _gating_meters(cfg, name, {provider: reading}, now=now)[0]
+    spent = [m for m in _gating_meters(cfg, name, {provider: reading})[0]
              if (_number(m.get("used")) or 0) >= 100]
     parked = parked_until(cfg, name, reading, now)
-    if credits_left(reading):
-        full = [m for m in spent if _seen(m) >= 100]
-        spent = [] if any(not _past(m, parked or now) for m in full) else [m for m in spent if m not in full]
-    ends = [*(m.get("held_until", m.get("resets_at")) for m in spent), parked]
+    ends = [*(m.get("resets_at") for m in spent if not credits_left(reading)), parked]
     return max((t for raw in ends if (t := _timestamp(raw)) is not None and t > now), default=None)
 
 
@@ -2394,9 +2296,6 @@ def model_exhausted(cfg, name, providers, *, reading=None):
 
     Tier B requires a later probe before spending a full meter again, even without a reset
     timestamp. Tier A retains its existing cached flags in `model_spent`.
-
-    Credits left keep it out of usage only past a meter that read 100% (`on_credits`): one that
-    only the part of the week held for another model's cap fills spends that part, credits or not.
     """
     read = _worker_reading(cfg, name, providers) if reading is None else reading
     meters, _ = _gating_meters(cfg, name, read)
@@ -2412,13 +2311,9 @@ def model_exhausted(cfg, name, providers, *, reading=None):
         when = _format_clock(until)
         return True, f"{provider} ran dry; nothing is picked on it" + (f" until {when}" if when else "")
     spent = [m for m in meters if m["used"] >= 100]
-    full = [m for m in spent if _seen(m) >= 100]
-    if not spent or full and credits_left(prov):
+    if not spent or credits_left(prov):
         return False, None
-    if not full:     # the shared week, which only the part held for a cap fills (`_leaving`)
-        week = spent[0]
-        return True, f"{week['name']} {week['read']}% used, the rest held for {week['held_for']}"
-    worst = max(full, key=lambda m: m["used"])
+    worst = max(spent, key=lambda m: m["used"])
     return True, f"{worst['name']} {worst['used']}% used >= 100"
 
 
@@ -2448,9 +2343,8 @@ def model_low(cfg, name, providers):
 
 def spent_meter(cfg, name, providers):
     """The worst meter gating this model that reads 100% used, or None. The models screen
-    dims a spent model even when its reset is unknown, leaving its marks alone.
-    As `model_spent`, it reads them as read (`unheld`): a part held refuses no seat."""
-    providers = _read(cfg, name, unheld(providers))
+    dims a spent model even when its reset is unknown, leaving its marks alone."""
+    providers = _read(cfg, name, providers)
     if on_credits(cfg, name, providers):
         return None
     spent = [m for m in _gating_meters(cfg, name, providers)[0] if m.get("used", 0) >= 100]
@@ -2472,10 +2366,10 @@ def model_spent(cfg, name, providers):
     """(spent, why) for the orchestrator choice: this model has nothing left to spend at all.
 
     The meters gating the model, the used side only -- that choice does not read pace, because
-    being ahead of pace is not a reason to refuse the seat the user works from -- as read
-    (`unheld`), off the login a seat reads: a part held for another model's cap refuses no seat.
+    being ahead of pace is not a reason to refuse the seat the user works from -- off the login
+    a seat reads.
     """
-    providers = _read(cfg, name, unheld(providers))
+    providers = _read(cfg, name, providers)
     watched, label = _gating_meters(cfg, name, providers)
     spent = [m for m in watched if m.get("tier_a_exhausted", m.get("exhausted"))]
     left = credits_note(providers.get(config.model(cfg, name)["provider"]))
@@ -2801,7 +2695,7 @@ def _rate(meter):
     elapsed, window = _number(meter.get("elapsed")), _number(meter.get("window_secs"))
     if elapsed is None or window is None or elapsed <= 0 or window <= 0:
         return None
-    return _seen(meter) / (elapsed / 100.0 * window / 3600.0)
+    return meter["used"] / (elapsed / 100.0 * window / 3600.0)
 
 
 def outlook(prov):
@@ -2888,26 +2782,9 @@ def review_pair(cfg, providers):
             "self_reviewed": staffing.same_model(cfg, executor, reviewer)}
 
 
-def _kept_rows(cfg, name, prov, now):
-    """[(label, pct)] under `left` for the part of this login's shared week `_leaving` holds for
-    caps, empty where `left` is not that week or nothing is held."""
-    view, shared, _, _, _ = _row_view(cfg, name, prov, now)
-    if shared is None or shared is not _holding_week(view.get("meters"), now):
-        return []
-    held = _leaving(shared, prov.get("meters"), now)
-    if "held_for" not in held:
-        return []
-    return [(terminal.plain(f"kept for {held['held_for']}"), _pct(held["used"] - held["read"]))]
-
-
 def render(cfg, providers, order, *, repo=None):
     now = _now()
     table = [HEADERS] + rows(cfg, providers)
-    # read off each login's full meters before _as_shared drops scoped caps: shows why another
-    # model leaves part of what `left` reads for the cap's model
-    kept = [_kept_rows(cfg, name, prov, now) for _, name, prov, _ in _accounts(cfg, providers)]
-    kept_need = max((2 + terminal.cells(label) + 2 for held_rows in kept for label, _ in held_rows),
-                    default=0)
     widths = [max(terminal.cells(row[i]) for row in table) for i in range(len(HEADERS))]
     width = terminal.width()
     if width >= 60 and sum(widths) + len(widths) - 1 > width:
@@ -2915,54 +2792,24 @@ def render(cfg, providers, order, *, repo=None):
                     "session", "held", "room", "budget", "outlook")
         widths = [max(terminal.cells(row[i]) for row in table) for i in range(len(HEADERS))]
     if sum(widths) + len(widths) - 1 <= width:
-        # widen `model(s)` for held sub-rows only while the table still fits, never pushing
-        # other logins out of the table into cards
-        extra = kept_need - (widths[0] + 1 + widths[1] + 1)
-        if extra > 0 and sum(widths) + len(widths) - 1 + extra <= width:
-            widths[1] += extra
-        left_col = widths[0] + 1 + widths[1] + 1
-        lines = [terminal.styled(" ".join(terminal.pad(cell, w)
-                                          for cell, w in zip(table[0], widths)).rstrip(), "dim")]
-        for row, held_rows in zip(table[1:], kept):
-            lines.append(" ".join(terminal.pad(cell, w) for cell, w in zip(row, widths)).rstrip())
-            for label, value in held_rows:
-                gap = left_col - 2 - terminal.cells(label)
-                if gap >= 2:
-                    lines.append(f"  {label}{' ' * gap}{value}")
-                else:
-                    for part in terminal.wrap(label, max(1, width - 2)):
-                        lines.append("  " + part)
-                    lines.append(" " * left_col + value)
+        lines = [" ".join(terminal.pad(cell, w) for cell, w in zip(row, widths)).rstrip()
+                 for row in table]
+        lines[0] = terminal.styled(lines[0], "dim")
     else:
         # The full headings and all the meters still fit on a phone, as aligned label/value
         # pairs under each provider. Nothing is silently cut to squeeze a row.
         lines = []
         sep = " · " if terminal.utf8() else " - "
-        base_label = max(terminal.cells(label) for label in HEADERS[2:])
-        # leave room for values so a long cap scope folds onto its own line instead of crushing them
-        max_label = max(base_label, width - 20)
-        cards = [(row[0], row[1], [(HEADERS[2], row[2]), *held_rows, *zip(HEADERS[3:], row[3:])])
-                 for row, held_rows in zip(table[1:], kept)]
-        label_width = max((terminal.cells(label) for _, _, pairs in cards for label, _ in pairs
-                           if terminal.cells(label) <= max_label), default=base_label)
-        pad_width = 2 + label_width + 2
-        value_room = max(1, width - pad_width)
-        for name, models, pairs in cards:
+        label_width = max(len(label) for label in HEADERS[2:])
+        for row in table[1:]:
             if lines:
                 lines.append("")
             lines.extend(terminal.styled(line, "bold")
-                         for line in terminal.wrap(f"{name}{sep}{models}", width))
-            for label, value in pairs:
-                wrapped = terminal.wrap(value, value_room)
-                if terminal.cells(label) <= label_width:
-                    prefix = "  " + terminal.pad(label, label_width) + "  "
-                    for n, part in enumerate(wrapped):
-                        lines.append((prefix if n == 0 else " " * pad_width) + part)
-                else:
-                    for part in terminal.wrap(label, max(1, width - 2)):
-                        lines.append("  " + part)
-                    for part in wrapped:
-                        lines.append(" " * pad_width + part)
+                         for line in terminal.wrap(f"{row[0]}{sep}{row[1]}", width))
+            for label, value in zip(HEADERS[2:], row[2:]):
+                prefix = "  " + label.ljust(label_width) + "  "
+                for n, part in enumerate(terminal.wrap(value, width - len(prefix))):
+                    lines.append((prefix if n == 0 else " " * len(prefix)) + part)
     for name, prov in providers.items():
         split = _split_week(cfg, name, prov)
         if split is None:

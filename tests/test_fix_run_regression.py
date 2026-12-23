@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
 from fixtures.hand_in import submitting
-from agentkit import care_probe, config, gitcall, prompts, roundloop, run, turns, worker
+from agentkit import care_probe, config, prompts, roundloop, run, turns, worker
 from agentkit import record
 
 
@@ -212,15 +212,13 @@ class RegressionFailsBefore(unittest.TestCase):
         self.assertFalse((self.directory / "base.log").exists())    # no replay of its own
         self.assertEqual(prompts.base_proof_line(state), "")             # nor a line in its PR
 
-    def test_interrupted_probe_restores_the_branch_without_recording_success(self):
+    def test_an_interrupted_proof_records_no_success(self):
         self.script.write_text("exit 0\n")
         lp = self.loop(["true"])
         limited = worker.boxed
 
         def interrupt(cmd, *args, **kwargs):
             if cmd == ["bash", "-c", f"bash {shlex.quote(str(self.script))}"]:
-                (self.wt / "broken.py").write_text("probe\n")
-                (self.wt / "probe-output").write_text("probe\n")
                 raise run.Stopped("fixture stop")
             return limited(cmd, *args, **kwargs)
 
@@ -239,53 +237,6 @@ class RegressionFailsBefore(unittest.TestCase):
         (self.wt / "keep.txt").write_text("new\n")
         self.commit("Change keep")
         return run.git(self.wt, "rev-parse", "HEAD")
-
-    def test_refused_proof_reset(self):
-        head = self.change_keep()
-        keep, draft = self.wt / "keep.txt", self.wt / "draft"
-        draft.write_bytes(b"notes")
-        log = self.directory / "proof.log"
-        real = gitcall.tool_run
-
-        def refuse_first_reset(cmd, *args, **kwargs):
-            seen.append(cmd[3])
-            if cmd[3] == "reset" and "--hard" in cmd and seen.count("reset") == 1:
-                return code, "", "fixture reset failure"
-            return real(cmd, *args, **kwargs)
-
-        def assert_recovered():
-            self.assertNotIn("probe_checkout", record.read_state(self.directory))
-            self.assertEqual(keep.read_bytes(), b"new\n")
-            self.assertEqual(draft.read_bytes(), b"notes")
-            self.assert_restored(head, "?? draft")
-
-        for code, error in ((128, config.Error), (None, run.Stopped)):
-            with self.subTest(code=code):
-                lp = self.loop()
-                keep.write_bytes(b"local edit")
-                seen = []
-                worker.kill_marked.reset_mock()
-                with patch.object(gitcall, "tool_run", refuse_first_reset), \
-                        patch.object(worker, "boxed", wraps=worker.boxed) as boxed:
-                    with self.assertRaisesRegex(error, "fixture reset failure") as raised:
-                        prompts.proof_on(lp, "grep -qx 'local edit' keep.txt", log, head)
-                self.assertIs(type(raised.exception), error)
-                self.assertEqual(seen.count("reset"), 1)
-                self.assertNotIn("checkout", seen)
-                boxed.assert_not_called()
-                worker.kill_marked.assert_called_once()
-                self.assertEqual(keep.read_bytes(), b"local edit")
-                self.assertEqual(draft.read_bytes(), b"notes")
-                state = record.read_state(self.directory)
-                self.assertEqual(state["probe_checkout"]["head"], head)
-
-                self.loop(state=state)
-                assert_recovered()
-
-        keep.write_bytes(b"local edit")
-        proof = prompts.proof_on(self.loop(), "grep -qx base keep.txt", log, self.base)
-        self.assertEqual(proof["returncode"], 0, proof)
-        assert_recovered()
 
     def test_maintenance_cannot_prove_a_failure_with_ignored_output_from_head(self):
         (self.wt / ".gitignore").write_text("noise/\n")

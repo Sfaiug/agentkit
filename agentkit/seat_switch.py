@@ -8,7 +8,6 @@ still open tmux knows as the key is pressed.
 """
 
 from . import orch
-from .popup_swap import tmux_word
 
 ORDER = "@ak_order"     # `<3><12><7>`, the seats' session ids, and the same again for the wrap
 _ID = "#{s/^.//:session_id}"        # without its `$`, which would end a pattern
@@ -30,7 +29,7 @@ def bindings():
     for key, nearest in _NEAREST.items():
         switch = f"switch-client -c #{{q:client_name}} -t '$#{{{_MARK};{nearest}:{ORDER}}}'"
         lines += (f"bind-key -r {key} if-shell -F '#{{m:*<{_ID}>*,#{{{ORDER}}}}}' "
-                  + tmux_word("run-shell -C " + tmux_word(switch)) + "\n")
+                  + orch.tmux_word("run-shell -C " + orch.tmux_word(switch)) + "\n")
     return lines
 
 

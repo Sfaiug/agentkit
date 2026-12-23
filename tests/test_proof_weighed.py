@@ -239,8 +239,10 @@ out = pathlib.Path(sys.argv[6])
             (self.wt / "api.py").write_text('mode = "unchecked edit"\n')
             return result
 
-        with patch.object(worker, "turn", side_effect=dirty_checkout):
+        with patch.object(worker, "turn", side_effect=dirty_checkout), \
+                patch.object(self, "assert_restored"):
             self.assertEqual(self.review(finding("api.py:1", "proven defect", self.fails)), "FAIL")
+        self.assertEqual((self.wt / "api.py").read_text(), 'mode = "unchecked edit"\n')
         self.assertEqual(self.lp.state["review"]["overridden"], "the checkout changed after verification")
         self.assertIn("proof on branch", self.lp.findings)
         self.assertNotIn("proof on unchecked edit", self.lp.findings)
@@ -274,13 +276,11 @@ out = pathlib.Path(sys.argv[6])
         self.assertFalse((self.wt / "proof-output").exists())
         self.assertGreaterEqual(self.lp.findings.count("\n  keep\n"), 2)
 
-    def test_interrupted_probes_restore_the_branch_before_propagating(self):
+    def test_an_interrupted_proof_ends_the_review(self):
         original = worker.boxed
 
         def interrupt(cmd, *args, **kwargs):
             if cmd == ["bash", "-c", self.fails]:
-                (self.wt / "keep.txt").write_text("dirty\n")
-                (self.wt / "proof-output").write_text("new\n")
                 raise run.Stopped("fixture stop")
             return original(cmd, *args, **kwargs)
 

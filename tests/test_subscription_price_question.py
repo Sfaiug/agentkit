@@ -60,9 +60,13 @@ class SubscriptionPriceQuestion(Sandbox):
         self.assertNotIn("needs you", terminal.plain(
             menu.usage_detail(self.cfg, number(self.cfg, "Claude I"), 120)))
         detail_ii = menu.usage_detail(self.cfg, number(self.cfg, "Claude II"), 120)
-        want = "needs you: plan changed from ULTRA to Max 40x, no price in euros"
-        self.assertIn(terminal.styled(want, "amber"), detail_ii)
-        self.assertIn(f"Claude II  {want} · click to enter it", terminal.plain(detail_ii, True))
+        asked = "needs you: enter its price"
+        self.assertIn(terminal.styled(asked, "amber"), detail_ii)
+        self.assertIn(f"Claude II  {asked} · plan changed from ULTRA to Max 40x · resets ",
+                      terminal.plain(detail_ii, True))
+        # on a phone the reason gives way, never what is asked
+        self.assertEqual(f"Claude II  {asked}", terminal.plain(
+            menu.usage_detail(self.cfg, number(self.cfg, "Claude II"), 44), True))
         with patch.object(history, "_connect", wraps=history._connect) as connect:
             for n in range(3):
                 history.keep_readings([("openai", "default", "weekly", 5.0, 1.0, 604800.0,
@@ -102,7 +106,8 @@ class SubscriptionPriceQuestion(Sandbox):
             self.assertEqual(menu.loop(self.cfg, dry_run=True), 0)
 
         sub = [(b, k) for t, b, k in frames if t == "config · subscriptions"]
-        self.assertIn("→ enter its price", terminal.plain(sub[0][0]))
+        self.assertIn("needs you: plan changed from ULTRA to Max 40x, no price in euros "
+                      "→ enter its price", " ".join(terminal.plain(sub[0][0]).split()))
         self.assertIn("⏎ enter its price", sub[0][1])
         self.assertIn("a month · empty: the list price", terminal.plain(sub[1][0]))
         self.assertIn("→ enter its price", terminal.plain(sub[4][0]))   # Esc kept cue and act
@@ -122,7 +127,7 @@ class SubscriptionPriceQuestion(Sandbox):
         self.write_state({"default": ("pro", None), "second": ("Max 40x", 10000 + 2 * DAY)},
                          [("second", 9000, "pro")])
         detail = terminal.plain(menu.usage_detail(self.cfg, number(self.cfg, "Claude II")))
-        self.assertLess(detail.index("ends "), detail.index("needs you: plan changed"))
+        self.assertLess(detail.index("ends "), detail.index("needs you: enter its price"))
         frames, real_frame = [], terminal.frame
         keys = iter(map(terminal.Key, ("down", "right", "enter", "esc", "esc")))
         with patch.object(terminal, "frame", side_effect=lambda t, b, k, *a, **kw: (

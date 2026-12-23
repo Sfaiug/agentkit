@@ -224,6 +224,46 @@ class AskInboxLock(unittest.TestCase):
             self.assertEqual(self.ask(), 0)
         self.assertEqual([sent[:9] for sent in self.sent], [QUESTION[:9], "Enter"])
 
+    def test_question_and_stuck_enter_go_to_harness_pane_with_another_window_selected(self):
+        prompt, other_draft = fixture("prompt"), fixture("draft")
+        panes, targets, drop_enter = {"%7": prompt, "%8": other_draft}, [], [True]
+
+        def tmux(*args, **_kw):
+            if args[0] == "show-options" and args[-1] == orch.PANE_OPTION:
+                return 0, "%7"
+            if args[0] == "display-message" and args[-1] == "#{session_name}":
+                return 0, "inbox"
+            if args[0] == "display-message" and args[-1] == "#{pane_id}":
+                return 0, "%8"
+            target = args[args.index("-t") + 1]
+            pane = target if target in panes else "%8"
+            if args[0] == "send-keys":
+                targets.append((target, args[-1]))
+                if "-l" in args:
+                    panes[pane] = typed_into(prompt, args[-1])
+                elif args[-1] == "Enter":
+                    if drop_enter:
+                        drop_enter.pop()
+                        return 1, "lost enter"
+                    panes[pane] = prompt
+                return 0, ""
+            if reads_cursor(args):
+                return 0, cursor_read(panes[pane])
+            if args[0] == "capture-pane":
+                return 0, panes[pane]
+            return 0, ""
+
+        with patch.object(orch, "tmux_out", side_effect=tmux), patch.object(watch.time, "sleep"):
+            # First try types into %7 (ignoring %8's draft), then loses its first Enter,
+            # leaving the question stuck in %7; second try finishes Enter in %7 alone.
+            self.assertNotEqual(self.ask(), 0)
+            self.pinged.assert_not_called()
+            self.assertEqual(self.ask(), 0)
+        self.assertEqual([t for t, _ in targets], ["%7", "%7", "%7"])
+        self.assertEqual([k[:9] for _, k in targets], [QUESTION[:9], "Enter", "Enter"])
+        self.assertEqual(panes["%8"], other_draft)
+        self.pinged.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

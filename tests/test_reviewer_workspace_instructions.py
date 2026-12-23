@@ -191,6 +191,13 @@ class ReviewerWorkspaceInstructions(unittest.TestCase):
         self.assertEqual([(self.repo / NAMES[name]).read_text() for name in ("agents", "kept")],
                          ["Mine.\n", "Kept.\n"])
 
+    def test_a_hidden_link_is_said_with_what_it_leads_to(self):
+        self.write(agents=Path("docs/guide.md"), folder=Path("docs"), guide="Guide.\n")
+        said = self.review(role="reviewer-scratch")
+        self.assertNotIn("Guide.\n", said["files"].values())
+        docs = self.repo / "docs"
+        self.assertIn(f"ak hides AGENTS.md, .rules, {docs}/guide.md, {docs} in", said["prompt"])
+
 
 NAMES = {"agents": "AGENTS.md", "folder": ".rules", "kept": ".rules/kept.md",
          "gone": ".rules/gone.md", "added": ".rules/added.md", "ignored": ".rules/mine.local",

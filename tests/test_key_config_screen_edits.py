@@ -187,7 +187,8 @@ class ConfigScreenEdits(unittest.TestCase):
         self.assertEqual({name: models[name] for name in MODELS}, self.given["models"])
         self.term.keys("Space")
         self.term.wait(lambda screen: "›   □ Model One" in rows(screen))
-        self.assertEqual(tomllib.loads(self.config.read_text()), self.given)
+        self.assertEqual(tomllib.loads(self.config.read_text()),
+                         {**self.given, "removed_models": {"model-one": ["anthropic", "claude", "m1"]}})
         self.assertTrue(self.fakes["claude"].calls("models"))
 
 if __name__ == "__main__":

@@ -632,9 +632,8 @@ class Phone(Sandbox):
 
     @staticmethod
     def row_marks(line):
-        """A new-session row's three marks in their columns' order: orch, exec, review, the last
-        a — where its harness never reviews."""
-        return "".join(char for char in line if char in "●○■□—")
+        """A new-session row's three marks in their columns' order: orch, exec, review."""
+        return "".join(char for char in line if char in "●○■□")
 
     def picked(self, phone, title, want):
         """The new-session screen once the `title` row's marks read `want`.
@@ -669,8 +668,8 @@ class Phone(Sandbox):
                                              # every worker added
         # each by its full name, as much of it as a phone's screen holds
         for title, steps, want in (("Fable", ("Up", "Up"), "○■□"),
-                                   ("Spark", ("Down",) * 3, "○■□"), ("Grok", ("Down",), "○■—"),
-                                   ("4 Hyd", ("Down",), "○■—"), ("MiMo", ("Down",), "○■□")):
+                                   ("Spark", ("Down",) * 3, "○■□"), ("Grok", ("Down",), "○■□"),
+                                   ("4 Hyd", ("Down",), "○■□"), ("MiMo", ("Down",), "○■□")):
             phone.keys(*steps, "Space")
             screen = self.picked(phone, title, want)   # executing, not reviewing
         self.fits(screen, width, height)

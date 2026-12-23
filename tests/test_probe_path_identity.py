@@ -23,7 +23,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--big5"]:
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_probe_resume as resume
-from agentkit import config, gate, gitcall, prompts, record, roundloop, worker
+from agentkit import config, gate, gitcall, record, roundloop
 
 
 REPLACEMENT = "\ufffd".encode()
@@ -40,7 +40,7 @@ PAIRS = {
 }
 
 
-def probe(root, kind, crash=False):
+def probe(root, crash=False):
     lp = resume.make_loop(root)
     saved = {}
 
@@ -53,11 +53,8 @@ def probe(root, kind, crash=False):
         saved.update(record.read_state(lp.run_dir)["probe_checkout"])
         return 0, "", False
 
-    with patch.object(worker, "boxed", produce), patch.object(gate, "run_suite", produce):
-        if kind == "proof":
-            prompts.proof_on(lp, "true", lp.run_dir / "proof.log", "main")
-        else:
-            roundloop.target_fails(lp, "main", "$ true\n[exit 1]\n")
+    with patch.object(gate, "run_suite", produce):
+        roundloop.target_fails(lp, "main", "$ true\n[exit 1]\n")
     return saved
 
 
@@ -80,7 +77,7 @@ class ProbePathIdentity(unittest.TestCase):
         self.assertEqual(gitcall.head_branch(self.wt, short=True), "ak/fix-api")
         self.assertNotIn("probe_checkout", record.read_state(self.directory))
 
-    def check_probe(self, kind, restart=None):
+    def check_probe(self, restart=None):
         for name in PAIRS:
             self.path(name).write_bytes(b"draft")
             # TemporaryDirectory's own listing can lose the original spelling in Big5.
@@ -89,13 +86,13 @@ class ProbePathIdentity(unittest.TestCase):
             # Write the receipt in the other filesystem encoding.
             utf8 = "1" if sys.getfilesystemencoding() == "ascii" else "0"
             env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": utf8, "PYTHONCOERCECLOCALE": "0"}
-            result = subprocess.run([sys.executable, __file__, restart, str(self.root), kind],
+            result = subprocess.run([sys.executable, __file__, restart, str(self.root)],
                                     env=env, timeout=30)
             self.assertEqual(result.returncode, 73)
             saved = record.read_state(self.directory)["probe_checkout"]
             resume.make_loop(self.root)
         else:
-            saved = probe(self.root, kind)
+            saved = probe(self.root)
         for name in PAIRS:
             with self.subTest(draft=name):
                 self.assertEqual(self.path(name).read_bytes(), b"draft")
@@ -106,34 +103,15 @@ class ProbePathIdentity(unittest.TestCase):
         self.assertNotIn("before", saved)
         self.assertEqual(saved["before_hex"], sorted(p.hex() for p in [*PAIRS, b"local-note"]))
 
-    def test_proof(self):
-        self.check_probe("proof")
-
     def test_target(self):
-        self.check_probe("target")
-
-    def test_interrupted_proof(self):
-        self.check_probe("proof", restart="--crash")
+        self.check_probe()
 
     def test_interrupted_target(self):
-        self.check_probe("target", restart="--crash")
+        self.check_probe(restart="--crash")
 
     def test_big5_restart(self):
         # Both A1 FE and A2 41 decode to U+FF0F in Big5.
-        for kind in ("proof", "target"):
-            with self.subTest(kind=kind):
-                self.check_probe(kind, restart="--big5")
-
-    def test_new_repository_beside_a_draft_directory(self):
-        draft = self.path(b"dir\r/draft")
-        draft.parent.mkdir()
-        draft.write_bytes(b"draft")
-        lp = resume.make_loop(self.root)
-        proof = prompts.proof_on(lp, r"git init -q $'dir\n'", self.directory / "proof.log", "main")
-        self.assertEqual(proof["returncode"], 0)
-        self.assertEqual(draft.read_bytes(), b"draft")
-        self.assertFalse(self.path(b"dir\n").exists())
-        self.restored()
+        self.check_probe(restart="--big5")
 
     def legacy(self, draft):
         self.path(draft).write_bytes(b"draft")
@@ -181,6 +159,6 @@ class ProbePathIdentity(unittest.TestCase):
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] in ("--crash", "--big5"):
         with resume.sandbox(Path(sys.argv[2])):
-            probe(Path(sys.argv[2]), sys.argv[3], crash=True)
+            probe(Path(sys.argv[2]), crash=True)
     else:
         unittest.main(verbosity=2)

@@ -143,7 +143,7 @@ from pathlib import Path
 
 from . import command_help, config, gitcall, handback, history, ledger, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
 from . import apply_panel, carried, current_roles, done_check, effort_row, live_sync, logins, look, machines, money, open_runs, parsed
-from . import popup_swap, pty_relay, record, releases, role_choices, seat_options, session_rosters, size_table, standby, takers, warm
+from . import pty_relay, record, releases, role_choices, seat_options, session_rosters, size_table, standby, takers, warm
 from .harness import load as harness_plugin
 
 KEYS = "n new   c config   esc leave"
@@ -404,7 +404,6 @@ class Live:
         self._drawn_cfg = cfg            # the config `last`'s own read was made on (`read`)
         self.hub = _HubWake()            # the warm server's word of its reads (`connect_hub`)
         self._tried_hub = False          # subscribed, or tried, since the menu was last back
-        self._cold = False               # a popup fallen back from the server (`watch`)
         self._primed_hub = False         # `last` is the server's, its stamp unknown (`watch`)
         self.read_from = None            # the seats and runs it read them from, a pass's too
         self.kept = {}                   # each seat's row as its reads last decided it
@@ -615,9 +614,8 @@ class Live:
         return {SLOWEST: repr(self.slowest)}
 
     def watch(self, last):
-        """Read into `last` once, now, for the first draw -- in a menu the warm server forked, its
-        last read is the first draw's (`warm`), in one new code started again on the same code
-        the old one's (`warm.handed`), and in one from a shell the warm server's (`warm.latest`),
+        """Read into `last` once, now, for the first draw -- in one new code started again on the
+        same code it is the old one's (`warm.handed`), else the warm server's (`warm.latest`),
         read again within STIR -- then again in a thread
         within STIR of any record changing, or when asked (`ask`): the seats and their groups,
         for each draw to draw.
@@ -636,10 +634,8 @@ class Live:
         (`read`), once, and writes nothing else,
         so no menu's read keeps waking another, or itself; each one landing asks for one draw.
         """
-        self._cold = bool(os.environ.get(warm.COLD))     # before `latest` takes it
-        self.last, primed = last, warm.primed()
-        handed = not primed and warm.handed(CODE)
-        primed = primed or handed or warm.latest(CODE)
+        self.last, handed = last, warm.handed(CODE)
+        primed = handed or warm.latest(CODE)
         if primed:
             # a read in hand, read again at the watcher's first look: a read beside the first
             # frame would hold it back, the two on one interpreter.  Made by now, when is not
@@ -684,12 +680,15 @@ class Live:
         self.ask(look=True)
 
     def connect_hub(self):
-        """Subscribed to the warm server's reads, tried once each time back but in a popup gone
-        cold, and the read it made before this one heard drawn at once: its words are of later."""
-        if self._cold or self._tried_hub or self.done.is_set():
+        """Subscribed to the warm server's reads, tried once each time back, and the read it made
+        before this one heard drawn at once: its words are of later.  Where none answers, one is
+        started for the next time (`warm.start`)."""
+        if self._tried_hub or self.done.is_set():
             return
         self._tried_hub = True
-        if self.hub.connect() and self.apply_hub(catch_up=True):
+        if not self.hub.connect():
+            warm.start()
+        elif self.apply_hub(catch_up=True):
             self._wake()
 
     def wake_fds(self):
@@ -1547,17 +1546,22 @@ def running_for(runs, main, room=None):
 
 def seat_crew(cfg, selection):
     """(who builds, who reviews) a seat's work, from its saved selection: its workers; its
-    reviewers, else its workers, each named at the effort it runs that role at
-    (`config.model_at`).  A seat whose orchestrator builds alone names no builder, and nothing
+    reviewers, else its workers, each named at the efforts ticked for it there, one of which
+    a run draws, weakest first, else at the one it runs that role at (`config.model_at`).
+    A seat whose orchestrator builds alone names no builder, and nothing
     says so: no `build` is the seat itself building (the owner's word of 21 Oct 2026).  No
     selection: nobody.  The menu row and the seat's own bar both read this, as they read
     `seat_tasks`."""
     if not selection:
         return [], []
     workers = list(selection.get("workers") or [])
-    return ([config.model_at(cfg, selection, model, "executor") for model in workers],
-            [config.model_at(cfg, selection, model, "reviewer")
-             for model in selection.get("reviewers", workers)])
+
+    def named(role, models):
+        ticked = role_choices.ticks(selection, role)
+        return [config.model_said(cfg, model, " + ".join(
+                    session_rosters.sorted_efforts(ticked[model]))) if model in ticked
+                else config.model_at(cfg, selection, model, role) for model in models]
+    return named("executor", workers), named("reviewer", selection.get("reviewers", workers))
 
 
 def crew(info, tmux=False, room=None):
@@ -3792,7 +3796,7 @@ def usage_lines(cfg, width, lit=None, rows=None, ending=None, columns=None, cell
     """The cached weekly allowances as a grid, without probing adapters or spending a reset:
     each subscription (`usage_cells`), as many to a line as `usage_columns` fits, by its label,
     a meter -- the bar (terminal.share_parts), full for what is left -- and what its cell says.
-    One whose login ends soon (`login_notes`) has what is left in amber, and `lit`, from 1, the
+    One whose login ends soon (`login_notes`) or needs a price fills amber, and `lit`, from 1, the
     one the pointer or the highlight is on, is on the selection over its whole cell, as any cell
     is lit (terminal.selected), every colour in it kept.  The rest is said under the grid
     (`usage_detail`).  What each cell says is whole: the labels give way to the longest, and a
@@ -3867,10 +3871,9 @@ def ending_note(email, when):
 
 
 def price_note(cfg, provider, before, plan):
-    """Note for a login whose plan changed from `before` to `plan` with no price in currency."""
-    return (f"needs you: plan changed from {terminal.plain(plan_name(cfg, provider, before))} "
-            f"to {terminal.plain(plan_name(cfg, provider, plan))}, "
-            f"no price in {CURRENCY_NAMES[money.currency(cfg)]}")
+    """Why a login is asked for its price: its plan changed from `before` to `plan`."""
+    return (f"plan changed from {terminal.plain(plan_name(cfg, provider, before))} "
+            f"to {terminal.plain(plan_name(cfg, provider, plan))}")
 
 
 def _writes(text):
@@ -3921,8 +3924,8 @@ def limit_notes(cfg, name, prov, now):
 
 def usage_detail(cfg, number, width=None, now=None, rows=None, ending=None):
     """What the line under the usage grid says of subscription `number`, from 1, while the
-    pointer is on it: its label, then -- joined with ` · ` -- a login that ends soon, in amber,
-    else its login's email (`login_notes`), and its limit_notes, the resets in hand in `info`.
+    pointer is on it: its label, then -- joined with ` · ` -- in amber a login that ends soon and
+    a price it needs, else its email (`login_notes`), and limit_notes, the resets in hand in `info`.
     In `width` cells the notes give way one by one, the least worth keeping first (`fitting`),
     the login's last, and the label too, past the notes but before a login that ends soon;
     `rows` as `usage_cells`', and `ending` as `usage_lines`'."""
@@ -3938,19 +3941,20 @@ def usage_detail(cfg, number, width=None, now=None, rows=None, ending=None):
     email = email if email and _writes(email) else None
     login = when and ending_note(email, when)
     before = money.plan_before(cfg, name, account, plan, prov)
-    priced = before and price_note(cfg, name, before, plan)
-    priced = priced if priced and _writes(priced) else None
+    asked = before and "needs you: enter its price"
+    why = before and price_note(cfg, name, before, plan)
+    why = why if why and _writes(why) else None
     # each note styled as it is made: an email is any text, so no note is known by its words
-    told = (([(-2, terminal.styled(login, "amber")), (-2, _note_styled("click to log in again"))]
-             + ([(-2, terminal.styled(priced, "amber"))] if priced else [])) if login
-            else [(-2, terminal.styled(priced, "amber")), (-2, _note_styled("click to enter it"))]
-            if priced else [(-2, terminal.styled(email, "dim"))] if email else [])
+    told = [(worth, terminal.styled(note, style)) for worth, note, style in (
+        (-2, login, "amber"), (-2, login and "click to log in again", "dim"),
+        (-2, asked, "amber"), (-1, why, "dim"),
+        (-2, not (login or asked) and email, "dim")) if note]
     notes = [*told, *((worth, terminal.styled(part, "info") if part == hand else
                        _note_styled(part)) for worth, part in limit_notes(cfg, name, prov, now))]
     room = 10 ** 6 if width is None else width - 4
     # a login ending is kept before the label, which the lit cell above already shows; a label
     # too long for the line gives way, as in its cell
-    held = terminal.cells(login or priced or "")
+    held = terminal.cells(login or asked or "")
     label = terminal.cut(label, room - (held if held <= room else 0))
     room -= terminal.cells(label)
     return label + "  " + terminal.styled(" · ", "dim").join(fitting(notes, room))
@@ -4166,32 +4170,38 @@ def model_heading(harness):
 
 
 def efforts_saved(cfg, name, selected, steps):
-    """Seat `name`'s efforts with each (model, key, effort) of `steps` set (_set_effort), saved
+    """Seat `name`'s efforts with each (model, key, effort) of `steps` set (_stepped), saved
     to its record at once and into `selected`, the model entries left alone.  Each is set on the
-    record as it stands, under its lock (config.change_efforts), so a key saved since is kept;
+    record as it stands, under its lock (config.change_session), so a key saved since is kept;
     a model it holds none for starts from its entry's.  What to say under the rows, or ""."""
     try:
         seat = config.resolve_session(name)     # a screen open across a rename has the old name
-        saved = config.change_efforts(seat, lambda record: _stepped(cfg, record, steps))
+        saved = config.change_session(seat, lambda record, _now: _stepped(cfg, record, steps))
     except (config.Error, OSError) as exc:
         return f"session: {exc}"
     if saved is None:
         return f"session: {name} has no saved models"
     handback.redress_seat(seat)   # its bar redrawn, as roles_saved redraws it
-    if selected is not None:      # a record that will not read is written all the same
-        selected["efforts"] = saved["efforts"]
+    if selected is not None:
+        seat_read(cfg, seat, selected)
     return ""
 
 
 def _stepped(cfg, record, steps):
-    """Seat `record`'s efforts with each (model, key, effort) of `steps` set (_set_effort), the
+    """`record` with each (model, key, effort) of `steps` set: the one effort it ticks the model at
+    in that role (role_choices.lone) moved there, else its own set (_set_effort), the
     rest kept on an effort's own (orchestrating_at); one holding none starts from its entry's."""
-    efforts = dict(record.get("efforts") or {})
+    efforts, field = dict(record.get("efforts") or {}), role_choices.FIELD
     for model, key, effort in steps:
+        role = next(role for role, own in config.ROLE_EFFORTS.items() if own == key)
+        if role_choices.lone(cfg, record, role, model) is not None:
+            ticks = {**record[field][role], model: [effort]}
+            record = {**record, field: {**record[field], role: ticks}}
+            continue
         efforts[model] = dict(efforts.get(model) or config.efforts_of(cfg["models"][model]))
         _set_effort(efforts[model], key, effort,
                     config.ROLE_EFFORTS.values() if key == "effort" else ())
-    return efforts
+    return {**record, "efforts": efforts} if efforts else record
 
 
 def roles_saved(cfg, name, selected, change):
@@ -4572,20 +4582,12 @@ def _review_barred(cfg, name):
         return True
 
 
-def seat_runs(selected, scope):
-    """Defaults select a model. Only a named or moved seat runs it."""
-    back = selected.get("back_to") if selected else None
-    if selected and (scope not in (None, NEW_SEATS) or isinstance(back, str) and back):
-        return selected["orchestrator"]
-
-
-def config_columns(cfg, selected, name, scope=None):
+def config_columns(cfg, selected, name):
     """The cells the keys stop on along `name`'s row of `c`, in CONFIG_ORDER: each role's mark
     of `selected` and, where it is marked, that role's effort beside it; with no marks, the
     three efforts.  A role it continues with shows its effort as a marked one does."""
     # 9 Dec 2026: barred reviewers show dim — and are skipped unless already marked in a legacy record.
-    texts = (orch.role_texts(selected, name, ROLE_MARKS[0], config.offered(cfg),
-                             seat_runs(selected, scope)) if selected else "●●●")
+    texts = orch.role_texts(selected, name, ROLE_MARKS[0], config.offered(cfg)) if selected else "●●●"
     barred = bool(selected and texts[2] not in "■▒" and _review_barred(cfg, name))
     return tuple(number for number in CONFIG_ORDER
                  if (selected and number < 3 and not (number == 2 and barred))
@@ -4620,55 +4622,18 @@ def _model_status(line, last, status, room):
     return after if terminal.cells(after) <= room else None
 
 
-def _model_notes(selected, name, pool, running, continued, spent):
-    """What the mark alone leaves unsaid about this orchestrator."""
-    current, back = selected["orchestrator"], selected.get("back_to")
-    fallbacks = (selected.get("continue_with") or {}).get("orchestrator", ())
-    alone = len(pool) == 1 and name in pool
-    notes = []
-    if name == current:
-        if not alone or isinstance(back, str) and back and back != name:
-            notes.append("in use" if running else "selected")
-    elif name == back:
-        if spent:
-            notes.append("out of usage")
-            if when := back_at(spent.get("resets_at")):
-                notes.append(f"back {when}")
-        if not alone:
-            notes.append("return")
-            if name in pool:
-                notes.append("in pool")
-    if continued and name in pool:
-        notes.append("in pool")
-    elif name in fallbacks and (not continued or name == running):
-        notes.append("fallback")
-    return notes
-
-
-def _place_notes(line, last, notes, room, folded):
-    """Fit whole notes, returning the offset of in use for pages showing only part of the row."""
-    sep = terminal.separator()
-    used = notes[:1] == ["in use"]
-    # On a fold only in use follows the role across pages. Leave pool details below it.
-    limit = 1 if folded and used else len(notes)
-    for count in range(limit, 0, -1):
-        head = notes[:count]
-        if used:
-            head.reverse()     # end with in use when both fit, keep it first when they split
-        if after := _model_status(line, last, terminal.styled(sep.join(head), "dim"), room):
-            line = after
-            break
-    else:
-        count = 0
-    beneath = []
-    for note in notes[count:]:
-        if (beneath and beneath[-1] != "in use"
-                and terminal.cells(beneath[-1] + sep + note) <= room - 4):
-            beneath[-1] += sep + note
-        else:
-            beneath.extend(terminal.wrap(note, room - 4))
-    offset = (0 if count else 1) if used else None
-    return line, [("    " + terminal.styled(part, "dim"), []) for part in beneath], offset
+def _model_note(selected, name, spent):
+    """What the marks of a seat a tick moved leave unsaid (orch.role_texts): the model it runs is
+    `in use`, its main why not, in a seat row's own words (`last_column`)."""
+    main, runs = selected.get("back_to"), selected["orchestrator"]
+    if not main or main == runs:
+        return ""
+    if name == runs:
+        return "in use"
+    if name == main and spent:
+        when = back_at(spent.get("resets_at"))
+        return "out of usage" + (f"{terminal.separator()}back {when}" if when else "")
+    return ""
 
 
 def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=None, scope=None,
@@ -4704,8 +4669,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     room, marks = (terminal.layout_width() if room is None else room), ROLE_MARKS[not terminal.utf8()]
     names = config_models(cfg)
     if shows is None:
-        shows = {name: config_columns(cfg, selected, name, scope) for name in names}
-    running = seat_runs(selected, scope)
+        shows = {name: config_columns(cfg, selected, name) for name in names}
     chosen = [role_choices.marked(cfg, selected, role) if selected else {}
               for role in config.ROLE_EFFORTS]
     cfg = config.at_efforts(cfg, selected)
@@ -4781,7 +4745,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
         lines.append(model_heading(harness))
         for name in (name for name in names if models[name]["harness"] == harness):
             row = ("model", name)
-            texts = orch.role_texts(selected, name, marks, names, running) if selected else ()
+            texts = orch.role_texts(selected, name, marks, names) if selected else ()
             spent = usage.spent_meter(cfg, name, providers) if providers else None
             shown = model_label(cfg, name, label)
             line = "  " + (terminal.styled(shown, "dim") if spent else shown) + " " * (
@@ -4829,12 +4793,15 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                                                 else None)))
                 first += width[number]
             beneath = []
-            if texts and (notes := _model_notes(selected, name, chosen[0], running,
-                                               texts[0] == marks[4], spent)):
-                line, beneath, offset = _place_notes(line, last, notes, room, folded)
-                if in_use is not None and offset is not None:
-                    status = terminal.styled("in use", "dim")
-                    in_use[row] = (len(parts) + offset,
+            if texts and (note := _model_note(selected, name, spent)):
+                status = terminal.styled(note, "dim")
+                if after := _model_status(line, last, status, room):
+                    line = after
+                else:       # too wide beside the row's cells: wrapped under them
+                    beneath = [("    " + terminal.styled(part, "dim"), [])
+                               for part in terminal.wrap(note, room - 4)]
+                if in_use is not None and note == "in use":
+                    in_use[row] = (len(parts) + (1 if beneath else 0),
                                    terminal.bright(status) if at == row else status)
             for number, (part, cells) in enumerate([*parts, (line, cells), *beneath]):
                 places[len(lines)] = (row, cells)
@@ -4926,9 +4893,6 @@ def _write_config(cfg, table, before, defaults=None):
                 table.update(before)
                 raise Changed
             config.save(cfg, defaults)
-            if defaults is None and role_choices.FIELD in cfg.get("defaults", {}):
-                # the save drops a removed model's choices when another takes its name
-                cfg["defaults"] = config.load()["defaults"]
             if _held[0] is not None:
                 _held = cfg, config_mark()
     except (config.Error, OSError) as exc:
@@ -4947,7 +4911,7 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
     entry; one set to an effort it does not take lands on its first, and a worker's stepped
     onto the effort itself is unset again (_follows), while the effort's own step moves no other
     key; `hold`'s keys stay at the efforts they stand at, one that followed the effort keeping
-    it.  Where new seats' `defaults` tick `name` at one effort in `role`, that tick steps in its
+    it.  Where the seat, or new seats' `defaults`, tick it at one effort there, that steps in its
     place.  The efforts are read now (efforts_now).  What to say under the matrix, or ""."""
     if seat and seat[0] is None:    # no record to hold a step over (for_selected)
         return "session: the seat's record will not read"
@@ -4956,11 +4920,10 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
         levels = efforts_now(cfg, name)
     except config.Error as exc:
         return f"config: {exc}"
-    shown = config.at_efforts(cfg, held_over(cfg, *seat))["models"][name] if seat else entry
-    table = (defaults or {}).get(role_choices.FIELD, {})
-    ticks = table.get(role, {}) if name in role_choices.marked(cfg, defaults, role) else {}
-    lone = len(ticks.get(name, ())) == 1
-    current = ticks[name][0] if lone else shown.get(key, shown.get("effort"))
+    record = held_over(cfg, *seat) if seat else defaults
+    shown = config.at_efforts(cfg, record)["models"][name] if seat else entry
+    lone = role_choices.lone(cfg, record, role, name)
+    current = shown.get(key, shown.get("effort")) if lone is None else lone
     if to is None:
         at = levels.index(current) + step if current in levels else 0
         at = at % len(levels) if wrap else at
@@ -4973,8 +4936,8 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
         if to != was:       # back where it began: the record's again, whatever it holds
             held[name, key] = was, to
         return ""
-    if lone:
-        changed = {**defaults, role_choices.FIELD: {**table, role: {**ticks, name: [to]}}}
+    if lone is not None:
+        changed = _stepped(cfg, defaults, [(name, key, to)])
         return defaults_saved(cfg, defaults, changed, copy.deepcopy(cfg))
     before = dict(entry)
     _set_effort(entry, key, to, hold)
@@ -5000,7 +4963,7 @@ def held_over(cfg, record, held):
     """Seat `record` as its page draws it, `held`, {(model, key): (the record's effort when that
     cell was first stepped, the one held)}, over it (_stepped)."""
     steps = _held_steps(cfg, held)
-    return {**record, "efforts": _stepped(cfg, record, steps)} if steps else record
+    return _stepped(cfg, record, steps) if steps else record
 
 
 def _held_steps(cfg, held):
@@ -5540,7 +5503,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                   *(("row", row) for row in under)]
         rows = [cell[3] for _, cells in meters.values() for cell in cells] + models
         here = here if here in rows else models[0]    # the highlight is the row itself
-        shows = {name: config_columns(cfg, selected, name, scope) for name in names}
+        shows = {name: config_columns(cfg, selected, name) for name in names}
         columns = shows[here[1]] if here[0] == "model" else ()
         if here[0] == "model" and column not in columns:      # no effort or review here: step left
             mark = column - 3 if column >= 3 else column
@@ -5936,9 +5899,11 @@ def config_add(cfg, keyboard, through):
             if taken:
                 note = f"{', '.join(taken)} runs {model['id']} at {effort} already"
                 continue
-            name, before = config.short_name(cfg, model["label"]), copy.deepcopy(cfg)
-            cfg["models"][name] = entry = config.model_entry(
+            before = copy.deepcopy(cfg)
+            entry = config.model_entry(
                 harness, model["id"], model["label"], effort=effort, provider=provider)
+            name = config.short_name(cfg, model["label"], entry)
+            cfg["models"][name] = entry
             config.take_in(cfg, entry, next(row for row in listed if row[0] == provider))
             note = _saved(cfg, cfg, before)
             if not note:
@@ -6014,87 +5979,77 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
     # 30 Nov 2026, asked whether an install should wait under that rule as ak's waits do: "Leave it"
     keyboard.give()
     failed = dup_msg = ""
-    try:
-        with popup_swap.plain():
-            try:
-                if sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb":
-                    # a screen of their own: the screen given back still shows the last sign-in's lines
-                    print("\033[2J\033[H", end="", flush=True)
-                for verb in verbs:
-                    # a harness can take seconds to draw its own screen, and a blank one reads as hung
-                    if verb == "install":
-                        opening = f"Installing {config.harness_name(harness)}…"
-                    else:
-                        email = logins.whose(provider, account)[0] if provider and not new else None
-                        # strip space separators only, never edge controls like \n or \t
-                        email = (email.strip() if isinstance(email, str)
-                                 and all(ch.isprintable() or unicodedata.category(ch) == "Zs"
-                                         for ch in email) else "")
-                        who = f" as {email}" if email and email.isprintable() and _writes(email) else ""
-                        opening = f"Opening {config.harness_name(harness)} to log in{who}…"
-                        if hint:
-                            opening += "\n" + hint
-                    print(opening, flush=True)
-                    # ^C at a sign-in that waits on a code without taking the keys reaches
-                    # the whole foreground group: it ends that sign-in, not the menu.  A handler, unlike
-                    # SIG_IGN, is not inherited by the harness.
-                    interrupt = signal.signal(signal.SIGINT, lambda *_: None)
-                    try:
-                        # an install is the menu's own and ends with it; a browser a sign-in opens is the
-                        # owner's, and outlives it (`owner`)
-                        login = verb.startswith("login")
-                        argv = [str(config.adapter(harness)), *verb.split()]
-                        base = adapter_env()
-                        env = {**owner.unmarked(base), **forbid} if login else base
-                        if login and guarded:
-                            env["AGENTKIT_GUARD_ADAPTER"] = argv[0]
-                            env["AGENTKIT_LOGIN_HOMES"] = json.dumps({
-                                k: v for k, v in env.items() if k.endswith(("_HOME", "_DIR"))})
-                        if login and _tty_fd(sys.stdin) == 0 and _tty_fd(sys.stdout) == 1:
-                            code, cancelled = pty_relay.run_cancellable(
-                                argv, env=env, cancel_on_interrupt=cancel_on_interrupt)
-                        else:
-                            code, cancelled = subprocess.run(argv, env=env).returncode, False
-                        if not (code or cancelled) and login:
-                            # a sign-in cut short can still exit 0: it finished unless
-                            # the harness says it has no login for it now -- no answer lets it stand.  Asking
-                            # can take seconds, so ak's own screen waits on it: the login's lines standing
-                            # still read as hung
-                            keyboard.take()
-                            code = 1
-                            try:
-                                doing = f"checking the {config.harness_name(harness)} login"
-                                code, dup_msg = _wait_job(check_login, "signing in", doing)
-                            finally:
-                                if code:          # it did not stand: its lines, and what ended it, to be read
-                                    keyboard.give()
-                    except (config.Error, OSError) as exc:
-                        print(f"{harness}: {exc}")
-                        code, cancelled = 1, False
-                    finally:
-                        signal.signal(signal.SIGINT, interrupt)
-                    if code or cancelled:
-                        failed = (_CANCELLED if cancelled else dup_msg or unfinished or
-                                  f"{config.harness_name(harness)} {verb} did not finish; {picked} is not added")
-                        if new:
-                            try:
-                                subprocess.run([str(config.adapter(harness)), "forget"], env=adapter_env(),
-                                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                               stderr=subprocess.DEVNULL)
-                            except (config.Error, OSError):
-                                pass              # no adapter to run: nothing ran to make anything either
-                        if dup_msg:
-                            pause(dup_msg)
-                        elif not cancelled:
-                            pause()
-                        break
-            finally:
-                if terminal._POPUP:
-                    keyboard.give()
-    except OSError:
-        if not (sys.stdin.isatty() and sys.stdout.isatty()):
-            raise SystemExit(1)
-        raise
+    if sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb":
+        # a screen of their own: the screen given back still shows the last sign-in's lines
+        print("\033[2J\033[H", end="", flush=True)
+    for verb in verbs:
+        # a harness can take seconds to draw its own screen, and a blank one reads as hung
+        if verb == "install":
+            opening = f"Installing {config.harness_name(harness)}…"
+        else:
+            email = logins.whose(provider, account)[0] if provider and not new else None
+            # strip space separators only, never edge controls like \n or \t
+            email = (email.strip() if isinstance(email, str)
+                     and all(ch.isprintable() or unicodedata.category(ch) == "Zs"
+                             for ch in email) else "")
+            who = f" as {email}" if email and email.isprintable() and _writes(email) else ""
+            opening = f"Opening {config.harness_name(harness)} to log in{who}…"
+            if hint:
+                opening += "\n" + hint
+        print(opening, flush=True)
+        # ^C at a sign-in that waits on a code without taking the keys reaches
+        # the whole foreground group: it ends that sign-in, not the menu.  A handler, unlike
+        # SIG_IGN, is not inherited by the harness.
+        interrupt = signal.signal(signal.SIGINT, lambda *_: None)
+        try:
+            # an install is the menu's own and ends with it; a browser a sign-in opens is the
+            # owner's, and outlives it (`owner`)
+            login = verb.startswith("login")
+            argv = [str(config.adapter(harness)), *verb.split()]
+            base = adapter_env()
+            env = {**owner.unmarked(base), **forbid} if login else base
+            if login and guarded:
+                env["AGENTKIT_GUARD_ADAPTER"] = argv[0]
+                env["AGENTKIT_LOGIN_HOMES"] = json.dumps({
+                    k: v for k, v in env.items() if k.endswith(("_HOME", "_DIR"))})
+            if login and _tty_fd(sys.stdin) == 0 and _tty_fd(sys.stdout) == 1:
+                code, cancelled = pty_relay.run_cancellable(
+                    argv, env=env, cancel_on_interrupt=cancel_on_interrupt)
+            else:
+                code, cancelled = subprocess.run(argv, env=env).returncode, False
+            if not (code or cancelled) and login:
+                # a sign-in cut short can still exit 0: it finished unless
+                # the harness says it has no login for it now -- no answer lets it stand.  Asking
+                # can take seconds, so ak's own screen waits on it: the login's lines standing
+                # still read as hung
+                keyboard.take()
+                code = 1
+                try:
+                    doing = f"checking the {config.harness_name(harness)} login"
+                    code, dup_msg = _wait_job(check_login, "signing in", doing)
+                finally:
+                    if code:          # it did not stand: its lines, and what ended it, to be read
+                        keyboard.give()
+        except (config.Error, OSError) as exc:
+            print(f"{harness}: {exc}")
+            code, cancelled = 1, False
+        finally:
+            signal.signal(signal.SIGINT, interrupt)
+        if code or cancelled:
+            failed = (_CANCELLED if cancelled else dup_msg or unfinished or
+                      f"{config.harness_name(harness)} {verb} did not finish; {picked} is not added")
+            if new:
+                try:
+                    subprocess.run([str(config.adapter(harness)), "forget"], env=adapter_env(),
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+                except (config.Error, OSError):
+                    pass              # no adapter to run: nothing ran to make anything either
+            if dup_msg:
+                pause(dup_msg)
+            elif not cancelled:
+                pause()
+            break
     keyboard.take()
     return failed
 
@@ -6253,10 +6208,14 @@ def config_add_provider(cfg, keyboard):
         return (f"no model to offer for {picked}; {picked} is not added" if seen
                 else f"the {harness} catalog names no model; {picked} is not added")
     model, before = models[0], copy.deepcopy(cfg)
-    cfg["providers"][name] = table
-    cfg["models"][first] = config.model_entry(
+    entry = config.model_entry(
         harness, model["id"], model["label"],
         effort=_nearest(shipped["models"][first].get("effort"), model["efforts"]), provider=name)
+    added = config.short_name(cfg, first, entry)
+    if table.get("usage_model") == first:
+        table["usage_model"] = added
+    cfg["providers"][name] = table
+    cfg["models"][added] = entry
     return _saved(cfg, cfg, before)
 
 
@@ -6523,7 +6482,8 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             plan = plan_name(cfg, name, raw_plan)
             told = [(key and "physical security key required", "amber"),
                     (ending_note(email, ends) if ends else email, "amber" if ends else "dim"),
-                    (price_note(cfg, name, was_plan, raw_plan) if was_plan else plan,
+                    (f"needs you: {price_note(cfg, name, was_plan, raw_plan)}, no price in "
+                     f"{CURRENCY_NAMES[money.currency(cfg)]}" if was_plan else plan,
                      "amber" if ends or was_plan else "dim"),
                     (not beside and held, "info")]
             for shown, spans in opened_line(told, choices, on, width - 4):
@@ -7098,15 +7058,21 @@ def models_page(cfg, keyboard):
                 ran[harness][model["id"]] = model["label"]
             return _saved(cfg, cfg, before)
         first = next((cfg["models"][name] for name in on(harness)), {})
-        # never a name one taken out here comes back under
-        taken = {"models": [*cfg["models"], *(name for kept in gone.values() for name, _ in kept)]}
-        entries = gone.get(key) or [(config.short_name(taken, model["label"]), config.model_entry(
-            harness, model["id"], model["label"],
-            effort=_nearest(first.get("effort", "high"), model["efforts"]),
-            provider=row[0] if row else first.get("provider", runs[harness])))]
-        if row and key not in gone:
-            config.take_in(cfg, entries[0][1], row)
-            tables.setdefault(row[0], copy.deepcopy(cfg["providers"][row[0]]))
+        if key in gone:
+            entries = gone[key]
+        else:
+            effort = _nearest(first.get("effort", "high"), model["efforts"])
+            providers = ([row[0]] if row else
+                         config.remembered_providers(cfg, harness, model["id"])
+                         or [first.get("provider", runs[harness])])
+            entries = []
+            for provider in providers:
+                entry = config.model_entry(harness, model["id"], model["label"],
+                                           effort=effort, provider=provider)
+                entries.append((config.short_name(cfg, model["label"], entry), entry))
+                if row:
+                    config.take_in(cfg, entry, row)
+                    tables.setdefault(row[0], copy.deepcopy(cfg["providers"][row[0]]))
         for name, entry in entries:
             cfg["models"][name] = entry
             cfg["providers"].setdefault(entry["provider"], copy.deepcopy(tables[entry["provider"]]))
@@ -8056,14 +8022,23 @@ class Unchanged(str):
 
 def cell_acts(cfg, drawn, selected, model, column, key="space", levels=None, marks=None):
     """Whether `key` (`space` -- a click too -- or `w`) acts on `model`'s cell `column` on `c`:
-    the orchestrator drawn or in use, or the main a tick moved its seat off (`back_to`), takes
-    neither on its mark nor `w` on its effort, but Space on the one that seat runs makes it its
-    main; and a model of one effort already at that effort takes no Space or click on it
+    any marked orchestrator, the one in use, or the main a tick moved its seat off (`back_to`),
+    takes no `w` on its mark or effort; the orchestrator in use or that main takes no Space on
+    its mark, while Space on the one a moved seat runs makes it its main; and a model of one
+    effort already at that effort takes no Space or click on it
     (config_body, _config_matrix, flip_mark, continue_mark)."""
     if key == "w" or column < 3:
-        return bool(column % 3) or not any(
+        if column % 3:
+            return True
+        if key == "w":
+            offered = config.offered(cfg)
+            return not any(
+                has and (model in (has.get("orchestrator"), has.get("back_to"))
+                         or model in role_choices.names(has, "orchestrator", offered))
+                for has in (drawn, selected))
+        return not any(
             has and model in (has.get("orchestrator"), has.get("back_to"))
-            and (key == "w" or has.get("back_to") in (None, model))
+            and has.get("back_to") in (None, model)
             for has in (drawn, selected))
     levels = effort_levels(cfg["models"][model], cfg) if levels is None else levels
     shown = cell_efforts(cfg, drawn, model, list(config.ROLE_EFFORTS)[column - 3], marks)
@@ -8135,8 +8110,8 @@ def continue_mark(cfg, session, selected, model, column, providers):
     orch.role_mark numbers them and read where they are saved: a model off in that role goes
     last into its `continue_with` list, one `▒` out of it, and a main builder or reviewer is
     taken off as Space takes it off (orch.role_mark on `providers`), refused where that is, then
-    into the list unless there already; the main orchestrator and the one in use are refused,
-    saying nothing, as a seat needs one (cell_acts), so `w` never moves a seat, and a release
+    into the list unless there already; any marked orchestrator and the one in use are refused,
+    saying nothing (cell_acts), so `w` never moves a seat or saves a hidden fallback, and a release
     with a newer one goes into no list (_superseded_note).  Saved as a mark is, on the
     seat's record as it stands (roles_saved), else [defaults] (defaults_saved).  What to say
     under the rows, "", or None where refused unsaid."""
@@ -8216,7 +8191,7 @@ def apply_defaults(cfg, grid, back, clock=None, roles=()):
                 break
         else:
             missing = {name for name in missing if name in stopped or not (
-                orch.seat_plugin(records[name], cfg).always_offered or orch.unread_question(name)
+                orch.seat_plugin(records[name], cfg).always_offered or orch.needs_owner(name)
                 or orch.resumable(records[name], cfg))}
         if enter or listed != (cfg, records, stopped, missing):
             closed = {s["name"]: s.get("closed") for s in orch.listing(reconcile=False)}
@@ -8234,7 +8209,7 @@ def apply_defaults(cfg, grid, back, clock=None, roles=()):
     def ask(enter):
         nonlocal previous, question, work
         ticked = selection.selected(read_live(enter=True)[0] if enter else None)
-        # switch_lines asks tmux about every moving seat.  Enter always checks again.
+        # running_panes asks tmux about every seat.  Enter always checks again.
         if not enter and previous == (cfg, ticked, frozenset(included)):
             return question
         previous = cfg, ticked, frozenset(included)
@@ -8252,7 +8227,8 @@ def apply_defaults(cfg, grid, back, clock=None, roles=()):
         work = {n: proposed[n] if n in proposed else why(n) for n in checked_records if n in proposed or n in refused}
         pool = role_choices.marked(cfg, draft, "orchestrator") if "orchestrator" in included else {}
         moving = [n for n, c in proposed.items() if c.switch_orchestrator]
-        restarts = [n for n in moving if any(not orch.switch_lines(cfg, n, m, e) for m, es in pool.items() for e in es)]
+        pane_of = (orch.running_panes() if moving else {}).get
+        restarts = [n for n in moving if any(not orch.switch_lines(cfg, n, m, e, pane_of) for m, es in pool.items() for e in es)]
         means = ""
         if restarts:
             parts = []
@@ -9178,7 +9154,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     and (stuck or updated or (updated is False and update.outdated()))):
                 if stuck:
                     tidy_log(live.say)(stuck)
-                handing = {**(warm.hand_on(last, CODE) if last[1] else {}), **warm.hand_popup(),
+                handing = {**(warm.hand_on(last, CODE) if last[1] else {}),
                            **terminal.hand_on(), **live.hand_on()}
                 live.close()
                 keyboard.give(held=True)
@@ -9240,7 +9216,8 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                 update_first(live, updates=updates)    # detached, after the first frame
                 start_update, updated = False, None    # None until it says how it went
             live.probe()                  # after the draw, never before it: the cache is enough
-            live.connect_hub()            # so is the warm server's last read, till it is heard
+            if not dry_run:               # it starts nothing
+                live.connect_hub()        # so is the warm server's last read, till it is heard
             if tidy is not None:
                 live.tidy(tidy)           # maintenance too: the first draw is as recorded
                 tidy = None
@@ -9582,7 +9559,6 @@ def main(argv):
     standby follows its home by its passes).  Twice, a client goes no further, so two records
     naming each other never chain ssh sessions.
     """
-    warm.claim_release()
     if command_help.show("attach", argv):
         return 0
     flags = dict.fromkeys(("--client", "--overlay", "--dry-run"), 0)
@@ -9636,6 +9612,5 @@ def main(argv):
         # whole, and the menu's threads are daemons, which no exit waits for.
         sys.stdout.flush()
         sys.stderr.flush()
-        warm.finish(code)
         os._exit(code)
     return code

@@ -125,7 +125,7 @@ class SubscriptionMeasuredWindows(SubscriptionProbe):
                 self.auth.assert_not_called()
                 self.assertEqual(failed["meters"], [])
                 with patch.object(usage.history, "keep_readings") as kept_readings:
-                    self.assertIs(usage._keep_probed("acme", None, first, failed), failed)
+                    usage._keep_probed("acme", None, first, failed)
                     kept_readings.assert_not_called()
                 row = self.roundtrip(usage._kept(first, failed, at))
                 self.assertEqual(usage.display_reading(row, at)["meters"], [])

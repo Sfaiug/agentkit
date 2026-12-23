@@ -68,24 +68,6 @@ class ProbeInventoryFailure(unittest.TestCase):
         self.assertEqual((self.wt / "work.txt").read_text(), "draft work\n")
         self.assertEqual((self.wt / "keep.txt").read_text(), "local edit\n" if dirty_tracked else "base\n")
 
-    def test_proof_on_refuses_incomplete_inventory_and_retries_cleanly(self):
-        for kind in FAILURES:
-            with self.subTest(kind=kind):
-                self.setUp()
-                lp, head = self.prepare_work(dirty_tracked=True)
-                log = self.directory / f"proof-{kind}.log"
-                injected, seen = self.fail_once(kind)
-                with injected, self.assertRaises(config.Error):
-                    prompts.proof_on(lp, "true", log, self.base)
-                self.assertFalse(DESTRUCTIVE & set(seen), seen)
-                self.assertFalse(log.exists())
-                self.assertNotIn("probe_checkout", record.read_state(self.directory))
-                self.assert_preserved(head, dirty_tracked=True)
-
-                proof = prompts.proof_on(lp, "true", log, self.base)
-                self.assertEqual(proof["returncode"], 0)
-                self.assert_preserved(head)
-
     def test_target_fails_refuses_incomplete_inventory_and_retries_cleanly(self):
         for kind in FAILURES:
             with self.subTest(kind=kind):
@@ -133,26 +115,19 @@ class ProbeInventoryFailure(unittest.TestCase):
         (locked / "secret.txt").write_text("private draft\n")
         locked.chmod(0o000)
         self.addCleanup(lambda: locked.exists() and locked.chmod(0o700))
-        log = self.directory / "locked.log"
-        with self.assertRaises(config.Error):
-            prompts.proof_on(lp, "true", log, self.base)
-        self.assertFalse(log.exists())
         self.assertEqual(roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n"), "")
         self.assertFalse((self.directory / "target-probe.log").exists())
 
         locked.chmod(0o700)
-        self.assertEqual(prompts.proof_on(lp, "true", log, self.base)["returncode"], 0)
+        with patch.object(handback, "start_followups", return_value=None):
+            self.assertEqual(roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n"), "`false`")
         self.assertEqual((locked / "secret.txt").read_text(), "private draft\n")
         self.assert_preserved(head)
 
         (self.wt / ".gitattributes").write_text("keep.txt filter=failclean\n")
         run.git(self.wt, "config", "filter.failclean.clean", "false")
-        os.utime(self.wt / "keep.txt", (2, 2))
-        with self.assertRaises(config.Error):
-            prompts.proof_on(lp, "true", self.directory / "filter.log", self.base)
         os.utime(self.wt / "keep.txt", (3, 3))
         self.assertEqual(roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n"), "")
-        self.assertFalse((self.directory / "filter.log").exists())
 
     def test_detached_checkout_and_path_named_head_succeed_across_entries(self):
         for mode in ("detached", "path-head", "tag-head", "git-trace"):
@@ -194,7 +169,7 @@ class ProbeInventoryFailure(unittest.TestCase):
             self.assertEqual(gitcall.dirty_paths(self.wt), [])
 
     def test_timestamp_only(self):
-        for kind in ("proof", "target"):
+        for kind in ("target",):
             for touch in ("entry", "reset"):
                 with self.subTest(kind=kind, touch=touch):
                     self.setUp()
@@ -226,11 +201,7 @@ class ProbeInventoryFailure(unittest.TestCase):
                         return paths
 
                     with patch.object(gitcall, "dirty_paths", inventory):
-                        if kind == "proof":
-                            proof = prompts.proof_on(lp, cmd, self.directory / "proof.log", self.base)
-                            self.assertEqual(proof["returncode"], 0)
-                        else:
-                            self.assertEqual(roundloop.target_fails(lp, "main", f"$ {cmd}\n[exit 1]\n"), "")
+                        self.assertEqual(roundloop.target_fails(lp, "main", f"$ {cmd}\n[exit 1]\n"), "")
                     self.assertEqual(cleanup, [{"result.txt", "work.txt"}])
                     self.assert_preserved(head)
                     self.assertEqual(result.read_bytes(), b"original\n")
@@ -270,13 +241,6 @@ class ProbeInventoryFailure(unittest.TestCase):
             return real(cmd, *args, **kwargs)
 
         lp, _ = self.prepare_work()
-        with patch.object(gitcall, "tool_run", record_git):
-            prompts.proof_on(lp, "true", self.directory / "count.log", self.base)
-        self.assertEqual(seen[:seen.index("reset")], ["rev-parse", "symbolic-ref", "diff", "ls-files"])
-        self.assertEqual(listings, [gitcall.probe_decode] * 8)  # entry, both resets, verification
-
-        seen.clear()
-        listings.clear()
         with patch.object(gitcall, "tool_run", record_git), \
                 patch.object(handback, "start_followups", return_value=None):
             self.assertEqual(roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n"), "`false`")

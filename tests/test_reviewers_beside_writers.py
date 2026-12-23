@@ -135,8 +135,9 @@ class ReviewersBesideWriters(Sandbox):
         self.providers.harnesses = {"other": "other is not logged in"}
         unchanged()
         self.providers.harnesses = {}
-        self.cfg["models"]["astra"]["harness"] = "grokbuild"    # loads the branch's AGENTS.md
-        unchanged()
+        with patch.object(config, "workspace_rules",        # its entry there malformed
+                          side_effect=lambda harness: None if harness == "other" else []):
+            unchanged()
 
     def test_a_list_on_the_writers_provider_alone_is_left_as_it_is(self):
         self.assertEqual(self.pick(["opus", "fable"], ["opus"]), self.pick(["opus", "fable"]))

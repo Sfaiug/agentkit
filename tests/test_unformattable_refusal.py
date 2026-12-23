@@ -177,7 +177,7 @@ class UnformattableRefusal(Sandbox):
                                                        "ready", False, lambda _: None))
                     self.assertEqual(write.call_args.kwargs["usage_wait"]["until"], actual)
 
-    def test_held_week_and_seat_wait_timezone_shift_handle_strftime_overflow(self):
+    def test_spent_week_and_seat_wait_timezone_shift_handle_strftime_overflow(self):
         early, actual = NOW + 1800, NOW + 3600
         bad = UTC_MAX_STRFTIME + 1
         cfg = {
@@ -187,9 +187,7 @@ class UnformattableRefusal(Sandbox):
                 "two": {"provider": "acme", "harness": "claude", "effort": "high", "model": "two"},
             },
         }
-        week = {"name": "weekly_all", "used": 60, "window_secs": 604800, "resets_at": bad}
-        cap = {"name": "weekly_scoped", "scope": "two", "used": 20, "held": 50,
-               "window_secs": 604800, "resets_at": bad}
+        week = {"name": "weekly_all", "used": 100, "window_secs": 604800, "resets_at": bad}
         spare = {"meters": [], "exhausted_until": actual}
         self.addCleanup(time.tzset)
         with patch.dict(os.environ, {"TZ": "UTC"}), \
@@ -198,12 +196,9 @@ class UnformattableRefusal(Sandbox):
             time.tzset()
             expected = ("acme ran dry; nothing is picked on it until "
                         + time.strftime("%Y-%m-%d %H:%M", time.localtime(actual)))
-            for meters in ([dict(week, resets_at=None), cap],
-                           [week, dict(cap, resets_at=None)],
-                           [week, cap]):
-                default = {"meters": meters, "exhausted_until": early}
-                readings = {"acme": {**default, "accounts": {"default": default, "spare": spare}}}
-                self.assertEqual(usage.model_exhausted(cfg, "one", readings), (True, expected))
+            default = {"meters": [week], "exhausted_until": early}
+            readings = {"acme": {**default, "accounts": {"default": default, "spare": spare}}}
+            self.assertEqual(usage.model_exhausted(cfg, "one", readings), (True, expected))
 
             prior = 67_767_976_233_532_792
             meter = {"name": "weekly_all", "used": 100, "window_secs": 604800, "resets_at": prior}
