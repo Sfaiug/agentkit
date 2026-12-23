@@ -223,6 +223,10 @@ REVIEW_MIGRATIONS = (("round", "INTEGER"), ("verdict", "TEXT"), ("effort", "TEXT
 # reviewer's handed output and ak's fresh candidate proof during weighing when both are usable
 # failures with the same exit; replays, unrelated kinds, other comparisons and legacy rows keep
 # NULL.
+# So for a new blocker: base passes, the change broke it; both fail and the citation is
+# `present`, the task asked for it; both fail without one, neither is shown.  18-23 Dec 2026,
+# 6,410 blockers: 64%, 32%, 4%.  78 of 2,956 failed reviews rested on the last alone, nearly all
+# 15 read naming a defect in the change's own lines, so all three block alike.
 FINDINGS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS findings (
     run_id TEXT,

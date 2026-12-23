@@ -1,6 +1,6 @@
 """A resume started as a task's run ends for rescoping is refused as one started after.
 
-A resume started while a one-round run's review still goes, its record naming an older ak, and
+A resume started while the run's first review still goes, its record naming an older ak, and
 stopped until the run has ended on six findings is refused with the rescope sentence, the older
 ak never running and no second round recorded: stopped as ak picks the version to run it on, at
 its box check, or as it asks whether the run's loop lives.  Python's ak alone: the resume stops
@@ -52,8 +52,7 @@ class AResumeAsItsRunEndsForRescoping(unittest.TestCase):
         reviewing, release = (fakes["codex"].dir / name for name in ("reviewing", "release"))
         fakes["codex"].behave({**review(6), "sh": f"touch {shlex.quote(str(reviewing))}; until [ -f "
                                f"{shlex.quote(str(release))} ]; do sleep .05; done"}, "pass")
-        launch = home.spawn("run", str(taskfile.write(home, rig.path, "Add retry file")),
-                            "--no-merge", "--rounds", "1")
+        launch = home.spawn("run", str(taskfile.write(home, rig.path, "Add retry file")), "--no-merge")
         until(reviewing.exists)
         run_dir = taskfile.only_run(home)
         ran = older(home)

@@ -164,7 +164,6 @@ class DisputedProof(unittest.TestCase):
         self.write('# settings\nmode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode")
         self.assertEqual(self.review(CONCEDE), "PASS")
         self.assertIn("api.py:3 - flag needs fixed mode - fixed", self.prompt())
-        self.assertEqual(self.lp.state["round_summaries"][-1]["replay_passed"], 1)
 
     def test_a_single_disputed_proof_is_left_to_the_reviewer(self):
         self.disputed()

@@ -1307,21 +1307,6 @@ def execute(lp, role, text, name):
         return worker_result(lp, summary, out)
 
 
-def proof_count(findings):
-    """Different sites can share a proof only where the same command failed the same way."""
-    proofs = set()
-    separate = 0
-    for row in findings:
-        evidence = row.get("evidence") or {}
-        command, code = evidence.get("run"), evidence.get("returncode")
-        if (isinstance(command, str) and command.strip()
-                and type(code) is int and hand_in.proof_failed(evidence)):
-            proofs.add((command, code))
-        else:
-            separate += 1
-    return len(proofs) + separate
-
-
 def care_review_refusal(state):
     """Why a test-maintenance care follow-up cannot run its required independent review, else None."""
     if run_record.policy_of(state)["review_rounds"] == 0 or state.get("rounds") == 0:
@@ -1928,9 +1913,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check, proof_commits
         findings = submitted.findings
         transitions.record_round(lp, {
             "round": lp.rnd, "verdict": verdict, "done_when": ok,
-            "finding_count": len(findings), "proof_count": proof_count(findings),
-            "replay_passed": int(any(now["returncode"] == 0 and not now.get("killed")
-                                     for _, now, _ in replayed)),
+            "finding_count": len(findings),
             "files": dict(Counter(row["path"] for row in findings)),
             "summary": summary.strip(), **validation, **passed})
     lp.log(f"round {lp.rnd} verdict: {verdict}")
