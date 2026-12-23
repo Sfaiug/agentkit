@@ -6727,7 +6727,7 @@ def seat_closed_by_owner(name):
     reopen it; it never reopens the seat itself.
     """
     try:
-        return bool(seat_read(name).get("closed_by_owner"))
+        return bool(seat_read(name).get("closed_by_owner") or seat_stopped_at(name))
     except (OSError, ValueError):
         return False
 
@@ -6856,29 +6856,26 @@ def sweep_preexisting(log, now=None):
 
 
 def tell_gone(state, run_dir, name, line, opening, log, tried=None):
-    """Who hears of that run's end where nobody is in `name`, the seat it was launched from:
-    `orchestrator`, reopened and told `line`, or `opening` where that is too long
-    (`handback.seat_notice`); `nobody`, as nothing is left of the seat; or None while the end
-    waits on the run's record for the seat to be back, and why it does (`handback_wait_reason`).
-
-    Never reopened: a seat its owner closed, one long gone when the run ended, any for history.
-    One that cannot be is tried each pass, once in `tried`.  One whose `ak wait` names this run is
-    reopened by that wait's end (`wait_over`), however long gone, and then handed back to as any
-    open seat is.  The run's and seat's locks are held.
-    """
+    """Who hears of a run's end where nobody is in `name`: `orchestrator`, reopened and told
+    `line` (or `opening` where too long, `handback.seat_notice`); `nobody`, nothing left of the
+    seat; or None while the end waits (`handback_wait_reason`).  Never reopened: owner-closed,
+    long gone, or history; a wait naming this run reopens it (`wait_over`).  A failure is tried
+    once per pass in `tried`.  Run and seat locks are held."""
     gone = f"the orchestrator session {name} this run was launched from is gone"
     pending, waited, why = state.get("handback_pending"), state.get("handback_wait_reason"), None
-    if seat_stopped_at(name) or seat_closed_by_owner(name):
+    if seat_closed_by_owner(name):
         why = OWNER_CLOSED_REASON
     elif seat_gone(name):
         log(f"{gone} with nothing left to reopen: {run_dir.name} is told to nobody")
         return "nobody"
     elif not pending and is_preexisting(state):
         return None
-    elif state.get("state") in run_record.ENDED and waited_on(
-            name, *handback._wait_facts(state, run_dir)):
+    elif (state.get("state") in run_record.ENDED and waited_on(
+            name, *handback._wait_facts(state, run_dir)) or not orphan_fresh(state, name)):
         pass
-    elif orphan_fresh(state, name) and name not in (tried or ()):
+    elif tried and name in tried:
+        why = tried[name]
+    else:
         if not waited:
             log(f"{gone}; reopening it")
         failed = revive(name, line, log, prepare=lambda line: handback.seat_notice(

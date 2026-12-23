@@ -850,7 +850,18 @@ class HandBack(Sandbox):
     def test_a_gone_seat_is_reopened_to_hear_its_run_end(self):
         directory = self.ended("run-3", owner=SEAT, handback_pending=True)
         self.rows = []                       # nobody is in it and tmux holds nothing
-        run.announce(record.read_state(directory), directory, self.logs.append)
+        ridden, ensure, state = [], orch.ensure, record.read_state(directory)
+        with ThreadPoolExecutor(1) as other:
+            # busy send lock: left to its holder, which may want delivery_lock next
+            with notify.session_lock(SEAT):
+                other.submit(run.announce, state, directory, self.logs.append).result(timeout=10)
+                self.assertEqual(self.reopened, [])
+            def reopen(*args, **kw):
+                ridden.append(other.submit(handback.riding, SEAT).result(timeout=10))
+                return ensure(*args, **kw)
+            with patch.object(orch, "ensure", side_effect=reopen):
+                run.announce(state, directory, self.logs.append)
+        self.assertEqual(ridden, [""])       # first prompt while reopening hears nothing
         self.assertEqual(self.reopened, [(SEAT, True)])
         self.assertEqual(self.typed, [(SEAT, "continue Finished run-3: run run-3 finished "
                                              f"PASS, result at {directory / 'result.md'}")])
@@ -882,24 +893,27 @@ class HandBack(Sandbox):
         self.assertEqual(len(self.typed), 1)
 
     def test_an_ending_waits_for_a_seat_that_cannot_be_reopened(self):
-        directory = self.failed("run-9")
+        runs = [self.failed("run-9"), self.failed("run-9b")]
         self.rows = []
-        with patch.object(orch, "ensure", side_effect=config.Error("no pane")):
-            run.announce(record.read_state(directory), directory, self.logs.append)
-            self.tick()
-        self.assertTrue(record.read_state(directory)["handback_pending"])
+        with patch.object(orch, "ensure", side_effect=config.Error("no pane")) as ensure:
+            watch.offer_endings(self.logs.append)
+            watch.offer_endings(self.logs.append)
+        self.assertEqual(ensure.call_count, 2)      # tried once per pass across both runs
+        self.assertEqual([status.handback_waiting(record.read_state(d)) for d in runs],
+                         ["hand-back waiting: it could not be reopened: no pane"] * 2)
         self.assertEqual((self.typed, self.cards), ([], []))
         self.assertEqual([line for line in self.logs if "waits for" in line], [
-            f"run run-9 waits for the {SEAT} seat (it could not be reopened: no pane)"])
+            f"run {d.name} waits for the {SEAT} seat (it could not be reopened: no pane)"
+            for d in runs])
         # a line typed into the composer it died with is heard by nobody
-        typed = {**record.read_state(directory), "handback_typed": {"line": "run run-9", "seat": 1}}
-        self.assertTrue(watch.unheard([(directory, typed)]))
-        # it comes back: one hand-back, and nothing pending for any later tick to repeat
+        typed = {**record.read_state(runs[0]), "handback_typed": {"line": "run run-9", "seat": 1}}
+        self.assertTrue(watch.unheard([(runs[0], typed)]))
+        # it comes back: one hand-back each, and nothing pending for any later tick to repeat
         self.rows = [self.live()]
         self.tick()
         self.tick()
-        self.assertEqual(len(self.typed), 1)
-        self.assertNotIn("handback_pending", record.read_state(directory))
+        self.assertEqual(len(self.typed), 2)
+        self.assertFalse(any("handback_pending" in record.read_state(d) for d in runs))
 
     def test_a_resumed_ending_hands_back_instead_of_asking_for_recovery(self):
         # a resume leaves `recovery_pending` on the record; the attempt still ended, so the
@@ -1053,16 +1067,6 @@ class HandBack(Sandbox):
                 handback.notify_recovery(directory, record.read_state(directory))
                 self.assertEqual(len(self.reopened), reopened)
         self.assertEqual(len(self.typed), 2)        # the second into the seat now back
-
-    def test_an_ending_leaves_a_busy_send_lock_to_its_holder(self):
-        # it may want the run's delivery lock next, as a PR decision's sender does
-        directory = self.failed("run-pr")
-        with ThreadPoolExecutor(1) as other, notify.session_lock(SEAT):
-            other.submit(run.announce, record.read_state(directory), directory,
-                         self.logs.append).result(timeout=10)
-            self.assertEqual(self.reopened, [])
-        self.tick()
-        self.assertEqual((len(self.reopened), len(self.typed)), (1, 1))
 
     def test_recovery_leaves_a_busy_send_lock_to_the_pr_decision(self):
         decision = "Changes requested"

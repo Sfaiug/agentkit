@@ -292,10 +292,11 @@ class V5s(Sandbox):
         self.assertFalse(state["handed_back"])
         self.assertTrue(state["handback_pending"])
         self.assertEqual(state["handback_wait_reason"], "session closed by the owner")
-        # an older ak wrote the stop alone
+        # an older ak wrote the stop alone: still rests and is not reopened
         watch.seat_write(SEAT, closed_by_owner=None)
         run.announce(state, directory, self.logs.append)
         self.assertEqual(self.reopened, [])
+        self.assertEqual(watch.session_state(SEAT, session=self.exited(), cfg=self.cfg)["word"], "idle")
         self.going("run-2")
         self.rows = [self.exited()]
         watch.revive_seats(self.cfg, self.logs.append)
@@ -310,6 +311,13 @@ class V5s(Sandbox):
         self.assertEqual(self.reopened, [(SEAT, True)])
 
     def test_v5s_nothing_to_reopen_tells_nobody(self):
+        # a record ak cannot read proves nothing about its seat: the ending waits
+        config.session_path(SEAT).write_text("null\n")
+        waits = self.ended("run-0", owner=SEAT)
+        with patch.object(orch, "ensure", new=REAL_ENSURE):
+            run.announce(run_record.read_state(waits), waits, self.logs.append)
+        self.assertTrue(handback.waits(run_record.read_state(waits)))
+        self.logs.clear()
         # neither a pane nor a record: forgotten, or never agentkit's to open
         config.session_path(SEAT).unlink()
         directory = self.ended("run-1", owner=SEAT)

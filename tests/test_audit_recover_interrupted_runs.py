@@ -291,9 +291,8 @@ if role == "reviewer" and (root / "fail-review").exists():
                 for _ in range(3):
                     run.reap(directory, {})
                 state = run_record.read_state(directory)
-                self.assertTrue(state["handback_pending"])
-                self.assertNotIn("recovery_notified", state)
-                self.assertEqual(bool(ensure.call_count), name == "exited")
+                self.assertEqual((state.get("handback_pending"), "recovery_notified" in state,
+                                  bool(ensure.call_count)), (True, False, name == "exited"))
         run.reap(self.receipt("local", launched_session=None), {})
         self.notified.assert_not_called()
 

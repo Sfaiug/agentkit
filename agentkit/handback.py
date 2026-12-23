@@ -2019,17 +2019,16 @@ def announce(state, run_dir, log, cfg=None, busy=None, records=None):
         # process with no thread-local mute of its own, would offer it again on every pass
         mark_delivery(run_dir, state, reported=True, handback_pending=None)
         return
-    # Held until it is told: the run's loop, the tick and the first prompt of the seat reopened for
-    # it (`riding`) can all be here.  The seat's lock is never waited for under it, as its holder
-    # can want this one next (`watch.say`): the ending stays owed, for the tick to offer again.
+    # Held until told: the loop, the tick and the reopened seat's first prompt (`riding`) race here.
+    # Never wait on the seat's lock under it (`watch.say` takes the reverse): the tick offers again.
     with delivery_lock(run_dir), notify.session_lock(session, wait=False) as held:
         current = run_record.read_state(run_dir) or state
         if not same_attempt(state, current):
             log(f"run {run_dir.name} has moved on since this ending; nothing to hand back")
             return
-        state.update({k: current[k] for k in (
+        _apply_marks(state, {k: current.get(k) for k in (
             "handed_back", "handback_pending", "handback_note", "handback_wait_reason",
-            "reported") if k in current})
+            "reported")})
         if not held or not owes_ending(state):
             return
         # History is never replayed, even when the run's own loop meets it directly -- but only
@@ -2044,7 +2043,8 @@ def announce(state, run_dir, log, cfg=None, busy=None, records=None):
         verdict = "PASS" if transitions.delivery(state, transitions.report_config(cfg)).startswith("PASS") else "FAIL"
         opening = f"run {run_dir.name} finished {verdict}"
         if watch.tell_gone(state, run_dir, held, f"continue {task}: {opening}, "
-                           f"result at {run_dir / 'result.md'}", f"{opening}.", log, tried=busy):
+                           f"result at {run_dir / 'result.md'}", f"{opening}.", log,
+                           tried=None if busy is None else busy.setdefault(None, {})):
             mark_delivery(run_dir, state, reported=True, handback_pending=None,
                           handback_wait_reason=None)
 
