@@ -44,6 +44,12 @@ class MarkedCells(ConfigBodyHelpers):
                     self.assertEqual([self.has_note(page, "fable"), *(self.has_note(page, "astra", w) for w in why)],
                                      [bool(back), *[bool(back and providers)] * 2])
                     self.assertEqual("·" in " ".join(rows["astra"]), bool(utf8 and back and providers))
+        moved = {"orchestrator": "fable", "back_to": "astra", "workers": ["opus"]}
+        for utf8 in (True, False):
+            _, rows, _, _ = self.draw(moved, 32, utf8, "fix-api", spent)
+            shown = " ".join(part.strip() for part in rows["astra"])
+            self.assertIn("out of usage", shown)
+            self.assertIn(f"back {menu.back_at(reset)}", shown)
 
 
 if __name__ == "__main__":

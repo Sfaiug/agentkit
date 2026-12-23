@@ -4773,10 +4773,11 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                 status = terminal.styled(note, "dim")
                 if after := _model_status(line, last, status, room):
                     line = after
-                else:       # too wide beside the row's cells: a line of its own under them
-                    beneath = [("    " + status, [])]
+                else:       # too wide beside the row's cells: wrapped under them
+                    beneath = [("    " + terminal.styled(part, "dim"), [])
+                               for part in terminal.wrap(note, room - 4)]
                 if in_use is not None and note == "in use":
-                    in_use[row] = (len(parts) + len(beneath),
+                    in_use[row] = (len(parts) + (1 if beneath else 0),
                                    terminal.bright(status) if at == row else status)
             for number, (part, cells) in enumerate([*parts, (line, cells), *beneath]):
                 places[len(lines)] = (row, cells)
