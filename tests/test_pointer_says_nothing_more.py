@@ -133,6 +133,7 @@ class ConfigScreen(Sandbox):
 
     def setUp(self):
         super().setUp()
+        self.metered()
         self.stack.enter_context(patch.object(terminal, "height", return_value=40))
         self.selected = {"orchestrator": "opus", "workers": ["opus"], "reviewers": ["astra"]}
 

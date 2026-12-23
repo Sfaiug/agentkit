@@ -94,6 +94,7 @@ class Highlight(Menu):
     def setUpClass(cls):
         cls.home = home = Home()
         cls.addClassCleanup(home.close)
+        home.metered("anthropic", "openai", "meta", "xai", "google", "mimo")
         atoll = checkout(home)
         for name, screen, crew in (("acme", "claude-working-pane.txt", "opus"),
                                    ("beta", "claude-question-pane.txt", "opus"),
@@ -158,6 +159,7 @@ class Pages(Menu):
     def setUpClass(cls):
         cls.home = home = Home()
         cls.addClassCleanup(home.close)
+        home.metered("anthropic", "openai", "meta", "xai", "google", "mimo")
         atoll = checkout(home)
         for name in cls.SEATS:
             Seat(home, name, cwd=atoll, record={"repo": str(atoll)})

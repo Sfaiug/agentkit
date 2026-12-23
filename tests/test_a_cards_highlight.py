@@ -96,6 +96,7 @@ class Grid:
 class CardsHighlight(test_breathing.MainScreen):
     def setUp(self):
         super().setUp()
+        self.metered()
         self.words = dict.fromkeys(("fix-api", "tidy-docs", "web-portal"), "idle")
         repo = str(config.CODE / "acme")
         for target, name, fake in (

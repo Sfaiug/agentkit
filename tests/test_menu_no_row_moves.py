@@ -56,6 +56,11 @@ class NoRowMoves(unittest.TestCase):
 class Compact(Sandbox):
     CREW = "build: opus   review: astra"
 
+    def setUp(self):
+        super().setUp()
+        del self.cfg["providers"]["mimo"]       # five readings are one line at these widths
+        self.metered()
+
     def screen(self, width, height, count, number=1, drafts=(), names=()):
         seats = [seat(n, names[n - 1] if names else f"seat-{n:02}", "idle",
                       drafts[n - 1] if n <= len(drafts) else "",
