@@ -74,7 +74,10 @@ class ListsSpaceMarksEnterPicks(unittest.TestCase):
                 return self.at(row, keys)
             there = next(n for n, line in enumerate(shown) if line.startswith(f"  {row}"))
             self.term.keys("Down" if there > now else "Up")
-            self.term.wait(lambda screen: lines(screen)[now] != shown[now])
+            # until the highlight leaves the row: its line also changes as a mark on it fills
+            lit = shown[now].split("  ")[0]
+            self.term.wait(lambda screen: not any(line.startswith(lit)
+                                                  for line in lines(screen)))
         self.fail(f"the highlight never reached {row}")
 
     def audit(self):
