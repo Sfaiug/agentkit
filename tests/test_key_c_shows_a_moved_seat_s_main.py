@@ -79,7 +79,9 @@ class AMovedSeatsMain(unittest.TestCase):
     def test_space_on_the_model_it_runs_makes_it_its_main(self):
         self.opened("opus", back_to="fable")
         given = self.record()
-        self.term.keys("Down", "Space")
+        self.term.keys("Down", "Space", "Down")     # a save, not a switch: no key typed is let go
+        self.term.wait(lambda screen: "› 6 Astra" in screen and row(screen, "Opus 5.5")[0] == "●")
+        self.term.keys("Up")
         screen = self.term.wait(lambda screen: row(screen, "Opus 5.5")[:1] == ["[●]"])
         self.assertEqual(key_line(screen), ORCH_KEYS)
         self.assertEqual(row(screen, "Fable 5.1")[0], "○")
