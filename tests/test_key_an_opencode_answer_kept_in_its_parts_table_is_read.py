@@ -1,5 +1,5 @@
 """A seat moved off an OpenCode model hands over every answer of its session, those OpenCode 2.4
-keeps as rows of `session_part` too.  Black-box: `AK_BIN`'s popup moves a seat on its `c` page to
+keeps as rows of `session_part` too.  Black-box: `AK_BIN`'s menu moves a seat on its `c` page to
 Grok, its session as OpenCode 2.4.6 writes one, or one from before 2.4 without that table."""
 
 from contextlib import closing

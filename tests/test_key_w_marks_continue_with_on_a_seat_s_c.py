@@ -4,7 +4,7 @@ The owner, 1 Dec 2026, of the model selectors "in every role": "be an option to 
 the following main models, but if out of usage, then continue with the following model/s";
 Space marks main, `w` continue with, on a seat's own `c` as on new seats'
 (tests/test_key_w_marks_continue_with_on_c.py), the seat's record taking it and the seat never
-moving.  Black-box, the program `AK_BIN` names as the popup over a seat
+moving.  Black-box, the program `AK_BIN` names as the menu over a seat
 (tests/fixtures/akterm.py, tests/fixtures/akseat.py); fails against `/bin/false`.
 """
 

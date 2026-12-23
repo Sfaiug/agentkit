@@ -2,7 +2,7 @@
 each role on a line of its own under the label, named there instead of over a column, so no row
 wraps; the keys and the pointer act on the role whose line they are on, a page too short for the
 row stays on that line and ↑/↓ still leave it, and a wider terminal has its columns back.
-Black-box: `AK_BIN` as the popup over an akseat.py seat in an akterm.py terminal, its harnesses
+Black-box: `AK_BIN` as the menu over an akseat.py seat in an akterm.py terminal, its harnesses
 fakeadapter.py's; it fails against `/bin/false`."""
 
 import json
@@ -44,7 +44,9 @@ class ModelRowsFold(unittest.TestCase):
         akconfig.write(self.home, ["opus", "astra"], workers=["opus"])
         fakeadapter.install(self.home, claude="pass", codex="pass")
         Seat(self.home, "acme-fix", record={"reviewers": ["opus"], "efforts": {"opus": EFFORTS}})
-        self.term = models_page(self, self.home, "acme-fix", size=(32, 60), env={"NO_COLOR": "1"})
+        self.term = models_page(self, self.home, "acme-fix", env={"NO_COLOR": "1"})
+        self.term.wait("esc back")
+        self.term.resize(32, 60)        # narrower than a row's options are drawn for
         self.term.wait(lambda screen: opus(screen)[0] == FOLDED)
 
     def stepped_to(self, **efforts):

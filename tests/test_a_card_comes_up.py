@@ -1,6 +1,6 @@
 """A card that asks comes up as a page does, in a page's time (motion.FADE), on its screen's clock,
 and a key is answered as it is read: an arrow draws it at rest, a click answers it as drawn.  On a
-true-colour terminal and a clock moving only as the waits run (tests/test_breathing.py): `x` over
+true-colour terminal and a clock moving only as the waits run (tests/test_breathing.py): `stop` on
 a working seat, the count of its runs landing as the test says, and a subscription's removal."""
 
 from contextlib import redirect_stdout
@@ -92,10 +92,11 @@ class ComingUp(test_breathing.MainScreen):
             threading.Thread.join(thread)
 
     def ask(self, *keys, lands=0):
-        """`x` over fix-api, `keys` and Esc, the count landing as the `lands`-th is read: each
+        """fix-api's `stop`, `keys` and Esc, the count landing as the `lands`-th is read: each
         wait (run_menu), and the card's first."""
-        waits = self.run_menu(answering(self.sleep, [Key("char", "x"), *keys, Key("esc"), ""],
-                                        lands + 1, self.land), "fix-api")
+        stop = test_breathing.STOP
+        waits = self.run_menu(answering(self.sleep, [*stop, *keys, Key("esc"), ""],
+                                        lands + len(stop), self.land))
         return waits, next(n for n, (_, _, written) in enumerate(waits)
                            if QUESTION in terminal.ANSI.sub("", written))
 

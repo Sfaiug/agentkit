@@ -1,7 +1,7 @@
 """A seat moved to another harness's model in the middle of a turn finds, in its handover file,
 each tool call that turn made since the last message typed into it, as its harness recorded it:
 what is done already, which its conversation as its harness reads it back leaves out.  Black-box:
-`AK_BIN`'s popup moves a seat from Claude to Grok as
+`AK_BIN`'s menu moves a seat from Claude to Grok as
 test_key_a_handover_ends_on_what_its_owner_said.py moves one, its conversation written as Claude
 Code writes one."""
 

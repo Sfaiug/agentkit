@@ -5,7 +5,7 @@ orchestrator marked to launch tasks to itself; the owner, 25 Nov 2026: "Make it 
 is selected that nothing is then selected its fine."  So the builds column shows every mark open
 and no effort beside one, and Space on the orchestrator's open build mark marks it as on any
 other row, Space again leaving the column empty.  Black-box: the program `AK_BIN` names, as the
-popup over a seat of tests/fixtures/akseat.py (tests/fixtures/akterm.py), its harnesses the fakes
+menu over a seat of tests/fixtures/akseat.py (tests/fixtures/akterm.py), its harnesses the fakes
 of tests/fixtures/fakeadapter.py; fails against `/bin/false`.  The terminal has no colour
 (NO_COLOR).
 """

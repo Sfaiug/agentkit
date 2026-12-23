@@ -391,12 +391,10 @@ class OneHighlight(unittest.TestCase):
         term.wait(f"    [{REMOVE}]")
 
     def test_a_lists_answer_is_lit_over_its_text_and_a_cell_each_side(self):
-        # the stop card, asked in acme's popup: each answer a cell, its row no band
-        self.term = measured_menu(self, self.home, "attach", "--overlay", size=(WIDTH, 40),
-                                  env={"AGENTKIT_SESSION": "acme", "COLORTERM": "truecolor"},
-                                  ready=None)
-        self.rest(lambda shown: any("x stop" in plain(line) for line in shown))
-        self.term.keys("x")
+        # the stop card, asked under acme's row: each answer a cell, its row no band
+        self.term = measured_menu(self, self.home, size=(WIDTH, 40),
+                                  env={"COLORTERM": "truecolor"}, ready=None)
+        self.term.press("acme", "stop")
         for answer, key in (("✓ Keep", None), ("× Stop", "Down")):
             if key:
                 self.term.keys(key)
@@ -452,13 +450,13 @@ class OneHighlight(unittest.TestCase):
         return str(clock)
 
     def asked_under(self, name, answer, since):
-        """`x` over `name`'s row, lit, as ak's clock stands at `since`: the row where it was
+        """`name`'s row, lit, its seat to go as ak's clock stands at `since`: the row where it was
         under the card asked under it, and its band's backgrounds then, a tenth of a second
         on, there still with the pointer moved onto `answer`, and at 0.2 s."""
         shown = self.rest(lambda shown: starts(shown, f"› 1  {name}") and lit_rows(shown))
         row = self.row(shown, f"1  {name}")[1]
         band, backs = lit_rows(shown)[row], []
-        self.term.keys("x")
+        self.term.press(name, "stop") if answer == "× Stop" else self.term.keys("x")
         for after, on in (("", "✓ Keep"), (".1", "✓ Keep"), (".1", answer), (".2", answer)):
             if on == answer and len(backs) == 2:
                 self.term.type(point(*self.row(shown, answer)))
@@ -470,17 +468,15 @@ class OneHighlight(unittest.TestCase):
 
     def test_the_row_a_card_is_asked_under_fades_whatever_the_pointer_does(self):
         # (the owner, 20 Nov 2026: "Build the fade") as the row Down left does, under the stop
-        # card in acme's popup and under past sessions' own, over a seat the owner stopped
+        # card and under past sessions' own, over a seat the owner stopped
         self.home.write(".agentkit/state/session-crew.json", {
             "orchestrator": "fable", "workers": ["fable"], "cwd": str(self.home.path),
             "created": int(time.time()) - 90000})
         self.home.write(".agentkit/state/seat-crew.json", {
             "stopped_at": time.time() - 9000, "closed_by_owner": True})
-        self.term = measured_menu(self, self.home, "attach", "--overlay", size=(WIDTH, 40),
-                                  env={"AGENTKIT_SESSION": "acme", "COLORTERM": "truecolor",
-                                       "AK_MOTION_CLOCK": self.tick("1000")}, ready=None)
-        self.rest(lambda shown: any("x stop" in plain(line) for line in shown))
-        self.tick("1010")                           # the popup up, its coming over
+        self.term = measured_menu(self, self.home, size=(WIDTH, 40), ready=None,
+                                  env={"COLORTERM": "truecolor", "AK_MOTION_CLOCK": self.tick("1000")})
+        self.tick("1010")
         stop = self.asked_under("acme", "× Stop", 1010)
         self.term.keys("Escape", "p")               # kept: past sessions, opening as it stands
         self.tick("1030")

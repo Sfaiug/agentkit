@@ -1,4 +1,4 @@
-"""Move acme from Codex to Claude through ak's popup with a Codex 0.177.4 rollout."""
+"""Move acme from Codex to Claude through ak's menu with a Codex 0.177.4 rollout."""
 
 from datetime import datetime
 import json, unittest

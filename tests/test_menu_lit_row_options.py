@@ -99,14 +99,14 @@ class FirstOption(LitRow):
 
 
 class Drawn(Sandbox):
-    SEATS = {"acme-api": ("working", (3, 8)), "acme-billing-export-2": ("working", None),
+    SEATS = {"acme-api": ("working", (3, 8)), "acme-billing-export-2026": ("working", None),
              "checkout-redesign": ("needs you", None), "acme-web": ("out of usage", None)}
 
     def row(self, width, name, pointing=True, utf8=True, names=tuple(SEATS), first=None):
         """The last line of seat `name`'s row, drawn `width` columns wide among `names`, and
         which line of the screen it is."""
         infos = [dict(seat(n, each, self.SEATS[each][0], ""), bar=self.SEATS[each][1], first=each == first,
-                      tasks=("t1",) * (each != "checkout-redesign"), orchestrator="Opus 5.5 xhigh")
+                      tasks=("t1",) * (self.SEATS[each][0] == "working"), orchestrator="Opus 5.5 xhigh")
                  for n, each in enumerate(names, 1)]
         with patch.object(terminal, "written"), \
                 patch.object(terminal, "utf8", return_value=utf8), \
@@ -120,15 +120,16 @@ class Drawn(Sandbox):
 
     def test_they_stand_at_the_right_edge_and_nothing_beside_them_moves(self):
         for names in (tuple(self.SEATS), ("checkout-redesign", "acme-web")):
-            for width, name in itertools.product(range(40, 131, 3), names):
-                with self.subTest(width=width, name=name, seats=len(names)):
-                    rest, at = self.row(width, name, pointing=False, names=names)
-                    lit, lit_at = self.row(width, name, names=names)
-                    self.assertEqual((lit_at, self.row(width, name, names=names, first=name)[1]),
-                                     (at, at))      # nor does a press move a row
-                    self.assertTrue(rest.strip("› "))       # nor is a line kept for them at rest
+            for width, name, mark in itertools.product(range(40, 131, 2), names, "□■"):
+                with self.subTest(width=width, name=name, mark=mark, seats=len(names)):
+                    how = {"names": names, "first": name if mark == "■" else None}
+                    rest, at = self.row(width, name, pointing=False, **how)
+                    lit, lit_at = self.row(width, name, **how)
+                    self.assertEqual((lit_at, self.row(width, name, names=names)[1]), (at, at))
+                    self.assertTrue(rest.strip("› "))       # no line is kept for them at rest
                     self.assertEqual(terminal.cells(lit), min(width, 120))
-                    options = "▌▌ pause  models  □ first  stop  " if width > 59 else "▌▌  models  □  stop  "
+                    options = (f"▌▌ pause  models  {mark} first  stop  " if width > 59 else
+                               f"▌▌  models  {mark}  stop  ")
                     left, edge, right = lit.rpartition(options)
                     self.assertEqual((edge, right), (options, ""))
                     line = re.search("[━╸─]|$", rest.rstrip()).start()      # where it starts
@@ -139,9 +140,6 @@ class Drawn(Sandbox):
                     self.assertTrue(said.startswith(count))
                     for whole, now, end in (words, kept, len(words)), (said, count, line + len(said)):
                         self.assertTrue(now == whole or end > len(left) - 2, lit)
-        rest, _ = self.row(60, "acme-web", pointing=False, first="acme-web")
-        lit, _ = self.row(60, "acme-web", first="acme-web")
-        self.assertTrue(rest.startswith(lit.split("  ▌▌")[0].rstrip()), (rest, lit))
         self.assertEqual(self.row(34, "acme-web"), self.row(34, "acme-web", pointing=False))
         self.assertTrue(self.row(80, "acme-api", utf8=False)[0].endswith("  || pause  models  - first  stop  "))
 

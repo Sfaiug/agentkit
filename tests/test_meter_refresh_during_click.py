@@ -53,7 +53,12 @@ class MeterRefreshDuringClick(unittest.TestCase):
         self.assertIsNone(self.read(PRESS))
         click = self.read(RELEASE)
         self.assertEqual(click.name, "click")
-        self.assertEqual(terminal.under(click, self.spots).what, ("usage", 2))
+        self.assertEqual(terminal.under(click, self.spots).what, ("usage", menu.subscription(DEMO)))
+
+    def test_a_meter_moved_under_the_still_pointer_is_not_lit(self):
+        self.assertEqual(self.read(MOVE).name, "point")
+        self.draw(ACME, DEMO)
+        self.assertIsNone(terminal.pointer_spot(self.spots).what)
 
     def test_a_click_read_while_a_digit_waits_follows_the_login_after_the_seat_closes(self):
         seats = [{"name": f"fix-api-{i}"} for i in range(1, 11)]
@@ -73,8 +78,8 @@ class MeterRefreshDuringClick(unittest.TestCase):
             self.assertEqual(seat, seats[0])
             live.cfg = {"rows": after}
 
-        def open_subscription(cfg, keyboard, number):
-            opened.append(cfg["rows"][number - 1])
+        def open_subscription(cfg, keyboard, whose):
+            opened.append(next(row for row in cfg["rows"] if menu.subscription(row) == whose))
 
         with patch.multiple(menu, Live=lambda cfg: live, draw=draw, open_session=open_seat,
                             config_subscriptions=open_subscription,

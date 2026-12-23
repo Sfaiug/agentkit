@@ -2,7 +2,7 @@
 the header while the switch runs; once the switch is done the header is the page's again and the
 seat is on the other model; `Keep` never says `restarting`.
 
-The owner (24 Nov 2026): no wait is silent.  Black-box: the program `AK_BIN` names, as the popup
+The owner (24 Nov 2026): no wait is silent.  Black-box: the program `AK_BIN` names, as the menu
 over a seat on Opus 5.5 (tests/fixtures/akseat.py), in a person's true-colour terminal
 (tests/fixtures/akterm.py) with its motion clock held (`AK_MOTION_CLOCK`), its harnesses the
 fakes of tests/fixtures/fakeadapter.py.  The switch is held on the seat's record's lock, taken

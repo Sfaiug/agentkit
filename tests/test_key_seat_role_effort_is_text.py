@@ -1,6 +1,6 @@
 """A seat record's build or review effort that is no text (a hand-edited null) is none of its own:
 on the seat's `c` that role shows the model's effort, as one never set does, a step of that effort
-leaves the role where it stood, and a mark still saves.  Black-box: `AK_BIN` as the popup over an
+leaves the role where it stood, and a mark still saves.  Black-box: `AK_BIN` as the menu over an
 akseat.py seat in an akterm.py terminal, its harnesses fakeadapter.py's; it fails against
 `/bin/false`."""
 

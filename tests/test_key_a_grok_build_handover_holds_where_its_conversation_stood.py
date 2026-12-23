@@ -2,7 +2,7 @@
 summary its conversation's last compaction left, dated, and the turns said since, as
 test_key_a_handover_holds_where_the_conversation_stood.py checks for Claude; a checkpoint whose
 file is missing, unreadable, outside its session's folder or without a summary hands on none, nor
-an older one.  Black-box: `AK_BIN`'s popup moves a seat, its store as Grok Build 1.0.106 writes
+an older one.  Black-box: `AK_BIN`'s menu moves a seat, its store as Grok Build 1.0.106 writes
 one."""
 
 import json, os, time, unittest

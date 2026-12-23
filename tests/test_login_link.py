@@ -1,5 +1,5 @@
-"""A login's ~470-character link, wrapped over the popup's rows, reaches the owner's terminal as
-one OSC 8 link: a real tmux under ak's config, a client on a pseudo-terminal, a popup printing it."""
+"""A login's ~470-character link, wrapped over a seat's rows, reaches the owner's terminal as one
+OSC 8 link: a real tmux under ak's config, a client on a pseudo-terminal, the seat printing it."""
 
 import fcntl
 import os
@@ -59,15 +59,12 @@ class LoginLink(Sandbox):
                                   capture_output=True, text=True).stdout.split()
         self.assertTrue(read_until(lambda _: clients()), "no client attached")
         start = len(out)
-        popup = subprocess.Popen([*argv, "display-popup", "-c", clients()[0], "-w", "80%",
-                                  "-h", "70%", "-E", f"cat {shlex.quote(str(shown))}; sleep 30"],
-                                 env=env)
-        self.addCleanup(popup.wait)
-        self.addCleanup(popup.kill)       # the popup itself goes with the server
+        subprocess.run([*argv, "respawn-pane", "-k", "-t", "=acme:",
+                        f"cat {shlex.quote(str(shown))}; sleep 30"], env=env, check=True)
         def links(text):
             return set(re.findall(rb"\x1b\]8;[^;]*;([^\x1b\x07]+)", text[start:]))
         self.assertTrue(read_until(lambda text: link.encode() in links(text)),
-                        f"the popup's link reached the terminal as {links(bytes(out))}")
+                        f"the seat's link reached the terminal as {links(bytes(out))}")
 
 
 if __name__ == "__main__":
