@@ -8420,7 +8420,7 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None):
     """Act on one of a session's marks, saving it to the session's record at once.
 
     `column` is 0 for the orchestrator and 1 for executes and 2 for reviews, as
-    `orch.role_mark` numbers them. The orchestrator it runs becomes its main, saved as the
+    `orch.role_mark` numbers them. The one a moved seat runs becomes its main, saved as the
     other marks are (roles_saved), as nothing restarts. For another, where the running harness
     takes the move in place (orch.switch_lines), ask for `Switch` first. Read the page's config
     again on confirmation and start the move afresh (switch_waited). It can still refuse or ask
@@ -8443,7 +8443,7 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None):
             return not refused
 
         record = selection_of(cfg, name)
-        if record and record["orchestrator"] == model:
+        if record and record.get("back_to") and record["orchestrator"] == model:
             # The owner, 22 Dec 2026, of a seat a tick moved: "don't make them continue with" its
             # old main, "Just switch fully": its pick of the model it runs keeps it there
             return roles_saved(cfg, name, selected, lambda record, now: ({
