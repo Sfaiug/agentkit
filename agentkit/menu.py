@@ -3797,7 +3797,7 @@ def usage_lines(cfg, width, lit=None, rows=None, ending=None, columns=None, cell
     """The cached weekly allowances as a grid, without probing adapters or spending a reset:
     each subscription (`usage_cells`), as many to a line as `usage_columns` fits, by its label,
     a meter -- the bar (terminal.share_parts), full for what is left -- and what its cell says.
-    One whose login ends soon (`login_notes`) has what is left in amber, and `lit`, from 1, the
+    One whose login ends soon (`login_notes`) or needs a price fills amber, and `lit`, from 1, the
     one the pointer or the highlight is on, is on the selection over its whole cell, as any cell
     is lit (terminal.selected), every colour in it kept.  The rest is said under the grid
     (`usage_detail`).  What each cell says is whole: the labels give way to the longest, and a
@@ -3872,10 +3872,9 @@ def ending_note(email, when):
 
 
 def price_note(cfg, provider, before, plan):
-    """Note for a login whose plan changed from `before` to `plan` with no price in currency."""
-    return (f"needs you: plan changed from {terminal.plain(plan_name(cfg, provider, before))} "
-            f"to {terminal.plain(plan_name(cfg, provider, plan))}, "
-            f"no price in {CURRENCY_NAMES[money.currency(cfg)]}")
+    """Why a login is asked for its price: its plan changed from `before` to `plan`."""
+    return (f"plan changed from {terminal.plain(plan_name(cfg, provider, before))} "
+            f"to {terminal.plain(plan_name(cfg, provider, plan))}")
 
 
 def _writes(text):
@@ -3926,8 +3925,8 @@ def limit_notes(cfg, name, prov, now):
 
 def usage_detail(cfg, number, width=None, now=None, rows=None, ending=None):
     """What the line under the usage grid says of subscription `number`, from 1, while the
-    pointer is on it: its label, then -- joined with ` · ` -- a login that ends soon, in amber,
-    else its login's email (`login_notes`), and its limit_notes, the resets in hand in `info`.
+    pointer is on it: its label, then -- joined with ` · ` -- in amber a login that ends soon and
+    a price it needs, else its email (`login_notes`), and limit_notes, the resets in hand in `info`.
     In `width` cells the notes give way one by one, the least worth keeping first (`fitting`),
     the login's last, and the label too, past the notes but before a login that ends soon;
     `rows` as `usage_cells`', and `ending` as `usage_lines`'."""
@@ -3943,19 +3942,20 @@ def usage_detail(cfg, number, width=None, now=None, rows=None, ending=None):
     email = email if email and _writes(email) else None
     login = when and ending_note(email, when)
     before = money.plan_before(cfg, name, account, plan, prov)
-    priced = before and price_note(cfg, name, before, plan)
-    priced = priced if priced and _writes(priced) else None
+    asked = before and "needs you: enter its price"
+    why = before and price_note(cfg, name, before, plan)
+    why = why if why and _writes(why) else None
     # each note styled as it is made: an email is any text, so no note is known by its words
-    told = (([(-2, terminal.styled(login, "amber")), (-2, _note_styled("click to log in again"))]
-             + ([(-2, terminal.styled(priced, "amber"))] if priced else [])) if login
-            else [(-2, terminal.styled(priced, "amber")), (-2, _note_styled("click to enter it"))]
-            if priced else [(-2, terminal.styled(email, "dim"))] if email else [])
+    told = [(worth, terminal.styled(note, style)) for worth, note, style in (
+        (-2, login, "amber"), (-2, login and "click to log in again", "dim"),
+        (-2, asked, "amber"), (-1, why, "dim"),
+        (-2, not (login or asked) and email, "dim")) if note]
     notes = [*told, *((worth, terminal.styled(part, "info") if part == hand else
                        _note_styled(part)) for worth, part in limit_notes(cfg, name, prov, now))]
     room = 10 ** 6 if width is None else width - 4
     # a login ending is kept before the label, which the lit cell above already shows; a label
     # too long for the line gives way, as in its cell
-    held = terminal.cells(login or priced or "")
+    held = terminal.cells(login or asked or "")
     label = terminal.cut(label, room - (held if held <= room else 0))
     room -= terminal.cells(label)
     return label + "  " + terminal.styled(" · ", "dim").join(fitting(notes, room))
@@ -6493,7 +6493,8 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             plan = plan_name(cfg, name, raw_plan)
             told = [(key and "physical security key required", "amber"),
                     (ending_note(email, ends) if ends else email, "amber" if ends else "dim"),
-                    (price_note(cfg, name, was_plan, raw_plan) if was_plan else plan,
+                    (f"needs you: {price_note(cfg, name, was_plan, raw_plan)}, no price in "
+                     f"{CURRENCY_NAMES[money.currency(cfg)]}" if was_plan else plan,
                      "amber" if ends or was_plan else "dim"),
                     (not beside and held, "info")]
             for shown, spans in opened_line(told, choices, on, width - 4):
