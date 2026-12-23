@@ -24,6 +24,18 @@ def own(items):
     return [q for q in items if not q.startswith(turn_end.STUCK)]
 
 
+def stuck(name):
+    """Whether ak asks that seat's owner how it goes on: a move to another model answers it."""
+    items = pending(name)
+    return own(items) != items
+
+
+def unstuck(name):
+    """That seat goes on: ak no longer asks how, and every other question stands."""
+    from . import notify, turn_end
+    notify.clear(name, prefix=turn_end.STUCK)
+
+
 def dismissed(name, kept):
     """The native ids of `kept` (`watch.questions_kept`) the seat's launch has recorded
     skipped: the owner dismissed those."""
@@ -44,13 +56,12 @@ def unskipped(name, kept, skipped=None):
 
 
 def moved(name, skipped, kept):
-    """That seat runs on another model now, and the caller holds its notice lock: what its owner
-    has yet to answer stays, standing or kept back for a turn's end, but those `skipped`,
-    `dismissed` as read before the launch that recorded it was replaced.  Unless its conversation
-    goes on (`kept`), ak's own goes, how a stuck seat goes on, as the watcher's own alert does."""
-    from . import config, notify, turn_end, watch
+    """A move restarted that seat, and the caller holds its notice lock: what its owner has yet
+    to answer stays, standing or kept back for a turn's end, but those `skipped`, `dismissed` as
+    read before the launch that recorded it was replaced.  Unless its conversation goes on
+    (`kept`), the watcher's own alert goes."""
+    from . import config, notify, watch
     if not kept:
-        notify.clear(name, prefix=turn_end.STUCK)
         notice = notify.last(name)
         if notice and not watch.owner_question(notice):
             notify.clear(name, notice=notice["text"])

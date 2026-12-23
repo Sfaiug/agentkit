@@ -5645,7 +5645,8 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
     """Move that seat to the record fields `chosen` name -- its orchestrator, and the account
     of another provider -- at `effort` where given, by owing its harness the lines
     `switch_lines` gives (`watch.owe_line`), a turn its usage cut off told to go on after them,
-    typed in behind it (`watch.move_behind`). Nothing restarts or cuts off a turn.
+    as is a seat moved to another model while ak asked how it goes on (`questions.stuck`), typed
+    in behind it (`watch.move_behind`). Nothing restarts or cuts off a turn.
     The record takes the move first, those fields and the effort, put back where it or the
     lines cannot be written, so a refused move is left to make again; where the harness refused
     a line, `watch.follow_model` puts it back from what that harness last recorded of its model
@@ -5653,7 +5654,7 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
     What to say under the rows, or ""; None
     where the seat, as it stands under its lock, must restart for the move, and what
     `refused` says as the record would take it (take_move) where it refuses it."""
-    from . import notify, watch   # here, not at the top: both import this module
+    from . import notify, questions, watch   # here, not at the top: these import this module
     # Until `watch.follow_model` puts it back, the record names the model its harness refused
     # (1 Dec 2026: "model not changed" on a spent login).  The owner, 8 Dec 2026, left it so
     # ("Drop both"): six designs putting the record back at once failed review, each on timing
@@ -5672,8 +5673,11 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
             if ("account" not in chosen and config.model(cfg, record["orchestrator"])["provider"]
                     != config.model(cfg, model)["provider"]):
                 return None
+            stuck = record["orchestrator"] != model and questions.stuck(name)
             if (watch.seat_read(name).get("usage_wait") or {}).get("continue"):
                 lines.append({"line": watch.ACCOUNT_LINE})
+            elif stuck:
+                lines.append({"line": watch.CONTINUE_LINE})
             taken = []
             try:
                 taken = take_move(cfg, name, model, effort, chosen, refused)
@@ -5687,6 +5691,8 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
                     effort_back(cfg, name, model, *taken)
                 config.update_session(name, **{key: record.get(key) for key in chosen})
                 raise
+            if stuck:
+                questions.unstuck(name)
     except Withdrawn as exc:
         return str(exc)
     except (config.Error, OSError) as exc:
@@ -5840,10 +5846,11 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         live = (watch.look_at(session, cfg=cfg, pane=pane, held=True)[1]
                 if pane and pane.strip() else {})
         waited = watch.seat_read(name).get("usage_wait")
-        standing = questions.pending(name)
-        own = questions.own(standing)
-        stuck = not kept and own != standing    # ak's own, how it goes on: this move is the answer
-        asks = " ".join(questions.reminder(name, "", own).split())  # what its owner has yet to answer
+        # another model, or a new conversation at another effort, is told to go on where ak asked how
+        goes_on = not kept or old_model != model
+        # what its owner has yet to answer
+        asks = " ".join(questions.reminder(
+            name, "", questions.own(questions.pending(name))).split())
         # A pending line belongs to the conversation. Reading a handover between turns
         # leaves nothing for another conversation to continue.
         # The background work it names ended with its harness: no turn, and owed wherever it goes.
@@ -5851,7 +5858,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             watch.HELD_LINE.partition("{}")[0])
         pending = pending.rstrip()
         cut = (pending and pending != asks and not pending.endswith(watch.REOPENED_READ)
-               or (waited or {}).get("continue") or stuck
+               or (waited or {}).get("continue") or goes_on and questions.stuck(name)
                or not still and watch._turn_in_flight(old_harness or new_harness, live)[0])
         if kept:
             line = pending or (watch.MIDTURN_LINE if cut else None)
@@ -5974,6 +5981,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             watch.relaunched(name, new_harness, line, at, tick=True)
         if not failed:      # while the lock is the switch's: past it the text's return may
             questions.moved(name, skipped, bool(kept))      # hold it a while
+            if goes_on:
+                questions.unstuck(name)
     if failed:
         try:
             if session:
