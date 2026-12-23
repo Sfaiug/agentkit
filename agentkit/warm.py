@@ -21,8 +21,8 @@ signals, a resize, a hang-up, a Ctrl-C, as on a terminal of its own; the client 
 menu's process group whatever signal still reaches it.  The reader parses the runs before it
 forks the looker (`looker`), so both reuse the same parse of each unchanged run.json (`parsed`).
 
-Anything amiss goes cold: with no server, or one silent for WAIT, the client runs `bin/ak` as
-the popup always did, and starts a server where an install is stamped -- only there can one
+Anything amiss goes cold: with no server, or one silent for WAIT, the client runs `bin/ak`.  It,
+or a menu from a shell, then starts a server where an install is stamped -- only there can one
 tell its code is old (`update.outdated`).  A server leaves once the install is newer than its
 code, starting the next, or once its socket is not its own or its checkout is gone: an update
 never serves old code, and a dead server costs one slow open, never a broken one.  It stays one
@@ -217,7 +217,7 @@ def cold(repo, argv, state):
 
 
 def _start(repo):
-    """A server, unmarked: it outlives whatever `ak` started it."""
+    """A server, unmarked: it outlives whatever `ak` started it.  Beside another it ends at once."""
     try:
         os.posix_spawn(sys.executable,
                        [sys.executable, os.path.join(repo, "agentkit", "warm.py"), "serve"],
@@ -226,7 +226,7 @@ def _start(repo):
                        file_actions=[(os.POSIX_SPAWN_OPEN, fd, os.devnull, os.O_RDWR, 0)
                                      for fd in (0, 1, 2)])
     except (OSError, NotImplementedError):
-        pass             # the menu opens all the same, and the next popup starts one
+        pass             # the menu opens all the same, and the next one starts one
 
 
 def _send_code(conn, code):
@@ -384,7 +384,7 @@ def serve(lock):
     from . import config, macbridge, menu, notify, orch, record, terminal, update, watch  # noqa: F401
     import math, pickle, pkgutil, runpy, struct  # noqa: E401, F401
     config.load()                      # what it parses with, imported once here
-    for name in (config.SESSION_ENV, "TMUX", "TMUX_PANE", terminal.PAD_ENV, orch.CLIENT_ENV, *_STRIP):
+    for name in (config.SESSION_ENV, "TMUX", "TMUX_PANE", terminal.PAD_ENV, orch.MENU_ENV, *_STRIP):
         os.environ.pop(name, None)     # the popup's that started it: no seat is the reader's
     # each `ak` marks itself (`MARK`) and drops any seat's tag (`TMUX_OWNER`), so neither is the
     # reader's to match
@@ -931,11 +931,17 @@ def _ask(conn, *words, environ=os.environb, wait=None):
 
 def latest(code, wait=None):
     """The warm server's last read, where this checkout, its compared environment, this user and
-    `code` match and the server answers within `_limit(wait)`; else None."""
+    `code` match and the server answers within `_limit(wait)`; else None, and the live checkout
+    starts one."""
     if os.environ.pop(COLD, None):
         return None
     got = _last(code, wait, b"read")
-    return got[0] if got else None
+    if got:
+        return got[0]
+    from . import config, notify, update
+    if notify.installed_at() and update.publishes():
+        _start(str(config.REPO))
+    return None
 
 
 def latest_stamped(code, wait=None):

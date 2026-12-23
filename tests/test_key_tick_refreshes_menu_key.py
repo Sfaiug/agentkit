@@ -2,8 +2,8 @@
 `terminal-features`, however often it ticks.
 
 tmux reads ak's conf when a seat starts its server or opens on it, so a server running a binding
-from an older ak -- one whose popup is handed no client name -- kept it until another seat opened,
-the installer's update included.  The tick now loads the conf's lines that load again as they
+from an older ak -- one that opened the menu in a window over the seat -- kept it until another
+seat opened, the installer's update included.  The tick now loads the conf's lines that load again as they
 loaded once; `terminal-features` is not one of them, as each load adds it once more.
 Black-box: the program `AK_BIN` names runs `ak watch` from outside through
 tests/fixtures/akbin.py, beside a seat of tests/fixtures/akseat.py; this test fails against
@@ -45,10 +45,10 @@ class AServerOnAnOlderMenuKey(unittest.TestCase):
         for tick in self.ticks:
             self.assertEqual(tick.code, 0, tick.out + tick.err)
 
-    def test_its_ctrl_b_m_opens_the_menu(self):
+    def test_its_ctrl_b_m_goes_back_to_the_menu(self):
         done = self.home.tmux("list-keys", "-T", "prefix", "m")
         self.assertEqual(done.code, 0, done.err)
-        self.assertIn("attach --overlay", done.out)
+        self.assertIn("detach-client", done.out)
 
     def test_its_terminal_features_are_as_they_were(self):
         self.assertEqual(self.terminal_features(), self.features)

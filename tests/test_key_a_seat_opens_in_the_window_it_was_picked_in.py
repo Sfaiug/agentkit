@@ -1,11 +1,11 @@
 """A seat picked in the menu opens in the terminal window it was picked in, whatever another did.
 
-Two windows are two clients of the seats' tmux server.  The menu is opened in one by the real
-`Ctrl-b m`, a key is typed in the other while it is up, and a seat is picked: tmux moves the
-window the seat was picked in, and the other stays where it was.
+Two windows are two clients of the seats' tmux server.  One goes to the menu by the real
+`Ctrl-b m`, a key is typed in the other while it is up, and a seat is picked: it opens in the
+window it was picked in, and the other stays where it was.
 
 Black-box: the program `AK_BIN` names, real clients on a Home's own tmux server, each a terminal
-of its own, and the menu's popup drawn in it; judged by the session each client is in.  One seat
+of its own, and the menu drawn in it; judged by the session each client is in.  One seat
 is opened by ak, a fake `claude` in it, which gives the server ak's `Ctrl-b m`.
 """
 

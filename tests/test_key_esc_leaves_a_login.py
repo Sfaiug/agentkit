@@ -3,16 +3,16 @@ opened from: no pause, no note, and a new account's login forgotten (its adapter
 key whose sequence starts with Esc, or a paste, reaches the login as typed.  The login stopped
 exits 0 on ^C, as some CLIs' do, so only the Esc says it did not finish.
 
-Black-box: `AK_BIN` in a terminal (tests/fixtures/akterm.py) and over a seat's `Ctrl-b m` popup,
-its harnesses the fakes of tests/fixtures/fakeadapter.py, their login a shell's reading a line.
+Black-box: `AK_BIN` in a terminal (tests/fixtures/akterm.py), its harnesses the fakes of
+tests/fixtures/fakeadapter.py, their login a shell's reading a line.
 """
 
-import fcntl, os, pty, re, struct, subprocess, sys, termios, threading, time, unittest
+import sys, time, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
-from fixtures.akbin import REAL_TMUX, SOCKET, Home
+from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
 
 WAITS = "<login waits for a code>"
@@ -25,14 +25,6 @@ def login(d):
     leaving `interrupted`."""
     return (f"trap ': >\"{d}/interrupted\"; exit 0' INT; printf %s \"$AGENTKIT_ACCOUNT\" >\"{d}/account\"; "
             f"echo '{WAITS}'; read -r c; printf %s \"$c\" >\"{d}/code\"; exit 0")
-
-
-def until(check, what, bound=20):
-    end = time.monotonic() + bound
-    while not (got := check()):
-        if time.monotonic() > end: raise AssertionError(f"never {what}")
-        time.sleep(0.02)
-    return got
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -106,43 +98,6 @@ class EscLeavesALogin(unittest.TestCase):
         back = self.open(["opus"], "n", "⏎ start", shown="⏎ start")
         self.term.keys("Escape")
         self.assertNotIn("did not finish", back())
-
-    def test_esc_at_a_login_from_ctrl_b_m_is_back_on_the_popup(self):
-        self.claude.script.write_text(
-            "#!/bin/sh\ncase \"$1\" in\n  interactive) echo 'sleep 600' ;;\n"
-            "  usage) echo '{\"provider\":\"anthropic\",\"meters\":[]}' ;;\n"
-            "  login-end) echo '{\"email\":\"owner@acme.test\",\"ends\":1}' ;;\n"
-            "  auth) echo 'ok; logged in as owner@acme.test' ;;\n"
-            f"  login) {login(self.d)} ;;\nesac\n")
-        self.home.fake("claude", "#!/bin/sh\nexec sleep 600\n")
-        akconfig.write(self.home, ["opus"], workers=["opus"])
-        self.home.write(".agentkit/state/logins.json", {"anthropic": {"default": {"email": "owner@acme.test", "ends": 1}}})
-        done = self.home.ak("orch", "acme", "--model", "opus", "--workers", "opus", tty=True, env={"NO_COLOR": None})
-        self.assertEqual(done.code, 0, done.err)
-        pane = self.home.tmux("list-panes", "-t", "=acme", "-F", "#{pane_id}").out.strip()
-        mouse = lambda: self.home.tmux("show-options", "-Av", "-t", "acme", "mouse").out.strip()
-        master, slave = pty.openpty(); fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
-        out = bytearray(); text = lambda a: re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", bytes(out[a:]))
-        def drain():
-            try:
-                while chunk := os.read(master, 65536): out.extend(chunk)
-            except OSError: pass
-        threading.Thread(target=drain, daemon=True).start()
-        env = {**self.home.env, "TERM": "xterm-256color"}; env.pop("NO_COLOR", None)
-        client = subprocess.Popen([REAL_TMUX, "-L", SOCKET, "attach", "-t", "=acme"], stdin=slave, stdout=slave, stderr=slave,
-                                  env=env, preexec_fn=lambda: (os.setsid(), fcntl.ioctl(0, termios.TIOCSCTTY, 0)))
-        os.close(slave); self.addCleanup(os.close, master); self.addCleanup(lambda: (client.kill(), client.wait()))
-        until(lambda: b"Ctrl-b m" in text(0), "seat status bar")
-        for key, *shown in ((b"\x02m", b"c config", b"esc leave"), (b"c", b"Subscriptions", b"esc back"),
-                            (b"\x1b[B\x1b[B\r", b"config \xc2\xb7 subscriptions", b"log in again"), (b"\r", WAITS.encode())):
-            at = len(out); os.write(master, key)
-            until(lambda: all(part in text(at) for part in shown), shown)
-        self.assertEqual(mouse(), "off")
-        at = len(out); os.write(master, b"\x1b")
-        until(lambda: b"config \xc2\xb7 subscriptions" in text(at) and mouse() == "on", "subscriptions back")
-        self.assertNotIn(b"did not finish", text(at))
-        self.assertTrue((self.d / "interrupted").exists())
-        self.assertTrue(self.home.tmux("show-options", "-pqv", "-t", pane, "@ak_floats").out.strip())
 
 
 if __name__ == "__main__":

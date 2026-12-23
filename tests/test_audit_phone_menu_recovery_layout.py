@@ -96,7 +96,7 @@ class Sandbox(unittest.TestCase):
             "AGENTKIT_DISCORD_WEBHOOK": "off", "AGENTKIT_TMUX_SOCKET": SOCKET,
             "TMUX_TMPDIR": str(self.seats_dir), config.ADAPTER_DIR_ENV: str(self.root / "adapters"),
             "GIT_CONFIG_GLOBAL": os.devnull, "PYTHONDONTWRITEBYTECODE": "1",
-            # The assertions pin Unicode glyphs, including popup borders and page arrows.
+            # The assertions pin Unicode glyphs, page arrows included.
             "TERM": "xterm-256color", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"})
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
@@ -288,7 +288,7 @@ class Pages(Sandbox):
         lines, drawn = self.draw(seats, 100, 45)
         self.assertEqual(drawn, (0, 1))
         self.assertIn("no reading yet", "\n".join(lines))     # the grid, not its readings
-        # the popup over a seat, one seat listed: the usage keeps every reading, the frame
+        # a small screen, one seat listed: the usage keeps every reading, the frame
         # giving way first
         lines, drawn = self.draw(self.seats(1), 38, 14)
         self.assertEqual(drawn, (0, 1))
@@ -382,7 +382,7 @@ class Terminal:
     """A phone-sized tmux client of its own, on a socket directory beside the seats'.
 
     Its pane runs the real menu, and what the pane shows is what the phone would: the menu,
-    then the seat the menu attaches with its status bar, then the popup over that.  Nested on
+    then the seat the menu attaches with its status bar, then the menu again.  Nested on
     purpose -- the outer server is the terminal and the inner one is agentkit's -- and both
     are `agentkit-test` in directories of this test's own.
     """
@@ -434,18 +434,12 @@ class Terminal:
                                  f"timed out waiting for {what}:\n" + "\n".join(screen))
             time.sleep(0.1)
 
-    @staticmethod
-    def inside(screen):
-        """The lines inside a popup's box when one is up, else the screen itself."""
-        boxed = [line.split("│")[1].rstrip() for line in screen if line.count("│") == 2]
-        return boxed or screen
-
     def until(self, *texts, absent=(), prompt=None, timeout=HANG, drawn=lambda screen: True):
         """The screen once every text is on it, none of `absent` is, `prompt` ends it and it is
         `drawn`."""
         def ready(screen):
             joined = "\n".join(screen)
-            last = next((line for line in reversed(self.inside(screen)) if line.strip()), "")
+            last = next((line for line in reversed(screen) if line.strip()), "")
             return (all(text in joined for text in texts) and not any(a in joined for a in absent)
                     and (prompt is None or last.endswith(prompt)) and drawn(screen))
         return self.wait(ready, " & ".join(texts) or f"prompt {prompt!r}", timeout)
@@ -464,8 +458,7 @@ class Terminal:
         self.tmux("send-keys", "-t", "phone", *keys)
 
     def menu(self, *texts):
-        """Open the popup after the preceding popup has finished handing back the client."""
-        self.settled()
+        """Back to the menu from the seat."""
         self.keys("C-b", "m")
         return self.until("esc leave", *texts, prompt="esc leave")
 
@@ -485,66 +478,8 @@ class Terminal:
                          and screen[1] == "─" * self.width))
         return self.until(*texts, prompt=prompt, drawn=drawn)
 
-    def settled(self, timeout=HANG):
-        """Wait until no popup of this fixture's is still on its way out after a switch.
-
-        `switch-client` shows the seat before the menu exits, and display-popup closes the
-        popup after that. A key sent in between goes to the popup and is lost. Only processes
-        with this test's HOME count: the owner's own seats may have popups up.
-        """
-        deadline = time.monotonic() + timeout
-        home = f"HOME={self.case.home}".encode()
-        while True:
-            open_ = []
-            for proc in Path("/proc").iterdir():
-                if not proc.name.isdigit():
-                    continue
-                try:
-                    cmdline = (proc / "cmdline").read_bytes()
-                    if (b"attach\0--overlay" in cmdline or b"display-popup" in cmdline.split(b"\0")) \
-                            and home in (proc / "environ").read_bytes().split(b"\0"):
-                        open_.append(proc.name)
-                except OSError:
-                    continue
-            if not open_:
-                return
-            self.case.assertLess(time.monotonic(), deadline, f"popup processes still up: {open_}")
-            time.sleep(0.1)
-
 
 class Synchronization(Sandbox):
-    # A stand-in process: says it runs, then lives until its stdin closes.
-    WAITS = "import sys; print(flush=True); sys.stdin.read()\n"
-
-    def running(self, *argv):
-        """Python on `argv`, once /proc shows its command line: Popen returns as the exec
-        begins, and the kernel fills that line in only a moment later."""
-        process = subprocess.Popen([sys.executable, *argv], env=self.env,
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        self.addCleanup(process.communicate)
-        process.stdout.readline()
-        return process
-
-    def test_a_checkout_path_does_not_make_an_attached_client_a_popup(self):
-        entry = self.root / "display-popup-checkout" / "bin" / "ak"
-        entry.parent.mkdir(parents=True)
-        self.script(entry, self.WAITS)
-        client = self.running(str(entry), "attach", "--client")
-        phone = Terminal.__new__(Terminal)
-        phone.case = self
-        phone.settled(timeout=0)
-        self.assertIsNone(client.poll())
-
-    def test_the_tmux_popup_command_must_finish_after_the_menu_exits(self):
-        # display-popup outlives its menu: no overlay process is left, but keys still go to
-        # the closing popup. End that command only once settled has waited for it.
-        popup = self.running("-c", self.WAITS, "display-popup")
-        phone = Terminal.__new__(Terminal)
-        phone.case = self
-        with patch(f"{__name__}.time", Clock(lambda _: popup.communicate(timeout=HANG))):
-            phone.settled()
-        self.assertEqual(popup.poll(), 0)
-
     def test_a_resize_waits_for_the_new_frame_without_sending_keys(self):
         def frame(width):
             return [f"{'agentkit':<{width - 5}}12:34", "─" * width,
@@ -607,13 +542,6 @@ class Phone(Sandbox):
         self.assertTrue(next(line for line in reversed(screen) if line.strip()).endswith("esc leave"),
                         "\n".join(screen))
 
-    def popup_page(self, screen):
-        """The page inside the popup: heading and keys both within the box."""
-        inside = Terminal.inside(screen)
-        self.assertTrue(next(line for line in reversed(inside) if line.strip()).endswith("esc leave"),
-                        "\n".join(screen))
-        return inside
-
     @staticmethod
     def numbers(lines):
         return {int(m.group(1)) for line in lines for m in [NUMBERED.match(line)] if m}
@@ -640,10 +568,9 @@ class Phone(Sandbox):
         phone.keys(key)
 
         def ready(screen):
-            inside = Terminal.inside(screen)
-            last = next((line for line in reversed(inside) if line.strip()), "")
-            return (self.marked(inside) == at + step and self.place(inside) == want
-                    and (self.numbers(inside) == rows) == stays and last.endswith("esc leave"))
+            last = next((line for line in reversed(screen) if line.strip()), "")
+            return (self.marked(screen) == at + step and self.place(screen) == want
+                    and (self.numbers(screen) == rows) == stays and last.endswith("esc leave"))
         return phone.wait(ready, f"the highlight moved by {key} off {at}")
 
     def turned(self, phone, before):
@@ -660,32 +587,31 @@ class Phone(Sandbox):
                     and last.endswith("q back:"))
         return phone.wait(ready, "the turned runs page")
 
-    def every_page(self, phone, screen, page, of, count):
+    def every_page(self, phone, screen, of):
         """Move the highlight to the top seat and down to the last, collecting the row numbers
         each page shows: the page up is the one the highlight is on, so a row below a page's
         last turns it, and a row above its first turns it back.  Every seat here is in the same
         state, so the rows run in their numbers' order and the top one is 1.
         """
-        while self.marked(page(screen)) != 1:
-            screen = self.moved(phone, "k", page(screen))
+        while self.marked(screen) != 1:
+            screen = self.moved(phone, "k", screen)
         seen, headings = set(), []
         for _ in range(of):
-            lines = page(screen)
-            seen |= self.numbers(lines)
+            seen |= self.numbers(screen)
             # with the keyboard the key line starts with the page's place
-            heading = self.place(lines)
+            heading = self.place(screen)
             self.assertRegex(heading, r"^\d+ / \d+$")
-            self.assertNotIn("j more", "\n".join(lines))
+            self.assertNotIn("j more", "\n".join(screen))
             if heading not in headings:
                 headings.append(heading)
-            if self.marked(lines) == of:
+            if self.marked(screen) == of:
                 break
-            screen = self.moved(phone, "Down", lines)
+            screen = self.moved(phone, "Down", screen)
         self.assertEqual(seen, set(range(1, of + 1)), headings)
         self.assertGreater(len(headings), 1)
         for _ in range(of):
-            screen = self.moved(phone, "Up", page(screen))
-            heading = self.place(page(screen))
+            screen = self.moved(phone, "Up", screen)
+            heading = self.place(screen)
             if heading != headings[-1]:
                 break
         self.assertEqual(heading, headings[-2])
@@ -698,10 +624,10 @@ class Phone(Sandbox):
                      for m in [re.search(r"←\s+(\d+ / \d+)\s+→", line)] if m), "")
 
     def stop_answered(self, phone):
-        """`Stop` picked on the question `x` asks under a row: Down onto it, then Enter."""
+        """`Stop` picked on the question `stop` asks under a row: Down onto it, then Enter."""
         phone.keys("Down")
         phone.wait(lambda screen: any(re.fullmatch(r"[›>] [×x] Stop", line.strip())
-                                      for line in Terminal.inside(screen)), "Stop highlighted")
+                                      for line in screen), "Stop highlighted")
         phone.keys("Enter")
 
     @staticmethod
@@ -757,13 +683,13 @@ class Phone(Sandbox):
         bar = screen[-1]
         self.assertTrue(bar.endswith("Ctrl-b m  menu"), bar)
         first, = (name for name in orch.CHARACTERS if self.has_seat(name))
-        # renamed the way an owner does, outside the menu; then the popup: c opens its models
-        # and Esc comes back; Esc closes it; n starts a second seat and switches to it; a
-        # number switches back; x stops this session, and the client falls back to the other
+        # renamed the way an owner does, outside the menu; then back to the menu, on its row's
+        # options: `models` opens its models and Esc comes back; n starts a second seat and opens
+        # it; a number opens the other; `stop` stops the one left last
         with redirect_stdout(io.StringIO()):
             self.assertEqual(orch.main(["rename", first, "Phone Audit"]), 0)
-        phone.menu("1  phone-au")
-        phone.press("c")
+        phone.menu("1  phone-au", "models")
+        phone.keys("Right", "Right", "Enter")
         screen = phone.until("phone-audit", "esc back", prompt="esc back")
         self.fits(screen, width, height)
         phone.keys("Escape")
@@ -771,10 +697,6 @@ class Phone(Sandbox):
         record = json.loads(config.session_path("phone-audit").read_text())
         self.assertEqual((record["orchestrator"], record["workers"]),
                          ("astra", ["opus", "astra", "fable", "spark", "grok", "gemini", "mimo"]))
-        self.assertNotIn("p preview", "\n".join(screen))
-        phone.keys("Escape")
-        phone.until(STAND_IN, absent=["esc leave"])
-        phone.menu()
         phone.press("n")
         phone.until("tab models", prompt="esc back")
         phone.keys("acme", "Enter")          # the row's crew, as the last creation's: astra
@@ -786,14 +708,13 @@ class Phone(Sandbox):
         phone.menu("2  acme")
         phone.press("2")
         phone.until("acme  ", absent=["esc leave"])
-        phone.menu()
-        phone.press("x")                     # this session's, asked under its own row
+        phone.menu("stop")
+        phone.keys(*["Right"] * 4, "Enter")
         phone.until("Stop acme and everything it runs?", "Keep", prompt="esc back")
         self.stop_answered(phone)
-        # the session is gone, so the attach is over: the menu is back, no box, the stopped seat
-        # off its project and on the past screen, numbered from 1 there, where `x` asks first
-        screen = phone.until("1  phone-audit", "p past", absent=["│", "acme"],
-                             prompt="esc leave")
+        # the stopped seat is off its project and on the past screen, numbered from 1 there, where
+        # `x` asks first
+        screen = phone.until("1  phone-audit", "p past", absent=["acme"], prompt="esc leave")
         self.whole_page(screen, width, height)
         self.assertFalse(self.has_seat("acme"))
         self.assertEqual(self.marked(screen), 1)
@@ -806,7 +727,6 @@ class Phone(Sandbox):
         screen = phone.until("1  phone-audit", "esc leave", absent=["acme", "p past"],
                              prompt="esc leave")
         self.whole_page(screen, width, height)
-        phone.settled()
         # eleven more seats, one named at the cap: ten first launched before phone-audit, as
         # seats reopened from their records are, and one after. A laptop holds all twelve on
         # one page, the reason beside the word; a phone puts each reason on its own line,
@@ -876,18 +796,13 @@ class Phone(Sandbox):
         if not narrow:
             self.assertEqual(self.numbers(screen), set(range(1, 13)))
             self.assertNotIn("j more", "\n".join(screen))
-        # the popup over a seat holds fewer rows still, and pages them the same way, opening on
-        # the page its own seat is highlighted on
+        # back from a seat, the page up is the one its row is on
         phone.press("11")                    # phone-audit, made after the ten
         phone.until(STAND_IN, "   phone-a")
-        screen = phone.menu("esc leave", " / ")
-        self.assertEqual(self.marked(self.popup_page(screen)), 11)
-        self.every_page(phone, screen, self.popup_page, 12, 8)
-        phone.keys("Escape")
-        phone.until(STAND_IN, absent=["esc leave"])
-        phone.settled()                      # its screen goes before its process does
-        phone.keys("C-b", "d")
-        phone.until("esc leave", prompt="esc leave")
+        screen = phone.menu()
+        self.assertEqual(self.marked(screen), 11)
+        if narrow:
+            self.every_page(phone, screen, 12)
         # `c` lists the config, `i` and `r` are no keys and say nothing; its title, as a phone's
         # first page of rows ends over the highlighted model's line, before `Models`
         phone.press("c")
@@ -908,31 +823,22 @@ class Phone(Sandbox):
         # held short the frame goes compact: heading, rows, keys and prompt only
         self.fits(screen, 40, 12)
         self.assertNotIn("no reading yet", "\n".join(screen))
-        self.every_page(phone, screen, lambda lines: lines, 12, 6)
-        # the popup over a seat on that short screen fills it, and still pages rows
+        self.every_page(phone, screen, 12)
         phone.press("11")
         phone.until(STAND_IN, "   phone-a")
-        screen = phone.menu(" / ")
-        self.assertEqual(self.marked(self.popup_page(screen)), 11)
-        self.assertIn("not assigned yet", "\n".join(Terminal.inside(screen)))
-        self.every_page(phone, screen, self.popup_page, 12, 8)
-        phone.keys("Escape")
-        phone.until(STAND_IN, absent=["esc leave"])
-        phone.settled()                      # its screen goes before its process does
-        phone.keys("C-b", "d")
-        phone.until("esc leave", prompt="esc leave")
+        self.assertEqual(self.marked(phone.menu(" / ")), 11)
         phone.resize(width, height)
         # the frame is back at the new size, on the page the highlight is on
         screen = phone.redraw("agentkit", "esc leave")
         self.whole_page(screen, width, height)
-        # x in the popup over the twelfth seat stops it once `Stop` answers the question under
-        # its row, on whichever page it is; Esc leaves without a word of error
+        # the twelfth seat's `stop` stops it once `Stop` answers the question under its row, on
+        # whichever page it is; Esc leaves without a word of error
         screen = self.moved(phone, "j", screen)          # from phone-audit, eleventh, to twelfth
         self.assertEqual(self.marked(screen), 12)
         phone.press("12")
         phone.until(STAND_IN, absent=["esc leave"])
-        phone.menu()
-        phone.press("x")
+        phone.menu("stop")
+        phone.keys(*["Right"] * 4, "Enter")
         screen = "\n".join(phone.until("everything it runs?", "Keep", prompt="esc back"))
         if narrow:   # the name is wider than the question's room, so it breaks where it must
             self.assertIn(LONG_NAME[:30], screen)

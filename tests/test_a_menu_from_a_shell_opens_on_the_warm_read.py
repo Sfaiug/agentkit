@@ -2,7 +2,8 @@
 last read (`agentkit/warm.py`, `latest`) and reads again behind it, under the same checkout and
 environment rule as a forked popup (`warm._menu`) and only where this user and its own code
 (`menu.CODE`) made the read.  With another environment, other code, no socket, a silent server,
-a foreign peer, or after a popup's own fallback, it reads first.
+a foreign peer, or after a popup's own fallback, it reads first; where none answered it and an
+install is stamped, it starts a server for the next.
 """
 
 import _socket
@@ -171,6 +172,17 @@ class ShellWarmRead(Sandbox):
         shown, read_now = self.watch_cold()
         self.assertEqual(shown, [])
         read_now.assert_called_once_with(look=True, began=ANY)
+
+    def test_with_none_up_only_the_installed_checkout_starts_a_server(self):
+        live = Path.home() / "agentkit"
+        for starts, before in ((False, lambda: None),        # no install is stamped
+                               (True, lambda: (config.STATE / "installed-at").write_text("1\n")),
+                               (False, live.mkdir)):         # another checkout is the installed one
+            before()
+            with patch.object(warm.os, "posix_spawn") as started:
+                self.watch_cold()
+            self.assertEqual([call.args[1][1:] for call in started.mock_calls],
+                             [[str(REPO / "agentkit" / "warm.py"), "serve"]] * starts)
 
     def test_a_silent_or_trickling_server_never_waits_past_wait_and_reads_first(self):
         clock = FakeClock()

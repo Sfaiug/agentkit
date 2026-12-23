@@ -9,8 +9,7 @@ code and tests.
 Every screen shares one frame, `note` too. Header: `agentkit`, screen name and job left,
 clock right. Under it: `border` rule, rows, blank line, key line. On main and `c`, usage sits
 under the header. The rule is ak's one progress indicator: a counted job fills it; the rainbow
-glides along it while a screen waits. Ctrl-b m's popup's border
-is rounded. Helpers:
+glides along it while a screen waits. Helpers:
 `terminal.header_line`, `terminal.rule_line`, `terminal.key_line`, `terminal.layout_width`.
 
 ## Width and rhythm
