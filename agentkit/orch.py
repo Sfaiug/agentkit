@@ -2718,10 +2718,11 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
     orchestrator = model or selection["orchestrator"]
     if orchestrator not in cfg["models"]:
         # Its main left the list, as the owner wants Fable to (23 Dec 2026: "I don't want to use
-        # Fabel anymore"): it opens on new sessions' main, with its past, as any move there does.
-        orchestrator = cfg["defaults"]["orchestrator"]
+        # Fabel anymore"): it opens on a new session's, with its past, as any move there does.
+        providers = usage.collect(cfg)
+        orchestrator = choose(cfg, providers)[0]
         if not dry_run:
-            if note := switch_orchestrator(cfg, name, orchestrator):
+            if note := switch_orchestrator(cfg, name, orchestrator, providers):
                 raise config.Error(note)
             return 0 if hand_over else "resumed"
     harness = config.model(cfg, orchestrator)["harness"]
