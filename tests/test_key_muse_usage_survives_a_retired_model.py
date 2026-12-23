@@ -1,5 +1,6 @@
 """Muse's usage outlives the model it is asked with: answered `model_not_found`, the probe asks
-once more with its harness's `[check]` model and effort, and only then."""
+once more with its harness's `[check]` model and effort, and only then.  With every model of
+Meta's off, it asks with those alone."""
 
 import http.server
 import json
@@ -38,7 +39,7 @@ class Meta(http.server.BaseHTTPRequestHandler):
 
 
 class RetiredModel(unittest.TestCase):
-    def usage(self, answers):
+    def usage(self, answers, off=False):
         """`adapters/muse.sh usage` in a throwaway home: its JSON and the requests Meta saw."""
         with tempfile.TemporaryDirectory(prefix="ak-test-muse-retired-") as tmp:
             root = Path(tmp)
@@ -48,12 +49,12 @@ class RetiredModel(unittest.TestCase):
 harness = "muse"
 model = "{RETIRED}"
 effort = "xhigh"
-provider = "meta"
+provider = "{'acme' if off else 'meta'}"
 
 [providers.meta]
 mode = "subscription"
-usage_model = "wonder"
 usage_effort = "low"
+{'[providers.acme]' if off else 'usage_model = "wonder"'}
 ''')
             stamp = int(time.time()) + 3600
             self.frame = {"type": "response.subscription_usage", "subscription": {
@@ -98,6 +99,11 @@ usage_effort = "low"
         self.assertEqual(data["meters"], [])
         self.assertEqual(data["error"], "unknown: responses probe returned HTTP 404")
         self.assertEqual(self.asked(requests), [(RETIRED, "low"), (CHECK["model"], CHECK["effort"])])
+
+    def test_with_every_model_off_only_the_check_model_is_asked(self):
+        data, requests = self.usage({CHECK["model"]: 200}, off=True)
+        self.assertEqual((data["error"], [m["used"] for m in data["meters"]]), (None, [7, 41]))
+        self.assertEqual(self.asked(requests), [(CHECK["model"], CHECK["effort"])])
 
     def test_any_other_failure_is_asked_once(self):
         data, requests = self.usage({RETIRED: 500, CHECK["model"]: 200})
