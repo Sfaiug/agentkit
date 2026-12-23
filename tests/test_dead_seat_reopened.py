@@ -81,10 +81,6 @@ class V5s(Sandbox):
         found = watch.session_state(SEAT, session=self.rows[0])
         return found["word"], found["reason"]
 
-    def old_needs(self, verdict="PASS", name="run-1"):
-        return (f"Its orchestrator session {SEAT} is gone. Run finished: {verdict}. "
-                f"Press n in the menu, then say: continue Finished {name}.")
-
     # (a) a finished run with its seat gone reopens the seat and owes it the continue line
 
     def test_v5s_a_finished_run_reopens_its_gone_seat_and_owes_it_the_continue_line(self):
@@ -95,9 +91,7 @@ class V5s(Sandbox):
         self.assertEqual(self.owed, ["continue Finished run-1: run run-1 finished PASS, "
                                       f"result at {directory / 'result.md'}"])
         self.assertEqual(self.cards, [])
-        state = run_record.read_state(directory)
-        self.assertTrue(state["reported"])
-        self.assertNotIn("notification_pending", state)
+        self.assertTrue(run_record.read_state(directory)["reported"])
 
     def test_v5s_a_seat_that_came_back_fresh_is_told_so_and_a_live_one_is_not_warmed_up(self):
         directory = self.ended("run-1", owner=SEAT)
@@ -109,7 +103,8 @@ class V5s(Sandbox):
         # a seat somebody brought back between the look and the reopen: owed after the first
         self.back = False
         self.slept.clear()
-        failed = self.ended("run-3", owner=SEAT, state="fail")
+        failed = self.ended("run-3", owner=SEAT, state="fail",       # a review's end is told alike
+                            review_pr="https://github.com/acme/api/pull/7")
         run.announce(run_record.read_state(failed), failed, self.logs.append)
         self.assertEqual(self.slept, [])
         self.assertEqual(len(self.owed), 2)
@@ -117,19 +112,19 @@ class V5s(Sandbox):
                                          f"result at {failed / 'result.md'}")
         self.assertEqual(self.cards, [])
 
-    # (b) when `ensure` fails, the needs goes out with the added sentence
+    # (b) when `ensure` fails, the ending waits and the seat reads what its owner can do
 
-    def test_v5s_a_seat_that_cannot_be_started_sends_the_needs_with_the_added_sentence(self):
+    def test_v5s_an_ending_waits_for_a_seat_that_cannot_be_started(self):
         directory = self.ended("run-1", owner=SEAT)
         self.back = config.Error(f"tmux could not start the session {SEAT} in /gone: no server")
-        run.announce(run_record.read_state(directory), directory, self.logs.append)
-        self.assertEqual(self.reopened, [(SEAT, True)])
-        self.assertEqual(self.owed, [])
-        self.assertEqual(self.cards, [("needs", self.old_needs() + " agentkit tried to reopen the "
-                                       f"seat and could not: tmux could not start the session "
-                                       f"{SEAT} in /gone: no server",
-                                       {"session": SEAT, "event_id": "orphan:run-1:None:9990"})])
-        self.assertTrue(run_record.read_state(directory)["reported"])
+        for tries in (1, 2):            # each pass tries again
+            run.announce(run_record.read_state(directory), directory, self.logs.append)
+            self.assertEqual(self.reopened, [(SEAT, True)] * tries)
+        self.assertEqual((self.owed, self.cards), ([], []))
+        self.assertTrue(run_record.read_state(directory)["handback_pending"])
+        found = watch.session_state(SEAT, session=self.exited(), cfg=self.cfg, number=1)
+        self.assertEqual((found["word"], found["reason"]),
+                         ("needs you", "session closed: press 1 to reopen"))
 
     # (c) a seat that died mid-run is reopened by the tick once, with the marker
 
@@ -297,6 +292,10 @@ class V5s(Sandbox):
         self.assertFalse(state["handed_back"])
         self.assertTrue(state["handback_pending"])
         self.assertEqual(state["handback_wait_reason"], "session closed by the owner")
+        # an older ak wrote the stop alone
+        watch.seat_write(SEAT, closed_by_owner=None)
+        run.announce(state, directory, self.logs.append)
+        self.assertEqual(self.reopened, [])
         self.going("run-2")
         self.rows = [self.exited()]
         watch.revive_seats(self.cfg, self.logs.append)
@@ -310,15 +309,15 @@ class V5s(Sandbox):
         run.announce(run_record.read_state(directory), directory, self.logs.append)
         self.assertEqual(self.reopened, [(SEAT, True)])
 
-    def test_v5s_nothing_to_reopen_keeps_the_notice_as_it_was(self):
-        # neither a pane nor a record: stopped, forgotten or never agentkit's to open
+    def test_v5s_nothing_to_reopen_tells_nobody(self):
+        # neither a pane nor a record: forgotten, or never agentkit's to open
         config.session_path(SEAT).unlink()
         directory = self.ended("run-1", owner=SEAT)
         run.announce(run_record.read_state(directory), directory, self.logs.append)
-        self.assertEqual((self.reopened, self.owed), ([], []))
-        self.assertEqual([card[1] for card in self.cards], [self.old_needs()])
-        self.assertEqual(self.logs, [f"the orchestrator session {SEAT} this run was launched from "
-                                     "is gone; asking the user to continue the task"])
+        self.assertEqual((self.reopened, self.owed, self.cards), ([], [], []))
+        self.assertEqual(self.logs, [f"the orchestrator session {SEAT} this run was launched from is "
+                                     "gone with nothing left to reopen: run-1 is told to nobody"])
+        self.assertFalse(handback.owes_ending(run_record.read_state(directory)))
 
     # (e) a gone seat whose `ak wait` names its own run is handed that run's end, once
 
@@ -516,8 +515,8 @@ class V5s(Sandbox):
         run.announce(run_record.read_state(failed), failed, self.logs.append)
         self.assertEqual(self.logs, [
             f"the orchestrator session {SEAT} this run was launched from is gone; reopening it",
-            f"the orchestrator session {SEAT} this run was launched from is gone; asking the "
-            "user to continue the task"])
+            f"run run-3 waits for the {SEAT} seat (it could not be reopened: cannot resume the "
+            "session seat: no pane)"])
 
     # the real `ensure(saved=True)`: the seat's own conversation, in its own pane, no attach
 

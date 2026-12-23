@@ -190,7 +190,7 @@ if role == "reviewer" and (root / "fail-review").exists():
             self.assertEqual({path for path, _ in menu.run_records()}, set(directories))
             self.assertTrue(all(run.needs_recovery(record) for _, record in menu.run_records()))
         self.assertIn("dead", second)
-        self.assertEqual(self.notified.call_count, 2)
+        self.notified.assert_not_called()
         self.assertEqual(run_record.read_state(directories[0])["interrupted_at"], self.now)
 
     def test_pid_reuse_and_boot_change_are_interrupted_but_active_identity_is_kept(self):
@@ -209,7 +209,6 @@ if role == "reviewer" and (root / "fail-review").exists():
             self.assertEqual((directory / "run.json").read_bytes(), before)
             with self.assertRaisesRegex(config.Error, "still running"):
                 run.cmd_resume([directory.name, "--bg"])
-        self.assertEqual(self.notified.call_count, 2)
 
     def test_legacy_live_run_identity_and_stale_menu_snapshot_do_not_interrupt_work(self):
         source = self.root / "task.md"
@@ -280,32 +279,23 @@ if role == "reviewer" and (root / "fail-review").exists():
         self.assertFalse(run_record.read_state(directory).get("recovery_acknowledged_at"))
         self.assertIn(directory, dict(menu.run_records()))
 
-    def test_unavailable_or_failed_orchestrator_uses_needs_once_and_no_seat_stays_local(self):
-        for name, seat in (("gone", None), ("exited", {"name": "owner", "exited": True})):
-            self.seats = [seat] if seat else []
-            self.typed.return_value = False
-            directory = self.receipt(name)
-            for _ in range(3):
-                run.reap(directory, {})
-            self.assertEqual(run_record.read_state(directory)["recovery_notified"], "needs")
-        self.assertEqual(self.notified.call_count, 2)
-        for call in self.notified.call_args_list:
-            self.assertEqual(call.args[0], "needs")
-            self.assertEqual(call.kwargs["session"], "owner")
-            self.assertIn("ak run resume", call.args[1])
-        # v5ay: a seat that is there is never a reason to ask the owner instead -- a line it
-        # could not be told yet waits on its record for the tick's next quiet prompt
-        self.seats = [{"name": "owner"}]
+    def test_an_interruption_waits_for_its_seat_and_never_asks_the_owner(self):
         self.typed.return_value = False
-        busy = self.receipt("failed-send")
-        for _ in range(3):
-            run.reap(busy, {})
-        self.assertTrue(run_record.read_state(busy)["handback_pending"])
-        self.assertNotIn("recovery_notified", run_record.read_state(busy))
-        self.assertEqual(self.notified.call_count, 2)
-        local = self.receipt("local", launched_session=None)
-        run.reap(local, {})
-        self.assertEqual(self.notified.call_count, 2)
+        # one that exited and cannot be reopened, and one that could not be told yet
+        for name, seat in (("exited", {"name": "owner", "exited": True}),
+                           ("failed-send", {"name": "owner"})):
+            with self.subTest(name), patch.object(
+                    orch, "ensure", side_effect=config.Error("no server")) as ensure:
+                self.seats = [seat]
+                directory = self.receipt(name)
+                for _ in range(3):
+                    run.reap(directory, {})
+                state = run_record.read_state(directory)
+                self.assertTrue(state["handback_pending"])
+                self.assertNotIn("recovery_notified", state)
+                self.assertEqual(bool(ensure.call_count), name == "exited")
+        run.reap(self.receipt("local", launched_session=None), {})
+        self.notified.assert_not_called()
 
     def test_numeric_acknowledgment_hides_only_selected_recovery_and_preserves_deliverables(self):
         directory = self.receipt("ack", "interrupted", scratch=True,
@@ -385,15 +375,16 @@ if role == "reviewer" and (root / "fail-review").exists():
         self.assertEqual((Path(state["worktree"]) / "keep").read_text(), "existing deliverable")
 
     def test_failed_numeric_resume_keeps_recovery_entry_and_does_not_repeat_notification(self):
+        self.seats = [{"name": "owner"}]
         directory = self.receipt("bad-resume", "interrupted", scratch=True, rounds=1,
                                  worktree=str(config.WORK / "gone"))
         run.reap(directory, {})
-        self.notified.assert_called_once()
+        self.typed.assert_called_once()
         with self.assertRaises(config.Error):
             with redirect_stdout(io.StringIO()):
                 run.cmd_resume([directory.name])
         self.assertIn(directory, dict(menu.run_records()))
-        self.notified.assert_called_once()
+        self.typed.assert_called_once()
         self.assertEqual(run_record.read_state(directory)["state"], "interrupted")
 
     def test_failed_background_launch_and_failed_attempt_stay_recoverable(self):

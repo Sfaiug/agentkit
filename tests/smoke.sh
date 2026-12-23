@@ -487,7 +487,7 @@ with tempfile.TemporaryDirectory(prefix=".ak-test-usage-fresh-", dir=config.REPO
     finished = config.RUNS / "finished"
     finished.mkdir()
     for error in (config.Error, OSError, TypeError, ValueError, AttributeError, KeyError):
-        receipt = {"state": "pass", "notification_pending": True,
+        receipt = {"state": "pass", "handback_pending": True,
                    "pending_inbox": {"question": "Fixture question", "url": "fixture", "sha": "abc"}}
         record.save_state(finished, receipt)
         for mock in passes.values():
@@ -1844,19 +1844,13 @@ else
   no "4c ak run build junk: no log.txt for run ${RUNID:-none}"
 fi
 
-# --- 4d: this run speaks for no seat, because none is gone -----------------
-# A smoke run is launched from the terminal, or from a seat that is still up; either way the
-# dead-orchestrator fallback is not for it and it must not have said a word.  Check 29 owns the
-# orphan.  Match the fallback event, not the preflight line naming the destination it would use.
+# --- 4d: a run that ended asked its owner nothing --------------------------
 if [ -z "$RUNDIR" ] || [ ! -s "$RUNDIR/log.txt" ]; then
-  skip "4d no dead orchestrator seat: prerequisite run has no log (exit=$RC rundir=${RUNDIR:-none})"
-elif grep -qE '^\[[0-9:]*\] the orchestrator session .* is gone; asking the user to continue the task$' "$WORK/run.log"; then
-  no "4d the run reported itself although the seat it was launched from is not gone"
-  grep -m1 'message: Needs you' "$WORK/run.log" | sed 's/^/      /'
+  skip "4d a run asks its owner nothing: prerequisite run has no log (exit=$RC rundir=${RUNDIR:-none})"
 elif grep -q 'message: Needs you' "$WORK/run.log"; then
-  no "4d the run sent a needs with no dead seat to speak for: $(grep -m1 'message: Needs you' "$WORK/run.log")"
+  no "4d the run asked its owner something: $(grep -m1 'message: Needs you' "$WORK/run.log")"
 else
-  ok "4d no dead orchestrator seat: the run stayed quiet and left reporting to ak orch"
+  ok "4d the run asked its owner nothing and left reporting to ak orch"
 fi
 
 fi
@@ -4547,12 +4541,10 @@ else
   no "28 v4c regressions"; tail -30 "$WORK/v4c.log"
 fi
 
-# --- 29: the fallback speaks for an orphaned run, and for no other (offline) ---
-# The rule: a run reports itself only when the seat that launched it is gone.  A run started by
-# hand, over ssh or from cron belongs to the terminal it was started from -- pinging the user
-# about one is noise, and "Needs you . -" about a failure they have already handled is worse
-# than silence.  A local webhook that only records stands in for Discord here, so "nothing was
-# posted" is a fact about POSTs and not about a log line.
+# --- 29: a run's ending is its seat's to hear, never the owner's (offline) ---
+# Nobody is pinged about a run started by hand, over ssh or from cron, nor about one whose seat
+# has nothing left to reopen.  A local webhook that only records stands in for Discord here, so
+# "nothing was posted" is a fact about POSTs and not about a log line.
 FBH="$WORK/home-fallback"; FBAD="$WORK/ad-fallback"
 mkdir -p -- "$FBH" "$FBAD"
 fakeadapter "$FBAD" claude work; fakeadapter "$FBAD" codex pass; fakeadapter "$FBAD" muse pass
@@ -4625,7 +4617,7 @@ grep -q 'notification: none: no orchestrator session launched this run' "$WORK/o
 grep -q 'Needs you' "$WORK/orphan.log" && FB=1
 [ ! -s "$WORK/hook-posts.txt" ] || FB=1
 ls "$FBH/.agentkit/state"/notify-*.json >/dev/null 2>&1 && FB=1
-# (b) launched from a seat that is gone: exactly one needs, titled with that seat
+# (b) launched from a seat of which nothing is left: nobody is told, and nothing stays owed
 tm has-session -t =orch-x 2>/dev/null && FB=1     # a live orch-x would answer for this run
 HOME="$FBH" AGENTKIT_ADAPTER_DIR="$FBAD" AGENTKIT_SESSION=orch-x AGENTKIT_DISCORD_USER_ID= \
   AGENTKIT_DISCORD_WEBHOOK="$HOOKURL" AK_NOTIFY_SINK="$HOOKURL" \
@@ -4636,23 +4628,21 @@ DEADID=$(sed -n 's/^\[[0-9:]*\] run \([^:]*\): .*$/\1/p' "$WORK/orphan-dead.log"
 DEADDIR="$FBH/.agentkit/runs/$DEADID"
 [ "$(jq -r '.launched_session' "$DEADDIR/run.json" 2>/dev/null)" = orch-x ] || FB=1
 [ "$(jq -r '.reported' "$DEADDIR/run.json" 2>/dev/null)" = true ] || FB=1
-grep -qE '^\[[0-9:]*\] the orchestrator session orch-x this run was launched from is gone; asking the user to continue the task$' \
+[ "$(jq -r '.handback_pending // false' "$DEADDIR/run.json" 2>/dev/null)" = false ] || FB=1
+grep -qE '^\[[0-9:]*\] the orchestrator session orch-x .* is gone with nothing left to reopen: .* is told to nobody$' \
   "$WORK/orphan-dead.log" || FB=1
-[ "$(wc -l <"$WORK/hook-posts.txt")" -eq 1 ] || FB=1
-jq -e '.username == "agentkit" and .content == "🙋 Needs you · orch-x" and (has("embeds") | not)' \
-  "$WORK/hook-posts.txt" >/dev/null 2>&1 || FB=1
-jq -e '.session == "orch-x" and .kind == "needs" and (.text | startswith("Its orchestrator session orch-x is gone."))' \
-  "$FBH/.agentkit/state/notify-orch-x.json" >/dev/null 2>&1 || FB=1
+[ ! -s "$WORK/hook-posts.txt" ] || FB=1
+ls "$FBH/.agentkit/state"/notify-*.json >/dev/null 2>&1 && FB=1
 # (c) `ak notify` outside a seat: the message names agentkit, never a dash or what was said
 HOME="$FBH" AGENTKIT_SESSION= AGENTKIT_DISCORD_USER_ID= AGENTKIT_DISCORD_WEBHOOK="$HOOKURL" \
   ak notify needs "Merge PR #9 by bob? yes/no" --dry-run \
   >"$WORK/orphan-needs.json" 2>"$WORK/orphan-needs.err" || FB=1
 [ "$(cat "$WORK/orphan-needs.err")" = 'terminal notice: Needs you · agentkit: Merge PR #9 by bob? yes/no' ] || FB=1
 jq -e '.content == "🙋 Needs you · agentkit"' "$WORK/orphan-needs.json" >/dev/null 2>&1 || FB=1
-[ "$(wc -l <"$WORK/hook-posts.txt")" -eq 1 ] || FB=1   # and --dry-run posted nothing either
+[ ! -s "$WORK/hook-posts.txt" ] || FB=1   # and --dry-run posted nothing either
 kill "$HOOKPID" 2>/dev/null
-[ "$FB" = 0 ] && ok "29 the dead-seat fallback: nothing from a run nobody launched from a seat, one needs titled with the gone orch-x for its orphan, and agentkit's outside a session" \
-             || { no "29 the dead-seat fallback (webhook ${HOOKURL:-none}, posts $(wc -l <"$WORK/hook-posts.txt"))"
+[ "$FB" = 0 ] && ok "29 a run's ending asks the owner nothing, launched from no seat or from orch-x of which nothing is left, and ak notify outside a session names agentkit" \
+             || { no "29 a run's ending is its seat's (webhook ${HOOKURL:-none}, posts $(wc -l <"$WORK/hook-posts.txt"))"
                   tail -3 "$WORK/orphan.log" | sed 's/^/      /'
                   tail -3 "$WORK/orphan-dead.log" | sed 's/^/      /'
                   cut -c1-200 "$WORK/hook-posts.txt" | sed 's/^/      /'; }

@@ -491,72 +491,29 @@ class Rule(unittest.TestCase):
 
     # --- (rule 8) a run keeps its test origin --------------------------------
 
-    def test_v5d_a_test_origin_run_speaks_to_its_sink_only(self):
-        run_dir = config.RUNS / "20260915-0001-sink"
-        run_dir.mkdir(parents=True, exist_ok=True)
-        with patch.dict(os.environ, {notify.SINK_ENV: "dry-run"}):
-            run.capture_launch(run_dir, {})
-        self.assertEqual(record.read_state(run_dir)["notify_sink"], "dry-run")
-        plain_dir = config.RUNS / "20260915-0002-owner"
-        plain_dir.mkdir(parents=True, exist_ok=True)
-        with patch.dict(os.environ, {notify.SINK_ENV: ""}):
-            run.capture_launch(plain_dir, {})
-        self.assertNotIn("notify_sink", record.read_state(plain_dir))
-        # the capture is asserted; a going run would keep the word working below
-        shutil.rmtree(plain_dir)
-        # the suite is over and the marker is gone, and the launching seat with it
-        state = record.read_state(run_dir)
-        state.update(state="pass", verdict="PASS", finished_at=time.time(), reported=False)
-        record.save_state(run_dir, state)
-        with patch.dict(os.environ, {notify.SINK_ENV: ""}), \
-                patch.object(orch, "find", return_value=None):
-            run.announce(record.read_state(run_dir), run_dir, self.log.append)
-        self.assertEqual(self.requests, [])          # the orphan notice went nowhere near Discord
-        self.assertTrue(record.read_state(run_dir)["reported"])
-        self.assertIn("went to the test sink", self.err.getvalue())
-        interrupted = record.read_state(run_dir)
-        interrupted.update(state="interrupted", interrupted_at=time.time(),
-                           recovery_pending=True)
-        record.save_state(run_dir, interrupted)
-        with patch.dict(os.environ, {notify.SINK_ENV: ""}), \
-                patch.object(orch, "find", return_value=None):
-            handback.notify_recovery(run_dir, record.read_state(run_dir))
-        self.assertEqual(self.requests, [])
-        self.assertEqual(record.read_state(run_dir)["recovery_notified"], "needs")
+    def test_v5d_a_run_keeps_its_test_origin(self):
+        for name, sink in (("sink", "dry-run"), ("owner", "")):
+            run_dir = config.RUNS / f"20260915-0001-{name}"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            with patch.dict(os.environ, {notify.SINK_ENV: sink}):
+                run.capture_launch(run_dir, {})
+            self.assertEqual(record.read_state(run_dir).get("notify_sink"), sink or None)
 
-    def test_v5d_the_watchers_reap_path_obeys_the_runs_record(self):
-        run_dir = config.RUNS / "20260915-0001-sink"
+    def test_v5d_a_run_whose_loop_and_seat_are_gone_pages_nobody(self):
+        run_dir = config.RUNS / "20260915-0001-owner"
         run_dir.mkdir(parents=True, exist_ok=True)
-        with patch.dict(os.environ, {notify.SINK_ENV: "dry-run"}):
-            run.capture_launch(run_dir, {})
+        run.capture_launch(run_dir, {})
         # the loop died mid-run, long after any launch grace
         state = record.read_state(run_dir)
         state.update(state="running", pid=2 ** 30, started_at=time.time() - 7200)
         state.pop("process_identity", None)
         state.pop("launch_pending", None)
         record.save_state(run_dir, state)
-        with patch.dict(os.environ, {notify.SINK_ENV: ""}), \
-                patch.object(orch, "find", return_value=None):
+        with patch.object(orch, "find", return_value=None):
             state = run.reap(run_dir, record.read_state(run_dir))
         self.assertEqual(state["state"], "interrupted")
-        self.assertEqual(self.requests, [])          # the interruption notice stayed off Discord
-        self.assertEqual(record.read_state(run_dir)["recovery_notified"], "needs")
-
-    def test_v5d_a_run_without_the_record_is_the_owners(self):
-        run_dir = config.RUNS / "20260915-0001-owner"
-        run_dir.mkdir(parents=True, exist_ok=True)
-        with patch.dict(os.environ, {notify.SINK_ENV: ""}):
-            run.capture_launch(run_dir, {})
-        state = record.read_state(run_dir)
-        state.update(state="interrupted", interrupted_at=time.time(), recovery_pending=True)
-        record.save_state(run_dir, state)
-        with patch.dict(os.environ, {notify.SINK_ENV: ""}), \
-                patch.object(orch, "find", return_value=None):
-            handback.notify_recovery(run_dir, record.read_state(run_dir))
-        self.assertEqual(len(self.requests), 1)      # the owner hears it, as today
-        self.assertTrue(self.requests[0][0].startswith(WEBHOOK.split("?")[0]),
-                        self.requests[0][0])
-        self.assertEqual(record.read_state(run_dir)["recovery_notified"], "needs")
+        self.assertEqual(self.requests, [])
+        self.assertEqual(record.read_state(run_dir)["recovery_notified"], "nobody")
 
     def _loopback_script(self, responses):
         """A loopback TCP server answering each connection with the next scripted bytes."""

@@ -293,7 +293,7 @@ class HandBack(Sandbox):
                 "message_id": "offer", "at": 9991}
         directory = self.ended("run-direct", owner="old", handback_pending=True,
                                handback_typed=mark, handback_wait_reason="busy",
-                               notification_pending=True, handback_note="waiting",
+                               handback_note="waiting",
                                merged=True, live_at=9991, live_typed=mark)
         pending = record.read_state(directory)
         path = directory / "run.json"
@@ -322,7 +322,7 @@ class HandBack(Sandbox):
             done = record.read_state(directory)
             self.assertTrue(done["handed_back"] and done["reported"] and done["live_notified"])
             self.assertFalse({"handback_pending", "handback_typed", "handback_note",
-                              "handback_wait_reason", "notification_pending", "live_typed"} & done.keys())
+                              "handback_wait_reason", "live_typed"} & done.keys())
             self.assertEqual(state, done)
             self.assertTrue(deliver())
             self.assertEqual(seen.call_count, 2)
@@ -847,7 +847,7 @@ class HandBack(Sandbox):
         self.assertIn("FAIL (3 of 3): the reviewer said PASS but exited 1. "
                       "Next: read the result.", line)
 
-    def test_a_gone_seat_keeps_the_orphan_path_it_always_had(self):
+    def test_a_gone_seat_is_reopened_to_hear_its_run_end(self):
         directory = self.ended("run-3", owner=SEAT, handback_pending=True)
         self.rows = []                       # nobody is in it and tmux holds nothing
         run.announce(record.read_state(directory), directory, self.logs.append)
@@ -858,13 +858,6 @@ class HandBack(Sandbox):
         state = record.read_state(directory)
         self.assertTrue(state["reported"])
         self.assertNotIn("handback_pending", state)
-        # ... and when the seat cannot be reopened at all, the owner is asked as before
-        self.rows = []
-        gone = self.ended("run-4", owner=SEAT, state="fail", verdict="FAIL")
-        with patch.object(watch, "seat_closed", return_value=True):
-            run.announce(record.read_state(gone), gone, self.logs.append)
-        self.assertEqual([kind for kind, _, _ in self.cards], ["needs"])
-        self.assertIn(f"Its orchestrator session {SEAT} is gone.", self.cards[0][1])
 
     def test_an_ending_under_a_gone_seat_is_handed_back_not_rowed(self):
         self.failed("run-5")
@@ -883,27 +876,30 @@ class HandBack(Sandbox):
         found = watch.session_state(SEAT, session=self.rows[0], cfg=self.cfg, number=1)
         self.assertEqual(found["reason"], "session closed: press 1 to reopen")
         # and the tick leaves it alone however it is flagged
-        record.save_state(directory, {**record.read_state(directory), "notification_pending": True})
+        record.save_state(directory, {**record.read_state(directory), "handback_pending": True})
         self.rows = [self.live()]
         self.tick()
         self.assertEqual(len(self.typed), 1)
 
-    def test_an_orphan_notice_the_seat_came_back_from_is_not_sent_twice(self):
+    def test_an_ending_waits_for_a_seat_that_cannot_be_reopened(self):
         directory = self.failed("run-9")
-        # it died, ak could not reopen it, and the card the owner was offered was not accepted
         self.rows = []
-        with patch.object(orch, "ensure", side_effect=config.Error("no pane")), \
-                patch.object(notify, "shaped", return_value=1):
+        with patch.object(orch, "ensure", side_effect=config.Error("no pane")):
             run.announce(record.read_state(directory), directory, self.logs.append)
-        self.assertTrue(record.read_state(directory)["notification_pending"])
+            self.tick()
+        self.assertTrue(record.read_state(directory)["handback_pending"])
+        self.assertEqual((self.typed, self.cards), ([], []))
+        self.assertEqual([line for line in self.logs if "waits for" in line], [
+            f"run run-9 waits for the {SEAT} seat (it could not be reopened: no pane)"])
+        # a line typed into the composer it died with is heard by nobody
+        typed = {**record.read_state(directory), "handback_typed": {"line": "run run-9", "seat": 1}}
+        self.assertTrue(watch.unheard([(directory, typed)]))
         # it comes back: one hand-back, and nothing pending for any later tick to repeat
         self.rows = [self.live()]
         self.tick()
         self.tick()
         self.assertEqual(len(self.typed), 1)
-        state = record.read_state(directory)
-        self.assertNotIn("notification_pending", state)
-        self.assertNotIn("handback_pending", state)
+        self.assertNotIn("handback_pending", record.read_state(directory))
 
     def test_a_resumed_ending_hands_back_instead_of_asking_for_recovery(self):
         # a resume leaves `recovery_pending` on the record; the attempt still ended, so the
@@ -976,11 +972,11 @@ class HandBack(Sandbox):
 
         changes = ({"pid": 42, "state": "running"}, {"interrupted_at": 9991}, {"state": "running"},
                    {"state": "pass"}, {"recovery_acknowledged_at": 9995},
-                   {"handed_back": 9995, "reported": True}, {"recovery_notified": "needs"},
+                   {"handed_back": 9995, "reported": True}, {"recovery_notified": "nobody"},
                    {"handback_pending": True, "handback_typed": {"message_id": "offer"}},
                    {"handback_pending": True, "handback_typed": {"message_id": None}},
                    None, {})
-        for seat in ("live", "reopenable", "unavailable"):
+        for seat in ("live", "reopenable", "gone"):
             for i, change in enumerate(changes):
                 with self.subTest(seat=seat, change=change):
                     self.rows = [self.live()] if seat == "live" else []
@@ -993,15 +989,15 @@ class HandBack(Sandbox):
                     state = record.read_state(directory)
                     expected = None if change is None else {**state, **change}
                     with patch.object(handback, "record_result", finish_report), \
-                            patch.object(watch, "seat_closed", return_value=seat == "unavailable"):
+                            patch.object(watch, "seat_gone", return_value=seat == "gone"):
                         handback.notify_recovery(directory, state)
                     saved = record.read_state(directory)
                     if change == {}:
-                        self.assertEqual(len(self.typed), int(seat != "unavailable"))
+                        self.assertEqual(len(self.typed), int(seat != "gone"))
                         self.assertEqual(len(self.reopened), int(seat == "reopenable"))
-                        self.assertEqual(len(self.cards), int(seat == "unavailable"))
+                        self.assertEqual(self.cards, [])
                         self.assertEqual(saved["recovery_notified"],
-                                         "needs" if seat == "unavailable" else "orchestrator")
+                                         "nobody" if seat == "gone" else "orchestrator")
                         self.assertEqual(state, saved)
                     else:
                         self.assertEqual((self.typed, self.reopened, self.cards), ([], [], []))
@@ -1046,6 +1042,28 @@ class HandBack(Sandbox):
             handback.notify_recovery(directory, record.read_state(directory))
         self.assertEqual(len(self.typed), 1)
 
+    def test_an_interruption_is_tried_past_the_hour_but_never_first_as_history(self):
+        waits, history = (self.ended(name, owner=SEAT, state="interrupted", verdict=None,
+                                     finished_at=None, interrupted_at=9990, recovery_pending=True)
+                          for name in ("run-waits", "run-history"))
+        with patch.object(orch, "ensure", side_effect=config.Error("no pane")):
+            handback.notify_recovery(waits, record.read_state(waits))
+        with patch.object(watch.time, "time", return_value=9990 + 2 * watch.HANDBACK_MAX_AGE):
+            for directory, reopened in ((history, 0), (waits, 1), (history, 1)):
+                handback.notify_recovery(directory, record.read_state(directory))
+                self.assertEqual(len(self.reopened), reopened)
+        self.assertEqual(len(self.typed), 2)        # the second into the seat now back
+
+    def test_an_ending_leaves_a_busy_send_lock_to_its_holder(self):
+        # it may want the run's delivery lock next, as a PR decision's sender does
+        directory = self.failed("run-pr")
+        with ThreadPoolExecutor(1) as other, notify.session_lock(SEAT):
+            other.submit(run.announce, record.read_state(directory), directory,
+                         self.logs.append).result(timeout=10)
+            self.assertEqual(self.reopened, [])
+        self.tick()
+        self.assertEqual((len(self.reopened), len(self.typed)), (1, 1))
+
     def test_recovery_leaves_a_busy_send_lock_to_the_pr_decision(self):
         decision = "Changes requested"
         mark = handback.mark_delivery
@@ -1060,8 +1078,8 @@ class HandBack(Sandbox):
                 self.assertEqual((self.reopened, self.cards), ([], []))
             return mark(run_dir, state, **marks)
 
-        for number, closed in enumerate((False, True), 1):
-            with self.subTest(closed=closed), patch.object(watch, "seat_closed", return_value=closed):
+        for number, gone in enumerate((False, True), 1):
+            with self.subTest(gone=gone), patch.object(watch, "seat_gone", return_value=gone):
                 pr = f"https://github.com/acme/widget/pull/{number}"
                 directory = self.ended(f"run-pr-{number}", owner=SEAT, state="interrupted",
                                        verdict=None, finished_at=None, interrupted_at=9990,
@@ -1072,10 +1090,10 @@ class HandBack(Sandbox):
                     self.assertTrue(watch.say(False, self.logs.append, decision, pr, SEAT))
                 self.assertEqual(len(seat.read), 1)
                 state = handback.reap(directory, record.read_state(directory))
-                self.assertEqual(state["recovery_notified"], "needs" if closed else "orchestrator")
-                self.assertEqual((len(self.reopened), len(self.cards)), (0, 1) if closed else (1, 0))
+                self.assertEqual(state["recovery_notified"], "nobody" if gone else "orchestrator")
+                self.assertEqual((len(self.reopened), self.cards), (0 if gone else 1, []))
 
-    def test_a_gone_seat_is_revived_before_the_owner_is_asked_about_an_interruption(self):
+    def test_a_gone_seat_is_reopened_to_hear_of_an_interruption(self):
         directory = self.ended("run-20", owner=SEAT, state="interrupted", verdict=None,
                                finished_at=None, interrupted_at=9990, recovery_pending=True,
                                rounds=2, round_summaries=[], findings="")
@@ -1086,14 +1104,6 @@ class HandBack(Sandbox):
         self.assertIn("is unfinished:", self.typed[0][1])
         self.assertEqual(self.cards, [])
         self.assertEqual(record.read_state(directory)["recovery_notified"], "orchestrator")
-        # ... and the owner is asked only when there is no seat to bring back
-        self.rows = []
-        other = self.ended("run-21", owner=SEAT, state="interrupted", verdict=None,
-                           finished_at=None, interrupted_at=9991, recovery_pending=True,
-                           rounds=2, round_summaries=[], findings="")
-        with patch.object(watch, "seat_closed", return_value=True):
-            handback.notify_recovery(other, record.read_state(other))
-        self.assertEqual([kind for kind, _, _ in self.cards], ["needs"])
 
     def test_a_task_inside_a_job_still_hands_its_own_ending_back(self):
         directory = self.failed("run-22")
@@ -1102,7 +1112,7 @@ class HandBack(Sandbox):
             run.announce(record.read_state(directory), directory, self.logs.append)
         self.assertEqual(len(self.typed), 1)
         self.assertEqual(self.cards, [])
-        # its orphan, though, is the job's card and never a per-task one
+        # under a gone seat, though, it is the job's line to tell
         gone = self.failed("run-23")
         self.rows = []
         with jobs.job_muted():
@@ -1178,7 +1188,7 @@ class HandBack(Sandbox):
             run.announce(record.read_state(directory), directory, self.logs.append)
         self.assertEqual((self.typed, self.cards, self.reopened), ([], [], []))
         # the tick runs in another process with no mute of its own: the record has to say
-        # the ending went somewhere, or every pass would revive the seat or card the owner
+        # the ending went somewhere, or every pass would revive the seat
         self.assertFalse(handback.owes_ending(record.read_state(directory)))
         self.tick()
         self.assertEqual((self.typed, self.cards, self.reopened), ([], [], []))
@@ -1408,14 +1418,13 @@ class HandBack(Sandbox):
 
     def test_a_resume_forgets_that_an_earlier_attempt_was_notified(self):
         state = {"state": "interrupted", "reported": True, "handed_back": 1,
-                 "handback_pending": True, "notification_pending": True,
-                 "recovery_notified": "needs"}
+                 "handback_pending": True, "recovery_notified": "orchestrator"}
         run.clear_delivery(state)
         self.assertEqual(state, {"state": "interrupted", "reported": False})
         # so the next interruption of the same run is handed back rather than kept quiet
         directory = self.ended("run-25", owner=SEAT, state="interrupted", verdict=None,
                                finished_at=None, interrupted_at=9990, recovery_pending=True,
-                               recovery_notified="needs", rounds=2, round_summaries=[],
+                               recovery_notified="orchestrator", rounds=2, round_summaries=[],
                                findings="")
         self.rows = [self.live()]
         handback.notify_recovery(directory, record.read_state(directory))

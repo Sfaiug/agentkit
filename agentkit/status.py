@@ -102,8 +102,8 @@ def blocked_note(state, word=None):
 def handback_waiting(state):
     """`hand-back waiting: <why>` for an ending held for a closed seat, else "".
 
-    The one line `ak run status` keeps under a row whose seat the owner closed: the ending was
-    never typed and the seat never reopened, so the wait has to be visible somewhere.  A seat
+    The one line `ak run status` keeps under a row whose seat the owner closed or ak could not
+    reopen: the ending was never typed, so the wait has to be visible somewhere.  A seat
     mid-turn leaves the same flag without a reason, and shows no line: the tick types it at the
     next quiet prompt.
     """

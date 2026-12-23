@@ -713,7 +713,6 @@ class FollowupRuns(unittest.TestCase):
         ended = record.read_state(directory)
         self.assertTrue(ended["reported"])
         self.assertNotIn("handback_pending", ended)
-        self.assertNotIn("notification_pending", ended)
 
     def test_open_followup_only_while_running_queued_live_or_self_resuming(self):
         directory, state = self.source("parent")

@@ -399,7 +399,7 @@ class OneProvider(unittest.TestCase):
             announce.assert_called_once_with(state, lp.run_dir, self.logs.append, self.cfg)
             with patch.object(transitions, "launched_session", return_value="orphan"), \
                     patch.object(handback, "launcher_watched", return_value=False), \
-                    patch.object(run.watch, "seat_closed", return_value=False), \
+                    patch.object(run.watch, "seat_gone", return_value=False), \
                     patch.object(run.watch, "revive", return_value=None) as revive:
                 run.announce(state, lp.run_dir, self.logs.append, self.cfg)
             self.assertIn("finished PASS", revive.call_args.args[1])

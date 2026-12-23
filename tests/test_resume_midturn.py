@@ -91,13 +91,12 @@ class ResumeMidturn(unittest.TestCase):
         self.stack.enter_context(patch.object(
             watch, "launch_resume",
             side_effect=lambda run_id, log=lambda _: None: self.resumed.append(run_id) or True))
-        self.cards = []
-        self.stack.enter_context(patch.object(
-            notify, "shaped",
-            side_effect=lambda *args, **kwargs: self.cards.append((args, kwargs)) or 0))
+        self.cards = []     # what anybody is told: a card, or what a gone seat is reopened to hear
+        for module, name, answer in ((notify, "shaped", 0), (watch, "tell_gone", "orchestrator")):
+            self.stack.enter_context(patch.object(
+                module, name, side_effect=lambda *args, answer=answer, **kwargs:
+                self.cards.append((args, kwargs)) or answer))
         self.stack.enter_context(patch.object(orch, "watching", return_value=False))
-        self.stack.enter_context(patch.object(watch, "orphan_fresh", return_value=False))
-        self.stack.enter_context(patch.object(watch, "seat_closed", return_value=False))
         self.stack.enter_context(patch.object(watch, "seat_closed_by_owner", return_value=False))
         self.stack.enter_context(patch.object(handback, "record_result", lambda *args, **kwargs: None))
         config.ensure_dirs()

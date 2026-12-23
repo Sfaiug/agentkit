@@ -471,31 +471,16 @@ sys.exit(item.get("rc", 0))
         run_record.save_state(d, {"state": "pass", "review_posted": True, "head_sha": "old"})
         self.assertEqual(watch.settled({"sha": SHA, "run": "posted"}), "failed")
 
-    def test_fallback_needs_speaks_only_for_the_seat_that_launched_the_run(self):
+    def test_an_ending_never_asks_the_owner(self):
         config.STATE.mkdir(parents=True)
-        for status, verdict in (("pass", "PASS"), ("fail", "FAIL"), ("error", "FAIL")):
-            lp = self.lp()
-            state = {**reviewed(), "state": status, "title": "Fix watcher", "launched_session": "missing"}
-            with patch.object(orch, "find", return_value=None), patch.object(
-                    notify, "shaped", return_value=0) as shaped:
-                run.announce(state, lp.run_dir, lambda s: None)
-            shaped.assert_called_once_with("needs", "Its orchestrator session missing is gone. Run "
-                                            f"finished: {verdict}. Press n in the menu, then say: "
-                                            "continue Fix watcher.", session="missing",
-                                            event_id="orphan:run:None:None")
-        with patch.object(orch, "find", return_value={"name": "missing"}), patch.object(notify, "shaped") as shaped:
-            run.announce(state, lp.run_dir, lambda s: None)
-            shaped.assert_not_called()
-        # a run.json written before the field was renamed still names the seat it was launched from
-        with patch.object(orch, "find", return_value=None), patch.object(notify, "shaped") as shaped:
-            run.announce({"state": "fail", "title": "Fix watcher", "session": "missing"},
-                         lp.run_dir, lambda s: None)
-            shaped.assert_called_once()
-        # launched from no seat at all: nobody was handed this task, so nobody is asked to continue it
-        for orphan in ({"state": "fail", "title": "By hand"},
-                       {"state": "fail", "title": "By hand", "launched_session": None}):
-            with patch.object(orch, "find", return_value=None), patch.object(notify, "shaped") as shaped:
-                run.announce(orphan, lp.run_dir, lambda s: None)
+        lp = self.lp()
+        # its seat gone, or named as in a run.json from before the field was renamed, or none at all
+        for fields in ({"launched_session": "missing"}, {"session": "missing"}, {},
+                       {"launched_session": None}):
+            with self.subTest(fields=fields), patch.object(orch, "find", return_value=None), \
+                    patch.object(notify, "shaped") as shaped:
+                run.announce({**reviewed(), "state": "fail", "title": "Fix watcher", **fields},
+                             lp.run_dir, lambda s: None)
                 shaped.assert_not_called()
 
     def test_worker_default_and_explicit_session(self):
