@@ -95,6 +95,26 @@ class CodexSeatStates(Sandbox):
         ended = self.hook("Interrupt", turn_id="turn-1")
         self.assertEqual(self.hook("PostToolUse", tool_name="Bash", turn_id="turn-1"), ended)
 
+    def test_a_sub_agents_call_answers_no_question_of_the_seats(self):
+        asked = self.hook("PreToolUse", tool_name="request_user_input", tool_use_id="call_1")
+        self.assertEqual(self.hook("PostToolUse", tool_name="Bash", agent_id="agent-1"), asked)
+
+    def test_an_approval_stands_while_any_thread_asks(self):
+        self.hook("PermissionRequest", tool_name="Bash", agent_id="agent-1")
+        (self.root / "connection.json").write_text('{"socket": "s"}')
+        server = patch.object(codex, "Client").start()
+        self.addCleanup(patch.stopall)
+        for main, agent, over in (([], ["waitingOnApproval"], False),
+                                  (["waitingOnUserInput"], [], False), ([], [], True)):
+            # as Codex 0.179 lists them
+            listed = {"thread/read": {"thread": {"status": {"type": "active", "activeFlags": main}}},
+                      "thread/list": {"data": [{"id": "agent-1", "preview": "", "status": {
+                          "type": "active", "activeFlags": agent}}]}}
+            server.return_value.call.side_effect = lambda method, _: listed.get(method, {"data": []})
+            with patch.dict(os.environ, {**self.env, "CODEX_HOME": str(self.root)}):
+                self.assertEqual(codex.answered({"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                                                 "session_id": "main"}), over)
+
     def test_a_sub_agent_leaves_the_seat_at_its_prompt(self):
         self.hook("UserPromptSubmit", prompt="Spawn one sub-agent, then end your turn.")
         stop = self.hook("Stop")
