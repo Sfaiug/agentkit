@@ -1,0 +1,188 @@
+"""A line ak sends a Codex seat is queued once on its main conversation, and no key goes to that seat."""
+import fcntl
+import socket
+import unittest
+from unittest.mock import patch
+
+from fixtures.sandbox import REPO
+from fixtures.seats import SEAT, Seats
+from test_codex_main_result import MainResult, frame, unframe
+from agentkit import config, handback, job as jobs, looker, notify, orch, record, watch
+from agentkit.harness import codex
+
+WAIT = {"kind": "pr", "on": "https://github.com/acme/api/pull/12", "at": 9900, "over": "PR #12 merged"}
+QUIET = lambda *_args, **_kw: None
+
+
+class SideChat(MainResult):
+    def setUp(self):
+        super().setUp()
+        self.queued, self.turns, self.pane = [], [], (REPO / "tests/fixtures/codex-draft-pane.txt").read_text()
+        self.status, self.lost, self.starts, self.after_read = "idle", False, True, QUIET
+        self.seats, self.paths = [{"name": "acme", "created": 9000}], {"main": self.path}
+        for owner, name, fake in (
+                (watch.time, "monotonic", lambda: self.now),
+                (watch.time, "sleep", lambda seconds: setattr(self, "now", self.now + seconds)),
+                (orch, "sessions", lambda: [dict(seat) for seat in self.seats]),
+                (watch, "pane_text", lambda *_a: self.pane)):
+            self.enterContext(patch.object(owner, name, side_effect=fake))
+        tmux = self.enterContext(patch.object(orch, "tmux_out", return_value=(0, "%7\t42")))
+        self.addCleanup(lambda: self.assertNotIn("send-keys", [call.args[0] for call in tmux.call_args_list]))
+        self.enterContext(patch.object(codex, "socket", AF_UNIX=socket.AF_UNIX, socket=self.connect))
+
+    def connect(self, _family):
+        def sendall(data):
+            send(data)
+            if not data.startswith(b"GET ") and (result := self.answer(**unframe(self.sent[-1]))):
+                self.chunks.append(frame({"id": unframe(self.sent[-1])["id"], "result": result}))
+        sock, codex.socket.socket = self.serve(self.listener), self.connect     # `serve` gives out one
+        send, sock.sendall = sock.sendall, sendall
+        return sock
+
+    def answer(self, method, params=None, **_request):
+        if method == "thread/read":
+            self.after_read()
+            return {"thread": {"id": params["threadId"], "ephemeral": False, "status": {"type": self.status},
+                               "path": str(self.paths[params["threadId"]])}}
+        if method == "thread/turns/list":
+            return {"data": self.turns if self.starts else [], "nextCursor": None}
+        if method.startswith("thread/goal/"):
+            return {"goal": {"status": "usageLimited"}}
+        if method == "thread/queue/add":
+            self.queued.append(params["threadId"])
+            self.turns.append({"id": str(len(self.turns)), "startedAt": 10000, "items": [{
+                "type": "userMessage", "clientId": params["clientUserMessageId"], "content": params["input"]}]})
+            return None if self.lost else {"queuedSubmission": {"id": "queued", **params}}
+
+    # Each caller: its pass, the mark it keeps and whether its seat was told.
+    def run_ending(self):
+        directory = self.ended("20260101-0900-api", "acme")
+        state = lambda: record.read_state(directory)
+        return (lambda: handback.announce(state(), directory, QUIET, self.cfg),
+                lambda: state().get("handback_typed"), lambda: "handed_back" in state())
+
+    def job_result(self):
+        (directory := config.JOBS / "job-acme").mkdir(parents=True)
+        jobs.save_job(directory, {"job_id": "job-acme", "seat": "acme", "tasks": [], "opts": {}, "pid": 1,
+                                  "finished_at": 9990, "handback_pending": "job job-acme: 1 merged"})
+        of = lambda key: jobs.read_job(directory).get(key)
+        return lambda: jobs.deliver_job_handbacks(QUIET), lambda: of("handback_typed"), lambda: not of("handback_pending")
+
+    def wait_end(self, **marks):
+        watch.seat_write("acme", wait=WAIT | marks)
+        wait = lambda: watch.seat_read("acme")["wait"]
+        return lambda: watch.wait_over(self.cfg, QUIET), lambda: wait().get("typed"), lambda: "told" in wait()
+
+    def owed(self, **marks):
+        watch.seat_write("acme", owed_lines=[{"id": "1", "line": "continue the API", **marks}])
+        lines = lambda: watch.seat_read("acme").get("owed_lines")
+        return lambda: watch.tell_owed("acme", QUIET), lambda: lines()[0].get("typed"), lambda: not lines()
+
+    def told_once(self, send, mark, told):
+        before = mark()
+        for self.status, done in ("active", False), ("idle", True), ("idle", True):
+            send()
+            self.assertEqual((told(), self.queued, done or mark()), (done, ["main"] * done, done or before))
+        self.queued.clear()
+
+    def test_told_once_main_is_idle(self):
+        for caller in (self.run_ending, self.job_result, self.wait_end):
+            self.told_once(*caller())
+
+    def test_what_arrives_after_the_idle_read_holds_the_line(self):
+        pause = lambda on: lambda: config.set_seat_paused("acme", on)
+        card = lambda: looker.record("acme", "PermissionRequest", "Bash", "")
+        newer = lambda: watch.seat_write("acme", wait=WAIT | {"at": 9950, "over": None})
+        for caller, change, undo in ((self.run_ending, pause(True), pause(False)), (self.wait_end, newer, QUIET),
+                                     (self.owed, card, config.hook_facts_path("acme").unlink)):
+            (send, mark, told), self.after_read = caller(), change
+            send()
+            self.assertEqual((self.queued, mark(), told()), ([], None, False))
+            undo()
+
+    def test_a_lost_reply_is_only_looked_for(self):
+        url, self.lost = "https://github.com/other/api/pull/3", True
+        directory = self.ended("20260101-0900-api", "acme", pr=url, foreign=True)
+        for self.starts, decision, told, sent in ((False, "changes", False, 1), (True, "changes", True, 1),
+                                                  (False, "closed", False, 2), (False, "opened", False, 2),
+                                                  (True, "opened", True, 3)):   # the turn seen is another line's
+            self.assertIs(watch.say(False, QUIET, f"PR #3: {decision}", url, "acme"), told)
+            mark = record.read_state(directory).get("decision_typed")
+            self.assertEqual((len(self.queued), mark and (mark["seat"], mark["conversation"], mark["text"])),
+                             (sent, None if told else (9000, "main", mark["line"])))
+
+    def test_unsent_takes_back_the_mark_that_replaced_an_earlier_launch_s(self):
+        send, mark, told = self.wait_end(typed={"line": watch.wake_line(WAIT["over"]), "seat": 9000, "pid": 41})
+        keep = watch.wait_mark
+        with patch.object(watch, "wait_mark", lambda *args, **marks: (self.peer.close(), keep(*args, **marks))[1]):
+            send()
+        self.assertEqual((mark(), self.queued), (None, []))
+        self.told_once(send, mark, told)
+
+    def test_a_mark_of_another_conversation_is_offered_again(self):
+        left = {"line": "continue the API", "text": "continue the API", "seat": 9000, "at": 9950,
+                "harness": "codex", "conversation": "left", "message_id": "1"}
+        send, mark, told = self.owed(typed=left)
+        finish = lambda: handback.finish_typed("acme", left, QUIET)
+        for unsure in codex._locked_receipt(self.receipt), patch.object(watch, "seat_model", return_value=(None, None)):
+            with unsure:
+                send()
+                self.assertEqual((finish(), mark(), self.queued), (False, left, []))
+        self.assertEqual((finish(), self.queued), (True, []))       # nothing there to finish
+        self.told_once(send, mark, told)
+        codex.prepare("acme", self.root, "main")    # reopened on main: its queue can still hold the line
+        self.assertFalse(handback.finish_typed("acme", left | {"conversation": "main"}, QUIET))
+
+    def test_a_busy_seat_holds_up_no_other(self):
+        self.start("beta", "beta-main")
+        self.paths["beta-main"], self.seats = self.path, [*self.seats, {"name": "beta", "created": 9001}]
+        flock, seat = fcntl.flock, lambda: watch.seat_lock("acme")
+        never_waits = patch.object(fcntl, "flock", lambda fd, op: flock(fd, op | (op & fcntl.LOCK_EX and fcntl.LOCK_NB)))
+        for call, lock in ((self.wait_end, lambda: config._record_lock(config.hook_facts_path("acme"))),
+                           (self.wait_end, lambda: notify.name_lock("acme")), (self.wait_end, seat), (self.owed, seat)):
+            send, mark, told = call()
+            watch.seat_write("beta", wait=WAIT)
+            with lock(), never_waits:
+                send()
+                watch.wait_over(self.cfg, QUIET)
+            self.assertEqual((mark(), told(), self.queued), (None, False, ["beta-main"]))
+            self.queued.clear()
+
+    def test_a_go_on_line_reaches_main_once(self):
+        self.pane, stall = (REPO / "tests/fixtures/codex-prompt-pane.txt").read_text(), {"since": 9000}
+        config.plan_path("acme").write_text("- [ ] it parses · check: `false` · acme · written 2026-01-01 12:00\n")
+        watch.seat_write("acme", state="at_prompt", turn_began=9000, stop_said_at=9500)
+        self.enterContext(patch.object(notify, "shaped", return_value=0))   # a card taken reads as told
+        with patch.multiple(watch, progress_output=lambda *_a: "Done so far.", _free=lambda *_a: True, STALL_WAIT=0,
+                            stall_mark=lambda *_a, **_kw: stall.get("mark"), _same_pane=lambda _seat: True,
+                            sync_title=QUIET, _announce_health=QUIET, seat_account=QUIET):
+            self.told_once(lambda: watch.stop_nudge(self.seats[0], "codex", self.pane, None, [], False, QUIET),
+                           QUIET, lambda: bool(watch.seat_read("acme").get("stop_nudged")))
+            stall["mark"] = "at capacity"
+            self.told_once(lambda: watch.health(self.cfg, {"stalls": {"acme": stall}}, False, QUIET),
+                           QUIET, lambda: "nudged_at" in stall)
+        self.assertTrue(watch.type_into(self.seats[0], "/goal resume", QUIET))      # its composer's command
+        self.assertEqual((unframe(self.sent[-1])["method"], self.queued), ("thread/goal/set", []))
+        for self.status, told in ("active", False), ("idle", True):     # not yet, and no card
+            self.assertIs(watch.tell_parked("20260101-0900-api", "review", "acme", QUIET), told)
+
+
+class Keyboard(Seats):
+    def test_a_cleared_wait_gets_no_line_and_no_second_enter(self):
+        lock, tmux, enters = notify.session_lock, self.tmux, []
+        clear = lambda: watch.seat_write(SEAT, wait=None)
+        cleared = lambda *args, **kw: (clear(), lock(*args, **kw))[1]
+        stays = lambda *args, **kw: (enters.append(clear()), (0, ""))[1] if args[-1] == "Enter" else tmux(*args, **kw)
+        for owner, name, fake, sent in ((notify, "session_lock", cleared, 0), (orch, "tmux_out", stays, 1)):
+            self.wait_line()
+            with patch.object(owner, name, fake):
+                self.tick()
+            self.assertEqual((len(self.typed), len(enters)), (sent, sent))
+
+
+def load_tests(loader, tests, pattern):
+    return unittest.TestSuite(case(n) for case in (SideChat, Keyboard) for n in vars(case) if n.startswith("test_"))
+
+
+if __name__ == "__main__":
+    unittest.main()

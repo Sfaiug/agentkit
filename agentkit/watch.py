@@ -294,7 +294,7 @@ def _tick_env():
     dropped = {"TMUX", "TMUX_PANE", worker.RUN_MARKER, "AK_PARENT_RUN", "AK_RUN_LOG",
                "AK_RUN_ROLE", config.JOB_DIR_ENV, config.UNATTENDED_ENV, config.RULEBOOK_ENV,
                config.FIRST_PROMPT_ENV, config.PROVIDER_ENV, config.REMOTE_CONTROL_ENV,
-               orch.CLIENT_ENV, orch.POPUP_SWAP_ENV, orch.POPUP_REATTACH_ENV, warm.RELEASE_ENV,
+               orch.MENU_ENV, orch.POPUP_SWAP_ENV, orch.POPUP_REATTACH_ENV, warm.RELEASE_ENV,
                warm.CLIENT_FD_ENV, terminal_mod.PAD_ENV, terminal_mod.BACKGROUND_ENV, TICK_FOLLOW_ENV}
     # Escape HOME/STATE literally so brackets or wildcards in them never act as globs.
     def matches(value, base, pat):
@@ -3007,6 +3007,7 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
             # and which event said it, so a Stop on background work is not a turn in flight
             # for his own unsent text
             "hooked": hooked, "hooked_at": when, "hooked_event": event if hooked else None,
+            "screen_working": seen == "working",
             # the owner stopped its last turn, as recorded or by a hook event its manifest marks
             # `interrupt`: until their next prompt the seat rests
             "interrupted": stopped or event in marked_events(harness, "interrupt")}
@@ -3111,7 +3112,7 @@ def wait_mark(name, wait, *, expected_typed=None, **marks):
                 return False
             if offer:
                 if (not current.get("over") or current.get("told") is not None
-                        or typed is not None or data.get("closed_by_owner")
+                        or typed != expected_typed or data.get("closed_by_owner")
                         or data.get("unasked") or notify.may_ask(name)):
                     return False
                 # held through the write: a question its hook hears meanwhile comes after it
@@ -3314,7 +3315,8 @@ def word_from(found, asks=None):
     hidden = _question_ids(found.get("hidden_questions"))
     clipped = _question_ids(found.get("clipped_questions"))
     return [found.get("state"), found.get("rule"), said, *([hidden] if hidden else ()),
-            *([{"clipped": clipped}] if clipped else ()), *([{"first": asks}] if asks else ())]
+            *([{"clipped": clipped}] if clipped else ()), *([{"first": asks}] if asks else ()),
+            *([{"screen_working": True}] if found.get("screen_working") and found.get("authority") == "hook" else ())]
 
 
 def _first_asks(name, record):
@@ -3354,11 +3356,17 @@ def _turn_in_flight(harness, found):
     return False, None
 
 
+def _background_wait(harness, found):
+    """Is that seat resting on a Stop marked `background`, not in a new turn the screen sees?"""
+    return (found.get("hooked_event") in marked_events(harness, "background")
+            and not (found.get("screen_working")
+                     or found.get("authority") == "screen" and found.get("state") == "working"))
+
+
 def _composer_open(harness, found):
     """Is that seat's turn over with its composer open: no turn in flight, or a Stop on
-    background work, which its manifest marks and whose composer takes a line at once."""
-    return (not _turn_in_flight(harness, found)[0]
-            or found.get("hooked_event") in marked_events(harness, "background"))
+    background work whose screen does not show a new turn."""
+    return not _turn_in_flight(harness, found)[0] or _background_wait(harness, found)
 
 
 def keeps_back(name):
@@ -3729,8 +3737,8 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
       harness, because any seat's next turn on it can be the one that fails;
     * a question on its screen is him even during a turn, and so is one it asked with `ak
       notify needs` that nothing has answered, from the end of the turn it asked in
-      (`keeps_back`) whenever no later turn runs; so is a move to another account that
-      failed, whatever its runs do;
+      (`keeps_back`), through any turn the owner did not open and paused or not; so is a move
+      to another account that failed, whatever its runs do;
     * the owner paused it (`paused`), whatever of it still runs out;
     * a run it launched is unfinished and resumes itself, so the seat is working;
     * a harness turn is in flight, so the seat is working (a turn past three hours says so
@@ -4215,8 +4223,8 @@ def _news_owed(name, mine, read=True, marks=None):
                 and not handback.ending_rides(state)):
             return "idle", f"waiting to deliver run {run_dir.name} result"
     from . import job as jobs
-    if job_id := look.once("pending job handbacks", jobs.pending_handbacks).get(name):
-        return "idle", f"waiting to deliver job {job_id} result"
+    if job_ids := look.once("pending job handbacks", jobs.pending_handbacks).get(name):
+        return "idle", f"waiting to deliver job {job_ids[0]} result"
     return None, None
 
 
@@ -4477,37 +4485,6 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         return {"word": "needs you", "reason": clipped[1] or "waiting for you", "since": found.get("began"),
                 "question": True, **({"question_source": "clipped", "question_rule": notify.QUEUED_RULE,
                                       "question_ids": clipped[0]} if card else {})}
-    # A question its closing message left out is not the owner's yet: it goes back (`stop_nudge`)
-    if (not paused and not gone and harness and not waiting and _composer_open(harness, found)
-            and questions.unseen(name, harness, found)):
-        return {"word": "working", "reason": "repeating its question in the chat",
-                "since": found.get("began")}
-    # ... and so is a question it asked with `ak notify needs` that nothing has answered, once
-    # the turn it stood through has stopped: its runs going say nothing of it, but a turn a
-    # run's result opened works without him until it stops on the question again (2b).  A
-    # seat nobody is in names its number below, and a watcher's own alert about the seat
-    # waits for its prompt (rung 5).
-    if not gone and owner_question(last) and (
-            not harness or waiting or _composer_open(harness, found)):
-        source = ({"question_source": "chat", "question_ids": notify.notice_question_ids(last)}
-                  if card else {})
-        return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
-                "since": last.get("time"), "question": True, **source}
-    # ... and so is a move to another account that failed: no wait ends it by itself, so
-    # neither its runs nor its `ak wait` going says he was not needed.
-    if waiting and not waiting.get("until"):
-        return {"word": "needs you", "reason": waiting["reason"], "since": waiting["since"]}
-    # ... and so is a seat ak could not reopen over a run of its own still going: it tries once
-    # per death (`revive_seats`), so the run going says nothing moves the seat back but the owner.
-    # One the owner closed since is no failure: rung 4 has it.
-    if (gone and last and str(last.get("source") or "").startswith("revive:")
-            and not notify.resolved(last) and not seat_closed_by_owner(name)):
-        return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
-                "since": last.get("time")}
-    # The owner, 21 Dec 2026: "pause and play is good".  What only they can settle is above.
-    if paused and not gone:
-        return {"word": "paused", "reason": "nothing new starts until play", "since": None}
-    # What ak moves in the seat besides what it waits on, each read at its own rung below.
     def turn():
         """2b. a turn in flight, which only a seat somebody is still in has a screen to show"""
         if not harness or gone or waiting:
@@ -4525,6 +4502,41 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
                     and at - began > TURN_SECS)
             return {"word": "working", "since": began, "reason":
                     f"turn running {terminal_mod.format_age(at - began)}" if long else ""}
+
+    # A question its closing message left out is not the owner's yet: it goes back (`stop_nudge`)
+    if (not paused and not gone and harness and not waiting and _composer_open(harness, found)
+            and questions.unseen(name, harness, found)):
+        return {"word": "working", "reason": "repeating its question in the chat",
+                "since": found.get("began")}
+    # ... and so is a question it asked with `ak notify needs` that nothing has answered: it
+    # stays `needs you`, paused or not, through any turn the owner did not open and whatever
+    # its runs do, once a seat with no blocking Stop has shown it in the chat (`questions.shown`).
+    # A seat nobody is in names its number below, and a watcher's own alert about the seat
+    # waits for its prompt (rung 5).
+    if (not gone and owner_question(last)
+            and (not harness or waiting or _composer_open(harness, found)
+                 or questions.shown(name, harness, found, notify.questions(last)))):
+        source = ({"question_source": "chat", "question_ids": notify.notice_question_ids(last)}
+                  if card else {})
+        in_turn = bool(turn()) and not _background_wait(harness, found)
+        return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
+                "since": last.get("time"), "question": True,
+                **({"in_turn": True} if in_turn else {}), **source}
+    # ... and so is a move to another account that failed: no wait ends it by itself, so
+    # neither its runs nor its `ak wait` going says he was not needed.
+    if waiting and not waiting.get("until"):
+        return {"word": "needs you", "reason": waiting["reason"], "since": waiting["since"]}
+    # ... and so is a seat ak could not reopen over a run of its own still going: it tries once
+    # per death (`revive_seats`), so the run going says nothing moves the seat back but the owner.
+    # One the owner closed since is no failure: rung 4 has it.
+    if (gone and last and str(last.get("source") or "").startswith("revive:")
+            and not notify.resolved(last) and not seat_closed_by_owner(name)):
+        return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
+                "since": last.get("time")}
+    # The owner, 21 Dec 2026: "pause and play is good".  What only they can settle is above.
+    if paused and not gone:
+        return {"word": "paused", "reason": "nothing new starts until play", "since": None}
+    # What ak moves in the seat besides what it waits on, each read at its own rung below.
 
     def done():
         """`done_unprompted`, which runs it could not read never prove"""
@@ -4994,9 +5006,13 @@ def wait_over(cfg, log):
                                wait_origin={key: wait.get(key) for key in WAIT_ORIGIN_KEYS}) != 0:
                 log(f"WARN {name}: could not be reopened ({why}), and the owner was not told")
             continue
-        if type_at_prompt(session, line, log, cfg=cfg, typed=typed,
-                          receipt=lambda mark, name=name, wait=wait:
-                          wait_mark(name, wait, typed=mark)):
+        def receipt(mark):
+            nonlocal typed      # a mark standing gives way only by its name (`wait_mark`)
+            was, typed = typed, mark
+            return wait_mark(name, wait, expected_typed=was, typed=mark)
+
+        if type_at_prompt(session, line, log, cfg=cfg, typed=typed, receipt=receipt,
+                          stale=lambda held: not same_wait(seat_read(held).get("wait"), wait)):
             if wait_mark(name, wait, told=time.time()):
                 log(f"{name}: told that {wait['over']}; its wait is over")
 
@@ -5489,12 +5505,14 @@ def type_into(session, text, log, stale=lambda held: False, *, source="ak", aske
     `stale` is asked beside the owner's question, under the same lock and with the name the
     seat goes by now, so what changed while the pane was read or the lock waited still counts.
     `asked` types it past an open question too: the line goes on with a turn it never stopped.
+    Queued on the seat's main conversation where its server takes lines (`_offer_main`), None not yet.
     """
+    refused = lambda held: (not asked and owner_question(notify.last(held))) or stale(held)
+    if _main_route(session["name"], None)[1] is not False:
+        return _offer_main(session, {"line": terminal_mod.keyed(text)}, None, refused, None) or None
     return type_checked(session, text, log, None,
                         guard=lambda: notify.session_lock(session["name"]),
-                        veto=lambda held: (not asked and owner_question(notify.last(held)))
-                        or stale(held),
-                        source=source)
+                        veto=refused, source=source)
 
 
 def title_record(name, record=None):
@@ -6312,7 +6330,64 @@ def _asks(session, name, text, log, cfg, answered):
     return True
 
 
-def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=lambda mark: None, *,
+def _main_route(name, cfg):
+    """(plugin, conversation) a line for that seat is queued on, read afresh in a pass too: False
+    where its launch takes lines from its keyboard alone, None while nothing can say (`queues_on`)."""
+    try:
+        with look.aside():
+            harness = seat_model(config.load() if cfg is None else cfg, name)[0]
+            plugin, launched = harness_load(harness), config.resolved_record(name) or {}
+            return plugin, plugin.queues_on(launched) if harness or not launched else None
+    except (OSError, config.Error):
+        return None, None
+
+
+def _offer_seen(name, mark, deadline=None):
+    """Whether a turn of the conversation the line of that mark was queued on (`_offer_main`) has it."""
+    try:
+        return harness_load(mark.get("harness")).result_seen(
+            name, mark.get("conversation"), mark.get("text"), mark.get("message_id"),
+            deadline=deadline or time.monotonic() + SENT_WAIT, offered_at=mark.get("at")) is True
+    except (OSError, config.Error):
+        return False
+
+
+def _offer_main(session, mark, receipt, stale, cfg):
+    """Queue the line of that mark on the seat's main conversation: keys go to whichever chat its
+    pane has open.  True once a turn there has it.  `receipt` keeps the mark before the line goes,
+    and is handed None where it did not; without one, True unless the line cannot have gone."""
+    text, kept = mark["line"], False
+    try:
+        # with a receipt a busy seat is tried next pass; without one its caller can hold the lock
+        with notify.session_lock(session["name"], wait=receipt is None) as held, look.aside():
+            plugin, thread = _main_route(held, cfg) if held else (None, None)
+            if not thread:
+                return False
+            mark |= {"harness": plugin.name, "conversation": thread, "text": text, "source": "ak",
+                     "message_id": str(uuid.uuid4()), "at": time.time()}
+
+            def allow():
+                nonlocal kept
+                kept = not (stale(held) or config.paused(held) or hook_may_ask(held, plugin.name)
+                            # a question kept back is a look's to ask first (`ask_kept_back`)
+                            or receipt and (seat_read(held).get("unasked") or receipt(mark) is False))
+                return kept
+
+            receipt or kept_asked_first(dict(session, name=held), plugin.name)
+            offer = plugin.queue_result
+            if text != CONTINUE_LINE and text == keystroke(plugin.name, text):
+                offer, text = plugin.continue_main, CONTINUE_LINE   # to its server a command is words
+            deadline = time.monotonic() + SENT_WAIT     # the offer's and the look's after it
+            if offer(held, thread, text, mark["message_id"], allow, deadline=deadline) == "unsent":
+                if kept and receipt:
+                    receipt(None)
+                return False
+    except (OSError, config.Error):
+        return False
+    return receipt is None or _wait_ready(lambda name: _offer_seen(name, mark, deadline), held)
+
+
+def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
                    source="ak", stale=lambda held: False, answered=None, switch=False,
                    entered=lambda: None, unseen=None, receipt_fields=None, prepare=None):
     """One line into a seat, and only while its harness sits at its own prompt -- a move's line
@@ -6367,8 +6442,20 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=lambda mark
     `ak notify needs` holds none of this back: the seat works on what does not wait on the
     answer, which only the owner's own prompt gives (`notify.progress`).  A line `too_long`
     refuses is never typed, only logged; one typed before that still gets its Enter.
+    With a `receipt`, a seat whose harness's server takes lines gets no key but a move's (`_offer_main`).
     """
     text = terminal_mod.keyed(text)    # as `type_checked` types it: marks match
+    if isinstance(typed, dict) and "message_id" in typed:
+        main = _main_route(session["name"], cfg)[1]
+        # a seat reopened on that conversation names it before its launch does (`queues_on`)
+        kept = (config.session_record(session["name"]) or {}).get("conversation")
+        if _offer_seen(session["name"], typed):
+            if typed["text"] == text:
+                return True     # an earlier line's arrival tells nothing of this one
+        elif main is None or typed.get("conversation") in (main, kept):
+            return False    # its line can still stand in that conversation's queue
+        elif receipt is None:
+            return True     # another conversation has none of it left to finish (`finish_typed`)
     if isinstance(typed, dict) and typed.get("pane"):
         # ak's editor's line is in the pane its mark names, whichever the owner selects since:
         # it is that pane's process the mark names
@@ -6401,10 +6488,22 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=lambda mark
             if clock("AK_OWED_CLOCK") - unseen < UNSEEN_FOR:
                 return False
         # an Enter not the caller's took it, or it was lost: typed again, as a first pass types it
+    if not switch and usage_out(session["name"]):
+        # the seat moves to a model that has usage for a line owed it (`restart_elsewhere`), as for
+        # a turn cut off (`continue`), but none was: it is told of no cut
+        with seat_lock(session["name"]):
+            live = seat_read(session["name"])
+            if live.get("usage_wait"):
+                _seat_put(session["name"], live,
+                          {"usage_wait": {**live["usage_wait"], "owed": True}})
+        return False
     refusal = too_long(text)
     if refusal:     # its builder's fault: a folded line reads as the owner's paste
         log(f"WARN {text[:60]}… not typed into {session['name']}: {refusal}")
         return False
+    if receipt and not switch and _main_route(session["name"], cfg)[1] is not False:
+        return _offer_main(session, mark, receipt, stale, cfg)
+    receipt = receipt or (lambda mark: None)
     where = _past_text(session, cfg)
     if where:
         with notify.session_lock(session["name"]) as held:
@@ -6434,6 +6533,15 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=lambda mark
             and not pane_unread(session))
 
 
+def usage_out(name):
+    """Whether a turn begun in that seat now would be refused: its usage is out until a moment yet to
+    come, not one `seat_account` guessed, which it guesses anew as each passes.  A line for it
+    waits for its usage, or for its move to a model that has some."""
+    waiting = seat_read(name).get("usage_wait") or {}
+    until = _stamp(waiting.get("until"))
+    return until is not None and until > time.time() and not waiting.get("guessed")
+
+
 def untyped(session, cfg=None):
     """What a look at that seat reads when no line went into it -- its state, what decided it, and
     its composer -- and whether it read at its prompt.  One read at its prompt that took no line
@@ -6441,6 +6549,8 @@ def untyped(session, cfg=None):
     it."""
     if config.paused(session["name"]):
         return "the owner paused it", False
+    if usage_out(session["name"]):
+        return "its usage is out", False
     try:
         harness = seat_model(config.load() if cfg is None else cfg, session["name"])[0]
         pane = pane_text(session) if harness else ""
@@ -6660,15 +6770,17 @@ def revive(name, line, log, cfg=None, *, prepare):
     return None
 
 
-def owe_line(name, was, *owed, **fields):
+def owe_line(name, was, *owed, wait=True, **fields):
     """The line owed to that seat as read, `was`, becomes the lines `owed`, in one write: added
     where `was` is None, a move's (`switch`) ahead of all but those begun or of an earlier move,
     and gone where none is given; nothing where `was` is owed no more.  Each added takes an id,
     so a teller late to retire the line it told never retires a later one with the same text.
     `fields` go into the seat's record in that same write, so both land or neither does.
-    True where it wrote, False where `was` was owed no more.
+    True where it wrote, False where `was` was owed no more or, without `wait`, its record is busy.
     Under the seat's send lock, which a rename takes too: written where the seat's record is."""
-    with notify.session_lock(name) as held, seat_lock(held):
+    with notify.session_lock(name) as held, seat_lock(held, wait) as locked:
+        if not locked:
+            return False
         data = seat_read(held)
         lines = list(data.get("owed_lines") or [])
         if was is None:
@@ -6711,7 +6823,7 @@ def tell_owed(name, log, cfg=None):
         # can come back, a pane's process unread for a pass, and would take them as its own
         rest = {key: value for key, value in owed.items() if key not in ("entered", "answered")}
         was, read[0] = read[0], {**rest, "typed": mark, "typed_at": clock("AK_OWED_CLOCK")}
-        owe_line(name, was, read[0])
+        return owe_line(name, was, read[0], wait="message_id" not in (mark or {}))
 
     def keep(field):
         was, read[0] = read[0], {**read[0], field: read[0]["typed"]}
@@ -7574,7 +7686,9 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         if refusal:
             observed = {"line": line, "at": now, "handled": True}
             seat_write(name, usage_refusal=observed)
-        wait = {"since": waiting["since"] if waiting else now, "continue": continuing}
+        owed = bool((waiting or {}).get("owed"))     # a line held for it (`type_at_prompt`)
+        wait = {"since": waiting["since"] if waiting else now, "continue": continuing,
+                **({"owed": True} if owed else {})}
         if target is not None:
             checked = False
             try:
@@ -7633,17 +7747,20 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             if ends:
                 resets.append(max(ends))
         until = min(resets) if resets else (waiting or {}).get("until", 0)
+        guessed = not resets and (waiting or {}).get("guessed", False)
         if usage._timestamp(until) is None or until <= now or (when := usage._format_clock(until)) is None:
-            until = now + usage.DRY_FOR
+            until, guessed = now + usage.DRY_FOR, True
             when = time.strftime("%Y-%m-%d %H:%M", time.localtime(until))
         reason = f"{provider} out of usage until {when}"
         if not waiting:
             log(f"{name}: {reason}")
-        seat_write(name, usage_wait={**wait, "reason": reason, "until": until})
+        seat_write(name, usage_wait={**wait, "reason": reason, "until": until,
+                                     **({"guessed": True} if guessed else {})})
         # Said here, under every look above, as a restart elsewhere respawns the pane: its own
-        # conversation (a handover reads it), a turn to go on and none the owner began since,
-        # no text outside the handover and no question of its own open (the restart would answer it).
-        return "spent" if (owned and continuing and not own_turn
+        # conversation (a handover reads it), a turn to go on or a line owed, no turn the owner
+        # began since, no text outside the handover and no question of its own open (the restart
+        # would answer it).
+        return "spent" if (owned and (continuing or owed) and not own_turn
                            and field_clear(harness, pane, lambda: _last_user_prompt(name))
                            and not owner_question(notify.last(name))) else True
 
@@ -8019,7 +8136,7 @@ def restart_elsewhere(cfg, name, log, waiting=True):
         # provider's ▒ model from a handover file, and restarts back onto its main once the
         # main has usage."  The owner's move, asking nothing; one onto its main keeps none.
         # And approved, 8 Dec 2026, that one waiting for nothing "moves back only between turns,
-        # so nothing is cut": a waiting one's turn is cut already.
+        # so nothing is cut": a waiting one's turn is cut already, or over with a line owed it.
         if config.paused(name) or not (waiting or paused()):
             return False
         try:
@@ -8859,8 +8976,9 @@ def tell_parked(run_id, step, seat, log):
                     line, run_record.read_state(run_dir) or {}, run_dir,
                     f"run {run_id} stalled three times; parked.",
                     f"Resume: ak run resume {run_id}.")
-                if type_into(found, line, log):
-                    return True
+                told = type_into(found, line, log)
+                if told or told is None and _main_route(found["name"], None)[1]:
+                    return bool(told)   # not yet: its main conversation takes it on a later tick
             except (config.Error, OSError):
                 pass
         if config.paused(seat):
@@ -10294,8 +10412,7 @@ def say(dry_run, log, text, url, session, merged=False):
         log(f"recorded on run {run_dir.name}: {text}")
     def kept(mark):
         # a line typed and never seen sent gets only its Enter from the next tick
-        if run_dir:
-            handback.mark_delivery(run_dir, run_state, decision_typed=mark)
+        return not run_dir or handback.mark_delivery(run_dir, run_state, decision_typed=mark)
 
     held = (run_state or {}).get("decision_typed")
 

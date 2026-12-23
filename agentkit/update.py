@@ -531,7 +531,8 @@ def report(landed, out):
 
 
 def working_sessions(cfg=None):
-    """The sessions whose word is `working` now: no harness is upgraded while there are any."""
+    """The sessions whose word is `working` now, or whose turn runs under `needs you`: no harness
+    is upgraded while there are any."""
     from . import orch, watch
     if cfg is None:
         try:
@@ -550,7 +551,7 @@ def working_sessions(cfg=None):
         except (config.Error, OSError, ValueError, TypeError, KeyError):
             continue     # what cannot be read cannot prove anything is working
         # one out of usage, waiting for it to come back, has no turn an upgrade could break
-        if answer["word"] == "working":
+        if answer["word"] == "working" or answer.get("in_turn"):
             working.append(session["name"])
     return working
 

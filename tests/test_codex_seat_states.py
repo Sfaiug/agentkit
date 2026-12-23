@@ -95,6 +95,46 @@ class CodexSeatStates(Sandbox):
         ended = self.hook("Interrupt", turn_id="turn-1")
         self.assertEqual(self.hook("PostToolUse", tool_name="Bash", turn_id="turn-1"), ended)
 
+    def test_a_sub_agents_call_answers_no_question_of_the_seats(self):
+        asked = self.hook("PreToolUse", tool_name="request_user_input", tool_use_id="call_1")
+        self.assertEqual(self.hook("PostToolUse", tool_name="Bash", agent_id="agent-1"), asked)
+
+    def test_a_sub_agents_own_question_is_never_the_seats(self):
+        stop = self.hook("Stop")
+        self.assertEqual(self.hook("PreToolUse", tool_name="request_user_input",
+                                   agent_id="agent-1"), stop)
+
+    def server_flags(self, main, agent=()):
+        """The seat's server answers with those flags, as Codex 0.179 lists them."""
+        (self.root / "connection.json").write_text('{"socket": "s"}')
+        listed = {"thread/read": {"thread": {"status": {"type": "active", "activeFlags": main}}},
+                  "thread/list": {"data": [{"id": "agent-1", "preview": "", "status": {
+                      "type": "active", "activeFlags": agent}}]}}
+        server = patch.object(codex, "Client").start()
+        self.addCleanup(patch.stopall)
+        server.return_value.call.side_effect = lambda method, _: listed.get(method, {"data": []})
+
+    def settles(self, tool):
+        """Does the end of that call of the seat's own settle what its record asks?"""
+        with patch.dict(os.environ, {**self.env, "CODEX_HOME": str(self.root)}):
+            return codex.answered({"hook_event_name": "PostToolUse", "tool_name": tool,
+                                   "session_id": "main"})
+
+    def test_an_approval_stands_while_any_thread_asks(self):
+        self.hook("PermissionRequest", tool_name="Bash", agent_id="agent-1")
+        for main, agent, over in (([], ["waitingOnApproval"], False),
+                                  (["waitingOnUserInput"], [], False), ([], [], True)):
+            self.server_flags(main, agent)
+            self.assertEqual(self.settles("Bash"), over)
+
+    def test_a_question_codex_refused_ends_with_the_seats_next_call(self):
+        self.hook("PreToolUse", tool_name="request_user_input", tool_use_id="call_1")
+        self.server_flags(["waitingOnUserInput"])       # its dialog is open
+        self.assertFalse(self.settles("Bash"))
+        self.assertTrue(self.settles("request_user_input"))
+        self.server_flags([])       # refused: no dialog, and no end of its own
+        self.assertTrue(self.settles("Bash"))
+
     def test_a_sub_agent_leaves_the_seat_at_its_prompt(self):
         self.hook("UserPromptSubmit", prompt="Spawn one sub-agent, then end your turn.")
         stop = self.hook("Stop")

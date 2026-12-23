@@ -108,10 +108,10 @@ bottom, and a list of seats longer than the room between them is drawn a page at
 turn, past the options of a row the owner points at, from a pipe the one `j` and `k` turn to -- and a row keeps the number it has in the whole list on whichever page
 it is drawn, so what a number opens never depends on the page that is up.
 
-`ak attach --overlay` is the same menu inside a seat, where `ak orch` binds it to `Ctrl-b m` as
-a tmux popup: the same rows, keys and acts, `x` added, its highlight starting on that seat.  What
-hands this client a seat -- a number, Enter, `n`, a past session reopened -- and `x` close the
-popup, so the seat is seen.
+`Ctrl-b m` inside a seat comes back here, that seat's row lit (`orch.left_seat`).  `ak attach
+--overlay` is the same menu as a tmux popup over a seat: the same rows, keys and acts, `x` added,
+its highlight starting on that seat.  What hands this client a seat -- a number, Enter, `n`, a
+past session reopened -- and `x` close the popup, so the seat is seen.
 
 On the server the menu is this process.  On a client -- a machine where install.sh recorded the
 server's ssh alias in ~/.agentkit/state/server -- `ak` runs the same menu over `ssh -t <alias>
@@ -9134,7 +9134,8 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
         if keyboard.take():
             terminal.sense()              # true colour and the background, once, before a draw
         live.watch(last)                  # read once, now: the first draw has nothing else
-        back = False                      # back from a seat, or the screen that opens one
+        back = orch.MENU_ENV in os.environ    # back from a seat, or the screen that opens one
+        left = None                       # the seat Ctrl-b m left, till a read has it or a key comes
         newborn = None                    # the seat `n` is typing the name of (`born`)
         framed = False                    # the last wait read no key: its frame is still up
         came = set()                      # the seats that arrived alone, while on the page
@@ -9145,6 +9146,8 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
             if isinstance(cursor, tuple):
                 cursor = followed(cursor, usage_rows(was), usage_rows(cfg))
             if back:
+                if newborn is None and not dry_run:
+                    left = orch.left_seat()
                 live.back()               # drawn as the last read left it, read behind it
                 clock.forget()            # drawn anew: nothing it drew before fades or replays
                 back = False
@@ -9184,6 +9187,8 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                 os.execve(sys.executable, [sys.executable, *sys.argv], {
                     **os.environ, **handing, "AK_MENU_CURSOR": json.dumps(here or "", default=str)})
             found, groups = last          # after any notice: what changed under it is drawn as is
+            if left in (info["name"] for info in (groups or [(), ()])[1]):
+                cursor, pointing, left = left, True, None    # its row, as if pointed at
             past = past_offered(found)
             # `x` is only the popup's, for its own seat while that has a row (the owner, 27 Oct
             # 2026); any other is stopped by an option of its own row (21 Dec 2026)
@@ -9253,7 +9258,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     news = True
                 look = not news
                 continue
-            look = True
+            look, left = True, None
             if newborn is not None and isinstance(key, terminal.Key):
                 if key.name != "point":   # a key ends its row's coming up on its last frame
                     clock.settle()

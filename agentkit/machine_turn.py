@@ -192,7 +192,7 @@ def _declared(away):
 
 
 def _stopped(cwd):
-    """Is a rebase, merge or cherry-pick stopped in the checkout at `cwd`? git keeps one in the
+    """Is one of git's `STOPS` unfinished in the checkout at `cwd`? git keeps it in the
     checkout's own git directory, which no parcel carries: a machine's clone has none to go on."""
     try:
         return gitcall.in_progress(cwd, *gitcall.STOPS)

@@ -22,7 +22,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, macbridge, update
+from agentkit import config, macbridge, notify, update, watch
 
 
 PLAN = [{"name": "echo", "version": ["echo", "1.0.0"], "upgrade": ["echo", "upgrade"],
@@ -180,6 +180,18 @@ class Everyone(unittest.TestCase):
                       side_effect=lambda name, **k: {"word": words[name]}):
             self.assertEqual(update.working_sessions(cfg={}), ["a", "c"])
         listing.assert_called_once_with(reconcile=False)
+
+    def test_working_sessions_counts_a_seat_needing_you_while_its_turn_runs(self):
+        cfg = config.load()
+        seats = [{"name": "mid-turn"}, {"name": "at-prompt"}]
+        for name, state in (("mid-turn", "working"), ("at-prompt", "at_prompt")):
+            config.save_session(cfg, name, "opus", ["opus"])
+            notify.record(name, "needs", "Which schema?", time=9000)
+            watch.seat_write(name, state=state, began=9000, authority="screen")
+            self.assertEqual(watch.session_state(name, session={"name": name}, cfg=cfg)["word"],
+                             "needs you")
+        with patch("agentkit.orch.listing", return_value=seats):
+            self.assertEqual(update.working_sessions(cfg=cfg), ["mid-turn"])
 
     def test_agentkit_moves_while_sessions_work(self):
         # A refusal to upgrade under a working session is no failure: exit 0 even where

@@ -1,4 +1,4 @@
-"""Settings changed inside Codex reach the seat's record, bar and open `c` without an answer,
+"""Settings changed inside Codex reach the seat's record, bar and open models without an answer,
 in the thread the seat moved to with /new as in its first.
 
 Black-box against AK_BIN: the fake server speaks Codex 0.166's settings notification and
@@ -52,7 +52,7 @@ class CodexSeat(unittest.TestCase):
 class CodexSettingsFollowed(CodexSeat):
     def subscribed(self):
         """The file the fake publishes each subscription in, once one is to the launch's thread,
-        with `c` open."""
+        with its models open."""
         home, terminal = self.home, self.terminal
         until(lambda: list(home.path.rglob("fake-subscribed.json")), "subscribed")
         subscribed, = home.path.rglob("fake-subscribed.json")
@@ -60,7 +60,7 @@ class CodexSettingsFollowed(CodexSeat):
         terminal.wait("idle")
         terminal.keys("C-b", "m")
         terminal.wait("esc leave")
-        terminal.keys("c")
+        terminal.keys("Right", "Right", "Enter")      # its `models`
         terminal.wait(lambda screen: "esc back" in screen and "6 Astra" in screen)
         return subscribed
 

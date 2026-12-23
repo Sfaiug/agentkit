@@ -52,7 +52,7 @@ class OverTheServer(wire.MainResult):
             self.allow.assert_called_once_with()
 
     def test_a_goal_its_owner_stopped_or_none_can_read_is_left(self):
-        for goal in ({"goal": {"status": "paused"}}, {"goal": {"status": "usageLimited"}}, {"goal": {}}, {}):
+        for goal in ({"goal": {"status": "paused"}}, {"goal": {}}, {}):
             self.assertEqual(self.offer("unsent", goal), [])
             self.allow.assert_not_called()
 

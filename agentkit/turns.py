@@ -609,6 +609,8 @@ EVENT_OUTPUT = ("aggregated_output", "output", "stdout", "stderr", "command", "c
 # A fix run's check, in a folder of its own: the run directory is the loop's, read-only
 # to its turns, and the executor writes this one.
 REGRESSION = Path("regression", "regression.sh")
+# What a gate's log calls that check's replay on base: a record of ak's own, no command to run.
+FAILS_BEFORE = "regression.sh must fail on base"
 
 
 def regression_script(run_dir):

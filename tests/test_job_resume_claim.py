@@ -1,7 +1,8 @@
 """Of every resume that found a job's launcher dead -- by hand, in the background or the tick's
 -- one takes the job over: each claims it only while the receipt names the launcher it read, so
 a later one never writes over the owner nor starts again a task the owner started; it claims
-the receipt as it then stands, and a stop between the read and the claim stands.
+the receipt as it then stands, and a stop between the read and the claim stands.  A launcher that
+died starting a task leaves that task the run whose first receipt it wrote, never a second one.
 
 Offline: `InterruptedRuns`' throwaway HOME, fake adapters, dead job and fake placement.  A
 resume by hand is a forked process held at `box.check`, after its read and before its claim,
@@ -16,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 import test_audit_recover_interrupted_runs as audit
-from agentkit import box, config, job as jobs, run, watch
+from agentkit import box, config, job as jobs, record, run, watch
 
 
 class ResumeClaim(unittest.TestCase):
@@ -183,6 +184,27 @@ class ResumeClaim(unittest.TestCase):
         self.assertEqual(job["pid"], 99999999)
         self.assertNotIn("relaunches", job)
         self.assertEqual([task["state"] for task in job["tasks"]], ["stopped"])
+
+    def test_a_launcher_that_died_starting_a_task_leaves_one_run_of_it(self):
+        for dies_at, kept in (("prepare", False), ("preflight", True)):
+            with self.subTest(dies_at):
+                job_dir = self.job(f"20261215-1500-{dies_at}")
+                before = record.run_dirs()
+                if (pid := os.fork()) == 0:
+                    with patch.object(run, dies_at, side_effect=lambda *_a, **_kw: os._exit(9)), \
+                            redirect_stdout(io.StringIO()):
+                        jobs.cmd_job_resume([job_dir.name])
+                    os._exit(70)
+                self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 9)
+                started = [path.name for path in record.run_dirs() if path not in before]
+                with patch.dict(os.environ, {"AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0"}), \
+                        patch.object(jobs, "JOB_TICK", 0.05), redirect_stdout(io.StringIO()):
+                    self.assertEqual(jobs.cmd_job_resume([job_dir.name]), 0)
+                task, = jobs.read_job(job_dir)["tasks"]
+                self.assertEqual(task["state"], "passed")
+                self.assertEqual([task["run_id"]] == started, kept)
+                self.assertEqual(sum(record.read_state(path) is not None
+                                     for path in record.run_dirs() if path not in before), 1)
 
 
 if __name__ == "__main__":
