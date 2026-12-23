@@ -1,5 +1,5 @@
-"""`x` stops the popup's own seat behind it: the popup goes before the stop ends, a refusal then
-left for the next menu.
+"""`stop` on the main screen stops its seat behind the menu, which goes on before the stop ends and
+says a refusal in a notice.
 
 Each test runs the real menu loop on a pty of its own through tests/test_close_and_info.py's
 `Menu`, the stop a process of its own that waits while the test holds it; nothing here stops a
@@ -25,28 +25,20 @@ class StopBehindTheRow(unittest.TestCase):
     def setUp(self):
         held = tempfile.TemporaryDirectory()
         self.addCleanup(held.cleanup)
-        self.hold = Path(held.name) / "hold"
-        self.hold.touch()                 # the stop waits until this is gone
+        self.hold = Path(held.name) / "hold"    # the stop waits until this is gone
 
-    def test_the_popup_over_its_own_seat_goes_before_the_stop_ends(self):
-        menu = Menu(self, {"alpha": "working", "omega": "done"}, own="omega", hold=self.hold)
-        menu.frame()
-        menu.send(b"x")
-        self.assertEqual(menu.proc.wait(15), 0, menu.text()[-3000:])
-        self.assertNotIn("<stopped", menu.text())
-        self.hold.unlink()
-        menu.saw("<stopped omega>")       # and the stop goes on without it
-
-    def test_a_stop_refused_after_the_popup_went_is_left_for_the_next_menu(self):
-        menu = Menu(self, {"omega": "done"}, own="omega", hold=self.hold, refuse=True)
-        menu.frame()
-        menu.send(b"x")
-        self.assertEqual(menu.proc.wait(15), 0, menu.text()[-3000:])
-        self.hold.unlink()
-        with patch.object(config, "STATE", menu.seats.parent / ".agentkit" / "state"):
-            told = menu.until(lambda _: orch.job_notices(), "the refusal left behind")
-            self.assertEqual(told, ["stop: omega refused"])
-            self.assertEqual(orch.job_notices(), [])      # shown once
+    def test_the_menu_goes_on_before_the_stop_ends_and_says_its_refusal(self):
+        for refuse, said in (False, "<stopped omega>"), (True, "stop: omega refused"):
+            with self.subTest(refuse=refuse):
+                self.hold.touch()
+                menu = Menu(self, {"omega": "done", "alpha": "working"}, hold=self.hold,
+                            refuse=refuse)
+                menu.frame()
+                menu.stop()
+                menu.frame(lambda lines: "alpha" in menu.highlighted(lines))    # on to the next
+                self.assertNotIn(said, menu.text())
+                self.hold.unlink()
+                menu.saw(said)
 
     def test_the_stop_process_leaves_its_refusal_as_a_notice(self):
         home = tempfile.TemporaryDirectory()

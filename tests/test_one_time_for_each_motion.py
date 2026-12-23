@@ -96,10 +96,6 @@ class OneTime(Screens):
             seen = self.seen(self.moments(0.14, 0.15, REST),
                              lambda: menu.models_page(self.cfg, Keyboard()))
             self.assert_takes(seen, self.under(seen), 0.14, 0.15)
-        with self.subTest("the content of the popup over a seat"):
-            seen = self.seen(self.moments(0.14, 0.15, REST),
-                             lambda: menu.loop(self.cfg, dry_run=True, overlay=True))
-            self.assert_takes(seen, self.under(seen), 0.14, 0.15)
 
     def test_a_cell_filling_takes_100_ms(self):
         with self.subTest("a mark set on `c`"):

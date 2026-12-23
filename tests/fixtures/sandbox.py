@@ -10,8 +10,7 @@ pins `LANG` and `LC_ALL` to `C.UTF-8`: under LANG=C the menu draws ASCII, and th
 runs in the caller's locale.
 """
 
-from contextlib import ExitStack, contextmanager, redirect_stdout
-import io
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
@@ -152,20 +151,6 @@ class Sandbox(unittest.TestCase):
     def metered(self, *accounts):
         """A reading of every provider, and of its `accounts`, for the usage grid to draw."""
         meters.read(config.STATE, self.cfg["providers"], accounts)
-
-    def x_from_a_pipe(self, seats, *answers, stop=None):
-        """`x` read from a pipe in the popup over the first of `seats`, answered with `answers`,
-        then the menu left: its reads and `menu.stop_behind`, a mock doing `stop` in place of the
-        stop's own process (`teardown`), which would see none of a test's patches."""
-        with patch.object(orch, "listing", return_value=[dict(seat) for seat in seats]), \
-                patch.object(orch, "job_notices", return_value=[]), \
-                patch.object(menu, "draw", return_value=(0, 1)), \
-                patch.object(menu, "stop_behind", side_effect=stop) as stopped, \
-                patch.object(config, "current_session", return_value=seats[0]["name"]), \
-                menu_input(side_effect=["x", *answers, ""]) as read, \
-                redirect_stdout(io.StringIO()):
-            menu.loop(self.cfg, overlay=True)
-        return read, stopped
 
     def ended(self, name, owner="gone-seat", **extra):
         directory = config.RUNS / name

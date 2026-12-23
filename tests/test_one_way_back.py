@@ -19,11 +19,8 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, menu, orch, run, statusbar, terminal, transitions
-from fixtures.sandbox import Sandbox, menu_input
-
-
-SEATS = [{"name": "atoll-fix"}, {"name": "parser"}]
+from agentkit import config, menu, orch, run, statusbar, terminal
+from fixtures.sandbox import menu_input
 
 
 class Back(unittest.TestCase):
@@ -85,22 +82,6 @@ class Back(unittest.TestCase):
             self.assertEqual(menu.loop({}), 0)
         self.assertEqual(read.call_count, 1)
 
-    def stop(self, *answers, dry_run=False):
-        """The `x` screen in the popup over atoll-fix, answering `answers`: what it drew and its
-        reads."""
-        out = io.StringIO()
-        # The seat's runs are listed through a mock too: the real listing reads ~/.agentkit/runs.
-        with patch.object(menu, "read", side_effect=list(answers)) as read, \
-                patch.object(transitions, "seat_runs", return_value=[]), \
-                redirect_stdout(out):
-            menu.stop_session("atoll-fix", dry_run)
-        return out.getvalue(), read
-
-    def test_v5u_x_says_what_stop_means(self):
-        screen, _ = self.stop("n")
-        self.assertIn(menu.stop_means(None), " ".join(screen.split()))   # wrapped to the width
-        self.assertIn("moves to past sessions, p", screen)
-
     def test_v5u_status_bar_names_the_one_key(self):
         self.assertEqual(statusbar.HINT, "Ctrl-b m  menu")
         top, _, key, _ = statusbar.lines("herdr", "fable", "working", "tasks x 2/5")
@@ -114,9 +95,8 @@ class Back(unittest.TestCase):
         self.assertNotIn("Enter to go back", (REPO / "agentkit" / "menu.py").read_text())
 
     def test_v5u_frame_headers_and_key_lines(self):
-        """`x`, `n` and `c`: framed, and the key line `esc back`."""
+        """`n` and `c`: framed, and the key line `esc back`."""
         screens = {}
-        screens["stop"], _ = self.stop("\x1b")
         out = io.StringIO()
         with patch.object(orch, "taken_names", return_value=[]), \
                 patch.object(orch, "ask_name", return_value=None), \
@@ -156,7 +136,7 @@ class Back(unittest.TestCase):
 
     def test_v5u_no_banned_strings_on_screens(self):
         """No screen prints `Enter to go back`, `Number [` or `1) ` any more."""
-        screens = [self.stop("\x1b")[0], self.config_screen("\x1b")[0]]
+        screens = [self.config_screen("\x1b")[0]]
         out = io.StringIO()
         with patch.object(orch, "taken_names", return_value=[]), \
                 patch.object(orch, "ask_name", return_value=None), \
@@ -168,24 +148,6 @@ class Back(unittest.TestCase):
                 self.assertNotIn("Enter to go back", screen)
                 self.assertNotIn("Number [", screen)
                 self.assertNotIn("1) ", screen)
-
-
-class Piped(Sandbox):
-    """`x` from a pipe through the menu: its watcher reads and publishes in the sandbox's HOME."""
-
-    def test_v5u_x_y_stops(self):
-        read, stopped = self.x_from_a_pipe(SEATS, "y")
-        stopped.assert_called_once_with("atoll-fix", False)
-        prompts = [call.args[0] for call in read.call_args_list]
-        self.assertIn("stop atoll-fix and everything it is running? [y/N] ", prompts)
-
-    def test_v5u_x_n_goes_back(self):
-        _, stopped = self.x_from_a_pipe(SEATS, "n")
-        stopped.assert_not_called()
-
-    def test_v5u_x_empty_goes_back(self):
-        _, stopped = self.x_from_a_pipe(SEATS, "")
-        stopped.assert_not_called()
 
 
 if __name__ == "__main__":

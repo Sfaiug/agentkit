@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import browser, config, gc, gitcall, handback, menu, orch, retention, run, stop, transitions, watch, worktrees
+from agentkit import browser, config, gc, gitcall, handback, orch, retention, run, stop, transitions, watch, worktrees
 from agentkit import record as run_record
 
 DAY = 86400
@@ -105,7 +105,6 @@ class Cleanup(Sandbox):
                   "tab-run": {"opener": {"run": "mine"}}}
         stored["tab-stray"] = {"first_seen": 1, "last_change": 1, "url": "https://x", "title": "x"}
         browser._write_tabs(stored)
-        self.assertIn("and everything it is running", menu.stop_question("atoll"))
         with redirect_stdout(io.StringIO()):
             self.assertEqual(orch.cmd_stop(["atoll"]), 0)
         self.assertEqual(run_record.read_state(mine)["state"], "stopped")

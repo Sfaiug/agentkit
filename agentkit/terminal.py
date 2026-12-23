@@ -15,13 +15,12 @@ import threading
 import time
 import unicodedata
 from collections import namedtuple
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from functools import lru_cache, wraps
 from itertools import groupby
 
 from . import config, guard, look, motion, reads, warm
-from .themes import (BLACK, HOLDER, KEPT, ROLES, WHITE, client_said, depth, fits, said,
-                     theme_of, theme_of_rgb)
+from .themes import BLACK, KEPT, ROLES, WHITE, depth, fits, said, theme_of, theme_of_rgb
 
 # glyph, ASCII glyph, role of the theme, eight-colour tone, emphasis. Words remain the
 # contract with the classifier; every presentation (including tmux formats) comes from this
@@ -55,21 +54,13 @@ STATE_STYLES = {
 KINDS = {"accent": "working", "ok": "done", "amber": "needs you", "attention": "needs you",
          "good": "done", "spent": "out of usage"}
 _RGB = False       # the terminal takes true colour though COLORTERM does not say so (`sense`)
-THEME = None       # the theme `sense` settled on (answer, handed, or a popup's kept), else None
+THEME = None       # the theme `sense` settled on, else None
 _BACKGROUND = ""   # ... and that answer, "" where it gave none: what a frame up is drawn for
-ANSWER = ""        # ... its words as kept (`_keep`): what a seat opened here holds (HOLDER)
 LOOK = None        # ... each role's colour where the look reads on its background (reads.look)
 _ANSWERED = False  # the terminal answered OSC 11 at `sense`: `follow` asks it again
 _ASKED_AT = 0.0    # when OSC 11 was last asked (`sense`, `follow`), on time.monotonic(); 0, never
 _NOTED = None      # the OSC 11 colour last read to its end (`_sequence`), for `follow`
-PAD_ENV = "AGENTKIT_PADDING"   # the cells a popup asks to be left blank inside its border
-TERM_ENV = "AGENTKIT_TERM"   # ... and the name of the terminal its tmux client is on
-PID_ENV = "AGENTKIT_CLIENT_PID"   # ... and that client's process (`themes.client_said`)
-FEATURES_ENV = "AGENTKIT_TERMFEATURES"   # ... or, from a binding loaded before that, its features
-BACKGROUND_ENV = "AGENTKIT_BACKGROUND"   # ... and the colour or theme (`light`/`dark`) kept
-_PAD = 0           # ... and those this process leaves (`inset`)
-_POPUP = False     # ... and whether it is a popup over a seat: painted whatever it answers
-_LINES = False     # ... and whether its screens are read a line at a time: no colour (`screens`)
+_LINES = False     # this process's screens are read a line at a time: no colour (`screens`)
 _SGR = re.compile(r"\x1b\[([0-9;]*)m")
 _OSC11 = b"\033]11;?\033\\"   # ask the terminal's background colour (OSC 11)
 _ANSWER = re.compile(rb"\x1b\]11;([^\x07\x1b]*)(?:\x07|\x1b\\)")   # its answer to OSC 11
@@ -130,7 +121,7 @@ def _kept():
 
 def kept():
     """The theme a menu's kept answer fits (themes.fits) as the file is now: every draw asks, so
-    nothing that draws for hours, a seat's bar or the warm popup server, keeps an old one.  Read
+    nothing that draws for hours, a seat's bar or the warm server, keeps an old one.  Read
     again only once the file moved, and once per pass (`look.once`)."""
     return look.once("kept theme", _kept)[0]
 
@@ -156,7 +147,7 @@ def theme():
 
 def colour(word, tmux=False, shade=None):
     """`word`'s colour -- a role's, a state's, or a kind's as `styled` reads it -- in the theme in
-    force; with `tmux`, in a tmux format (a seat's bar, a popup's border), in the kept look
+    force; with `tmux`, in a tmux format (a seat's bar), in the kept look
     (`kept_look`) whichever process writes it: tmux shows it on a terminal ak never asks, and the
     menu's writes and the tick's never disagree; without, LOOK's where the look reads, or the
     kept look where `sense` settled no theme.  In `shade` where given: a theme its caller read
@@ -183,33 +174,20 @@ def state_label(word):
 
 def _colour_depth():
     return 0 if _LINES else _depth(
-        sys.stdout.isatty, client_term() or os.environ.get("TERM", ""),
-        os.environ.get(PID_ENV) if _POPUP else None, os.environ.get("COLORTERM", ""),
+        sys.stdout.isatty, os.environ.get("TERM", ""), os.environ.get("COLORTERM", ""),
         "NO_COLOR" in os.environ, _RGB)
 
 
 def colour_depth():
-    """`themes.depth` of this terminal, or in a popup over a seat its client's: by the name the
-    key handed it (`client_term`), and by NO_COLOR and COLORTERM as the process it handed
-    (PID_ENV) was started, else as this one was; none where the screens are read a line at a
-    time (`screens`), checked once per pass (`look.once`)."""
+    """`themes.depth` of this terminal; none where the screens are read a line at a time
+    (`screens`), checked once per pass (`look.once`)."""
     return look.once("colour depth", _colour_depth)
 
 
-def client_term():
-    """In a popup over a seat (`screens`), the name of the terminal its tmux client is on, as the
-    key handed it (TERM_ENV): the popup's own TERM is its tmux's, which says every terminal takes
-    true colour (`orch.tmux_conf`).  None elsewhere, and in a popup a binding handed none."""
-    return (_POPUP and os.environ.get(TERM_ENV)) or None
-
-
 @lru_cache(maxsize=8)
-def _depth(isatty, term, client, colorterm, no_colour, rgb):
-    # Once per terminal: a frame asks for every cell it moves, a system call each, reading the
-    # client's environment and setting up curses each time where the colours come from there.  A
-    # process sets up curses for the first terminal it asks of only, so a popup asks none before
-    # `screens` says it is one.
-    colorterm, no_colour, _ = client_said(client) or (colorterm, no_colour, [])
+def _depth(isatty, term, colorterm, no_colour, rgb):
+    # Once per terminal: a frame asks for every cell it moves, and curses would be set up each
+    # time where the colours come from there.
     return depth(term, colorterm, no_colour, rgb) if isatty() else 0
 
 
@@ -237,7 +215,7 @@ def faded(word, amount, ground="background", shade=None):
 def fade(text, amount, backs=False):
     """`text` as a draw wrote it, every colour in it -- and the foreground its plain cells take,
     the one `faded` lights toward -- `amount` (0 to 1) of the way to the background each cell
-    sets, the screen's where it sets none, that background as it is: a popup's content coming
+    sets, the screen's where it sets none, that background as it is: a page's content coming
     up out of it (`motion.Clock.rise`), and a label on the highlight out of the highlight.
     With `backs`, toward the screen's background instead, every cell's background with it: a
     row fading out (`menu.fade_out`).  Where colour cannot move it is as it is.
@@ -280,16 +258,15 @@ def fade(text, amount, backs=False):
 
 
 def width():
-    return max(1, shutil.get_terminal_size((100, 24)).columns - 2 * _PAD)
+    return max(1, shutil.get_terminal_size((100, 24)).columns)
 
 
 def height():
-    return max(1, shutil.get_terminal_size((100, 24)).lines - 2 * _PAD)
+    return max(1, shutil.get_terminal_size((100, 24)).lines)
 
 
 class _Screen:
-    """stdout as a screen leaves for the terminal (`screens`): painted in the theme in force, and
-    `_PAD` cells in from every edge.
+    """stdout as a screen leaves for the terminal (`screens`): painted in the theme in force.
 
     Each write starts in the theme's background and text, puts them back after every reset and
     ends in the terminal's own colours: every cell a draw, a frame or a clear touches is on the
@@ -298,13 +275,7 @@ class _Screen:
     for whatever has it next -- a program ak starts, a signal, the shell.  Nothing is painted
     while a `Keyboard` has given the terminal back (`_GIVEN`), nor at eight colours, whose tones
     read on any background.
-
-    Each place a screen writes at, and the start of each line it begins, is moved in by the
-    padding, and painted it too: a place on the first column takes the padding to its left, and
-    the first row's the rows above it.
     """
-
-    PLACES = re.compile(r"\x1b\[(?:(\d+);(\d+))?H|\r|\n")
 
     def __init__(self, stream):
         self.stream = stream
@@ -313,23 +284,16 @@ class _Screen:
         return getattr(self.stream, name)
 
     def write(self, text):
-        def moved(place):
-            row, column = int(place.group(1) or 1), int(place.group(2) or 1)
-            to = (f"{place.group()}\033[{_PAD + 1}G" if place.group() in "\r\n" else
-                  f"\033[{row + _PAD};{column + _PAD}H")
-            return to + ("" if column > 1 else "\033[1J" if place.group().endswith("H")
-                         and row == 1 else "\033[1K")
-        out = self.PLACES.sub(moved, text) if _PAD else text
-        self.stream.write(_painted(out) if out and not _GIVEN and colour_depth() > 8 else out)
+        self.stream.write(_painted(text) if text and not _GIVEN and colour_depth() > 8 else text)
         return len(text)
 
 
 def _painted(text):
-    """`text` on the background of the theme in force, none where the look reads (`LOOK`) but in
-    a popup, which paints the look's, in its text where it sets no colour (`_Screen`).
+    """`text` on the background of the theme in force, none where the look reads (`LOOK`),
+    in its text where it sets no colour (`_Screen`).
     A terminal that never said its colour is painted, so the text reads whatever that colour is:
     the owner, 6 Dec 2026, "Keep painting" over sitting on it with a guessed theme."""
-    back = "49" if LOOK and not _POPUP else ink(colour("background"), "48")
+    back = "49" if LOOK else ink(colour("background"), "48")
     fore = ink(colour("text"), "38")
     again = {"": f"0;{back};{fore}", "0": f"0;{back};{fore}", "39": fore, "49": back}
 
@@ -345,32 +309,16 @@ def _painted(text):
     return f"\033[{back};{fore}m{_SGR.sub(put_back, text)}\033[0m"
 
 
-def screens(popup=False):
-    """Where stdout is a terminal, this process's screens leave for it through `_Screen`, painted;
-    in a `popup`, inside the cells it asks for (PAD_ENV) to be left blank inside its border, and
-    painted, in the look on the colour it was handed rather than the one its terminal answers
-    (`sense`).
-
-    tmux 3.5a borders a popup but pads nothing inside the border, so the screens leave the
-    padding themselves: they lay out to the room inside it (`width`, `height`), what they write
-    is moved in by it, and a click is read back to the cell it means.  Anywhere the variable is
-    not set -- a phone's popup, which spares no cell, and every screen outside one -- nothing
-    moves.
+def screens():
+    """Where stdout is a terminal, this process's screens leave for it through `_Screen`, painted.
 
     Read a line at a time, off a pipe or a file, they draw as under NO_COLOR: with no keyboard
     they cannot ask the terminal its colour (`sense`), so no shade is sure to read there, and the
     terminal's own colours are under every row.
     """
-    global _PAD, _POPUP, _LINES
-    try:
-        wanted = max(0, int(os.environ.get(PAD_ENV) or 0)) if popup else 0
-    except ValueError:
-        wanted = 0
-    _POPUP = popup
+    global _LINES
     if sys.stdout.isatty():
-        _PAD, sys.stdout, _LINES = wanted, _Screen(sys.stdout), not sys.stdin.isatty()
-        if wanted:
-            sys.stdout.write("\033[H")    # what is written before a screen places itself is in too
+        sys.stdout, _LINES = _Screen(sys.stdout), not sys.stdin.isatty()
 
 
 def plain(text, spaced=False):
@@ -880,8 +828,6 @@ def readline(prompt=""):
             line, _HALF_TYPED = _HALF_TYPED, b""
             return _REPORT.sub("", line.decode("utf-8", "replace")) or None
         _HALF_TYPED += byte
-    if _PAD:
-        sys.stdout.write("\r")    # the terminal echoed the Enter to column 1: back in the padding
     line, _, _HALF_TYPED = _HALF_TYPED.partition(b"\n")
     return _REPORT.sub("", line.decode("utf-8", "replace"))
 
@@ -951,7 +897,7 @@ class Spot(namedtuple("Spot", "what cell first last identity", defaults=(None, N
 TAKE = "\033[?1049h\033[?25l\033[?1003h\033[?1006h"
 GIVE = "\033[?1006l\033[?1003l\033[?25h\033[?1049l"
 # A synchronized update: a terminal that has it goes on showing what it showed until RELEASE or
-# its own limit (Ghostty's is a second); any other ignores both, tmux 3.5a for a pane or popup too.
+# its own limit (Ghostty's is a second); any other ignores both, tmux 3.5a for a pane too.
 HOLD, RELEASE = "\033[?2026h", "\033[?2026l"
 FRAME = "AK_MENU_FRAME"   # the descriptor a menu starting itself again leaves its last frame on
 _TAKEN = None      # the Keyboard that has the terminal now, or None
@@ -1012,7 +958,7 @@ def unseen():
     """Whether the key read last was pressed while the pointer was off every row (`off_rows`), and
     is no click on a row, which names its own: a key acting on what the highlight is on then only
     brings it back -- Enter and space, typed or clicked on the key line, which `read_key` answers
-    as a draw, and a screen's own, such as the menu's `x`."""
+    as a draw, and a screen's own, such as the past screen's `x`."""
     return _UNSEEN
 
 
@@ -1233,7 +1179,7 @@ def _last_frame():
     """The frame the program before this exec left up (`hand_on`), ending its hold: what the
     terminal holds is only known once the first `written` has written every row, in an update of
     its own.  Written where the terminal is still the one it was drawn for, else that first frame
-    ends the hold; through stdout, which knows a popup's padding."""
+    ends the hold."""
     try:
         drawn, *rows = (warm.crossed(FRAME) or b"").decode().split("\n")
         if drawn == _drawn_for():
@@ -1258,27 +1204,20 @@ def sense():
     """What the terminal is, asked once per menu start on a keyboard `Keyboard.take` has taken.
 
     True colour where COLORTERM does not say so: inside tmux, when its client has the `RGB`
-    (or `Tc`) feature -- tmux and ssh both drop COLORTERM on the way in -- as the popup was
-    handed them (FEATURES_ENV), else as tmux says, which takes a process: in a popup handed its
-    client's terminal, none (`client_term`), which draws as that terminal does.  And whether the
+    (or `Tc`) feature -- tmux and ssh both drop COLORTERM on the way in.  And whether the
     background is light, from the terminal's answer to OSC 11 within a second, kept (`_keep`); no
     answer by then is the kept one.  Its attributes are asked for after it (DA1), which every
     terminal answers, and answers in turn: once they are in, an OSC 11 answer not in before them
-    is none, so a terminal that never answers it -- tmux, in a popup -- costs no wait.  The
-    answers are read here and never as keys: anything typed while they were awaited is kept for
+    is none, so a terminal that never answers it costs no wait.  The answers are read here and
+    never as keys: anything typed while they were awaited is kept for
     `read_key`, and one that comes later is `_sequence`'s.  Then the frame a restart left up goes
     back up where it was drawn for what it found (`_last_frame`), the hold it was given back under
     hiding the wait.  LOOK is the look on the background it answered, where it reads
-    (`reads.look`), but in a popup over a seat (`screens`) on the colour or theme (`light`/`dark`)
-    `Ctrl-b m` read kept as it was pressed, where it handed one (BACKGROUND_ENV), which a frame up
-    is then drawn for.  What is handed wins over any answer, so the popup's frame, which the key
-    drew from that read, and the menu are of one read, whatever is kept meanwhile, a start in place
-    (`hand_on`) too.  With neither handed value nor answer, a popup keeps the theme `kept` gave at
-    start, so a theme kept meanwhile never turns its interior against its border.
+    (`reads.look`).
     """
-    global _RGB, THEME, _BACKGROUND, ANSWER, LOOK, _ANSWERED, _NOTED
-    features = "" if client_term() else os.environ.get(FEATURES_ENV)
-    if features is None and os.environ.get("TMUX"):
+    global _RGB, THEME, _BACKGROUND, LOOK, _ANSWERED, _NOTED
+    features = ""
+    if os.environ.get("TMUX"):
         try:
             features = subprocess.run([guard.real("tmux"), "display", "-p",
                                        "#{client_termfeatures}"],
@@ -1286,25 +1225,16 @@ def sense():
                                       text=True, timeout=1).stdout
         except (OSError, subprocess.SubprocessError):
             pass
-    _RGB = bool({"RGB", "Tc"} & set((features or "").strip().split(",")))
+    _RGB = bool({"RGB", "Tc"} & set(features.strip().split(",")))
     heard = _ask()
     _BACKGROUND = ""
     THEME = LOOK = None
-    _ANSWERED, _NOTED, ANSWER = False, None, ""
+    _ANSWERED, _NOTED = False, None
     if weighed := _weigh(heard):
         _BACKGROUND = heard.decode(errors="replace")
         THEME, rgb, LOOK = weighed
         _ANSWERED = True
         _keep(THEME, rgb)
-    if _POPUP:
-        handed = os.environ.get(BACKGROUND_ENV, "")
-        if theme_of_rgb(handed) is not None:
-            _BACKGROUND, THEME = handed, theme_of_rgb(handed)
-            LOOK = reads.look(handed, THEME)
-        elif handed in ("light", "dark"):
-            _BACKGROUND, THEME, LOOK = handed, fits([handed]), None
-        elif THEME is None:
-            THEME = kept()
     _last_frame()
 
 
@@ -1329,17 +1259,6 @@ def _ask():
     return found.group(1) if found else b""
 
 
-def answer():
-    """What this terminal answers, in the words a menu keeps (ANSWER): asked here as a menu asks
-    at its start (`sense`), on its keys alone and the screen left as it is, where nothing in this
-    process has asked it yet, and kept nowhere, as what cannot ask takes what a menu kept."""
-    if _ASKED_AT:
-        return ANSWER
-    with closing(Keyboard(screen=False)) as keyboard:
-        weighed = keyboard.take() and _weigh(_ask())
-    return _words(*weighed[:2]) if weighed else ""
-
-
 def follow(ask=False):
     """Apply any OSC 11 colour noted since (`_sequence`) and, with `ask`, ask again once the
     last question (`sense` or `follow`) is `TICK` old on `time.monotonic()`.
@@ -1347,23 +1266,15 @@ def follow(ask=False):
     Called before `menu.loop` draws the ak screen on a keyboard it has taken: where the noted
     colour changes what a screen is drawn in (the shades, or where the look reads, the
     background, highlight or border), everything `sense` sets from an answer is set, `_UP` is
-    cleared so that draw is whole, and True is returned so nothing on it is news.  A popup over
-    a seat neither applies nor asks, and a terminal that did not answer the start is asked
-    nothing more.
+    cleared so that draw is whole, and True is returned so nothing on it is news.  A terminal
+    that did not answer the start is asked nothing more.
 
     Only the ak screen and `c` ask; any other page takes the colour once it is left for one.
     The owner, 6 Dec 2026, dropped every page asking ("as you recommend"): asked from a page,
     an answer either reaches the program a key there opens or, waited for, takes the keys
-    typed meanwhile from it -- two attempts found no third way.  And Ctrl-b m's popup takes the
-    answer ak started its tmux client with, else the one a menu kept last as the key is pressed
-    (themes.py), though that client's terminal has gone from dark to light since: tmux answers a
-    popup's OSC 11 with nothing, and says a client's theme only from 3.6 and only of a terminal
-    that reports it.  The owner, 7 Dec 2026, left it so ("do as you recommend").
+    typed meanwhile from it -- two attempts found no third way.
     """
     global THEME, _BACKGROUND, LOOK, _NOTED, _UP, _ASKED_AT
-    if _POPUP:
-        _NOTED = None
-        return False
     noted, _NOTED, changed = _NOTED, None, False
     if noted is not None and (weighed := _weigh(noted)):
         shade, rgb, look = weighed
@@ -1386,19 +1297,16 @@ def follow(ask=False):
 
 
 def _keep(theme, rgb):
-    """The terminal's answer kept for what cannot ask: the `theme` it fits (`kept`), and after
-    it the colour, `rgb`, `light ffffff`, for Ctrl-b m to hand its menu (themes.py), in ANSWER for
-    a seat opened from here and in a file for any other.  Moved in whole from a file of its own,
+    """The terminal's answer kept in a file for what cannot ask, `light ffffff`: the word of the
+    `theme` it fits (`kept`), and its colour, `rgb`.  Moved in whole from a file of its own,
     so menus keeping theirs at once each leave a whole one."""
-    global ANSWER
-    ANSWER = _words(theme, rgb)
     part = None
     try:
         for place in (os.path.dirname(config.STATE), config.STATE):   # owner-only: ensure_dirs
             os.makedirs(place, mode=0o700, exist_ok=True)
         handle, part = tempfile.mkstemp(dir=config.STATE, prefix=f".{KEPT}-")     # 0600
         with os.fdopen(handle, "w", encoding="utf-8") as file:
-            file.write(ANSWER + "\n")
+            file.write(f"{'light' if theme == WHITE else 'dark'} {rgb}\n")
         os.replace(part, os.path.join(config.STATE, KEPT))
     except OSError:          # nothing kept: what cannot ask stays in the one kept before
         if part:
@@ -1406,11 +1314,6 @@ def _keep(theme, rgb):
                 os.unlink(part)
             except OSError:
                 pass
-
-
-def _words(theme, rgb):
-    """An answer as kept (`_keep`), `light ffffff`: the word of the `theme` it fits, its colour."""
-    return f"{'light' if theme == WHITE else 'dark'} {rgb}"
 
 
 @contextmanager
@@ -1753,9 +1656,9 @@ def _sequence(fd):
         if button & 64:
             return Key({0: "wheel-up", 1: "wheel-down"}.get(button & 3, "wheel-side"))
         if button & 32:
-            return Key("point", "", col - _PAD, row - _PAD)
+            return Key("point", "", col, row)
         if not button & 99:        # the left button, not a drag: going down is half a click
-            return Key("click" if final == b"m" else "press", "", col - _PAD, row - _PAD)
+            return Key("click" if final == b"m" else "press", "", col, row)
         return Key("other")
     if kind == b"O" and final == b"M":
         return Key("enter")                        # the keypad's own Enter
@@ -2099,15 +2002,14 @@ def cleared(line):
     """`line`, then its row's tail cleared, so no cell that is text before and after is ever blank
     between.  A line ending on the last column gets no clear: it leaves the cursor on that column,
     and a clear there erases it -- the clock's last digit on a terminal no wider than the layout."""
-    return line if cells(line) and not (_PAD + cells(line)) % (width() + 2 * _PAD) \
-        else f"{line}\033[K"
+    return line if cells(line) and not cells(line) % width() else f"{line}\033[K"
 
 
 def unbroken(text):
     """`text`, a line to paste, as the rows of a screen: on one line however wide, the blank rows
     under it left for the terminal to wrap it onto (`written`), so its selection copies one line
     where one wrapped at words (docs/cli-design.md, for every other line) would paste as several."""
-    return [text, *[""] * (-(-(_PAD + cells(text)) // (width() + 2 * _PAD)) - 1)]
+    return [text, *[""] * (-(-cells(text) // width()) - 1)]
 
 
 def _starts(rows):

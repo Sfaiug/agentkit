@@ -1946,8 +1946,8 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     for as long and, for a question, been out of it a minute or `READING` without a key, which
     stays `Needs you` for as long as the seat does.
 
-    Never for a seat the owner closed himself -- `x`, `ak orch stop` or a pause script: its row
-    says so and its number reopens it, and nobody in it is asking him anything.
+    Never for a seat the owner closed himself -- the menu's `stop`, `ak orch stop` or a pause
+    script: its row says so and its number reopens it, and nobody in it is asking him anything.
     """
     declared = last(session, include_seen=True) or {}
     # A newer notice carries the answer to the one it replaced (`shaped`).

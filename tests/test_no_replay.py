@@ -202,7 +202,7 @@ class NoReplay(Sandbox):
         self.assertEqual(self.typed, [(SEAT, watch.MIDTURN_LINE)])
         self.assertIsNone(watch.seat_read(SEAT)["midturn"])
 
-    def test_x_sets_closed_by_owner(self):
+    def test_the_menus_stop_sets_closed_by_owner(self):
         orch.cmd_stop([SEAT])
         self.assertTrue(watch.seat_read(SEAT)["stopped_at"])
         self.assertTrue(watch.seat_read(SEAT)["closed_by_owner"])
@@ -210,7 +210,7 @@ class NoReplay(Sandbox):
                             {"cwd": str(self.root), "created": 100,
                              "conversation": "thread-seat", "id_source": orch.LAUNCHER})
         watch.seat_write(SEAT, stopped_at=None, closed_by_owner=None)
-        self.x_from_a_pipe([{"name": SEAT}], "y", stop=menu.close_seat)
+        menu.close_seat(SEAT, False)
         self.assertTrue(watch.seat_read(SEAT)["closed_by_owner"])
         watch.seat_write(SEAT, stopped_at=None, closed_by_owner=None)
         orch.mark_owner_closed(SEAT)

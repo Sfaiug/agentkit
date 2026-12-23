@@ -105,7 +105,7 @@ if saved:
     config.ensure_dirs()
     for name in json.loads(SEATS.read_text()):
         config.save_session(cfg, name, cfg["defaults"]["orchestrator"], cfg["defaults"]["workers"])
-sys.exit(menu.loop(cfg, dry_run=not saved, overlay=bool(os.environ.get("MENU_KEYS_OWN"))))
+sys.exit(menu.loop(cfg, dry_run=not saved))
 """
 DOWN, ENTER, ESC = b"\x1b[B", b"\r", b"\x1b"
 GIVEN = ("\x1b[?1006l", "\x1b[?1003l", "\x1b[?25h", "\x1b[?1049l")
@@ -115,7 +115,7 @@ class Menu:
     """One child menu on a pty: what it wrote so far, and keys sent to it."""
 
     def __init__(self, case, seats, tick=10.0, slow=0.0, rows=40, cols=100, session_reads=False,
-                 saved=False, own=None, drafts=None, plans=None):
+                 saved=False, drafts=None, plans=None):
         self.case = case
         home = tempfile.TemporaryDirectory(prefix=".ak-test-menu-keys-", dir=REPO)
         case.addCleanup(home.cleanup)
@@ -130,10 +130,10 @@ class Menu:
                     "LC_ALL": "C.UTF-8", "AGENTKIT_TMUX_SOCKET": "agentkit-test",
                     "MENU_KEYS_REPO": str(REPO), "MENU_KEYS_SEATS": str(self.seats),
                     "MENU_KEYS_TICK": str(tick), "MENU_KEYS_SLOW": str(slow),
-                    "MENU_KEYS_SAVED": "1" if saved else "0", "MENU_KEYS_OWN": own or "",
+                    "MENU_KEYS_SAVED": "1" if saved else "0",
                     "MENU_KEYS_DRAFTS": json.dumps(drafts or {}),
                     "MENU_KEYS_PLANS": json.dumps(plans or {}),
-                    "AGENTKIT_SESSION": own or "",
+                    "AGENTKIT_SESSION": "",
                     "MENU_KEYS_SESSION_READS": "1" if session_reads else "0"})
         self.proc = subprocess.Popen([sys.executable, "-c", CHILD], stdin=self.slave,
                                      stdout=self.slave, stderr=self.slave, env=env,

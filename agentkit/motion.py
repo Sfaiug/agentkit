@@ -11,7 +11,7 @@ its count counting up with it, as a usage meter does as it opens and to a new re
 (menu.draw, menu.gliding); an effort's
 bar a step filled rises into place and a step onto a model's highest effort sends a light
 through its word, a mark set fills and one cleared empties, one whose change was refused shakes;
-a popup's content fades in once, as it opens, a card as it is asked, and a page's under its
+a card fades in once, as it is asked, and a page's content under its
 header as it opens, its name writing itself out in the header; the rule under a screen's
 header glides while its content is fetched and a light passes once along it when a count ends
 (`Clock.sweep`), a spinner turning beside what ak waits on;
@@ -36,7 +36,7 @@ from .themes import RAINBOW
 
 FRAME = 1 / 20      # at most twenty frames a second
 # Each kind of motion takes one time wherever it is drawn (docs/cli-design.md, Motion).
-FADE = 0.15         # seconds what comes up out of the background takes: a row's line, page, popup
+FADE = 0.15         # seconds what comes up out of the background takes: a row's line, a page
 FILL = 0.1          # ... a cell takes to fill or empty: a mark, an effort's cell
 SWEEP = 0.45        # ... a light takes to pass once: across a done seat's line, an effort's word, a rule
 BREATH = 2.0        # ... a breathing cell out to its dimmer tone and back, and a light's round
@@ -397,7 +397,7 @@ class Clock:
     """The running animations, each cell's, what was last written in each, and what the draws
     showed that may be news."""
 
-    def __init__(self, fade=False, page=False):
+    def __init__(self, page=False):
         self.cells = {}     # (row, column), counted from 1 -> its animation, a time to its text,
                             # and the time it is still from, or None for as long as it is drawn
         self.effects = {}   # cell -> how its animation transforms text written over it
@@ -408,8 +408,8 @@ class Clock:
         self.touched = {}   # key -> since when it is news that changed nothing (`touch`), inf
                             # till a frame shows it
         self.later = []     # what the next frame starts as it first shows it (`begin`)
-        self.fade = fade    # what is drawn fades in over the first FADE seconds (`rise`): a popup
-        self.page = page    # ... or, a page opening, all under its header and rule (`titled`)
+        self.page = page    # what is drawn under its header and rule (`titled`) fades in over the
+                            # first FADE seconds (`rise`): a page opening
         self.opened = None  # ... from its first frame
         self.rising = None  # ... the lines drawn, top down, while they come up
         self.grows = None   # each line or meter the screen's first draw has -> when it grows in from
@@ -525,14 +525,14 @@ class Clock:
 
     def rise(self, lines):
         """Whether `lines`, a draw's screen top down, are the frames' to write, and what moves in
-        them, where it can (`movable`).  They come up out of the background on a clock made to
-        `fade`, or a `page`'s: whatever is drawn in the FADE seconds from its first frame till a
+        them, where it can (`movable`).  They come up out of the background on a `page`'s clock:
+        whatever is drawn in the FADE seconds from its first frame till a
         key (`settle`), news too, each from where the fade has got to."""
         now, moves = moment(), movable()
         self.light(now, moves)
         self.up = lines
         opened = now if self.opened is None else self.opened    # not yet: by this draw's frame
-        if (self.fade or self.page) and moves and now < opened + FADE:
+        if self.page and moves and now < opened + FADE:
             self.rising = lines
         elif not moves:     # up at once: a later draw where it can move does not open it again
             self.opened = -math.inf

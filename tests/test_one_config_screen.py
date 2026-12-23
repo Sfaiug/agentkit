@@ -1,6 +1,6 @@
-"""`c` is the one model screen: in the popup over a seat its matrix holds that seat's own roles,
-flipped and saved to its record, and its row and the next run it starts read the same record; in
-a window of its own its marks are new seats', `[defaults]`; `m` is no key; and `n` starts from
+"""One model screen: opened by `models` on a seat's row its matrix holds that seat's own roles,
+flipped and saved to its record, and its row and the next run it starts read the same record;
+opened by `c` its marks are new seats', `[defaults]`; `m` is no key; and `n` starts from
 `[defaults]`.
 
 Each test runs `menu.loop` in a child process on a pty of its own, the way
@@ -32,7 +32,7 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from tests.fixtures.draws import draws
-from agentkit import config, terminal
+from agentkit import config, seat_options, terminal
 
 # The child: the real loop, `c` and `n` screens and create; fakes for what a seat is and does.
 # Once the menu is left it says what fix-api's next run picks, from fix-api's own environment.
@@ -67,7 +67,7 @@ orch.launch = lambda name, model, *args, **kwargs: print(f"<launched {name} {mod
 orch.CHARACTERS = ("new",)          # a seat nobody named is `new` here
 menu.open_session = lambda cfg, session, dry_run, **_kw: print(f"<opened {session['name']}>",
                                                                  flush=True)
-code = menu.loop(cfg, overlay="AGENTKIT_SESSION" in os.environ)     # the popup over that seat
+code = menu.loop(cfg)
 os.environ["AGENTKIT_SESSION"] = "fix-api"
 picked = run.pick_models(config.load(), usage.Readings({}), None, None, lambda line: None)
 print(f"<picks {' '.join(picked)}>", flush=True)
@@ -81,6 +81,7 @@ print(json.dumps([{"id": "dark", "name": "Dark mode", "you": False, "everyone": 
 """
 ESC, UP, DOWN, RIGHT, LEFT = b"\x1b", b"\x1b[A", b"\x1b[B", b"\x1b[C", b"\x1b[D"
 ENTER, SPACE = b"\r", b" "
+MODELS = RIGHT * seat_options.ALONG.index("models") + ENTER     # on the lit row
 # What a worker's own run leaves in the environment; nothing here may act on that run.
 INHERITED = ("AGENTKIT_RUN", "AK_PARENT_RUN", "AK_RUN_LOG", "AGENTKIT_JOB_DIR", "AK_RUN_ROLE",
              "AGENTKIT_SESSION", "TMUX", "NO_COLOR", "COLUMNS", "LINES")
@@ -120,10 +121,9 @@ def title(name):
 
 
 class Menu:
-    """One child menu on a pty, the popup over `own` if given: what it wrote so far, keys sent
-    to it, and its HOME."""
+    """One child menu on a pty: what it wrote so far, keys sent to it, and its HOME."""
 
-    def __init__(self, case, down="", own=None):
+    def __init__(self, case, down=""):
         self.case = case
         home = tempfile.TemporaryDirectory(prefix="one-config-")
         case.addCleanup(home.cleanup)
@@ -152,7 +152,7 @@ class Menu:
                     "AGENTKIT_TMUX_SOCKET": "agentkit-test",
                     "AGENTKIT_ADAPTER_DIR": str(self.home / "adapters"),
                     "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0", "ONE_REPO": str(REPO),
-                    "ONE_DOWN": down, **({"AGENTKIT_SESSION": own} if own else {})})
+                    "ONE_DOWN": down})
         self.proc = subprocess.Popen([sys.executable, "-c", CHILD], stdin=self.slave,
                                      stdout=self.slave, stderr=self.slave, env=env,
                                      start_new_session=True)
@@ -259,13 +259,13 @@ def born(lines):
 
 
 class OneConfigScreen(unittest.TestCase):
-    def test_c_on_a_seat_flips_its_roles_and_its_row_and_next_run_follow(self):
-        menu = Menu(self, own="fix-api")
+    def test_models_on_a_seat_flip_its_roles_and_its_row_and_next_run_follow(self):
+        menu = Menu(self)
         lines = menu.screen()
         self.assertIn("fix-api", highlighted(lines))
         self.assertIn(full("opus"), highlighted(lines))
         defaults = menu.defaults()
-        lines = menu.press(b"c", title("config"))
+        lines = menu.press(MODELS, title("config"))
         self.assertEqual(lines[3].split(), ["orch", "builds", "reviews"])
         self.assertEqual(marks(model(lines, "opus")), "●■□")
         self.assertEqual(marks(model(lines, "astra")), "○■■")
@@ -297,9 +297,9 @@ class OneConfigScreen(unittest.TestCase):
         menu.saw("<picks fable astra>")
 
     def test_a_refusal_is_one_line_and_leaves_the_record_alone(self):
-        menu = Menu(self, down="claude", own="fix-api")
+        menu = Menu(self, down="claude")
         menu.screen()
-        menu.press(b"c", title("config"))
+        menu.press(MODELS, title("config"))
         menu.press(DOWN + RIGHT * 4 + SPACE,               # opus joins the reviewers
                    lambda lines: marks(model(lines, "opus")) == "●■■")
         # Claude is down in this child, so astra leaving executes leaves no runnable
@@ -316,14 +316,14 @@ class OneConfigScreen(unittest.TestCase):
         menu.press(ESC)
         menu.leave()
 
-    def test_a_seat_naming_a_removed_model_opens_c_on_the_models_left(self):
-        menu = Menu(self, own="fix-api")
+    def test_a_seat_naming_a_removed_model_opens_its_page_on_the_models_left(self):
+        menu = Menu(self)
         menu.screen()
         shipped = menu.config.read_text()
         cfg = tomllib.loads(shipped)
         del cfg["models"]["opus"]                         # removed while fix-api orchestrates on it
         menu.write_config(config.dump(cfg))
-        lines = menu.press(b"c", title("config"))
+        lines = menu.press(MODELS, title("config"))
         self.assertEqual(lines[3].split(), ["orch", "builds", "reviews"])
         self.assertEqual(marks(model(lines, "astra")), "○■■")   # its roles, off what is left
         self.assertEqual(marks(model(lines, "fable")), "○□□")

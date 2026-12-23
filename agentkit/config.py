@@ -320,7 +320,7 @@ def child_env():
 
 def owner_env():
     """`child_env` without the seat's name, for a stop the person at the menu's keys asks for --
-    the seat the menu is over (Ctrl-b m's popup is inside one) would make every other seat's
+    the seat a menu was started in would make every other seat's
     stop a seat's, refused (`check_stop_owner`, the guard for what a seat's own model types) --
     and for a project's features command (`menu.features_run`)."""
     env = child_env()
@@ -2381,12 +2381,9 @@ def _follow_readable_renames(name):
     return _lookup_session(name, lambda path: _session_file(path, record=False))[0]
 
 
-def current_session(*, allow_unreadable=False):
-    """The session this process runs in, by its current name, or None outside a seat.
-    With `allow_unreadable`, follow readable rename pointers up to a damaged record."""
+def current_session():
+    """The session this process runs in, by its current name, or None outside a seat."""
     name = os.environ.get(SESSION_ENV)
-    if name and allow_unreadable:
-        return _follow_readable_renames(name)
     return resolve_session(name) if name else None
 
 

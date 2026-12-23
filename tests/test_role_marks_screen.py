@@ -275,7 +275,7 @@ class RoleMarks(Sandbox):
         born = {"cfg": self.cfg, "providers": {}, "selected": {
             "orchestrator": "opus", "workers": ["opus"], "reviewers": ["astra"]}}
         white = b"rgb:ffff/ffff/ffff"       # an answer to the ak screen's last question
-        with patch.object(terminal, "_POPUP", False), patch.object(terminal, "_ANSWERED", True), \
+        with patch.object(terminal, "_ANSWERED", True), \
                 patch.object(terminal, "_ASKED_AT", 0.0), patch.object(terminal, "_NOTED", white), \
                 patch.object(terminal, "THEME", terminal.BLACK), patch.object(terminal, "LOOK", None), \
                 patch.object(terminal, "_BACKGROUND", ""), patch.object(terminal, "_keep"), \
