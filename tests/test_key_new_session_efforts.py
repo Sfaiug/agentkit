@@ -24,6 +24,9 @@ ROW_KEYS = "  ⏎ start   tab models   esc back"
 KEYS = "  ↑↓←→ move   ␣ mark   ⏎ start   esc back"
 ORCH_KEYS = "  ↑↓←→ move   ⏎ start   esc back"
 EFFORTS = {"effort": "low", "exec_effort": "high", "review_effort": "medium"}
+TICKED = """[defaults.role_choices]
+executor.opus = ["low", "high"]
+reviewer.opus = ["low"]"""
 
 
 def opus(screen):
@@ -77,6 +80,24 @@ class NewSessionEfforts(unittest.TestCase):
         self.menu.keys("Enter")
         self.assertEqual(self.started()["efforts"]["opus"], {**EFFORTS, "review_effort": "high"})
         self.assertEqual(self.config.read_bytes(), before)
+
+    def test_efforts_new_seats_tick_are_shown_and_one_stepped_is_the_new_seat_s(self):
+        config = akconfig.write(self.home, {"opus": EFFORTS}, extra=TICKED)
+        before = config.read_bytes()
+        self.menu.keys("Escape", "Escape")
+        self.menu.wait("esc leave")
+        self.menu.keys("n")         # opens on what new seats tick since
+        self.menu.wait(ROW_KEYS)
+        self.menu.type("fix-api")
+        self.menu.keys("Tab")
+        self.menu.wait(lambda screen: key_line(screen) == ORCH_KEYS and "low + high" in screen
+                       and opus(screen)[-1] == "low")
+        self.menu.keys(*["Right"] * 5, "Space")
+        self.menu.wait(lambda screen: opus(screen)[-1] == "medium")
+        self.menu.keys("Enter")
+        self.assertEqual(self.started()["role_choices"],
+                         {"executor": {"opus": ["low", "high"]}, "reviewer": {"opus": ["medium"]}})
+        self.assertEqual(config.read_bytes(), before)
 
     def test_the_orchestrator_effort_stepped_launches_the_seat_at_it(self):
         self.menu.keys("Right", "Space")
