@@ -8,6 +8,8 @@ taken out of it.
 A rule with `receivers` instead counts the lines of ak's own Python, as on disk, where an
 attribute on one of those spellings of its home's module, as written, names one of that module's
 recovery helpers (tests/every_file.py RECOVERY), each at the line the attribute ends on.
+A rule with `statements` matches its pattern in each statement of that Python, its lines joined,
+for knowledge named by two words that wrapping a call puts on two lines.
 A count above `max` fails with every path:line; a count below it passes and says which `max`
 to lower.  Any task may lower a `max` in the area it touches, and no task raises one.
 Existing maxima cannot exceed origin/main's; an unreadable target skips that comparison.
@@ -18,8 +20,10 @@ Offline: `git grep` over the tracked files of this checkout, and Python's parse 
 import ast
 import functools
 import importlib.util
+import io
 import re
 import subprocess
+import tokenize
 import unicodedata
 import unittest
 from pathlib import Path
@@ -272,8 +276,9 @@ RULES = [
      "pattern": r"run_repo_cleanup\(",
      "home": ("agentkit/worktrees.py",),
      "max": 0},
-    # The next three are asked elsewhere and written at home alone.  Each line naming one counts,
-    # whatever it does with it: a pattern of the ways to write one missed more at each review.
+    # The next three are asked elsewhere and written at home alone.  Each line naming one, or
+    # statement for the third, counts, whatever it does with it: a pattern of the ways to write
+    # one missed more at each review.
     # A checkout whose work could not be saved is marked, and stays while it is: unmarked
     # elsewhere, the only copy could go.  gc.py asks three times.
     {"name": "kept checkout",
@@ -292,7 +297,7 @@ RULES = [
     # makes sure the seat still has that wait.  handback.py asks whether it was told, notify.py
     # clears a wait, and deliver.py copies a mark of a run's own wait for its landing.
     {"name": "how a wait ended",
-     "flags": (),
+     "statements": True,
      "pattern": r"""\bwait\b.*\b(told|over)(["']|=)|\b(told|over)(["']|=).*\bwait\b|"""
                 r"seat_(write|put)\(.*\bwait\b",
      "home": ("agentkit/watch.py",),
@@ -376,16 +381,32 @@ HOMES = {helper: (module.replace(".", "/") + ".py",)
          for module, helpers in RECOVERY.items() for helper in helpers}
 
 
+def product_python():
+    """Each `(path, text)` of ak's own Python, as on disk."""
+    for path in (path for folder in PRODUCT for path in python_files(REPO / folder)):
+        # as tests/every_file.py's import check reads it, so what it refuses cannot reach here
+        yield str(path.relative_to(REPO)), importlib.util.decode_source(path.read_bytes())
+
+
+def statements(text):
+    """Each `(line, statement)` of Python's `text`: the line it starts on, and its lines as one."""
+    lines, start = text.split("\n"), None
+    for token in tokenize.generate_tokens(io.StringIO(text).readline):
+        if token.type == tokenize.NEWLINE:     # a line end inside a statement is an NL
+            yield start, " ".join(line.strip() for line in lines[start - 1:token.start[0]])
+            start = None
+        elif start is None and token.type not in (tokenize.NL, tokenize.COMMENT, tokenize.INDENT,
+                                                  tokenize.DEDENT):
+            start = token.start[0]
+
+
 def references(rules):
     """By rule name, each `path:line` outside a rule's home where one of its home's recovery
     helpers is reached through one of the rule's receivers: one scan serves every rule given."""
     found = {rule["name"]: set() for rule in rules}
     helpers = {helper: rule for helper, home in HOMES.items() for rule in rules
                if rule["home"] == home}
-    for path in (path for folder in PRODUCT for path in python_files(REPO / folder)):
-        where = str(path.relative_to(REPO))
-        # as tests/every_file.py's import check reads it, so what it refuses cannot reach here
-        text = importlib.util.decode_source(path.read_bytes())
+    for where, text in product_python():
         # A helper may be written in other letters NFKC turns into it; most files still name
         # none and need no parse.
         normal = unicodedata.normalize("NFKC", text)
@@ -416,6 +437,10 @@ def outside(rule):
     `receivers`."""
     if "receivers" in rule:
         return references([rule])[rule["name"]]
+    if "statements" in rule:
+        return [f"{where}:{line}:{statement}" for where, text in product_python()
+                if where not in rule["home"] for line, statement in statements(text)
+                if re.search(rule["pattern"], statement)]
     proc = subprocess.run(["git", "-C", str(REPO), "grep", "-n", "-I", "--no-color", "-E",
                            *rule["flags"], "-e", rule["pattern"], *SCOPE,
                            *(f":!{home}" for home in rule["home"])],

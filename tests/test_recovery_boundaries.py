@@ -5,6 +5,7 @@ temporary checkout."""
 
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -133,11 +134,13 @@ class Recovery(unittest.TestCase):
                                  edited])
 
     def finds(self, rule, lines, others):
-        """In a module outside its home, `rule` counts each of `lines` and none of `others`."""
+        """In a module outside its home, `rule` counts each of `lines`, a wrapped one as one, and
+        none of `others`."""
         with tempfile.TemporaryDirectory() as tmp, patch.object(boundaries, "REPO", Path(tmp)):
             write(Path(tmp), {"agentkit/acme.py": "\n".join((*lines, *others)), "skipped": ""})
             track(tmp, "skipped")
-            self.assertEqual([line.split(":", 2)[2] for line in counts()[rule]], [*lines])
+            self.assertEqual([line.split(":", 2)[2] for line in counts()[rule]],
+                             [re.sub(r"\n\s*", " ", line) for line in lines])
 
     def test_kept_checkout(self):
         self.finds("kept checkout", (
@@ -153,8 +156,10 @@ class Recovery(unittest.TestCase):
     def test_wait_completion(self):
         self.finds("how a wait ended", (
             "wait['told'] = now", 'seat["wait"].update(over=reason)', "ended = dict(wait, told=now)",
-            "watch.seat_write(name, wait=ended)", 'watch._seat_put(name, data, {"wait": ended})'), (
-            "watch.seat_write(name, usage_wait=wait_until)", "seen['told'] = now",
+            "watch.seat_write(name, wait=ended)", 'watch._seat_put(name, data, {"wait": ended})',
+            "watch.seat_write(name, stopped_at=None,\n                 wait=ended)",
+            "ended = dict(\n    wait,\n    told=now)"), (
+            "watch.seat_write(name, usage_wait=wait_until)", "wait = None", "seen['told'] = now",
             "with lock(name, wait=False): over = wait()"))
 
 
