@@ -24,7 +24,7 @@ from pathlib import Path
 
 from . import (beside_review, care_probe, change_rules, config, gitcall, hand_in, handback, history,
                prompts, record as run_record, round_tests, staffing, suite_times, task as taskfile,
-               transitions, turns, verification_checkout, worker)
+               transitions, turns, worker)
 
 
 BLOCKED_SAME = ("the same checks fail the same way after a fix round: "
@@ -1048,44 +1048,39 @@ def target_fails(lp, upstream, dw_log):
         return ""
     probe_log = lp.run_dir / "target-probe.log"
     heavy_probe = cmd in (getattr(lp, "once", None) or [])
-    # A suite's pieces may go to another machine, which clones its checkout's own commit.
-    split = gate.names_shard(cmd)
 
     def probe(sha, where):
-        with verification_checkout.opened(lp.wt, sha, upstream) if split else nullcontext(lp.wt) as wt:
-            if wt is None:
-                return None
-            lp.log(f"--- merge: `{cmd}` failed; probing it once on {where} ({sha[:12]})")
-            with gate.gate_turn(lp.run_dir, probe_log, lp.log, cmd, wt) if heavy_probe else nullcontext():
-                began = time.monotonic()    # from the turn, not the wait
-                while True:
-                    with probe_log.open("ab") as progress:
-                        progress.write(f"$ {cmd} (on {where} {sha})\n".encode())
-                        progress.flush()
-                        start = progress.tell()
-                        try:
-                            code, _, killed = gate.run_suite(
-                                cmd, lp.done_when_limit, silence=lp.turn_limit,
-                                activity=probe_log, output=progress, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, cwd=str(wt), run_dir=lp.run_dir,
-                                log=lp.log, **({} if split else {"first": prompts.at_commit(sha)}))
-                        except gitcall.Stopped:
-                            raise
-                        except config.Error as exc:
-                            lp.log(f"--- merge: no probe, the fixer runs: {exc}")
-                            return None
-                    # busy is no answer: the turn goes back until the suite runs
-                    if (not heavy_probe or code != gate.SUITE_BUSY or killed
-                            or time.monotonic() - began > lp.done_when_limit):
-                        break
-                    began += gate.busy_turn(lp.run_dir, probe_log, lp.log)
-            turns.memory_cap_note(lp.run_dir, lp.log)
-            # as after a gate: a command that exited may still have left processes behind
-            worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log)
-            with probe_log.open("rb") as said:
-                said.seek(start)
-                output = said.read().decode(errors="replace")
-            return code, output, killed
+        lp.log(f"--- merge: `{cmd}` failed; probing it once on {where} ({sha[:12]})")
+        with gate.gate_turn(lp.run_dir, probe_log, lp.log, cmd, lp.wt, commit=sha) if heavy_probe else nullcontext():
+            began = time.monotonic()    # from the turn, not the wait
+            while True:
+                with probe_log.open("ab") as progress:
+                    progress.write(f"$ {cmd} (on {where} {sha})\n".encode())
+                    progress.flush()
+                    start = progress.tell()
+                    try:
+                        code, _, killed = gate.run_suite(
+                            cmd, lp.done_when_limit, silence=lp.turn_limit,
+                            activity=probe_log, output=progress, stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL, cwd=str(lp.wt), run_dir=lp.run_dir,
+                            log=lp.log, commit=sha)
+                    except gitcall.Stopped:
+                        raise
+                    except config.Error as exc:
+                        lp.log(f"--- merge: no probe, the fixer runs: {exc}")
+                        return None
+                # busy is no answer: the turn goes back until the suite runs
+                if (not heavy_probe or code != gate.SUITE_BUSY or killed
+                        or time.monotonic() - began > lp.done_when_limit):
+                    break
+                began += gate.busy_turn(lp.run_dir, probe_log, lp.log)
+        turns.memory_cap_note(lp.run_dir, lp.log)
+        # as after a gate: a command that exited may still have left processes behind
+        worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log)
+        with probe_log.open("rb") as said:
+            said.seek(start)
+            output = said.read().decode(errors="replace")
+        return code, output, killed
 
     result = probe(tip, upstream)
     if result is None:

@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -695,12 +696,27 @@ class SuitePieces(unittest.TestCase):
         self.assertEqual(calls, {"1/2": 1, "2/2": 2})
         self.assertIn("--- AK_SHARD=2/2 ---", (directory / "target-probe.log").read_text())
         away = helper.Away("box1", "k", "r", "img", 1, 1, 256, 1, "", "main", "")
-        with patch.object(helper, "start", return_value=(away, None)), \
+        tip, head = gitcall.git(wt, "rev-parse", "origin/main"), gitcall.git(wt, "rev-parse", "HEAD")
+        with patch.object(helper, "start", return_value=(away, None)) as start, \
                 patch.object(helper, "finish"), \
                 patch.object(helper, "piece", return_value=["sh", "-c", "exit 0"]) as piece, \
                 patch.object(gate, "_home_tests", return_value=False):
             self.assertEqual(roundloop.target_fails(lp, "origin/main", f"$ {command}\n[exit 1]\nFAIL"), "")
         self.assertTrue(piece.called)
+        self.assertEqual(start.call_args.kwargs.get("commit"), tip)
+        # A helper parcel for a probed commit bundles that commit without moving the checkout.
+        with tempfile.TemporaryFile() as parcel:
+            helper._parcel(wt, "main", [], {}, parcel, commit=tip)
+            parcel.seek(0)
+            with tarfile.open(fileobj=parcel) as tar:
+                self.assertEqual(tar.extractfile("heads").read().decode().split()[0], tip)
+                (bundle := folder / "probe.bundle").write_bytes(tar.extractfile("repo.bundle").read())
+        mirror = folder / "mirror"
+        gitcall.git(folder, "init", "--bare", "-q", str(mirror))
+        gitcall.git(mirror, "bundle", "unbundle", str(bundle))
+        self.assertEqual((gitcall.git_out(mirror, "cat-file", "-e", tip)[0],
+                          gitcall.git_out(mirror, "cat-file", "-e", head)[0] != 0,
+                          gitcall.git(wt, "rev-parse", "HEAD")), (0, True, head))
 
 
 if __name__ == "__main__":

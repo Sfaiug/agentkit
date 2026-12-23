@@ -12,10 +12,12 @@ failure code.
 """
 
 from collections import Counter, namedtuple
+from contextlib import nullcontext
 import fcntl
 import hashlib
 import io
 import os
+from pathlib import Path
 import re
 import secrets
 import shlex
@@ -81,19 +83,20 @@ def _call(argv):
     return words[4], words[5:]
 
 
-def _recipe(cwd, repo):
+def _recipe(cwd, repo, ref="HEAD"):
     """(image, {name in the parcel: (mode, bytes)}) the suite's pieces run in, or None: the
     repository has no recipe. The recipe, `image/Containerfile`, is the file `suite_image:` names,
-    else RECIPE; its build's context, under `context/`, each file it copies, as HEAD has them.
+    else RECIPE; its build's context, under `context/`, each file it copies, as `ref` has them.
     Tagged by their hash, so a changed recipe or copied file builds anew and the image it
-    replaces goes. ValueError: the recipe copies something other than files HEAD tracks, named
+    replaces goes. ValueError: the recipe copies something other than files `ref` tracks, named
     by plain path, which ak cannot send."""
-    path = gitcall.declared(cwd, "suite_image")
+    path = (gitcall.declared(cwd, "suite_image") if ref == "HEAD"
+            else gitcall.front_value(gitcall.agents_text(cwd, ref), "suite_image"))
     if not path:
-        if gitcall.git_out(cwd, "cat-file", "-e", f"HEAD:{RECIPE}")[0]:
+        if gitcall.git_out(cwd, "cat-file", "-e", f"{ref}:{RECIPE}")[0]:
             return None
         path = RECIPE
-    files = {"image/Containerfile": gitcall.tracked_file(cwd, path)}
+    files = {"image/Containerfile": gitcall.tracked_file(cwd, path, ref)}
     for line in re.sub(r"\\\n", " ", files["image/Containerfile"][1].decode()).splitlines():
         words = line.split()
         if not words or words[0].upper() not in ("COPY", "ADD"):
@@ -103,7 +106,7 @@ def _recipe(cwd, repo):
                 word.startswith(("-", "/", "[")) or set(word) & set("*?[$<") or
                 ".." in word.split("/") for word in sources):
             raise ValueError(f"`{line.strip()}` copies something other than tracked files")
-        files.update((f"context/{source}", gitcall.tracked_file(cwd, source)) for source in sources)
+        files.update((f"context/{source}", gitcall.tracked_file(cwd, source, ref)) for source in sources)
     digest = hashlib.sha256()
     for name in sorted(files):
         mode, data = files[name]
@@ -160,13 +163,14 @@ def _known(alias, repo):
     return None if reply.returncode else reply.stdout.split()
 
 
-def _parcel(cwd, default, known, files, parcel, turn=None):
+def _parcel(cwd, default, known, files, parcel, turn=None, commit=None):
     """Writes to the file `parcel` `files`, {name: (mode, bytes)}, the recipe's and those each
-    piece reads (`start`), the piece's script, `heads` (HEAD, then the origin branch the suite
-    compares against) and a bundle of their history the helper lacks: the whole history the first
-    time, which can outgrow memory; `turn(tar)` adds a turn's own."""
+    piece reads (`start`), the piece's script, `heads` (`commit` or HEAD, then the origin branch
+    the suite compares against) and a bundle of their history the helper lacks: the whole history
+    the first time, which can outgrow memory; `turn(tar)` adds a turn's own."""
     revs = ["HEAD", *([f"refs/remotes/origin/{default}"] if default else [])]
-    heads = subprocess.run(["git", "-C", str(cwd), "rev-parse", *revs], capture_output=True,
+    tips = [f"{commit}^{{commit}}" if commit else "HEAD", *revs[1:]]
+    heads = subprocess.run(["git", "-C", str(cwd), "rev-parse", *tips], capture_output=True,
                            text=True, check=True).stdout.split()
     have = [sha for sha in known
             if not gitcall.git_out(cwd, "cat-file", "-e", sha + "^{commit}")[0]]
@@ -179,15 +183,29 @@ def _parcel(cwd, default, known, files, parcel, turn=None):
             tar.addfile(info, io.BytesIO(data))
         if turn:
             turn(tar)
-        # `git bundle` refuses one with nothing in it: the helper has every commit already.
-        if not subprocess.run(["git", "-C", str(cwd), "bundle", "create", "-", *revs, "--not",
-                               *have], stdout=bundle, stderr=subprocess.DEVNULL).returncode:
-            bundle.seek(0)
-            tar.addfile(tar.gettarinfo(arcname="repo.bundle", fileobj=bundle), bundle)
+        # `git bundle` refuses bare commits and empty bundles: point a bare view at `commit` so
+        # `cwd` stays untouched, and skip the bundle when the helper already has every commit.
+        with tempfile.TemporaryDirectory() if commit else nullcontext(str(cwd)) as source:
+            if commit:
+                fmt, _, common = subprocess.run(
+                    ["git", "-C", str(cwd), "rev-parse", "--show-object-format", "--git-common-dir"],
+                    capture_output=True, check=True).stdout.removesuffix(b"\n").partition(b"\n")
+                subprocess.run(["git", "init", "--bare", "-q", "--template=",
+                                f"--object-format={fmt.decode()}", source], check=True)
+                objects = (Path(cwd) / os.fsdecode(common) / "objects").resolve()
+                (Path(source) / "objects/info/alternates").write_bytes(
+                    b'"' + b"".join(b"\\%03o" % b for b in os.fsencode(objects)) + b'"\n')
+                (Path(source) / "HEAD").write_text(f"{heads[0]}\n")
+                if default:
+                    subprocess.run(["git", "-C", source, "update-ref", revs[1], heads[1]], check=True)
+            if not subprocess.run(["git", "-C", source, "bundle", "create", "-", *revs, "--not",
+                                   *have], stdout=bundle, stderr=subprocess.DEVNULL).returncode:
+                bundle.seek(0)
+                tar.addfile(tar.gettarinfo(arcname="repo.bundle", fileobj=bundle), bundle)
 
 
 def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, files=None,
-          prepared=None, useful=None, trees=None):
+          prepared=None, useful=None, trees=None, commit=None):
     """(the suite sent to a helper that takes it, reason): an Away, or (None, why it runs here).
     `command` is what each of its pieces runs there (`piece`): one whose line is longer than one
     argument holds keeps the suite here; `files`, {variable: text}, go in the parcel, of any
@@ -209,15 +227,17 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
         aliases, caps = [], {}
     if not aliases:
         return None, "no suite helper set up"
+    if commit and gitcall.git_out(cwd, "cat-file", "-e", f"{commit}^{{commit}}")[0]:
+        return None, f"cannot read commit {commit}"
     repo = gitcall.repository_id(cwd)
     try:
-        image, recipe = _recipe(cwd, repo) or (None, None)
+        image, recipe = _recipe(cwd, repo, commit or "HEAD") or (None, None)
     except ValueError as exc:
         log(f"WARN the suite helper cannot build suite_image: {exc}; the suite runs here")
         return None, f"the suite helper cannot build suite_image: {exc}"
     if not image:
         return None, "no recipe for the suite helper"
-    code, branch = gitcall.git_out(cwd, "symbolic-ref", "-q", "--short", "HEAD")
+    code, branch = (1, "") if commit else gitcall.git_out(cwd, "symbolic-ref", "-q", "--short", "HEAD")
     named, default = gitcall.git_out(cwd, "rev-parse", "--abbrev-ref", "origin/HEAD")
     programs = {program for names in orch.agent_programs().values() for program in names
                 if config.harness_binary(program)}
@@ -276,7 +296,8 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
             try:
                 while known is not None:
                     with tempfile.TemporaryFile() as parcel:
-                        _parcel(cwd, away.default, known, {**recipe, **handed}, parcel, turn)
+                        _parcel(cwd, away.default, known, {**recipe, **handed}, parcel, turn,
+                                commit=commit)
                         parcel.seek(0)
                         # a new recipe's build fetches packages, a first suite sends the whole history
                         holds = ([piece_cpus, *([caps[alias]] if caps.get(alias) else [])] if turn

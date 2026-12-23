@@ -2367,7 +2367,7 @@ def _spare_hold(repo, log_path, command):
 
 
 @contextmanager
-def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None):
+def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, commit=None):
     """One host-wide heavy-suite turn, held for as long as the list runs.
 
     Only the heavy suite -- the `# once` line, the repository's `tests:` suite --
@@ -2428,7 +2428,8 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None):
             line, files = pinned(command, times)
             def ask(say):
                 _GATE_HELD.away, _GATE_HELD.here = helper.start(
-                    *cost, cwd, say, line, files=files, prepared=_GATE_HELD.prepared)
+                    *cost, cwd, say, line, files=files, prepared=_GATE_HELD.prepared,
+                    **({"commit": commit} if commit else {}))
                 return _GATE_HELD.away
             if not ask(log or (lambda line: None)):
                 def elsewhere():
@@ -3024,7 +3025,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
               confirmed=None, flaky=None, named=None, checked=None, asked=None,
               raw=None, absent=None, lacked=None, seen=None, missing=None, failures=None,
               replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
-              inventory_seconds=None, **kwargs):
+              inventory_seconds=None, commit=None, **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -3090,6 +3091,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         if raw is not None and (code != SUITE_BUSY or killed):
             raw.setdefault(share, []).append(None if killed else code)
 
+    if commit:
+        from . import prompts
+        prepare, remote_commit = {"first": prompts.at_commit(commit)}, {"commit": commit}
+    else:
+        prepare, remote_commit = {}, {}
     env = suite_env()
     if shard is not None:
         label, share = go_label(shard, only, chosen), shard if only is None else "1/1"
@@ -3109,7 +3115,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         code, text, killed = worker.boxed(
             ["bash", "-c", command], limit, cwd=str(cwd), activity=activity, output=output,
             env={**env, "AK_SHARD": share}, times=times, only=only, ran=ran, failed=failed,
-            absent=gone, flaky=flaky, used=used, on_timeout=stopped, **kwargs)
+            absent=gone, flaky=flaky, used=used, on_timeout=stopped, **prepare, **kwargs)
         observed(shard, code, killed)
         both = chosen is not None and not killed and code == 0 and [
             test for test in ran if test in failed]
@@ -3169,7 +3175,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                               output=output, env=env, times=times, abort=abort,
                               cpu=measured.cpu if measured else None,
                               quiet=measured.quiet if measured else None, failed=failed,
-                              flaky=flaky, used=used, **kwargs)
+                              flaky=flaky, used=used, **prepare, **kwargs)
         observed("", result[0], result[2])
         if confirmed is not None:
             confirmed["1/1"] = failed if result[0] > 0 else []
@@ -3181,7 +3187,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         if measured:
             measured.overflowed(path, planned)
         return result
-    with gate_turn(run_dir, activity, log, command, cwd):
+    with gate_turn(run_dir, activity, log, command, cwd, **remote_commit):
         hold = getattr(_GATE_HELD, "hold", None)
         away = getattr(_GATE_HELD, "away", None)
         path, cpu, mem = suite_cost(command, cwd, run_dir)
@@ -3328,7 +3334,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                        narrow=only is not None) as ended:
                         here = {} if there else {"cpu": measure.cpu, "quiet": measure.quiet,
                                                  "times": times, "only": only, "failed": tests,
-                                                 "ran": ran, "flaky": reported, "used": ended}
+                                                 "ran": ran, "flaky": reported, "used": ended,
+                                                 **prepare}
                         try:
                             code, _, killed = (worker.limited if there else worker.boxed)(
                                 helper.piece(there, shard, there_command)
@@ -3538,7 +3545,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
                 def start(said, answer):
                     joined = helper.start(cpu, mem, cwd, said.append, there_command,
-                                          files=there_files, prepared=prepared, useful=useful)[0]
+                                          files=there_files, prepared=prepared, useful=useful,
+                                          **remote_commit)[0]
                     with pieces_left.cond:
                         answer.append(joined)
                         pieces_left.cond.notify_all()
@@ -3598,7 +3606,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 said = []
                 if pieces_left.waiting:
                     joined[0] = helper.start(cpu, mem, cwd, said.append, there_command,
-                                             files=there_files, prepared=prepared)[0]
+                                             files=there_files, prepared=prepared,
+                                             **remote_commit)[0]
                 if joined[0]:
                     files.callback(helper.finish, joined[0])
                     for line in said if log else ():

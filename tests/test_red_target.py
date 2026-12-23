@@ -436,14 +436,16 @@ class RedTarget(unittest.TestCase):
         (owner / "check.py").write_text(
             'import os; os.utime("mod.py", (1700000000, 1700000000))\n'
             'import mod; assert mod.value == "main", mod.value\n')
-        run.git(owner, "add", ".")
-        run.git(owner, "commit", "-m", "main mod")
-        run.git(owner, "push", "origin", "main")
-        run.git(wt, "fetch", "origin")
-        run.git(wt, "rebase", "origin/main")
-        (wt / "mod.py").write_text('value = "work"\n')
-        run.git(wt, "add", ".")
-        run.git(wt, "commit", "-m", "work mod")
+        for repo, msg, extra in ((owner, "main mod", ("push", "origin", "main")),
+                                 (wt, "work mod", None)):
+            if extra is None:
+                run.git(wt, "fetch", "origin")
+                run.git(wt, "rebase", "origin/main")
+                (wt / "mod.py").write_text('value = "work"\n')
+            run.git(repo, "add", ".")
+            run.git(repo, "commit", "-m", msg)
+            if extra:
+                run.git(repo, *extra)
         cmd = "PYTHONPATH=. python3 check.py"
         lp, run_dir, _ = make_loop(self.root, wt, [cmd])
         with patch.dict(os.environ, {"PYTHONDONTWRITEBYTECODE": "", "PYTHONPYCACHEPREFIX": ""}):
@@ -451,6 +453,33 @@ class RedTarget(unittest.TestCase):
             self.assertFalse(ok)
             self.assertTrue(list((wt / "__pycache__").glob("mod.*.pyc")))
             self.assertEqual(roundloop.target_fails(lp, "origin/main", text), "")
+
+    def test_sharded_target_probe_keeps_tags_remote_submodules_and_installed_files(self):
+        _, owner, wt = make_repos(self.root)
+        lib, allow = self.root / "lib", ("-c", "protocol.file.allow=always", "submodule", "--quiet")
+        run.git(self.root, "init", "-qb", "main", str(lib))
+        (lib / "a.txt").write_text("a\n")
+        run.git(lib, "add", ".")
+        run.git(lib, "-c", "user.name=f", "-c", "user.email=f@example.invalid", "commit", "-qm", "lib")
+        run.git(owner, *allow, "add", str(lib), "lib")
+        (owner / ".gitignore").write_text("deps/\n")
+        (owner / "check.sh").write_text(
+            "set -e\ngit describe --tags >/dev/null && git remote get-url origin >/dev/null\n"
+            "grep -qx a lib/a.txt && grep -qx installed deps/lib.txt && test ! -f breakage\n")
+        for args in (("add", "."), ("commit", "-m", "suite"), ("tag", "v1.0"),
+                     ("push", "origin", "main", "v1.0")):
+            run.git(owner, *args)
+        for args in (("fetch", "--tags", "origin"), ("rebase", "origin/main"), (*allow, "update", "--init")):
+            run.git(wt, *args)
+        (wt / "deps").mkdir()
+        (wt / "deps/lib.txt").write_text("installed\n")
+        (wt / "breakage").write_text("branch red\n")
+        run.git(wt, "add", ".")
+        run.git(wt, "commit", "-m", "break it")
+        head, cmd = run.git(wt, "rev-parse", "HEAD"), 'bash check.sh "$AK_SHARD"'
+        lp, _, _ = make_loop(self.root, wt, [f"{cmd}  # once"])
+        self.assertEqual(roundloop.target_fails(lp, "origin/main", f"$ {cmd}\n[exit 1]\n"), "")
+        self.assert_on_branch_head_and_clean(wt, head)
 
 
 if __name__ == "__main__":
