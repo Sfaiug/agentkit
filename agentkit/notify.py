@@ -1971,17 +1971,8 @@ def _page_id(key):
     return hashlib.sha256(json.dumps(["page", key, sink() is not None]).encode()).hexdigest()
 
 
-def _history(card):
-    """Did that episode begin before the agentkit running now was installed?
-
-    Then it is history: an upgrade finds every word already standing, and none of them is
-    news, whether the tick that reads it is the first to or had opened it and not sent yet.
-    """
-    return card.get("began", card.get("since", 0)) < installed_at()
-
-
 def _went_at(name):
-    """When a seat nobody is in went, at the latest, or inf where nothing says.
+    """When a seat nobody is in went, at the latest, or None where nothing says.
 
     Its record's `exited_since` is when the first tick saw its pane dead, and it stays when
     tmux loses the pane as well.  Without one there is only the last time it was seen alive,
@@ -1994,7 +1985,7 @@ def _went_at(name):
         stamp = record.get(key)
         if isinstance(stamp, (int, float)) and not isinstance(stamp, bool):
             return stamp + late
-    return math.inf
+    return None
 
 
 def _done_events(session):
@@ -2062,9 +2053,8 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     for as long and, for a question, been out of it a minute or `READING` without a key, which
     stays `Needs you` for as long as the seat does.
 
-    Never for an episode that is history, nor for a seat the owner closed himself -- `x`,
-    `ak orch stop` or a pause script: its row says so and its number reopens it, and nobody
-    in it is asking him anything.
+    Never for a seat the owner closed himself -- `x`, `ak orch stop` or a pause script: its row
+    says so and its number reopens it, and nobody in it is asking him anything.
     """
     declared = last(session, include_seen=True) or {}
     # A newer notice carries the answer to the one it replaced (`shaped`).
@@ -2084,17 +2074,13 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
         # read now came after it -- a dialog, or the seat waiting again -- and is an episode
         # of its own, though no tick saw the seat work in between.  Its minute counts from
         # now, no earlier than its current question: an older callback can still be
-        # publishing. It began after the answer, which an upgrade since makes history, and
-        # after a newer `ak notify` asking again, which is never history; a watcher's notice
-        # is dated by the word.
-        card = {"word": "needs you", "since": max(
-                    now, declared.get("time", 0) if asked else 0), "began": max(
-                    answered_at if answered_after else now, 0 if declared.get("source") else declared.get("time", 0)),
+        # publishing.
+        card = {"word": "needs you", "since": max(now, declared.get("time", 0) if asked else 0),
                 "episode": secrets.token_hex(16), "sent": False, **carried}
     elif _replaced(session, card, answer, pending_sole=poll and wait > 0):
         # The old forms, sole question or queue were answered and others drawn between two looks:
         # an episode of its own from this look on, held below as any other is.
-        card = {"word": "needs you", "since": now, "began": now,
+        card = {"word": "needs you", "since": now,
                 "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
     elif card.get("sent"):
         return 0
@@ -2120,7 +2106,7 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     if present or now - card.get("left", 0) < CARD_WAIT or quiet < wait:
         return 0
     from . import watch
-    if _history(card) or watch.seat_closed_by_owner(session):
+    if watch.seat_closed_by_owner(session):
         return 0
     displayed = card.get("displayed") or {}
     hold = wait > 0 and (answer.get("unconfirmed")
@@ -2132,14 +2118,14 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
 def done_transition(session, card, answer, now, completion):
     """One completion when the state function says done.
 
-    Never for an episode that is history, a seat the owner closed himself, or work already
+    Never for a seat the owner closed himself, or work already
     carded -- which latches this episode as sent, so the outbox is read once.  A done that
     covers none of the seat's verified work (`completion`: its plan holds only
     what runs delivered, or the seat has no creation stamp) cards nothing: its first pass ends
     the owner's intent.
     """
     from . import watch
-    if card.get("sent") or _history(card) or watch.seat_closed_by_owner(session):
+    if card.get("sent") or watch.seat_closed_by_owner(session):
         return 0
     if not completion and card.get("closed") == "Done":
         return 0        # read already: its first pass is on record
@@ -2159,13 +2145,11 @@ def done_transition(session, card, answer, now, completion):
 
 
 def transition(session, answer=None, now=None, dry_run=False, log=print, seat=None,
-               began=None, wait=CARD_WAIT):
+               wait=CARD_WAIT):
     """The command and tick share a session lock, the decision and the episode file.
 
-    `began` is an explicit command's own moment: the episode it lands in, unless its card
-    already went out, begins there, so `ak notify` is never history.  `wait` is how long the
-    word and the owner's last key hold its card: a notice is asked on purpose and waits for
-    neither.
+    `wait` is how long the word and the owner's last key hold its card: a notice is asked on
+    purpose and waits for neither.
     """
     if os.environ.get("AK_RUN_ROLE") == "worker" or dry_run:
         return 0
@@ -2192,20 +2176,16 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
             # question's clock before shaped advances the hold.
             if answer is not None and answer["word"] == current["word"]:
                 current["since"] = answer.get("since")
-            elif answer is not None:
-                began = None
             poll, answer = answer is None, current
+            gone = seat is not None and any(seat.get(key) for key in orch.CLOSED)
             since = answer.get("since")
             since = since if isinstance(since, (int, float)) and math.isfinite(since) else at
             word = answer["word"]
-            # An older command's clock cannot make input before the current question its
-            # answer, or make that question history across an install.
+            # An older command's clock cannot make input before the current question its answer.
             asked = (declared.get("time") if watch.owner_question(declared)
                      and not resolved(declared) else None)
             if word == "needs you" and isinstance(asked, (int, float)) and math.isfinite(asked):
                 since = max(since, asked)
-                if began is not None:
-                    began = max(began, asked)
             # a done covers the seat's verified work now
             completion = _completion(name) if word == "done" else None
             # A needs you whose question still stands keeps its episode through a turn a run's
@@ -2217,19 +2197,24 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
                     and word not in ("needs you", "done")
                     and not watch.seat_closed_by_owner(name)):
                 kept = _queue_notice_open(name, card)
-            if card.get("word") != word and not kept or (
+            opened = card.get("word") != word and not kept or (
                     word == "done" and completion and card.get("completed") and card.get("sent")
-                    and card.get("completed") != completion):
-                card = {"word": word, "since": since, "began": since,
-                        "episode": secrets.token_hex(16), "sent": False,
-                        **_carry_card(name, card)}
-                if seat is not None and any(seat.get(key) for key in orch.CLOSED):
-                    # a seat nobody is in began its word when it went, whichever tick reads it
-                    card["began"] = min(since, _went_at(name))
+                    and card.get("completed") != completion)
+            if opened:
+                card = {"word": word, "since": since, "episode": secrets.token_hex(16),
+                        "sent": False, **_carry_card(name, card)}
+            # An unsent card holding `began` was opened by a version that did not judge it.
+            if opened or "began" in card and not card.get("sent"):
+                card.pop("began", None)
+                installed = installed_at()
+                card["old"] = (word == "done" and card["since"] < installed
+                               or gone and (_went_at(name) or card["since"]) < installed)
                 _card_write(name, card)
-            if began is not None and not card.get("sent") and card.get("began") != began:
-                card["began"] = began
-                _card_write(name, card)
+            # What an install finds over is no news to a tick: on 22 Sep 2026 one sent nine cards
+            # in seven seconds, for seats closed days before and a done already sent.  What a seat
+            # still open needs is, and so is a card held back when an install lands.
+            if card.get("old") and seat is not None and (gone or word == "done"):
+                return 0
             if word == "needs you":
                 return needs_transition(name, card, answer, at, seat, wait, poll=poll)
             if word == "done":
@@ -2382,10 +2367,7 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, wai
             if not (isinstance(since, (int, float)) and math.isfinite(since)
                     and since <= stamp):
                 answer["since"] = stamp
-        # `ak notify` itself begins its episode at the command, however long the word it
-        # lands on has stood; a watcher's own notice is dated by the word.
-        return transition(name, answer=answer, now=stamp, wait=0,
-                          began=stamp if event_id is None else None)
+        return transition(name, answer=answer, now=stamp, wait=0)
     except _PublishAborted:
         return 0
     except _BeforePublishError as exc:
