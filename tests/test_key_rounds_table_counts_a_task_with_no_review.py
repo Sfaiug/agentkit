@@ -41,7 +41,9 @@ class RoundsTableCountsATaskWithNoReview(unittest.TestCase):
         term = opened(self, home, "Review rounds", size=(119, 40))
         shown = term.wait(drawn(table, HEADING))
         self.assertIn(f"  {TASK_NOTE}", [line.rstrip() for line in shown.splitlines()])
-        term.keys(*["Left"] * 3)
+        for value in ("◂ 2 ▸", "◂ 1 ▸", "off ▸"):    # a save that waits drops keys typed meanwhile
+            term.keys("Left")
+            term.wait(value)
         shown = term.wait(lambda screen: "› Review rounds" in screen and "off" in screen
                           and drawn(table, HEADING)(screen))
         self.assertIn(f"  {TASK_NOTE}", [line.rstrip() for line in shown.splitlines()])
