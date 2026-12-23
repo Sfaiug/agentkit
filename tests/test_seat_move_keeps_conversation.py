@@ -20,6 +20,7 @@ from agentkit.harness import claude
 SEAT = "acme-fix"
 OWN = "0f5d6e2a-6a43-4c3e-9b0e-3a1f6c2d9e10"      # the conversation the seat's launch handed out
 NOW = 20000
+OPENED = orch.opened      # what each harness's own store says
 
 
 def capture(name):
@@ -267,6 +268,23 @@ class SeatMove(Sandbox):
         self.assertEqual(self.record()["orchestrator"], "astra")
         self.assertIn("## Its conversation on opus", self.handover())
         self.assertIsNone(watch.seat_read(SEAT).get("midturn"))        # nothing typed
+
+    def test_a_seat_whose_model_left_the_list_opens_on_new_seats_main_with_its_past(self):
+        self.spoken()
+        self.seat["exited"] = self.ended = True
+        self.cfg["defaults"]["orchestrator"] = "fable"
+        config.remove_model(self.cfg, "opus")
+        with (patch.object(orch, "opened", new=OPENED),
+              patch.object(orch.usage, "collect", return_value={})):
+            for main, opens in (("fable", ["acme-tui", "fable", OWN]),
+                                ("astra", ["acme-tui", "astra"])):
+                with self.subTest(main=main):
+                    config.update_session(SEAT, orchestrator="opus")
+                    self.cfg["defaults"]["orchestrator"] = main
+                    orch.resume(self.cfg, SEAT, hand_over=False)
+                    self.assertEqual(self.respawned[-1][-len(opens):], opens)
+                    self.assertEqual(self.record()["orchestrator"], main)
+        self.assertIn("**user:** Fix the api", self.handover())      # astra's cannot resume it
 
     def test_a_conversation_cleared_before_left_kept_logins_is_read_after_a_provider_move(self):
         config.update_session(SEAT, account="work",      # as /clear kept it, with no login

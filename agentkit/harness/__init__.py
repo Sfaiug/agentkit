@@ -618,6 +618,11 @@ def end_conversation(harness, path, ends):
 
 
 @functools.cache
+def storing():
+    """Each harness that can say whether its store holds a conversation (`Harness.opened`)."""
+    return [module.__name__.rpartition(".")[2] for module in _plugins("opened")]
+
+
 def _plugins(hook):
     """Every plugin module beside this file that answers `hook`.  Found in this package, not
     the adapter directories, so `ak gc`'s planning, which reads only what it plans for, can ask."""

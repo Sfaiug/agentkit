@@ -60,7 +60,7 @@ from pathlib import Path
 
 from . import aside_editor, command_help, config, gitcall, guard, history, host, live_sync, look, open_runs, owner, plan, retention, role_choices, staffing, suite_times, terminal, transitions, update, usage, versions, warm
 from . import record as run_record
-from .harness import LAUNCH_KEYS, LAUNCHER, claims, entries, input_receipt, load as harness_plugin, unread
+from .harness import LAUNCH_KEYS, LAUNCHER, claims, entries, input_receipt, load as harness_plugin, storing, unread
 from .popup_swap import tmux_literal, tmux_word
 from .warm import POPUP_REATTACH_ENV, POPUP_SWAP_ENV
 
@@ -2716,6 +2716,14 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
     if not selection:
         raise config.Error(f"{config.session_path(name)} does not say which model held {name!r}")
     orchestrator = model or selection["orchestrator"]
+    if orchestrator not in cfg["models"]:
+        # Its main left the list, as the owner wants Fable to (23 Dec 2026: "I don't want to use
+        # Fabel anymore"): it opens on new sessions' main, with its past, as any move there does.
+        orchestrator = cfg["defaults"]["orchestrator"]
+        if not dry_run:
+            if note := switch_orchestrator(cfg, name, orchestrator):
+                raise config.Error(note)
+            return 0 if hand_over else "resumed"
     harness = config.model(cfg, orchestrator)["harness"]
     recorded = seat_conversation(record, harness)
     provider = config.model(cfg, orchestrator)["provider"]
@@ -2911,6 +2919,18 @@ def seat_conversation(record, harness=None):
     """The conversation that seat's harness says it owns, and never a guess at one."""
     plugin = harness_plugin(harness) if harness else seat_plugin(record)
     return plugin.conversation(record, record.get("cwd"))
+
+
+def holder(name, record):
+    """The harness whose store holds that seat's conversation, each asked for its own, for a
+    seat whose model left the config and names none; None where no store does."""
+    with for_seat(name):
+        for harness in storing():
+            with suppress(OSError, ValueError):     # another harness's store does not decide it
+                held = seat_conversation(record, harness)
+                if held and opened(harness, Path(record.get("cwd") or ""), held,
+                                   record.get("account")):
+                    return harness
 
 
 def _removed_login_move(cfg, record, selection, session, provider, harness, account, recorded, still):
@@ -5790,9 +5810,10 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     try:
         old_harness = config.model(cfg, old_model)["harness"]
     except config.Error:
-        old_harness = None    # its model is gone: its record names no harness or transcript
+        old_harness = holder(name, record)    # its model is gone
     owned = seat_conversation(record, old_harness) if old_harness else None
-    kept = owned if old_harness == new_harness and resumable(record, cfg=cfg) else None
+    kept = owned if old_harness == new_harness and harness_plugin(old_harness).resumable(
+        record, record.get("cwd"), owned) else None
     # The owner, 8 Dec 2026, approved for a seat that continued on another provider's model: "on
     # the way back the main resumes its own original conversation" and "gets only what happened
     # on the fallback".  It stays in `left`, read once (`notify.conversations_of`).  The login is
