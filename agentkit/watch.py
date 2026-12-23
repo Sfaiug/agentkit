@@ -4223,8 +4223,8 @@ def _news_owed(name, mine, read=True, marks=None):
                 and not handback.ending_rides(state)):
             return "idle", f"waiting to deliver run {run_dir.name} result"
     from . import job as jobs
-    if job_id := look.once("pending job handbacks", jobs.pending_handbacks).get(name):
-        return "idle", f"waiting to deliver job {job_id} result"
+    if job_ids := look.once("pending job handbacks", jobs.pending_handbacks).get(name):
+        return "idle", f"waiting to deliver job {job_ids[0]} result"
     return None, None
 
 

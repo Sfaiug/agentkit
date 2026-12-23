@@ -12,7 +12,7 @@ import os
 import sys
 import threading
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 
@@ -740,7 +740,7 @@ def _marked(job_dir, job, **marks):
 
 
 def pending_handbacks():
-    """The first job result waiting for each seat, in the tick's delivery order."""
+    """The jobs whose result waits for each seat, in the tick's delivery order."""
     pending = {}
     try:
         directories = job_dirs()
@@ -753,10 +753,30 @@ def pending_handbacks():
         seat = job.get("seat")
         if isinstance(seat, str) and seat:
             try:
-                pending.setdefault(config.resolve_session(seat), directory.name)
+                pending.setdefault(config.resolve_session(seat), []).append(directory.name)
             except config.Error:
                 continue
     return pending
+
+
+def riding(session):
+    """(when it ended, its line) of each job a prompt starting a turn in `session` tells it of, as
+    `handback.riding` does a run: left to a quiet prompt they pile up, a turn each.  Not one
+    already in the composer or queued, nor one being handed back now."""
+    told = []
+    for name in pending_handbacks().get(session, ()):
+        job_dir = config.JOBS / name
+        # one that cannot be read or marked is left to the tick
+        with (suppress(config.Error, OSError, ValueError, KeyError, TypeError),
+              handback.delivery_lock(job_dir, wait=False) as held):
+            job = held and read_job(job_dir) or {}
+            line, ended = job.get("handback_pending"), job.get("finished_at")
+            if line and not job.get("handback_typed") and not waits_live(job):
+                line = seat_line(job_dir, line)
+                if mark_job_delivery(job_dir, job, **LINE_SAID,
+                                     card_sent={"kind": "handback", "at": ended}):
+                    told.append((ended or 0, line))
+    return told
 
 
 def deliver_job_handbacks(log):

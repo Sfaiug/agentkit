@@ -1890,9 +1890,10 @@ def riding(session, records=None):
     to this seat goes with it too.  One whose lock is held is being typed this moment,
     perhaps as this very prompt, and one whose line waits in the composer for its Enter is the
     typed path's: both are left to it.  The prompt never waits: a held lock is passed over,
-    and its checkout goes with the sweep, never here.
+    and its checkout goes with the sweep, never here.  A job's line goes with them.
     """
-    lines = []
+    from . import job as jobs  # here, not at the top: it reaches run
+    lines = jobs.riding(session)
     # with no census, each record read in its own try: a malformed run is skipped, not all
     for run_dir, state in (records if records is not None
                            else ((run_dir, None) for run_dir in run_record.run_dirs())):
