@@ -904,19 +904,23 @@ def offered(cfg):
             if cfg["models"][name]["harness"] == harness]
 
 
-def marked_models(cfg, *, continued=True):
-    """Names marked for a role in defaults or a seat, including fallback marks when requested."""
+def marked_models(cfg, *, continued=True, records=None):
+    """Names marked for a role in defaults or a seat, including fallback marks when requested;
+    of the seats, those of `records` alone where given."""
     marked = set()
     available = (set(offered(cfg))
                  if isinstance(cfg.get("models"), dict) and isinstance(cfg.get("providers"), dict)
                  else None)
-    for record in (cfg.get("defaults") or {}, *session_records().values()):
+    records = session_records() if records is None else records
+    for seat, record in ((False, cfg.get("defaults") or {}),
+                         *((True, record) for record in records.values())):
         if not isinstance(record, dict):
             continue
         names = role_choices.names(record, "orchestrator", available)
         groups = [record.get("workers"), record.get("reviewers")]
         if continued:
-            names.extend((record.get("orchestrator"), record.get("back_to")))
+            if seat:
+                names.extend((record.get("orchestrator"), record.get("back_to")))
             later = record.get("continue_with")
             if isinstance(later, dict):
                 groups.extend(later.get(role) for role in _DEFAULTS_ORDER)
