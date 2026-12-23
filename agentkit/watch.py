@@ -736,7 +736,7 @@ def marked_line(name):
 
 
 def _cut_line(cfg, name):
-    harness = seat_model(cfg, name)[0]
+    harness = orch.seat_harness(config.session_records().get(name) or {}, cfg)
     if not harness:
         return None
     looked = seat_read(name)

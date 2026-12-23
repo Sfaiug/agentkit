@@ -1009,6 +1009,12 @@ def _removed_models(cfg):
             **(held if isinstance(held, dict) else {})}
 
 
+def removed_harness(cfg, name):
+    """The harness a model taken off the list ran on, as `cfg` remembers it, else None."""
+    was = _removed_models(cfg).get(name) if isinstance(name, str) else None
+    return was[1] if isinstance(was, list) and len(was) == 3 else None
+
+
 def remembered_providers(cfg, harness, model):
     """Configured logins that ran `(harness, model)` before it was removed, in order."""
     wanted = [harness, model_id({"model": model}) or ""]

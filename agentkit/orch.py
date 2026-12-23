@@ -2702,17 +2702,28 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
         return attach(name, log=log, wait=wait, session=session)
     if not session and not record:
         raise config.Error(f"no session {name!r} to resume and no record of one")
+    selection = config.load_session(cfg, name, required=False)
+    if not selection:
+        raise config.Error(f"{config.session_path(name)} does not say which model held {name!r}")
+    orchestrator, moves = model or selection["orchestrator"], False
+    if orchestrator not in cfg["models"]:
+        # Its model left the list (the owner, 23 Dec 2026: "I don't want to use Fabel anymore"):
+        # it goes on, with its past, on the main it stood in for, else on the one new seats take.
+        main = selection.get("back_to")
+        orchestrator = main if main in cfg["models"] else cfg["defaults"]["orchestrator"]
+        home, moves = True, config.model(cfg, orchestrator)["harness"] != seat_harness(record, cfg)
     if hand_over and not (detached or dry_run):
-        reopen(cfg, name, log=log, account=account, model=model, still=still)
+        if not moves:
+            reopen(cfg, name, log=log, account=account, model=model, still=still)
+        elif note := switch_orchestrator(cfg, name, orchestrator):
+            raise config.Error(note)
         config.update_session(name, seen=int(time.time()))
         give()
         # the seat it just put a harness in: live now, whatever its row said before
         return attach(name, log=log, wait=wait,
                       session={**(session or {"name": name}), "exited": False})
-    selection = config.load_session(cfg, name, required=False)
-    if not selection:
-        raise config.Error(f"{config.session_path(name)} does not say which model held {name!r}")
-    orchestrator = model or selection["orchestrator"]
+    if moves:       # its owner's to make: a tick's reopen holds the state lock a move takes
+        raise config.Error(f"{name}: its model left the list, and opening it moves it to {orchestrator}")
     harness = config.model(cfg, orchestrator)["harness"]
     recorded = seat_conversation(record, harness)
     provider = config.model(cfg, orchestrator)["provider"]
@@ -2860,10 +2871,13 @@ def opened(harness, cwd, conversation, account=None):
 
 
 def seat_harness(record, cfg=None):
+    """The harness that seat's conversation is on: its model's, on the list or off it since."""
     try:
         return config.model(loaded() if cfg is None else cfg,
                             record.get("orchestrator"))["harness"]
     except config.Error as exc:
+        if was := config.removed_harness(loaded() if cfg is None else cfg, record.get("orchestrator")):
+            return was
         # its model left the config: its conversations are still on disk, but no harness ak
         # knows reads them, so inside `strictly` they are unread, never empty
         unread(ValueError(str(exc)))
@@ -5802,10 +5816,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         if note is not None:
             return note
     new_harness = config.model(cfg, model)["harness"]
-    try:
-        old_harness = config.model(cfg, old_model)["harness"]
-    except config.Error:
-        old_harness = None    # its model is gone: its record names no harness or transcript
+    old_harness = seat_harness(record, cfg)
     owned = seat_conversation(record, old_harness) if old_harness else None
     kept = owned if old_harness == new_harness and resumable(record, cfg=cfg) else None
     # The owner, 8 Dec 2026, approved for a seat that continued on another provider's model: "on

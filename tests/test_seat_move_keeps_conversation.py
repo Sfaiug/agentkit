@@ -285,6 +285,28 @@ class SeatMove(Sandbox):
         self.assertIn("## Its conversation on opus", self.handover())
         self.assertIsNone(watch.seat_read(SEAT).get("midturn"))        # nothing typed
 
+    def test_a_seat_whose_model_left_the_list_opens_on_new_seats_main_with_its_past(self):
+        self.seat["exited"] = self.ended = True
+        self.spoken()
+        for main, back in (("fable", None), ("astra", "fable"), ("astra", None)):
+            with self.subTest(main=main, back=back), patch.object(orch, "attach"), \
+                    patch.object(orch.usage, "collect", return_value={}):
+                config.update_session(SEAT, orchestrator="opus", back_to=back)
+                self.mid_turn()
+                config.save(self.cfg, {**self.cfg["defaults"], "orchestrator": main})
+                config.save(config.remove_model(config.load(), "opus"))
+                opens, moves = [back or main, OWN], (main, back) == ("astra", None)
+                if moves:       # its past goes to another harness as its owner opens it, by no tick
+                    opens = opens[:1]
+                    self.assertIn("opening it moves it to",
+                                  watch.revive(SEAT, "go on", print, prepare=str))
+                orch.resume(config.load(), SEAT)
+                self.assertEqual(self.respawned[-1][-1 - len(opens):], ["acme-tui", *opens])
+                self.assertEqual(self.record()["orchestrator"], opens[0])
+                if not moves:   # and is told to go on with the turn it died in
+                    self.assertEqual(watch.seat_read(SEAT)["midturn"]["line"], watch.MIDTURN_LINE)
+        self.assertIn("**user:** Fix the api", self.handover())
+
     def test_a_conversation_cleared_before_left_kept_logins_is_read_after_a_provider_move(self):
         config.update_session(SEAT, account="work",      # as /clear kept it, with no login
                               left=[{"harness": "claude", "conversation": "cleared"}])
