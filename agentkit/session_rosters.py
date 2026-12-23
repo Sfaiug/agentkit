@@ -9,7 +9,7 @@ marked builds and reviews via role_choices.marked).
 from collections import Counter
 from unicodedata import normalize
 
-from . import config, matrix, role_choices, terminal
+from . import config, role_choices, terminal
 
 
 def model_labels(cfg):
@@ -80,14 +80,9 @@ def _running_effort(cfg, record, model):
     return ""
 
 
-def sorted_efforts(levels):
-    """`levels` weakest first: the order they were ticked in means nothing."""
-    return tuple(sorted(levels, key=lambda w: (matrix.effort_rank(w), w)))
-
-
 def _format_role(labels, choices):
     parts = [f"{_model_label(labels, n)} {' + '.join(shown)}" if (shown := [
-        c for w in sorted_efforts(es) if (c := terminal.plain(w)) and (c != "none" or len(es) > 1)])
+        c for w in es if (c := terminal.plain(w)) and (c != "none" or len(es) > 1)])
         else _model_label(labels, n) for n, es in choices.items()]
     return ", ".join(parts) or "none"
 
@@ -160,7 +155,7 @@ def render(cfg, sessions, checked, *, labels=None, at=None, width=None):
             role_choices.marked(cfg, rec, "reviewer") if ok else None))
 
     sep, inner = (" · " if terminal.utf8() else "  "), max(1, room - 4)
-    canon = lambda ch: tuple(sorted((m, sorted_efforts(es)) for m, es in ch.items()))
+    canon = lambda ch: tuple(sorted((m, tuple(es)) for m, es in ch.items()))
     headings = _headings(groups, labels, inner)
     for gkey, members in groups.items():
         is_model, gnames, gtarget, otarget = gkey[0] == "model", [n for n, *_ in members], ("group", gkey), ("only", gkey)

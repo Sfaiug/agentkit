@@ -54,16 +54,17 @@ class ToggleEffortPure(unittest.TestCase):
                 self.assertEqual(marked(cfg, r1, role)["acme"], [start, "xhigh"])
                 other_level = "low" if start != "low" else "high"
                 r2 = toggle(cfg, r1, role, "acme", other_level, OFFERED)
-                self.assertEqual(marked(cfg, r2, role)["acme"], [start, "xhigh", other_level])
+                self.assertEqual(marked(cfg, r2, role)["acme"],
+                                 ["low", start if start != "low" else other_level, "xhigh"])
                 r3 = toggle(cfg, r2, role, "acme", start, OFFERED)
-                self.assertEqual(marked(cfg, r3, role)["acme"], ["xhigh", other_level])
+                self.assertEqual(marked(cfg, r3, role)["acme"], [other_level, "xhigh"])
                 r4 = toggle(cfg, r3, role, "acme", other_level, OFFERED)
                 self.assertEqual(marked(cfg, r4, role)["acme"], ["xhigh"])
                 r5 = toggle(cfg, r4, role, "acme", "xhigh", OFFERED)
                 self.assertEqual(r5, r4)
                 self.assertEqual(marked(cfg, r5, role)["acme"], ["xhigh"])
                 r6 = toggle(cfg, r5, role, "acme", start, OFFERED)
-                self.assertEqual(marked(cfg, r6, role)["acme"], ["xhigh", start])
+                self.assertEqual(marked(cfg, r6, role)["acme"], [start, "xhigh"])
                 self.assertEqual(base, snap)
                 self.assertIs(r6["efforts"], base["efforts"])
                 self.assertIs(r6["custom"], base["custom"])
@@ -106,9 +107,9 @@ class ToggleEffortPure(unittest.TestCase):
         narrowed = ("low", "medium", "high")
         rec = {"orchestrator": "acme", "workers": ["acme"],
                FIELD: {"executor": {"acme": ["high", "legacy"]}}}
-        # Adding an offered level preserves the unoffered held level in order.
+        # Adding an offered level preserves the unoffered held level.
         added = toggle(cfg, rec, "executor", "acme", "medium", narrowed)
-        self.assertEqual(marked(cfg, added, "executor")["acme"], ["high", "legacy", "medium"])
+        self.assertEqual(marked(cfg, added, "executor")["acme"], ["legacy", "medium", "high"])
         # Removing the offered level keeps the held unoffered level; last tick leaves it unchanged.
         only_held = toggle(cfg, rec, "executor", "acme", "high", narrowed)
         self.assertEqual(marked(cfg, only_held, "executor")["acme"], ["legacy"])

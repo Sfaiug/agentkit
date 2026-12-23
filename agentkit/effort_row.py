@@ -68,7 +68,7 @@ def cell(offered, chosen, fallback, room):
     """(text, cells): the closed cell of a model offering the efforts `offered`, in order, for a
     role marked at the efforts `chosen`, or at `fallback` where none are, its words `room` cells
     at most.  One effort is its word after its level (terminal.effort_cells); several are their
-    words in marked order, `high + xhigh`, and no level, as no one level is theirs; what does not
+    words as given, `high + xhigh`, and no level, as no one level is theirs; what does not
     fit is their count, `2 efforts`, and no level.  A word is drawn as the checklist's (_label).
     A click reads the same answer, so a press on a cell with no level is on its words."""
     words = chosen or [fallback]

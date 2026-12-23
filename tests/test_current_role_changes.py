@@ -55,7 +55,7 @@ class CurrentRoleChanges(Sandbox):
             self.assertEqual((bool(results[name]), results[name]), (False, current_roles.SessionChanges({})))
         rich = results["acme-04"]
         self.assertEqual((rich.roles, rich.switch_orchestrator, rich.preserve_reviewers),
-                         ({"executor": {"opus": ["xhigh", "high"], "astra": ["xhigh"],
+                         ({"executor": {"opus": ["high", "xhigh"], "astra": ["xhigh"],
                                         "spark": ["xhigh"], "neon": ["high"]}}, False, None))
         updated = {n: results[n].with_workers(self.cfg, rec) for n, rec in sessions.items()}
         self.assertEqual(sum(bool(self.diff(rec, self.original, draft, ("executor",)))
@@ -132,7 +132,8 @@ class CurrentRoleChanges(Sandbox):
                                          {"astra": ["xhigh"], "opus": ["xhigh", e]}) for e in ("", " "))):
                 res = self.diff(seat, orig_a, draft, (role,))
                 applied = config.own_efforts(self.cfg["models"], "acme-sp", res.with_workers(self.cfg, seat))
-                self.assertEqual((res.roles, role_choices.marked(self.cfg, applied, role)), ({role: want}, want))
+                self.assertEqual((res.roles, role_choices.marked(self.cfg, applied, role)),
+                                 ({role: want}, {name: sorted(levels) for name, levels in want.items()}))
                 self.assertFalse(self.diff(applied, orig_a, draft, (role,)))
 
     def test_orchestrator_switch_pool_expansion_and_exclusions(self):

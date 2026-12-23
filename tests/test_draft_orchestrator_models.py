@@ -184,8 +184,8 @@ class ToggleOrchestratorIntegration(Sandbox):
             self.cfg, toggle(self.cfg, base, "orchestrator", "astra", "high", OFFERED), "fable")
         draft = orchestrator(self.cfg, both, "fable")
         self.assertEqual(marked(self.cfg, both, "orchestrator"),
-                         {"astra": ["xhigh", "high"], "fable": ["xhigh"]})
-        self.assertEqual(marked(self.cfg, draft, "orchestrator"), {"astra": ["xhigh", "high"]})
+                         {"astra": ["high", "xhigh"], "fable": ["xhigh"]})
+        self.assertEqual(marked(self.cfg, draft, "orchestrator"), {"astra": ["high", "xhigh"]})
 
         pool = dict(both[FIELD]["orchestrator"])
         astra_eff = {"astra": {"effort": "high", "exec_effort": "xhigh", "review_effort": "xhigh"}}
