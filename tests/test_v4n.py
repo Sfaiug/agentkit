@@ -117,11 +117,12 @@ class LaunchAndCache(Sandbox):
                 patch.object(orch, "launch"), redirect_stdout(io.StringIO()):
             orch.create(self.cfg, "  My   Seat\t ", self.root, forced="astra", forced_workers="opus")
         self.assertTrue(config.session_path("my-seat").exists())
-        self.assertEqual(config.resolve_session("  My \t Seat  "), "my-seat")
+        self.assertEqual(config.typed_session("  My \t Seat  "), "my-seat")
         config.rename_session("my-seat", "renamed")
-        self.assertEqual(config.resolve_session(" My   Seat "), "renamed")
+        self.assertEqual(config.resolve_session(config.typed_session(" My   Seat ")), "renamed")
         config.save_session(self.cfg, "  legacy   name ", "astra", ["opus"])
-        self.assertEqual(config.resolve_session(" legacy \t name "), "legacy name")
+        for lookup in (config.typed_session, config.resolve_session):
+            self.assertEqual(lookup(" legacy \t name "), "legacy name")
         with patch.object(orch, "sessions", return_value=[{"name": "renamed"}]):
             self.assertIsNone(orch.find("my-seat"))  # the old alias still cannot start a new seat
         with patch.object(orch, "sessions", return_value=[{"name": "legacy name"}]):

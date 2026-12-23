@@ -4286,7 +4286,7 @@ def cmd_why(argv):
         return 0
     if len(argv) != 1:
         raise config.Error("usage: ak orch why NAME")
-    name = config.resolve_session(argv[0])
+    name = config.resolve_session(config.typed_session(argv[0]))
     session = next((s for s in listing() if s["name"] == name), None)
     if session is None:
         raise config.Error(f"no orchestrator session {argv[0]!r}; `ak orch list` shows them")
@@ -4612,7 +4612,7 @@ def cmd_rename(argv):
                                "not one; use ak orch rename <old> <new>")
         new = argv[0]
     elif len(argv) == 2:
-        old, new = config.resolve_session(argv[0]), argv[1]
+        old, new = config.resolve_session(config.typed_session(argv[0])), argv[1]
     else:
         raise config.Error("usage: ak orch rename [--auto] [OLD] NEW")
     if new.startswith("-"):
@@ -4634,7 +4634,7 @@ def cmd_project(argv):
                                "not one; use ak orch project <seat> <checkout>")
         checkout = argv[0]
     elif len(argv) == 2:
-        name, checkout = config.resolve_session(argv[0]), argv[1]
+        name, checkout = config.resolve_session(config.typed_session(argv[0])), argv[1]
     else:
         raise config.Error("usage: ak orch project [<seat>] <checkout>")
     stands = listed()
@@ -5768,6 +5768,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         return note
     name = config.resolve_session(name)    # a screen open across a rename has the old name
     record = dict(config.session_records().get(name) or {})
+    if not record:      # stopped elsewhere while the login was asked
+        return f"session: {name} has no saved models"
     old_model = record["orchestrator"]
     if old_model == model and effort is None:
         return ""
@@ -6216,7 +6218,7 @@ def main(argv):
     if argv[:1] == ["why"]:
         return cmd_why(argv[1:])
     if argv[:1] == ["stop"]:
-        return cmd_stop(argv[1:])
+        return cmd_stop([config.typed_session(name) for name in argv[1:]])
     if argv[:1] == ["ended"]:
         return cmd_ended(argv[1:])
     if argv[:1] == ["front"]:

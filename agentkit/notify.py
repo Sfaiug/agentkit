@@ -2591,7 +2591,7 @@ def main(argv):
             # for a caller that speaks for a seat it is not in: `ak watch` speaks for `inbox`
             if i + 1 >= len(argv):
                 raise config.Error("--session needs a session name")
-            session, i = argv[i + 1], i + 2
+            session, i = config.typed_session(argv[i + 1]), i + 2
         elif kind and arg == "--dry-run":
             dry_run, i = True, i + 1
         elif kind and arg == "--file":
