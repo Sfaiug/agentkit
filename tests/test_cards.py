@@ -313,6 +313,32 @@ class Cards(unittest.TestCase):
             sent.append(len(self.posts))
         self.assertEqual(sent, [0, 0, 0, 1, 1])
 
+    def test_a_card_the_version_before_held_back_is_judged_by_when_it_was_over(self):
+        # its card says when the episode `began` and nothing of whether it is old
+        now, cfg = time.time(), config.load()
+        landed, seats = now - 60, {"gone": now - 7200, "just-gone": now - 30, "open": None}
+        for name, went in seats.items():
+            config.save_session(cfg, name, "fable", ["opus"], {"exited_since": went} if went else {})
+            config.plan_path(name).write_text(OWED)
+            notify._card_write(name, {"word": "needs you", "since": now - 7200,
+                                      "began": now - 7200, "episode": f"ep-{name}", "sent": False})
+        notify._card_write("seat", {"word": "done", "since": now - 7200, "began": now - 7200,
+                                    "episode": "ep-seat", "sent": False})
+        # a later install changes no verdict
+        for at, installed in ((now, landed), (now + 180, now + 100)):
+            with patch.object(notify, "installed_at", return_value=installed):
+                for name, went in seats.items():
+                    seat = {"name": name, "exited": bool(went)}
+                    if went:
+                        notify.transition(name, now=at, seat=seat)
+                    else:
+                        self.transition(name, self.answer("needs you", now - 7200), now=at, seat=seat)
+                with patch.object(notify, "_completion", return_value={"created": 1, "outcomes": [["x"]]}):
+                    self.transition("seat", self.answer("done", now - 7200), now=at,
+                                    seat={"name": "seat"})
+        self.assertEqual([post["content"] for post in self.posts],
+                         ["🙋 Needs you · just-gone", "🙋 Needs you · open"])
+
     def test_a_queued_card_is_not_sent_late_against_the_rules(self):
         # Discord was down: the retry is the card sent late, and the rules hold for it too.
         def down(payload, files, message, receipt):

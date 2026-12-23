@@ -1972,7 +1972,7 @@ def _page_id(key):
 
 
 def _went_at(name):
-    """When a seat nobody is in went, at the latest, or inf where nothing says.
+    """When a seat nobody is in went, at the latest, or None where nothing says.
 
     Its record's `exited_since` is when the first tick saw its pane dead, and it stays when
     tmux loses the pane as well.  Without one there is only the last time it was seen alive,
@@ -1985,7 +1985,7 @@ def _went_at(name):
         stamp = record.get(key)
         if isinstance(stamp, (int, float)) and not isinstance(stamp, bool):
             return stamp + late
-    return math.inf
+    return None
 
 
 def _done_events(session):
@@ -2197,13 +2197,18 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
                     and word not in ("needs you", "done")
                     and not watch.seat_closed_by_owner(name)):
                 kept = _queue_notice_open(name, card)
-            if card.get("word") != word and not kept or (
+            opened = card.get("word") != word and not kept or (
                     word == "done" and completion and card.get("completed") and card.get("sent")
-                    and card.get("completed") != completion):
-                over = min(since, _went_at(name)) if gone else since if word == "done" else math.inf
-                card = {"word": word, "since": since, "old": over < installed_at(),
-                        "episode": secrets.token_hex(16), "sent": False,
-                        **_carry_card(name, card)}
+                    and card.get("completed") != completion)
+            if opened:
+                card = {"word": word, "since": since, "episode": secrets.token_hex(16),
+                        "sent": False, **_carry_card(name, card)}
+            # An unsent card holding `began` was opened by a version that did not judge it.
+            if opened or "began" in card and not card.get("sent"):
+                card.pop("began", None)
+                installed = installed_at()
+                card["old"] = (word == "done" and card["since"] < installed
+                               or gone and (_went_at(name) or card["since"]) < installed)
                 _card_write(name, card)
             # What an install finds over is no news to a tick: on 22 Sep 2026 one sent nine cards
             # in seven seconds, for seats closed days before and a done already sent.  What a seat
