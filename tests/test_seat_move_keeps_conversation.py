@@ -282,10 +282,6 @@ class SeatMove(Sandbox):
         self.assertEqual(self.record()["orchestrator"], main)
         return self.respawned[-1]
 
-    def cut_mid_turn(self):
-        config.record_hook_fact(SEAT, {"session": SEAT, "event": "UserPromptSubmit",
-                                       "at": time.time(), "kind": "", "text": ""})
-
     def test_a_seat_whose_model_left_the_list_resumes_on_new_seats_main_of_its_harness(self):
         for source in ("launcher", claude.SOURCE):      # its launch's, or one it went on to
             with self.subTest(source=source):
@@ -340,13 +336,13 @@ class SeatMove(Sandbox):
                 config.save_session(self.cfg, SEAT, "opus", ["astra"], {
                     "cwd": str(self.root), "conversation": OWN, "id_source": "launcher"})
                 self.spoken()
-                self.cut_mid_turn()
-                config.record_hook_fact(SEAT, {**watch.hook_facts(SEAT), "background": [
-                    {"type": "shell", "command": "make"}]})
+                for event, holds in (("Stop", {"holds": ["shell"]}), ("UserPromptSubmit", {})):
+                    config.record_hook_fact(SEAT, {"session": SEAT, "event": event,
+                                                   "at": time.time(), "kind": "", "text": "",
+                                                   **holds})
                 self.reopened(main)
                 line = watch.seat_read(SEAT)["midturn"]["line"]
-                self.assertTrue(line.startswith(told), line)
-                self.assertLessEqual(line.count("held background work"), 1)
+                self.assertEqual(line, f"{told} {watch.HELD_LINE.format('shell')}")
 
     def test_a_conversation_cleared_before_left_kept_logins_is_read_after_a_provider_move(self):
         config.update_session(SEAT, account="work",      # as /clear kept it, with no login
