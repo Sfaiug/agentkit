@@ -1512,7 +1512,8 @@ def in_flight(client, thread):
     working (`multi_agent`).  0.163 wakes the seat for neither once it ends -- a terminal's exit
     is an event and no turn (core/src/unified_exec/async_watcher.rs), a sub-agent's result waits
     for the seat's next turn (core/src/agent/control.rs, `trigger_turn` false) -- so each is a
-    `terminal` or an `agent`, held and never waited on (hooks/orchestrator-stop.sh)."""
+    `terminal` or an `agent`, held and never waited on (hooks/orchestrator-stop.sh).  An agent
+    `asks` what `_asks` says."""
     def pages(method, params):
         found, cursor = [], None
         while True:
@@ -1526,9 +1527,15 @@ def in_flight(client, thread):
                                    "sourceKinds": ["subAgentThreadSpawn"]})
     return ([{"id": t["processId"], "type": "terminal", "status": "running",
               "description": t["command"]} for t in terminals]
-            + [{"id": a["id"], "type": "agent", "status": "running",
+            + [{"id": a["id"], "type": "agent", "status": "running", "asks": _asks(a),
                 "description": a.get("agentNickname") or a["preview"]}
                for a in agents if a["status"]["type"] == "active"])
+
+
+def _asks(thread):
+    """Does that thread wait for the owner: an answer or an approval?  Its server flags each
+    while the request is open, and no longer when the call's end reaches a hook (0.179)."""
+    return bool(thread["status"].get("activeFlags"))
 
 
 def connection_socket(record, *, allow_untagged=False):
@@ -1941,7 +1948,10 @@ def ask(event):
         return None
     if side(event) or os.environ.get("AK_RUN_ROLE") == "worker" or not config.current_session():
         return None
-    from .. import notify, stop, watch
+    from .. import lifecycle, notify, stop, watch
+    if event["tool_name"] == PLAN_TOOL and lifecycle.subagent(event):
+        # Codex refuses it too, but only after this hook (0.179): written down, it would never end
+        return {"decision": "block", "reason": "Only the main thread can ask the owner"}
     try:
         refused = stop.question_refused(config.resolve_session(config.current_session()))
     except config.Error:
@@ -1975,7 +1985,12 @@ def answered(event):
     """Does that PostToolUse end a call while the seat's record holds a question -- one the
     owner's answer or approval let run, after which the turn runs on?  Only then is it news: any
     other call ends in a turn already running, or in one that ended -- a shell the owner's Esc
-    left running, a sub-agent's call after the seat's Stop -- which it would bring back."""
+    left running, a sub-agent's call after the seat's Stop -- which it would bring back.
+
+    Another call can end while the seat still asks: an approval's request names no call, and a
+    Plan-mode question Codex refuses never ends (0.179).  So only a question's own end settles it
+    outright; any other call's does once the seat's server says no thread asks, or cannot say.
+    A sub-agent's never settles a question: it can end before the dialog opens, unflagged yet."""
     if (not isinstance(event, dict) or event.get("hook_event_name") != "PostToolUse"
             or os.environ.get("AK_RUN_ROLE") == "worker"):
         return False
@@ -1983,7 +1998,21 @@ def answered(event):
     if not name:
         return False
     from .. import lifecycle
-    return lifecycle.state("codex", lifecycle.facts(name))[0] == "asking"
+    asked = lifecycle.facts(name)
+    if lifecycle.state("codex", asked)[0] != "asking":
+        return False
+    if asked.get("kind") == PLAN_TOOL:
+        if event.get("tool_name") == PLAN_TOOL:
+            return True
+        if lifecycle.subagent(event):
+            return False
+    try:
+        with contextlib.closing(Client(connection_file(os.environ["CODEX_HOME"])["socket"])) as client:
+            thread = event["session_id"]
+            main = client.call("thread/read", {"threadId": thread, "includeTurns": False})["thread"]
+            return not (_asks(main) or any(task.get("asks") for task in in_flight(client, thread)))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, config.Error):
+        return True
 
 
 def question_id(call, index):
