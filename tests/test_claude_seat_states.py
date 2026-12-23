@@ -176,6 +176,9 @@ class Read(unittest.TestCase):
                             ("draft-while-working", "working"), ("compacting", "working"),
                             ("stop-hooks-running", None), ("manual-mode", "at_prompt"),
                             ("plan-mode", "at_prompt"), ("accept-edits", "at_prompt"),
+                            # 2.1.356's composer and footer (`capture-pane -p -e -J`) two seconds
+                            # after a start: 120 columns with Remote Control on, its link
+                            # invented, and 60 with it off
                             ("remote-control-under-hint", "at_prompt"),
                             ("narrow-hint", "at_prompt")):
             with self.subTest(what=what):
