@@ -7260,11 +7260,17 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     def low(account):
         return bool(usage.model_low(cfg, model, {provider: readings.get(account, {})}))
 
+    def unread(account):
+        # A cancelled login fails its reading, and is not spent once its refusal's hour is over:
+        # it drew an idle seat off a working login, to be refused again (replayed 22 Dec 2026).
+        return usage.failed_without_window(cfg, model, readings.get(account, {}), time.time())
+
     def between(takes):
         """Move the seat to the first login in its order (`orch.account_order`) that `takes`
         and its harness opens a seat on, between turns: at its prompt, in no turn, holding no
         background work, its conversation its own.  Whether that settled the seat."""
-        moves = [a for a in orch.account_order(cfg, model, readings, home) if takes(a)]
+        moves = sorted((a for a in orch.account_order(cfg, model, readings, home) if takes(a)),
+                       key=unread)
         if not (moves and live.get("state") == "at_prompt" and not live.get("screen_busy")
                 and not holding(cfg, name, hook_facts(name), harness, record)
                 and not _turn_in_flight(harness, live)[0] and orch.resumable(record)):
@@ -7373,7 +7379,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         # is cut off when that account is spent; with every one low it spends its own, and
         # it comes home only to room it would not leave again at once.  None of it cuts off
         # background work: that waits until the account is spent (owner, 24 Oct 2026).
-        return between(lambda a: a != current and window(a) and (
+        return between(lambda a: a != current and window(a) and not unread(a) and (
             not window(current) or not low(a) and (a == home or low(current))))
     if dry_run:
         log(f"would recover {name} on a {provider} account with room, or wait for its reset")
@@ -7382,11 +7388,17 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     eligible = {a: readings[a] for a in (accounts or [current]) if a in readings
                 and not spent(a) and (owned or a == current)
                 and (a != current or waiting or not refusal)}
+    # A turn begun since the wait and not refused is the owner's, answered by its account:
+    # no limit cut it, so it is never continued, reopened under or typed into.
+    flight, began = _turn_in_flight(harness, live)
+    own_turn = (flight and not refusal and waiting is not None
+                and isinstance(began, (int, float)) and began > waiting["since"])
     # Keep the existing login when it has room again, or on its credits when no window takes
-    # the seat. Probe only possible moves, in order, before the owner-action check: a slow
-    # adapter must not undo a stop or typing.
+    # the seat; one answering the owner's turn needs no reading to show it works. Probe only
+    # possible moves, in order, before the owner-action check: a slow adapter must not undo a
+    # stop or typing.
     order = sorted(orch.account_order(cfg, model, eligible, home),
-                   key=lambda a: (not window(a), a != current))
+                   key=lambda a: (not window(a), not own_turn and unread(a), a != current))
     target = next((a for a in order if a == current
                    or orch.harness_plugin(harness).seat_auth(a, provider)[0] is True), None)
     moving = None   # the model it reopens on instead of its own
@@ -7431,11 +7443,6 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         # dim suggestion the owner accepts says the same words as their draft.
         return strip_sgr(text), screen_state(harness, text)
 
-    # A turn begun since the wait and not refused is the owner's, answered by its account:
-    # no limit cut it, so it is never continued, reopened under or typed into.
-    flight, began = _turn_in_flight(harness, live)
-    own_turn = (flight and not refusal and waiting is not None
-                and isinstance(began, (int, float)) and began > waiting["since"])
     with state_lock():
         # Slow meters must not undo a stop, rename, manual open or another launch.
         # `orch.stamp` writes only sighting dates (`orch.STAMP_KEYS`) that no decision here reads;
