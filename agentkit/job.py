@@ -171,9 +171,8 @@ def job_task_by_name(job, name):
 def job_for_run(run_id):
     """(job_dir, job, task) holding that run, or None: a run belongs to at most one job.
 
-    Read-only.  A stop asks the receipt's own `job_id` first -- it names the job
-    from the first write, before the scheduler files the run id -- and this is the
-    fallback for receipts a previous version wrote.
+    Read-only.  A stop asks the receipt's own `job_id` first; this is the fallback for
+    receipts a previous version wrote.
     """
     for job_dir in job_dirs():
         job = read_job(job_dir)
@@ -1210,8 +1209,11 @@ def job_end_legacy_run(cfg, task, run_dir):
     return ended
 
 
-def job_start_task(cfg, job_dir, task, opts, log):
-    """Allocate an ordinary run directory and launch it; the caller marks running first."""
+def job_start_task(cfg, job_dir, task, opts, log, save=lambda: None):
+    """Allocate an ordinary run directory and launch it; the caller marks running first.
+
+    `save` writes the job, its task naming the run, before the run's first receipt: a launcher
+    dying after that receipt would leave a run the tick resumes and a task started once more."""
     if job_legacy_refusal(task):
         raise RefusedTask(job_legacy_refusal(task))
     task_path = Path(task["task_file"])
@@ -1233,6 +1235,8 @@ def job_start_task(cfg, job_dir, task, opts, log):
                                f"origin's tip: {out.partition(chr(10))[0]}")
     check_job_clone(task, checkout)
     run_dir = job_allocate_run_dir(title)
+    task["run_id"] = run_dir.name
+    save()
     extra = task.get("starting_branch")
     if extra:
         text = text.rstrip() + (f"\n\n## Starting point\nPrevious attempt branch: {extra}\n")
@@ -1488,30 +1492,29 @@ def job_ladder(cfg, job_dir, job, task, run_dir, run_state, rc, log, lock):
             task["starting_branch"] = branch
             task["exec_override"] = nxt
             task["run_id"] = None
-            with lock:
-                save_job(job_dir, job)
-            try:
-                run_dir2, run_opts2 = job_start_task(cfg, job_dir, task, job["opts"], log)
-            except RefusedTask as exc:
-                job_block_refused(task, exc)
+            # a new run starts new episodes: the old outage counts stay with the old run
+            for key in ("exhausted_waits", "transport_waits", "transport_rounds",
+                        "retry_after", "budget_wait"):
+                task.pop(key, None)
+
+            def save():
                 with lock:
                     save_job(job_dir, job)
+
+            save()
+            try:
+                run_dir2, run_opts2 = job_start_task(cfg, job_dir, task, job["opts"], log, save)
+            except RefusedTask as exc:
+                job_block_refused(task, exc)
+                save()
                 log(task["verdict_line"])
                 return
             except (config.Error, OSError) as exc:
                 task.update(state="failed", finished_at=time.time(),
                             verdict_line=f"{task['name']}: FAIL: needs you ({exc})")
-                with lock:
-                    save_job(job_dir, job)
+                save()
                 log(task["verdict_line"])
                 return
-            task["run_id"] = run_dir2.name
-            # a new run starts new episodes: the old outage counts stay with the old run
-            for key in ("exhausted_waits", "transport_waits", "transport_rounds",
-                        "retry_after", "budget_wait"):
-                task.pop(key, None)
-            with lock:
-                save_job(job_dir, job)
             box = {}
             job_drive(cfg, run_dir2, run_opts2, box, job_scoped(job))
             run_state2 = job_follow_waiting(
@@ -1652,7 +1655,7 @@ def reap_job(job_dir, job):
 
 def job_runs(job_dir, job, read=None):
     """Every run of this job as (directory, record, or None where `read` finds none): named on
-    its receipt, or naming the job from its first write, before the scheduler files it there."""
+    its receipt, or naming the job, as an earlier attempt of a task does."""
     read = read or record.read_state
     named = {task.get("run_id") for task in job["tasks"]}
     for run_dir in record.run_dirs():
@@ -1950,7 +1953,7 @@ def run_job_loop(cfg, job_dir, job):
             task["started_at"] = time.time()
             save()
             try:
-                run_dir, run_opts = job_start_task(cfg, job_dir, task, opts, log)
+                run_dir, run_opts = job_start_task(cfg, job_dir, task, opts, log, save)
             except RefusedTask as exc:
                 job_block_refused(task, exc)
                 save()
@@ -1970,8 +1973,6 @@ def run_job_loop(cfg, job_dir, job):
                 save()
                 log(task["verdict_line"])
                 continue
-            task["run_id"] = run_dir.name
-            save()
             thread = threading.Thread(target=job_fresh_worker,
                                       args=(cfg, job_dir, job, task, run_dir, run_opts,
                                             lock, log),
