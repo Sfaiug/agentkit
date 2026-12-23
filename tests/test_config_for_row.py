@@ -83,6 +83,12 @@ class ForRow(Sandbox):
                     now = config.load_session(self.cfg, name, required=False)
                     self.assertTrue(now is None if gone else now != was, now)
 
+    def test_a_session_with_no_record_changes_no_other_session(self):
+        config.save(self.cfg)
+        before = config.session_path("fix-api").read_bytes()    # the name its spaces' slug leads to
+        self.screen("right", "space", session="fix api")
+        self.assertEqual(config.session_path("fix-api").read_bytes(), before)
+
 
 if __name__ == "__main__":
     unittest.main()
