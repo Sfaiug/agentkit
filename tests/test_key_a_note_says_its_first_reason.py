@@ -43,10 +43,18 @@ def blocks(screen):
     return "\n".join(lines(screen)).strip("\n").split("\n\n")
 
 
-def matrix(screen):
-    """The matrix's rows, from their headings to the note under them."""
+def panel_split(screen):
+    """Apply's folded rows up to Choose sessions, and the lines standing under them."""
     shown = blocks(screen)
-    return shown[next(n for n, block in enumerate(shown) if block.split()[:1] == ["orch"]):-2]
+    first = next(n for n, block in enumerate(shown) if block.split()[:1] == ["orch"])
+    tail = shown[-2].split("\n")
+    cut = next(n for n, line in enumerate(tail) if "Choose sessions" in line) + 1
+    return [*shown[first:-2], "\n".join(tail[:cut])], tail[cut:]
+
+
+def matrix(screen):
+    """Apply's rows, from their headings through Choose sessions."""
+    return panel_split(screen)[0]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -67,19 +75,21 @@ class ANoteSaysItsFirstReason(unittest.TestCase):
         for name in names:
             Seat(self.home, name, model="astra", alive=False,
                  record={"workers": ["astra"], "reviewers": ["astra"]})
-        term = Terminal(self.home, size=(100, 28), env={"NO_COLOR": "1", **OFFLINE})
+        term = Terminal(self.home, size=(100, 18), env={"NO_COLOR": "1", **OFFLINE})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.wait("c config")
         term.keys("c")
-        before = term.wait(lambda screen: key_line(screen) == KEYS)
-        term.keys("a", "Enter")
-        after = term.wait(lambda screen: key_line(screen) == KEYS
-                          and blocks(screen)[-2].startswith(f"  {names[0]}"))
-        self.assertEqual(matrix(after), matrix(before))
-        # every row stays on screen, down to the last
-        self.assertEqual(matrix(after)[-1].split("\n")[-1], "  Your runs", after)
-        note = blocks(after)[-2].split("\n")
+        term.wait(lambda screen: key_line(screen) == KEYS)
+        term.keys("a", "Escape")
+        term.wait(lambda screen: "▸ Choose sessions" in screen and "⏎ apply to " in key_line(screen))
+        term.keys("Enter")
+        after = term.wait(lambda screen: "⏎ apply to " in key_line(screen) and "restart" not in screen
+                          and any(line.startswith(f"  {names[0]}") for line in lines(screen)))
+        # every row stays on screen, from the headings down to the last
+        self.assertEqual(matrix(after)[0].split()[:1], ["orch"], after)
+        self.assertEqual(matrix(after)[-1].split("\n")[-1], "› ▸ Choose sessions  All 6 selected", after)
+        note = panel_split(after)[1]
         self.assertEqual(len(note), 1, after)
         return note[0]
 

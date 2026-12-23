@@ -44,7 +44,7 @@ class ApplyGoesPastASeatNamingNoModel(unittest.TestCase):
         term.keys("Right", "Right", "a")
         term.wait("⏎ apply to 1")
         term.keys("Enter")
-        screen = term.wait(lambda screen: "a apply to current sessions" in key_line(screen) and "  acme-a: " in screen)
+        screen = term.wait(lambda screen: "✓ 1 session updated" in screen and "  acme-a: " in screen)
         self.assertIn("orchestrator must be a model name",
                       " ".join(line.strip() for line in lines(screen)))
 
