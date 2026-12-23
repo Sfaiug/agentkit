@@ -303,6 +303,10 @@ class HeldLineIsSent(Seats):
                 panes = dict.fromkeys(panes, self.base.replace(self.empty, f"❯ {line}\n"))
                 watch.finish_own_lines(self.cfg, lambda _: None)
                 self.assertEqual((sent, panes[PANE]), ([(PANE, line), (PANE, "Enter")], self.base))
+        sent.clear()
+        panes, selected = {PANE: self.base, "%8": self.base}, "%8"
+        watch.type_into(self.seat, FIRST, lambda _: None)       # as a nudge or a notice is typed
+        self.assertEqual(sent, [(PANE, FIRST)])
 
     def test_recovery_joins_job(self):
         for first in ("job", "recovery"):
