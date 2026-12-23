@@ -540,9 +540,13 @@ def mcp_register(argv):
         raise config.Error(f"ak browser mcp-register takes no arguments; got {' '.join(argv)}")
     if not DESKTOP.exists():
         raise config.Error(f"{DESKTOP} is missing; this checkout is incomplete")
-    unregistered = []
+    unregistered, refused = [], []
     for name, _ in config.manifests():
-        done = harness.load(name).register_mcp(servers())
+        try:
+            done = harness.load(name).register_mcp(servers())
+        except config.Error as exc:     # one harness's own file never costs the others theirs
+            refused.append(f"{name} not registered: {exc}")
+            continue
         if done:
             say(f"{name:<11} {done}")
         else:
@@ -552,6 +556,8 @@ def mcp_register(argv):
             "browser/bridge.py and tools/desktop-mcp.py --cli need none")
     say(f"{'browser':<11} one shared server at {MCP_URL} ({MCP_UNIT}); "
         "`ak browser install` sets it up")
+    if refused:
+        raise config.Error("; ".join(refused))
     return 0
 
 

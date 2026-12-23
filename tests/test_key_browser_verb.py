@@ -129,6 +129,26 @@ class Register(unittest.TestCase):
         self.assertEqual(tuple(path.read_bytes() for path in (self.claude, self.codex, self.agy)),
                          self.after_first)
 
+    def test_a_file_agy_alone_can_read_stays_and_costs_no_other_harness_its_servers(self):
+        home = Home()
+        self.addCleanup(home.close)
+        commented = '{\n  // mine\n  "mcpServers": {"acme": {"command": "acme-mcp"},}\n}\n'
+        agy = home.write(".gemini/config/mcp_config.json", commented)
+        done = home.ak("browser", "mcp-register")
+        self.assertEqual(done.code, 2, done.out)
+        self.assertIn(f"antigravity not registered: {agy} is not plain JSON", done.err)
+        self.assertEqual(agy.read_text(encoding="utf-8"), commented)
+        for path in (".claude.json", ".codex/config.toml"):
+            self.assertIn(MCP_URL, (home.path / path).read_text(encoding="utf-8"))
+
+    def test_an_entry_agy_holds_as_null_is_filled(self):
+        home = Home()
+        self.addCleanup(home.close)
+        agy = home.write(".gemini/config/mcp_config.json", {"mcpServers": {"browser": None}})
+        self.assertEqual(home.ak("browser", "mcp-register").code, 0)
+        self.assertEqual(json.loads(agy.read_text(encoding="utf-8"))["mcpServers"]["browser"],
+                         {"serverUrl": MCP_URL})
+
 
 if __name__ == "__main__":
     unittest.main()

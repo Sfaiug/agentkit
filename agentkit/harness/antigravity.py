@@ -628,13 +628,16 @@ def register_mcp(servers):
     try:
         data = json.loads((path.read_bytes() if path.exists() else b"").strip() or b"{}")
         held = data.get("mcpServers") or {}
-        merged = held | {name: held.get(name, {}) | (
+        merged = held | {name: (held.get(name) or {}) | (
             {"serverUrl": server["url"]} if "url" in server else server)
             for name, server in servers.items()}
         if held == merged:
             return f"already registered in {path}"
         path.parent.mkdir(parents=True, exist_ok=True)
         orch.replace_file(path, json.dumps({**data, "mcpServers": merged}, indent=2).encode())
+    except json.JSONDecodeError as exc:     # agy reads comments too, but a rewrite would lose them
+        raise config.Error(f"{path} is not plain JSON, without comments or trailing commas, "
+                           f"so nothing was changed: {exc}") from None
     except (AttributeError, OSError, TypeError, ValueError) as exc:
         raise config.Error(f"{path}: {exc}") from None
     return f"registered in {path}"
