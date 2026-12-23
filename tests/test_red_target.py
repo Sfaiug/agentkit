@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
 from fixtures.hand_in import submitting
-from agentkit import config, deliver, gate, gitcall, host, land, roundloop, run, turns
+from agentkit import config, deliver, gate, host, land, roundloop, run, turns
 from agentkit import record
 
 
@@ -352,28 +352,6 @@ class RedTarget(unittest.TestCase):
         self.assert_on_branch_head_and_clean(wt, head)
         self.assertEqual((wt / "gen").read_text(), "branch generated\n")
 
-    def test_stopped_restore_step_still_puts_the_branch_back(self):
-        # a git killed mid-restore raises Stopped even with `check=False`: the other
-        # half still runs, the stop still ends the probe, and the branch is back
-        _, _, wt = make_repos(self.root)
-        lp, run_dir, _ = make_loop(self.root, wt, ["true", "false  # once"])
-        head = run.git(wt, "rev-parse", "HEAD")
-        real_git = run.git
-        calls = []
-
-        def stopping_git(repo, *args, **kwargs):
-            calls.append(args)
-            if args[:1] == ("reset",):
-                raise run.Stopped("fixture stop")
-            return real_git(repo, *args, **kwargs)
-
-        # the probe checkouts are gitcall's own: their git is patched there
-        with patch.object(gitcall, "git", side_effect=stopping_git):
-            with self.assertRaises(run.Stopped):
-                roundloop.target_fails(lp, "origin/main", "$ false\n[exit 1]\n")
-        self.assertIn(("checkout", "--quiet", "ak/fix-api"), calls)
-        self.assert_on_branch_head_and_clean(wt, head)
-
     def test_integration_recheck_failing_on_the_target_parks_without_a_fixer(self):
         # the target moved under a poison the branch took in on a clean rebase: the
         # re-check fails on the target's own tip too, so no review and no fixer run
@@ -450,6 +428,58 @@ class RedTarget(unittest.TestCase):
                 self.assertFalse(probe.is_alive(), "the light probe waited for a turn")
             self.assertTrue(light["probed"])
             self.assertIn("$ false (on", (run_dir2 / "target-probe.log").read_text())
+
+    def test_target_probe_ignores_stale_branch_bytecode(self):
+        _, owner, wt = make_repos(self.root)
+        (owner / ".gitignore").write_text("__pycache__/\n")
+        (owner / "mod.py").write_text('value = "main"\n')
+        (owner / "check.py").write_text(
+            'import os; os.utime("mod.py", (1700000000, 1700000000))\n'
+            'import mod; assert mod.value == "main", mod.value\n')
+        for repo, msg, extra in ((owner, "main mod", ("push", "origin", "main")),
+                                 (wt, "work mod", None)):
+            if extra is None:
+                run.git(wt, "fetch", "origin")
+                run.git(wt, "rebase", "origin/main")
+                (wt / "mod.py").write_text('value = "work"\n')
+            run.git(repo, "add", ".")
+            run.git(repo, "commit", "-m", msg)
+            if extra:
+                run.git(repo, *extra)
+        cmd = "PYTHONPATH=. python3 check.py"
+        lp, run_dir, _ = make_loop(self.root, wt, [cmd])
+        with patch.dict(os.environ, {"PYTHONDONTWRITEBYTECODE": "", "PYTHONPYCACHEPREFIX": ""}):
+            ok, text = gate.run_done_when([cmd], wt, run_dir / "dw.log", set())
+            self.assertFalse(ok)
+            self.assertTrue(list((wt / "__pycache__").glob("mod.*.pyc")))
+            self.assertEqual(roundloop.target_fails(lp, "origin/main", text), "")
+
+    def test_sharded_target_probe_keeps_tags_remote_submodules_and_installed_files(self):
+        _, owner, wt = make_repos(self.root)
+        lib, allow = self.root / "lib", ("-c", "protocol.file.allow=always", "submodule", "--quiet")
+        run.git(self.root, "init", "-qb", "main", str(lib))
+        (lib / "a.txt").write_text("a\n")
+        run.git(lib, "add", ".")
+        run.git(lib, "-c", "user.name=f", "-c", "user.email=f@example.invalid", "commit", "-qm", "lib")
+        run.git(owner, *allow, "add", str(lib), "lib")
+        (owner / ".gitignore").write_text("deps/\n")
+        (owner / "check.sh").write_text(
+            "set -e\ngit describe --tags >/dev/null && git remote get-url origin >/dev/null\n"
+            "grep -qx a lib/a.txt && grep -qx installed deps/lib.txt && test ! -f breakage\n")
+        for args in (("add", "."), ("commit", "-m", "suite"), ("tag", "v1.0"),
+                     ("push", "origin", "main", "v1.0")):
+            run.git(owner, *args)
+        for args in (("fetch", "--tags", "origin"), ("rebase", "origin/main"), (*allow, "update", "--init")):
+            run.git(wt, *args)
+        (wt / "deps").mkdir()
+        (wt / "deps/lib.txt").write_text("installed\n")
+        (wt / "breakage").write_text("branch red\n")
+        run.git(wt, "add", ".")
+        run.git(wt, "commit", "-m", "break it")
+        head, cmd = run.git(wt, "rev-parse", "HEAD"), 'bash check.sh "$AK_SHARD"'
+        lp, _, _ = make_loop(self.root, wt, [f"{cmd}  # once"])
+        self.assertEqual(roundloop.target_fails(lp, "origin/main", f"$ {cmd}\n[exit 1]\n"), "")
+        self.assert_on_branch_head_and_clean(wt, head)
 
 
 if __name__ == "__main__":

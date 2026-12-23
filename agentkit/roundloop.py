@@ -1019,11 +1019,10 @@ def target_fails(lp, upstream, dw_log):
     target the missing file alone would fail it, so the fixer rounds run as today and the
     log names the file the target lacks.
 
-    "" when the check names no failing command or only `turns.FAILS_BEFORE`, when the tree or
-    index is dirty, and when the tip or old base cannot be resolved or checked out: those run the
-    fixer rounds as today.  A stop propagates, after the worktree is put back on the branch head,
-    clean.  A probe of a `# once` command takes a heavy-suite turn; any other probe runs
-    light, as the check it repeats did.
+    "" when the check names no failing command or only `turns.FAILS_BEFORE`, and when the tip or
+    old base cannot be resolved or checked out: those run the fixer rounds as today.  A probe runs
+    in a throwaway copy of the run's checkout.  One of a `# once` command takes a heavy-suite turn;
+    any other runs light, as the check it repeats did.
     """
     from . import gate  # here, not at the top: it reaches run
     if (lp.state.get("waiting_on") or {}).get("line"):
@@ -1037,17 +1036,10 @@ def target_fails(lp, upstream, dw_log):
     run_record.stop_check(lp.run_dir)
     try:
         tip = lp.state.get("target_sha") or gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}")
-        head, branch, before = gitcall.checkout_state(lp.wt, short=True, inventory=gitcall.probe_paths)
-        # `diff HEAD` compares disk to HEAD and misses drafts staged only in the index.
-        staged = gitcall._listing(
-            lp.wt, "-c", "core.warnAmbiguousRefs=false", "diff", "--cached",
-            "--ignore-submodules=none", "--no-renames", "--name-only", "-z", "--",
-            check=True)
+        head = gitcall.git(lp.wt, "rev-parse", "--verify", "HEAD^{commit}")
     except gitcall.Stopped:
         raise
     except config.Error:
-        return ""
-    if staged or gitcall.git_out(lp.wt, "diff", "--quiet", "HEAD", "--")[0] != 0:
         return ""
     missing = _branch_only_path(lp.wt, cmd, head, tip)
     if missing is not None:
@@ -1058,38 +1050,37 @@ def target_fails(lp, upstream, dw_log):
     heavy_probe = cmd in (getattr(lp, "once", None) or [])
 
     def probe(sha, where):
-        gitcall.save_probe_checkout(lp, head, branch, before, f"`{cmd}` on {where}")
-        try:
-            rc, _ = gitcall.git_out(lp.wt, "checkout", "--quiet", "--detach", sha)
-            if rc != 0:
-                return None
-            lp.log(f"--- merge: `{cmd}` failed; probing it once on {where} ({sha[:12]})")
-            with gate.gate_turn(lp.run_dir, probe_log, lp.log, cmd, lp.wt) if heavy_probe else nullcontext():
-                began = time.monotonic()    # from the turn, not the wait
-                while True:
-                    with probe_log.open("ab") as progress:
-                        progress.write(f"$ {cmd} (on {where} {sha})\n".encode())
-                        progress.flush()
-                        start = progress.tell()
+        lp.log(f"--- merge: `{cmd}` failed; probing it once on {where} ({sha[:12]})")
+        with gate.gate_turn(lp.run_dir, probe_log, lp.log, cmd, lp.wt, commit=sha) if heavy_probe else nullcontext():
+            began = time.monotonic()    # from the turn, not the wait
+            while True:
+                with probe_log.open("ab") as progress:
+                    progress.write(f"$ {cmd} (on {where} {sha})\n".encode())
+                    progress.flush()
+                    start = progress.tell()
+                    try:
                         code, _, killed = gate.run_suite(
                             cmd, lp.done_when_limit, silence=lp.turn_limit,
                             activity=probe_log, output=progress, stderr=subprocess.STDOUT,
                             stdin=subprocess.DEVNULL, cwd=str(lp.wt), run_dir=lp.run_dir,
-                            log=lp.log)
-                    # busy is no answer: the turn goes back until the suite runs
-                    if (not heavy_probe or code != gate.SUITE_BUSY or killed
-                            or time.monotonic() - began > lp.done_when_limit):
-                        break
-                    began += gate.busy_turn(lp.run_dir, probe_log, lp.log)
-            turns.memory_cap_note(lp.run_dir, lp.log)
-            # as after a gate: a command that exited may still have left processes behind
-            worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log)
-            with probe_log.open("rb") as said:
-                said.seek(start)
-                output = said.read().decode(errors="replace")
-            return code, output, killed
-        finally:
-            gitcall.restore_probe_checkout(lp, inventory=gitcall.probe_paths)
+                            log=lp.log, commit=sha)
+                    except gitcall.Stopped:
+                        raise
+                    except config.Error as exc:
+                        lp.log(f"--- merge: no probe, the fixer runs: {exc}")
+                        return None
+                # busy is no answer: the turn goes back until the suite runs
+                if (not heavy_probe or code != gate.SUITE_BUSY or killed
+                        or time.monotonic() - began > lp.done_when_limit):
+                    break
+                began += gate.busy_turn(lp.run_dir, probe_log, lp.log)
+        turns.memory_cap_note(lp.run_dir, lp.log)
+        # as after a gate: a command that exited may still have left processes behind
+        worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log)
+        with probe_log.open("rb") as said:
+            said.seek(start)
+            output = said.read().decode(errors="replace")
+        return code, output, killed
 
     result = probe(tip, upstream)
     if result is None:
