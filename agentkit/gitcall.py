@@ -644,7 +644,7 @@ def _listing(wt, *args, check=False, env=None):
     return trimmed(args, out)
 
 
-def dirty_paths(wt, env=None, check=False, *, refresh=False):
+def dirty_paths(wt, env=None, check=False):
     """Every uncommitted path: tracked edits (staged or not) and untracked files, no ignored ones.
 
     Two plumbing calls rather than `status --porcelain`, whose output would have to be
@@ -657,11 +657,8 @@ def dirty_paths(wt, env=None, check=False, *, refresh=False):
     """
     # `--` disambiguates `HEAD` from a path of that name; silence ref-ambiguity and CRLF
     # advisories so a checked tracked listing fails only on real read errors.
-    # A refresh can run post-index-change. Its output would look like a partial read.
-    refresh_args = ("-c", "diff.autoRefreshIndex=true",
-                    "-c", f"core.hooksPath={os.devnull}") if refresh else ()
     tracked = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
-                       *refresh_args, "diff", "--no-renames", "--name-only", "-z", "HEAD", "--",
+                       "diff", "--no-renames", "--name-only", "-z", "HEAD", "--",
                        check=check, env=env)
     untracked = _listing(wt, "ls-files", "--others", "--exclude-standard", "-z",
                          check=check, env=env)
@@ -674,13 +671,13 @@ def nested_holds(entry, paths):
     return entry.endswith("/") and any(path.startswith(entry) for path in paths)
 
 
-def head_branch(wt, *, short=False):
-    """The checked-out branch (full ref, or short name when `short`), or `""` when detached.
+def head_branch(wt):
+    """The checked-out branch's full ref, or `""` when detached.
 
     `symbolic-ref --quiet` exits 0 at a symbolic ref, 1 with no output when detached, and
     another code when Git could not read HEAD: a failed read never reads as detached.
     """
-    args = ("symbolic-ref", "--quiet", *("--short",) * bool(short), "HEAD")
+    args = ("symbolic-ref", "--quiet", "HEAD")
     code, out, err = tool_run(["git", "-C", str(wt), *args])
     halted = stopped(code, err)
     if halted or code not in (0, 1) or (code == 0) != bool(out.strip()):
@@ -689,20 +686,20 @@ def head_branch(wt, *, short=False):
     return out.strip() if code == 0 else ""
 
 
-def checkout_state(wt, *, short=False, inventory=dirty_paths):
+def checkout_state(wt):
     """The checked commit, branch (`""` when detached) and dirty paths before any checkout edit."""
     head = git(wt, "rev-parse", "--verify", "HEAD^{commit}")
-    branch = head_branch(wt, short=short)
-    before = set(inventory(wt, check=True))
+    branch = head_branch(wt)
+    before = set(dirty_paths(wt, check=True))
     return head, branch, before
 
 
-def reset_checkout(wt, head, before, check=False, *, inventory=dirty_paths):
+def reset_checkout(wt, head, before, check=False):
     """Discard tracked changes and only paths created since the checkout was recorded."""
     git(wt, "reset", "--quiet", "--hard", head, "--", check=check)
     # `-ff` takes a nested Git repository a check or proof left behind too, unless it holds
     # a path `before` named.
-    new = sorted(p for p in set(inventory(wt)) - before if not nested_holds(p, before))
+    new = sorted(p for p in set(dirty_paths(wt)) - before if not nested_holds(p, before))
     if new:
         git(wt, "clean", "--quiet", "-ffd", "--", *(f":(literal){p}" for p in new), check=check)
 
@@ -1637,21 +1634,11 @@ else:
         return raw.decode("ascii", "surrogateescape")
 
 
-def probe_paths(wt, *, check=False):
-    # A timestamp alone must never reserve a tracked name for a draft on another revision.
-    return dirty_paths(wt, check=check, refresh=True)
+def restore_probe_checkout(lp):
+    """Put back a checkout that an older ak, killed during a proof, left on another commit.
 
-
-def save_probe_checkout(lp, head, branch, before, label):
-    """A hard exit skips finally: record recovery before Git can detach the checkout."""
-    lp.state["probe_checkout"] = {"head": head, "branch": branch, "label": label,
-                                  "before_hex": sorted(os.fsencode(p).hex() for p in before)}
-    lp.write()
-
-
-def restore_probe_checkout(lp, *, inventory=None):
-    """Discard probe edits; keep recovery pending until the original checkout is restored."""
-    inventory = dirty_paths if inventory is None else inventory
+    Nothing writes this receipt any more: a proof runs in a throwaway copy (`worker.boxed`).
+    Delete this in February 2027, when no run from before 2027 is resumed."""
     probe = lp.state["probe_checkout"]
     head, branch, label = probe["head"], probe["branch"], probe["label"]
     if "before_hex" in probe:
@@ -1662,15 +1649,10 @@ def restore_probe_checkout(lp, *, inventory=None):
         if any("\n" in p or "\ufffd" in p for p in probe["before"]):
             raise config.Error(f"ambiguous saved paths for {label}; checkout recovery is still pending")
         before = {probe_decode(p.encode("utf-8")) for p in probe["before"]}
-    # The owner, 18 Nov 2026: this stays as it is.  Two states it cannot undo -- a repository a
-    # proof makes of a directory that was there before, and a proof's file inside a kept
-    # repository where the branch tracks one -- end the run in error, and that error goes to
-    # its seat (`transitions.tick_admission`).  Six attempts to cover them (three designs)
-    # each failed review on a rarer state, and neither has happened on a real run.
     stopped = None
     restored = False
     try:
-        reset_checkout(lp.wt, "HEAD", before, inventory=inventory)
+        reset_checkout(lp.wt, "HEAD", before)
     except Stopped as exc:
         stopped = exc
     try:
@@ -1681,7 +1663,7 @@ def restore_probe_checkout(lp, *, inventory=None):
                     and (not branch or git(lp.wt, "symbolic-ref", "--quiet", "--short",
                                            "HEAD", check=False) == branch)
                     and git_out(lp.wt, "diff", "--quiet", "HEAD", "--")[0] == 0
-                    and not (set(inventory(lp.wt)) - before))
+                    and not (set(dirty_paths(lp.wt)) - before))
         if not restored:
             lp.log(f"WARN the probe of {label} did not restore {branch or head[:12]} "
                    "cleanly; checkout recovery is still pending")

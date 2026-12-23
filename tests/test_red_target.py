@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
 from fixtures.hand_in import submitting
-from agentkit import config, deliver, gate, gitcall, host, land, roundloop, run, turns
+from agentkit import config, deliver, gate, host, land, roundloop, run, turns
 from agentkit import record
 
 
@@ -351,28 +351,6 @@ class RedTarget(unittest.TestCase):
                          f"origin/main itself fails: `{cmd}`")
         self.assert_on_branch_head_and_clean(wt, head)
         self.assertEqual((wt / "gen").read_text(), "branch generated\n")
-
-    def test_stopped_restore_step_still_puts_the_branch_back(self):
-        # a git killed mid-restore raises Stopped even with `check=False`: the other
-        # half still runs, the stop still ends the probe, and the branch is back
-        _, _, wt = make_repos(self.root)
-        lp, run_dir, _ = make_loop(self.root, wt, ["true", "false  # once"])
-        head = run.git(wt, "rev-parse", "HEAD")
-        real_git = run.git
-        calls = []
-
-        def stopping_git(repo, *args, **kwargs):
-            calls.append(args)
-            if args[:1] == ("reset",):
-                raise run.Stopped("fixture stop")
-            return real_git(repo, *args, **kwargs)
-
-        # the probe checkouts are gitcall's own: their git is patched there
-        with patch.object(gitcall, "git", side_effect=stopping_git):
-            with self.assertRaises(run.Stopped):
-                roundloop.target_fails(lp, "origin/main", "$ false\n[exit 1]\n")
-        self.assertIn(("checkout", "--quiet", "ak/fix-api"), calls)
-        self.assert_on_branch_head_and_clean(wt, head)
 
     def test_integration_recheck_failing_on_the_target_parks_without_a_fixer(self):
         # the target moved under a poison the branch took in on a clean rebase: the

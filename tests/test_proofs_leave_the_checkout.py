@@ -1,4 +1,5 @@
-"""A proof runs in a throwaway copy of the run's checkout, so nothing it does there reaches it."""
+"""A proof, and a check probed on the target, run in a throwaway copy of the run's checkout, so
+nothing they do there reaches it."""
 
 import os, shlex, shutil, signal, sys, tempfile, time, unittest
 from pathlib import Path
@@ -8,7 +9,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_fix_run_regression as regression
-from agentkit import box, config, prompts, record, run
+from agentkit import box, config, handback, prompts, record, roundloop, run
 
 # Whatever a command can do to a checkout, its index, its branches and its drafts.
 WRECK = """set -e
@@ -77,6 +78,14 @@ class ProofsLeaveTheCheckout(unittest.TestCase):
         lp = self.loop()
         lp.wt = self.main       # a repository whose Git storage lies inside it, as in a private clone
         self.assertEqual(prompts.proof_on(lp, "git clone -q . clone", log, "main")["returncode"], 0)
+        self.assert_untouched()
+
+    def test_whatever_a_target_probe_does_goes_with_its_copy(self):
+        (self.directory / "wreck.sh").write_text(WRECK + "exit 7")
+        cmd, lp = f"bash '{self.directory}/wreck.sh'", self.loop()
+        lp.state["review"] = {"verdict": "PASS", "done_when": True, "head_sha": self.head}
+        with patch.object(handback, "start_followups", return_value=None):
+            self.assertEqual(roundloop.target_fails(lp, "main", f"$ {cmd}\n[exit 7]\n"), f"`{cmd}`")
         self.assert_untouched()
 
     def test_a_proof_sees_the_commit_and_the_tests_laid_over_never_a_draft(self):
@@ -175,6 +184,10 @@ class ProofsLeaveTheCheckout(unittest.TestCase):
                 self.assertRaisesRegex(config.Error, "mounted inside it"), \
                 box.command(["true"], env, self.directory, cwd=self.wt, thrown=True):
             pass
+        lp = self.loop()
+        lp.state["target_sha"] = "1" * 40
+        self.assertEqual(roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n"), "")
+        self.assertIn("no probe, the fixer runs", "\n".join(self.logs))
         self.assert_untouched()
 
     def test_a_killed_proof_leaves_the_checkout_as_it_was(self):

@@ -1,190 +1,106 @@
-"""A hard exit during a probe cannot move the resumed run off its branch."""
+"""A run an older ak left in the middle of a proof goes back to its branch when it is resumed.
 
-from contextlib import ExitStack, contextmanager
+Until 2027 a proof switched the run's own checkout to another commit and kept a receipt of what to
+put back. This file goes with `gitcall.restore_probe_checkout`."""
+
 import os
 from pathlib import Path
-import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO))
-from agentkit import config, gitcall, handback, roundloop, run, turns, worker
-from agentkit import record
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
+import test_fix_run_regression as regression
+from agentkit import config, gitcall, record, run
 
-
-@contextmanager
-def sandbox(root):
-    with ExitStack() as stack:
-        for key in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
-            stack.enter_context(patch.object(config, key, root / key.lower()))
-        stack.enter_context(patch.dict(os.environ, {
-            "HOME": str(root), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
-            "PYTHONDONTWRITEBYTECODE": "1", "AGENTKIT_SESSION": "", "AGENTKIT_RUN_DIR": "",
-            "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "",
-            "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0"}))
-        stack.enter_context(patch.object(worker, "kill_marked"))
-        config.ensure_dirs()
-        yield
-
-
-def make_loop(root):
-    directory = root / "run"
-    lp = run.Loop(config.load(), directory, record.read_state(directory), {}, lambda _: None,
-                  root / "acme", "# Fix empty input", ["PYTHONPATH=. python3 tests/check.py"],
-                  "context")
-    lp.artifacts.add("local-note")  # Existing gate output must survive without being committed.
-    lp.rnd = 1
-    return lp
-
-
-def crash(root, phase):
-    with sandbox(root):
-        real_git, real_out = run.git, run.git_out
-
-        def git(repo, *args, **kwargs):
-            if args[:3] == ("checkout", "--quiet", "--detach") and phase == "before":
-                os._exit(73)
-            if args == ("checkout", "--quiet", "ak/fix-api") and phase == "restore":
-                os._exit(73)
-            return real_git(repo, *args, **kwargs)
-
-        def git_out(repo, *args, **kwargs):
-            if args[:3] == ("checkout", "--quiet", "--detach") and phase == "before":
-                os._exit(73)
-            return real_out(repo, *args, **kwargs)
-
-        def die(*_args, **_kwargs):
-            wt = root / "acme"
-            (wt / "tests/check.py").write_text("from broken import first\nassert first([]) is None\n")
-            (wt / "keep.txt").write_text("probe edit\n")
-            run.git(wt, "add", "tests/check.py", "keep.txt")
-            (wt / "branch-only.txt").write_text("probe collision\n")
-            (wt / "probe-output").write_text("probe output\n")
-            os._exit(73)  # No finally runs, as after SIGKILL or a reboot.
-
-        with patch.object(run, "git", side_effect=git), patch.object(gitcall, "git", side_effect=git), \
-                patch.object(run, "git_out", side_effect=git_out), \
-                patch.object(gitcall, "git_out", side_effect=git_out), \
-                patch.object(worker, "limited", side_effect=die):
-            lp = make_loop(root)
-            if phase != "restore":
-                roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n")
+# A draft that was there, and a proof's output whose name reads the same once decoded as text.
+PAIRS = {b"notes\r.txt": b"notes\n.txt", b"other\n.txt": b"other\r.txt",
+         b"byte\xe9": b"byte\xef\xbf\xbd", b"text\xef\xbf\xbd": b"text\xe9",
+         b"caf\xc3\xa9[1]": b"caf\xe9[1]"}
 
 
 class ProbeResume(unittest.TestCase):
+    commit = regression.RegressionFailsBefore.commit
+    loop = regression.RegressionFailsBefore.loop
+    assert_restored = regression.RegressionFailsBefore.assert_restored
+
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-probe-resume-", dir=REPO)
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        stack = ExitStack()
-        self.addCleanup(stack.close)
-        stack.enter_context(sandbox(self.root))
-        self.wt = self.root / "acme"
-        self.wt.mkdir()
-        run.git(self.wt, "init", "-qb", "main")
-        run.git(self.wt, "config", "user.name", "Fixture")
-        run.git(self.wt, "config", "user.email", "fixture@example.invalid")
-        (self.wt / "tests").mkdir()
-        (self.wt / "broken.py").write_text("def first(items):\n    return items[0]\n")
-        (self.wt / "tests/check.py").write_text("assert True\n")
-        (self.wt / "keep.txt").write_text("keep\n")
-        self.commit("Existing defect")
-        self.base = run.git(self.wt, "rev-parse", "HEAD")
-        run.git(self.wt, "checkout", "-qb", "ak/fix-api")
-        (self.wt / "broken.py").write_text("def first(items):\n    return items[0] if items else None\n")
-        (self.wt / "tests/check.py").write_text("from broken import first\nassert first([]) is None\n")
+        regression.RegressionFailsBefore.setUp(self)
+        (self.wt / "keep.txt").write_text("branch\n")
         (self.wt / "branch-only.txt").write_text("branch\n")
-        self.commit("Handle empty input")
+        self.commit("Work")
         self.head = run.git(self.wt, "rev-parse", "HEAD")
-        (self.wt / "local-note").write_text("pre-existing untracked file\n")
-        self.directory = self.root / "run"
-        (self.directory / "round-1").mkdir(parents=True)
-        (self.directory / turns.REGRESSION.parent).mkdir()
-        (self.directory / turns.REGRESSION).write_text("PYTHONPATH=. python3 tests/check.py\n")
-        record.save_state(self.directory, {
-            "run_id": "probe-test", "state": "running", "step": "done-when", "base": "main",
-            "base_sha": self.base, "branch": "ak/fix-api", "rounds": 3,
-            "review": {"verdict": "PASS", "done_when": True, "head_sha": self.head},
-            "executor": "opus", "reviewer": "astra", "round_summaries": []})
 
-    def commit(self, message):
-        run.git(self.wt, "add", ".")
-        run.git(self.wt, "commit", "-qm", message)
+    def path(self, name):
+        return self.wt / os.fsdecode(name)
 
-    def kill_probe(self, phase="probe"):
-        result = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--crash",
-                                 str(self.root), phase], cwd=REPO,
-                                capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
+    def interrupted(self, *drafts, **receipt):
+        """The checkout and its receipt as a proof on base, killed, left them."""
+        for draft in drafts:
+            self.path(draft).write_bytes(b"draft")
+        lp = self.loop()
+        lp.state["probe_checkout"] = {"head": self.head, "branch": "ak/fix-api", "label": "proof",
+                                      **receipt}
+        lp.write()
+        run.git(self.wt, "checkout", "-q", "--detach", self.base)
+        for name in ("keep.txt", "branch-only.txt", "output"):
+            (self.wt / name).write_text("output\n")
 
-    def assert_restored(self):
-        self.assertEqual(run.git(self.wt, "rev-parse", "HEAD"), self.head)
-        self.assertEqual(run.git(self.wt, "symbolic-ref", "--short", "HEAD"), "ak/fix-api")
-        self.assertEqual(run.git(self.wt, "diff", "HEAD"), "")
-        self.assertEqual(run.git(self.wt, "ls-files", "--others", "--exclude-standard"), "local-note")
-        self.assertEqual((self.wt / "branch-only.txt").read_text(), "branch\n")
-        self.assertEqual((self.wt / "keep.txt").read_text(), "keep\n")
-        self.assertEqual((self.wt / "local-note").read_text(), "pre-existing untracked file\n")
+    def resume(self):
+        self.loop(state=record.read_state(self.directory))
+
+    def assert_back(self, *drafts):
         self.assertNotIn("probe_checkout", record.read_state(self.directory))
+        self.assertFalse((self.wt / "output").exists())
+        for draft in drafts:
+            self.assertEqual(self.path(draft).read_bytes(), b"draft")
+            self.path(draft).unlink()
+        self.assert_restored(self.head)
 
-    def resume_verification(self):
-        lp = make_loop(self.root)
-        ok, output = run.verify_work(lp)
-        self.assertTrue(ok, output)
-        self.assertEqual(lp.validation["head_sha"], self.head, "probe edits were committed")
-        self.assert_restored()
+    def test_the_proofs_output_goes_and_every_draft_stays(self):
+        self.interrupted(*PAIRS, before_hex=[name.hex() for name in PAIRS])
+        for name in PAIRS.values():
+            self.path(name).write_bytes(b"output")
+        self.resume()
+        for name in PAIRS.values():
+            self.assertFalse(self.path(name).exists(), name)
+        self.assert_back(*PAIRS)
 
-    def test_dead_target_probe_resumes_verification_on_the_branch(self):
-        self.kill_probe()
-        self.assertEqual(run.git(self.wt, "rev-parse", "HEAD"), self.base)
-        self.resume_verification()
-
-    def test_checkout_is_recorded_before_detaching(self):
-        self.kill_probe("before")
-        self.assertIn("probe_checkout", record.read_state(self.directory))
-        make_loop(self.root)
-        self.assert_restored()
-
-    def test_recovery_survives_a_second_hard_exit(self):
-        self.kill_probe()
-        self.kill_probe("restore")
-        self.assertIn("probe_checkout", record.read_state(self.directory))
-        self.resume_verification()
-
-    def test_failed_recovery_keeps_the_record_and_refuses_to_continue(self):
-        real_git = run.git
-        for failed in ("checkout", "clean"):
-            with self.subTest(failed=failed):
-                self.kill_probe()
+    def test_a_restore_that_failed_or_was_killed_is_tried_again(self):
+        real = gitcall.git
+        for step, end in (("checkout", ""), ("clean", ""), ("checkout", SystemExit)):
+            with self.subTest(step=step, end=end):
+                self.interrupted(b"draft", before_hex=[b"draft".hex()])
 
                 def refuse(repo, *args, **kwargs):
-                    if args[:1] == (failed,):
-                        if failed == "clean":
-                            # One removable collision and one path Git could not remove.
-                            real_git(repo, "clean", "--quiet", "-fd", "--", "branch-only.txt")
-                        return ""
-                    return real_git(repo, *args, **kwargs)
+                    if args[0] != step:
+                        return real(repo, *args, **kwargs)
+                    if end:
+                        raise end
+                    return ""
 
-                with patch.object(gitcall, "git", side_effect=refuse):   # the restore runs inside gitcall
-                    with self.assertRaises(config.Error):
-                        make_loop(self.root)
+                with patch.object(gitcall, "git", refuse), \
+                        self.assertRaises(end or config.Error):
+                    self.resume()
                 self.assertIn("probe_checkout", record.read_state(self.directory))
-                self.resume_verification()
+                self.resume()
+                self.assert_back(b"draft")
 
-    def test_finished_probes_remove_the_recovery_record(self):
-        lp = make_loop(self.root)
-        with patch.object(handback, "start_followups", return_value=None):
-            self.assertTrue(roundloop.target_fails(lp, "main", "$ false\n[exit 1]\n"))
-        self.assert_restored()
-        self.assertEqual(roundloop.regression_fails_before(lp), "")
-        self.assert_restored()
+    def test_names_kept_as_text_are_believed_only_where_they_name_one_file(self):
+        self.interrupted("café".encode(), before=["café"])
+        self.resume()
+        self.assert_back("café".encode())
+        for draft, named in ((b"hidden\r.txt", "hidden\n.txt"), (b"hidden\xe9.txt", "hidden\ufffd.txt")):
+            with self.subTest(named=named):
+                self.interrupted(draft, before=[named])
+                with self.assertRaisesRegex(config.Error, "ambiguous saved paths"):
+                    self.resume()
+                self.assertEqual(self.path(draft).read_bytes(), b"draft")
+                self.assertEqual((self.wt / "output").read_text(), "output\n")
+                self.assertIn("probe_checkout", record.read_state(self.directory))
+                run.git(self.wt, "clean", "-qfd")
+                run.git(self.wt, "checkout", "-qf", "ak/fix-api")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "--crash":
-        crash(Path(sys.argv[2]), sys.argv[3])
-    else:
-        unittest.main(verbosity=2)
+    unittest.main(verbosity=2)

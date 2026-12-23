@@ -347,7 +347,7 @@ class GreenBase(unittest.TestCase):
         self.assertEqual((run_dir / "target-probe.log").read_text().count(f"$ {cmd} (on "), 2)
         self.assert_on_branch_head_and_clean(wt, head)
 
-    def test_both_probes_restore_the_branch_and_drop_generated_files(self):
+    def test_both_probes_leave_the_branch_and_its_files_alone(self):
         _, owner, wt = red.make_repos(self.root)
         (wt / "gen").write_text("branch generated\n")
         run.git(wt, "add", ".")
@@ -356,18 +356,8 @@ class GreenBase(unittest.TestCase):
         lp, run_dir, _ = red.make_loop(self.root, wt, [f"{cmd}  # once"])
         tip = self.move_target(owner, wt)
         head = self.integrate(lp, tip)
-        real_git_out = gitcall.git_out
-        probes = []
-
-        def checkout(repo, *args, **kwargs):
-            if args[:3] == ("checkout", "--quiet", "--detach"):
-                self.assert_on_branch_head_and_clean(wt, head)
-                probes.append(args[-1])
-            return real_git_out(repo, *args, **kwargs)
-
-        with patch.object(gitcall, "git_out", side_effect=checkout):
-            self.assertEqual(roundloop.target_fails(lp, "origin/main", f"$ {cmd}\n[exit 1]\n"), "")
-        self.assertEqual(len(probes), 2)
+        self.assertEqual(roundloop.target_fails(lp, "origin/main", f"$ {cmd}\n[exit 1]\n"), "")
+        self.assertEqual((run_dir / "target-probe.log").read_text().count(f"$ {cmd} (on "), 2)
         self.repair.assert_not_called()
         self.assertEqual((wt / "gen").read_text(), "branch generated\n")
         self.assert_on_branch_head_and_clean(wt, head)
