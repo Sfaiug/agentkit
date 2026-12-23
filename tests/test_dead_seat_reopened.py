@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import REPO, Sandbox
-from agentkit import config, handback, harness, notify, orch, run, watch
+from agentkit import config, handback, harness, job as jobs, notify, orch, run, watch
 from agentkit import record as run_record
 
 SEAT = "seat"
@@ -115,13 +115,19 @@ class V5s(Sandbox):
     # (b) when `ensure` fails, the ending waits and the seat reads what its owner can do
 
     def test_v5s_an_ending_waits_for_a_seat_that_cannot_be_started(self):
-        directory = self.ended("run-1", owner=SEAT)
+        directory, job_dir = self.ended("run-1", owner=SEAT), config.JOBS / "job-1"
+        job_dir.mkdir(parents=True)
+        jobs.save_job(job_dir, {"seat": SEAT, "tasks": [], "finished_at": 9990,
+                                "handback_pending": "its line"})
         self.back = config.Error(f"tmux could not start the session {SEAT} in /gone: no server")
-        for tries in (1, 2):            # each pass tries again
+        for tries in (1, 2):            # each pass tries again, and each ending says why once
             run.announce(run_record.read_state(directory), directory, self.logs.append)
-            self.assertEqual(self.reopened, [(SEAT, True)] * tries)
+            jobs.deliver_job_handbacks(self.logs.append)
+            self.assertEqual(self.reopened, [(SEAT, True)] * 2 * tries)
+            self.assertEqual(sum("no server" in line for line in self.logs), 2)
         self.assertEqual((self.owed, self.cards), ([], []))
         self.assertTrue(run_record.read_state(directory)["handback_pending"])
+        self.assertEqual(jobs.read_job(job_dir)["handback_pending"], "its line")
         found = watch.session_state(SEAT, session=self.exited(), cfg=self.cfg, number=1)
         self.assertEqual((found["word"], found["reason"]),
                          ("needs you", "session closed: press 1 to reopen"))

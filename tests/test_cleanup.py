@@ -17,7 +17,8 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import browser, config, gc, gitcall, handback, orch, retention, run, stop, transitions, watch, worktrees
+from agentkit import (browser, config, gc, gitcall, handback, job as jobs, orch, retention, run,
+                      stop, transitions, watch, worktrees)
 from agentkit import record as run_record
 
 DAY = 86400
@@ -351,11 +352,13 @@ class Cleanup(Sandbox):
         kept = [left(name, 2 * DAY) for name in (
             "plan-living.md", "hook-living.json", "seat-held.json", "browser-tabs.json",
             "openai-reset.json", "usage-meta-probe.json", "codex-launch-abc.json",
-            "rulebook-atoll.v2.md", "seat-atoll.v2.json")]
+            "rulebook-atoll.v2.md", "seat-atoll.v2.json", "seat-told-later.json")]
         kept.append(self.aged(config.session_path("atoll.v2"), 2 * DAY))
         kept.append(left("seat-young.json", 3600))
-        # a gone seat that still owns a running run keeps the mark its hand-back reads
+        # a gone seat with a run still going, or a job's line waiting, keeps the mark that reads
         self.receipt("held-run", state="running", owner="held")
+        (config.JOBS / "waiting").mkdir(parents=True)
+        jobs.save_job(config.JOBS / "waiting", {"seat": "told-later", "handback_pending": "line"})
         dry = self.gc_out("--dry-run")
         for path in gone:
             self.assertIn(f"gc: would remove seat-file {path}: seat ", dry)

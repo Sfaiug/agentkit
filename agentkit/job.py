@@ -26,9 +26,9 @@ JOB_TERMINAL = ("merged", "passed", "failed", "blocked", "skipped", "stopped")
 # A task whose work never landed: the job ends nonzero. A blocked or stopped one keeps its own
 # word on the log and the status block; a skipped one never started.
 JOB_UNDELIVERED = ("failed", "blocked", "stopped", "skipped")
-# A job's line waiting on its record for its seat's next prompt: the line, its card and the mark
-# of its typing.  Whatever answers it strikes them as one; `card_sent` says how.
-LINE_SAID = dict.fromkeys(("handback_pending", "handback_card", "handback_typed"))
+# A job's line waiting on its record for its seat's next prompt: the line, the mark of its typing
+# and why it waits.  Whatever answers it strikes them as one; `card_sent` says how.
+LINE_SAID = dict.fromkeys(("handback_pending", "handback_typed", "handback_wait_reason"))
 # ... and the tasks a resume has answered of those it tells of (`answer_job_line`), which a line
 # marked handed back keeps: its harness can still be drawing it, for a resume to withdraw.
 LINE_STRUCK = {**LINE_SAID, "handback_answered": None}
@@ -518,11 +518,32 @@ def receipt_eligible(sent):
 
 
 def _hand_back_pending(job_dir, job, line, log, busy=None):
-    return job_hand_back(
+    """That job's line to its seat (`job_hand_back`), one gone on its own reopened to hear it
+    (`watch.tell_gone`): struck off here once it is `sent`, or `gone` with nobody left to tell;
+    `busy`, it waits on the record for the next tick."""
+    answer = job_hand_back(
         job["seat"], line, log, job.get("handback_typed"),
         lambda mark: _marked(job_dir, job, handback_typed=mark), busy=busy,
         receipt_fields=_receipt_fields(job_dir, job),
         prepare=lambda mark: _prepare_job_mark(job_dir, job, mark))
+    if answer == "gone":
+        # the seat's lock is never waited for under the job's (`handback.announce`)
+        with notify.session_lock(job["seat"], wait=False) as seat:
+            with _current_delivery(job_dir, job) as current:
+                owed = seat and current and current.get("handback_pending")
+            # one that moved on while its seat was looked for has nothing to say
+            told = owed and watch.tell_gone(
+                "job", job, job_dir, seat, line, log, busy,
+                prepare=lambda line: seat_line(job_dir, line),
+                waits=lambda why: mark_job_delivery(job_dir, job, handback_wait_reason=why))
+        answer = {"orchestrator": "sent", "nobody": "gone"}.get(told, "busy")
+    if answer == "sent":
+        mark_job_delivery(job_dir, job, card_sent={"kind": "handback",
+                                                   "at": job.get("finished_at")}, **LINE_SAID)
+    elif answer == "gone":
+        mark_job_delivery(job_dir, job, card_sent={"kind": "needs",
+                                                   "at": job.get("finished_at")}, **LINE_STRUCK)
+    return answer
 
 
 def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, busy=None,
@@ -531,9 +552,9 @@ def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, bus
 
     The seat has to be found and typed into in the same world -- see `launcher_world` -- and
     only at its own prompt, exactly as a single run's ending is handed back.  `busy` is a seat
-    that is there with a turn in flight: the line waits on the job's record and the tick types
-    it at the next quiet prompt, because a seat still in its chair is never a reason to ask the
-    owner instead, and nor is one the tick has yet to reopen (`watch.slept`).  Only `gone` is.
+    that is there with a turn in flight, or one the tick has yet to reopen (`watch.slept`): the
+    line waits on the job's record and the tick types it at the next quiet prompt.  `gone` is
+    every other seat nobody is in.
     `typed` and `receipt` are the job record's side of `watch.type_at_prompt`'s: a line in the
     composer is never typed a second time.  A line `watch.too_long` refuses is never typed.
     A mark of a result offered directly (`_direct`) is only looked for in its conversation.
@@ -561,7 +582,7 @@ def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, bus
     except (OSError, config.Error):             # a seat unread mid-offer says nothing either way
         answer = "busy"
     if fresh and answer == "busy":
-        busy.add(seat)
+        busy[seat] = "not at its prompt"
     return answer
 
 
@@ -635,24 +656,6 @@ def _prepare_job_mark(job_dir, job, mark):
             tmp.unlink(missing_ok=True)
 
 
-def _write_job_delivery(job_dir, job, marks, *, pending=False):
-    def onto(receipt):
-        for key, value in marks.items():
-            if value is None:
-                receipt.pop(key, None)
-            else:
-                receipt[key] = value
-
-    with _current_delivery(job_dir, job) as current:
-        if current is None or (pending and not current.get("handback_pending")):
-            return False
-        if marks:
-            onto(current)
-            save_job(job_dir, current)
-            onto(job)
-        return True
-
-
 def mark_job_delivery(job_dir, job, **marks):
     """`mark_delivery` for a job: write what its delivery decided and nothing else.
 
@@ -666,68 +669,20 @@ def mark_job_delivery(job_dir, job, **marks):
     its place would recreate a removed job or put an old attempt over a newer one.  The
     caller's copy takes the marks only once they are saved.  False when nothing was written.
     """
-    return _write_job_delivery(job_dir, job, marks)
+    def onto(receipt):
+        for key, value in marks.items():
+            if value is None:
+                receipt.pop(key, None)
+            else:
+                receipt[key] = value
 
-
-def _offer_owner_notice(job_dir, job, seat, card, log, *, clear_before=False):
-    """Offer a gone seat's job notice to the owner, only if this attempt still owes it.
-
-    Re-checks under both locks before calling the notifier, so a job removed, unreadable,
-    superseded or already answered during `job_hand_back` gets no call and stays untouched.
-    The launcher defers clearing the pending seat line until the temporary notice file is
-    written, right before publication (`clear_before`), and saves `card_pending` before
-    logging a refusal; the tick keeps the line pending until the notifier and refusal log
-    finish so a transient error retries on the next pass.  If writing that temporary notice
-    file fails before publication begins, both callers leave the pending handback intact for
-    the next tick.  Returns False only when a notice was offered and refused.
-    """
-    if not _write_job_delivery(job_dir, job, {}, pending=True):
+    with _current_delivery(job_dir, job) as current:
+        if current is None:
+            return False
+        onto(current)
+        save_job(job_dir, current)
+        onto(job)
         return True
-    cleared = False
-    aborted = False
-    temp_write_failed = False
-
-    def clear_pending():
-        nonlocal cleared, aborted
-        if _write_job_delivery(job_dir, job, LINE_STRUCK, pending=True):
-            cleared = True
-            return True
-        aborted = True
-        return False
-
-    def temp_write_error(_exc):
-        nonlocal temp_write_failed
-        temp_write_failed = True
-
-    extra = {"on_temp_write_error": temp_write_error}
-    if clear_before:
-        extra["before_publish"] = clear_pending
-    rc = notify.shaped("needs", card, session=seat,
-                       event_id=f"job:{job.get('job_id')}:{job.get('finished_at')}",
-                       **extra)
-    if aborted:
-        return True
-    if rc == 0:
-        if clear_before and not cleared:
-            mark_job_delivery(job_dir, job, **LINE_STRUCK)
-        mark_job_delivery(job_dir, job, card_sent={"kind": "needs",
-                                                   "at": job.get("finished_at")},
-                          **({} if clear_before else LINE_STRUCK))
-        return True
-    warning = ("WARN job card was not accepted; retry required" if clear_before
-               else f"WARN job {Path(job_dir).name}: its card was not accepted; retry required")
-    if temp_write_failed:
-        log(warning)
-        return False
-    if clear_before:
-        if not cleared:
-            mark_job_delivery(job_dir, job, **LINE_STRUCK)
-        mark_job_delivery(job_dir, job, card_pending=True)
-        log(warning)
-    else:
-        log(warning)
-        mark_job_delivery(job_dir, job, card_pending=True, **LINE_STRUCK)
-    return False
 
 
 def _marked(job_dir, job, **marks):
@@ -741,12 +696,8 @@ def _marked(job_dir, job, **marks):
 def pending_handbacks():
     """The jobs whose result waits for each seat, in the tick's delivery order."""
     pending = {}
-    try:
-        directories = job_dirs()
-    except OSError:
-        return pending
-    for directory in directories:
-        job = read_job(directory)
+    for directory in retention.children(config.JOBS):   # gc plans on this: it leaves no trace
+        job = read_job_safely(directory)
         if not job or not job.get("handback_pending"):
             continue
         seat = job.get("seat")
@@ -782,12 +733,11 @@ def deliver_job_handbacks(log):
     """Hand a finished job's line to a seat that was mid-turn when it ended, at the next prompt.
 
     The tick's pass for jobs, and the same promise a run's `handback_pending` carries: once,
-    at the next quiet prompt, and the owner is asked only once the seat is gone.  Two ticks
-    can overlap, so the line is read, typed and struck off inside the job's own
-    `delivery_lock`, exactly as a run's ending is: whoever takes it second finds nothing left
-    to say.
+    at the next quiet prompt, and never to the owner instead.  Two ticks can overlap, so the
+    line is read, typed and struck off inside the job's own `delivery_lock`, exactly as a run's
+    ending is: whoever takes it second finds nothing left to say.
     """
-    busy = set()
+    busy = {}
     for job_dir in job_dirs():
         with handback.delivery_lock(job_dir):
             job = read_job(job_dir)
@@ -796,23 +746,13 @@ def deliver_job_handbacks(log):
             if not line or not seat or waits_live(job):
                 continue
             try:    # a line offered directly is never typed again: it needs no preparing
-                line = line if _direct(job.get("handback_typed")) else seat_line(job_dir, line)
+                line = line if _direct(job.get("handback_typed")) else seat_line(
+                    job_dir, line + watch.started_fresh(seat, job_dir.name))
             except OSError as exc:
                 log(f"WARN job {job_dir.name}: cannot prepare its handback: {exc}")
                 continue
-            answer = _hand_back_pending(job_dir, job, line, log, busy)
-            if answer == "busy":
-                continue
-            # the card says what the job's own card says, never the typed line: that one
-            # names a path, and a path is the last thing a seat's row or a phone has room for
-            card = job.get("handback_card") or line
-            if answer == "sent":
+            if _hand_back_pending(job_dir, job, line, log, busy) == "sent":
                 log(f"handed job {job_dir.name} back to the {seat} seat")
-                mark_job_delivery(job_dir, job, card_sent={"kind": "handback",
-                                                           "at": job.get("finished_at")},
-                                  **LINE_SAID)
-            else:
-                _offer_owner_notice(job_dir, job, seat, card, log)
 
 
 def answer_job_line(state):
@@ -2019,16 +1959,14 @@ def run_job_loop(cfg, job_dir, job):
         text = (f"job {job['job_id']}: {ender['verdict_line']}"
                 + (f"; not started: {unstarted}" if unstarted else ""))
     line = seat_line(job_dir, f"{text}. Result: {job_dir / 'log.txt'}. Decide the next step.")
-    # the seat that launched the job is there, so its end is the seat's to act on -- its
-    # failures, and the done it says itself once the whole of its work is -- and the owner is
-    # asked only once it is gone, the same rule a single run's ending obeys.  Under the job's
-    # own delivery lock, because a tick may be holding a line this loop left pending on an
-    # earlier pass: one of them types it, and only one.
-    refused = False
+    # the job's end is the seat's that launched it to act on -- its failures, and the done it
+    # says itself once the whole of its work is -- the same rule a single run's ending obeys.
+    # Under the job's own delivery lock, because a tick may be holding a line this loop left
+    # pending on an earlier pass: one of them types it, and only one.
     with handback.delivery_lock(job_dir):
         # A wait seeing the ending must also see its hand-back on the way.
         if seat:
-            job.update(handback_pending=line, handback_card=text)
+            job.update(handback_pending=line)
         save()
         if not seat:
             log("no seat launched this job, so nothing is sent; "
@@ -2037,18 +1975,12 @@ def run_job_loop(cfg, job_dir, job):
                               **LINE_STRUCK)
         else:
             answer = "live" if waits_live(job) else _hand_back_pending(job_dir, job, line, log)
-            if answer == "sent":
-                mark_job_delivery(job_dir, job, card_sent={"kind": "handback",
-                                                           "at": job["finished_at"]}, **LINE_SAID)
-            elif answer in ("busy", "live"):
+            if answer in ("busy", "live"):
                 why = ("a merge it tells of is not live yet" if answer == "live"
                        else "its seat is not at its prompt")
                 log(f"job {job['job_id']}: {why}; the tick hands it back")
-            else:
-                refused = not _offer_owner_notice(job_dir, job, seat, text, log,
-                                                  clear_before=True)
     orch.stop_scope(job.get("scope"), log, wait=False)
-    return 1 if refused or undelivered else 0
+    return 1 if undelivered else 0
 
 
 def finished_answer(job):

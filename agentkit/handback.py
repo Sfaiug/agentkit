@@ -2014,7 +2014,7 @@ def announce(state, run_dir, log, cfg=None, busy=None, records=None):
                       handback_wait_reason=None)
         return
     if getattr(jobs._JOB_MUTE, "depth", 0) or jobs.job_started(state):
-        # a job task's orphan is on the job's own card, never a per-task one -- and the
+        # a job task's ending is the job's own line's to tell, never one of its own -- and the
         # record has to say the ending went somewhere, or the tick, which runs in another
         # process with no thread-local mute of its own, would offer it again on every pass
         mark_delivery(run_dir, state, reported=True, handback_pending=None)
@@ -2042,11 +2042,21 @@ def announce(state, run_dir, log, cfg=None, busy=None, records=None):
         task = state.get("title") or state.get("run_id") or run_dir.name
         verdict = "PASS" if transitions.delivery(state, transitions.report_config(cfg)).startswith("PASS") else "FAIL"
         opening = f"run {run_dir.name} finished {verdict}"
-        if watch.tell_gone(state, run_dir, held, f"continue {task}: {opening}, "
-                           f"result at {run_dir / 'result.md'}", f"{opening}.", log,
-                           tried=None if busy is None else busy.setdefault(None, {})):
+        if _tell_gone(state, run_dir, held, f"continue {task}: {opening}, "
+                      f"result at {run_dir / 'result.md'}", f"{opening}.", log, busy):
             mark_delivery(run_dir, state, reported=True, handback_pending=None,
                           handback_wait_reason=None)
+
+
+def _tell_gone(state, run_dir, seat, line, opening, log, busy=None):
+    """That run's end, for a seat nobody is in (`watch.tell_gone`): `line`, or only `opening`
+    where that is too long."""
+    from . import watch  # here, not at the top: it reaches run
+    return watch.tell_gone(
+        "run", state, run_dir, seat, line, log, busy,
+        prepare=lambda line: seat_notice(line, state, run_dir, opening),
+        waits=lambda why: mark_delivery(run_dir, state, handed_back=False, handback_pending=True,
+                                        handback_wait_reason=why, handback_note=None))
 
 
 def _owes_recovery(state):
@@ -2115,7 +2125,7 @@ def _deliver_recovery(run_dir, state, owner, log):
     line = (f"Run {run_dir.name} ({notice_title(state)}) is unfinished: {transitions.recovery_reason(state)} "
             f"Run `ak run status {run_dir.name}` to look and `ak run resume {run_dir.name}` to resume. "
             "Do not automatically rerun it; check for effects from the interrupted attempt.")
-    told = watch.tell_gone(state, run_dir, owner, line, f"run {run_dir.name} is unfinished.", log)
+    told = _tell_gone(state, run_dir, owner, line, f"run {run_dir.name} is unfinished.", log)
     if told:
         mark_delivery(run_dir, state, recovery_notified=told, handback_pending=None,
                       handback_wait_reason=None)

@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from fixtures.tick import only_passes
-from agentkit import config, handback, menu, notify, orch, record, run, status, watch
+from agentkit import config, handback, job as jobs, menu, notify, orch, record, run, status, watch
 
 SEAT = "seat"
 
@@ -233,17 +233,23 @@ class NoReplay(Sandbox):
         self.assertIn("hand-back waiting", out.getvalue())
 
     def test_orphan_grace_keeps_a_long_dead_seat_closed(self):
-        directory = self.fresh("run-old-death")
+        directory, job_dir = self.fresh("run-old-death"), config.JOBS / "job-old-death"
+        job_dir.mkdir(parents=True)
+        jobs.save_job(job_dir, {"seat": SEAT, "finished_at": time.time(), "tasks": [],
+                                "handback_pending": "its line"})
         self.rows = []
         config.update_session(SEAT, seen=5000)
         self.assertFalse(watch.orphan_fresh(record.read_state(directory), SEAT))
         run.announce(record.read_state(directory), directory, self.logs.append)
+        jobs.deliver_job_handbacks(self.logs.append)
         self.assertEqual((self.reopened, self.typed, self.cards), ([], [], []))
-        # it waits for the owner to reopen that seat, and is told then
+        # both wait for the owner to reopen that seat, and are told then
         self.assertTrue(record.read_state(directory)["handback_pending"])
         self.rows = [self.live()]
         self.tick()
-        self.assertEqual(len(self.typed), 1)
+        jobs.deliver_job_handbacks(self.logs.append)
+        self.assertEqual(len(self.typed), 2)
+        self.assertEqual(self.typed[1], (SEAT, "its line"))
 
 
 if __name__ == "__main__":
