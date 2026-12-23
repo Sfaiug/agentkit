@@ -111,8 +111,8 @@ def collect_seat_file(path, now, *, remove=False):
 def stale_seat_files(now):
     """Every `<kind>-<name>.*` state file of a seat that is gone, a day after its last write.
 
-    Gone is no record and no tmux session under the name, no run of that name still going, and
-    no run or job still waiting to be handed back: the stop mark is what that hand-back reads.
+    Gone is no record and no tmux session under the name, and no run of that name still
+    going, nor run or job waiting to be handed back: the stop mark is what that hand-back reads.
     A seat tmux lost, or one `orch.sweep` retired, leaves these behind the way a stop no
     longer does, and 87 of them sat on the host for 36 seats that no longer existed.
     """

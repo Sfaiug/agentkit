@@ -26,8 +26,8 @@ JOB_TERMINAL = ("merged", "passed", "failed", "blocked", "skipped", "stopped")
 # A task whose work never landed: the job ends nonzero. A blocked or stopped one keeps its own
 # word on the log and the status block; a skipped one never started.
 JOB_UNDELIVERED = ("failed", "blocked", "stopped", "skipped")
-# A job's line waiting on its record for its seat's next prompt: the line, the mark of its typing
-# and why it waits.  Whatever answers it strikes them as one; `card_sent` says how.
+# A job's line waiting on its record for its seat's next prompt: the line, why it waits, the mark
+# of its typing.  Whatever answers it strikes them as one; `card_sent` says how.
 LINE_SAID = dict.fromkeys(("handback_pending", "handback_typed", "handback_wait_reason"))
 # ... and the tasks a resume has answered of those it tells of (`answer_job_line`), which a line
 # marked handed back keeps: its harness can still be drawing it, for a resume to withdraw.
@@ -469,13 +469,16 @@ def job_verdict_line(task, run_state=None):
 def seat_line(job_dir, line):
     """The job's `line` as its seat can be handed it (`watch.too_long`), cut as a run's notice is
     (`handback.seat_notice`): as it is while it fits, else its reason cut at a word and the whole
-    of it in `ending.txt`, which the cut line names as its result."""
+    of it in `ending.txt`, which the cut line names as its result; one cut before leaves it so."""
     if not watch.too_long(line):
         return line
     whole = job_dir / "ending.txt"
-    whole.write_text(line + "\n")
     tail = f"… Result: {config.tilde(whole)}. Decide the next step."
-    said = line.rpartition(". Result: ")[0][:watch.longest()]    # no word past it can fit
+    if tail not in line:
+        whole.write_text(line + "\n")
+    if line.endswith(watch.FRESH_NOTE):
+        tail += watch.FRESH_NOTE
+    said = line.rpartition(" Result: ")[0][:-1][:watch.longest()]    # no word past it can fit
     while said and watch.too_long(said + tail):
         said = said.rpartition(" ")[0]
     return said + tail
@@ -518,31 +521,30 @@ def receipt_eligible(sent):
 
 
 def _hand_back_pending(job_dir, job, line, log, busy=None):
-    """That job's line to its seat (`job_hand_back`), one gone on its own reopened to hear it
-    (`watch.tell_gone`): struck off here once it is `sent`, or `gone` with nobody left to tell;
-    `busy`, it waits on the record for the next tick."""
+    """That job's line to its seat (`job_hand_back`), or to one gone (`watch.tell_gone`): struck
+    off once `sent`, or `gone` with nobody left to tell; `busy`, it waits for the next tick."""
     answer = job_hand_back(
         job["seat"], line, log, job.get("handback_typed"),
         lambda mark: _marked(job_dir, job, handback_typed=mark), busy=busy,
         receipt_fields=_receipt_fields(job_dir, job),
         prepare=lambda mark: _prepare_job_mark(job_dir, job, mark))
     if answer == "gone":
-        # the seat's lock is never waited for under the job's (`handback.announce`)
-        with notify.session_lock(job["seat"], wait=False) as seat:
-            with _current_delivery(job_dir, job) as current:
-                owed = seat and current and current.get("handback_pending")
-            # one that moved on while its seat was looked for has nothing to say
-            told = owed and watch.tell_gone(
-                "job", job, job_dir, seat, line, log, busy,
-                prepare=lambda line: seat_line(job_dir, line),
-                waits=lambda why: mark_job_delivery(job_dir, job, handback_wait_reason=why))
+        told = None
+        try:    # the seat's lock is never waited for under the job's (`handback.announce`)
+            with notify.session_lock(job["seat"], wait=False) as seat:
+                with _current_delivery(job_dir, job) as current:
+                    owed = seat and current and current.get("handback_pending")
+                # one that moved on while its seat was looked for has nothing to say
+                told = owed and watch.tell_gone(
+                    "job", job, job_dir, seat, line, log, busy,
+                    prepare=lambda line: seat_line(job_dir, line),
+                    waits=lambda why: mark_job_delivery(job_dir, job, handback_wait_reason=why))
+        except (config.Error, OSError) as exc:      # it waits, and holds up no other seat's line
+            log(f"WARN job {job_dir.name}: its seat could not be told: {exc}")
         answer = {"orchestrator": "sent", "nobody": "gone"}.get(told, "busy")
-    if answer == "sent":
-        mark_job_delivery(job_dir, job, card_sent={"kind": "handback",
-                                                   "at": job.get("finished_at")}, **LINE_SAID)
-    elif answer == "gone":
-        mark_job_delivery(job_dir, job, card_sent={"kind": "needs",
-                                                   "at": job.get("finished_at")}, **LINE_STRUCK)
+    if answer != "busy":
+        how, off = ("handback", LINE_SAID) if answer == "sent" else ("needs", LINE_STRUCK)
+        mark_job_delivery(job_dir, job, **off, card_sent=dict(kind=how, at=job.get("finished_at")))
     return answer
 
 
@@ -552,9 +554,8 @@ def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, bus
 
     The seat has to be found and typed into in the same world -- see `launcher_world` -- and
     only at its own prompt, exactly as a single run's ending is handed back.  `busy` is a seat
-    that is there with a turn in flight, or one the tick has yet to reopen (`watch.slept`): the
-    line waits on the job's record and the tick types it at the next quiet prompt.  `gone` is
-    every other seat nobody is in.
+    that is there with a turn in flight: the line waits on the job's record and the tick types
+    it at the next quiet prompt, or one it has yet to reopen (`watch.slept`).  `gone` is any other.
     `typed` and `receipt` are the job record's side of `watch.type_at_prompt`'s: a line in the
     composer is never typed a second time.  A line `watch.too_long` refuses is never typed.
     A mark of a result offered directly (`_direct`) is only looked for in its conversation.
@@ -704,7 +705,7 @@ def pending_handbacks():
         if isinstance(seat, str) and seat:
             try:
                 pending.setdefault(config.resolve_session(seat), []).append(directory.name)
-            except config.Error:
+            except (OSError, config.Error):
                 continue
     return pending
 
@@ -722,7 +723,7 @@ def riding(session):
             job = held and read_job(job_dir) or {}
             line, ended = job.get("handback_pending"), job.get("finished_at")
             if line and not job.get("handback_typed") and not waits_live(job):
-                line = seat_line(job_dir, line)
+                line = seat_line(job_dir, line + watch.started_fresh(session, name))
                 if mark_job_delivery(job_dir, job, **LINE_SAID,
                                      card_sent={"kind": "handback", "at": ended}):
                     told.append((ended or 0, line))
@@ -733,9 +734,10 @@ def deliver_job_handbacks(log):
     """Hand a finished job's line to a seat that was mid-turn when it ended, at the next prompt.
 
     The tick's pass for jobs, and the same promise a run's `handback_pending` carries: once,
-    at the next quiet prompt, and never to the owner instead.  Two ticks can overlap, so the
-    line is read, typed and struck off inside the job's own `delivery_lock`, exactly as a run's
-    ending is: whoever takes it second finds nothing left to say.
+    at the next quiet prompt, and never to the owner instead.  Two ticks
+    can overlap, so the line is read, typed and struck off inside the job's own
+    `delivery_lock`, exactly as a run's ending is: whoever takes it second finds nothing left
+    to say.
     """
     busy = {}
     for job_dir in job_dirs():
@@ -1959,10 +1961,9 @@ def run_job_loop(cfg, job_dir, job):
         text = (f"job {job['job_id']}: {ender['verdict_line']}"
                 + (f"; not started: {unstarted}" if unstarted else ""))
     line = seat_line(job_dir, f"{text}. Result: {job_dir / 'log.txt'}. Decide the next step.")
-    # the job's end is the seat's that launched it to act on -- its failures, and the done it
-    # says itself once the whole of its work is -- the same rule a single run's ending obeys.
-    # Under the job's own delivery lock, because a tick may be holding a line this loop left
-    # pending on an earlier pass: one of them types it, and only one.
+    # the job's end is its seat's to act on, as a single run's ending is.  Under the job's
+    # own delivery lock, because a tick may be holding a line this loop left pending on an
+    # earlier pass: one of them types it, and only one.
     with handback.delivery_lock(job_dir):
         # A wait seeing the ending must also see its hand-back on the way.
         if seat:

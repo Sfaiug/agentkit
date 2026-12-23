@@ -1,10 +1,8 @@
-"""What ends while nobody is in the seat that launched it is that seat's to hear, and nobody else's.
+"""What ends while nobody is in the seat that launched it is that seat's to hear, and nobody else's:
+no notice asks the owner in its name, as nine did on 18 Dec 2026.
 
 A seat that went on its own is reopened to hear it, one long gone where it waits on it.  One its
-owner closed, or whose record ak cannot read, hears it once it is back.  Where nothing is left of
-the seat it stays in the lists.
-No notice asks the owner in the seat's name: on 18 Dec 2026 nine jobs ended in seats nobody was
-in, and each left a question among those its seat had yet to have answered.
+owner closed, or whose record ak cannot read, hears it once it is back.
 Black-box, as tests/test_key_a_waited_ending_reopens_its_seat.py.
 """
 

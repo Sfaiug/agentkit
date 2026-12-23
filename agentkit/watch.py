@@ -4293,11 +4293,11 @@ def parked_runs(mine, index, at):
 
 def owes_work(name, mine, index, at):
     """Whether that seat still owes work: a question or a watcher's alert still standing, what
-    keeps any resting seat the owner's (`still_owed`), the end of a wait, of a job or of a run of
-    its own it has yet to hear (`unheard`), or one of those runs that does (`runs_owe`).  It keeps
-    a seat nobody is in the owner's, and, beside what it was cut off owing (`cut_off`), brings one
-    back after a reboot.  The done check its finished plan owes is none of it: only the seat's own
-    `ak plan` makes one, so a seat nobody is in waits for it idle, and no reboot reopens one."""
+    keeps any resting seat the owner's (`still_owed`), an ending or a wait's end yet unheard, or
+    a run of its own that does (`runs_owe`).  It keeps a seat nobody is in the owner's, and,
+    beside what it was cut off owing (`cut_off`), brings one back after a reboot.  The done check
+    its finished plan owes is none of it: only the seat's own `ak plan` makes one, so a seat
+    nobody is in waits for it idle, and no reboot reopens one for it."""
     from . import job as jobs
     return bool(notify.last(name) or still_owed(name, stopped=False, check=False) is not None
                 or wait_unheard(seat_read(name)) or unheard(mine)
@@ -6917,7 +6917,8 @@ def revive(name, line, log, cfg=None, *, prepare):
     owe_line(name, None, {"line": prepare(line)})
     if back:
         time.sleep(INBOX_WARMUP)     # the TUI has to be listening before it is typed into
-    tell_owed(name, log, cfg)
+    with suppress(config.Error, OSError):   # owed already: a caller told otherwise tells it twice
+        tell_owed(name, log, cfg)
     return None
 
 

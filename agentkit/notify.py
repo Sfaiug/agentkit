@@ -16,8 +16,8 @@ a question over before Discord took its card is never sent late. Nothing is sent
 retried, for a seat the owner closed himself, or an episode begun before this agentkit was
 installed.
 
-The end of a run or a job is its seat's to hear and sends nothing (`watch.tell_gone`) -- a job
-that fans out into a dozen runs must not fan out into a dozen pings. Required events
+An ending is its seat's to hear and sends nothing (`watch.tell_gone`) -- a job that fans
+out into a dozen runs must not fan out into a dozen pings. Required events
 are persisted before delivery and retried by `ak watch`. No webhook means exit 0 and a stderr
 note; an unusable configured webhook or an event that cannot be persisted returns failure.
 `--check` proves the webhook is live without posting anything.

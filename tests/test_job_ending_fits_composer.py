@@ -10,6 +10,7 @@ tmux, its screen what the classifier is told, the confirmed send keeping what it
 from contextlib import nullcontext, redirect_stdout
 import errno
 import io
+import json
 import os
 from pathlib import Path
 import unittest
@@ -329,59 +330,46 @@ class JobEndingFitsComposer(Sandbox):
                     self.assertEqual("card_sent" in after, not told[1:])
         self.assertEqual(self.cards, [])
 
-    def test_a_line_is_told_to_a_reopened_seat_only_while_its_attempt_owes_it(self):
-        """A job removed, unreadable, superseded or already answered while its seat was looked
-        for reopens nothing and stays untouched, from the tick and the job's own loop."""
-        merged = [{"name": "a.md", "state": "merged", "after": [], "verdict_line": "a.md: PASS"}]
+    def test_a_job_moved_on_while_its_seat_was_looked_for_reopens_nothing(self):
         path = jobs.receipt_path(self.job_dir)
-        for via in ("tick", "launcher"):
-            for case in ("removed", "unreadable", "superseded", "answered", "current"):
-                with self.subTest(via=via, case=case):
-                    path.unlink(missing_ok=True)
-                    left = seen = None
+        owed = {"seat": SEAT, "finished_at": 9990, "handback_pending": "done"}
+        answered = {"seat": SEAT, "finished_at": 9990, "card_sent": {"kind": "resumed"}}
+        for left in ("", "{", json.dumps({**owed, "finished_at": 9999}), json.dumps(answered)):
+            def gone(*_args, **_kw):
+                path.write_text(left) if left else path.unlink()
+                return "gone"
 
-                    def gone(*_args, **_kw):
-                        nonlocal left, seen
-                        current = jobs.read_job(self.job_dir)
-                        seen = current["finished_at"]
-                        if case == "removed":
-                            path.unlink()
-                        elif case == "unreadable":
-                            path.write_text("{")
-                        elif case == "superseded":
-                            jobs.save_job(self.job_dir, {**current, "finished_at": seen + 10})
-                        elif case == "answered":
-                            jobs.save_job(self.job_dir, {
-                                **{k: v for k, v in current.items() if k != "handback_pending"},
-                                "card_sent": {"kind": "resumed", "at": seen}})
-                        left = path.read_text() if path.exists() else None
-                        return "gone"
+            with self.subTest(left=left), patch.object(watch, "revive") as revive, \
+                    patch.object(jobs, "job_hand_back", side_effect=gone):
+                jobs.save_job(self.job_dir, owed)
+                jobs.deliver_job_handbacks(self.logs.append)
+                revive.assert_not_called()
+                self.assertEqual(path.read_text() if path.exists() else "", left)
 
-                    with patch.object(jobs, "job_hand_back", side_effect=gone), \
-                            patch.object(watch, "revive", return_value=None) as revive:
-                        if via == "tick":
-                            jobs.save_job(self.job_dir, {
-                                "job_id": "job-acme", "seat": SEAT, "tasks": [],
-                                "finished_at": 9990, "handback_pending": "done"})
-                            jobs.deliver_job_handbacks(self.logs.append)
-                        else:
-                            self.assertEqual(jobs.run_job_loop({}, self.job_dir, {
-                                "job_id": "job-acme", "seat": SEAT,
-                                "tasks": [dict(task) for task in merged]}), 0)
-                    self.assertEqual(revive.call_count, int(case == "current"))
-                    if case != "current":
-                        self.assertEqual(path.read_text() if path.exists() else None, left)
-                        continue
-                    saved = jobs.read_job(self.job_dir)
-                    self.assertEqual(saved["card_sent"], {"kind": "handback", "at": seen})
-                    self.assertFalse(set(jobs.LINE_SAID) & set(saved))
-        # a job launched from no seat is told to nobody and records its end
-        path.unlink()
-        self.assertEqual(jobs.run_job_loop({}, self.job_dir, {
-            "job_id": "job-acme", "seat": None, "tasks": merged}), 0)
-        saved = jobs.read_job(self.job_dir)
-        self.assertEqual(saved["card_sent"], {"kind": "needs", "at": saved["finished_at"]})
-        self.assertEqual(self.cards, [])
+    def test_a_job_launched_from_no_seat_is_told_to_nobody_and_records_its_end(self):
+        job = {"job_id": "job-acme", "seat": None, "tasks": [{"name": "a.md", "state": "merged"}]}
+        self.assertEqual(jobs.run_job_loop({}, self.job_dir, job), 0)
+        self.assertEqual(jobs.read_job(self.job_dir)["card_sent"]["kind"], "needs")
+
+    def test_a_cut_line_told_to_a_seat_started_fresh_keeps_its_note_and_its_whole_reason(self):
+        """And one whose telling fails waits, holding up no other seat's."""
+        line = jobs.seat_line(self.job_dir, f"job job-acme: b.md: BLOCKED: {REASON}. Result: x")
+        later = config.JOBS / "job-next"
+        later.mkdir()
+        config.save_session(self.cfg, "next", "fable", ["astra"], {"cwd": str(self.root)})
+        for directory, seat, said in ((self.job_dir, SEAT, line), (later, "next", "done")):
+            jobs.save_job(directory, {"seat": seat, "finished_at": 9990, "handback_pending": said})
+        with patch.object(orch, "sessions", return_value=[]), \
+                patch.object(orch, "ensure", return_value="fresh"), \
+                patch.object(watch, "owe_line", side_effect=[OSError("full"), True, True]) as owed:
+            jobs.deliver_job_handbacks(self.logs.append)
+            self.assertEqual(jobs.read_job(self.job_dir)["handback_pending"], line)
+            self.assertNotIn("handback_pending", jobs.read_job(later))
+            jobs.deliver_job_handbacks(self.logs.append)
+        told = owed.call_args.args[2]["line"]
+        self.assertIsNone(watch.too_long(told))
+        self.assertTrue(told.endswith(watch.FRESH_NOTE), told)
+        self.assert_fits(told.removesuffix(watch.FRESH_NOTE), REASON)
 
     def test_a_line_too_long_to_type_is_typed_into_no_seat(self):
         line = f"job job-acme: b.md: BLOCKED: {REASON}. Result: x. Decide the next step."

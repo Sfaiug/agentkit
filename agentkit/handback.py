@@ -2049,8 +2049,7 @@ def announce(state, run_dir, log, cfg=None, busy=None, records=None):
 
 
 def _tell_gone(state, run_dir, seat, line, opening, log, busy=None):
-    """That run's end, for a seat nobody is in (`watch.tell_gone`): `line`, or only `opening`
-    where that is too long."""
+    """That run's end to a seat nobody is in: `line`, or `opening` where that is too long."""
     from . import watch  # here, not at the top: it reaches run
     return watch.tell_gone(
         "run", state, run_dir, seat, line, log, busy,
