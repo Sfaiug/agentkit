@@ -1,5 +1,6 @@
 """A full landing saves only the costs of the suite its checked tree declares."""
 
+from contextlib import contextmanager, nullcontext
 from decimal import Decimal
 from fractions import Fraction
 import hashlib
@@ -16,8 +17,8 @@ from fixtures.akline import rules
 from fixtures.clock import Clock
 from fixtures.sandbox import Sandbox
 from agentkit import (config, gate, gitcall, land, record, run, suite_maintenance,
-                      suite_times, verification, verification_history, worker)
-from agentkit.verification_admission import measured, source
+                      suite_times, verification, verification_admission, verification_history, worker)
+from agentkit.verification_admission import measured, source, turn
 
 PROJECT = "abcd1234abcd"
 TARGET = """if [ "$AK_SHARD" = 1/2 ]; then echo 'PASS  base.txt (180.0s)'; fi"""
@@ -303,6 +304,70 @@ class Admission(Sandbox):
                               (seen.append(c), (None, "", "timeout"))[1] if _s in c else orig(c, **kw)):
                 self.assertRaises(gitcall.Stopped, fit, alpha, 4, 8)
             self.assertEqual(len(seen), 1)
+
+    def test_turn_rechecks_under_the_hold_and_always_releases(self):
+        (r, tip), log = self.project("acme"), config.TMP / "check"
+        path, row = self.green(r, 4, 2), {"target": "origin/main", "tip": tip}
+        cost, held, events, hook = gate.read_suite_cost(path), {"AK_HEAVY_TURN": "1"}, [], [None]
+
+        @contextmanager
+        def fake_turn(repo, log_path, command=None):
+            self.assertEqual((repo, log_path, command), (r, log, SUITE))
+            events.append("open")
+            try:
+                if hook[0]: hook[0]()
+                yield held
+            finally: events.append("closed")
+
+        attempt = lambda item=row, wall=4, cpu=8: turn(r, item, log, wall, cpu)
+        with patch.object(gate, "spare_turn", side_effect=fake_turn):
+            for args in ((None,), ({},), ({"target": "origin/main"},), ({"tip": tip},),
+                         ({"target": None, "tip": tip},), ({"target": "", "tip": tip},),
+                         (row, 3, 8), (row, 4, 7)):
+                with attempt(*args) as slot: self.assertIsNone(slot)
+            self.assertEqual(events, [])
+            mutated = dict(row)
+            hook[0] = mutated.clear
+            with attempt(mutated) as slot:
+                self.assertIs(slot, held)
+                self.assertEqual(events, ["open"])
+            self.assertEqual(events, ["open", "closed"])
+            hook[0] = None
+            with self.assertRaisesRegex(RuntimeError, "caller"), attempt() as slot:
+                self.assertIs(slot, held)
+                raise RuntimeError("caller")
+            self.assertEqual(events, ["open", "closed"] * 2)
+            for withdraw, restore in (
+                (lambda: path.write_text(json.dumps({**cost, "green_seconds": 5})),
+                 lambda: path.write_text(json.dumps(cost))),
+                (lambda: self.pin(r, OTHER),
+                 lambda: git(r, "update-ref", "refs/remotes/origin/main", tip)),
+            ):
+                hook[0] = withdraw
+                with attempt() as slot:
+                    self.assertIsNone(slot)
+                    self.assertEqual(events[-1], "closed")
+                restore()
+            hook[0] = None
+            with patch.object(verification_admission, "measured", side_effect=[SUITE, OTHER]):
+                with attempt() as slot:
+                    self.assertIsNone(slot)
+                    self.assertEqual(events[-1], "closed")
+            with patch.object(verification_admission, "measured",
+                              side_effect=[SUITE, gitcall.Stopped]):
+                with self.assertRaises(gitcall.Stopped), attempt(): self.fail("stopped recheck")
+                self.assertEqual(events[-1], "closed")
+        with patch.object(gate, "spare_turn", return_value=nullcontext()) as spare, \
+                patch.object(verification_admission, "measured", return_value=SUITE) as check:
+            with attempt() as slot: self.assertIsNone(slot)
+            self.assertEqual((spare.call_count, check.call_count), (1, 1))
+        for exc in (gitcall.Stopped, record.StopRequested):
+            with patch.object(verification_admission, "measured", side_effect=exc), \
+                    patch.object(gate, "spare_turn") as spare, \
+                    self.assertRaises(exc), attempt(): self.fail("stopped precheck")
+            spare.assert_not_called()
+            with patch.object(gate, "spare_turn", side_effect=exc), \
+                    self.assertRaises(exc), attempt(): self.fail("stop entered")
 
 
 class CostRecord(LandingHistoryFixture, unittest.TestCase):
