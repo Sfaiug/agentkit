@@ -6394,7 +6394,8 @@ def _offer_main(session, mark, receipt, stale, cfg):
 
             def allow():
                 nonlocal kept
-                kept = not (stale(held) or config.paused(held) or hook_may_ask(held, plugin.name)
+                kept = not (stale(held) or config.paused(held) or seat_closed_by_owner(held)
+                            or hook_may_ask(held, plugin.name)
                             # a question kept back is a look's to ask first (`ask_kept_back`)
                             or receipt and (seat_read(held).get("unasked") or receipt(mark) is False))
                 return kept
