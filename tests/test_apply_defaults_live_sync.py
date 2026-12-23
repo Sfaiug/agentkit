@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
 from test_session_rosters import _spans
-from agentkit import config, handback, menu, orch, terminal, usage, watch  # noqa: E402
+from agentkit import config, handback, menu, orch, role_choices, terminal, usage, watch  # noqa: E402
 
 GRID = lambda _cfg: ([], [], [])      # the models over the list, which it only shows
 
@@ -122,6 +122,15 @@ class ApplyLive(Sandbox):
         cfg["models"]["sonnet"] = {**cfg["models"]["fable"], "model": model,
                                    "label": "Sonnet 4.6", "effort": effort}
         config.save(cfg, {**cfg["defaults"], "orchestrator": orchestrator, **roles})
+
+    def test_a_session_builds_at_the_one_effort_defaults_tick_as_a_new_one_does(self):
+        role_choices.set_choices("executor", {self.new: ["low"]})
+        self.cfg = config.load()
+        self.stack.enter_context(patch.object(menu, "_held", (self.cfg, menu.NOT_READ)))
+        self.assertEqual(self.apply((None, "enter"))[1], {})
+        for name in ("alpha", "beta", "gamma"):
+            seat = config.load_session(self.cfg, name)
+            self.assertEqual(config.launched_effort(seat, self.new, "executor"), "low")
 
     def test_stale_enter_never_switches_in_place_to_a_new_orchestrator(self):
         self.closed.update(("beta", "gamma"))

@@ -8158,7 +8158,7 @@ def apply_defaults(cfg, grid, back, clock=None):
 
     Every listed seat with a record but the weekly audit's takes
     [defaults]'s executors and reviewers, what new seats continue with in place of its own
-    (config.new_session), and the entries' efforts for the models it then runs,
+    and the efforts they take for the models it then runs (config.new_session),
     if ticked when Enter answers the question under the rows, which names each
     ticked seat that restarts.  One not running [defaults]'s orchestrator
     at its entry's effort then moves to it at that effort (orch.switch_orchestrator), the only
@@ -8216,8 +8216,7 @@ def apply_defaults(cfg, grid, back, clock=None):
         defaults = cfg["defaults"]
         lead = defaults["orchestrator"]
         effort = config.efforts_of(cfg["models"][lead])["effort"]
-        runs = [lead, *defaults["workers"], *defaults.get("reviewers", defaults["workers"])]
-        taken = {model: config.efforts_of(cfg["models"][model]) for model in runs}
+        taken = config.new_session(cfg, BORN, lead, defaults["workers"])["efforts"]
         destination = (lead, *config.worker_model(cfg, lead), effort)
         roles = (list(defaults["workers"]),
                  list(defaults["reviewers"]) if "reviewers" in defaults else None,

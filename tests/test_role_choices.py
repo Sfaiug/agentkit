@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from test_direct_session_efforts import DirectSessionEfforts, OTHER, PAIR
-from agentkit import config, menu
+from agentkit import audit, config, menu
 from agentkit.role_choices import FIELD, marked, set_choices
 
 POOL = PAIR | OTHER
@@ -100,6 +100,20 @@ class RoleChoices(DirectSessionEfforts):
         config.update_session("fix-api", role_choices={"executor": {"one": ["xhigh"]}})
         runs_and_shows("xhigh")
         self.assertNotIn(FIELD, json.loads(self.seat.read_text()))
+
+    def test_a_record_holding_no_efforts_keeps_a_step_over_its_one_tick(self):
+        cfg = self.selected({"executor": {"one": ["high"]}})
+        self.list_models(["high", "xhigh"])
+        self.save_seat(workers=["one"])
+        old = {**json.loads(self.seat.read_text()), FIELD: {"executor": {"one": ["low"]}}}
+        del old["efforts"]
+        self.seat.write_text(json.dumps(old))
+        config.save_session(cfg, audit.NAME, "one", ["one"])      # own_efforts gives it none
+        for name in ("fix-api", audit.NAME):
+            with self.subTest(seat=name):
+                self.assertEqual(menu.efforts_saved(cfg, name, None, [("one", "exec_effort", "xhigh")]), "")
+                self.assertEqual(config.load_session(cfg, name)["efforts"]["one"],
+                                 {"effort": "high", "exec_effort": "xhigh"})
 
     def test_legacy_seats_and_scalar_efforts_stay_sparse(self):
         config.save(self.cfg)

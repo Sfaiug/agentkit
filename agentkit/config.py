@@ -2533,7 +2533,7 @@ def new_session(cfg, name, orchestrator, workers, extra=None):
     data = {"orchestrator": orchestrator, "workers": workers, **taken, **(extra or {})}
     selection = _validate_session(cfg, name, copy.deepcopy(data))
     role_choices.inherit(cfg, selection, data.get(role_choices.FIELD, ()))
-    return role_choices.plain(own_efforts(cfg["models"], name, selection))
+    return role_choices.plain(own_efforts(cfg["models"], name, selection), cfg["models"])
 
 
 def save_session(cfg, name, orchestrator, workers, extra=None):
@@ -2635,7 +2635,7 @@ def update_session(name, change=None, /, **fields):
             if isinstance(submitted, dict):
                 if merged := _preserve_empty_roles(data.get(field), stored, submitted):
                     data[field] = merged
-            data = role_choices.plain(own_efforts(cfg["models"], name, data))
+            data = role_choices.plain(data, cfg["models"])
         if data == previous:
             return data
         if fields.keys() & {"orchestrator", "workers", "reviewers"}:
@@ -2685,7 +2685,8 @@ def change_session(name, change):
         raw_table = returned.get(field) if isinstance(returned, dict) else None
         changed = own_efforts(cfg["models"], name, returned)
         changed = role_choices.plain(
-            role_choices.checked(changed, path, cfg, previous=data, prior_record=record))
+            role_choices.checked(changed, path, cfg, previous=data, prior_record=record),
+            cfg["models"])
         if changed == record:
             return changed
         if any(changed.get(k) != record.get(k) or (k in changed) != (k in record)
@@ -2921,7 +2922,8 @@ def load_session(cfg, name, required=True):
 def _as_read(cfg, name, data):
     """Seat `name`'s record `data` as load_session reads it over `cfg`."""
     return role_choices.plain(
-        own_efforts(cfg["models"], name, _validate_session(cfg, name, data, prune=True)))
+        own_efforts(cfg["models"], name, _validate_session(cfg, name, data, prune=True)),
+        cfg["models"])
 
 
 def session_selections(cfg, records):

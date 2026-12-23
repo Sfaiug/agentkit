@@ -130,18 +130,25 @@ def inherit(cfg, record, explicit):
             record.setdefault(FIELD, {})[role] = taken
 
 
-def plain(record):
+def plain(record, models=None):
     """A seat's `record` with a builder or reviewer ticked at one effort held at it as its plain one,
-    which a step on its page moves: ticks are for several."""
-    held = record.get("efforts")
+    which a step on its page moves: ticks are for several.  A model it holds no efforts for starts
+    from its entry's in `models`, the config's as it stands unless given."""
+    held = record.get("efforts", {})
     for role in ("executor", "reviewer"):
         for name, levels in ticks(record, role).items():
-            if len(levels) == 1 and isinstance(held, dict) and isinstance(held.get(name), dict):
-                held = {**held, name: {**held[name], config.ROLE_EFFORTS[role]: levels[0]}}
-                table = dict(record[FIELD])
-                table[role] = {other: kept for other, kept in table[role].items() if other != name}
-                record = {**record, "efforts": held,
-                          FIELD: {each: kept for each, kept in table.items() if kept or each != role}}
+            if len(levels) != 1 or not isinstance(held, dict):
+                continue
+            if name not in held and models is None:
+                models = config.load()["models"]
+            own = held[name] if name in held else models.get(name)
+            if not isinstance(own, dict):
+                continue
+            held = {**held, name: {**config.efforts_of(own), config.ROLE_EFFORTS[role]: levels[0]}}
+            table = dict(record[FIELD])
+            table[role] = {other: kept for other, kept in table[role].items() if other != name}
+            record = {**record, "efforts": held,
+                      FIELD: {each: kept for each, kept in table.items() if kept or each != role}}
     return record if record.get(FIELD) != {} else {k: v for k, v in record.items() if k != FIELD}
 
 
