@@ -643,12 +643,13 @@ def _listing(wt, *args, check=False, env=None, decode=None):
     return trimmed(args, out)
 
 
-def dirty_paths(wt, env=None, check=False, *, decode=None, refresh=False):
+def dirty_paths(wt, env=None, check=False, *, refresh=False):
     """Every uncommitted path: tracked edits (staged or not) and untracked files, no ignored ones.
 
     Two plumbing calls rather than `status --porcelain`, whose output would have to be
-    un-quoted and split off its status column; `-z` hands back the raw paths. `--no-renames`
-    keeps both paths so a selected commit takes a rename's deletion too. `env` is the
+    un-quoted and split off its status column; `-z` hands back the raw paths, and every byte
+    is kept: a Mac's `Icon\\r` read as `Icon\\n` is another file. `--no-renames` keeps both
+    paths so a selected commit takes a rename's deletion too. `env` is the
     reader's: an index of its own (`GIT_INDEX_FILE`) for a checkout another process works in,
     whose own index is then neither locked nor rewritten. `check` raises on a listing git
     could not finish, as `git` does, for a caller that must not read part of one as all of it.
@@ -660,9 +661,9 @@ def dirty_paths(wt, env=None, check=False, *, decode=None, refresh=False):
                     "-c", f"core.hooksPath={os.devnull}") if refresh else ()
     tracked = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
                        *refresh_args, "diff", "--no-renames", "--name-only", "-z", "HEAD", "--",
-                       check=check, env=env, decode=decode)
+                       check=check, env=env, decode=probe_decode)
     untracked = _listing(wt, "ls-files", "--others", "--exclude-standard", "-z",
-                         check=check, env=env, decode=decode)
+                         check=check, env=env, decode=probe_decode)
     return [p for p in f"{tracked}\0{untracked}".split("\0") if p]
 
 
@@ -806,12 +807,12 @@ def reviewer_checkout(wt, out_dir, log):
 
 @contextmanager
 def reviewer_changes(wt, out_dir, log):
-    """A review turn's changes survive only in its round's patch, including on a failed turn."""
+    """Keep what a review turn changed in its copy as its round's patch, a failed turn's too: the
+    copy itself goes (`reviewer_checkout`)."""
     writable_review_dirs(wt, log)
     head, branch, before = checkout_state(wt)
     staged = git(wt, "write-tree")
-    # A private index records untracked files too, without staging artifacts for the next
-    # executor. Its tree also puts back existing dirty paths a reviewer edited or committed.
+    # An index of its own records untracked files too, and leaves the reviewer's as it was.
     with tempfile.TemporaryDirectory() as tmp:
         index = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
         git(wt, "read-tree", head, env=index)
@@ -849,8 +850,8 @@ def reviewer_changes(wt, out_dir, log):
                                     f"{branch_after or 'detached HEAD'}\n")
                     def save_diff(label, *args):
                         diff = git(wt, "diff", "--binary", *args)
-                        paths.update(p for p in git(wt, "diff", "--name-only", "-z",
-                                                   *args).split("\0") if p)
+                        paths.update(p for p in git(wt, "diff", "--name-only", "-z", *args,
+                                                    decode=probe_decode).split("\0") if p)
                         diff = re.sub(r"^\* Unmerged path ", "# Unmerged path ", diff, flags=re.M)
                         if diff and diff not in patches:
                             saved.write(f"# {label}\n{diff}\n")
@@ -876,21 +877,11 @@ def reviewer_changes(wt, out_dir, log):
                                         name, env=index)
                             save_diff(f"unmerged stage {stage}", empty,
                                       git(wt, "write-tree", env=index))
-                if branch:
-                    git(wt, "symbolic-ref", "HEAD", branch)
-                else:
-                    git(wt, "update-ref", "--no-deref", "HEAD", head)
-                reset_checkout(wt, head, before, check=True)
-                if before:
-                    git(wt, "restore", f"--source={tree}", "--worktree", "--", ".")
-                git(wt, "read-tree", staged)
-                undone = ", ".join(sorted(paths)) or ("unreadable paths" if skipped else "")
-                if after != head:
-                    moved = f"commit {after[:12]}" if after else "unborn HEAD"
-                    undone = f"{moved} back to {head[:12]}" + (f"; {undone}" if undone else "")
-                if branch_after != branch:
-                    undone = f"checkout back to {branch or 'detached HEAD'}" + (f"; {undone}" if undone else "")
-                log(f"WARN undid reviewer changes: {undone}; saved {path}")
+                changed = [f"checkout of {branch_after or 'a detached HEAD'}" * (branch_after != branch),
+                           (f"commit {after[:12]}" if after else "unborn HEAD") * (after != head),
+                           ", ".join(sorted(paths)) or "unreadable paths" * bool(skipped)]
+                log(f"WARN dropped the reviewer's changes: {'; '.join(filter(None, changed))}; "
+                    f"saved {path}")
 
 
 def main_checkout(repo):
@@ -1045,30 +1036,9 @@ def add_paths(wt, paths, env=None):
     A staged rename already removed its old entry, so add cannot match that path.
     An index read from HEAD still has it and must stage its deletion.
     """
-    raw = git(wt, "ls-files", "-z", env=env, decode=bytes)
-    indexed = set(os.fsdecode(raw).split("\0"))
-    legacy = deleted = None
-    selected = []
-    for path in paths:
-        if path in indexed or os.path.lexists(Path(wt) / path):
-            selected.append(path)
-            continue
-        # A text-mode spelling may also be the exact name of a staged deletion.
-        # Otherwise pass it through so Git refuses the whole batch.
-        if legacy is None:
-            text = raw.decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
-            legacy = set(text.split("\0"))
-        if path not in legacy:
-            continue
-        if deleted is None:
-            # Match ls-files even below the root and keep diff.orderFile out of this index read.
-            gone = git(wt, "diff-index", "--cached", "--relative", "--ignore-submodules=none",
-                       "--no-renames", "--diff-filter=D", "--name-only", "-z", "HEAD", "--",
-                       env=env, decode=os.fsdecode)
-            deleted = set(gone.split("\0"))
-        if path not in deleted:
-            selected.append(path)
-    _edit_index(wt, "add", paths=selected, env=env)
+    indexed = set(git(wt, "ls-files", "-z", env=env, decode=probe_decode).split("\0"))
+    _edit_index(wt, "add", paths=[path for path in paths if path in indexed
+                                  or os.path.lexists(Path(wt) / path)], env=env)
 
 
 @contextmanager
@@ -1076,7 +1046,7 @@ def leftover_tree(wt, artifacts=(), directory=None):
     """Borrow the predicted commit tree and the index the loop will leave for its reads."""
     real, sandbox = committable_paths(wt, artifacts)
     deleted = git(wt, "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=D", "-z",
-                  "HEAD", "--")
+                  "HEAD", "--", decode=probe_decode)
     gone = sorted(set(sandbox) & set(deleted.split("\0")))
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         index = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
@@ -1164,7 +1134,7 @@ def commit_leftovers(wt, log, artifacts, state):
                 raise config.Error(f"{own} is the git directory of {top}, its core.worktree")
         real, sandbox = committable_paths(wt, artifacts, env)
         status = git(wt, "diff", "--cached", "--name-status", "--no-renames", "-z", "HEAD", "--",
-                     check=False, env=env).split("\0")
+                     check=False, env=env, decode=probe_decode).split("\0")
         staged = dict(zip(status[1::2], status[::2]))
         junk = {p for p in sandbox if p in staged}
         gone = sorted(p for p in junk if staged[p] == "D")
@@ -1209,8 +1179,8 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
     refuse_undone_deletions(wt, artifacts, env)
     real, sandbox, hidden = [], [], set()
     if check:
-        hidden = {_text_name(path) for path in hidden_edits(
-            wt, env or project_env(wt), lambda path: os.path.lexists(Path(wt, path)))}
+        hidden = hidden_edits(wt, env or project_env(wt),
+                              lambda path: os.path.lexists(Path(wt, path)))
     for path in [*dirty_paths(wt, env, check), *sorted(hidden)]:
         if path in artifacts:
             continue
@@ -1218,22 +1188,17 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
             sandbox.append(path)
             continue
         if path in hidden:
-            raise config.Error(f"an index flag hides the change to {path}")
+            raise config.Error(f"an index flag hides the change to {shown(path)}")
         if check and path.endswith("/"):        # git lists it whole, and would commit its name alone
-            raise config.Error(f"{path} is a repository of its own")
+            raise config.Error(f"{shown(path)} is a repository of its own")
         # check-ignore answers 0 (ignored) or 1 (not); anything else is a read that failed.
         # `./` keeps a name like `:(draft)notes.md` a path: check-ignore refuses all pathspec
         # magic, `:(literal)` too, and would fail on it in a healthy repository.
         code, out = git_out(wt, "check-ignore", "-q", "--", f"./{path}", env=env)
         if check and code not in (0, 1):
-            raise config.Error(f"git check-ignore -q -- {path} failed in {wt}: {out}")
+            raise config.Error(f"git check-ignore -q -- {shown(path)} failed in {wt}: {out}")
         (sandbox if code == 0 else real).append(path)
     return real, sandbox
-
-
-def _text_name(path):
-    """`path` from `probe_decode` as text-mode Git reads (`tool_run` without `decode`) spell it."""
-    return os.fsencode(path).decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _diff_paths(wt, *args, env=None, check=False):
@@ -1278,10 +1243,10 @@ def refuse_mixed_staged(wt, artifacts=(), env=None):
         return
     unstaged = set(_diff_paths(wt, env=call_env, check=True))
     unstaged |= hidden_edits(wt, call_env, (set(staged) - unstaged).__contains__)
-    mixed = [name for path in staged if path in unstaged
-             and ((name := _text_name(path)) in artifacts or not leftover_junk(wt, path))]
+    mixed = [path for path in staged if path in unstaged
+             and (path in artifacts or not leftover_junk(wt, path))]
     if mixed:
-        raise config.Error(f"a cleanup would lose staged work for {', '.join(mixed[:3])}: "
+        raise config.Error(f"a cleanup would lose staged work for {shown(', '.join(mixed[:3]))}: "
                            "index and disk hold different versions")
 
 
@@ -1300,13 +1265,12 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
                    decode=probe_decode)
     undone = []
     for path in filter(None, out.split("\0")):
-        # `artifacts` holds names as a git read without `decode` gives them (`tool_run`)
-        name = _text_name(path)
-        if name in artifacts or (_restaged(wt, path) and not leftover_junk(wt, path)):
-            undone.append(name)
+        if path in artifacts or (_restaged(wt, path) and not leftover_junk(wt, path)):
+            undone.append(path)
     if undone:
-        raise config.Error(f"a cleanup would undo the staged deletion of {', '.join(undone[:3])}: "
-                           "still on disk or done-when output; commit the deletion")
+        raise config.Error("a cleanup would undo the staged deletion of "
+                           f"{shown(', '.join(undone[:3]))}: still on disk or done-when output; "
+                           "commit the deletion")
 
 
 def _restaged(wt, path):
@@ -1338,7 +1302,7 @@ def ignored_sandbox_paths(wt, artifacts, env):
     entries are expanded to the files inside them, so the count is files, not sandboxes.
     """
     out = git(wt, "ls-files", "--others", "--ignored", "--exclude-standard", "-z",
-              check=False, env=env)
+              check=False, env=env, decode=probe_decode)
     found = []
     for entry in out.split("\0"):
         if not entry or entry in artifacts:
@@ -1432,9 +1396,7 @@ def exclude_junk(wt, log):
     except (config.Error, OSError) as exc:
         raise config.Error(f"cannot exclude build junk in {wt}: {exc}; without that git would "
                            "hand the executor's own __pycache__ to the leftover sweep")
-    # A strict stdout cannot print the surrogate escapes that name the file.
-    shown = os.fsencode(path).decode(sys.getfilesystemencoding(), "backslashreplace")
-    log(f"excluded build junk in {shown}: {', '.join(missing)}")
+    log(f"excluded build junk in {path}: {', '.join(missing)}")
 
 
 def listing(work):
@@ -1638,7 +1600,7 @@ else:
 
 def probe_paths(wt, *, check=False):
     # A timestamp alone must never reserve a tracked name for a draft on another revision.
-    return dirty_paths(wt, check=check, decode=probe_decode, refresh=True)
+    return dirty_paths(wt, check=check, refresh=True)
 
 
 def save_probe_checkout(lp, head, branch, before, label):
@@ -1649,7 +1611,7 @@ def save_probe_checkout(lp, head, branch, before, label):
 
 
 def _recovery_paths(wt):
-    return dirty_paths(wt, decode=probe_decode)
+    return dirty_paths(wt)
 
 
 def restore_probe_checkout(lp, *, inventory=_recovery_paths):
@@ -1752,10 +1714,16 @@ def discarded(stream):
             stream.reconfigure(errors="backslashreplace")
 
 
+def shown(text):
+    """`text` with each byte that is no text, as a file's name may hold, spelled out (`\\xe9`): a
+    strict stream or record refuses the byte itself."""
+    return re.sub("[\udc80-\udcff]", lambda byte: f"\\x{ord(byte[0]) - 0xDC00:02x}", text)
+
+
 def say(message):
     """One line on standard output with its time, written through before this returns: a
     file there buffers whole blocks, and a log read while its process runs must be current."""
-    line = f"[{datetime.now():%H:%M:%S}] {message}"
+    line = shown(f"[{datetime.now():%H:%M:%S}] {message}")
     try:
         print(line, flush=True)
     except BrokenPipeError:

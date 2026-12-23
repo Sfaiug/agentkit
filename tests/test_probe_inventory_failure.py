@@ -124,10 +124,7 @@ class ProbeInventoryFailure(unittest.TestCase):
 
                 with gitcall.reviewer_changes(self.wt, out, self.logs.append):
                     (self.wt / "reviewer.txt").write_text("edit\n")
-                    run.git(self.wt, "checkout", "--quiet", "--detach", head)
-                self.assertFalse((self.wt / "reviewer.txt").exists())
-                self.assertEqual(run.git(self.wt, "symbolic-ref", "HEAD"), "refs/heads/ak/fix-api")
-                self.assert_preserved(head, dirty_tracked=True)
+                self.assertIn("reviewer.txt", (out.parent / "reviewer-changes.patch").read_text())
 
     def test_unreadable_directory_blocks_probe_until_readable(self):
         lp, head = self.prepare_work()
@@ -182,7 +179,7 @@ class ProbeInventoryFailure(unittest.TestCase):
                     out.mkdir(parents=True, exist_ok=True)
                     with gitcall.reviewer_changes(self.wt, out, self.logs.append):
                         (self.wt / "reviewer.txt").write_text("edit\n")
-                self.assertFalse((self.wt / "reviewer.txt").exists())
+                self.assertIn("reviewer.txt", (out.parent / "reviewer-changes.patch").read_text())
                 if mode == "path-head":
                     self.assertEqual((self.wt / "HEAD").read_text(), "not a ref\n")
                 self.assert_preserved(head, branch=branch)
@@ -296,7 +293,7 @@ class ProbeInventoryFailure(unittest.TestCase):
                 entry = list(seen)
         self.assertEqual(entry[:entry.index("write-tree")],
                          ["rev-parse", "symbolic-ref", "diff", "ls-files"])
-        self.assertEqual(listings, [None, None])
+        self.assertEqual(listings, [gitcall.probe_decode] * 2)
 
     def test_index_only_draft(self):
         def staged_entries():

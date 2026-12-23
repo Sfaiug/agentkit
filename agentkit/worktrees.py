@@ -353,11 +353,11 @@ def _restore_cleaned(wt, run_dir, artifacts, env):
     # Never forced: what the line wrote where a file was stays. It fails for a file that is there
     # too, so what is still missing decides, not its exit code.
     gitcall.git_out(wt, "checkout-index", "--all", "--quiet", env=env)
-    lost = [path for path in map(gitcall._text_name, gitcall._diff_paths(
-                wt, "--diff-filter=D", env=env, check=True))
+    lost = [path for path in gitcall._diff_paths(wt, "--diff-filter=D", env=env, check=True)
             if path not in artifacts and not gitcall.leftover_junk(wt, path)]
     if lost:
-        raise config.Error(f"git could not bring back {', '.join(lost[:3])}, which the cleanup deleted")
+        raise config.Error(f"git could not bring back {', '.join(map(gitcall.shown, lost[:3]))}, "
+                           "which the cleanup deleted")
     done.touch()
 
 
@@ -388,8 +388,7 @@ def preserve_checkout(state, wt, log):
         # Work staged differently from the working file may be invisible to diff HEAD.
         # It must stay too, unless the classifier already left it out as junk or an artifact.
         staged = gitcall._diff_paths(wt, "--cached", "HEAD", env=env, check=True)
-        if paths or any(gitcall._text_name(path) not in junk
-                        and gitcall._text_name(path) not in artifacts
+        if paths or any(path not in junk and path not in artifacts
                         and not gitcall.leftover_junk(wt, path) for path in staged):
             raise config.Error("uncommitted work remains")
         if (gitcall.git(state["repo"], "rev-parse", "--verify", f"refs/heads/{branch}")

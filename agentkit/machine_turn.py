@@ -287,9 +287,9 @@ def _parcel(tar, program, cwd, out_dir, env, home, lent, held):
     it) and the environment, never the loop's whole one."""
     from .worker import RUN_MARKER    # here, not at the top: the worker calls this module
     def put(name, text):
-        info = tarfile.TarInfo(name)
-        info.size = len(text.encode())
-        tar.addfile(info, io.BytesIO(text.encode()))
+        info, data = tarfile.TarInfo(name), text.encode(errors="surrogateescape")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
     tar.add(helper.TOOLS / "turn.sh", "turn.sh")
     tar.add(out_dir, "out")
     for name in AK:
