@@ -272,6 +272,31 @@ RULES = [
      "pattern": r"run_repo_cleanup\(",
      "home": ("agentkit/worktrees.py",),
      "max": 0},
+    # The next three are asked elsewhere and written at home alone.  Each line naming one counts,
+    # whatever it does with it: a pattern of the ways to write one missed more at each review.
+    # A checkout whose work could not be saved is marked, and stays while it is: unmarked
+    # elsewhere, the only copy could go.  gc.py asks three times.
+    {"name": "kept checkout",
+     "flags": (),
+     "pattern": r"\bcheckout_kept\b",
+     "home": ("agentkit/worktrees.py",),
+     "max": 3},
+    # A job's receipt written past job.py is written past the claim that keeps two schedulers off
+    # one job.  Three lines ask whether a job has that name, and three print where its receipt is.
+    {"name": "job receipt path",
+     "flags": (),
+     "pattern": r"\breceipt_path\(",
+     "home": ("agentkit/job.py",),
+     "max": 6},
+    # How a seat's `ak wait` ended, and that it was told, is `wait_mark`'s to write, which first
+    # makes sure the seat still has that wait.  handback.py asks whether it was told, notify.py
+    # clears a wait, and deliver.py copies a mark of a run's own wait for its landing.
+    {"name": "how a wait ended",
+     "flags": (),
+     "pattern": r"""\bwait\b.*\b(told|over)(["']|=)|\b(told|over)(["']|=).*\bwait\b|"""
+                r"seat_(write|put)\(.*\bwait\b",
+     "home": ("agentkit/watch.py",),
+     "max": 3},
     # A recovery helper is its module's alone: each call of one elsewhere, or use as a callback,
     # is one more way into recovery that a change to it has to find (a from-import of one fails
     # tests/every_file.py).  A spelling counts whatever it is bound to: following Python's
