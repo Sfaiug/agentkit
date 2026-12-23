@@ -732,7 +732,7 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   bash "$REPO/browser/install.sh" || note "browser step did not finish; continuing install; \`ak browser status\` says what is missing"
   ak browser install || note "ak browser install did not finish; the browser tool has no shared server"
 fi
-if [ "$ROLE" = server ] && { have claude || have codex; }; then
+if [ "$ROLE" = server ] && { have claude || have codex || have agy; }; then
   ak browser mcp-register || note "ak browser mcp-register did not finish; the harnesses have no browser tool"
 fi
 

@@ -611,6 +611,35 @@ def words(kind, payload):
     return (payload or b"").decode(errors="replace")
 
 
+def config_entries():
+    """The MCP servers agy has under every login.  The folder a seat trusts is given at launch."""
+    return {"file": Path.home() / ".gemini/config/mcp_config.json", "trust": None,
+            "mcp": "mcpServers"}
+
+
+def register_mcp(servers):
+    """Put `servers` into agy's own MCP config, beside any other it holds.
+
+    A URL is agy's `serverUrl`.  An entry of the same name keeps what else agy wrote there, the
+    `disabled` of one its owner turned off among it.  The file is empty as agy first makes it.
+    """
+    from .. import orch
+    path = config_entries()["file"]
+    try:
+        data = json.loads((path.read_bytes() if path.exists() else b"").strip() or b"{}")
+        held = data.get("mcpServers") or {}
+        merged = held | {name: held.get(name, {}) | (
+            {"serverUrl": server["url"]} if "url" in server else server)
+            for name, server in servers.items()}
+        if held == merged:
+            return f"already registered in {path}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        orch.replace_file(path, json.dumps({**data, "mcpServers": merged}, indent=2).encode())
+    except (AttributeError, OSError, TypeError, ValueError) as exc:
+        raise config.Error(f"{path}: {exc}") from None
+    return f"registered in {path}"
+
+
 def conversation_stores():
     """The default home's conversations: agy 1.4.4 ends none, and only an RPC no subcommand
     reaches (DeleteConversation) would."""

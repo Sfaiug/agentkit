@@ -25,6 +25,9 @@ END = "# --- end agentkit browser bridge ---"
 UNREGISTERED = "not registered, their plugins write no MCP entry: "
 HAND_WRITTEN = '# chosen by hand\nmodel = "beta"\n\n[mcp_servers.acme]\ncommand = "acme-mcp"\n'
 ACME = {"type": "stdio", "command": "acme-mcp"}
+# as agy writes it: a server its owner added, and the browser they turned off
+AGY = {"acme": {"disabled": False, "serverUrl": "http://localhost:1/mcp"},
+       "browser": {"disabled": True, "serverUrl": "http://localhost:2/mcp"}}
 
 
 class Refusals(unittest.TestCase):
@@ -73,8 +76,9 @@ class Register(unittest.TestCase):
         cls.addClassCleanup(home.close)
         cls.claude = home.write(".claude.json", {"other": 1, "mcpServers": {"acme": ACME}})
         cls.codex = home.write(".codex/config.toml", HAND_WRITTEN)
+        cls.agy = home.write(".gemini/config/mcp_config.json", {"mcpServers": AGY})
         cls.first = home.ak("browser", "mcp-register")
-        cls.after_first = cls.claude.read_bytes(), cls.codex.read_bytes()
+        cls.after_first = cls.claude.read_bytes(), cls.codex.read_bytes(), cls.agy.read_bytes()
         cls.second = home.ak("browser", "mcp-register")
 
     def test_claude_gets_both_servers_beside_the_keys_it_had(self):
@@ -105,17 +109,25 @@ class Register(unittest.TestCase):
         self.assertTrue(servers["desktop"]["args"][0].endswith("tools/desktop-mcp.py"))
         self.assertEqual(servers["desktop"]["env"]["DISPLAY"], ":99")
 
+    def test_agy_gets_both_servers_and_one_its_owner_turned_off_stays_off(self):
+        servers = json.loads(self.after_first[2])["mcpServers"]
+        self.assertEqual(servers["acme"], AGY["acme"])
+        self.assertEqual(servers["browser"], {"disabled": True, "serverUrl": MCP_URL})
+        self.assertTrue(servers["desktop"]["args"][0].endswith("tools/desktop-mcp.py"))
+        self.assertEqual(servers["desktop"]["env"]["DISPLAY"], ":99")
+
     def test_it_names_the_harnesses_whose_plugins_write_no_entry(self):
         named = [line for line in self.first.out.splitlines() if line.startswith(UNREGISTERED)]
         self.assertEqual(len(named), 1, self.first.out)
         harnesses = named[0][len(UNREGISTERED):].split(";")[0].split(", ")
-        self.assertEqual(sorted(harnesses), ["antigravity", "grokbuild", "muse", "opencode"])
+        self.assertEqual(sorted(harnesses), ["grokbuild", "muse", "opencode"])
 
     def test_a_second_run_says_already_registered_and_changes_nothing(self):
         self.assertEqual(self.second.code, 0, self.second.err)
         said = [line for line in self.second.out.splitlines() if "already registered" in line]
-        self.assertEqual(len(said), 2, self.second.out)
-        self.assertEqual((self.claude.read_bytes(), self.codex.read_bytes()), self.after_first)
+        self.assertEqual(len(said), 3, self.second.out)
+        self.assertEqual(tuple(path.read_bytes() for path in (self.claude, self.codex, self.agy)),
+                         self.after_first)
 
 
 if __name__ == "__main__":

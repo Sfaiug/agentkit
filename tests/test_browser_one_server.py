@@ -86,6 +86,9 @@ class OneServer(unittest.TestCase):
         return 0, ""
 
     def test_url_harnesses_register_the_shared_server(self):
+        agy = self.home / ".gemini/config/mcp_config.json"
+        agy.parent.mkdir(parents=True)
+        agy.write_text("")      # as agy first makes it
         output = io.StringIO()
         with redirect_stdout(output):
             self.assertEqual(browser.mcp_register([]), 0)
@@ -103,6 +106,7 @@ class OneServer(unittest.TestCase):
         codex = tomllib.loads(codex_text)
         self.assertEqual(codex["mcp_servers"]["browser"], {"url": browser.MCP_URL})
         self.assertIn("command", codex["mcp_servers"]["desktop"])
+        self.assertIn(f'"serverUrl": "{browser.MCP_URL}"', agy.read_text(encoding="utf-8"))
         for text in (claude_text, codex_text):
             self.assertNotIn("npx", text)
             self.assertNotIn(LATEST, text)
