@@ -429,6 +429,29 @@ class RedTarget(unittest.TestCase):
             self.assertTrue(light["probed"])
             self.assertIn("$ false (on", (run_dir2 / "target-probe.log").read_text())
 
+    def test_target_probe_ignores_stale_branch_bytecode(self):
+        _, owner, wt = make_repos(self.root)
+        (owner / ".gitignore").write_text("__pycache__/\n")
+        (owner / "mod.py").write_text('value = "main"\n')
+        (owner / "check.py").write_text(
+            'import os; os.utime("mod.py", (1700000000, 1700000000))\n'
+            'import mod; assert mod.value == "main", mod.value\n')
+        run.git(owner, "add", ".")
+        run.git(owner, "commit", "-m", "main mod")
+        run.git(owner, "push", "origin", "main")
+        run.git(wt, "fetch", "origin")
+        run.git(wt, "rebase", "origin/main")
+        (wt / "mod.py").write_text('value = "work"\n')
+        run.git(wt, "add", ".")
+        run.git(wt, "commit", "-m", "work mod")
+        cmd = "PYTHONPATH=. python3 check.py"
+        lp, run_dir, _ = make_loop(self.root, wt, [cmd])
+        with patch.dict(os.environ, {"PYTHONDONTWRITEBYTECODE": "", "PYTHONPYCACHEPREFIX": ""}):
+            ok, text = gate.run_done_when([cmd], wt, run_dir / "dw.log", set())
+            self.assertFalse(ok)
+            self.assertTrue(list((wt / "__pycache__").glob("mod.*.pyc")))
+            self.assertEqual(roundloop.target_fails(lp, "origin/main", text), "")
+
 
 if __name__ == "__main__":
     unittest.main()

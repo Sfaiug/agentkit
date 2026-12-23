@@ -728,6 +728,8 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
             env = {**env, "AK_TIMES": str(timed)}
         said = Path(out_dir) / "first"
         if first is not None:
+            # Same-size revisions can share a timestamp, making ignored bytecode look valid.
+            env = {**env, "PYTHONPYCACHEPREFIX": str(Path(out_dir) / "pycache")}
             script = Path(out_dir) / "first.sh"
             script.write_text(first)
             # Run as a child bash -e: bash ignores set -e inside $(...) || ...

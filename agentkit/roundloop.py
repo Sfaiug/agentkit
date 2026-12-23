@@ -1036,7 +1036,7 @@ def target_fails(lp, upstream, dw_log):
     run_record.stop_check(lp.run_dir)
     try:
         tip = lp.state.get("target_sha") or gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}")
-        head = gitcall.git(lp.wt, "rev-parse", "HEAD")
+        head = gitcall.git(lp.wt, "rev-parse", "--verify", "HEAD^{commit}")
     except gitcall.Stopped:
         raise
     except config.Error:
@@ -1068,7 +1068,7 @@ def target_fails(lp, upstream, dw_log):
                                 cmd, lp.done_when_limit, silence=lp.turn_limit,
                                 activity=probe_log, output=progress, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, cwd=str(wt), run_dir=lp.run_dir,
-                                log=lp.log, first=None if split else prompts.at_commit(sha))
+                                log=lp.log, **({} if split else {"first": prompts.at_commit(sha)}))
                         except gitcall.Stopped:
                             raise
                         except config.Error as exc:

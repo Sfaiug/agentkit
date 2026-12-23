@@ -81,7 +81,12 @@ class ProofsLeaveTheCheckout(unittest.TestCase):
         self.assert_untouched()
 
     def test_whatever_a_target_probe_does_goes_with_its_copy(self):
-        (self.directory / "wreck.sh").write_text(WRECK + "exit 7")
+        (self.wt / "keep.txt").write_text("local edit\n")
+        (self.wt / "staged.txt").write_text("staged\n")
+        run.git(self.wt, "add", "staged.txt")
+        self.before = everything(self.main), everything(self.wt)
+        (self.directory / "wreck.sh").write_text(
+            "grep -qx base keep.txt && test ! -e staged.txt\n" + WRECK + "exit 7")
         cmd, lp = f"bash '{self.directory}/wreck.sh'", self.loop()
         lp.state["review"] = {"verdict": "PASS", "done_when": True, "head_sha": self.head}
         with patch.object(handback, "start_followups", return_value=None):

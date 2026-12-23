@@ -21,7 +21,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
-from agentkit import config, gate, gitcall, host, land, orch, prompts, roundloop, worker
+from agentkit import config, gate, gitcall, helper, host, land, orch, prompts, roundloop, worker
 from agentkit import record
 from test_red_target import make_loop, make_repos
 
@@ -694,6 +694,13 @@ class SuitePieces(unittest.TestCase):
         self.assertIn("FAIL: on target", note)
         self.assertEqual(calls, {"1/2": 1, "2/2": 2})
         self.assertIn("--- AK_SHARD=2/2 ---", (directory / "target-probe.log").read_text())
+        away = helper.Away("box1", "k", "r", "img", 1, 1, 256, 1, "", "main", "")
+        with patch.object(helper, "start", return_value=(away, None)), \
+                patch.object(helper, "finish"), \
+                patch.object(helper, "piece", return_value=["sh", "-c", "exit 0"]) as piece, \
+                patch.object(gate, "_home_tests", return_value=False):
+            self.assertEqual(roundloop.target_fails(lp, "origin/main", f"$ {command}\n[exit 1]\nFAIL"), "")
+        self.assertTrue(piece.called)
 
 
 if __name__ == "__main__":
