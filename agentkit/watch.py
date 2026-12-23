@@ -7227,9 +7227,8 @@ def between_turns(name, harness, record, opened_at, pane=None, moving=False):
 
 def spent_on(cfg, model, provider, reading):
     """Whether `model` is out of window and of credits on the login of `provider` read as
-    `reading`, as a seat reads it: credits left still answer turns, and the part of a week held
-    for another model's cap parks no seat, only moves it (`usage.model_low`)."""
-    return usage.model_exhausted(cfg, model, usage.unheld({provider: reading}))[0]
+    `reading`: credits left still answer turns."""
+    return usage.model_exhausted(cfg, model, {provider: reading})[0]
 
 
 def _last_user_prompt(name):
@@ -7534,8 +7533,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     if not waiting and not refusal and not spent(current):
         # An idle seat comes home once home has a window, and leaves credits for any window; a
         # turn the limit ended goes on there, though the meters may not show that limit yet.
-        # One whose account runs low, past the part of its week held for another model's cap
-        # too (`usage.model_low`), moves to one that does not, between turns, so no turn of it
+        # One whose account runs low moves to one that does not, between turns, so no turn of it
         # is cut off when that account is spent; with every one low it spends its own, and
         # it comes home only to room it would not leave again at once.  None of it cuts off
         # background work: that waits until the account is spent (owner, 24 Oct 2026).
@@ -7775,13 +7773,12 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             if owned:
                 return "relaunched"
             return "continued" if continuing else True
-        # Each account needs all of this model's spent windows and parking refusals back, as read.
-        # Scoped meters and refusals belonging to another model, and the part of a week held for
-        # one, postpone no reset.
+        # Each account needs all of this model's spent windows and parking refusals back.
+        # Scoped meters and refusals belonging to another model postpone no reset.
         resets = []
         for account in (accounts or [current]) if owned else [current]:
             reading = readings.get(account, {})
-            ends = [usage.back_at(cfg, model, usage.unheld({provider: reading})[provider], now)]
+            ends = [usage.back_at(cfg, model, reading, now)]
             if account == current:
                 ends.append(marked)
             ends = [end for end in ends
