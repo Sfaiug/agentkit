@@ -280,12 +280,16 @@ def _answered(last, answer, now, at, renewed=False):
             **({"known": known} if known else {})}
 
 
-def whose(provider, account=None):
-    """The email of `provider`'s `account` login, the last one named where it names none now, as
-    when signed out (`known`), None where it never named one."""
-    login = _kept(read(), provider, account or config.DEFAULT_ACCOUNT)
+def email(login):
+    """Whose `login`, one of `read`'s, is: the email it names, else the last it named, as once
+    signed out (`known`); None where it never named one."""
     known = login.get("known")
     return login.get("email") or (known.get("email") if isinstance(known, dict) else None)
+
+
+def whose(provider, account=None):
+    """The `email` of `provider`'s `account` login."""
+    return email(_kept(read(), provider, account or config.DEFAULT_ACCOUNT))
 
 
 def since(provider, account=None):
@@ -322,7 +326,7 @@ def remind(cfg, now=None):
             if not when:
                 continue
             label = config.account_label(cfg, provider, account)
-            whose = f" {login['email']}" if login.get("email") else ""
+            whose = f" {email(login)}" if email(login) else ""
             notify.page(f"login:{provider}:{account}:{date.fromtimestamp(now)}", f"{label} login",
                         f"{label} login{whose} {when}. Log in again from ak.")
 

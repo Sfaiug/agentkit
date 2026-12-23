@@ -48,6 +48,7 @@ class LoginShowsAccountEmail(unittest.TestCase):
                                 "known": {"email": "owner@acme.test"}})):
             with self.subTest(label), Home() as home:
                 term = self._open_subscriptions(home, {"default": {**login, "checked_at": now}})
+                term.wait("owner@acme.test")
                 self.assertEqual(self._opening_line(term), "Opening Claude Code to log in as owner@acme.test…")
 
     def test_main_ak_picks_each_subscriptions_own_email(self):

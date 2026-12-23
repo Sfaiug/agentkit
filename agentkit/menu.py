@@ -3850,7 +3850,7 @@ def login_notes(rows, now=None):
         login = found.get(name)
         login = login.get(account or config.DEFAULT_ACCOUNT) if isinstance(login, dict) else None
         login = login if isinstance(login, dict) else {}
-        email = login.get("email")
+        email = logins.email(login)
         notes.append((logins.ending(login, now),
                       email if isinstance(email, str) and email.strip() else None,
                       usage.plan_on(prov, login.get("plan"), login.get("replaced_at"))))
