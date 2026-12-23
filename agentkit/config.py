@@ -2239,22 +2239,28 @@ def followed_session(name):
     return _lookup_session(name, _strict_session_json)
 
 
-class _RenameChainError(Error):
-    """Even fresh pointers can form a loop or exceed the hop limit across a rename."""
-
-
-def _lookup_session(name, retry, *, slug=True):
+def typed_session(name):
+    """The seat a person means by the `name` they typed: the one a file has it for literally,
+    a legacy tmux seat's with its spaces included, else the slug the launcher made of it. Only
+    for a typed name: one read from a listing or a record is that seat's and no slug's."""
     name = normalize_session(name)
-    # User-entered names are slugged by the seat launcher. Keep existing literal names,
-    # including legacy tmux seats, but accept the same whitespace at lookup as at creation.
-    if slug and isinstance(name, str) and " " in name:
+    if " " in name:
         try:
             os.lstat(session_path(name))
         except FileNotFoundError:
             from . import orch
-            name = orch.session_name(name)
+            return orch.session_name(name)
         except (OSError, ValueError):
             pass
+    return name
+
+
+class _RenameChainError(Error):
+    """Even fresh pointers can form a loop or exceed the hop limit across a rename."""
+
+
+def _lookup_session(name, retry):
+    name = normalize_session(name)
     first, again = [], []       # the files each walk read, in order
     try:
         return _followed(name, lambda path: first.append(path) or _strict_session_json(path))
@@ -2278,7 +2284,7 @@ def resolved_record(name):
     following its renames read there, so a reader judging by it never takes a second read, which
     a move or rename meanwhile can make another seat's.  Raises Error where a file on the way
     cannot be read or the chain loops or runs too deep, as nothing then says which seat it is."""
-    return _lookup_session(name, _strict_session_json, slug=False)[1]
+    return _lookup_session(name, _strict_session_json)[1]
 
 
 def _followed(name, read):
@@ -2856,9 +2862,9 @@ def session_aliases():
 
 
 def destination(name):
-    """Where the session file named `name`, never a slug of it, leads in this pass; None if unknown."""
+    """Where the session file named `name` leads in this pass; None if unknown."""
     try:
-        return _lookup_session(name, _strict_session_json, slug=False)[0]
+        return _lookup_session(name, _strict_session_json)[0]
     except Error:
         return None
 
