@@ -165,6 +165,7 @@ class QueuedRunFilesSeat(Sandbox):
                         patch.object(gc, "disk_pressure", return_value=False), \
                         patch.object(run, "make_worktree", return_value=(worktree, "ak/fixture")), \
                         patch.object(run, "exclude_junk"), \
+                        patch.object(run, "collect_usage", return_value={}), \
                         patch.object(run, "pick_models", return_value=("opus", "astra")), patch.object(staffing, "pick_models", return_value=("opus", "astra")), \
                         patch.object(run, "rounds", side_effect=rounds), \
                         patch.object(run, "write_result"), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
