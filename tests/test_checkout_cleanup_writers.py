@@ -85,9 +85,11 @@ class CleanupWriters(unittest.TestCase):
 
     def test_a_detached_writer_is_waited_for(self):
         _, wt, state = self.declare("rm tracked.txt AGENTS.md; python3 {root}/detach.py {go}")
-        look = worker.marked_pids
+        look, missed = worker.marked_pids, [[]]
 
         def looked(*args, **kwargs):
+            if missed:
+                return missed.pop()     # the first look comes as the child loads its program
             if found := look(*args, **kwargs):
                 self.release()          # only once ak has seen it there does it write
             return found
@@ -110,8 +112,7 @@ class CleanupWriters(unittest.TestCase):
         self.assertTrue(directory.is_dir())
         self.assertFalse((wt / "tracked.txt").exists())
         self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), head)
-        self.release()
-        first.join()
+        self.until(lambda: self.release() or not first.is_alive())
         self.assert_saved(wt, state, "whole")
 
     def test_the_next_removal_ends_a_line_whose_ak_was_killed(self):

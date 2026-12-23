@@ -339,11 +339,14 @@ def _run_cleanup_line(wt, run_dir, cmd, fh):
                 proc = subprocess.run(["bash", "-c", cmd], cwd=str(wt), stdout=fh,
                                       stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                       timeout=CLEANUP_LIMIT, env=env)
-                time.sleep(0.1)     # a child loading its program shows no mark, up to 3 ms measured
-                while worker.marked_pids(mark):
-                    if time.monotonic() > until:
+                # One look can miss a child: loading its program it shows no mark, for 3 ms at most
+                # as measured, and one started during the look is not in it.  So two in a row.
+                empty = 0
+                while empty < 2:
+                    time.sleep(0.1)
+                    empty = 0 if worker.marked_pids(mark) else empty + 1
+                    if not empty and time.monotonic() > until:
                         raise subprocess.TimeoutExpired(cmd, CLEANUP_LIMIT)
-                    time.sleep(0.5)
             except subprocess.TimeoutExpired:
                 outcome = f"timed out after {CLEANUP_LIMIT // 60} minutes"
                 fh.write(f"[{outcome}]\n")
