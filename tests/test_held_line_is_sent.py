@@ -14,7 +14,7 @@ from textwrap import wrap
 import unittest
 from unittest.mock import patch
 
-from fixtures.seats import NOW, SEAT, Seats
+from fixtures.seats import NOW, PANE, SEAT, Seats
 from agentkit import config, job as jobs, notify, orch, watch
 
 FIRST = "run 20261022-1750-acme-parser ended PASS, merged. Decide the next step."
@@ -272,6 +272,36 @@ class HeldLineIsSent(Seats):
                 patch.object(orch, "tmux_out", side_effect=tmux):
             watch.finish_own_lines(self.cfg, lambda _: None)
         return before
+
+    def test_job_harness_pane(self):
+        """A job's result, or the line that continues a cut turn, and its Enter go to the pane ak's
+        launch made, whichever window the owner has selected by then: that one keeps its draft."""
+        def server(*args, **_kw):
+            pane = next((arg for arg in args if arg in panes), selected)
+            if args[0] == "send-keys":
+                sent.append((pane, args[-1]))
+                panes[pane] = self.base         # a line just typed is not drawn yet
+            said = {orch.PANE_OPTION: PANE, "#{session_name}": SEAT, "#{pane_id}\t#{pane_pid}": pane}
+            return int(args[0] == "display-message" and args[-1] not in said), said.get(args[-1], "")
+
+        self.enterContext(patch.object(orch, "tmux_out", side_effect=server))
+        self.enterContext(patch.object(watch, "pane_text", side_effect=lambda session, *_a, **_kw:
+                                       panes[session.get("pane") or selected]))
+        for number, windows in enumerate([("%8", "%8"), (PANE, "%8"), ("%8", PANE)] * 2):
+            with self.subTest(windows=windows, job=number < 3), \
+                    self.jobs_home(f"jobs-{number}"), redirect_stdout(io.StringIO()):
+                panes, sent, selected = {PANE: self.base, "%8": self.base}, [], windows[0]
+                if number < 3:
+                    (directory := config.JOBS / "job-acme").mkdir()
+                    jobs.run_job_loop({}, directory, {"job_id": "job-acme", "seat": SEAT, "tasks": []})
+                    line = jobs.read_job(directory)["handback_pending"]
+                else:
+                    watch.relaunched(SEAT, "claude", line := watch.MIDTURN_LINE, NOW, launched=False)
+                    self.recover()
+                selected = windows[1]
+                panes = dict.fromkeys(panes, self.base.replace(self.empty, f"❯ {line}\n"))
+                watch.finish_own_lines(self.cfg, lambda _: None)
+                self.assertEqual((sent, panes[PANE]), ([(PANE, line), (PANE, "Enter")], self.base))
 
     def test_recovery_joins_job(self):
         for first in ("job", "recovery"):
