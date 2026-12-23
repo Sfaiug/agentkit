@@ -661,17 +661,6 @@ def _timestamp(value):
             and value == value else None)
 
 
-def _clock_time(value):
-    """`value` when `time.localtime` accepts it (preserving exact ints), else None."""
-    if _timestamp(value) is None or (isinstance(value, float) and not math.isfinite(value)):
-        return None
-    try:
-        time.localtime(value)
-    except (OverflowError, OSError, ValueError):
-        return None
-    return value
-
-
 def _format_clock(value, fmt="%Y-%m-%d %H:%M"):
     """`value` formatted in local time with `fmt`, or None where `localtime`/`strftime` refuse it."""
     if _timestamp(value) is None or (isinstance(value, float) and not math.isfinite(value)):
