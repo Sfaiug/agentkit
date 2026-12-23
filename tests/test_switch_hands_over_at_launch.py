@@ -14,8 +14,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from test_seat_move_keeps_conversation import NOW, SEAT, SeatMove
-from agentkit import config, notify, orch, watch
+from test_seat_move_keeps_conversation import NOW, OWN, SEAT, SeatMove
+from agentkit import config, lifecycle, notify, orch, watch
 from agentkit.harness import Harness
 
 ASKED = {"who": "user", "text": "Make the endpoint answer 404 for a missing id"}
@@ -62,6 +62,50 @@ class HandsOver(SeatMove):
                                        "at": time.time(), "kind": "", "text": ""})
         self.move("astra")
         self.assertEqual({*self.lines}, {watch.MOVED_LINE})
+
+    def test_moved_while_it_holds_background_work_it_opens_on_what_ended_with_it(self):
+        shell, watching = {"type": "shell", "id": "b1"}, {"type": "monitor", "id": "m1"}
+        held = watch.HELD_LINE.format("shell")
+        for tasks, prompted, line in (([shell, watching], False, held),
+                                      ([shell], True, f"{watch.MOVED_LINE} {held}"),
+                                      ([watching], False, None)):     # a watch alone is no work
+            with self.subTest(tasks=tasks, prompted=prompted), patch.object(
+                    Harness, "calls", return_value=[("Bash", {"command": "make bench"})]):
+                config.save_session(self.cfg, SEAT, "opus", ["astra"], {
+                    "cwd": str(self.root), "conversation": OWN, "id_source": "launcher"})
+                watch.seat_write(SEAT, midturn=None)
+                self.handed.unlink(missing_ok=True)
+                config.hook_facts_path(SEAT).unlink(missing_ok=True)
+                config.record_hook_fact(SEAT, lifecycle.stop_fact(
+                    SEAT, {"hook_event_name": "Stop", "background_tasks": tasks}, NOW - 60))
+                if prompted:
+                    config.record_hook_fact(SEAT, {"session": SEAT, "event": "UserPromptSubmit",
+                                                   "at": NOW - 30, "kind": "", "text": ""})
+                self.lines.clear()
+                self.assertEqual(self.move("astra"), "")
+                self.assertEqual({*self.lines}, {line})
+                # what it ran since its owner last wrote says which work that was
+                self.assertEqual("make bench" in self.handover(), bool(line))
+
+    def test_moved_on_before_its_line_was_typed_it_still_opens_on_what_ended(self):
+        held = watch.HELD_LINE.format("shell")
+        for pending, line in ((held, held),
+                              (f"{watch.MIDTURN_LINE} {held}", f"{watch.MOVED_LINE} {held}")):
+            with self.subTest(pending=pending):
+                config.save_session(self.cfg, SEAT, "astra", ["opus"], {"cwd": str(self.root)})
+                watch.relaunched(SEAT, "codex", pending, NOW - 60, launched=False)
+                self.lines.clear()
+                self.assertEqual(self.move_on("opus"), "")
+                self.assertEqual({*self.lines}, {line})
+
+    def test_back_on_its_main_it_opens_on_what_ended_with_its_fallback(self):
+        self.move("astra")
+        config.record_hook_fact(SEAT, lifecycle.stop_fact(
+            SEAT, {"hook_event_name": "Stop", "background_tasks": [{"type": "terminal"}]}, NOW - 60))
+        with patch.object(Harness, "conversation", new=lambda *_a: "thread-of-astra"):
+            self.assertEqual(orch.switch_orchestrator(self.cfg, SEAT, "opus", {}, resumes=True), "")
+        self.assertTrue(self.lines[-1].endswith(
+            f"{watch.REOPENED_CUT} {watch.HELD_LINE.format('terminal')}"), self.lines[-1])
 
     def test_moved_on_again_it_keeps_the_first_conversation_ahead_of_the_second(self):
         self.move("astra")

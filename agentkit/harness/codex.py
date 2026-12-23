@@ -1542,7 +1542,7 @@ def connection_socket(record, *, allow_untagged=False):
     """The Unix socket of that seat's current launch's app server (`tools/codex-seat.py`), or
     None where `connection.json` is missing, unreadable, malformed, or belongs to another launch.
     For a bare socket-only file, a launch receipt whose proven `socket` matches the current path
-    resolves; a known mismatch gives no answer, even with `allow_untagged=True` (`holds` alone).
+    resolves; a known mismatch gives no answer, even with `allow_untagged=True` (`_asked` alone).
     Tagged connections remain authoritative."""
     if not isinstance(record, dict):
         return None
@@ -1899,23 +1899,33 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
     return _with_main(name, expected, deadline, on_known=read)
 
 
-def holds(record):
-    """The type of each piece of background work that seat's thread runs now (`in_flight`),
-    asked of its own app server, through the connection its launch writes in the seat's home
-    (tools/codex-seat.py `connected`), or None where that server cannot be asked: no work's end
-    starts a turn whose Stop would list it afresh."""
+def _asked(record, read):
+    """What `read(client, thread)` gives of that seat's thread, asked of its own app server through
+    the connection its launch writes in the seat's home (tools/codex-seat.py `connected`), or
+    None where that server cannot be asked."""
     thread = conversation(record)
     sock = thread and connection_socket(record, allow_untagged=True)
     if not sock:
         return None
     try:
-        client = Client(sock)
-        try:
-            return [task["type"] for task in in_flight(client, thread)]
-        finally:
-            client.close()
+        with contextlib.closing(Client(sock)) as client:
+            return read(client, thread)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, config.Error):
         return None
+
+
+def holds(record):
+    """The type of each piece of background work that seat's thread runs now (`in_flight`), as its
+    server says (`_asked`): no work's end starts a turn whose Stop would list it afresh."""
+    return _asked(record, lambda client, thread: [task["type"] for task in in_flight(client, thread)])
+
+
+def goal(record):
+    """What Codex keeps that seat at turn after turn (`/goal`), as its server says (`_asked`): no
+    message shows it, and a rollout is not told of one cleared (0.179.0, read 23 Dec 2026)."""
+    return _asked(record, lambda client, thread: (
+        found := client.call("thread/goal/get", {"threadId": thread})["goal"])
+        and f"{found['status']}: {found['objective']}")
 
 
 def trust(hooks, matchers=None):
