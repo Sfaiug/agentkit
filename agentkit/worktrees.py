@@ -2,12 +2,14 @@
 
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
+import fcntl
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
-from . import config, gitcall, handback, retention, transitions
+from . import config, gitcall, handback, retention, transitions, worker
 from . import record as run_record
 
 
@@ -294,7 +296,9 @@ def run_repo_cleanup(wt, run_dir):
 
     The line runs once -- `cleanup.log` going up is the mark, claimed atomically, so
     a removal that is retried never re-runs it -- with a ten-minute limit, its output
-    beside the run's own log.  It gets the repo's secrets (~/.agentkit/env/<repo>.env)
+    beside the run's own log.  It is over when all it started is, found by the mark in
+    their environment (`_line_mark`), so nothing writes to a checkout that is going;
+    what outlives the limit is ended.  It gets the repo's secrets (~/.agentkit/env/<repo>.env)
     as the run's commands did, but only its own environment does: a stop, a sweep or
     the collector may be no run loop at all, and may clean several repositories.
     The command's success or failure never decides removal. Return False if we
@@ -316,18 +320,34 @@ def run_repo_cleanup(wt, run_dir):
         return after == () or (before is not None and before == after)
 
 
+def _line_mark(wt):
+    """What all a `cleanup:` line starts carries, however far it detaches (`worker.run_pids`): its
+    checkout, never its run or below it, as an ended run is swept while a removal runs the line."""
+    return str(wt)
+
+
 def _run_cleanup_line(wt, run_dir, cmd, fh):
     from . import run
+    mark, until = _line_mark(wt), time.monotonic() + CLEANUP_LIMIT
     try:
         with fh:
             fh.write(f"$ {cmd}\n")
             fh.flush()
             try:
                 repo = (run_record.read_state(Path(run_dir)) or {}).get("repo")
-                env = {**os.environ, **(config.repo_env(repo) if repo else {})}
+                env = {**os.environ, **(config.repo_env(repo) if repo else {}),
+                       worker.RUN_MARKER: mark}
                 proc = subprocess.run(["bash", "-c", cmd], cwd=str(wt), stdout=fh,
                                       stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                       timeout=CLEANUP_LIMIT, env=env)
+                # One look can miss a child: loading its program it shows no mark, for 3 ms at most
+                # as measured, and one started during the look is not in it.  So two in a row.
+                empty = 0
+                while empty < 2:
+                    time.sleep(0.1)
+                    empty = 0 if worker.marked_pids(mark) else empty + 1
+                    if not empty and time.monotonic() > until:
+                        raise subprocess.TimeoutExpired(cmd, CLEANUP_LIMIT)
             except subprocess.TimeoutExpired:
                 outcome = f"timed out after {CLEANUP_LIMIT // 60} minutes"
                 fh.write(f"[{outcome}]\n")
@@ -339,6 +359,8 @@ def _run_cleanup_line(wt, run_dir, cmd, fh):
         run.note_in(Path(run_dir) / "log.txt")(f"repo cleanup: {cmd} {outcome} (see cleanup.log)")
     except Exception:
         return                          # a cleanup never stops a removal, whatever it meets
+    finally:
+        worker.kill_marked(mark)
 
 
 def _restore_cleaned(wt, run_dir, artifacts, env):
@@ -425,15 +447,14 @@ def stop_checkout(state, log, keep_branch=False):
     True when nothing asked to go is left: the worktree is gone and the branch is
     gone or kept on purpose.  Anything still on disk -- a live loop, a checkout
     under ~/code, a git that said no -- is a False the caller reports honestly.
-    None refuses a possible replacement during cleanup, even to a fallback removal.
+    None refuses a checkout another removal has, by the lock on its directory, and a possible
+    replacement during cleanup, even to a fallback removal.
     A branch git deleted here is named by `state`'s `branch_removed`: git's word, which a
     stop reports, where a seat's release marks only True (`stop.release_session`).
     """
-    from . import run
     if not checkout_removable(state):
         return True
-    repo, worktree, branch = state.get("repo"), state.get("worktree"), state.get("branch")
-    wt = Path(worktree)
+    wt = Path(state["worktree"])
     refused = _REFUSED.get(None)
     if refused is not None and wt in refused:
         return None
@@ -443,19 +464,41 @@ def stop_checkout(state, log, keep_branch=False):
     if not pid_gone(state):
         log(f"WARN left worktree {wt}: the run is still going")
         return False
-    run_id = state.get("run_id")
+    with ExitStack() as held:
+        try:
+            held.callback(os.close, own := os.open(wt, os.O_RDONLY | os.O_DIRECTORY))
+            fcntl.flock(own, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return _refuse(state, wt, log, "another removal of it is still going")
+        except OSError:
+            pass                        # nothing there to have to itself
+        return _remove_checkout(state, wt, log, keep_branch)
+
+
+def _refuse(state, wt, log, why):
+    """None, and the checkout and its run's record stay for the rest of the pass (`removal_pass`)."""
+    refused, run_id = _REFUSED.get(None), state.get("run_id")
+    if refused is not None:
+        refused.update({wt, config.RUNS / run_id} if isinstance(run_id, str) and run_id else {wt})
+    # An OSError here would send the collector into its fallback removal.
+    with suppress(OSError):
+        log(f"WARN left worktree {wt}: {why}")
+
+
+def _remove_checkout(state, wt, log, keep_branch):
+    """`stop_checkout`'s removal itself, by the one that has the checkout."""
+    from . import run
+    repo, branch, run_id = state.get("repo"), state.get("branch"), state.get("run_id")
+    run_dir = config.RUNS / run_id if isinstance(run_id, str) and run_id else None
+    if run_dir and (run_dir / "cleanup.log").exists():
+        worker.kill_marked(_line_mark(wt))     # the ak that ran it can have been killed
     if keep_branch and wt.exists() and not preserve_checkout(state, wt, log):
         return False
-    if isinstance(run_id, str) and run_id:
-        run_dir = config.RUNS / run_id
+    if run_dir:
         cleaned = run_repo_cleanup(wt, run_dir)
         if cleaned is False:
-            if refused is not None:
-                refused.update((wt, run_dir))
-            # An OSError here would send the collector into its fallback removal.
-            with suppress(OSError):
-                log(f"WARN left worktree {wt}: could not confirm the same checkout and branch after cleanup")
-            return None
+            return _refuse(state, wt, log,
+                           "could not confirm the same checkout and branch after cleanup")
         if cleaned and keep_branch and wt.exists() and not preserve_checkout(state, wt, log):
             return False
     try:
