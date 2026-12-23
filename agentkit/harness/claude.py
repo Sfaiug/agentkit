@@ -362,6 +362,26 @@ def calls(record, cwd, conversation, after=None):
     return made
 
 
+def unread(record, cwd, conversation):
+    """Claude Code 2.1.356 records its queue: a line `enqueue`d leaves by the `remove` naming it, the
+    `dequeue` of the oldest, or the `popAll` of them all, back into the composer.  A process that
+    resumes the conversation is given none of what the last one's still held."""
+    from . import entries, moment
+    queue = []
+    for entry in entries(read_by(record, cwd, conversation), holding=b'"queue-operation"'):
+        change, text = entry.get("operation"), entry.get("content")
+        if change == "enqueue":
+            queue.append((moment(entry.get("timestamp")), text))
+        elif change == "popAll":
+            queue.clear()
+        elif change:
+            for line in [line for line in queue if change == "dequeue" or line[1] == text][:1]:
+                queue.remove(line)
+    # queued as the owner's lines are, and none of theirs; one of a picture alone holds no words
+    return [line for line in queue
+            if line[1] and not line[1].startswith(("<task-notification>", "[Cross-session"))]
+
+
 def user_messages(record, cwd, conversation):
     return owner(record, cwd, conversation)[0]
 

@@ -121,6 +121,18 @@ class AHandoverEndsOnWhatItsOwnerSaid(unittest.TestCase):
         self.moved("Up", "opus")
         self.ends_on(FIRST, SECOND, CARD, THIRD)
 
+    def test_what_claude_still_held_in_its_queue_comes_last(self):
+        self.said_on_claude()
+        with conversation(self.home, self.seat).open("a") as kept:
+            for change, *text in (("enqueue", "Back in the composer."), ("popAll",), ("enqueue", FIRST),
+                                  ("enqueue", THIRD), ("enqueue", SECOND), ("dequeue",),
+                                  ("remove", SECOND), ("enqueue", "<task-notification>done"),
+                                  ("enqueue",)):        # a picture alone: no words
+                kept.write(line(type="queue-operation", operation=change, content=(text or [None])[0]))
+        self.moved("Down", "grok", "│ ❯")
+        self.assertRegex(self.handed.read_text(), re.escape(CARD) + r"\n\n### \S+ \S+ · sent while opus "
+                         rf"worked, which never read it\n{THIRD}\n\n$")
+
     def test_moved_with_only_a_card_answered_it_ends_on_that_answer(self):
         # its conversation holds no message of its owner's, one card
         conversation(self.home, self.seat).parent.mkdir(parents=True, exist_ok=True)
