@@ -11,6 +11,7 @@ from agentkit import config, gitcall, handback, host, orch, record
 
 NOT_LIVE = "# NOT LIVE (1 of 1) - Fix acme\nWhy: checks failed\nNext: fix them"   # ASCII: each row says what else the file holds
 FULL = OSError(errno.ENOSPC, "No space left on device")
+logged = lambda text, own=locale.getpreferredencoding(False): text.encode(own, "backslashreplace").decode(own)   # as log.txt, in the locale's encoding, holds it
 ascii_out = lambda: patch.object(sys, "stdout", io.TextIOWrapper(io.BytesIO(), "ascii"))   # a C locale's terminal
 # a disk with no room for a second copy of result.md
 unwritable = lambda real=orch.replace_file: patch.object(orch, "replace_file", side_effect=lambda p, d: (_ for _ in ()).throw(FULL) if Path(p).name == "result.md" else real(p, d))
@@ -84,14 +85,14 @@ class CapacityErrorResult(CapacityResumeOwner):
                 text = (target / "result.md").read_bytes().decode().replace("\r\n", "\n")
                 log = "" if full_log else (target / "log.txt").read_bytes().decode()
                 self.assertEqual((text.startswith(NOT_LIVE), text.endswith("\n## Seat notice\n\nEarlier.\n\n## Seat notice\n\nLater.\n"), f"\n{reason}\n" in text,
-                                  f"ERROR {reason}".encode("ascii", "backslashreplace").decode() in log), (True, True, written, not full_log), (text, log))
+                                  logged(f"ERROR {reason}") in log), (True, True, written, not full_log), (text, log))
 
     def test_a_full_report_logs_a_stop_a_c_locale_cannot_print(self):
         stopped = gitcall.Stopped("diff stopped in Caf\u00e9 checkout")
         target, reason = self.retry_fails("full-report", b"", write_task=True, scratch=False, repo=str(config.WORK), branch="ak/acme", base="main",
                                           base_sha="0" * 40, patches=[ascii_out(), patch.object(gitcall, "git", side_effect=stopped)])
         text, log = (target / "result.md").read_bytes().decode(), (target / "log.txt").read_bytes().decode()
-        self.assertEqual((f"(cannot read the diff: {stopped})" in text, f"\n{reason}\n" in text, "ERROR diff stopped in Caf\\xe9 checkout" in log), (True, True, True), (text, log))
+        self.assertEqual((f"(cannot read the diff: {stopped})" in text, f"\n{reason}\n" in text, logged(f"ERROR {stopped}") in log), (True, True, True), (text, log))
 
     def test_a_c_locale_ends_each_retry_the_same(self):
         """Every case here again where open() and the terminal are ASCII: a C locale, Python's UTF-8 mode off."""
