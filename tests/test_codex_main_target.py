@@ -18,9 +18,15 @@ target = codex.Client.main_target
 class FreshStart(Sandbox):
     def setUp(self):
         super().setUp()
-        config.save_session(self.cfg, "acme", "astra", ["opus"], {"cwd": str(self.root)})
-        self.seat = config.session_path("acme")
-        self.receipt = codex.prepare("acme", self.root, None)
+        self.start("acme", "main")
+        self.listener = self.enterContext(socket.socket(socket.AF_UNIX))
+        self.listener.bind(self.sock)
+        self.listener.listen()
+
+    def start(self, name, thread):
+        config.save_session(self.cfg, name, "astra", ["opus"], {"cwd": str(self.root)})
+        self.seat = config.session_path(name)
+        self.receipt = codex.prepare(name, self.root, None)
         launch = json.loads(self.receipt.read_text())
         home = codex.remote_home(launch["remote"])
         home.mkdir()
@@ -28,15 +34,12 @@ class FreshStart(Sandbox):
         sessions = codex.seat_conversations(launch["remote"]) / "sessions"
         sessions.mkdir(parents=True)
         self.link.symlink_to(sessions)
-        path = self.rollout("main", self.root, 100, "main", thread_source="user")
+        path = self.rollout(thread, self.root, 100, thread, thread_source="user")
         self.path = path.replace(sessions / path.name)
-        self.event = {"hook_event_name": "SessionStart", "source": "startup", "session_id": "main",
+        self.event = {"hook_event_name": "SessionStart", "source": "startup", "session_id": thread,
                       "cwd": str(self.root), "transcript_path": str(self.link / path.name)}
         codex.capture(self.receipt, self.event)
         self.sock = os.path.join(os.environ["TMUX_TMPDIR"], "acme.sock")
-        self.listener = self.enterContext(socket.socket(socket.AF_UNIX))
-        self.listener.bind(self.sock)
-        self.listener.listen()
         self.connection = home / "connection.json"
         self.connection.write_text(json.dumps({"socket": self.sock, "launch": launch["launch"]}))
 
@@ -194,7 +197,7 @@ class MainTarget(FreshStart):
         config.update_session("acme", codex_queues=None)
         self.assertIs(route(), False)
         resumed = codex.prepare("acme", self.root, "main")
-        self.assertIsNone(route())
+        self.assertIs(route(), False)       # not prompted yet: only its keyboard takes a line
         codex.capture(resumed, self.event | {"source": "resume"})
         self.assertEqual(route(), "main")
         self.path.unlink()

@@ -3112,7 +3112,7 @@ def wait_mark(name, wait, *, expected_typed=None, **marks):
                 return False
             if offer:
                 if (not current.get("over") or current.get("told") is not None
-                        or typed is not None or data.get("closed_by_owner")
+                        or typed != expected_typed or data.get("closed_by_owner")
                         or data.get("unasked") or notify.may_ask(name)):
                     return False
                 # held through the write: a question its hook hears meanwhile comes after it
@@ -5006,9 +5006,13 @@ def wait_over(cfg, log):
                                wait_origin={key: wait.get(key) for key in WAIT_ORIGIN_KEYS}) != 0:
                 log(f"WARN {name}: could not be reopened ({why}), and the owner was not told")
             continue
-        if type_at_prompt(session, line, log, cfg=cfg, typed=typed,
-                          receipt=lambda mark, name=name, wait=wait:
-                          wait_mark(name, wait, typed=mark)):
+        def receipt(mark):
+            nonlocal typed      # a mark standing gives way only by its name (`wait_mark`)
+            was, typed = typed, mark
+            return wait_mark(name, wait, expected_typed=was, typed=mark)
+
+        if type_at_prompt(session, line, log, cfg=cfg, typed=typed, receipt=receipt,
+                          stale=lambda held: not same_wait(seat_read(held).get("wait"), wait)):
             if wait_mark(name, wait, told=time.time()):
                 log(f"{name}: told that {wait['over']}; its wait is over")
 
@@ -5501,12 +5505,14 @@ def type_into(session, text, log, stale=lambda held: False, *, source="ak", aske
     `stale` is asked beside the owner's question, under the same lock and with the name the
     seat goes by now, so what changed while the pane was read or the lock waited still counts.
     `asked` types it past an open question too: the line goes on with a turn it never stopped.
+    Queued on the seat's main conversation where its server takes lines (`_offer_main`), None not yet.
     """
+    refused = lambda held: (not asked and owner_question(notify.last(held))) or stale(held)
+    if _main_route(session["name"], None)[1] is not False:
+        return _offer_main(session, {"line": terminal_mod.keyed(text)}, None, refused, None) or None
     return type_checked(session, text, log, None,
                         guard=lambda: notify.session_lock(session["name"]),
-                        veto=lambda held: (not asked and owner_question(notify.last(held)))
-                        or stale(held),
-                        source=source)
+                        veto=refused, source=source)
 
 
 def title_record(name, record=None):
@@ -6324,7 +6330,64 @@ def _asks(session, name, text, log, cfg, answered):
     return True
 
 
-def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=lambda mark: None, *,
+def _main_route(name, cfg):
+    """(plugin, conversation) a line for that seat is queued on, read afresh in a pass too: False
+    where its launch takes lines from its keyboard alone, None while nothing can say (`queues_on`)."""
+    try:
+        with look.aside():
+            harness = seat_model(config.load() if cfg is None else cfg, name)[0]
+            plugin, launched = harness_load(harness), config.resolved_record(name) or {}
+            return plugin, plugin.queues_on(launched) if harness or not launched else None
+    except (OSError, config.Error):
+        return None, None
+
+
+def _offer_seen(name, mark, deadline=None):
+    """Whether a turn of the conversation the line of that mark was queued on (`_offer_main`) has it."""
+    try:
+        return harness_load(mark.get("harness")).result_seen(
+            name, mark.get("conversation"), mark.get("text"), mark.get("message_id"),
+            deadline=deadline or time.monotonic() + SENT_WAIT, offered_at=mark.get("at")) is True
+    except (OSError, config.Error):
+        return False
+
+
+def _offer_main(session, mark, receipt, stale, cfg):
+    """Queue the line of that mark on the seat's main conversation: keys go to whichever chat its
+    pane has open.  True once a turn there has it.  `receipt` keeps the mark before the line goes,
+    and is handed None where it did not; without one, True unless the line cannot have gone."""
+    text, kept = mark["line"], False
+    try:
+        # with a receipt a busy seat is tried next pass; without one its caller can hold the lock
+        with notify.session_lock(session["name"], wait=receipt is None) as held, look.aside():
+            plugin, thread = _main_route(held, cfg) if held else (None, None)
+            if not thread:
+                return False
+            mark |= {"harness": plugin.name, "conversation": thread, "text": text, "source": "ak",
+                     "message_id": str(uuid.uuid4()), "at": time.time()}
+
+            def allow():
+                nonlocal kept
+                kept = not (stale(held) or config.paused(held) or hook_may_ask(held, plugin.name)
+                            # a question kept back is a look's to ask first (`ask_kept_back`)
+                            or receipt and (seat_read(held).get("unasked") or receipt(mark) is False))
+                return kept
+
+            receipt or kept_asked_first(dict(session, name=held), plugin.name)
+            offer = plugin.queue_result
+            if text != CONTINUE_LINE and text == keystroke(plugin.name, text):
+                offer, text = plugin.continue_main, CONTINUE_LINE   # to its server a command is words
+            deadline = time.monotonic() + SENT_WAIT     # the offer's and the look's after it
+            if offer(held, thread, text, mark["message_id"], allow, deadline=deadline) == "unsent":
+                if kept and receipt:
+                    receipt(None)
+                return False
+    except (OSError, config.Error):
+        return False
+    return receipt is None or _wait_ready(lambda name: _offer_seen(name, mark, deadline), held)
+
+
+def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
                    source="ak", stale=lambda held: False, answered=None, switch=False,
                    entered=lambda: None, unseen=None, receipt_fields=None, prepare=None):
     """One line into a seat, and only while its harness sits at its own prompt -- a move's line
@@ -6379,8 +6442,20 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=lambda mark
     `ak notify needs` holds none of this back: the seat works on what does not wait on the
     answer, which only the owner's own prompt gives (`notify.progress`).  A line `too_long`
     refuses is never typed, only logged; one typed before that still gets its Enter.
+    With a `receipt`, a seat whose harness's server takes lines gets no key but a move's (`_offer_main`).
     """
     text = terminal_mod.keyed(text)    # as `type_checked` types it: marks match
+    if isinstance(typed, dict) and "message_id" in typed:
+        main = _main_route(session["name"], cfg)[1]
+        # a seat reopened on that conversation names it before its launch does (`queues_on`)
+        kept = (config.session_record(session["name"]) or {}).get("conversation")
+        if _offer_seen(session["name"], typed):
+            if typed["text"] == text:
+                return True     # an earlier line's arrival tells nothing of this one
+        elif main is None or typed.get("conversation") in (main, kept):
+            return False    # its line can still stand in that conversation's queue
+        elif receipt is None:
+            return True     # another conversation has none of it left to finish (`finish_typed`)
     if isinstance(typed, dict) and typed.get("pane"):
         # ak's editor's line is in the pane its mark names, whichever the owner selects since:
         # it is that pane's process the mark names
@@ -6417,6 +6492,9 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=lambda mark
     if refusal:     # its builder's fault: a folded line reads as the owner's paste
         log(f"WARN {text[:60]}… not typed into {session['name']}: {refusal}")
         return False
+    if receipt and not switch and _main_route(session["name"], cfg)[1] is not False:
+        return _offer_main(session, mark, receipt, stale, cfg)
+    receipt = receipt or (lambda mark: None)
     where = _past_text(session, cfg)
     if where:
         with notify.session_lock(session["name"]) as held:
@@ -6672,15 +6750,17 @@ def revive(name, line, log, cfg=None, *, prepare):
     return None
 
 
-def owe_line(name, was, *owed, **fields):
+def owe_line(name, was, *owed, wait=True, **fields):
     """The line owed to that seat as read, `was`, becomes the lines `owed`, in one write: added
     where `was` is None, a move's (`switch`) ahead of all but those begun or of an earlier move,
     and gone where none is given; nothing where `was` is owed no more.  Each added takes an id,
     so a teller late to retire the line it told never retires a later one with the same text.
     `fields` go into the seat's record in that same write, so both land or neither does.
-    True where it wrote, False where `was` was owed no more.
+    True where it wrote, False where `was` was owed no more or, without `wait`, its record is busy.
     Under the seat's send lock, which a rename takes too: written where the seat's record is."""
-    with notify.session_lock(name) as held, seat_lock(held):
+    with notify.session_lock(name) as held, seat_lock(held, wait) as locked:
+        if not locked:
+            return False
         data = seat_read(held)
         lines = list(data.get("owed_lines") or [])
         if was is None:
@@ -6723,7 +6803,7 @@ def tell_owed(name, log, cfg=None):
         # can come back, a pane's process unread for a pass, and would take them as its own
         rest = {key: value for key, value in owed.items() if key not in ("entered", "answered")}
         was, read[0] = read[0], {**rest, "typed": mark, "typed_at": clock("AK_OWED_CLOCK")}
-        owe_line(name, was, read[0])
+        return owe_line(name, was, read[0], wait="message_id" not in (mark or {}))
 
     def keep(field):
         was, read[0] = read[0], {**read[0], field: read[0]["typed"]}
@@ -8871,8 +8951,9 @@ def tell_parked(run_id, step, seat, log):
                     line, run_record.read_state(run_dir) or {}, run_dir,
                     f"run {run_id} stalled three times; parked.",
                     f"Resume: ak run resume {run_id}.")
-                if type_into(found, line, log):
-                    return True
+                told = type_into(found, line, log)
+                if told or told is None and _main_route(found["name"], None)[1]:
+                    return bool(told)   # not yet: its main conversation takes it on a later tick
             except (config.Error, OSError):
                 pass
         if config.paused(seat):
@@ -10306,8 +10387,7 @@ def say(dry_run, log, text, url, session, merged=False):
         log(f"recorded on run {run_dir.name}: {text}")
     def kept(mark):
         # a line typed and never seen sent gets only its Enter from the next tick
-        if run_dir:
-            handback.mark_delivery(run_dir, run_state, decision_typed=mark)
+        return not run_dir or handback.mark_delivery(run_dir, run_state, decision_typed=mark)
 
     held = (run_state or {}).get("decision_typed")
 

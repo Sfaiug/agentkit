@@ -1747,14 +1747,16 @@ def _bounded_receipt(fh):
 def result_thread(record):
     """The thread a result queues on (`Harness.queues_on`): this launch's first start as its
     receipt names it, None while the receipt is missing, held or doubtful, or False for a
-    launch from before `prepare` marked it.  Never its rollout, which a FIFO would hold up."""
+    launch from before `prepare` marked it or not prompted yet.  Never its rollout, which a FIFO would hold up."""
     if not record.get("codex_queues"):
         return False
 
     try:    # `read` raises inside `harness.strictly`; a route only waits
-        found = _first_start(record, read(record, blocking=False, load=_bounded_receipt))
+        found = _first_start(record, receipt := read(record, blocking=False, load=_bounded_receipt))
     except (OSError, ValueError, RecursionError):
         return None
+    if receipt and not receipt.keys() & {"event", "ambiguous"}:
+        return False    # 0.179 reports no start before the first prompt, fresh or resumed
     return found[0] if found else None
 
 
@@ -1829,7 +1831,7 @@ def continue_submission(name, expected, *args, **kwargs):
     def goal(client):
         found = client.call("thread/goal/get", {"threadId": expected})["goal"]
         status = "complete" if found is None else found["status"]
-        if status in ("blocked", "active"):
+        if status in ("blocked", "usageLimited", "active"):    # its owner stopped none of these
             return "thread/goal/set", {"threadId": expected, "status": "active", "origin": "automatic"}
         return None if status == "complete" else False
 
