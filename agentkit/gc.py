@@ -477,7 +477,7 @@ def held_conversations():
     """(The id of each conversation a seat's record holds, its current one and each it left, as
     `notify.conversations_of` gives them; each harness a seat of which cannot say which it holds,
     or {None} where gc cannot tell a seat's harness: its records unread, a harness no name, or its
-    model gone from the config, whose record alone is no harness's reading.)"""
+    model gone and remembered nowhere, whose record alone is no harness's reading.)"""
     held, unknown = set(), set()
     with look.aside():      # the records as they are now, never a pass's earlier look at them
         try:
