@@ -10,6 +10,7 @@ final check.
 """
 
 import copy
+import hashlib
 import json
 import os
 import re
@@ -211,9 +212,8 @@ def settled_gate(lp):
     round would take its own untouched checkout for one that changed under the gate.
     A repo run whose log never recorded one has no settled gate to adopt.
     """
-    if lp.state.get("step") == "done-when":
-        return None
-    if turns.regression_script(lp.run_dir).is_file() and not lp.state.get("regression_checked"):
+    if (lp.state.get("step") == "done-when"
+            or lp.state.get("regression_checked") != regression_reads(lp)):
         return None
     path = lp.round_dir / "donewhen.log"
     if not path.is_file():
@@ -488,30 +488,53 @@ def replay_checkout(lp, head, paths):
             worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log)
 
 
-def regression_fails_before(lp):
-    """Require the run's regression to fail on base with only its changed checks overlaid.
+def regression_reads(lp):
+    """What the run's regression.sh reads on base: base, the script with the files beside it, and
+    the changed checks overlaid; None without a script. Kept as `regression_checked` once it failed
+    there, it stands for no other base, script or checks.
 
     A branch that changes only checks fixes a defect in a check itself; overlaying them
     would make base the branch, so its regression runs on base as it is.
-    Keep a successful probe across rounds and resumes; a passing script must be fixed
-    before it can earn that record. The probe's edits belong to neither commit.
     """
     script = turns.regression_script(lp.run_dir)
-    if not script.is_file() or lp.state.get("regression_checked"):
-        return ""
-    if lp.scratch:
+    if lp.scratch or not script.is_file():
+        return None
+    changed = prompts.changed_paths(lp, "HEAD")
+    tests = prompts.changed_test_paths(lp, changed=changed)
+    overlaid = gitcall.git_bytes(
+        lp.wt, "diff", "--raw", "-z", "--no-abbrev", "--no-renames", f"{lp.base_sha}...HEAD", "--",
+        *(f":(literal){path}" for path in tests)) if tests and tests != changed else ""
+    beside = sorted((lp.run_dir / turns.REGRESSION.parent).rglob("*"))
+    files = [(str(path), path.read_bytes()) for path in (script, *beside)
+             if path.is_file() and "__pycache__" not in path.parts]
+    return {"base_sha": lp.base_sha,
+            "script_sha256": hashlib.sha256(repr(files).encode()).hexdigest(),
+            "tests_sha256": hashlib.sha256(repr(overlaid).encode()).hexdigest() if overlaid else None}
+
+
+def regression_fails_before(lp):
+    """Require the run's regression to fail on base with only its changed checks overlaid.
+
+    A passing script must be fixed before it can earn the record of a successful probe, which one
+    that never got to its own ending did not either. The probe's edits belong to neither commit.
+    """
+    from . import gate  # here, not at the top: it reaches run
+    script, base = turns.regression_script(lp.run_dir), lp.base_sha
+    if lp.scratch and script.is_file():
         return "regression.sh cannot be checked without a base commit"
-    head = gitcall.git(lp.wt, "rev-parse", "HEAD")
-    base = lp.base_sha
-    changed = prompts.changed_paths(lp, head)
-    only_tests = prompts.changed_test_paths(lp, head) == changed
+    reads = regression_reads(lp)
+    if lp.state.get("regression_checked") == reads:
+        return ""
+    head = gitcall.git(lp.wt, "rev-parse", "HEAD") if reads and reads["tests_sha256"] else None
     proof = prompts.proof_on(lp, f"bash {shlex.quote(str(script))}", lp.run_dir / "regression-base.log",
-                     base, tests_from=None if only_tests else head)
-    if proof["killed"] or proof["returncode"] < 0:
-        return f"regression.sh did not finish on base {base}: it does not show the defect"
-    if proof["returncode"] == 0:
+                     base, tests_from=head)
+    code = None if proof["killed"] else proof["returncode"]
+    if not gate.ran_to_end(code):
+        return (f"regression.sh did not finish on base {base} "
+                f"({'killed' if code is None else f'exit {code}'}): it does not show the defect")
+    if code == 0:
         return f"regression.sh passes on base {base}: it does not show the defect"
-    lp.state["regression_checked"] = True
+    lp.state["regression_checked"] = reads
     lp.save()
     return ""
 
@@ -553,8 +576,7 @@ def verify_work(lp, cmds=None):
         ended["exit"] = int(any(checks))
     clean = lp.scratch or lp.state.get("review_pr") or gitcall.git_out(lp.wt, "diff", "--quiet", "HEAD")[0] == 0
     if care:
-        receipt, text = care_probe.compare(lp, cmds, head)
-        ok = receipt is not None
+        ok, text = care_probe.compare(lp, cmds, head)
     else:
         ok, text = check(cmds, lp.wt, lp.round_dir / "donewhen.log", lp.artifacts,
                          lp.done_when_limit, lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,
@@ -578,7 +600,7 @@ def verify_work(lp, cmds=None):
                 + text)
         (lp.round_dir / "donewhen.log").write_text(text)
     if ok and care:
-        lp.state["regression_checked"] = receipt
+        lp.state["regression_checked"] = regression_reads(lp)
         lp.save()
     return ok, text
 
