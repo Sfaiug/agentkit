@@ -958,13 +958,13 @@ def prompted_since(name, at):
 
 def _unprompted(name, text):
     """When ak last typed that line into that seat (`_send_line`'s receipt), where the seat has
-    taken no prompt since, though it stamped one since its launch: no Enter has sent it.  Else
-    None: keys are read in their order, so a prompt taken since took the line along, and a stamp
-    from before the launch can be another harness's, where this one stamps none."""
+    stamped prompts, though none since, nor has ak given it an Enter since (`_send_enter`):
+    nothing has sent it.  Else None: keys are read in their order, so either took the line along.
+    ak's own Enter counts as the seat's harness now may stamp none, the stamp an earlier one's."""
     at = max((sent["at"] for sent in notify.typed_since(name, 0) if sent.get("text") == text),
              default=0)
-    launched = (config.session_record(name) or {}).get("launched") or math.inf
-    return at if launched <= prompted_at(name) <= at else None
+    prompted = prompted_at(name)
+    return at if prompted and max(prompted, seat_read(name).get("entered_at") or 0) <= at else None
 
 
 def continue_turns(cfg, log, accounts=False, names=None):
@@ -5372,8 +5372,8 @@ def off_composer(session):
 
 
 def _send_enter(session, log):
-    """One Enter completing a line already begun; False where the send failed or the seat's
-    cursor is off its composer (`off_composer`)."""
+    """One Enter completing a line already begun, its moment kept for `_unprompted`; False where
+    the send failed or the seat's cursor is off its composer (`off_composer`)."""
     name = session["name"]
     if off_composer(session):
         return False
@@ -5382,6 +5382,7 @@ def _send_enter(session, log):
     if rc != 0:
         log(f"WARN could not type into the {name} seat: {out[-200:]}")
         return False
+    seat_write(name, entered_at=time.time())
     return True
 
 
