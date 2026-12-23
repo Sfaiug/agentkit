@@ -26,7 +26,7 @@ ASKED = {"acme": "Which schema should the acme parser write?",
          "beta": "Which branch should the acme banner land on?"}
 # step_type and payload fields of an agy user input and of its model's answer, and the schema
 # of its steps table as agy 1.2.13 wrote it
-USER, MODEL = (14, 19, 2), (15, 20, 1)
+USER, MODEL = (14, 19, 3), (15, 20, 1)
 STEPS = ("CREATE TABLE `steps` (`idx` integer,`step_type` integer NOT NULL DEFAULT 0,"
          "`status` integer NOT NULL DEFAULT 0,`metadata` blob,`step_payload` blob,"
          "PRIMARY KEY (`idx`))")
@@ -99,7 +99,8 @@ class AntigravityQuestionConversation(unittest.TestCase):
         stamp = varint(1 << 3) + varint(int(seconds)) + varint(2 << 3) + varint(
             round(fraction * 1e9))
         step, field, inner = kind
-        payload = varint(1 << 3) + varint(step) + nested(field, nested(inner, text.encode()))
+        words = nested(1, text.encode()) if kind == USER else text.encode()
+        payload = varint(1 << 3) + varint(step) + nested(field, nested(inner, words))
         path = self.home.path / ".gemini/antigravity-cli/conversations" / f"{conversation}.db"
         with contextlib.closing(sqlite3.connect(path)) as db, db:
             db.execute("INSERT INTO steps (idx, step_type, status, metadata, step_payload)"

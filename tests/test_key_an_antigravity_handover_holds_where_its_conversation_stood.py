@@ -23,7 +23,7 @@ def compacted(at, text):
 
 
 def exchange(at, prompt, answer):
-    return (step(14, at, nested(19, nested(2, prompt.encode()))),
+    return (step(14, at, nested(19, nested(3, nested(1, prompt.encode())))),
             step(15, at + 60, nested(20, nested(1, answer.encode()))))
 
 
