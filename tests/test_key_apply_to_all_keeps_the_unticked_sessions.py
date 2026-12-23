@@ -32,15 +32,15 @@ class ApplyToAllKeepsTheUntickedSessions(Sessions):
 
     def test_a_model_unticked_keeps_its_sessions(self):
         self.page("Down", "Down", "Down", "Down", "Down", "Space")
-        self.term.wait(lambda screen: key_line(screen) == PAGE_KEYS.replace("3", "2")
+        self.term.wait(lambda screen: key_line(screen) == PAGE_KEYS.replace("2", "1")
                        and "› □ 6 Astra low (1)  Only 6 Astra" in lines(screen)
-                       and "  No session restarts." in lines(screen)
+                       and "  1 of 2 sessions will change" in lines(screen) and "restart" not in screen
                        and "    □ acme-docs" in lines(screen))
         self.applied("acme-api", "acme-web")
 
     def test_only_selects_every_roster_of_one_model(self):
         self.page("Down", "Right", "Space")
-        self.term.wait(lambda screen: key_line(screen) == PAGE_KEYS.replace("3", "2")
+        self.term.wait(lambda screen: key_line(screen) == PAGE_KEYS.replace("2", "1")
                        and "› Only Fable 5.1" in screen)
         self.applied("acme-api", "acme-web")
 
@@ -56,6 +56,8 @@ class ApplyToAllKeepsTheUntickedSessions(Sessions):
     def test_enter_moves_a_seat_as_it_stands_when_the_restart_sentence_still_holds(self):
         self.page()
         self.moved("acme-api", "max")
+        self.term.keys("Enter")
+        self.term.wait("⏎ apply to 3")
         self.applied(*SEATS)
         self.assertEqual(self.seats["acme-api"].wait_lines(1), ["/effort xhigh"])
 

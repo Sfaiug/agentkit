@@ -6,7 +6,6 @@ Black-box over the seats of tests/test_key_apply_to_all_lists_its_sessions.py; t
 against `/bin/false`.
 """
 
-import re
 import sys
 from pathlib import Path
 import unittest
@@ -22,13 +21,6 @@ ONLY_FABLE = "Choose sessions  2 of 3 selected · Fable 5.1 only"
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class InlineSessionSelector(Sessions):
-    def click(self, label, text, nth=0):
-        """Click the `nth` `text` on the line holding `label`."""
-        shown = lines(self.term.screen())
-        row = next(n for n, line in enumerate(shown) if label in line)
-        col = [found.start() for found in re.finditer(re.escape(text), shown[row])][nth]
-        self.term.type("".join(f"\x1b[<0;{col + 1};{row + 1}{end}" for end in "Mm"))
-
     def unwritten(self):
         self.assertEqual(self.config.read_text(), self.given)
         self.assertEqual(self.records(), self.before)
@@ -41,17 +33,17 @@ class InlineSessionSelector(Sessions):
         self.assertRegex(grid, r"› Opus 5\.5 +○ +\[□\]")
         shown = self.asked()
         # the models as they were, under meters whose readings move on their own
-        self.assertEqual(shown[3:shown.index("  ↓ Choose sessions  All 3 selected") - 1],
+        self.assertEqual(shown[3:shown.index("  ↓ Choose sessions  All 3 selected") - 2],
                          [line.replace("› Opus", "  Opus").replace("[□]", " □ ").rstrip()
                           for line in lines(grid)[3:lines(grid).index("  Models") - 1]])
         for press in (("  Opus 5.5 ", "□"), ("  Opus 5.5 ", "□", 1), ("  Opus 5.5 ", "○"),
                       ("  Fable 5.1 ", "━", 1), ("  Fable 5.1 ", "xhigh", 1), ("  6 Astra ", "medium")):
             self.click(*press)
         # each key's draw is waited for, so every press before it was read
-        self.term.keys("Up", "Up", "Up", "Right", "Space")
+        self.term.keys("Up", "Right", "Space")
         self.term.wait("› ▸ Choose sessions  All 3 selected")
         self.unwritten()
-        self.term.keys("Up", "Right", "Space")
+        self.term.keys("Right", "Space")
         self.assertIn("  ■ All (3)", lines(self.term.wait("› ↓ Choose sessions  All 3 selected")))
         self.term.keys("Escape")
         self.assertNotIn("All (3)", self.term.wait("› ▸ Choose sessions  All 3 selected"))
@@ -67,7 +59,7 @@ class InlineSessionSelector(Sessions):
         self.term.keys("Escape")
         folded = self.term.wait(f"› ▸ {ONLY_FABLE}")
         self.assertNotIn("acme-docs", folded)
-        self.assertEqual(key_line(folded), PAGE_KEYS.replace("mark", "open").replace("3", "2"))
+        self.assertEqual(key_line(folded), PAGE_KEYS.replace("mark", "open").replace("2", "1"))
         self.click("Choose sessions", "Choose")
         self.assertIn("    □ acme-docs", lines(self.term.wait(f"› ↓ {ONLY_FABLE}")))
         self.click("Choose sessions", "↓")
@@ -106,7 +98,7 @@ class InlineSessionSelector(Sessions):
         self.term.keys("Space")
         self.term.wait("› ↓ Choose sessions")
         self.term.resize(40, 16)
-        self.term.wait("  − All (3)")
+        self.term.wait(lambda s: "  − All (3)" in s and "Claude" in s)
         self.click("Choose sessions", "Choose")
         self.term.wait("› ▸ Choose sessions")
         self.click("Choose sessions", "Choose")

@@ -561,6 +561,9 @@ def _check_mounts(tree, entries):
             continue
         if targets.keys().isdisjoint(path.parents):
             args.extend(["--bind" if path == real else "--symlink", real, path])
+    # Root's files show another owner in here, and ssh refuses to start on such a drop-in.
+    if (drop_ins := Path("/etc/ssh/ssh_config.d")).is_dir():
+        args.extend(["--tmpfs", drop_ins])
     return args, inputs
 
 

@@ -3,11 +3,13 @@ written.  Otherwise the harness's list price for that plan in that currency appl
 `[money] vat` added to the cent, a half cent up.  No price is converted from another currency.
 """
 
+import contextlib
 import decimal
 import math
 import re
+import sqlite3
 
-from . import config, logins
+from . import config, history, logins
 
 # Each currency `[money] currency` may name, and the table of a harness's manifest holding each
 # plan its `login-end` names at its list price a month in that currency before tax.
@@ -109,3 +111,47 @@ def _price(value):
     if type(value) is int or isinstance(value, float) and math.isfinite(value):
         return value if 0 <= value <= MAX_PRICE else None
     return None
+
+
+_READ = object()
+_BEFORE = {}    # (provider, account) -> ((db path, plan, reading snapshot), plan before or None)
+
+
+def _reading_key(reading):
+    """Snapshot of one login's reading; draws over an unchanged reading reuse history."""
+    if not isinstance(reading, dict):
+        return None
+    meters = tuple((m.get("name"), m.get("scope"), m.get("used"), m.get("resets_at"),
+                    m.get("measured_at")) for m in (reading.get("meters") or ()) if isinstance(m, dict))
+    return (*(reading.get(k) for k in ("fetched_at", "measured_at", "probed_at", "plan_at", "plan")),
+            meters)
+
+
+def plan_before(cfg, provider, account=None, plan=_READ, reading=_READ):
+    """Plan `provider`'s `account` was on before `plan` (`usage.plan` when omitted), while `plan`
+    is known and `price` is None in `cfg`'s currency (0 is priced); else None."""
+    if plan is _READ:
+        from . import usage
+        if reading is _READ:
+            reading = usage.account_reading(usage._cached_provider(provider), account)
+        plan = usage.plan_on(reading, *logins.since(provider, account)[1:])
+    if not isinstance(plan, str) or not plan or price(cfg, provider, plan, currency(cfg)) is not None:
+        return None
+    if reading is _READ:
+        from . import usage
+        reading = usage.account_reading(usage._cached_provider(provider), account)
+    account = account or config.DEFAULT_ACCOUNT
+    key = str(history.path()), plan, _reading_key(reading)
+    cached = _BEFORE.get((provider, account))
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    before = None
+    with contextlib.suppress(OSError, sqlite3.Error), \
+            contextlib.closing(history._connect(readonly=True)) as conn:
+        row = conn.execute(
+            "SELECT plan FROM meter_readings WHERE provider = ? AND account = ? "
+            "AND plan IS NOT NULL AND plan != '' AND plan != ? ORDER BY at DESC LIMIT 1",
+            (provider, account, plan)).fetchone()
+        before = row[0] if row and isinstance(row[0], str) and row[0] else None
+    _BEFORE[provider, account] = key, before
+    return before

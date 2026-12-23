@@ -59,11 +59,11 @@ class CurrentSessionBatch(Sandbox):
             "elsewhere": {**original, "back_to": "fable"},
             "main": {**original, "orchestrator": "fable"},
         }
-        checked = {n for n, seat in records.items() if seat["orchestrator"] == "fable"}
-        proposed, refused = current_roles.batch(self.cfg, records, checked, original, original, {"orchestrator"})
-        self.assertEqual((list(proposed), refused), (["temporary", "main"], []))
-        switch = current_roles.SessionChanges({"orchestrator": {"astra": ["xhigh"]}}, switch_orchestrator=True)
-        self.assertEqual(proposed, {"temporary": switch, "main": switch})
+        proposed, refused = current_roles.batch(self.cfg, records, set(records), original, original, {"orchestrator"})
+        self.assertEqual((proposed, refused), ({
+            "elsewhere": current_roles.SessionChanges(drop_back_to=True),
+            "main": current_roles.SessionChanges(switch_orchestrator=True),
+        }, []))
 
     def test_adding_neon_changes_thirteen_of_sixteen_and_keeps_extras(self):
         self.cfg["models"]["neon"] = {**self.cfg["models"]["gemini"], "model": "gemini-4-neon", "effort": "high"}
