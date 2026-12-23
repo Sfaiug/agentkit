@@ -159,8 +159,11 @@ class ApplyLive(Sandbox):
         self.assertEqual((updated["workers"], updated["reviewers"]), (["sonnet"], ["fable"]))
 
     def test_worker_identity_changed(self):
-        lead, builder, reviewer, other = menu.config_models(self.cfg)[:4]
-        self.cfg["defaults"].update(orchestrator=lead, workers=[builder], reviewers=[reviewer])
+        lead, builder, reviewer, other, *later = menu.config_models(self.cfg)
+        continue_with = {role: ["gone", name] for role, name in zip(
+            ("workers", "reviewers", "orchestrator"), later, strict=True)}     # one not offered
+        self.cfg["defaults"].update(orchestrator=lead, workers=[builder], reviewers=[reviewer],
+                                    continue_with=continue_with)
         config.save(self.cfg, self.cfg["defaults"])
         self.closed.update(("beta", "gamma"))
         path = config.session_path("alpha")
@@ -178,10 +181,11 @@ class ApplyLive(Sandbox):
             (meanwhile(builder, model="acme-other"), "enter"),
             (meanwhile(reviewer, provider=next(name for name in self.cfg["providers"]
                                                if name != held["provider"])), "enter"),
+            *((meanwhile(name, model="acme-later"), "enter") for name in later),
             (meanwhile(other, model="acme-outside"), "enter"))    # no session is given this one
         updated = config.session_records()["alpha"]
-        self.assertEqual((len(drawn), said, updated["workers"], updated["reviewers"]),
-                         (3, {}, [builder], [reviewer]))
+        self.assertEqual((len(drawn), said, updated["workers"], updated["reviewers"],
+                          updated["continue_with"]), (6, {}, [builder], [reviewer], continue_with))
         self.switch.assert_not_called()
 
     def test_an_unticked_seat_stays_so_renamed_and_one_made_under_its_name_is_ticked(self):

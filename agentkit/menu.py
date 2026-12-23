@@ -8259,10 +8259,10 @@ def apply_defaults(cfg, grid, back, clock=None):
             means = (f"{', '.join(restarts)} restart{'s' * (len(restarts) == 1)} on "
                      f"{label} at {effort}.")
         # Compare what Apply will write even when no seat restarts, and the effort by itself
-        # because a label ending in part of it can make the same sentence.  A builder or
-        # reviewer named as before may mean another model since the draw.
-        runs = {name: (cfg["models"][name].get("provider"), *config.worker_model(cfg, name))
-                for name in taken}
+        # because a label ending in part of it can make the same sentence.  A name applied may
+        # mean another model since the draw; one to continue with may be offered no more.
+        runs = {name: (cfg["models"].get(name, {}).get("provider"), *config.worker_model(cfg, name))
+                for name in (*taken, *sum((roles[2] or {}).values(), []))}
         question = (f"apply to {len(ticked)}", APPLY_ASK.format(sessions(ticked)),
                     means, (destination, roles, taken, runs))
         return question
