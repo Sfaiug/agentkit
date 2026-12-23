@@ -510,7 +510,8 @@ def at_commit(commit, source=None, paths=()):
     """Put a throwaway checkout (`worker.boxed`'s `first`) at `commit` with `paths` from `source`.
     A local edit is no part of a commit, nor is one an index flag hides."""
     from . import box
-    git = shlex.quote(box._ours("git") or "git")
+    # sync_subs moves the submodules that are here; the user's setting would reach for missing ones.
+    git = shlex.quote(box._ours("git") or "git") + " -c submodule.recurse=false"
     lines = ["set -eo pipefail", "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR",
              "clean() {", "  local d=$1",
              f'  test -z "$({git} -C "$d" ls-files -u)" || {git} -C "$d" reset --quiet --mixed HEAD',
@@ -523,12 +524,11 @@ def at_commit(commit, source=None, paths=()):
              '    sub="$d/${line#*$\'\\t\'}"',
              '    if test -e "$sub/.git"; then',
              '      clean "$sub"',
-             f'      {git} -C "$sub" checkout --quiet --force --no-recurse-submodules --detach "$sha" --',
+             f'      {git} -C "$sub" checkout --quiet --force --detach "$sha" --',
              '      sync_subs "$sub"', "    fi",
              f'  done < <({git} -C "$d" ls-files -s -z)', "}",
              "clean .",
-             f"{git} " + shlex.join(["checkout", "--quiet", "--force", "--no-recurse-submodules",
-                                     "--detach", commit, "--"])]
+             f"{git} " + shlex.join(["checkout", "--quiet", "--force", "--detach", commit, "--"])]
     if paths:
         # Git's C-quoted lines are pure ASCII for any raw path bytes (newlines, non-UTF-8).
         esc = {34: '\\"', 92: '\\\\', 10: '\\n', 13: '\\r', 9: '\\t'}
