@@ -867,21 +867,20 @@ def seat_runs(name):
     """Every run that seat launched which stopping it stops (`stop.stop_owned_runs`), each one
     `ak run stop` takes: one not ended, an `error` still waiting on its owner or on the tick's
     retry."""
-    try:
-        dirs = run_record.run_dirs()
-    except OSError:
-        return []
     found = []
-    for run_dir in dirs:
-        try:
-            state = run_record.read_state(run_dir)
-            word = state and state.get("state")
-            if (state and launched_session(state) == name
-                    and (word not in run_record.ENDED
-                         or word == "error" and (unfinished(state) or going(state)))):
-                found.append(run_dir)
-        except (OSError, ValueError, config.Error):
-            continue
+    try:
+        # an ended run is known by its compact record: parsing 8,500 of them was over half the
+        # time an ordinary seat's move took (23 Dec 2026)
+        for run_dir, state in run_record.matching(
+                lambda held: held.get("state") == "error" or held.get("state") not in run_record.ENDED):
+            try:
+                if launched_session(state) == name and (
+                        state.get("state") != "error" or unfinished(state) or going(state)):
+                    found.append(run_dir)
+            except (OSError, ValueError, config.Error):
+                continue
+    except OSError:
+        pass        # no listing, no run
     return found
 
 

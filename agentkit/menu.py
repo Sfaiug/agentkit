@@ -564,6 +564,16 @@ class Live:
                 if info["name"] == name:
                     info.update(said)
 
+    def decide(self, name):
+        """Look at seat `name` alone, off the draw, and have the word that records read: a pass over
+        every seat takes seconds on a busy host, and one going may be past this one already."""
+        def run():
+            with suppress(StopIteration, config.Error, OSError, ValueError, TypeError, KeyError):
+                seat_row_state(self.cfg, next(seat for seat in self.last[0] if seat["name"] == name),
+                               records=self.read_from and self.read_from[1])
+            self.ask()
+        threading.Thread(target=run, daemon=True).start()
+
     def meet(self, look=False):
         """Start a pass over what the last read read with `look`, or for a seat it listed that no
         pass has looked at."""
@@ -3392,7 +3402,7 @@ def in_hand(prov):
     """`1 reset in hand`, `2 resets in hand`: the usage-limit resets this subscription holds,
     for the owner to spend on `c` (config_spend_reset); "" with none, or none known.  Where its
     reading names their kinds it says them in its order: `1 weekly, 3 Fable resets in hand`."""
-    held = int(usage._number(prov.get("resets")) or 0)
+    held = int(usage.resets_held(prov, time.time()) or 0)
     kinds = ", ".join(f"{kind['left']:g} {kind['kind']}" for kind in prov.get("reset_kinds") or [])
     said = f"{kinds or held} reset{'' if held == 1 else 's'} in hand" if held > 0 else ""
     # its kinds are the reading's words: drawn as limit_notes draws them, by which it is found
@@ -6349,8 +6359,8 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None):
     Each returns what to say under the screen or "". Offer `log in again` while its own login
     needs a security key (`key`, the waiting harness), ends soon or has ended (`ends`, login_notes'
     as drawn), where it can sign in afresh (config.signs_in_again), `spend a reset` while it
-    holds one (config_spend_reset, telling `on_spent`) -- where its reading names kinds,
-    `spend a Fable reset` for each it can spend
+    holds one that a model of it can use (config_spend_reset, telling `on_spent`) -- where its
+    reading names kinds, `spend a Fable reset` for each it can spend
     now, in its order -- and `remove` (config_remove_provider).  A login whose harness's
     `auth seat` refuses it reads as ended (`logins.ending`), so it is offered here through
     `ends` whether or not an end was recorded."""
@@ -6361,7 +6371,7 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None):
     acts = {}
     if harness and config.signs_in_again(harness, account):
         acts["login", key] = lambda: sign_in(cfg, keyboard, picked, key=key)
-    if in_hand(prov):
+    if in_hand(prov) and usage.uses_resets(cfg, name):
         kinds = prov.get("reset_kinds")
         spends = [item["kind"] for item in kinds if item.get("usable")] if kinds else [None]
         for kind in spends:
@@ -7394,7 +7404,7 @@ def config_money(cfg):
             if typed is None or terminal.is_esc(typed):
                 return ""
             value = money.parse(typed, 100) if typed else None
-            if typed and value is None:
+            if typed and not value:
                 return "a VAT is a percent like 19 or 8.1"
             was = money.vat(cfg)
             if value is None and was is None:
@@ -9068,6 +9078,8 @@ def mark_seat(live, shown, option):
         live.put(shown["cursor"], seat_options.press(shown["offers"], option))
     except (config.Error, OSError) as exc:
         return f"{option}: {exc}"
+    if option == "pause":
+        live.decide(shown["cursor"])      # its word follows
     blink([(row, first, last) for row, (_, cells, *_) in shown["spots"].items()
            for first, last, cell, *_ in cells if cell == option])
 
