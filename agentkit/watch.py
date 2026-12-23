@@ -6488,6 +6488,15 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
             if clock("AK_OWED_CLOCK") - unseen < UNSEEN_FOR:
                 return False
         # an Enter not the caller's took it, or it was lost: typed again, as a first pass types it
+    if not switch and usage_out(session["name"]):
+        # the seat moves to a model that has usage for a line owed it (`restart_elsewhere`), as for
+        # a turn cut off (`continue`), but none was: it is told of no cut
+        with seat_lock(session["name"]):
+            live = seat_read(session["name"])
+            if live.get("usage_wait"):
+                _seat_put(session["name"], live,
+                          {"usage_wait": {**live["usage_wait"], "owed": True}})
+        return False
     refusal = too_long(text)
     if refusal:     # its builder's fault: a folded line reads as the owner's paste
         log(f"WARN {text[:60]}… not typed into {session['name']}: {refusal}")
@@ -6524,6 +6533,15 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
             and not pane_unread(session))
 
 
+def usage_out(name):
+    """Whether a turn begun in that seat now would be refused: its usage is out until a moment yet to
+    come, not one `seat_account` guessed, which it guesses anew as each passes.  A line for it
+    waits for its usage, or for its move to a model that has some."""
+    waiting = seat_read(name).get("usage_wait") or {}
+    until = _stamp(waiting.get("until"))
+    return until is not None and until > time.time() and not waiting.get("guessed")
+
+
 def untyped(session, cfg=None):
     """What a look at that seat reads when no line went into it -- its state, what decided it, and
     its composer -- and whether it read at its prompt.  One read at its prompt that took no line
@@ -6531,6 +6549,8 @@ def untyped(session, cfg=None):
     it."""
     if config.paused(session["name"]):
         return "the owner paused it", False
+    if usage_out(session["name"]):
+        return "its usage is out", False
     try:
         harness = seat_model(config.load() if cfg is None else cfg, session["name"])[0]
         pane = pane_text(session) if harness else ""
@@ -7666,7 +7686,9 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         if refusal:
             observed = {"line": line, "at": now, "handled": True}
             seat_write(name, usage_refusal=observed)
-        wait = {"since": waiting["since"] if waiting else now, "continue": continuing}
+        owed = bool((waiting or {}).get("owed"))     # a line held for it (`type_at_prompt`)
+        wait = {"since": waiting["since"] if waiting else now, "continue": continuing,
+                **({"owed": True} if owed else {})}
         if target is not None:
             checked = False
             try:
@@ -7725,17 +7747,20 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             if ends:
                 resets.append(max(ends))
         until = min(resets) if resets else (waiting or {}).get("until", 0)
+        guessed = not resets and (waiting or {}).get("guessed", False)
         if usage._timestamp(until) is None or until <= now or (when := usage._format_clock(until)) is None:
-            until = now + usage.DRY_FOR
+            until, guessed = now + usage.DRY_FOR, True
             when = time.strftime("%Y-%m-%d %H:%M", time.localtime(until))
         reason = f"{provider} out of usage until {when}"
         if not waiting:
             log(f"{name}: {reason}")
-        seat_write(name, usage_wait={**wait, "reason": reason, "until": until})
+        seat_write(name, usage_wait={**wait, "reason": reason, "until": until,
+                                     **({"guessed": True} if guessed else {})})
         # Said here, under every look above, as a restart elsewhere respawns the pane: its own
-        # conversation (a handover reads it), a turn to go on and none the owner began since,
-        # no text outside the handover and no question of its own open (the restart would answer it).
-        return "spent" if (owned and continuing and not own_turn
+        # conversation (a handover reads it), a turn to go on or a line owed, no turn the owner
+        # began since, no text outside the handover and no question of its own open (the restart
+        # would answer it).
+        return "spent" if (owned and (continuing or owed) and not own_turn
                            and field_clear(harness, pane, lambda: _last_user_prompt(name))
                            and not owner_question(notify.last(name))) else True
 
@@ -8111,7 +8136,7 @@ def restart_elsewhere(cfg, name, log, waiting=True):
         # provider's ▒ model from a handover file, and restarts back onto its main once the
         # main has usage."  The owner's move, asking nothing; one onto its main keeps none.
         # And approved, 8 Dec 2026, that one waiting for nothing "moves back only between turns,
-        # so nothing is cut": a waiting one's turn is cut already.
+        # so nothing is cut": a waiting one's turn is cut already, or over with a line owed it.
         if config.paused(name) or not (waiting or paused()):
             return False
         try:
