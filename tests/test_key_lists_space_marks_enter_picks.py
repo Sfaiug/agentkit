@@ -74,7 +74,10 @@ class ListsSpaceMarksEnterPicks(unittest.TestCase):
                 return self.at(row, keys)
             there = next(n for n, line in enumerate(shown) if line.startswith(f"  {row}"))
             self.term.keys("Down" if there > now else "Up")
-            self.term.wait(lambda screen: lines(screen)[now] != shown[now])
+            # until the highlight leaves the row: its line also changes as a mark on it fills
+            lit = shown[now].split("  ")[0]
+            self.term.wait(lambda screen: not any(line.startswith(lit)
+                                                  for line in lines(screen)))
         self.fail(f"the highlight never reached {row}")
 
     def audit(self):
@@ -82,7 +85,7 @@ class ListsSpaceMarksEnterPicks(unittest.TestCase):
 
     def test_on_models_space_takes_a_model_in_and_out_and_enter_closes_the_list(self):
         self.term.keys("Down", "Space")       # Astra orchestrates before Fable goes
-        self.at("6 Astra")
+        self.at("6 Astra    [●]")             # saved: ak lets go keys typed while a save waits
         self.to("Models", "  ↑↓←→ move   ⏎ open   a apply to current sessions"
                           "   esc back")
         self.term.keys("Enter")
