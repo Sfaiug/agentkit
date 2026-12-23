@@ -97,11 +97,9 @@ def unseen(name, harness, found):
 
 
 def shown(name, harness, found, owed):
-    """Whether every standing question in `owed` has appeared in a closing model message of
-    `name`'s conversation (always True where `stop_enforced` does not apply)."""
+    """Whether every standing question in `owed` has appeared in a model message of `name`'s
+    conversation (always True where `stop_enforced` does not apply)."""
     if not owed or (said := _said(name, harness, found)) is None:
         return True
-    closing = [entry["text"] for i, entry in enumerate(said)
-               if entry.get("who") == "model"
-               and (i == len(said) - 1 or said[i + 1].get("who") == "user")]
-    return all(any(not reminder(name, text, owed=[q]) for text in closing) for q in owed)
+    messages = [entry["text"] for entry in said if entry.get("who") == "model"]
+    return all(any(not reminder(name, text, owed=[q]) for text in messages) for q in owed)

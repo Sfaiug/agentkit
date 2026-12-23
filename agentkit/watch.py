@@ -3354,11 +3354,16 @@ def _turn_in_flight(harness, found):
     return False, None
 
 
+def _background_wait(harness, found):
+    """Is that seat resting at its composer on a Stop marked `background`, not in a new turn?"""
+    return (found.get("hooked_event") in marked_events(harness, "background")
+            and found.get("state") != "working" and found.get("rule") != "none")
+
+
 def _composer_open(harness, found):
     """Is that seat's turn over with its composer open: no turn in flight, or a Stop on
-    background work, which its manifest marks and whose composer takes a line at once."""
-    return (not _turn_in_flight(harness, found)[0]
-            or found.get("hooked_event") in marked_events(harness, "background"))
+    background work whose screen is not working."""
+    return not _turn_in_flight(harness, found)[0] or _background_wait(harness, found)
 
 
 def keeps_back(name):
@@ -4510,7 +4515,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
                  or questions.shown(name, harness, found, notify.questions(last)))):
         source = ({"question_source": "chat", "question_ids": notify.notice_question_ids(last)}
                   if card else {})
-        in_turn = bool(turn()) and found.get("hooked_event") not in marked_events(harness, "background")
+        in_turn = bool(turn()) and not _background_wait(harness, found)
         return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
                 "since": last.get("time"), "question": True,
                 **({"in_turn": True} if in_turn else {}), **source}

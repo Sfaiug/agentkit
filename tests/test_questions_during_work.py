@@ -11,12 +11,13 @@ fixed clock, tmux and Discord faked.
 """
 
 import os
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import REPO, Sandbox
 from fixtures.seats import chat
-from agentkit import config, notify, orch, record, statusbar, watch
+from agentkit import config, notify, orch, record, statusbar, update, watch
 from agentkit.guard import commands
 
 SEAT = "fix-api"
@@ -160,6 +161,20 @@ class QuestionsDuringWork(Sandbox):
                 self.assertEqual(self.looked("prompt", self.fact("at_prompt")),
                                  ("needs you", FIRST))
                 self.assertEqual(self.carded(), [CARD])
+                if bg := self.fact("working", "background"):
+                    self.assertEqual(self.looked("prompt", bg), ("needs you", FIRST))
+                    self.assertNotIn(FIRST, self.options[statusbar.WHY])
+                    # a turn woken while Stop/background stays the last fact (e.g. no user message)
+                    woke = SimpleNamespace(name="fake", reads_messages=False,
+                                           user_messages=lambda *_a, **_k: [],
+                                           answers=lambda *_a: [], read_by=lambda *_a: None,
+                                           said=lambda *_a: [{"who": "model", "text": FIRST},
+                                                             {"who": "model", "text": "Reading."}])
+                    with patch.object(notify, "conversation_of",
+                                      lambda *_a, **_k: (woke, {}, None, "conv")):
+                        self.assertEqual(self.looked("working", bg), ("needs you", FIRST))
+                        self.assertIn(FIRST, self.options[statusbar.WHY])
+                        self.assertEqual(update.working_sessions(cfg=self.cfg), [SEAT])
                 if watch.stop_enforced(harness):
                     with patch.object(notify, "conversation_of", chat(lambda: "Built.")):
                         self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
