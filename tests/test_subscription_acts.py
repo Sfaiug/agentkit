@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, menu, terminal
+from agentkit import config, menu, terminal, usage
 
 WEEK = {"name": "weekly", "resets_at": 10000 + 3 * 86400, "window_secs": 604800, "used": 50}
 
@@ -77,6 +77,29 @@ class SubscriptionActs(Sandbox):
         self.assertEqual(under(drawn[1], "ChatGPT"), ["[→ log in again]", "− remove"])
         self.assertEqual(under(drawn[2], "Gemini"), ["− remove"])    # lit only by a move
         self.assertEqual(self.offered, [])         # the page's own line, no other list
+
+    def test_a_reset_is_offered_only_while_a_model_is_on_to_use_it(self):
+        def offered():
+            claude = ("anthropic", "Claude", {"resets": 1}, None)
+            return [act for act, _ in menu.subscription_acts(self.cfg, None, claude, None, None)]
+        self.assertEqual(offered(), ["spend", "remove"])
+        self.cfg["models"] = {name: entry for name, entry in self.cfg["models"].items()
+                              if entry["provider"] != "anthropic"}
+        self.assertEqual(offered(), ["remove"])
+
+    def test_a_login_nobody_could_read_for_hours_holds_no_reset(self):
+        for refused, said, held, offered in (
+                (3600, "1 reset in hand", "1", ["spend", "remove"]),
+                (usage.PROBE_TRUSTED_FOR + 1, "", "-", ["remove"])):
+            since = time.time() - refused
+            claude = {"meters": [WEEK], "resets": 1, "probe_error": "HTTP 429",
+                      "stale_since": since, "resets_stale_since": since}
+            with self.subTest(refused=refused):
+                self.assertEqual(menu.in_hand(claude), said)
+                self.assertEqual([act for act, _ in menu.subscription_acts(
+                    self.cfg, None, ("anthropic", "Claude", claude, None), None, None)], offered)
+                self.assertEqual(usage.rows(self.cfg, {"anthropic": claude})[0][
+                    usage.HEADERS.index("resets held")], held)
 
     def test_enter_runs_the_act_drawn_while_its_reading_moves(self):
         # The owner moves onto `− remove` and a probe brings a reset in as Enter is pressed:
