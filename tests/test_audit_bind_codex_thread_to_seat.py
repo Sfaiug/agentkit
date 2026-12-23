@@ -392,6 +392,41 @@ assert sys.argv[1:3] == ["-L", "agentkit-test"], sys.argv
                         self.assertEqual([was["conversation"] for was in moved["left"]], [main, nxt])
                         self.assertEqual(main_path.resolve(), Path(moved["left"][0]["transcript"]))
 
+    def test_follow_and_reopen_from_replacement(self):
+        """A seat reopened in another folder opens its next thread there: it goes there with it,
+        and reopens it, whether or not its resume was heard first."""
+        table = {100: (1, ["python3", "tools/codex-seat.py", "codex"]),
+                 101: (100, ["/opt/acme/vendor/codex", "app-server"]),
+                 102: (101, ["sh", "-c", "bash hooks/seat-state.sh"])}
+        for case, kind in enumerate(("SessionStart", "UserPromptSubmit") * 2):
+            name, main, after = (f"{each}-{case}" for each in ("acme", "main", "next"))
+            with self.subTest(event=kind, heard=case > 1):
+                (new := self.root / name).mkdir()
+                config.save_session(self.cfg, name, "astra", ["opus"], {"cwd": str(self.cwd)})
+                receipt = codex_plugin.prepare(name, self.cwd, None)
+                store = codex_plugin.seat_conversations(json.loads(receipt.read_text())["remote"])
+                store.mkdir(parents=True)
+
+                def hook(thread, opened, **said):
+                    path = store / f"rollout-{thread}.jsonl"
+                    path.write_text(json.dumps({"type": "session_meta", "payload": {
+                        "id": thread, "cwd": str(opened), "thread_source": "user"}}) + "\n")
+                    return {"hook_event_name": "SessionStart", "source": "startup", "cwd": str(opened),
+                            "session_id": thread, "transcript_path": str(path), **said}
+                codex_plugin.capture(receipt, hook(main, self.cwd))
+                receipt = codex_plugin.prepare(name, new, main)
+                if case > 1:
+                    codex_plugin.capture(receipt, hook(main, self.cwd, source="resume", cwd=str(new)))
+                with patch.multiple(orch, find=lambda name: {"name": name}, processes=lambda: table,
+                                    tmux_out=lambda *_a, **_k: (0, f"/acme/tmux\t{name}\t100\t%7")), \
+                        patch.dict(os.environ, {"TMUX": "/acme/tmux,1,0", "TMUX_PANE": "%7"}):
+                    codex_plugin.follow(name, hook(after, new, hook_event_name=kind), 102)
+                self.assertEqual(codex_plugin.conversation(config.session_records()[name]), after)
+                receipt = codex_plugin.prepare(name, self.cwd, after)
+                self.assertEqual(json.loads(receipt.read_text())["cwd"], str(new))
+                receipt.unlink()        # a launch without its receipt proves no thread
+                self.assertIsNone(codex_plugin.conversation(config.session_records()[name]))
+
     def test_resume_uses_the_receipt_that_proved_the_thread(self):
         replacement = self.root / "replacement"
         replacement.mkdir()
