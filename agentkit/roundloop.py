@@ -1743,6 +1743,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check, proof_commits
                                                             lp.turn_limit,
                                                             handover=handover, findings=listed,
                                                             base=lp.state.get("target_sha") or lp.upstream,
+                                                            rules_at=None if lp.scratch else lp.base_sha,
                                                             where=getattr(lp, "where", lambda _checkout: ""), **resume)
         except worker.LoginExpired as expired:
             lp.review_sid = expired.session or lp.review_sid
