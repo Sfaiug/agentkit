@@ -165,3 +165,19 @@ def batch(cfg, records, checked, original, draft, selected):
         elif change := _changes(cfg, session, original, draft, targets):
             proposed[name] = change
     return proposed, refused
+
+
+def given_models(cfg, records, proposed, pool=()):
+    """Model names `proposed` actually adds to `records` (or moves any of them to from `pool`)."""
+    out = set(pool) if any(c.switch_orchestrator for c in proposed.values()) else set()
+    for name, session in config.session_selections(cfg, {n: records[n] for n in proposed}).items():
+        if not session:
+            continue
+        change = proposed[name]
+        for role, target in change.roles.items():
+            before = set(_pairs(role_choices.marked(cfg, session, role)))
+            out.update(m for m, _ in set(_pairs(target)) - before)
+        held = session.get("continue_with") or {}
+        for key, names in change.continues.items():
+            out.update(set(names) - set(held.get(key) or ()))
+    return out

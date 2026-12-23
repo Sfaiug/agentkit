@@ -8268,10 +8268,8 @@ def apply_defaults(cfg, grid, back, clock=None, roles=()):
                 parts.extend(f"{label} at {effort}" for effort in efforts)
             means = (f"{', '.join(restarts)} restart{'s' * (len(restarts) == 1)} on "
                      f"{', '.join(parts)}.")
-        models = (set(pool) if moving else set()).union(
-            *(role_choices.marked(cfg, draft, r) for c in proposed.values() for r in c.roles),
-            *((draft.get("continue_with") or {}).get(k, ()) for c in proposed.values() for k in c.continues))
-        runs = {n: (cfg["models"].get(n, {}).get("provider"), *config.worker_model(cfg, n)) for n in models}
+        runs = {n: (cfg["models"].get(n, {}).get("provider"), *config.worker_model(cfg, n))
+                for n in current_roles.given_models(cfg, checked_records, proposed, pool)}
         tok = apply_panel.SessionSelection.seat_token
         question = (f"apply to {len(proposed)}", means, (
             len(checked_records), [(tok(checked_records[n]), v) for n, v in work.items()],
@@ -8349,7 +8347,9 @@ def apply_defaults(cfg, grid, back, clock=None, roles=()):
         else:
             try:
                 if moving.roles or moving.continues or moving.drop_back_to:
-                    config.change_session(name, lambda data, _now, c=moving: c.with_workers(cfg, data))
+                    config.change_session(
+                        name, lambda data, _now: current_roles.changes(
+                            cfg, data, draft, draft, included).with_workers(cfg, data))
             except (config.Error, OSError) as exc:
                 note = str(exc)
             else:

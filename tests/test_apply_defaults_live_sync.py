@@ -49,7 +49,7 @@ class ApplyLive(Sandbox):
         return [{"name": name, "closed": name in self.closed} for name, _ in sorted(
             config.session_records().items(), key=lambda item: item[1]["created"])]
 
-    def apply(self, *keys):
+    def apply(self, *keys, roles=config.ROLE_EFFORTS):
         """Each draw's session and Only buttons, what `a` says and the seats changed."""
         drawn, keys = [], iter(keys)
         self.prompts = []
@@ -69,7 +69,7 @@ class ApplyLive(Sandbox):
             return act, here, None, top
 
         with patch.object(menu, "matrix_key", matrix_key), redirect_stdout(io.StringIO()):
-            said = menu.apply_defaults(self.cfg, GRID, lambda: None, roles=config.ROLE_EFFORTS)
+            said = menu.apply_defaults(self.cfg, GRID, lambda: None, roles=roles)
         return drawn, said, {name for name, record in config.session_records().items()
                              if self.new in record["workers"]}
 
@@ -342,6 +342,43 @@ class ApplyLive(Sandbox):
                          ([["fix-cache"]], ["1 of 2 sessions will change"], []))
         self.assertEqual((config.load_session(self.cfg, "fix-api")["reviewers"],
                           damaged["workers"], damaged.get("back_to")), ([lead, self.old], "damaged", self.old))
+
+    def test_concurrent_edits_after_enter_are_kept(self):
+        have, add, other = menu.config_models(self.cfg)[:3]
+        self.cfg["defaults"].update(orchestrator=add, workers=[add], reviewers=[have])
+        config.save(self.cfg, self.cfg["defaults"])
+        for label, before, edit, check in (
+            ("builder", {}, {"workers": [have, other]},
+             lambda got: self.assertEqual(set(got["workers"]), {have, add, other})),
+            ("reviewers", {"reviewers": None}, {"reviewers": [have, other]},
+             lambda got: self.assertEqual(got["reviewers"], [have, other])),
+            ("back_to", {"orchestrator": add, "back_to": have}, {"orchestrator": other},
+             lambda got: self.assertEqual(got.get("back_to"), have)),
+        ):
+            with self.subTest(label):
+                self.seat("gamma")
+                config.update_session("gamma", **before)
+                def restarting(_cfg, name, *_a, e=edit, **_k):
+                    if name == "alpha":
+                        config.change_session("gamma", lambda d, _c: {**d, **e})
+                self.switch.side_effect = restarting
+                self.apply((None, "enter"), roles=("orchestrator", "executor"))
+                check(config.session_records()["gamma"])
+
+    def test_change_to_model_already_held_by_every_session_does_not_stop_enter(self):
+        have, add, later = menu.config_models(self.cfg)[:3]
+        self.cfg["defaults"].update(orchestrator=have, workers=[have, add], reviewers=[have],
+                                    continue_with={"workers": [later, add]})
+        config.save(self.cfg, self.cfg["defaults"])
+        for name in ("alpha", "beta", "gamma"):
+            config.update_session(name, continue_with={"workers": [later]})
+        def meanwhile():
+            cfg = config.load()
+            cfg["models"][have]["model"] = "acme-later"
+            cfg["models"][later]["model"] = "acme-later-2"
+            config.save(cfg)
+        drawn, _, taken = self.apply((meanwhile, "enter"), roles=("executor",))
+        self.assertEqual((len(drawn), taken), (1, {"alpha", "beta", "gamma"}))
 
 
 if __name__ == "__main__":
