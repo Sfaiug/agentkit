@@ -287,7 +287,7 @@ class EscBack(unittest.TestCase):
         menu_ = Menu(self)
         menu_.highlight("alpha")
         menu_.send(MODELS)
-        menu_.back("config_matrix", title("config"))
+        menu_.back("config_matrix", title("alpha · models"))
         menu_.send(STOP)                                  # alpha is working: asked under its row
         menu_.back("choose", lambda lines: lines[-1].strip() == "↑↓←→ move   ⏎ keep   esc back")
         self.assertNotIn("<stopped", menu_.text())
