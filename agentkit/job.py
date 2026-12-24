@@ -16,8 +16,8 @@ from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 
-from . import (box, config, deliver, gate, gitcall, handback, harness, host, notify, orch, plan,
-               retention, run, staffing, task as taskfile, transitions, turns, watch)
+from . import (box, config, deliver, gate, gitcall, handback, host, notify, orch, plan, retention,
+               run, staffing, task as taskfile, transitions, turns, watch)
 from . import land, local_clone, record
 
 JOB_PICKER_INTERVAL = 60  # the executor picker is re-run on every job tick, at most this often
@@ -558,21 +558,20 @@ def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, bus
     it at the next quiet prompt, or one it has yet to reopen (`watch.slept`).  `gone` is any other.
     `typed` and `receipt` are the job record's side of `watch.type_at_prompt`'s: a line in the
     composer is never typed a second time.  A line `watch.too_long` refuses is never typed.
-    A mark of a result offered directly (`_direct`) is only looked for in its conversation.
+    A line already queued on its conversation is looked for there first (`watch.offer_arrived`).
     """
     try:
         seat = config.resolve_session(seat)     # a receipt names the seat as it was launched
+        if _direct(typed):
+            arrived = watch.offer_arrived(seat, typed)
+            if arrived:
+                return "sent"
+            if arrived is None:
+                with handback.launcher_world(seat) as live:
+                    return "busy" if live or not watch._direct_mark(typed) or watch.slept(seat) else "gone"
+            typed = None
     except (OSError, config.Error):             # a seat unread says nothing either way
         return "busy"
-    if _direct(typed):
-        try:
-            seen = harness.load(typed.get("harness")).result_seen(
-                seat, typed.get("conversation"), typed.get("text"),
-                typed.get("message_id"), deadline=time.monotonic() + watch.SENT_WAIT,
-                offered_at=typed.get("at"))
-        except (OSError, config.Error):     # a mark or conversation unread says nothing either way
-            seen = None
-        return "sent" if seen else "busy"
     # A typed line waits for its own Enter, independently of whether the seat takes new lines.
     fresh = busy is not None and not typed
     if fresh and seat in busy:
@@ -588,9 +587,7 @@ def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, bus
 
 
 def _direct(typed):
-    """Whether that mark is of a result offered to its conversation directly: it went in
-    through no composer, so only its own turn seen there delivers it, and whatever else is read
-    -- no seat, no input receipt, another line pending since -- never says it did not arrive."""
+    """Whether that mark is of a result queued on its conversation (`watch.offer_arrived`)."""
     return isinstance(typed, dict) and "message_id" in typed
 
 
@@ -753,14 +750,14 @@ def deliver_job_handbacks(log):
             if not line or not seat or waits_live(job):
                 continue
             typed = job.get("handback_typed")
-            try:    # a line offered directly is never typed again: it needs no preparing
-                if not _direct(typed):  # one typed stays as typed, whatever its seat waits on since
-                    fresh = watch.started_fresh(config.resolve_session(seat), job_dir.name)
-                    line = (typed or {}).get("line") or line
-                    line = seat_line(job_dir, line.removesuffix(fresh) + fresh)
+            try:    # one typed stays as typed, whatever its seat waits on since
+                fresh = watch.started_fresh(config.resolve_session(seat), job_dir.name)
+                line = (typed or {}).get("line") or line
+                line = seat_line(job_dir, line.removesuffix(fresh) + fresh)
             except (OSError, config.Error) as exc:
-                log(f"WARN job {job_dir.name}: cannot prepare its handback: {exc}")
-                continue
+                if not _direct(typed):      # one queued is looked for all the same
+                    log(f"WARN job {job_dir.name}: cannot prepare its handback: {exc}")
+                    continue
             if _hand_back_pending(job_dir, job, line, log, busy) == "sent":
                 log(f"handed job {job_dir.name} back to the {seat} seat")
 

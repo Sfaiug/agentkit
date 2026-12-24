@@ -4257,9 +4257,8 @@ def wait_unheard(marks):
 def unheard(mine):
     """Whether an ending among `mine`, the runs of a seat nobody is in, waits for it to hear and
     is its to decide.  A line typed and never seen sent went with the composer it stood in."""
-    return any(state.get("handback_pending") and not handback.already_handed_back(state)
-               and not handback.routine_ending(state) and not handback.ending_rides(state)
-               for _, state in mine)
+    return any(handback.undelivered(state) and not handback.routine_ending(state)
+               and not handback.ending_rides(state) for _, state in mine)
 
 
 def news_owed(name, mine, read=True):
@@ -4721,7 +4720,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         # One the owner closed rests: they closed it, and nothing in it is asking them anything.
         if seat_closed_by_owner(name):
             # the flag outlives delivery: only an ending still owed its seat waits for it
-            waiting = sum(1 for _, st in mine if handback.waits(st))
+            waiting = sum(1 for _, st in mine if handback.undelivered(st))
             reason = f"{OWNER_CLOSED_REASON}: reopen it from past sessions"
             if waiting:
                 reason += f" · {waiting} hand-backs waiting"
@@ -4993,16 +4992,13 @@ def wait_over(cfg, log):
             wait = marked
         typed = wait.get("typed")
         if jobs._direct(typed):
-            # Even a damaged offer rules out a second send. Only its own turn can confirm it.
-            if not (wait.get("over") and 0 < (_stamp(typed.get("at")) or 0) < math.inf
-                    and all(isinstance(typed.get(key), str) and typed[key].strip()
-                            for key in ("harness", "conversation", "text", "message_id"))):
+            if not (wait.get("over") and _direct_mark(typed)):
                 continue
-            heard = jobs.job_hand_back(name, typed["text"], log, typed=typed) == "sent"
-            if heard and wait_mark(name, wait, expected_typed=typed, told=time.time()):
+            arrived = offer_arrived(name, typed, cfg)
+            if arrived and wait_mark(name, wait, expected_typed=typed, told=time.time()):
                 log(f"{name}: told that {wait['over']}; its wait is over")
-            if heard or not known_kind or not closed and offer_held(name, typed, cfg):
-                continue        # a seat gone since is reopened, and one on another conversation told
+            if arrived or arrived is None and not (closed and known_kind):
+                continue        # a seat gone since is reopened: its harness still holds the line
         if not known_kind:
             # the record `ak wait <session>` wrote before waits named a pull request or run:
             # no fact can end it, so it is over, and there is nothing to type
@@ -6431,33 +6427,37 @@ def _main_route(name, cfg):
         return None, None
 
 
-def _offer_seen(name, mark, deadline=None):
-    """Whether a turn of the conversation the line of that mark was queued on (`_offer_main`) has it."""
-    try:
-        return harness_load(mark.get("harness")).result_seen(
-            name, mark.get("conversation"), mark.get("text"), mark.get("message_id"),
-            deadline=deadline or time.monotonic() + SENT_WAIT, offered_at=mark.get("at")) is True
-    except (OSError, config.Error):
-        return False
+def _direct_mark(mark):
+    """Whether `mark` is a whole direct-offer mark (`_offer_main`); a damaged one waits."""
+    with suppress(OSError, config.Error):
+        return (isinstance(mark, dict) and 0 < (_stamp(mark.get("at")) or 0) < math.inf
+                and all(isinstance(mark.get(key), str) and mark[key].strip()
+                        for key in ("harness", "conversation", "text", "message_id"))
+                and bool(harness_load(mark["harness"])._hook("read_result_seen")))
+    return False
 
 
-def offer_held(name, mark, cfg):
-    """Whether the conversation the line of that mark was queued on (`_offer_main`) can still take
-    it: the seat's main one, a damaged mark, or nothing can say yet.  One the seat has left never
-    will."""
-    if not (0 < (_stamp(mark.get("at")) or 0) < math.inf
-            and all(isinstance(mark.get(key), str) and mark[key].strip()
-                    for key in ("harness", "conversation", "text", "message_id"))):
-        return True
+def offer_arrived(name, mark, cfg=None, deadline=None):
+    """What became of the line queued under that mark (`_offer_main`): True where a turn of its
+    conversation has it, None while it may still come, and False once it never will: nothing there
+    holds it, or the seat has left that conversation.  Only on False is it sent again."""
+    if not _direct_mark(mark):
+        return None
+    there = mark["conversation"]
     try:
-        record = config.resolved_record(name)
+        arrived = harness_load(mark["harness"]).result_seen(
+            name, there, mark["text"], mark["message_id"],
+            deadline=time.monotonic() + SENT_WAIT if deadline is None else deadline,
+            offered_at=mark["at"])
     except (OSError, config.Error):
-        return True
-    if not record:
-        return True
-    main = _main_route(name, cfg)[1]
-    # a seat reopened on that conversation names it before its launch does (`queues_on`)
-    return main is None or mark.get("conversation") in (main, record.get("conversation"))
+        return None
+    if arrived is None:
+        with suppress(OSError, config.Error):   # a record gone or unread says nothing either way
+            # a seat reopened on that conversation names it before its launch does (`queues_on`)
+            kept = (config.resolved_record(name) or mark).get("conversation")
+            if there != kept and _main_route(name, cfg)[1] not in (None, there):
+                return False
+    return arrived
 
 
 def _offer_main(session, mark, receipt, stale, cfg):
@@ -6494,7 +6494,7 @@ def _offer_main(session, mark, receipt, stale, cfg):
                 return False
     except (OSError, config.Error):
         return False
-    return receipt is None or _wait_ready(lambda name: _offer_seen(name, mark, deadline), held)
+    return receipt is None or _wait_ready(lambda name: offer_arrived(name, mark, cfg, deadline) is True, held)
 
 
 def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
@@ -6557,13 +6557,11 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
     """
     text = terminal_mod.keyed(text)    # as `type_checked` types it: marks match
     if isinstance(typed, dict) and "message_id" in typed:
-        if _offer_seen(session["name"], typed):
-            if typed["text"] == text:
-                return True     # an earlier line's arrival tells nothing of this one
-        elif offer_held(session["name"], typed, cfg):
-            return False    # its line can still stand in that conversation's queue
-        elif receipt is None:
-            return True     # another conversation has none of it left to finish (`finish_typed`)
+        arrived = offer_arrived(session["name"], typed, cfg)
+        if arrived is None:
+            return False
+        if arrived and typed["text"] == text or not arrived and receipt is None:
+            return True     # an earlier line's arrival tells nothing of this one
     if isinstance(typed, dict) and typed.get("pane"):
         # ak's editor's line is in the pane its mark names, whichever the owner selects since:
         # it is that pane's process the mark names
@@ -6876,7 +6874,14 @@ def tell_gone(kind, state, directory, name, line, log, busy=None, *, prepare, wa
     reopened and told `line` as `prepare` fits it to its composer; `nobody`, nothing left of the
     seat; or None while the end waits, for the why `waits` writes (`handback_wait_reason`).  Never
     reopened: owner-closed, long gone, or history; a wait naming it reopens it (`wait_over`).  A
-    failure is tried once a pass (`busy`).  The end's and the seat's locks are held."""
+    failure is tried once a pass (`busy`).  The end's and the seat's locks are held.  A line queued
+    on its conversation is owed under its mark to be looked for first; one in a composer went with it."""
+    from . import job as jobs  # here, not at the top: it reaches watch
+    typed = state.get("handback_typed") if jobs._direct(state.get("handback_typed")) else None
+    if typed is not None:
+        if not _direct_mark(typed):
+            return None
+        line = typed["text"]
     gone = f"the orchestrator session {name} this {kind} was launched from is gone"
     tried = {} if busy is None else busy.setdefault(None, {})
     pending, waited, why = state.get("handback_pending"), state.get("handback_wait_reason"), None
@@ -6895,7 +6900,7 @@ def tell_gone(kind, state, directory, name, line, log, busy=None, *, prepare, wa
     else:
         if not waited:
             log(f"{gone}; reopening it")
-        failed = revive(name, line, log, prepare=prepare)
+        failed = revive(name, line, log, prepare=prepare, typed=typed)
         if failed is None:
             log(f"reopened {name} and asked it to continue {directory.name}")
             return "orchestrator"
@@ -6909,7 +6914,7 @@ def tell_gone(kind, state, directory, name, line, log, busy=None, *, prepare, wa
     return None
 
 
-def revive(name, line, log, cfg=None, *, prepare):
+def revive(name, line, log, cfg=None, *, prepare, typed=None):
     """Bring a gone seat back on its own conversation, and owe it one line.
 
     The way its number in the menu opens it: the saved conversation where the record holds
@@ -6926,7 +6931,7 @@ def revive(name, line, log, cfg=None, *, prepare):
     if back == "fresh":
         line = line.removesuffix(FRESH_NOTE) + FRESH_NOTE
     name = config.resolve_session(name)
-    owe_line(name, None, {"line": prepare(line)})
+    owe_line(name, None, {"line": prepare(line), **({"typed": typed} if typed else {})})
     if back:
         time.sleep(INBOX_WARMUP)     # the TUI has to be listening before it is typed into
     with suppress(config.Error, OSError):   # owed already: a caller told otherwise tells it twice

@@ -35,6 +35,7 @@ class MainReceipt(LocalPeer, FreshStart):
     def setUp(self):
         super().setUp()
         self.seen = harness.load("codex").result_seen
+        codex.time.time.return_value = 100 + codex.LOST_AFTER       # no offer here is older yet
 
     def check(self, expected, *replies, packets=None, status="active", deadline=112, at=None,
               tick=0, **changes):
@@ -124,6 +125,49 @@ class MainReceipt(LocalPeer, FreshStart):
         for deadline, expected in ((114, True), (113, None)):
             self.check(expected, newer, turns(result, 4), at=100.5, deadline=deadline, tick=1,
                        packets=[READ, LIST, older(4, "older")])
+
+    def _look_never(self, expected, *queued, moved=100, page=None, **extra):
+        qlist = {"id": 3, "method": "thread/queue/list", "params": {"threadId": "main"}}
+        entries = [{"id": f"queued-{name}", "clientUserMessageId": name} for name in queued]
+        before = [{"id": "turn-99", "items": [OTHER], "startedAt": 99}]
+        self.check(expected, frame({"id": 3, "result": {"data": entries, **extra}}),
+                   frame({"id": 4, "result": {"thread": {"id": "main", "updatedAt": moved}}}),
+                   turns(before if page is None else page, 5), at=100.5,
+                   packets=[READ, qlist, READ | {"id": 4}, LIST | {"id": 5}], status="idle")
+
+    def test_never_arrived(self):
+        """Offered longer than LOST_AFTER ago, in no queue and no turn since, and its launch and
+        conversation as long still: False, after which alone it is offered again."""
+        codex.time.time.return_value += 1
+        os.utime(codex.path_for(config.session_record("acme")), (100, 100))
+        before = [{"id": "turn-99", "items": [OTHER], "startedAt": 99}]
+        for exp, queued, kw in ((False, (), dict(nextCursor=None)), (False, ("other",), dict(page=[])),
+                                (True, (), dict(page=[TURN | {"startedAt": 101}])),
+                                (None, ("other", MESSAGE), {}), (None, (), dict(nextCursor="more")),
+                                *( (None, (), dict(moved=m)) for m in (101, 0, None) ),
+                                *( (None, (), dict(page=p)) for p in ([None], [before[0], None]) )):
+            self._look_never(exp, *queued, **kw)
+        self.check(True, frame({"id": 3, "error": {"message": "unsupported"}}),
+                   turns([TURN | {"startedAt": 101}], 4), at=100.5, status="idle",
+                   packets=[READ, {"id": 3, "method": "thread/queue/list", "params": {"threadId": "main"}}, LIST | {"id": 4}])
+        os.utime(codex.path_for(config.session_record("acme")), (101, 101))
+        self.check(None, turns(before, 3), at=100.5, status="idle")
+
+    def test_never_arrived_on_a_seat_reopened_there(self):
+        """A seat reopened on its conversation and unprompted still has its live server asked."""
+        receipt = codex.prepare("acme", self.root, "main")
+        os.utime(receipt, (100, 100))
+        codex.time.time.return_value = 401
+        look = lambda there: self.seen("acme", there, LINE, MESSAGE, deadline=112, offered_at=100.5)
+        self.assertIsNone(look("main"))                             # server not up yet: never False
+        self.connection.write_text(json.dumps({"socket": self.sock, "launch": json.loads(receipt.read_text())["launch"]}))
+        self._look_never(True, page=[TURN | {"startedAt": 101}])    # already a turn before reopen
+        self._look_never(False, nextCursor=None)
+        for launched, now in (100, 400), (101, 401):
+            os.utime(receipt, (launched, launched))
+            codex.time.time.return_value = now
+            self.check(None, turns([{"id": "turn-99", "items": [OTHER], "startedAt": 99}], 3), at=100.5, status="idle")
+        self.assertEqual((look("left"), look(None)), (None, None))
 
     def test_only_known_main_thread(self):
         for change in ({"id": "side"}, {"ephemeral": True},

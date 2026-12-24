@@ -1209,7 +1209,7 @@ class MainTarget(NamedTuple):
     header: bytes
 
 
-def _main_target(name, expected, deadline, confirm):
+def _main_target(name, expected, deadline, confirm, *, reopened=False):
     def bounded(fh, first=False):
         if not first:
             seen[Path(fh.name)] = _stamp(os.fstat(fh.fileno()))
@@ -1244,7 +1244,9 @@ def _main_target(name, expected, deadline, confirm):
         return None
 
     def start(receipt, fh):
-        found = _open_thread(record, receipt)
+        found = _open_thread(record, receipt) or (
+            claimed(record, receipt) if reopened and not receipt.keys() & {"event", "ambiguous"}
+            and receipt.get("expected") == expected else None)
         if not found or found[0] != expected:
             return None
         return receipt, found, _launch_socket(receipt, fh, read=local)
@@ -1691,10 +1693,11 @@ def plain_stop(script, caller):
         pass
 
 
-def _with_main(name, expected, deadline, on_idle=None, on_known=None):
+def _with_main(name, expected, deadline, on_idle=None, on_known=None, *, reopened=False):
     """Use the main thread's own server while the seat still owns that rollout."""
     def observe():
-        return Client.main_target(name, expected, deadline=deadline)
+        return (Client.main_target(name, expected, deadline=deadline)
+                or (reopened and _main_target(name, expected, deadline, None, reopened=True) or None))
 
     try:
         target = observe()
@@ -1852,11 +1855,19 @@ def goal_goes_on(path, thread, log):
         print(f"Codex goal: {exc}", file=log, flush=True)
 
 
+# How long an offer, its launch and its conversation have been still before a line neither the queue
+# nor any turn there has never arrived.  Measured on 23 Dec 2026: one left the queue up to 0.3 s
+# before its turn was listed, the conversation's `updatedAt` then 1.6 s old at most; and a seat
+# reopened there sent what the queue still held within 2 s, unprompted.
+LOST_AFTER = 300
+
+
 def read_result_seen(name, expected, line, message_id, deadline=None, offered_at=None):
     """True only when a turn's userMessage matches `message_id` and `line`: one of the two most
     recent, or, given the `time.time()` it was offered at and a finite deadline, one on the older
-    pages the turns started since then could have pushed it to."""
-    if not isinstance(line, str) or not line.strip() or not isinstance(message_id, str) or not message_id.strip():
+    pages the turns started since then could have pushed it to.  False once it never arrived
+    (LOST_AFTER).  Else None."""
+    if not all(isinstance(v, str) and v.strip() for v in (expected, line, message_id)):
         return None
     accepted = _result_content(line)
     params = {"threadId": expected, "limit": 2, "deferImages": True}
@@ -1870,7 +1881,25 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
         return (turn["id"] if isinstance(turn, dict) and isinstance(turn.get("id"), str)
                 and turn["id"].strip() else None)
 
+    def old(stamp):
+        return 0 < stamp < time.time() - LOST_AFTER
+
+    def unqueued(client):
+        """Whether the queue holds the line no more, and nothing there has moved for LOST_AFTER."""
+        launch = since is not None and old(offered_at) and path_for(config.session_record(name) or {})
+        with contextlib.suppress(OSError, config.Error):
+            if launch and old(launch.stat().st_mtime):
+                queue = client.call("thread/queue/list", {"threadId": expected})
+                thread = client.call("thread/read", {"threadId": expected, "includeTurns": False}).get("thread")
+                return (queue.get("nextCursor") is None and isinstance(queue.get("data"), list)
+                        and all(isinstance(entry, dict) and entry.get("clientUserMessageId") != message_id
+                                for entry in queue["data"])
+                        and isinstance(thread, dict) and thread.get("id") == expected
+                        and type(thread.get("updatedAt")) is int and old(thread["updatedAt"]))
+        return False
+
     def read(client, target):
+        absent = False if unqueued(client) else None
         page, cursors, seen = client.call("thread/turns/list", params), set(), set()
         while True:
             turns, cursor = page.get("data"), page.get("nextCursor")
@@ -1883,20 +1912,23 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
                            for entry in turn["items"])
                    for turn in turns):
                 return True
-            if (since is None or not turns or not isinstance(cursor, str) or not cursor
-                    or cursor in cursors):
+            if since is None:
                 return None
             for turn in turns:
-                # a turn started before the offer puts the result, had it arrived, on a page read,
-                # and a turn read before means the pages stopped going back
-                if (not named(turn) or turn["id"] in seen or type(turn.get("startedAt")) is not int
-                        or turn["startedAt"] < since):
+                # a turn read before means the pages stopped going back
+                if (not named(turn) or turn["id"] in seen
+                        or type(turn.get("startedAt")) is not int):
                     return None
                 seen.add(turn["id"])
+            # a turn started before the offer puts the result, had it arrived, on a page read
+            if any(turn["startedAt"] < since for turn in turns) or cursor is None:
+                return absent
+            if not turns or not isinstance(cursor, str) or not cursor or cursor in cursors:
+                return None
             cursors.add(cursor)
             page = client.call("thread/turns/list", params | {"cursor": cursor})
 
-    return _with_main(name, expected, deadline, on_known=read)
+    return _with_main(name, expected, deadline, on_known=read, reopened=True)
 
 
 def _asked(record, read):
