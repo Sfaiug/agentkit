@@ -12,7 +12,7 @@ import fcntl
 import re
 import subprocess
 
-from . import config, host, orch, record, run, turns
+from . import config, host, orch, record, turns
 
 SEAT_SCOPE = re.compile(r"agentkit-seat-(.+)-[0-9a-f]{8}\.scope")   # as `orch.seat_command` has it
 BEHIND = 100    # what systemd gives a unit nobody set
@@ -53,6 +53,7 @@ def _weigh_runs():
     The owner, 21 Dec 2026: "always the first session gets  all hardware requirements it needs, if
     some is left then the seconds gets some".  Each weight is read before its run's record, so one
     at the top whose record shows no delivery has none: a delivery is green before it takes it."""
+    from . import run  # here, not at the top: a wrapper reaching this module needs no run loop
     try:
         weights = {path.name: host._cpu_weight(path) for path in orch.run_slice_cgroup().iterdir()}
         for _, state in record.unended():
