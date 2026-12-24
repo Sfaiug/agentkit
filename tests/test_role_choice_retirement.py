@@ -72,8 +72,22 @@ class RoleChoiceRetirement(ChoiceFiles):
         self.assertEqual(roles, {"orchestrator": B, "executor": A | B, "reviewer": A | B})
         self.assertEqual((seat["workers"], seat["reviewers"], seat["back_to"]),
                          (["a", "b"], ["a", "b"], "b"))
-        self.assertEqual(self.reopened()["defaults"][FIELD], BOTH)
         self.assertEqual(seat_path.read_bytes(), before)
+        # new sessions' marks passed to the models left when it went, and stay there in every role
+        self.assertEqual(self.marked_everywhere(), LEFT)
+        self.assertEqual(self.reopened()["defaults"][FIELD], {**BOTH, "orchestrator": A})
+
+    def test_an_orchestrator_removed_and_added_again_is_drawn_only_once_ticked_again(self):
+        self.write({"orchestrator": "a", "workers": ["a"], FIELD: {"orchestrator": A | B}})
+        entry = config.load()["models"]["b"]
+        config.save(config.remove_model(config.load(), "b"))
+        self.assertEqual(config.add_model(config.load(), entry, "B"), "b")
+        self.assertEqual(self.reopened("orchestrator"), A)
+        # a file whose every tick names a model gone keeps no empty table after a save
+        self.write({"orchestrator": "a", "workers": ["a"], FIELD: {"orchestrator": {"gone": ["high"]}}})
+        config.save({**config.load(), "max_runs": 3})
+        self.assertNotIn(FIELD, self.reopened()["defaults"])
+        self.assertEqual(self.reopened("orchestrator"), {"a": ["high"]})
 
     def test_two_logins_of_one_model_return_in_the_other_order_each_to_its_own_name(self):
         acme_b = dict(self.cfg["models"]["b"])
