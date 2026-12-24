@@ -155,7 +155,7 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
 
     def test_seat_c_orchestrator_in_use_neither_lights_nor_offers_space_or_w(self):
         term = models_page(self, self.home, SEAT, env={"COLORTERM": "truecolor"})
-        term.wait("Your runs")
+        term.wait(f"agentkit · {SEAT} · models ")     # past the main screen, which stamps the record
         self.check_c(term, SEAT_TAIL, (self.config, self.record), marks=("●", "○"))
 
 

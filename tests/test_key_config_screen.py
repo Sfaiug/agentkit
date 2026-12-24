@@ -1,6 +1,6 @@
-"""`c` in the popup opens the config screen for the seat it is over, named over its headings and
-laid out as a matrix of its roles, each marked one's effort beside its mark, and marking a role
-there rewrites the seat's record at once.
+"""A seat's models page is titled by its seat and holds a matrix of its roles alone, each marked
+one's effort beside its mark, and marking a role there rewrites the seat's record at once; `c`
+holds new seats' matrix and its own rows under it.
 
 The config screen is where a person changes which models a seat orchestrates, builds and
 reviews with, so a person must read the same rows, marks and keys there, and a mark must land
@@ -97,27 +97,23 @@ class ConfigScreen(unittest.TestCase):
     def record(self):
         return json.loads(self.record_path.read_text())
 
-    def test_c_opens_the_popups_seats_matrix_under_harness_headings(self):
+    def test_a_seats_page_holds_its_matrix_alone_and_c_its_rows_under_new_seats(self):
         shown = lines(self.opened)
-        self.assertEqual(shown[0].split()[:3], ["agentkit", "·", "config"], shown[0])
-        # whom the marks are for, the popup's seat, is said over the heads
-        self.assertEqual(shown[shown.index(HEADS) - 1], "  For  atoll-ask")
+        self.assertTrue(shown[0].startswith("agentkit · atoll-ask · models "), shown[0])
         self.assertGreater(shown.index(HEADS), 3, "the usage grid comes over the heads")
-        self.assertEqual(block(self.opened)[1:len(ROWS) + 1], ROWS)
-        # agentkit's build is read under the rows, whatever it is
-        self.assertTrue(block(self.opened)[len(ROWS) + 1].startswith("  Version "), self.opened)
+        self.assertEqual(block(self.opened)[1:7], [*ROWS[:5], ORCH_KEYS])
+        self.term.keys("Escape")
+        self.term.wait("c config")
+        self.term.keys("c")
+        shown = block(self.term.wait("  Version "))
+        self.assertEqual(shown[6:len(ROWS) + 1], ROWS[5:])
+        self.assertTrue(shown[len(ROWS) + 1].startswith("  Version "), shown)
         self.leave()
 
     def test_the_key_line_names_what_space_and_enter_do_under_the_highlight(self):
         self.term.keys("Right")
         on_effort = self.term.wait("› Fable 5.1   ●  ━━━━─   xhigh    □                   □")
         self.assertEqual(key_line(on_effort), KEYS.replace("␣ main   w ▒ continue with", "␣ step"))
-        self.term.keys("Down", "Down")
-        on_row = self.term.wait("› Models")
-        self.assertEqual(block(on_row)[1:7],
-                         [ROWS[0], "  Fable 5.1   ●  ━━━━─   xhigh    □                   □",
-                          *ROWS[2:5], "› Models"])
-        self.assertEqual(key_line(on_row), KEYS.replace("␣ main   w ▒ continue with", "⏎ open"))
         self.leave()
 
     def test_marking_a_model_for_builds_rewrites_the_seats_record_and_bar_at_once(self):

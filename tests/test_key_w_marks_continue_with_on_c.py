@@ -42,11 +42,11 @@ def row(screen, label):
 
 
 def under_version(screen):
-    """What the page shows under its Version line, blank lines aside: the key line, after
-    anything said; empty while no Version line is drawn."""
+    """What the page shows under its Version line, or under its last model on a seat's own page,
+    which has none, blank lines aside: the key line, after anything said."""
     shown = lines(screen)
-    version = next((at for at, line in enumerate(shown) if line.strip().startswith("Version")),
-                   len(shown))
+    version = max((at for at, line in enumerate(shown)
+                   if line.strip().startswith(("6 Astra", "Version"))), default=len(shown))
     return [*filter(None, shown[version + 1:])]
 
 

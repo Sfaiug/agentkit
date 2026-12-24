@@ -1,6 +1,6 @@
 """`config · your runs` follows the warm server (`menu._HubWake`): its word draws the page again
-over config.toml and the seat's marks as they then read, the last read kept while the record will
-not read, a mark pressed on the page staying as pressed, every other following what was read, and
+over config.toml as it then reads, the last read kept while it will not
+read, a mark pressed on the page staying as pressed, every other following what was read, and
 the highlight on its model, nothing written; a run moved, history written (its write-ahead log too)
 or config.toml read again counts the history again off the drawing thread, keys read meanwhile,
 drawn as it lands, a change during that count counted once more after it and nothing counted
@@ -41,9 +41,8 @@ class YourRunsLiveSync(Sandbox):
             self.gate.wait(5)
         return None, None, {}, self.counts[-1], {}
 
-    def opened(self, *steps, session=None, selected=None):
-        """The page over `session` (new seats) read off `steps`, each what read_key answers, Esc
-        after."""
+    def opened(self, *steps):
+        """The page read off `steps`, each what read_key answers, Esc after."""
         steps = iter([*steps, lambda: ESC])
 
         def read_key(_timeout=None, wake=None):
@@ -62,7 +61,7 @@ class YourRunsLiveSync(Sandbox):
                 patch.object(own, "by_role", Mock(wraps=own.by_role)) as self.by_role, \
                 patch.dict(os.environ, {"COLUMNS": "100", "LINES": "24", "LANG": "C.UTF-8",
                                         "LC_ALL": "C.UTF-8"}):
-            menu.your_runs_screen(self.cfg, session, selected or dict(self.cfg["defaults"]), {})
+            menu.your_runs_screen(self.cfg)
 
     def woken(self, then=lambda: None):
         """A step: `then` done, the server's word sent, the wait ended on it."""
@@ -83,23 +82,21 @@ class YourRunsLiveSync(Sandbox):
                          for row in frame[at + 1:frame.index("", at)])
 
     def test_a_selection_changed_elsewhere_redraws_at_once_over_the_marks_pressed_here(self):
-        config.save_session(self.cfg, "acme", "opus", ["opus", "astra"])
-        record, held = config.session_path("acme"), {"orchestrator": "opus", "workers": ["opus"]}
-        written = (config.HOME / config.CONFIG_NAME).read_bytes()
-        # the record, newer than c's copy `held`, read as the page opens, astra unmarked here as a
-        # builder; then the record will not read; then fable added to the seat
+        path = config.HOME / config.CONFIG_NAME
+        before = path.read_text()
+        config.save(self.cfg, {"orchestrator": "opus", "workers": ["fable", "opus", "astra"]})
+        marked = path.read_text()
+        path.write_text(before)
+        # astra unmarked here as a builder; then config.toml will not read; then fable marked in it
         self.opened(lambda: DOWN, lambda: DOWN, lambda: SPACE,
-                    self.woken(lambda: record.rename(record.with_suffix(".away"))), self.woken(
-                        lambda: config.save_session(self.cfg, "acme", "opus",
-                                                    ["fable", "opus", "astra"])),
-                    session="acme", selected=held)
+                    self.woken(lambda: path.write_text("[")),
+                    self.woken(lambda: path.write_text(marked)))
         self.assertEqual([(self.table(frame, "BUILDER"), self.table(frame, "REVIEWER"))
                           for frame in self.frames[-2:]], [
             ("■ Opus 5.5 xhigh 0, > □ 6 Astra xhigh 0", "■ Opus 5.5 xhigh 0, ■ 6 Astra xhigh 0"),
             ("■ Fable 5.1 xhigh 0, ■ Opus 5.5 xhigh 0, > □ 6 Astra xhigh 0",
              "■ Fable 5.1 xhigh 0, ■ Opus 5.5 xhigh 0, ■ 6 Astra xhigh 0")])
-        self.assertEqual(held, {"orchestrator": "opus", "workers": ["opus"]})
-        self.assertEqual((config.HOME / config.CONFIG_NAME).read_bytes(), written)
+        self.assertEqual(path.read_text(), marked)
         self.assertIs(self.wakes[0][0], self.ours)
 
     def test_a_count_never_holds_the_keys_and_a_change_during_it_is_counted_after(self):

@@ -3001,7 +3001,7 @@ def load_session(cfg, name, required=True):
     if data is None:
         if not required:
             return None
-        raise Error(f"{SESSION_ENV}={name!r}, but {session_path(name)} does not exist")
+        raise Error(f"{session_path(name)} does not exist")
     return _as_read(cfg, name, copy.deepcopy(data))
 
 

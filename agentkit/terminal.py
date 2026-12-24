@@ -548,8 +548,8 @@ def content_width(term_width=None):
 def header_line(screen, clock, term_width=None):
     """`agentkit` at the left, the screen name after it, the clock at the right, both muted.
 
-    The title gives way, never the clock: a name too wide sheds its first parts, where you came
-    from, then what is left is cut, to leave the clock and one space whole.
+    The title gives way, never the clock: a name too wide has its first parts cut, or shed where
+    under 8 cells would be left, then what is left is cut, to leave the clock and one space whole.
     """
     ascii_ = not utf8()
     room = layout_width(term_width)
@@ -562,8 +562,9 @@ def header_line(screen, clock, term_width=None):
     parts = ["agentkit", *(screen.split(" · ") if screen else [])]
     if ascii_:
         parts = [part.encode("ascii", "backslashreplace").decode() for part in parts]
-    while len(parts) > 2 and cells(sep.join(parts)) > room - cells(clock) - 1:
-        del parts[1]
+    while len(parts) > 2 and (past := cells(sep.join(parts)) + 1 + cells(clock) - room) > 0:
+        left = cells(parts[1]) - past
+        parts[1:2] = [cut(parts[1], left)] if left >= 8 else []
     title = cut(sep.join(parts), room - cells(clock) - 1)
     if ascii_:
         title = title.replace("…", ".")

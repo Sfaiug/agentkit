@@ -22,11 +22,9 @@ from test_key_seat_switches_in_place import KEYS, OFFLINE, SEAT, key_line, rows
 
 
 def said(screen):
-    """What the screen says under its rows, past agentkit's build: why the last key did nothing."""
-    shown = rows(screen)
-    under = [at for at, line in enumerate(shown) if line.startswith("  Version ")]
-    return [line for line in shown[under[0] + 1:] if line and line != key_line(screen)
-            ] if under else []
+    """What the page says under its models, no card asking there: why the last key did nothing."""
+    under = rows(screen.partition(" reviews\n")[2].partition("\n\n")[2])
+    return [] if "✓ Keep" in screen else [line for line in under if line and line != key_line(screen)]
 
 
 def row(screen, label):

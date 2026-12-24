@@ -164,23 +164,19 @@ class SessionModels(Sandbox):
         self.assertFalse(any("spent" in terminal.plain(line) or "out of usage" in terminal.plain(line)
                              for line in lines))
 
-    def test_a_dry_run_draws_the_sessions_marks_and_a_seat_without_a_record_new_seats(self):
+    def test_a_dry_run_draws_the_sessions_marks_and_a_seat_without_a_record_says_so(self):
         with patch.object(update, "agentkit_version", return_value="fixture"), \
                 patch.object(usage, "collect", return_value=usage.Readings({})), \
                 patch.object(terminal, "layout_width", return_value=100), \
                 redirect_stdout(io.StringIO()) as out:
             menu.show_config(dry_run=True, session="fix-api")
         screen = terminal.ANSI.sub("", out.getvalue())
-        self.assertIn("For  fix-api", screen)
+        self.assertTrue(screen.startswith("agentkit · fix-api · models"), screen)
         self.assertEqual(self.rows(screen.splitlines())["6 Astra"], "○■■")
         self.assertIn("esc back", screen)
-        with patch.object(update, "agentkit_version", return_value="fixture"), \
-                redirect_stdout(io.StringIO()) as out:
-            menu.show_config(dry_run=True, session="nobody")
-        screen = terminal.ANSI.sub("", out.getvalue())
-        self.assertNotIn("nobody", screen)
-        self.assertIn("For  new seats", screen)
-        self.assertEqual(self.rows(screen.splitlines())["Opus 5.5"], "■■■")     # [defaults]'
+        with patch.object(menu, "pause") as said:
+            self.assertIsNone(menu.show_config(dry_run=True, session="nobody"))
+        self.assertIn("session-nobody.json does not exist", said.call_args.args[0])
 
     def test_no_key_line_or_sentence_offers_m(self):
         self.assertEqual(menu.KEYS, "n new   c config   esc leave")

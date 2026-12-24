@@ -45,7 +45,7 @@ def key_line(screen):
 
 
 def restarting(screen):
-    return rows(screen)[0].startswith("agentkit · config · restarting")
+    return rows(screen)[0].startswith(f"agentkit · {SEAT} · models · restarting")
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")

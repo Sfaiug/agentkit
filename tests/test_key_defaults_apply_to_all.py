@@ -126,12 +126,10 @@ class DefaultsApplyToAll(unittest.TestCase):
         self.assertEqual({(call["env"]["AGENTKIT_SESSION"], *call["argv"][:2]) for call in again},
                          {(name, "claude-fable-5-1", "xhigh") for name in RESTARTING})
 
-    def test_a_seat_s_own_c_has_no_a_though_its_record_is_gone(self):
-        Seat(self.home, "acme-bare", model="fable")
-        (self.home.path / ".agentkit/state/session-acme-bare.json").unlink()
-        term = models_page(self, self.home, "acme-bare", env={"NO_COLOR": "1"}, menu="c config")
-        term.wait(lambda screen: "  For  new seats" in lines(screen) and key_line(screen)
-                  == "  ↑↓←→ move   ⏎ efforts   esc back")
+    def test_a_seat_s_own_models_have_no_a(self):
+        term = models_page(self, self.home, "acme-calm", env={"NO_COLOR": "1"}, menu="c config")
+        term.wait(lambda screen: "acme-calm · models" in screen and key_line(screen).endswith("esc back")
+                  and "a apply" not in key_line(screen))
 
 if __name__ == "__main__":
     unittest.main()

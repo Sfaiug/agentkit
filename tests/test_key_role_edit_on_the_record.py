@@ -61,7 +61,7 @@ class RoleEditOnTheRecord(unittest.TestCase):
         akconfig.write(self.home, MODELS, **CREW)
         self.save(record)
         term = models_page(self, self.home, SEAT, size=(100, 60), env=ENV)
-        term.wait("Your runs")
+        term.wait("esc back")
         return term
 
     def since(self, record):

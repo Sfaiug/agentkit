@@ -1,5 +1,5 @@
-"""`Your runs` on `c` opens `config · your runs` (`· <seat>` over one): `ak models`'s
-lines for that seat's team now, folded to the screen's width, asking
+"""`Your runs` on `c` opens `config · your runs`: `ak models`'s
+lines for new seats' team now, folded to the screen's width, asking
 no board, the highlighted first row kept on a page too short for them.
 Black-box: `AK_BIN` in a terminal over TEAMS, with a dead proxy; fails against /bin/false."""
 
@@ -10,8 +10,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.akscreen import ENV, lines
-from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal, models_page
+from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import FOLDED, NOTE, NOTE_100, NOVA, OWN, home_of
 from test_key_models_own_tables import TEAMS as OWN_TEAMS
 
@@ -75,15 +74,12 @@ class YourRunsScreen(unittest.TestCase):
             part = lines(term.wait(want))
             self.assertTrue(part[0].startswith(HEAD), part[0])
             self.assertEqual((body_lines(part), last_line(part)), (AT_100[at:at + len(body_lines(part))], ORCH_KEYS))
-        # Over a seat, a click on `Your runs` opens that seat's page and folds at 40 cells
-        Seat(self.home, "acme-fix", model="nova",
-             record={"orchestrator": "nova", "workers": ["bolt"], "reviewers": ["crux"]})
-        seat_term = models_page(self, self.home, "acme-fix", size=FULL_40, env=ENV)
-        c_shown = lines(seat_term.wait("Your runs"))
+        # a click on `Your runs` opens it too, and it folds at 40 cells
+        term, c_shown = self.open_c(FULL_40)
         row, col = next((i + 1, l.index("Your runs") + 1) for i, l in enumerate(c_shown) if "Your runs" in l)
-        seat_term.type(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")
-        folded = lines(seat_term.wait(lambda s: "esc back" in s and "week on its plan" in s))
-        self.assertTrue(folded[0].startswith("agentkit · your runs · acme-fix"), folded[0])
+        term.type(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")
+        folded = lines(term.wait(lambda s: "esc back" in s and "week on its plan" in s))
+        self.assertTrue(folded[0].startswith(HEAD), folded[0])
         self.assertEqual(body_lines(folded), AT_40)
 
 

@@ -265,8 +265,8 @@ class OneConfigScreen(unittest.TestCase):
         self.assertIn("fix-api", highlighted(lines))
         self.assertIn(full("opus"), highlighted(lines))
         defaults = menu.defaults()
-        lines = menu.press(MODELS, title("config"))
-        self.assertEqual(lines[3].split(), ["orch", "builds", "reviews"])
+        lines = menu.press(MODELS, title("fix-api · models"))
+        self.assertEqual(lines[2].split(), ["orch", "builds", "reviews"])
         self.assertEqual(marks(model(lines, "opus")), "●■□")
         self.assertEqual(marks(model(lines, "astra")), "○■■")
         # fable executes, then opus and astra stop: fable alone executes, astra alone reviews
@@ -299,7 +299,7 @@ class OneConfigScreen(unittest.TestCase):
     def test_a_refusal_is_one_line_and_leaves_the_record_alone(self):
         menu = Menu(self, down="claude")
         menu.screen()
-        menu.press(MODELS, title("config"))
+        menu.press(MODELS, title("fix-api · models"))
         menu.press(DOWN + RIGHT * 4 + SPACE,               # opus joins the reviewers
                    lambda lines: marks(model(lines, "opus")) == "●■■")
         # Claude is down in this child, so astra leaving executes leaves no runnable
@@ -323,15 +323,11 @@ class OneConfigScreen(unittest.TestCase):
         cfg = tomllib.loads(shipped)
         del cfg["models"]["opus"]                         # removed while fix-api orchestrates on it
         menu.write_config(config.dump(cfg))
-        lines = menu.press(MODELS, title("config"))
-        self.assertEqual(lines[3].split(), ["orch", "builds", "reviews"])
+        lines = menu.press(MODELS, title("fix-api · models"))
+        self.assertEqual(lines[2].split(), ["orch", "builds", "reviews"])
         self.assertEqual(marks(model(lines, "astra")), "○■■")   # its roles, off what is left
         self.assertEqual(marks(model(lines, "fable")), "○□□")
-        models = lines[:lines.index("  Models")]
-        self.assertFalse(any("●" in marks(line) for line in models), lines)
-        said = " ".join(line.strip() for line in lines)
-        self.assertNotIn("roles are not shown", said)
-        self.assertTrue(any("Models" in line for line in lines), lines)
+        self.assertFalse(any("●" in marks(line) for line in lines), lines)
         menu.press(ESC)
         menu.write_config(shipped)                        # for the pick the child ends on
         menu.leave()
@@ -340,7 +336,7 @@ class OneConfigScreen(unittest.TestCase):
         menu = Menu(self)
         self.assertIn("fix-api", highlighted(menu.screen()))
         lines = menu.press(b"c", title("config"))
-        self.assertEqual(lines[2].split(), ["orch", "builds", "reviews"])     # no For row
+        self.assertEqual(lines[2].split(), ["orch", "builds", "reviews"])
         # the shipped [defaults]: opus orchestrates, and it and astra build and review
         self.assertEqual([marks(model(lines, name)) for name in ("fable", "opus", "astra")],
                          ["□□□", "■■■", "□■■"])

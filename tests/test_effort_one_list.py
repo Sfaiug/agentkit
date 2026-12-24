@@ -75,7 +75,8 @@ class OneList(unittest.TestCase):
     def bar(self, name):
         """`name`'s effort as `c` draws it, on the row its full name leads: its cells, then its
         word."""
-        lines, _places = menu.config_body(self.cfg)
+        lines, _places = menu.config_body(self.cfg, selected={
+            "orchestrator": name, "workers": [name], "reviewers": [name]})
         line = next(line for line in (terminal.ANSI.sub("", line) for line in lines)
                     if line.lstrip().startswith(config.model_name(self.cfg, name) + " "))
         return line.split()[-2:]

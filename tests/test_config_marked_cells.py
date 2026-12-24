@@ -10,9 +10,9 @@ from test_config_effort_words import ConfigBodyHelpers
 
 
 class MarkedCells(ConfigBodyHelpers):
-    def draw(self, selected, width, utf8, scope=None, providers=None, moves=None):
+    def draw(self, selected, width, utf8, pool=False, providers=None, moves=None):
         moves = [] if moves is None else moves
-        page, rows, cells = super().draw(selected, width, utf8, scope, providers, moves)
+        page, rows, cells = super().draw(selected, width, utf8, pool, providers, moves)
         return page, rows, cells, {(n, num): g for _, (k, n, num), g, *_ in moves if k == "mark"}
 
     def test_every_orchestrator_marked_for_new_seats_reads_marked(self):
@@ -20,7 +20,7 @@ class MarkedCells(ConfigBodyHelpers):
         for last in ("opus", "fable", "astra"):
             record = {"orchestrator": last, "workers": ["opus"], "continue_with": {"orchestrator": ["fable", "spark"]},
                       FIELD: {"orchestrator": {"opus": ["high", "xhigh"], "fable": ["max"]}}}
-            for width, utf8, _, rows, cells, marks in self.shapes(record, menu.NEW_SEATS):
+            for width, utf8, _, rows, cells, marks in self.shapes(record, True):
                 *_, on, off, later, _ = menu.ROLE_MARKS[not utf8]
                 self.assertEqual({name: marks[name, 0] for name in rows},
                                  {**dict.fromkeys(rows, off), "opus": on, "fable": on, "spark": later})
@@ -49,7 +49,7 @@ class MarkedCells(ConfigBodyHelpers):
         for back, listed, providers in ((back, listed, providers) for back in ({"back_to": "astra"}, {})
                                         for listed in ([], ["fable"], ["fable", "astra"]) for providers in (None, spent)):
             record = {"orchestrator": "fable", "workers": ["opus"], "continue_with": {"orchestrator": listed}, **back}
-            for width, utf8, page, rows, _, marks in self.shapes(record, "fix-api", providers):
+            for width, utf8, page, rows, _, marks in self.shapes(record, providers=providers):
                 on, off, *_, later, _ = menu.ROLE_MARKS[not utf8]
                 with self.subTest(back=back, listed=listed, spent=bool(providers), width=width, utf8=utf8):
                     self.assertEqual((marks["fable", 0], marks["astra", 0]),
@@ -60,7 +60,7 @@ class MarkedCells(ConfigBodyHelpers):
                     self.assertEqual("·" in " ".join(rows["astra"]), bool(utf8 and back and providers))
         moved = {"orchestrator": "fable", "back_to": "astra", "workers": ["opus"]}
         for utf8 in (True, False):
-            _, rows, _, _ = self.draw(moved, 32, utf8, "fix-api", spent)
+            _, rows, _, _ = self.draw(moved, 32, utf8, providers=spent)
             shown = " ".join(part.strip() for part in rows["astra"])
             self.assertIn("out of usage", shown)
             self.assertIn(f"back {menu.back_at(reset)}", shown)

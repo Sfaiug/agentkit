@@ -89,8 +89,8 @@ class RestartingMovesTheRule(unittest.TestCase):
                                 f"ak never started the switch; it shows:\n{self.term.screen()}")
                 time.sleep(0.05)
             shown = self.term.wait(
-                lambda screen: lines(screen)[0].startswith("agentkit · config · restarting "))
-            self.assertRegex(lines(shown)[0], r"^agentkit · config · restarting +\d\d:\d\d$")
+                lambda screen: lines(screen)[0].startswith(f"agentkit · {SEAT} · models · restarting "))
+            self.assertRegex(lines(shown)[0], rf"^agentkit · {SEAT} · models · restarting +\d\d:\d\d$")
             self.assertIn(f"restarting {SEAT} on 6 Astra", shown)
             self.assertNotIn("esc back", shown)
             still_rule = self.term.screen(colours=True).rstrip("\n").split("\n")[1]
@@ -116,13 +116,13 @@ class RestartingMovesTheRule(unittest.TestCase):
             self.wait_rule(third_rule, "wait did not keep moving after Enter")
             still_waiting = self.term.screen()
             self.assertRegex(lines(still_waiting)[0],
-                             r"^agentkit · config · restarting +\d\d:\d\d$")
+                             rf"^agentkit · {SEAT} · models · restarting +\d\d:\d\d$")
             self.assertIn(f"restarting {SEAT} on 6 Astra", still_waiting)
             self.assertNotIn("esc back", still_waiting)
 
         after = self.term.wait(lambda screen: "esc back" in lines(screen)[-1]
-                               and not lines(screen)[0].startswith("agentkit · config · restarting"))
-        self.assertRegex(lines(after)[0], r"^agentkit · config +\d\d:\d\d$")
+                               and not lines(screen)[0].startswith(f"agentkit · {SEAT} · models · restarting"))
+        self.assertRegex(lines(after)[0], rf"^agentkit · {SEAT} · models +\d\d:\d\d$")
         self.assertTrue(any(line.startswith("› 6 Astra") for line in lines(after)), after)
         self.assertNotIn("✓ Keep", after)
         self.assertEqual(json.loads(self.record.read_text())["orchestrator"], "astra")
@@ -139,7 +139,7 @@ class RestartingMovesTheRule(unittest.TestCase):
         self.term.keys("Enter")
         after = self.term.wait(lambda screen: "␣ main" in lines(screen)[-1]
                                and "✓ Keep" not in screen)
-        self.assertRegex(lines(after)[0], r"^agentkit · config +\d\d:\d\d$")
+        self.assertRegex(lines(after)[0], rf"^agentkit · {SEAT} · models +\d\d:\d\d$")
         self.term._ask("pipe-pane", "-t", self.term.pane)
         self.assertNotIn(b"restarting", stream.read_bytes())
         self.assertEqual(json.loads(self.record.read_text())["orchestrator"], "opus")

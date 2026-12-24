@@ -12,8 +12,8 @@ class ModelsOption(LitRow):
     def test_it_changes_that_seats_models_alone(self):
         self.open()
         self.menu.send(pty.DOWN + RIGHT * seat_options.ALONG.index("models") + pty.ENTER)
-        lines = self.menu.frame(lambda lines: "esc back" in lines[-1], tip="esc back")
-        self.assertIn("  For  seat-02", [line.rstrip() for line in lines])
+        self.menu.frame(lambda lines: "seat-02 · models" in lines[0] and "esc back" in lines[-1],
+                        tip="esc back")
         others = self.record("seat-01")["workers"]
         self.assertNotIn("fable", others)
         self.menu.send(RIGHT + b" ")            # its first model builds from here on

@@ -14,7 +14,7 @@ class FoldedInUse(unittest.TestCase):
         choices = {"executor": {"fable": builds}, "reviewer": {"fable": reviews}}
         setup = f"""
 from agentkit import watch
-watch.token_standing = lambda: "claude worker token expires 2027-01-03 (in 18 days)"
+watch.token_standing = lambda: "claude worker token expires 2027-01-03 (in 18 days) " * 2
 config.update_session(session, orchestrator="fable", back_to="astra", reviewers=["fable"],
                       continue_with={{"orchestrator": ["fable"]}}, role_choices={choices!r})
 """

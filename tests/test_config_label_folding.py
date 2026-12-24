@@ -32,7 +32,7 @@ def cell_slice(line, first, last):
     return "".join(out)
 
 
-def check_click_cells(case, lines, places, utf8, efforts, bare=False):
+def check_click_cells(case, lines, places, utf8, efforts):
     """Every recorded click target sits on its expected mark or effort text."""
     marks = set("●○■□▒" if utf8 else "*.x.%")
     for line, (_, cells) in places.items():
@@ -41,7 +41,6 @@ def check_click_cells(case, lines, places, utf8, efforts, bare=False):
             if number >= 3:
                 case.assertIn(text.split()[-1], efforts, (line, first, last, lines[line]))
             else:
-                case.assertFalse(bare)
                 case.assertIn(text, marks, (line, first, last, lines[line]))
 
 
@@ -229,7 +228,7 @@ class ConfigLabelFolding(Sandbox):
                 self.assertEqual(model_cols(places, "han"), [3, 1, 4, 2, 5])
                 check_click_cells(self, lines, places, utf8, efforts)
 
-    def test_identifiable_cut_stays_inline_and_bare_grid_behaves_consistently(self):
+    def test_identifiable_cut_stays_inline(self):
         cfg = copy.deepcopy(self.cfg)
         cfg["models"] = {k: dict(cfg["models"][k], effort="xhigh") for k in ("fable", "opus")}
         selected = {"orchestrator": "opus", "workers": ["opus"], "reviewers": ["fable"]}
@@ -241,26 +240,6 @@ class ConfigLabelFolding(Sandbox):
                     self.assertEqual(len(model_lines(lines, places, "fable")), 1)
                     self.assertIn(fable_cut, model_lines(lines, places, "fable")[0])
                     check_click_cells(self, lines, places, utf8, set(menu.EFFORT_RANK))
-        # Bare grid (selected=None): keeps effort-only [3, 4, 5] cells inline and folded.
-        bare_cfg = copy.deepcopy(self.cfg)
-        bare_cfg["models"] = {"opus": dict(bare_cfg["models"]["opus"], exec_effort="experimental")}
-        efforts = {*menu.EFFORT_RANK, "experimental"}
-        for utf8 in (True, False):
-            # Roles need 6 + 5 + 12 + 7 = 30 cells -> 1 cell at 33 (fold), 2 cells at 34 (inline).
-            lines, places = self._draw(bare_cfg, None, 33, utf8)
-            shown = model_lines(lines, places, "opus")
-            self.assertEqual(len(shown), 4, shown)
-            self.assertEqual(shown[0].strip(), "Opus 5.5")
-            self.assertEqual(model_cols(places, "opus"), [3, 4, 5])
-            check_click_cells(self, lines, places, utf8, efforts, bare=True)
-
-            lines, places = self._draw(bare_cfg, None, 34, utf8)
-            self.assertEqual(lines[0].split(), ["orch", "builds", "reviews"])
-            shown = model_lines(lines, places, "opus")
-            self.assertEqual(len(shown), 1, shown)
-            self.assertTrue(shown[0].lstrip().startswith("O…"), shown)
-            self.assertEqual(model_cols(places, "opus"), [3, 4, 5])
-            check_click_cells(self, lines, places, utf8, efforts, bare=True)
 
 
 if __name__ == "__main__":

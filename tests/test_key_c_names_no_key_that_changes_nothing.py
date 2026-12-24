@@ -188,7 +188,7 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
     def test_seat_c(self):
         term = models_page(self, self.home, SEAT, env={"COLORTERM": "truecolor"},
                            menu=measured(self.home))
-        term.wait("Your runs")
+        term.wait(f"agentkit · {SEAT} · models ")     # past the main screen, which stamps the record
         self.check_grid(term, SEAT_TAIL, (self.config, self.record), opens=OPENS)
         term.keys("Escape")
         term.wait("esc leave")

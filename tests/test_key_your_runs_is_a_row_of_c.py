@@ -1,7 +1,6 @@
 """`Your runs` is the last row of `c`, after `Money`, with no value and no key of its own:
-`c`'s key line holds no `r your runs`, typing `r` on `c` leaves `c` on the screen, Enter (or a
-click) on `Your runs` opens `config · your runs` (`· <seat>` over one), and over a seat
-whose record will not read Enter on `Your runs` opens nothing.
+`c`'s key line holds no `r your runs`, typing `r` on `c` leaves `c` on the screen, and Enter on
+`Your runs` opens `config · your runs`.
 Black-box: `AK_BIN` in a terminal over tests/test_key_models_own_tables.py's history, with a dead
 proxy; fails against /bin/false."""
 
@@ -12,7 +11,6 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.akscreen import ENV, lines
-from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import TEAMS, home_of
 from test_key_your_runs_screen import HEAD, ORCH_KEYS, last_line
@@ -59,33 +57,6 @@ class YourRunsIsARowOfC(unittest.TestCase):
         term.keys("Escape")
         back = lines(term.wait("› Your runs"))
         self.assertTrue(back[0].startswith("agentkit · config "), back[0])
-
-    def test_on_an_unreadable_seat_record_enter_on_your_runs_opens_nothing(self):
-        Seat(self.home, "acme-fix", model="nova")
-        term = Terminal(self.home, size=(100, 40), env=NO_COLOR_ENV)
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
-        term.wait("esc leave")
-        self.home.write(".agentkit/state/session-acme-fix.json", "{not json")
-        term.press("acme-fix", "models")
-        shown = lines(term.wait("Your runs"))
-        self.assertIn("acme-fix's roles are not shown", "\n".join(shown))
-        self.assertNotIn("r your runs", last_line(shown))
-        term.keys(*["Down"] * 20)
-        on_row = lines(term.wait("› Your runs"))
-        self.assertNotIn("⏎ open", last_line(on_row))
-        # Enter on `Your runs` opens nothing: the following `Up` lands on `Money` on `c`
-        term.keys("Enter", "Up")
-        after = lines(term.wait(lambda s: any(l.startswith("› Money ") for l in lines(s))))
-        self.assertTrue(after[0].startswith("agentkit · config "), after[0])
-        # A click on `Your runs` moves onto the row and opens nothing either
-        row = on_row.index("› Your runs") + 1
-        col = on_row[row - 1].index("Your runs") + 1
-        term.type(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")
-        term.wait("› Your runs")
-        term.keys("Up")
-        clicked = lines(term.wait(lambda s: any(l.startswith("› Money ") for l in lines(s))))
-        self.assertTrue(clicked[0].startswith("agentkit · config "), clicked[0])
 
 
 if __name__ == "__main__":

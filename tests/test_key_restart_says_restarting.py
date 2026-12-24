@@ -75,11 +75,11 @@ class RestartSaysRestarting(unittest.TestCase):
                                 f"ak never started the switch; it shows:\n{self.term.screen()}")
                 time.sleep(0.05)
             shown = self.term.wait(
-                lambda screen: lines(screen)[0].startswith("agentkit · config · restarting "))
-            self.assertRegex(lines(shown)[0], r"^agentkit · config · restarting +\d\d:\d\d$")
+                lambda screen: lines(screen)[0].startswith(f"agentkit · {SEAT} · models · restarting "))
+            self.assertRegex(lines(shown)[0], rf"^agentkit · {SEAT} · models · restarting +\d\d:\d\d$")
         after = self.term.wait(lambda screen: "esc back" in lines(screen)[-1]
-                               and not lines(screen)[0].startswith("agentkit · config · restarting"))
-        self.assertRegex(lines(after)[0], r"^agentkit · config +\d\d:\d\d$")
+                               and not lines(screen)[0].startswith(f"agentkit · {SEAT} · models · restarting"))
+        self.assertRegex(lines(after)[0], rf"^agentkit · {SEAT} · models +\d\d:\d\d$")
         self.assertEqual(json.loads(self.record.read_text())["orchestrator"], "astra")
 
     def test_keep_never_says_restarting(self):
@@ -94,7 +94,7 @@ class RestartSaysRestarting(unittest.TestCase):
         self.term.keys("Enter")
         after = self.term.wait(lambda screen: "␣ main" in lines(screen)[-1]
                                and "✓ Keep" not in screen)
-        self.assertRegex(lines(after)[0], r"^agentkit · config +\d\d:\d\d$")
+        self.assertRegex(lines(after)[0], rf"^agentkit · {SEAT} · models +\d\d:\d\d$")
         self.term._ask("pipe-pane", "-t", self.term.pane)
         self.assertNotIn(b"restarting", stream.read_bytes())
         self.assertEqual(json.loads(self.record.read_text())["orchestrator"], "opus")

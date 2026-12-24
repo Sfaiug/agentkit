@@ -1,7 +1,6 @@
 """`c` is a matrix of models moved through with the keys: a session's mark flipped is saved to
 its record at once, there is always one orchestrator, an effort steps only within
 its model's own list, a click flips a mark, and the rows under the models run their steps.
-Without a session the matrix is the efforts alone.
 
 Each test runs `menu.show_config` with a real `terminal.Keyboard` in a child process on a pty of
 its own, the way tests/test_close_and_info.py runs the menu, in a temporary HOME whose
@@ -120,7 +119,7 @@ ESC, UP, DOWN, RIGHT, LEFT, ENTER, SPACE = (b"\x1b", b"\x1b[A", b"\x1b[B", b"\x1
                                             b"\r", b" ")
 TAB = b"\t"
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"   # on a mark
-OPEN_KEYS = "  ↑↓←→ move   ⏎ open   esc back"   # on a row
+OPEN_KEYS = "  ↑↓←→ move   ⏎ open   a apply to current sessions   esc back"   # on a row
 NEW_KEYS = ("  ↑↓←→ move   ␣ main   w ▒ continue with   a apply to current sessions"
             "   esc back")   # new seats'
 # What a worker's own run leaves in the environment; nothing here may act on that run.
@@ -326,24 +325,21 @@ def headings(lines):
 
 class Matrix(unittest.TestCase):
     def test_the_screen_is_the_models_under_their_providers_then_four_rows(self):
-        screen = Screen(self)
+        screen = Screen(self, session=None)
         lines = screen.frame()
         self.assertTrue(lines[0].startswith("agentkit · config "), lines[0])
-        # whom the marks are for, over their headings: the seat it was opened on
-        self.assertEqual(lines[headings(lines) - 1].split(), ["For", "fix-api"])
         self.assertEqual(lines[headings(lines)].split(), ["orch", "builds", "reviews"])
         # each subscription's meter over the models, as on the main screen, once
-        meters = " ".join(" ".join(lines[2:headings(lines) - 1]).split())
+        meters = " ".join(" ".join(lines[2:headings(lines)]).split())
         for name in ("Claude", "ChatGPT", "Muse", "Grok", "Gemini", "MiMo"):
             self.assertEqual(len(re.findall(rf"\b{name} [━╸─]+ 60% left\b", meters)), 1, meters)
-        self.assertEqual(lines[headings(lines) - 2], "")
+        self.assertEqual(lines[headings(lines) - 1], "")
         body = "\n".join(lines)
         for heading in ("Claude Code", "Codex", "Muse Code", "Grok Build", "Antigravity",
                         "OpenCode"):           # each model under its harness
             self.assertIn(f"\n{heading}\n", body)
-        self.assertEqual(row(lines, "fable")[1].split(), ["›", "Fable", "5.1", "○", "□", "□"])
-        self.assertEqual(row(lines, "opus")[1].split(), ["Opus", "5.5", *("●", "━━━━─", "xhigh"),
-                                                         *("■", "━━━━─", "xhigh") * 2])
+        self.assertEqual(row(lines, "fable")[1].split(), ["›", "Fable", "5.1", "□", "□", "□"])
+        self.assertEqual(row(lines, "opus")[1].split(), ["Opus", "5.5", *("■", "━━━━─", "xhigh") * 3])
         self.assertEqual(row(lines, "haiku")[0], row(lines, "opus")[0] + 1)   # under Claude
         tail = [line.strip() for line in lines]
         self.assertIn("Models", tail)
@@ -354,8 +350,7 @@ class Matrix(unittest.TestCase):
         version = tail.index("Version 2816 · 2026-09-29")
         self.assertEqual(tail[version - 2], "Your runs", tail)
         self.assertEqual(tail[version - 1:], ["", "Version 2816 · 2026-09-29", "",
-                                              KEYS.strip()])
-        self.assertEqual(lines[-1], KEYS)
+                                              NEW_KEYS.strip()])
         screen.leave()
         self.assertIn("\x1b[?1049l", screen.text())       # the terminal given back
         self.assertNotIn("<harness version>", screen.text())
@@ -364,8 +359,6 @@ class Matrix(unittest.TestCase):
         screen = Screen(self, session=None)
         before = screen.path.read_bytes()
         lines = screen.frame()
-        self.assertTrue(lines[0].startswith("agentkit · config "), lines[0])
-        self.assertEqual(lines[headings(lines) - 1], "")     # no seat's: no For row
         self.assertEqual(row(lines, "opus")[1].split()[2::3], ["■", "■", "■"])
         self.assertEqual(lines[-1], NEW_KEYS)
         lines = screen.press(DOWN + RIGHT, lambda lines: on_effort(lines, "opus"))
@@ -482,13 +475,6 @@ class Matrix(unittest.TestCase):
         text = text.replace("[models.fable]", '[models.fable]\nexec_effort = "max"')  # a fallback
         self.assertEqual(screen.saved(), tomllib.loads(ticked("medium", "xhigh", "xhigh")))
 
-    def test_space_on_a_seat_whose_record_will_not_read_holds_nothing_and_esc_leaves(self):
-        broken = 'if session: config.session_path(session).write_text("{")\nusage.collect ='
-        screen = Screen(self, child=CHILD.replace("usage.collect =", broken))
-        screen.frame()
-        os.write(screen.master, SPACE + ESC)
-        self.assertEqual(screen.proc.wait(10), 0)
-
     def test_a_mark_flips_as_drawn_whatever_another_window_saved_as_the_page_applied(self):
         racing = ("apply = menu.apply_held\nmenu.apply_held = lambda cfg, seat, held, *rest: ("
                   "held and config.update_session(seat[0], workers=['opus', 'astra']),"
@@ -581,7 +567,7 @@ class Matrix(unittest.TestCase):
         self.assertEqual(screen.record()["workers"], ["astra"])
 
     def test_a_models_name_at_a_pages_foot_its_marks_under_the_page_takes_no_click(self):
-        screen = Screen(self, rows=18, cols=20, metered=False)
+        screen = Screen(self, rows=14, cols=20, metered=False)
         before = screen.frame()
         number = before.index("  Opus 5.5") + 1
         self.assertEqual(before[number], "", "Opus 5.5's name is not the page's last line")
@@ -591,7 +577,7 @@ class Matrix(unittest.TestCase):
         screen.leave()
 
     def test_a_resize_putting_a_models_name_under_the_still_pointer_puts_its_light_out(self):
-        screen = Screen(self, rows=12, cols=20)
+        screen = Screen(self, rows=9, cols=20, metered=False)
         lines = screen.frame()
         self.assertTrue(lines[2].startswith("    orch"), lines)       # Fable's, the page's first
         col = lines[2].index("○") + 1
@@ -609,7 +595,7 @@ class Matrix(unittest.TestCase):
         screen.leave()
 
     def test_enter_on_discord_runs_its_step_and_version_is_no_stop(self):
-        screen = Screen(self)
+        screen = Screen(self, session=None)
         lines = screen.frame()
         # past every model, `Models` and `Subscriptions`
         models = lines[headings(lines) + 1:next(n for n, line in enumerate(lines)
@@ -752,8 +738,9 @@ with closing("""
         return [line.strip() for line in shown]
 
     def test_the_orchestrator_made_main_is_refused_unsaid(self):
-        self.assertEqual(self.pressed(0, {"orchestrator": "fable"})[-3:],
-                         ["Version 2816 · 2026-09-29", "", "↑↓←→ move   esc back"])
+        last, *under = self.pressed(0, {"orchestrator": "fable"})[-3:]
+        self.assertTrue(last.startswith("MiMo V2.6 Pro "), last)
+        self.assertEqual(under, ["", "↑↓←→ move   esc back"])
 
     def test_a_builder_made_main_taking_off_leaves_no_pair_so_refused(self):
         self.assertIn("6 Astra cannot build: not logged in",

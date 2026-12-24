@@ -41,9 +41,9 @@ ESC, RIGHT, DOWN = b"\x1b", b"\x1b[C", b"\x1b[B"
 Cell = namedtuple("Cell", "char lit reverse fore")
 
 
-def for_line(lines):
-    """Where whom the marks are for is said: under the meters, over the column headings."""
-    return next(number for number, line in enumerate(lines) if line.split()[:1] == ["For"])
+def heads_line(lines):
+    """Where the page under the meters begins: the column headings over the models."""
+    return next(number for number, line in enumerate(lines) if line.split()[:1] == ["orch"])
 
 
 FEATURES = [
@@ -207,11 +207,12 @@ class Screens(Sandbox):
     def setUp(self):
         super().setUp()
         self.metered()
+        self.seat = "fix-api"
         self.selected = {"orchestrator": "opus", "workers": ["opus"], "reviewers": ["astra"]}
 
     def matrix(self, *keys):
-        """The `c` screen on fix-api's marks: each screen it drew."""
-        return run(lambda: menu.config_matrix(self.cfg, None, "abc1234", "fix-api",
+        """The models page of the seat, `c` with none: each screen it drew."""
+        return run(lambda: menu.config_matrix(self.cfg, None, "abc1234", self.seat,
                                               self.selected, {}), *(keys or [ESC]))[1]
 
     def assertOneHighlight(self, grid, text):
@@ -259,6 +260,7 @@ class Screens(Sandbox):
 
     def test_the_highlighted_model_opens_no_line_and_nothing_moves(self):
         self.stack.enter_context(patch.object(terminal, "height", return_value=40))  # one page
+        self.seat = None
         first = self.matrix()[0]
         # each model by its full name (config.model_name)
         names = [config.model_name(self.cfg, name) for name in menu.config_models(self.cfg)]
@@ -266,7 +268,7 @@ class Screens(Sandbox):
         for name in names:
             mark = first_mark(first, name)
             line = texts(first)[mark[1] - 1]
-            if line[mark[0] - 1] == "●":     # the orchestrator in use takes no press: its builds mark
+            if line[mark[0] - 1] == "■":     # the last orchestrator takes no press: its builds mark
                 mark = (next(n for n, char in enumerate(line[mark[0]:], mark[0] + 1)
                              if char in "■□"), mark[1])
             for keys in (move(*mark) + ESC, move(*mark) + RIGHT + ESC):
@@ -316,16 +318,16 @@ class Screens(Sandbox):
         self.stack.enter_context(patch.object(terminal, "height", return_value=19))
         first = self.matrix()[0]
         names = [config.model_name(self.cfg, name) for name in menu.config_models(self.cfg)]
-        scope = for_line(texts(first))          # the first of the page, under the meters
+        page = heads_line(texts(first))
         last = self.matrix(DOWN * (len(names) - 1) + ESC)[-1]
         self.assertIn(names[-1], highlighted(last)[0])
         self.assertNotIn(names[0], "\n".join(texts(last)))
-        self.assertGreater(scope, 3)
-        self.assertEqual(texts(last)[2:scope], texts(first)[2:scope])
+        self.assertGreater(page, 3)
+        self.assertEqual(texts(last)[2:page], texts(first)[2:page])
 
     def test_leaving_a_meter_clears_its_detail_and_keeps_the_keyboards_position(self):
         first = self.matrix()[0]
-        line = for_line(texts(first)) - 1       # a meter's detail, over the page
+        line = heads_line(texts(first)) - 1     # a meter's detail, over the page
         screens = self.matrix(move(*at(first, "Claude")), move(1, 1), RIGHT, ESC)
         details = [texts(grid)[line].strip() for grid in screens]
         self.assertIn("Claude", details[1])
@@ -357,7 +359,8 @@ class Screens(Sandbox):
 
     def test_clicking_your_runs_replays_no_role_change_on_return(self):
         self.stack.enter_context(patch.object(terminal, "height", return_value=40))
-        config.save_session(self.cfg, "fix-api", "opus", ["opus"], {"reviewers": ["astra"]})
+        self.seat = None
+        config.save(self.cfg, dict(self.selected))
         col, row = at(self.matrix()[0], "Your runs")
         click = f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode()
         animations, begin = [], motion.Clock.begin
@@ -366,8 +369,8 @@ class Screens(Sandbox):
                 animations.append(before)
             return begin(clock, key, start, line, since, before)
         with patch.object(menu, "your_runs_screen",
-                          side_effect=lambda cfg, session, *_: config.update_session(
-                              session, reviewers=["fable"])) as opened, \
+                          side_effect=lambda cfg: config.save(
+                              cfg, {**self.selected, "reviewers": ["fable"]})) as opened, \
                 patch.object(motion.Clock, "begin", observed):
             self.matrix(click + ESC)
         opened.assert_called_once()

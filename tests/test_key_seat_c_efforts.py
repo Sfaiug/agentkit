@@ -65,7 +65,7 @@ class SeatEfforts(unittest.TestCase):
         """`c` of `seat`, Opus 5.5's row highlighted."""
         term = models_page(self, self.home, seat, env={"NO_COLOR": "1", **OFFLINE})
         screen = term.wait(lambda screen: key_line(screen) == KEYS and "› Opus 5.5" in screen)
-        self.assertIn(f"  For  {seat}", lines(screen))
+        self.assertTrue(screen.startswith(f"agentkit · {seat} · models "), screen)
         return term, screen
 
     def record(self, name):

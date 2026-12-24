@@ -56,8 +56,8 @@ class ASwitchNeverAsksARemovedLogin(unittest.TestCase):
                                       "#{pane_pid}").out.strip(), pid)
         self.assertEqual([call["env"].get("AGENTKIT_ACCOUNT")
                           for call in fake.calls("interactive")], ["max"])
-        under = shown.index(next(row for row in shown if row.startswith("  Version "))) + 1
-        self.assertEqual([row for row in shown[under:shown.index(KEYS)] if row], [])
+        said = shown[shown.index("", shown.index("Claude Code")):shown.index(KEYS)]
+        self.assertEqual([row for row in said if row], [])
         self.assertFalse(asked.exists())
 
 

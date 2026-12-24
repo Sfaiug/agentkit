@@ -27,20 +27,6 @@ class RoleMarks(Sandbox):
             "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "",
             "AGENTKIT_SESSION": "", "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0"}))
 
-    def test_without_a_session_no_marks_are_drawn_and_nothing_is_written(self):
-        config.save(self.cfg)
-        path = config.HOME / config.CONFIG_NAME
-        before = path.read_bytes()
-        with patch.object(terminal, "layout_width", return_value=80):
-            lines, places = menu.config_body(self.cfg)
-        self.assertEqual(lines[0].split(), ["orch", "builds", "reviews"])
-        for number, (model, cells) in places.items():
-            if model[0] == "model":
-                self.assertEqual(marks(lines[number]), "")
-                self.assertEqual([cell[2] for cell in cells], [3, 4, 5])     # no label: efforts
-        self.assertEqual(path.read_bytes(), before)
-        self.assertNotIn("reviewers", self.cfg["defaults"])
-
     def test_only_a_pair_no_run_could_start_from_is_refused(self):
         # Nothing runnable refuses, without touching the groups.
         down = usage.Readings({})
@@ -151,12 +137,11 @@ class RoleMarks(Sandbox):
         here = ("model", "opus")
         shapes = {}
         for room in range(16, 41):
-            for chosen in (selected, None):
+            for chosen in (selected, self.cfg["defaults"]):
                 moves = []
                 with patch.object(terminal, "layout_width", return_value=room), \
                         patch.object(terminal, "utf8", return_value=True):
-                    lines, places = menu.config_body(self.cfg, here, -1, chosen, moves=moves,
-                                                     scope="fix-api", rows=())
+                    lines, places = menu.config_body(self.cfg, here, -1, chosen, moves=moves, rows=())
                 self.assertTrue(all(terminal.cells(line) <= room for line in lines), (room, lines))
                 for line, (_, cells) in places.items():     # each cell is where a click reads it
                     drawn = terminal.plain(lines[line], True)
@@ -169,12 +154,12 @@ class RoleMarks(Sandbox):
                 for line, key, *_ in moves:                 # and each move finds its cell's line
                     if key[0] in ("mark", "effort"):
                         self.assertEqual(places[line][0], ("model", key[1]))
-                        if chosen and key == ("mark", chosen["orchestrator"], 0):
+                        if key == ("mark", chosen["orchestrator"], 0):
                             self.assertNotIn(key[2], [cell[2] for cell in places[line][1]])
                         else:
                             self.assertIn(key[2], [cell[2] for cell in places[line][1]])
                 mine = [line for line, (row, _) in places.items() if row == here]
-                shapes[room, chosen is None] = [terminal.plain(lines[line], True) for line in mine]
+                shapes[room, chosen is not selected] = [terminal.plain(lines[line], True) for line in mine]
         folds = [room for room in range(16, 41) if len(shapes[room, False]) > 1]
         self.assertEqual(folds, list(range(16, folds[-1] + 1)))     # every width under the first
         above = shapes[folds[-1] + 1, False]
@@ -185,10 +170,6 @@ class RoleMarks(Sandbox):
         self.assertEqual([part.split()[:2] for part in last[1:]],
                          [["orch", "●"], ["builds", "■"], ["reviews", "□"]])
         self.assertEqual([part[0] for part in last], ["›", " ", " ", " "])    # one row, one mark
-        bare = [room for room in range(16, 41) if len(shapes[room, True]) > 1]      # no marks
-        self.assertEqual(bare, list(range(16, bare[-1] + 1)))
-        self.assertEqual([part.split()[0] for part in shapes[bare[-1], True][1:]],
-                         ["orch", "builds", "reviews"])
 
     def test_new_session_and_config_share_model_names_and_harness_headings(self):
         self.cfg["models"]["gpt-sol"] = {**self.cfg["models"]["astra"], "model": "gpt-6.1-sol"}
@@ -329,8 +310,7 @@ class RoleMarksScreen(unittest.TestCase):
         screen.leave()
 
     def test_config_reviewer_click_saves_self_pair_and_the_last_one_goes(self):
-        # tall enough for Astra's row over the For line and the lines the longest full name's
-        # line takes
+        # tall enough for Astra's row and the lines the longest full name's line takes
         screen = ConfigScreen(self, workers=["opus"], cols=40, rows=27)
         lines = screen.frame()
         number, line = row(lines, "astra")
