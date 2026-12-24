@@ -1,0 +1,98 @@
+"""A models table longer than its screen keeps its column names and counts the rows it hides.
+
+The owner, 23 Dec 2026: "what if the model selection is too large and does not fit on the
+screen. How is that handeled."  Walked end to end on a session's models page in a terminal, then
+laid out at many heights, with `c`'s rows under the table and without, folded and plain.
+"""
+
+from pathlib import Path
+import re
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures.akbin import REAL_TMUX, Home  # noqa: E402
+from fixtures.akseat import Seat  # noqa: E402
+from fixtures.akterm import Terminal  # noqa: E402
+from fixtures.sandbox import Sandbox  # noqa: E402
+from agentkit import menu, terminal  # noqa: E402
+
+NAMES = ["orch", "builds", "reviews"]
+MORE = [f"Model {n}" for n in range(12)]
+
+
+def hidden(lines):
+    """The rows a page says it hides, above and below."""
+    said = dict(re.findall(r"^  ([↑^↓v]) (\d+) more$", "\n".join(lines), re.M))
+    return int(said.get("↑", said.get("^", 0))), int(said.get("↓", said.get("v", 0)))
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class OnATerminal(unittest.TestCase):
+    def test_a_sessions_models_walked_from_the_first_to_the_last_and_back(self):
+        home = Home()
+        self.addCleanup(home.close)
+        config = home.path / ".agentkit/config.toml"
+        config.write_text(config.read_text() + "".join(
+            f'\n[models.model-{n}]\nharness = "opencode"\nprovider = "mimo"\nmodel = "acme-{n}"\n'
+            f'label = "{label}"\neffort = "high"\n' for n, label in enumerate(MORE)))
+        Seat(home, "acme-fix")
+        home.tick()
+        term = Terminal(home, size=(120, 18))
+        term.press("acme-fix", "models")
+
+        def at(name):
+            """How many models show, and are hidden above and below, the highlight on `name`."""
+            lines = [line.rstrip() for line in term.wait(
+                lambda screen: "· acme-fix · models" in screen and f"› {name} " in screen).splitlines()]
+            self.assertEqual(lines[2].split(), NAMES)
+            return sum(line[26:27] in tuple("○●") for line in lines), *hidden(lines)
+        shown, above, below = at("Fable 5.1")
+        every = shown + below
+        self.assertTrue(above == 0 < below, (above, below))
+        term.keys(*["Down"] * (every + 2))
+        shown, above, below = at(MORE[-1])
+        self.assertEqual((shown + above, below), (every, 0))
+        term.keys(*["Up"] * (every + 2))
+        self.assertEqual(sum(at("Fable 5.1")), every)
+
+
+class AtManyHeights(Sandbox):
+    def test_the_highlight_shows_the_rest_is_counted_and_the_pointer_moves_nothing(self):
+        models = self.cfg["models"]
+        models.update((label, {**models["opus"], "model": label, "label": label}) for label in MORE)
+        for width, utf8, under in ((100, True, ()), (100, False, menu.CONFIG_ROWS), (24, True, ())):
+            with mock.patch.object(terminal, "layout_width", return_value=width), \
+                    mock.patch.object(terminal, "utf8", return_value=utf8):
+                body, places = menu.config_body(self.cfg, rows=under)
+                rows = {}
+                for line, (row, _) in places.items():
+                    rows.setdefault(row, []).append(line)
+                for height in range(max(map(len, rows.values())) + 9, 45, 3):
+                    top = 0
+                    for here in [*rows, *reversed(rows)]:
+                        with self.subTest(width=width, height=height, here=here), \
+                                mock.patch.object(terminal, "height", return_value=height):
+                            top = self.moved(body, places, rows, here, top)
+
+    def moved(self, body, places, rows, here, top):
+        """The top of the page once the highlight comes to `here` from a page at `top`."""
+        def page(row, top):
+            return menu.matrix_page(body, places, row, top, (), "esc back")
+        top, room = page(here, top)
+        shown, spots = menu.page_shown(body, places, here, top, room)
+        self.assertEqual([shown[line - top] for line in rows[here]], [body[line] for line in rows[here]])
+        whole = [row for row, lines in rows.items() if all(line - top in spots for line in lines)]
+        said = [terminal.plain(line, True) for line in shown]
+        self.assertEqual(len(whole) + sum(hidden(said)), len(rows))
+        if isinstance(body[0], menu.Heads) and any(
+                row[0] == "model" and rows[row][0] > top + 1 for row in whole):
+            self.assertEqual(said[0].split(), NAMES)
+        for row in (whole[0], whole[-1]):       # the rows beside the counts, under the pointer
+            self.assertEqual(page(row, top)[0], top)
+        return top
+
+
+if __name__ == "__main__":
+    unittest.main()
