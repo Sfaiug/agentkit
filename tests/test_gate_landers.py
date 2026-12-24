@@ -108,7 +108,7 @@ class GateLanders(unittest.TestCase):
     @staticmethod
     def line_waits():
         """Whether a line's own check waits for a heavy turn, as its wait's file says."""
-        return any(not run_own for run_own, *_ in gate._landing_waiters())
+        return any(line for line, *_ in gate._landing_waiters())
 
     def turn(self, name):
         return (run_record.read_state(config.RUNS / name) or {}).get("gate_turn") or {}
@@ -142,7 +142,7 @@ class GateLanders(unittest.TestCase):
         # its first landing wait starts at its first look at the turns, as its file says
         self.assertLessEqual(lander_first, lander_mark["since"])
         # and its record says the start its file says: a waiter on older code reads the record
-        self.assertIn((True, False, lander_first, "landing-waiter", True), gate._landing_waiters())
+        self.assertIn((False, False, lander_first, "landing-waiter", True), gate._landing_waiters())
         repo = gitcall.main_checkout(ACME)
         self.assertTrue(gate._gate_waiter_before(repo, "round-waiter", round_since))
         self.assertFalse(gate._gate_waiter_before(repo, "landing-waiter", lander_first, True))

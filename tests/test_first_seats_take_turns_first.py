@@ -47,8 +47,9 @@ class FirstSeatsTakeTurnsFirst(unittest.TestCase):
     def line_check(self, name, since, holds=False):
         """The check of a line of its own, for the change `name` in it."""
         self.member(name, name)
-        self.stack.enter_context(gate.landing_wait(True, since, name, True, holds))
-        return name, since, True, True, holds
+        turn = f".merge-{name}.lock"
+        self.stack.enter_context(gate.landing_wait(True, since, name, turn, holds))
+        return name, since, True, turn, holds
 
     def member(self, name, line):
         self.record(name, ACME)
@@ -76,9 +77,23 @@ class FirstSeatsTakeTurnsFirst(unittest.TestCase):
         self.assertEqual(self.next(*asks), ["docs-more"])
         self.change("acme-change", landing_reds=2)      # it stands behind the others there
         self.assertEqual(self.next(*asks), ["acme-old"])
-        self.change("acme-change", landing_reds=0, waiting_on={"line": ".merge-docs-more.lock",
-                                                               "joined": 1, "land": "tree"})
-        self.assertEqual(self.next(*asks), ["acme-old"])     # checked: it waits for no check now
+        for verdict in "land", "fix":       # checked: it waits for no check now
+            self.change("acme-change", landing_reds=0, waiting_on={
+                "line": ".merge-docs-more.lock", "joined": 1, verdict: {}})
+            self.assertEqual(self.next(*asks), ["acme-old"])
+
+    def test_the_check_stays_its_own_once_the_change_it_runs_on_left_the_line(self):
+        self.member("docs-top", "acme")
+        self.member("acme-change", "acme")
+        turn = ".merge-acme.lock"
+        context = {"repo": ACME, "run_id": "docs-top", "landing": True, "since": 9000, "line": turn}
+        self.stack.enter_context(gate.landing_wait(True, 9000, "docs-top", turn, False))
+        asks = (("docs-top", 9000, True, turn, False), self.line_check("docs-line", 1))
+        self.change("docs-top", state="stopped")
+        self.assertTrue(gate._still_landing(context))
+        self.assertEqual(self.next(*asks), ["docs-top"])
+        self.change("acme-change", state="stopped")
+        self.assertFalse(gate._still_landing(context))      # nobody waits for it
 
     def test_beside_a_wait_on_code_from_before_the_mark_somebody_goes(self):
         # That wait gives way to the line's check, which so must not give way to it.

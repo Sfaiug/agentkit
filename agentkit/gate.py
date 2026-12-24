@@ -1203,13 +1203,13 @@ def mark_gate_wait(run_dir, of, since=None):
 def landing_wait(landing, since=None, run_id=None, line=False, holds=None):
     """While a landing suite waits for a heavy turn it holds a file of its own.
 
-    The file says when its wait began, for which run, whether it is a line's own check and
-    whether its check `holds` a turn already, so landing waits rank among themselves and ahead
-    of every round check (`_gate_waiter_before`); None says nothing of turns held, as a file
-    from before 12 Nov 2026 does.  A wait for a first turn holds none and a suite's for more
-    always holds one, so what the file says stays true for as long as it lives.  The line's
-    checkers mark no member's record.  The kernel lets go with the holder, so a dead waiter
-    holds nobody back.
+    The file says when its wait began, for which run, the name of the `line` whose own check it
+    is, if it is one's, and whether its check `holds` a turn already, so landing waits rank
+    among themselves and ahead of every round check (`_gate_waiter_before`); None says nothing
+    of turns held, as a file from before 12 Nov 2026 does.  A wait for a first turn holds none and a
+    suite's for more always holds one, so what the file says stays true for as long as it lives.
+    The line's checkers mark no member's record.  The kernel lets go with the holder, so a dead
+    waiter holds nobody back.
     """
     if not landing:
         yield
@@ -1231,23 +1231,24 @@ def landing_wait(landing, since=None, run_id=None, line=False, holds=None):
 
 
 def _still_landing(context):
-    """Whether the line still holds the member a checker's wait is for; True without one.
+    """Whether the line still holds the member a checker's wait is for, or one that waits for a
+    check, as none starts there before this one ends; True without a line.
 
-    A stopped or departed member leaves `landing.line`, and a check for it is no longer
-    finished work: it must not hold back every round check for its turn.
+    A stopped or departed member leaves `landing.line`, and a check nobody there waits for is no
+    longer finished work: it must not hold back every round check for its turn.
     """
     line = (context or {}).get("line")
     if not line:
         return True
-    return any(directory.name == context.get("run_id")
-               for directory, _ in landing.line(config.RUNS / line))
+    return any(directory.name == context.get("run_id") or landing.unchecked(state["waiting_on"])
+               for directory, state in landing.line(config.RUNS / line))
 
 
 def _landing_waiters():
-    """The live landing waits as (not a line's check, whether it holds a turn, since, run id,
-    whether its waiter ranks by seats too); a dead waiter's file goes, unreadable is none, one
-    from before line checks were marked is a run's own, and one from before 12 Nov 2026 holds
-    None (`landing_wait`)."""
+    """The live landing waits as (the line it is the check of, falsy for a run's own, whether it
+    holds a turn, since, run id, whether its waiter ranks by seats too); a dead waiter's file
+    goes, unreadable is none, one from before line checks were marked is a run's own, and one
+    from before 12 Nov 2026 holds None (`landing_wait`)."""
     found = []
     for path in config.RUNS.glob(".landing-wait-*"):
         try:
@@ -1256,7 +1257,7 @@ def _landing_waiters():
                     fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 except BlockingIOError:
                     wait = json.loads(fh.read())
-                    found.append((not wait.get("line"), wait.get("holds"), float(wait["since"]),
+                    found.append((wait.get("line", False), wait.get("holds"), float(wait["since"]),
                                   str(wait["run_id"]), wait.get("by_seat") is True))
                     continue
                 path.unlink(missing_ok=True)     # its holder is gone
@@ -1275,13 +1276,12 @@ def gate_turn_note(state):
 
 
 def _first_waits(run_id, line):
-    """Whether a seat marked first waits for the check of the run `run_id`: that run's own, when
-    launched from one, or a line's (`line`), when a change from one waits in that line."""
-    state = run_id and run_record.read_state(config.RUNS / run_id) or {}
-    if not line:
-        return transitions.launched_first(state)
-    turn = (state.get("waiting_on") or {}).get("line")
-    return bool(turn) and landing.first_waits(config.RUNS / turn)
+    """Whether a seat marked first waits for the check of the line named `line`, when a change
+    from one waits there, or else of the run `run_id`, when launched from one."""
+    if line:
+        return landing.first_waits(config.RUNS / line)
+    return transitions.launched_first(
+        run_id and run_record.read_state(config.RUNS / run_id) or {})
 
 
 def _gate_waiter_before(repo, exclude, since, is_landing=False, line=False, holds=None):
@@ -1315,8 +1315,8 @@ def _gate_waiter_before(repo, exclude, since, is_landing=False, line=False, hold
     me = (not (marked and _first_waits(exclude, line)),
           not is_landing, not line, holds, since, exclude or "")
     filed = _landing_waiters()
-    waits = [(not (marked and by_seat and _first_waits(run_id, not own)), False, own, *wait, run_id)
-             for own, *wait, run_id, by_seat in filed if run_id != exclude]
+    waits = [(not (marked and by_seat and _first_waits(run_id, of)), False, not of, *wait, run_id)
+             for of, *wait, run_id, by_seat in filed if run_id != exclude]
     # Reading every run on the machine takes seconds cold.  A record ranks (its seat, not landing,
     # True) and cuts only waits of those three fields, so with no seat marked it decides nothing
     # for a line's check, and never for a waiter a file ranks behind by its first three.
@@ -2101,7 +2101,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
     repo = record.get("repo")
     is_landing = bool(record.get("landing"))
     # the line's checker marks no member's record: a check with only a context is the line's own
-    line = is_landing and not run_dir
+    line = is_landing and not run_dir and record.get("line", "unnamed")
     landing_since = _first_landing_wait(run_dir) if run_dir else record.get("since")
     if line and not (run_record.finite_number(landing_since) and landing_since > 0):
         landing_since = None
@@ -2258,7 +2258,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                         turnless = True
                         break
                     if is_landing and not _still_landing(context):
-                        # Its members left the line: this check waits as a round check of no run.
+                        # Nobody in the line waits for it: it waits as a round check of no run.
                         is_landing, line, self_id, waited_since = False, False, None, time.time()
                         waiting.close()
                     # a checker's wait is its member's, kept beside that member's line time
