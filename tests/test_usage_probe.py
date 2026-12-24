@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, menu, terminal, usage
+from agentkit import config, menu, orch, staffing, terminal, turns, usage
 sys.path.insert(0, str(REPO / "tests"))
 from fixtures.subscriptions import number, said  # noqa: E402
 
@@ -203,6 +203,25 @@ meter = "weekly_three"
                     said = json.loads(out.getvalue())
                     self.assertEqual(set(said["providers"]), {"alpha", "beta"})
                     self.assertEqual(said["pick_order"], picked)
+
+    def test_a_launch_passes_over_an_incomplete_model_entry_and_refuses_it_alone(self):
+        (config.HOME / config.CONFIG_NAME).write_text(CONFIG.replace('effort = "high"\n', "", 1))
+        cfg, missing = config.load(), "[models.one] is missing 'effort'"
+        # two's week is spent: a refusal here would end a job's task that only has to wait
+        self.answer("beta", meters=[self.meter("weekly", 100)])
+        with patch.object(config, "harness_present", return_value=True):
+            read = staffing.collect_usage(cfg)
+        with redirect_stderr(io.StringIO()), self.assertRaises(turns.QuotaDry):
+            staffing.pick_models(cfg, read, None, None, None, workers=["one", "two"])
+        self.assertIsNone(staffing.pair_refusal(cfg, read, ["one", "two"]))
+        self.assertIn(missing, staffing.pair_refusal(cfg, read, ["one"]))
+        self.assertIn(missing, staffing.pair_refusal(cfg, read, ["two"], want_review="one"))
+        marks = {"orchestrator": "two", "workers": ["two"], "reviewers": ["two"]}
+        self.assertIn(missing, orch.role_refusal(cfg, {**marks, "workers": ["one"]}, read))
+        for column in (1, 2):
+            kept, why = orch.role_mark(cfg, marks, "one", column, read)
+            self.assertEqual(kept, marks)
+            self.assertIn(missing, why)
 
     def test_each_provider_is_timed_when_it_is_asked_not_when_the_collection_began(self):
         # alpha's adapter takes 25 seconds, so beta is asked at NOW + 25 and not at NOW: a

@@ -2369,14 +2369,22 @@ def spent_meter(cfg, name, providers):
 
 
 def unready(cfg, name, providers):
-    """Why this model cannot run a turn here, or None when nothing says so: what its harness said,
-    so a named or saved model is refused or handed over as one whose harness cannot run.
+    """Why this model cannot run a turn here, or None when nothing says so: what `config.model`
+    refuses the entry of an offered one for, else what its harness said, so a named or saved
+    model is refused or handed over as one whose harness cannot run.  A name the config does not
+    offer is `config.model`'s Error.
 
     Read off the `harnesses` a pick's `readiness` asked; a read that carries none withholds
     nothing, as a turn goes ahead on an `auth` verb that said nothing.
     """
     # 9 Dec 2026: [models.*] (via c -> Models) is the sole runtime on/off switch; models_off/companies no longer block configured models.
-    return getattr(providers, "harnesses", {}).get(_asked(cfg, config.model(cfg, name)))
+    try:
+        entry = config.model(cfg, name)
+    except config.Error as error:
+        if name not in config.offered(cfg):
+            raise
+        return str(error)
+    return getattr(providers, "harnesses", {}).get(_asked(cfg, entry))
 
 
 def model_spent(cfg, name, providers):
