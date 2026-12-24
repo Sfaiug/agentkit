@@ -17,7 +17,16 @@ from fixtures.sandbox import Sandbox  # noqa: E402
 from test_session_rosters import _spans
 from agentkit import config, handback, menu, orch, terminal, usage, watch  # noqa: E402
 
-GRID = lambda _cfg: ([], [], [])      # the models over the list, which it only shows
+def GRID(_draft, sheet):
+    """Apply's grid stub with no models above it: lays the panel and answers its keys."""
+    here, top = ("all",), 0
+    while laid := sheet.lay(([], [], {}, []), here, top, lambda *_a: "", ""):
+        over, body, places, moves, under, keys, here, top, _ = laid
+        act, here, _, top = menu.matrix_key(
+            "config", body, places, sheet.targets, here, top, "", keys,
+            timeout=menu.STIR, clock=sheet.clock, moves=moves, under=under, over=over)
+        if act is not None and (here := sheet.press(act, here, top, False)) is None:
+            return
 
 
 class ApplyLive(Sandbox):

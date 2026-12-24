@@ -4925,7 +4925,7 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
         return ""
     if save or lone is not None:
         changed = _stepped(cfg, defaults, [(name, key, to)])
-        return save(changed) if save else defaults_saved(cfg, defaults, changed, copy.deepcopy(cfg))
+        return save(changed) if save else defaults_saved(cfg, defaults, changed)
     before = dict(entry)
     _set_effort(entry, key, to, hold)
     return _saved(cfg, entry, before)
@@ -5479,9 +5479,9 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
     pool = not seat                                             # new seats' page: any number of orchs
     note, held = "", {}     # what the last key said; what it holds till it closes (held_over)
     here, column, top = ("all",) if sheet else None, 0, 0
-    clock = sheet.clock if sheet else motion.Clock(page=True)
+    clock = sheet and sheet.clock or motion.Clock(page=True)
     save = sheet.save if sheet else (lambda changed: selected.update(changed) or "") if born else (
-        lambda changed: defaults_saved(cfg, selected, changed, copy.deepcopy(cfg)))
+        lambda changed: defaults_saved(cfg, selected, changed))
     opened = None     # the model whose efforts are listed under it, and the column that opened them
     refused = {}      # what the last `a` said (apply_defaults), fitted under the rows each draw
     while True:
@@ -5571,8 +5571,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
         told = said_once("\n".join(filter(None, (version_line, shown_note))),
                          refused, page_room((), keys, over) - len(body))
         if sheet:
-            laid = sheet.lay((over, body, places, moves), here, top, make_keys, note)
-            if laid is None:
+            if (laid := sheet.lay((over, body, places, moves), here, top, make_keys, note)) is None:
                 return cfg
             over, body, places, moves, below, keys, here, top, apply = laid
             rows, told = [*rows, *sheet.targets], ""
@@ -5616,7 +5615,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
                           {**meters, **page_places(places, first, room, len(over))})
 
         def grid(draft, sheet):     # new seats' models over the sessions `a` lists, as `c` has them
-            _config_matrix(cfg, keyboard, version, None, draft, {}, False, hub, sheet)
+            _config_matrix(cfg, keyboard, version, None, draft, providers, False, hub, sheet)
         ask = asking(clock, around)
         if act == "back" and opened:
             here, column, opened = ("model", opened[0]), opened[1], None
@@ -5690,7 +5689,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
                 note = (continue_mark(cfg, session, selected, here[1], mark, providers, save)
                         if act == "w" else
                         flip_mark(cfg, session, selected, held, here[1], mark, providers, ask,
-                                  save, born))
+                                  born, save))
                 if note != "":      # refused, said or (None) not: the mark shakes
                     clock.touch(("mark", here[1], mark))
                 elif not isinstance(note, Unchanged) and terminal.on_screen() == screen:
@@ -8097,7 +8096,7 @@ def _check_mark(cfg, drawn, model, column, *, after_wait=False):
     return cfg, _superseded_note(cfg, model)
 
 
-def flip_mark(cfg, session, selected, held, model, column, providers, ask, save, born=False):
+def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=False, save=None):
     """Space on `model`'s mark `column` (orch.role_mark's) on `c`, the one place deciding whose
     marks it flips: seat `session`'s (session_mark), the born row's (born_mark) or new seats'
     (defaults_mark).  A pick applies what the seat's page holds, `held`, first, as closing
@@ -8145,16 +8144,16 @@ def _defaults_role_mark(cfg, selected, model, column, providers):
     return (selected, note) if note else (changed, "")
 
 
-def defaults_mark(cfg, selected, model, column, save):
+def defaults_mark(cfg, selected, model, column, save=None):
     """Act on one of new seats' marks, `selected` being [defaults] or Apply's draft of them
     (_defaults_role_mark), and `save` it at once, no open seat changing.  What to say under the
     rows, or ""."""
     # a new seat takes `[defaults]` as marked (`born`), so no meter refuses one now
     changed, note = _defaults_role_mark(cfg, selected, model, column, {})
-    return note if note or changed == selected else save(changed)
+    return note if note or changed == selected else save(changed) if save else defaults_saved(cfg, selected, changed)
 
 
-def continue_mark(cfg, session, selected, model, column, providers, save):
+def continue_mark(cfg, session, selected, model, column, providers, save=None):
     """`w` on one of `c`'s marks, seat `session`'s or else new seats' `selected`, numbered as
     orch.role_mark numbers them and read where they are saved: a model off in that role goes
     last into its `continue_with` list, one `▒` out of it, and a main builder or reviewer (or
@@ -8197,7 +8196,7 @@ def continue_mark(cfg, session, selected, model, column, providers, save):
     if session:
         return roles_saved(cfg, session, selected, change)
     changed, note = change(selected, cfg)
-    return note if note != "" else save(changed)
+    return note if note != "" else save(changed) if save else defaults_saved(cfg, selected, changed)
 
 
 def tick_effort(cfg, session, selected, held, model, column, word, save):
@@ -8228,11 +8227,11 @@ def tick_effort(cfg, session, selected, held, model, column, word, save):
     return note
 
 
-def defaults_saved(cfg, selected, changed, before):
+def defaults_saved(cfg, selected, changed, before=None):
     """New seats' role groups as `changed` has them, saved at once with the models `cfg`
     changed from `before` (_saved), and then into `cfg` and `selected`; a save not taken leaves
     `selected` alone and says why.  What to say under the rows, or ""."""
-    note = _saved(cfg, cfg, before, changed)
+    note = _saved(cfg, cfg, copy.deepcopy(cfg) if before is None else before, changed)
     if not note:
         cfg["defaults"] = copy.deepcopy(changed)
         selected.update(changed)
@@ -8242,11 +8241,7 @@ def defaults_saved(cfg, selected, changed, before):
 @terminal.clicks_its_own
 def apply_defaults(cfg, grid, clock=None, roles=()):
     """`a` on new seats' `c`: apply ticked roles (`roles` first) of ticked sessions via `current_roles.batch`.
-
-    `grid` runs new seats' page over a draft of their settings, with the panel here under its
-    models: every press there changes the draft alone and ticks the role it changed.  What the
-    draft unticks leaves the ticked sessions that have it, what it ticks joins them, and the
-    rest of theirs stays.  Until a press changes it, it follows new seats' settings."""
+    `grid` runs new seats' page over a draft that follows new seats until edited; every press ticks its role."""
     from . import audit, watch     # both import this module
 
     listed, closed, labels = None, {}, None
@@ -8254,31 +8249,34 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
     included, guess = set(roles), set(roles)    # `a` ticks the highlight's role unasked
     # new seats' settings as last followed; and what the grid showed ticked then or at an Enter
     draft = copy.deepcopy(cfg["defaults"])
-    base = original = copy.deepcopy(draft)
+    original, edited = copy.deepcopy(draft), False
 
     def follow(now):
-        nonlocal base, original
-        if draft == base != now["defaults"]:
+        nonlocal cfg, original, labels
+        if now is not cfg or labels is None:
+            labels = session_rosters.model_labels(now)
+        cfg = now
+        if not edited and draft != now["defaults"]:
             marks_read(now, None, draft)
-            base = original = copy.deepcopy(draft)
+            original = copy.deepcopy(draft)
 
     def save(changed):
+        nonlocal edited
         if touched := current_roles.differing(cfg, draft, changed):
             # the first role changed takes the guess's place: a builder dropped restarts no session
             included.difference_update(guess)
             guess.clear()
             included.update(touched)
-        draft.clear()
-        draft.update(changed)
+        if changed != draft:
+            edited = True
+            draft.clear()
+            draft.update(changed)
         return ""
 
     def read_live(enter=False):
         """Read records after the listing to follow a seat renamed between the two."""
-        nonlocal cfg, listed, closed, labels
-        now = _reread(cfg)
-        if now is not cfg or labels is None:
-            labels = session_rosters.model_labels(now)
-        cfg = now
+        nonlocal listed, closed
+        follow(_reread(cfg))
         records = config.session_records()
         stopped = {name for name in records if watch.seat_stopped_at(name)}
         missing = set(records)
@@ -8394,9 +8392,7 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
     said, sheet = {}, SimpleNamespace(clock=clock, save=save, follow=follow, targets=[])
 
     def lay(page, here, top, make_keys, note):
-        """The panel under the models' page as `c` drew it, and `note`: what matrix_key draws of
-        both, the highlight and the page's top where a list just opened moves them, and Enter's
-        word there; None once no session is left."""
+        """Lay the panel under the models' page; None once no session is left."""
         nonlocal turn, asked, confirmed, laid
         while True:
             seats, records = read_live()
@@ -8472,8 +8468,9 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
                 outcome = (*apply_once([*over, *body[first:first + room], *status],
                                        page_places(places, first, room, len(over))),
                            asked[2][2], asked[2][3], restarted)
-                original = current_roles.either(cfg, original, draft, included)
-                guess.clear()
+                if outcome[0]:
+                    original = current_roles.either(cfg, original, draft, included)
+                    guess.clear()
             return here
         if act == "back" or here not in sheet.targets:
             return None

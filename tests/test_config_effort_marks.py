@@ -62,8 +62,10 @@ class SessionMarks(Lists):
         self.assertEqual((listed(lines), screen.session.read_bytes()), (stepped, before))
         refuse.unlink()
         self.shows(screen, SPACE, "builds ■ low □ medium □ high ■ xhigh")
+        self.assertEqual(set(screen.record()["role_choices"]["executor"]["opus"]), {"low", "xhigh"})
+        self.shows(screen, RIGHT * 3 + SPACE, "builds ■ low □ medium □ high □ xhigh")
         ticked = screen.record()
-        self.assertEqual(set(ticked["role_choices"]["executor"]["opus"]), {"low", "xhigh"})
+        self.assertEqual(ticked["role_choices"]["executor"]["opus"], ["low"])
         screen.through(ESC)
         screen.leave()
         self.assertEqual(screen.record(), ticked)       # the step went with the tick

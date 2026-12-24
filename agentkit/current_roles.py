@@ -133,7 +133,8 @@ def differing(cfg, one, other):
 def either(cfg, original, draft, selected):
     """`original` with what `draft` shows of the `selected` roles too, once that is applied: a
     later draft without it takes it out again, as it does what new seats started with."""
-    out = {**original, "continue_with": dict(original.get("continue_with") or {}),
+    out = {**original, "reviewers": list(role_choices.reviewers(original) or ()),
+           "continue_with": dict(original.get("continue_with") or {}),
            role_choices.FIELD: dict(original.get(role_choices.FIELD) or {})}
     for role in selected:
         (pairs, names), (more, others) = (_shown(cfg, one, role) for one in (original, draft))
