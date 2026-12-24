@@ -653,6 +653,8 @@ def _gates_admit(state, readings, is_first, holders):
         reason, kind = _wait_reason(readings, minimum, 0, peak, starting=starting)
     if not (reason or is_first):
         reason, kind = _starved_reason(readings)
+        if reason and transitions.launched_first(state):
+            reason = None    # it outweighs the runs that stand still (`run.weigh`)
         if reason:
             _REFUSAL.bound = host._reading(readings, "cpus", "nproc")
     if reason:

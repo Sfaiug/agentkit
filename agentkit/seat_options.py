@@ -7,6 +7,8 @@ goes along them with ← and → (`ALONG`) and answers their press: a mark's by 
 and `stop`, each a screen of its own, itself.
 """
 
+import threading
+
 from . import config, terminal
 
 # Each, left to right: its words off and on, what the key line says of it where `⏎ open` stands,
@@ -74,7 +76,10 @@ def press(row, option):
     marked = not row[field]
     if not write(row["name"], marked):
         raise config.Error(f"{row['name']} has no record to mark")
-    if option == "pause" and not marked:       # what waited for the play goes on now
+    if option == "first":      # beside the screen: a tick comes to it a minute after its start
+        from . import front
+        threading.Thread(target=front.once, daemon=True).start()
+    elif not marked:       # what waited for the play goes on now
         from . import watch
         watch.start_tick()
     return {field: marked}

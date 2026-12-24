@@ -1,18 +1,18 @@
 """Which seat goes first, by the weight of what already holds it.
 
 Seats share their slice's CPU, and one seat's test suite took it from the harness the owner was
-scrolling.  So within the seats' share, the seats with a client and the unit holding the tmux
-server go ahead of the other seats, and every seat stays below the runs.  No process changes
-cgroup: a scope that ends takes its weight with it, and a weight a lost hook left is at worst
-wrong until the next tick.  A host with no cgroup v2 or systemd user manager gets nothing and
-loses nothing.
+scrolling.  So within the seats' share, the seats with a client, those marked first and the unit
+holding the tmux server go ahead of the other seats, and every seat stays below the runs.  Among
+those, each run of a seat marked first has a line check's weight.  No process changes cgroup: a
+scope that ends takes its weight with it, and a weight a lost hook left is at worst wrong until
+the next tick.  A host with no cgroup v2 or systemd user manager gets nothing and loses nothing.
 """
 
 import fcntl
 import re
 import subprocess
 
-from . import config, host, orch
+from . import config, host, land, orch, record, run, transitions, turns
 
 SEAT_SCOPE = re.compile(r"agentkit-seat-(.+)-[0-9a-f]{8}\.scope")   # as `orch.seat_command` has it
 BEHIND = 100    # what systemd gives a unit nobody set
@@ -44,7 +44,24 @@ def once():
     config.ensure_dirs()
     with (config.STATE / "front.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        _weigh_runs()
         _weigh()
+
+
+def _weigh_runs():
+    """A run has its weight from its start (`run.drive`); here what a mark changed since is set.
+    The owner, 21 Dec 2026: "always the first session gets  all hardware requirements it needs, if
+    some is left then the seconds gets some".  Each weight is read before its run's record, so one
+    at the top whose record shows no delivery has none: a delivery is green before it takes it."""
+    try:
+        weights = {path.name: host._cpu_weight(path) for path in orch.run_slice_cgroup().iterdir()}
+        for _, state in record.unended():
+            for unit in turns._scope_units(state.get("scope")):
+                top = weights.get(unit) == host.CPU_WEIGHT_MAX
+                if unit in weights and top != run.weighs_first(state) and not state.get("merged"):
+                    run.weigh(unit, state, lambda _: None)
+    except OSError:
+        pass    # as below
 
 
 def _weigh():
@@ -58,7 +75,8 @@ def _weigh():
     if not rows:
         return
     attached = {name for clients, _, name in rows if clients != "0"}
-    first = {path: seat_now(launched) in attached for path, launched in scopes().items()}
+    marked = {name for name, seat in config.session_records().items() if config.seat_first(seat)}
+    first = {path: seat_now(launched) in attached | marked for path, launched in scopes().items()}
     server = (host.process_cgroup(rows[0][1]) or "").rpartition("/")[2]
     if server and (unit := orch.slice_cgroup() / orch.seat_slice_name() / server).is_dir():
         first[unit] = True
