@@ -63,8 +63,8 @@ class QuestionsDuringWork(Sandbox):
         `mark`, else one with no kinds, a blocking card's being the first; {} where none does."""
         for event in (config.manifest(self.harness).get("hooks") or {}).get("event") or ():
             kinds = event.get("kinds") or [""]
-            if event["state"] == state and (event.get(mark) if mark
-                                            else state == "asking" or kinds == [""]):
+            if event.get("state") == state and (event.get(mark) if mark
+                                                else state == "asking" or kinds == [""]):
                 return {"session": SEAT, "event": event["name"], "kind": kinds[0], "text": "",
                         "at": self.now}
         return {}
