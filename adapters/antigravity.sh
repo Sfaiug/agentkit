@@ -214,11 +214,12 @@ interactive)
   done
   # This launch's hooks, in the same `.agents` directory agy reads the agent from: a
   # PreInvocation at invocationNum 0 is the turn's prompt, which hooks/seat-state.sh writes
-  # down as UserPromptSubmit (its stdout discarded, as agy parses a PreInvocation hook's
-  # stdout as a PreInvocationHookResult) in the conversation it names, which the seat follows
-  # (agentkit/harness/antigravity.py `follow`), and Stop is the end-of-turn gate itself.
+  # down as UserPromptSubmit in the conversation it names, which the seat follows
+  # (agentkit/harness/antigravity.py `follow`), and Stop is the end-of-turn gate itself.  What
+  # it says for the model goes to agy as a step to inject, one no reader takes for the owner's
+  # words.  agy fails the whole turn over a step it cannot read, so nothing said prints nothing.
   quoted=$(printf '%q' "$REPO")
-  pre="jq -c 'select((.invocationNum // 0) == 0) | {prompt: (.lastUserInput // \"\"), session_id: (.conversationId // \"\"), hook_event_name: \"UserPromptSubmit\"}' | bash $quoted/hooks/seat-state.sh >/dev/null; exit 0"
+  pre="jq -c 'select((.invocationNum // 0) == 0) | {prompt: (.lastUserInput // \"\"), session_id: (.conversationId // \"\"), hook_event_name: \"UserPromptSubmit\"}' | bash $quoted/hooks/seat-state.sh | jq -c '.hookSpecificOutput.additionalContext // empty | {injectSteps: [{ephemeralMessage: .}]}'; exit 0"
   stop="bash $quoted/hooks/orchestrator-stop.sh"
   agents=$(mkdir -p -- "$state/antigravity" &&
     mktemp -d "$state/antigravity/$(basename -- "$rb" .md).XXXXXX") &&

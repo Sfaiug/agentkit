@@ -50,6 +50,8 @@ PROC = Path("/proc")
 # a conversation a seat left here opens again by its id alone: `--conversation <id>` opens one
 # that exists (`Harness.reopens`), and `opened` says whether it does
 REOPENS = True
+# and keeps the agent it began with, its rulebook in it, whatever the resuming launch hands agy
+FIRST_TURN_RULEBOOK = True
 
 
 def launched(name, cwd, conversation):
@@ -322,6 +324,10 @@ def compacted(record, cwd, conversation):
             if text and text.strip() and at is not None:
                 return text, at, turns(found[i + 1:])
             return None
+
+
+def compactions(conversation):
+    return len(steps(conversation, COMPACTION) or ())
 
 
 def calls(record, cwd, conversation, after=None):

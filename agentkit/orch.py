@@ -3361,10 +3361,22 @@ def rulebook_due(name):
 
 
 def held_sha(record, conversation):
-    """The digest last handed to this conversation, else its launch's. A Codex thread
-    resumed at launch holds unknown rules (None) until it is handed the rulebook."""
+    """The digest last handed to this conversation, else its launch's. A thread resumed at
+    launch (`first_turn_rulebook`) holds unknown rules (None) until it is handed the rulebook,
+    and so does one whose store says it compacted since (`rulebook_handed`)."""
     read = record.get("rulebook_read") or {}
-    return read.get("sha") if read.get("conversation") == conversation else record.get("rulebook_sha")
+    if read.get("conversation") != conversation:
+        return record.get("rulebook_sha")
+    sha = read.get("sha")
+    return sha if read == rulebook_handed(record, conversation, sha) else None
+
+
+def rulebook_handed(record, conversation, sha):
+    """What the record keeps of rules handed to `conversation`: their digest, and how often it
+    had compacted by then, where only its store says so (`Harness.compactions`)."""
+    handed = {"conversation": conversation, "sha": sha}
+    count = seat_plugin(record).compactions(conversation)
+    return {**handed, "compactions": count} if count else handed
 
 
 def rulebook_change(name, record, conversation, text):
@@ -3649,8 +3661,9 @@ def rulebook_news(session, conversation, whole=lambda news: news):
     hand_task_template()    # the numbers its rulebook now says may be new
     record, _, text = found
     sha = config.rulebook_digest(text)
+    handed = rulebook_handed(record, conversation, sha)
     told = record.get("rulebook_told") or {}
-    pending = told.get("conversation") == conversation and told.get("sha") == sha
+    pending = told == {**handed, "code": told.get("code")}
     change = rulebook_change(name, record, conversation, text)
     if change:
         # what changed, not the whole rulebook again: most changes are a line or two
@@ -3665,10 +3678,9 @@ def rulebook_news(session, conversation, whole=lambda news: news):
         return seat_plugin(record).context_fits(whole(part))
 
     if pending or not fits(news):
-        return rulebook_pointer(name, told if pending else None, conversation, sha, news, fits)
+        return rulebook_pointer(name, told if pending else None, handed, news, fits)
     try:
-        if config.update_session(name, rulebook_read={
-                "conversation": conversation, "sha": sha}) is None:
+        if config.update_session(name, rulebook_read=handed) is None:
             return ""
     except OSError:
         return ""
@@ -3679,7 +3691,7 @@ def rulebook_news(session, conversation, whole=lambda news: news):
     return news
 
 
-def rulebook_pointer(name, told, conversation, sha, news, fits):
+def rulebook_pointer(name, told, handed, news, fits):
     """What a prompt carries in place of `news` too long for it, or for a prompt before it: the
     seat's `change` file, which holds `news` and ends with `ak orch rules CODE`.  Only that file
     gives the code, so running it says the conversation read the file to its end
@@ -3695,7 +3707,7 @@ def rulebook_pointer(name, told, conversation, sha, news, fits):
         return ""
     try:
         if not told:
-            told = {"conversation": conversation, "sha": sha, "code": secrets.token_hex(6)}
+            told = {**handed, "code": secrets.token_hex(6)}
             if config.update_session(name, rulebook_told=told) is None:
                 return ""
         replace_file(path, (f"{news.rstrip()}\n\nOnce you have read all of the above, run this "
@@ -3759,9 +3771,8 @@ def rulebook_ack(name, code):
             replace_file(config.seat_file("held", current), text.encode())   # what a later change is told against
         except OSError:
             pass        # a change is then told whole, as before
-        config.update_session(current, rulebook_read={"conversation": told["conversation"],
-                                                      "sha": told["sha"]},
-                              rulebook_told=None)
+        config.update_session(current, rulebook_told=None, rulebook_read={
+            key: value for key, value in told.items() if key != "code"})
 
 
 def cmd_rules(argv):

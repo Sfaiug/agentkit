@@ -978,6 +978,12 @@ class Harness:
         hook = self._hook("compacted")
         return hook(record, cwd, conversation) if hook else None
 
+    def compactions(self, conversation):
+        """How many compactions that conversation's store holds, where the harness has no hook to
+        say one happened (`orch.rulebook_compacted`); 0 for any other."""
+        hook = self._hook("compactions")
+        return hook(conversation) if hook else 0
+
     def calls(self, record, cwd, conversation, after=None):
         """The tool calls that conversation made since `after` (the owner's last word, in seconds
         since the epoch; None for every call), read where `said` reads it, as (name, input as

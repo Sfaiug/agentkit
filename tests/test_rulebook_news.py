@@ -3,10 +3,11 @@
 Offline: a temporary HOME, real seat records and the real hooks/seat-state.sh, outside tmux.
 """
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import threading
 import time
@@ -17,6 +18,7 @@ from fixtures.sandbox import REPO, Sandbox
 from agentkit import config, notify, orch, statusbar, watch
 from agentkit.guard import commands
 from agentkit.harness import codex
+from test_key_an_agy_seats_usage_is_kept import TABLES
 
 SEAT = "acme-fix"
 # one rule from the seat's rules now (`setUp`): a change short enough to carry inline, which
@@ -401,6 +403,43 @@ class RulebookNews(Sandbox):
         self.assertEqual(config.session_records()[SEAT]["rulebook_sha"],
                          config.rulebook_digest(BEFORE))
 
+    def test_a_gemini_conversation_opened_again_keeps_its_first_rules_so_is_told_them_whole(self):
+        config.update_session(SEAT, orchestrator="gemini")
+        self.handed(config.seat_rulebook(SEAT), recorded=False)     # what its launch cannot hand it
+        with patch.object(orch, "start"), patch.object(statusbar, "dress"):
+            orch.launch(SEAT, "gemini", str(self.root), ["true"], OWN)
+        self.assertIn("Your current rulebook follows, whole", self.prompt())
+        self.assertEqual(self.prompt(), "")
+
+    def test_a_gemini_conversation_that_compacted_is_told_again(self):
+        # no hook of agy's says so: its store keeps each compaction as a step of type 23
+        config.update_session(SEAT, orchestrator="gemini")
+        store = self.root / ".gemini/antigravity-cli/conversations" / f"{OWN}.db"
+        store.parent.mkdir(parents=True)
+
+        def compact():
+            with closing(sqlite3.connect(store)) as db, db:
+                db.execute("INSERT INTO steps (step_type) VALUES (23)")
+
+        with closing(sqlite3.connect(store)) as db, db:
+            db.execute(TABLES[0])
+        self.handed(config.seat_rulebook(SEAT))
+        compact()
+        self.assertEqual(self.prompt(), "")     # its launch's rules outlive a compaction
+        self.handed(BEFORE)
+        self.assertIn(TOLD, self.prompt())
+        self.assertEqual(self.prompt(), "")
+        for _ in range(2):
+            compact()
+            self.assertIn("Your current rulebook follows, whole", self.prompt())
+            self.assertEqual(self.prompt(), "")
+        # rules too long for a prompt, read from the file it names, are lost to one as well
+        (config.HOME / "rules.md").write_text("é" * 25000 + "\n")
+        for _ in range(2):
+            self.assertIn("run its last line", self.prompt())
+            orch.rulebook_ack(SEAT, config.session_records()[SEAT]["rulebook_told"]["code"])
+            self.assertEqual(self.prompt(), "")
+            compact()
 
     def test_a_rulebook_handed_stays_held_after_a_rename(self):
         self.handed(BEFORE)
