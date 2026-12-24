@@ -2129,6 +2129,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
             _seed_landing_wait(run_dir, me_since)
         # What it ranks by (`_gate_waiter_before`): its own, or a round check's of no run.
         rank = own = self_id, me_since, is_landing, line
+        hold = None
 
         def stand():
             """Whether what a line's check ranks by changed: it is its own only while its line
@@ -2137,11 +2138,14 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
             if not line or (rank is own) == _still_landing(context):
                 return False
             rank = (None, time.time(), False, False) if rank is own else own
+            if hold is not None:
+                hold.landing_since = landing_since if rank[3] else None
             return True
 
         def filed(holds):
             run_id, since, landing, its_line = rank
             return landing_wait(landing, since, run_id, its_line, holds)
+        stand()
         waiting.enter_context(filed(False))
         # Only turns granted stay open between looks, one handle each: probes left open filled
         # the table the next look read the minimum in.
@@ -2322,26 +2326,34 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
     if not pieces:
         return _GateHold(files, slot, context, stamp=True)
 
-    def beyond(freed):
-        """Of `freed`, turns past this check's first, those it ranks first for as it holds one."""
-        if freed and _gate_waiter_before(repo, *rank, True):
-            return give_back(freed)
-        return freed
-
-    def more(mine, idle, cost):
-        # A check admitted as its own stays so; one admitted as nobody's asks whether it is again.
-        if rank is not own and stand():
-            hold.landing_since = landing_since
+    def refresh():
+        if not stand():
+            return
+        if hold is not None:
             with hold.lock:     # its next look queues it as what it is now
                 hold.queue.close()
                 hold.shown = False
+                waiting.close()
+
+    def beyond(freed):
+        """Of `freed`, turns past this check's first, those it ranks first for as it holds one."""
+        if freed:
+            refresh()
+            if _gate_waiter_before(repo, *rank, True):
+                return give_back(freed)
+        return freed
+
+    def more(mine, idle, cost):
+        refresh()
         freed, limit, _ = admit(mine, idle, cost)
         return beyond(freed), limit
 
     @contextmanager
     def queued():
+        stand()
         counted, (_, since, landing, _) = (time.time(), time.monotonic()), rank
-        with filed(True):
+        with waiting:
+            waiting.enter_context(filed(True))
             if run_dir:
                 mark_gate_wait(run_dir, repo, since)
             try:
@@ -2351,7 +2363,8 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                     mark_gate_wait(run_dir, None)
                 if run_dir or landing:
                     count_wait(self_id, "suite" if run_dir else "lander", counted)
-    hold = _GateHold(files, slot[:1] + beyond(slot[1:]), context, limit, more, queued, cost,
+    extra = beyond(slot[1:])
+    hold = _GateHold(files, slot[:1] + extra, context, limit, more, queued, cost,
                      landing_since=landing_since if rank[3] else None, stamp=True,
                      give_back=give_back)
     slot_lock = hold.lock
