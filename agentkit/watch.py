@@ -2607,6 +2607,9 @@ def screen_rule(harness, pane):
     # A draft never sits there: its first row is prompt-marked and the rest are indented farther,
     # under that mark, or inside a box's edge, and its box closes on a bare rule, the session's
     # name on its top one, so what is typed stays a draft.
+    # The composer's rules read this same row, so a dialog whose hint no rule names is never the
+    # composer, and what the hooks said of it stands: 2.1.358 ends a question taking several
+    # answers on `space to toggle`, and each read as answered (24 Dec 2026).
     newest = lines[-1]
     if chrome["ruled"] and len(lines) > 1 and drawn_rule(newest):
         above = strip_sgr(raw_lines[-2]).rstrip()
@@ -2656,7 +2659,7 @@ def screen_rule(harness, pane):
                 raws = rows[top:]
                 region = [strip_sgr(row).strip() for row in raws]
                 at, end = ruled_composer(chrome, raws)
-                if at is not None and not chrome_line(chrome, region[-1]):
+                if at is not None and not chrome_line(chrome, newest):
                     at = None
                 elif at is None and re.match(prompt, region[-1]):
                     at, end = len(region) - 1, len(region)
@@ -2718,7 +2721,7 @@ def screen_rule(harness, pane):
                 or (not rule["whole"] and rule["raw_rows"]
                     and not rule["raw_rows"].search("\n".join(raws)))
                 or (rule["newest"] and not rule["newest"].search(newest))
-                or (rule["chrome"] and not chrome_line(chrome, lines[-1]))):
+                or (rule["chrome"] and not chrome_line(chrome, newest))):
             continue
         marks = rule["all"] + rule["any"]
         # what a `whole` rule read above the tail nothing else names: the first row it matched
