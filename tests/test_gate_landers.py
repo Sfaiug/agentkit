@@ -331,6 +331,64 @@ class GateLanders(unittest.TestCase):
         checker.join(20)
         self.assertEqual(done, [True])
 
+    def test_an_abandoned_line_check_holding_a_turn_ranks_as_a_round_check_for_more(self):
+        turn = ".merge-acme.lock"
+        member = self.record("docs-change", ACME)
+        with run_record.record(member) as current:
+            current.update(state="waiting", pid=None, waiting_on={"line": turn, "joined": 1})
+        context = {"repo": ACME, "run_id": "docs-change", "landing": True, "since": 1,
+                   "line": turn}
+        limit = [1]
+        with patch.object(gate, "derived_heavy_limit", side_effect=lambda *a, **k: limit[0]), \
+                patch.object(gate, "suite_cost", return_value=("k", 1, 100)):
+            hold = gate._acquire_gate_turn(None, self.root / "l.log", None,
+                                           "AK_SHARD=$AK_SHARD true", context=context)
+            self.addCleanup(hold.release)
+            self.assertEqual(hold.landing_since, 1)
+            # Holding a turn while a second piece waits, then all members leave the line:
+            first, more = hold.take(lambda: False), []
+            taker = threading.Thread(target=lambda: more.append(hold.take(lambda: False)),
+                                     daemon=True)
+            taker.start()
+            self.until(self.line_waits, "the held check to queue for more turns")
+            with run_record.record(member) as current:
+                current["state"] = "stopped"
+            self.until(lambda: not self.line_waits(), "it to drop its landing wait")
+            self.assertIsNone(hold.landing_since)
+            waiter = self.waiter("round-waiter", ACME, 2)
+            limit[0] = 2
+            # Waiter ranks ahead of the abandoned check, so the waiting piece takes no second turn.
+            hold.give(first)
+            taker.join(20)
+            self.assertEqual(more, [first])
+            self.assertEqual(len(hold.slots), 1)
+            hold.give(first)
+            # Re-entering queued directly after abandonment files no landing wait either.
+            with hold.queued():
+                self.assertFalse(self.line_waits())
+                self.assertEqual(hold.more(hold.slots, 0, hold.cost)[0], [])
+            # Without any waiter before it, it still takes a freed turn even if abandoned mid-wait.
+            with run_record.record(waiter) as current:
+                current.pop("gate_turn", None)
+            second = self.record("second-change", ACME)
+            with run_record.record(second) as current:
+                current.update(state="waiting", pid=None, waiting_on={"line": turn, "joined": 2})
+            with hold.queued():
+                self.assertTrue(self.line_waits())
+                self.assertEqual(hold.landing_since, 1)
+                with run_record.record(second) as current:
+                    current["state"] = "stopped"
+                freed = hold.more(hold.slots, 0, hold.cost)[0]
+                self.assertFalse(self.line_waits())
+                self.assertIsNone(hold.landing_since)
+                self.assertEqual(len(freed), 1)
+                hold.give_back(freed)
+            # A line check whose members already left before admission yields on entry too.
+            self.waiter("early-round", ACME, 2)
+            self.assertIsNone(gate._acquire_gate_turn(None, self.root / "entry.log", None,
+                                                      "AK_SHARD=$AK_SHARD true",
+                                                      context=context, wait=False))
+
     def test_earlier_first_landing_wait_wins_between_landers_across_retries(self):
         # the old lander is on its second wait: waiting since 3000, but its first
         # landing wait began at 1000, ahead of the new lander's 2000
