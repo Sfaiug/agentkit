@@ -160,6 +160,18 @@ class GentleProbe(unittest.TestCase):
                           for name, each in usage.collect(config.load()).items()},
                          {"alpha": [40], "beta": [60]})
 
+    def test_a_refusal_parked_beside_an_incomplete_model_entry_stops_no_reading(self):
+        usage.collect(self.cfg)
+        usage.mark_exhausted(self.cfg, "alpha", until=NOW + 3600, model="one")
+        (config.HOME / config.CONFIG_NAME).write_text(CONFIG.replace('effort = "high"\n', "", 1))
+        self.now[0] += usage.PROBE_EVERY
+        for refresh in (False, True):
+            with self.subTest(refresh=refresh):
+                read = usage.collect(config.load(), refresh=refresh)
+                self.assertEqual([meter["used"] for meter in read["beta"]["meters"]], [60])
+                self.assertEqual([read[name]["exhausted"] for name in ("alpha", "beta")],
+                                 [True, False])
+
     def test_each_provider_is_timed_when_it_is_asked_not_when_the_collection_began(self):
         # alpha's adapter takes 25 seconds, so beta is asked at NOW + 25 and not at NOW: a
         # minute after NOW, alpha is due again and beta has 25 seconds to go.
