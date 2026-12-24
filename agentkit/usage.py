@@ -210,7 +210,7 @@ def _probe(cfg, provider, now, account=None):
         # the plan the frame it read names, null included; an answer that read no frame has no
         # key, and keeps the reading's (`_kept`)
         out["plan"] = _text(data["plan"])
-    if via and harness_plugin(harness).mode(config.model(cfg, via)) == "payg":
+    if via and harness_plugin(harness).mode(cfg["models"][via]) == "payg":
         out["expired"] = False      # paid by the token, it needs no plan, whatever this ask read
     elif "expired" in data:
         out["expired"] = data["expired"] is True
