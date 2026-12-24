@@ -1914,7 +1914,7 @@ def _parks(cfg, name, prov, mark):
     The mark names meters (`_names`), not the model refused, so it reads whatever config.toml
     says whose each meter is by now.  One naming none -- made without a model, or before marks
     named any -- or a meter this reading no longer holds parks every model: whose it was, nobody
-    knows.
+    knows.  A model whose entry is incomplete runs no turn, so any mark parks it.
     """
     recorded = mark.get("exhausted_meters")
     meters = [m for m in prov.get("meters") or [] if isinstance(m, dict)]
@@ -1924,7 +1924,10 @@ def _parks(cfg, name, prov, mark):
 
     if not isinstance(recorded, list) or not named(meters):
         return True
-    provider = config.model(cfg, name)["provider"]
+    try:
+        provider = config.model(cfg, name)["provider"]
+    except config.Error:
+        return True
     return named(_gating_meters(cfg, name, {provider: {"meters": meters}})[0])
 
 
