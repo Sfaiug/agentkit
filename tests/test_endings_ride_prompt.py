@@ -94,6 +94,29 @@ class EndingsRidePrompt(Sandbox):
         self.assertTrue(all(jobs.read_job(config.JOBS / name)["handback_pending"]
                             for name in ("queued", "other")))
 
+    def test_a_pile_too_long_for_one_prompt_rides_with_several_each_line_whole(self):
+        config.plan_path(SEAT).write_text("- [ ] the parser is live\n")
+        question = "Which schema should the parser read? " * 60 + "The old one?"
+        config.notify_path(SEAT).write_text(json.dumps(
+            {"kind": "needs", "text": question, "time": 9000}))
+        for number in range(40):
+            (config.JOBS / f"job-{number}").mkdir(parents=True)
+            jobs.save_job(config.JOBS / f"job-{number}", {
+                "job_id": f"job-{number}", "seat": SEAT, "finished_at": 9000, "opts": {},
+                "tasks": [], "handback_pending": f"job job-{number}:" + " its check fails." * 20})
+            self.waiting(f"run-{number}")
+            self.live(f"live-{number}")
+        contexts = [self.hook() for _ in range(4)]
+        self.assertTrue(all(question in said and len(said) <= 10000 for said in contexts))
+        for line in ("job job-{}: ", "run run-{} FAIL (", "run live-{} is live: "):
+            self.assertEqual(["".join(contexts).count(line.format(number))
+                              for number in range(40)], [1] * 40)
+
+    def test_rules_ak_cannot_read_take_no_ending_with_them(self):
+        self.waiting("fix-parser")
+        (config.HOME / "rules.md").mkdir()
+        self.assertIn("run fix-parser FAIL (", self.hook())
+
     def test_waiting_live_notices_ride_once_and_a_tick_with_an_old_snapshot_types_none(self):
         config.plan_path(SEAT).write_text("- [ ] the parser is live\n")
         first = self.live("run-live")

@@ -3728,15 +3728,20 @@ def prompt_news(session, conversation, said=None, records=None):
     from . import handback, macbridge, notify
     name = config.resolve_session(session)
     record = config.session_records().get(name)
-    besides = ((handback.riding(name, records), notify.answer_context(name, said),
-                macbridge.pasted_context(said))
-               if said is not None and takes_prompt_context(record, conversation) else ())
+    besides = []
 
     def context(news):
         return "\n\n".join(filter(None, (news, *besides)))
 
+    if said is not None and takes_prompt_context(record, conversation):
+        besides += notify.answer_context(name, said), macbridge.pasted_context(said)
+        # told for good, so after those, and only as many as fit beside them
+        besides.insert(0, handback.riding(
+            name, records, lambda told: seat_plugin(record).context_fits(context(told))))
     # the rulebook last: held from its hand-over on, so nothing may fail after it
-    return context(rulebook_news(session, conversation, context))
+    with suppress(Exception):       # rules ak cannot read: the rest is said all the same
+        return context(rulebook_news(session, conversation, context))
+    return context("")
 
 
 def rulebook_compacted(session, conversation):
