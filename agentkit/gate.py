@@ -1186,9 +1186,10 @@ def mark_gate_wait(run_dir, of, since=None):
                             first = since
                             _seed_landing_wait(run_dir, since)
                         state["gate_turn"] = {"pid": os.getpid(), "of": str(of),
-                                              "since": since, "landing": True}
+                                              "since": since, "by_seat": True, "landing": True}
                         return first
-                    state["gate_turn"] = {"pid": os.getpid(), "of": str(of), "since": since}
+                    state["gate_turn"] = {"pid": os.getpid(), "of": str(of), "since": since,
+                                          "by_seat": True}
                 else:
                     state.pop("gate_turn", None)
                     since = None
@@ -1220,7 +1221,7 @@ def landing_wait(landing, since=None, run_id=None, line=False, holds=None):
         # Locked before it takes its name: a file under that name is never an unheld live one.
         fcntl.flock(fh, fcntl.LOCK_EX)
         fh.write(json.dumps({"since": since, "run_id": run_id or "", "line": line,
-                             "holds": holds}))
+                             "holds": holds, "by_seat": True}))
         fh.flush()
         draft.rename(path)
         try:
@@ -1243,9 +1244,10 @@ def _still_landing(context):
 
 
 def _landing_waiters():
-    """The live landing waits as (not a line's check, whether it holds a turn, since, run id); a
-    dead waiter's file goes, unreadable is none, one from before line checks were marked is a
-    run's own, and one from before 12 Nov 2026 holds None (`landing_wait`)."""
+    """The live landing waits as (not a line's check, whether it holds a turn, since, run id,
+    whether its waiter ranks by seats too); a dead waiter's file goes, unreadable is none, one
+    from before line checks were marked is a run's own, and one from before 12 Nov 2026 holds
+    None (`landing_wait`)."""
     found = []
     for path in config.RUNS.glob(".landing-wait-*"):
         try:
@@ -1254,8 +1256,8 @@ def _landing_waiters():
                     fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 except BlockingIOError:
                     wait = json.loads(fh.read())
-                    found.append((not wait.get("line"), wait.get("holds"),
-                                  float(wait["since"]), str(wait["run_id"])))
+                    found.append((not wait.get("line"), wait.get("holds"), float(wait["since"]),
+                                  str(wait["run_id"]), wait.get("by_seat") is True))
                     continue
                 path.unlink(missing_ok=True)     # its holder is gone
         except (OSError, ValueError, TypeError, KeyError):
@@ -1272,15 +1274,26 @@ def gate_turn_note(state):
     return "waiting for a heavy suite turn"
 
 
+def _first_waits(run_id, line):
+    """Whether a seat marked first waits for the check of the run `run_id`: that run's own, when
+    launched from one, or a line's (`line`), when a change from one waits in that line."""
+    state = run_id and run_record.read_state(config.RUNS / run_id) or {}
+    if not line:
+        return transitions.launched_first(state)
+    turn = (state.get("waiting_on") or {}).get("line")
+    return bool(turn) and landing.first_waits(config.RUNS / turn)
+
+
 def _gate_waiter_before(repo, exclude, since, is_landing=False, line=False, holds=None):
     """Whether a live heavy-suite waiter ranks before this gate; `repo` is ignored.
 
     Turns were per repository and only a waiter of the same main checkout counted.
     They are host-wide now, so every live waiter counts whichever repository it
-    checks.  Rank is a line's own check (`line`), then a run's own landing check (a fork's,
-    which no line checks), then any round check; within each the longest wait, then the run id,
-    but between two waits that do not say whether their checks hold a turn (`holds`), those
-    holding none go first and never hold each other back.
+    checks.  A check a seat marked first waits for (`_first_waits`) goes before every other, and
+    among either kind rank is a line's own check (`line`), then a run's own landing check (a
+    fork's, which no line checks), then any round check; within each the longest wait, then the
+    run id, but between two waits that do not say whether their checks hold a turn (`holds`),
+    those holding none go first and never hold each other back.
     `--first` plays no part, or loop repairs starve every other suite under load.  A landing
     wait -- a run's, or the line checker's that marks no record -- ranks by its own file
     (`landing_wait`), whose start is the one its waiter ranks itself by: a lander's counts
@@ -1294,16 +1307,23 @@ def _gate_waiter_before(repo, exclude, since, is_landing=False, line=False, hold
     # Owner, 29 Oct 2026: a line's own check goes first.  The line is where a repository's
     # changes land one at a time, so its wait delays every change behind it, while a run's
     # check before it joins the line only spares the line a red.
-    me = (not is_landing, not line, holds, since, exclude or "")
+    # Owner, 21 Dec 2026: "always the first session gets  all hardware requirements it needs, if
+    # some is left then the seconds gets some".  So the mark ranks outside that order.  It is read
+    # at each look, by both sides alike, and only for a wait that says its waiter does the same
+    # (`by_seat`): one on code from before would give way to a line's check that gave way to it.
+    marked = any(map(config.seat_first, config.session_records().values()))
+    me = (not (marked and _first_waits(exclude, line)),
+          not is_landing, not line, holds, since, exclude or "")
     filed = _landing_waiters()
-    waits = [(False, *wait) for wait in filed if wait[3] != exclude]
-    # Reading every run on the machine takes seconds cold.  A record ranks (not landing, True) and
-    # cuts only waits of those two fields, so it decides nothing for a line's check, nor for a
-    # waiter a file ranks behind by its first two.
-    if any(wait[:2] < me[:2] for wait in waits):
+    waits = [(not (marked and by_seat and _first_waits(run_id, not own)), False, own, *wait, run_id)
+             for own, *wait, run_id, by_seat in filed if run_id != exclude]
+    # Reading every run on the machine takes seconds cold.  A record ranks (its seat, not landing,
+    # True) and cuts only waits of those three fields, so with no seat marked it decides nothing
+    # for a line's check, and never for a waiter a file ranks behind by its first three.
+    if any(wait[:3] < me[:3] for wait in waits):
         return True
-    filed = {run_id for *_, run_id in filed}
-    for directory, other in run_record.unended() if me[:2] >= (False, True) else ():
+    filed = {run_id for *_, run_id, _ in filed}
+    for directory, other in run_record.unended() if marked or me[1:3] >= (False, True) else ():
         if directory.name == exclude or other.get("state") != "running":
             continue
         turn = other.get("gate_turn")
@@ -1319,7 +1339,8 @@ def _gate_waiter_before(repo, exclude, since, is_landing=False, line=False, hold
             waited = turn.get("since") if landing else 0
             if not isinstance(waited, (int, float)) or isinstance(waited, bool):
                 waited = 0
-        waits.append((not landing, True, None, waited, directory.name))
+        waits.append((not (marked and turn.get("by_seat") and transitions.launched_first(other)),
+                      not landing, True, None, waited, directory.name))
     # 10 Nov 2026: a small line's check, its red target's repair, whose suite runs in a minute,
     # held no turn for two hours behind two older lines' checks waiting for first turns that fit
     # neither, then for more turns for their pieces.  So in a rank, one holding none goes before
@@ -1332,8 +1353,8 @@ def _gate_waiter_before(repo, exclude, since, is_landing=False, line=False, hold
     # to a younger one holding none, that one to the older wait on older code between them, and
     # that one to the first, and nobody took the free turn.
     def place(wait):
-        rank, holds, start = wait[:2], wait[2], wait[3:]
-        cuts = sum(other[:2] == rank and other[2] is None and other[3:] < start
+        rank, holds, start = wait[:3], wait[3], wait[4:]
+        cuts = sum(other[:3] == rank and other[3] is None and other[4:] < start
                    for other in (me, *waits))
         return (*rank, cuts, 0) if holds is False else (*rank, cuts, 1 if holds else 2, *start)
     return any(place(wait) < place(me) for wait in waits)
@@ -2237,8 +2258,8 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                         turnless = True
                         break
                     if is_landing and not _still_landing(context):
-                        # Its members left the line: this check waits as a round check now.
-                        is_landing, line, waited_since = False, False, time.time()
+                        # Its members left the line: this check waits as a round check of no run.
+                        is_landing, line, self_id, waited_since = False, False, None, time.time()
                         waiting.close()
                     # a checker's wait is its member's, kept beside that member's line time
                     if run_dir or is_landing:

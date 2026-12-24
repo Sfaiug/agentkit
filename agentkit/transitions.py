@@ -909,6 +909,15 @@ def launched_session(state, resolved=None):
     return resolved[name]
 
 
+def launched_first(state):
+    """Whether the seat this run was launched from is marked first (`config.seat_first`): name and
+    mark in one walk, so a rename meanwhile cannot split the two, and not where neither reads."""
+    try:
+        return config.seat_first(config.followed_session(launched_name(state))[1])
+    except config.Error:
+        return False
+
+
 def launched_at(state):
     """When this run was launched, its earliest recorded `queued_at` or `started_at`, or None:
     the loop restamps a queued run's `started_at` as it starts, and a recovery its `queued_at`,

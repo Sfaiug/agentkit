@@ -229,11 +229,17 @@ def _class(state):
     owner, 21 Dec 2026: "always the first session gets  all hardware requirements it needs"."""
     if state.get("repair") or update.first_place(state):
         return 0
-    try:    # name and mark in one walk, so a rename meanwhile cannot split the two
-        _, seat = config.followed_session(transitions.launched_name(state))
-    except config.Error:
-        return 2
-    return 1 if config.seat_first(seat) and state.get("landing_reds", 0) < 2 else 2
+    return 1 if _first(state) else 2
+
+
+def _first(state):
+    return state.get("landing_reds", 0) < 2 and transitions.launched_first(state)
+
+
+def first_waits(turn):
+    """Whether a change launched under a name marked first waits in the line `turn` for a check,
+    each member waiting for the one under way, whichever changes that holds."""
+    return any(_first(state) for _, state in line(turn) if not green_delivery(state["waiting_on"]))
 
 
 def line(turn):
