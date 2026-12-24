@@ -6377,6 +6377,18 @@ def _mark(session, text):
             **({"pid": session["pid"]} if "pid" in session else {})}
 
 
+def typed_line(session, typed):
+    """The line keyboard mark `typed` still holds in that seat's live pane and process (`_mark`),
+    or None once the seat or pane process has moved on."""
+    if not (isinstance(typed, dict) and isinstance(typed.get("line"), str) and typed["line"]):
+        return None
+    text = typed["line"]
+    if typed.get("pane"):
+        there = pinned(dict(session, pane=typed["pane"]))
+        return text if typed == dict(_mark(there, text), pane=typed["pane"]) else None
+    return text if typed == _mark(pinned(session), text) else None
+
+
 def _respawned(session, stale):
     """`stale`, or that pinned seat's pane (`pinned`) not running the process it was pinned
     with, by tmux's word, asked under the send lock: a launch holding the lock may respawn the

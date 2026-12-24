@@ -567,20 +567,26 @@ class HandBack(Sandbox):
         self.assertNotIn("handback_pending", saved)
         self.assertNotIn("handback_typed", saved)
 
-        # A seat reopened fresh since a failed Enter gets the fresh note on the new seat.
-        reopen = self.ended("run-reopen", owner=SEAT, state="fail", verdict="FAIL")
-        watch.seat_write(SEAT, wait=None)
-        seat = self.claude()
-        seat.fails = True
-        run.announce(record.read_state(reopen), reopen, self.logs.append)
-        self.assertFalse(seat.composer.endswith(watch.FRESH_NOTE))
-        self.rows = [{**self.live(), "created": 2}]
-        seat = self.claude()
-        watch.seat_write(SEAT, wait={"kind": "run", "on": "run-reopen", "run": "run-reopen",
-                                     "at": 9000, "over": "run run-reopen ended FAIL" + watch.FRESH_NOTE})
-        run.announce(record.read_state(reopen), reopen, self.logs.append)
-        self.assertEqual(len(seat.read), 1)
-        self.assertTrue(seat.read[0].endswith(watch.FRESH_NOTE), seat.read[0])
+        # A seat reopened fresh since a failed Enter — in a new session or a respawned pane —
+        # gets the fresh note on the new process.
+        for label, next_row in (("new-seat", {**self.live(), "created": 2}),
+                                ("respawned-pane", {**self.live(), "pid": 22})):
+            with self.subTest(label):
+                reopen = self.ended(f"run-{label}", owner=SEAT, state="fail", verdict="FAIL")
+                watch.seat_write(SEAT, wait=None)
+                self.rows = [{**self.live(), "pid": 11}]
+                seat = self.claude()
+                seat.fails = True
+                run.announce(record.read_state(reopen), reopen, self.logs.append)
+                self.assertFalse(seat.composer.endswith(watch.FRESH_NOTE))
+                self.rows = [next_row]
+                seat = self.claude()
+                watch.seat_write(SEAT, wait={
+                    "kind": "run", "on": reopen.name, "run": reopen.name,
+                    "at": 9000, "over": f"run {reopen.name} ended FAIL" + watch.FRESH_NOTE})
+                run.announce(record.read_state(reopen), reopen, self.logs.append)
+                self.assertEqual(len(seat.read), 1, seat.read)
+                self.assertTrue(seat.read[0].endswith(watch.FRESH_NOTE), seat.read[0])
 
     def test_a_jobs_line_whose_enter_failed_is_never_typed_again(self):
         job_dir = config.JOBS / "job-enter"

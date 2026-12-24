@@ -1835,12 +1835,10 @@ def hand_back(state, run_dir, log, cfg=None, busy=None, records=None):
             return True
         seat = orch.find(session) or {"name": session}
         live = carries_live(said, records)
-        # A line already typed into this seat stays as typed, whatever its wait changes to.
-        line = (typed["line"]
-                if isinstance(typed, dict) and typed.get("line")
-                and typed.get("seat") == seat.get("created")
-                else _with_fresh(handback_line(state, run_dir, cfg, live=live),
-                                 session, said, run_dir))
+        # A line already typed into this pane stays as typed, whatever its wait changes to.
+        line = (watch.typed_line(seat, typed)
+                or _with_fresh(handback_line(state, run_dir, cfg, live=live),
+                               session, said, run_dir))
         busy = {} if busy is None else busy
         read = session not in busy or typed
         if read and watch.type_at_prompt(seat, line, log, cfg=cfg, typed=typed,
