@@ -42,6 +42,15 @@ class FirstSeats(AdmissionFixture, unittest.TestCase):
                 self.assertFalse(self.claim("later"))
                 self.assertEqual(self.state("later")["slot_wait_kind"], kind)
 
+    def test_runs_standing_still_for_the_cpu_hold_the_others_alone(self):
+        starved = {**READINGS, "building_cpu_used": 5, "building_cpu_waited": 20}
+        with patch.object(host, "host_readings", return_value=starved):
+            self.queued("earlier", 1, "fix-api")
+            self.assertFalse(self.claim("earlier"))
+            self.assertEqual(self.state("earlier")["slot_wait_kind"], "cpu")
+            self.queued("later", 2, "acme")
+            self.assertTrue(self.claim("later"))
+
     def test_clearing_reorders_already_waiting_runs(self):
         self.pair()
         self.assertFalse(self.claim("earlier"))

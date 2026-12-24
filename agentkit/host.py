@@ -1220,9 +1220,10 @@ def _cpu_weight(cgroup, weights=None, *, root=None):
 
 
 def _building(runs, observed=None):
-    """The runs slice's scopes but a line's check: that outweighs every run for the CPU
-    (`land.start_line`, `deliver.landing_weight`), so it never stands waiting behind them.
-    None where the slice or a scope's weight cannot be read, as that scope may be the check."""
+    """The runs slice's scopes but those at the top weight, a line's check (`land.start_line`,
+    `deliver.landing_weight`) and what a seat marked first runs (`run.weigh`): these outweigh every
+    other for the CPU, so they never stand waiting behind them.
+    None where the slice or a scope's weight cannot be read, as that scope may be at the top."""
     try:
         weights = {scope: _cpu_weight(scope, observed) for scope in runs.iterdir() if scope.is_dir()}
     except OSError:

@@ -4,12 +4,13 @@ import unittest
 from unittest.mock import patch
 
 import test_menu_keys as pty
-from test_menu_lit_row_options import LitRow
+from test_menu_lit_row_options import LitRow, THERE
 from test_pages_turn import RIGHT
 
 CHILD = pty.CHILD.replace("cfg = config.load()\n", """cfg = config.load()
-from agentkit import watch
+from agentkit import front, watch
 watch.start_tick = lambda: print("<tick>", flush=True)
+front.once = lambda: print("<weighed>", flush=True)
 """)
 
 # Each seat's word is what its last look recorded, and a pass over every seat is going for long.
@@ -41,6 +42,17 @@ class PauseOption(LitRow):
         self.assertNotIn("seat_paused", self.record("seat-02"))
         self.menu.saw("<tick>")
         self.assertNotIn("<opened", self.menu.text())
+
+    def test_a_press_of_first_has_what_runs_weighed_on_and_off(self):
+        with patch.object(pty, "CHILD", CHILD):
+            self.open()
+        self.menu.send(pty.DOWN + RIGHT * THERE)
+        for option in "■ first", "□ first":
+            page = len(self.menu.text())
+            self.menu.send(b" ")
+            self.lit("seat-02", option, "␣ mark", after=page)
+            self.menu.saw("<weighed>", after=page)
+        self.assertNotIn("<tick>", self.menu.text())
 
     def test_the_row_says_its_new_word_while_a_pass_over_every_seat_is_going(self):
         with patch.object(pty, "CHILD", LOOKS):

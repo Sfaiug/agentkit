@@ -1506,7 +1506,7 @@ def landing_weight(lp):
     try:
         yield
     finally:
-        if unit and not lp.state.get("merged"):
+        if unit and not lp.state.get("merged") and not transitions.launched_first(lp.state):
             run.yield_cpu(unit, lp.log)
 
 

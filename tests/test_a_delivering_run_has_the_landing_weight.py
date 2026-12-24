@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from test_lander import LanderFixture, land, record, run
 from fixtures.akbin import LOG
-from agentkit import deliver as delivery
+from agentkit import config, deliver as delivery
 
 UNIT = "agentkit-run-fix-api"
 SERVICE = f"user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service"
@@ -92,6 +92,16 @@ class DeliveringRunHasTheLandingWeight(LanderFixture, unittest.TestCase):
         self.assertFalse(self.deliver(member))
         self.assertEqual(record.read_state(member)["state"], "waiting")
         self.assertEqual(self.asked(), [weight(10000), weight("idle")])
+
+    def test_a_first_seats_member_keeps_it_as_it_rejoins(self):
+        config.save_session(config.load(), "acme", "opus", ["opus"])
+        config.set_seat_first("acme", True)
+        member = self.green()
+        with record.record(member) as state:
+            state["launched_session"] = "acme"
+        self.advance(**{"moved.txt": "moved\n"})
+        self.assertFalse(self.deliver(member))
+        self.assertEqual(self.asked(), [weight(10000)])
 
     def test_a_member_in_no_unit_of_its_own_asks_nothing(self):
         member = self.green(scope="none")

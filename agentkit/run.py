@@ -1158,6 +1158,18 @@ def yield_cpu(unit, log):
         set_property(unit, "CPUWeight", RUN_CPU_WEIGHT, log)
 
 
+def weighs_first(state):
+    """Whether a run has a line check's weight: a green delivery, or one of a seat marked first."""
+    return landing.green_delivery(state.get("waiting_on") or {}) or transitions.launched_first(state)
+
+
+def weigh(unit, state, log):
+    if weighs_first(state):
+        set_property(unit, "CPUWeight", host.CPU_WEIGHT_MAX, log)
+    else:
+        yield_cpu(unit, log)
+
+
 def run_scope_limits(ceiling_mb=None, *, cap_mb=None, cpu_weight=RUN_CPU_WEIGHT):
     """(cap in MiB, systemd properties) for one run scope.
 
@@ -2786,12 +2798,9 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None, *, validate=None):
         except run_record.StopRequested:
             return 1  # so did a successor, before this attempt touched its unit
         if unit := own_unit(existing or {}):
-            if landing.green_delivery((existing or {}).get("waiting_on") or {}):
-                # a delivery from its first step (`deliver.landing_weight`): idle, one took 128 s
-                # from its wake to its merge beside a line's check, 38 s beside none (14 Nov 2026)
-                set_property(unit, "CPUWeight", host.CPU_WEIGHT_MAX, log)
-            else:
-                yield_cpu(unit, log)
+            # a delivery from its first step (`deliver.landing_weight`): idle, one took 128 s
+            # from its wake to its merge beside a line's check, 38 s beside none (14 Nov 2026)
+            weigh(unit, existing, log)
     already_checked = (
         bool(existing and existing.get("state") == "running"
              and existing.get("pid") == os.getpid())
