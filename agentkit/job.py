@@ -712,10 +712,10 @@ def pending_handbacks(planning=False):
     return pending
 
 
-def riding(session):
+def riding(session, room):
     """(when it ended, its line) of each job a prompt starting a turn in `session` tells it of, as
     `handback.riding` does a run: left to a quiet prompt they pile up, a turn each.  Not one
-    already in the composer or queued, nor one being handed back now."""
+    already in the composer or queued, being handed back now or with no `room` in that prompt."""
     told = []
     for name in pending_handbacks().get(session, ()):
         job_dir = config.JOBS / name
@@ -726,8 +726,8 @@ def riding(session):
             line, ended = job.get("handback_pending"), job.get("finished_at")
             if line and not job.get("handback_typed") and not waits_live(job):
                 line = seat_line(job_dir, line + watch.started_fresh(session, name))
-                if mark_job_delivery(job_dir, job, **LINE_SAID,
-                                     card_sent={"kind": "handback", "at": ended}):
+                if room(told, line) and mark_job_delivery(
+                        job_dir, job, **LINE_SAID, card_sent={"kind": "handback", "at": ended}):
                     told.append((ended or 0, line))
     return told
 

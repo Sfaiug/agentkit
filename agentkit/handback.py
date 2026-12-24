@@ -1861,7 +1861,7 @@ def hand_back(state, run_dir, log, cfg=None, busy=None, records=None):
     return False
 
 
-def riding(session, records=None):
+def riding(session, records=None, fits=lambda _text: True):
     """The deferred run notices a prompt starting a turn in `session` carries, told as it does,
     found in `records` where the caller has a census (the warm looker's), each read again under
     its lock before it is told.
@@ -1875,10 +1875,16 @@ def riding(session, records=None):
     to this seat goes with it too.  One whose lock is held is being typed this moment,
     perhaps as this very prompt, and one whose line waits in the composer for its Enter is the
     typed path's: both are left to it.  The prompt never waits: a held lock is passed over,
-    and its checkout goes with the sweep, never here.  A job's line goes with them.
+    and its checkout goes with the sweep, never here.  A job's line goes with them.  One the
+    prompt would not carry whole (`fits`) waits for the next: a longer context is cut.
     """
     from . import job as jobs  # here, not at the top: it reaches run
-    lines = jobs.riding(session)
+    head = "Runs you have not been told about yet:\n"
+
+    def room(told, line):
+        return fits(head + "\n".join((*(said for _, said in told), line)))
+
+    lines = jobs.riding(session, room)
     # with no census, each record read in its own try: a malformed run is skipped, not all
     for run_dir, state in (records if records is not None
                            else ((run_dir, None) for run_dir in run_record.run_dirs())):
@@ -1897,6 +1903,8 @@ def riding(session, records=None):
                     live = carries_live(said, records) and ends_wait(said, records)
                     line = _with_fresh(handback_line(said, run_dir, live=live),
                                        session, said, run_dir)
+                    if not room(lines, line):
+                        continue
                     if mark_delivery(run_dir, said, handed_back=time.time(), reported=True,
                                      handback_pending=None, handback_note=None,
                                      handback_wait_reason=None,
@@ -1904,14 +1912,13 @@ def riding(session, records=None):
                         lines.append((said.get("finished_at") or 0, line))
                 if live_owed(said, records) and not said.get("live_typed"):
                     line = live_line(said, run_dir)
-                    if mark_delivery(run_dir, said, live_notified=time.time()):
+                    if room(lines, line) and mark_delivery(run_dir, said, live_notified=time.time()):
                         lines.append((said["live_at"], line))
         except (config.Error, OSError, ValueError, KeyError, TypeError):
             continue        # left waiting: the tick types it at the next quiet prompt
     if not lines:
         return ""
-    return "Runs you have not been told about yet:\n" + "\n".join(
-        line for _, line in sorted(lines, key=lambda told: told[0]))
+    return head + "\n".join(line for _, line in sorted(lines, key=lambda told: told[0]))
 
 
 def announce_safely(state, run_dir, log, cfg=None):
