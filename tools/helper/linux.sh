@@ -21,10 +21,10 @@ linux() {
     while :; do
       ids=$(docker ps -q --filter name=ak-) || return
       if [ -z "$ids" ]; then echo 0; return; fi
-      # A piece can finish between ps and inspect. Try one changed list from scratch.
+      # Pieces can finish between ps and inspect, one after another as a round of probes ends
+      # (land._round): each changed list is counted from scratch, one that fails unchanged is not.
       [ "$ids" != "$previous" ] || return 1
       readings=$(docker inspect --format "{{.HostConfig.$1}}" $ids 2>/dev/null) && break
-      [ -z "$previous" ] || return 1
       previous=$ids
     done
     set -- $ids

@@ -117,21 +117,19 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
         """A piece of another suite runs there, given `cpus` CPUs and `gib` GiB."""
         (self.machine / "docker/containers" / name).write_text(f"{cpus}000000000 {gib << 30}\n")
 
-    def test_an_ending_piece_gives_the_probe_one_fresh_count(self):
+    def test_pieces_ending_one_after_another_leave_the_probe_the_rest(self):
         state = self.machine / "docker"
         self.running("kept", 5, 3)
         for field in ("NanoCpus", "Memory"):
             with self.subTest(field=field):
                 (state / "ending").write_text(field)
-                self.running("old-1", 1, 7)
+                for n in range(3):
+                    self.running(f"old-{n}", 1, 7)
                 reading = self.readings()
                 if field == "NanoCpus":
                     self.assertEqual(float(reading["cpus"]) - float(reading["load"]), 3)
                 else:
                     self.assertEqual(int(reading["room_mb"]), int(65536 * 0.9) - 3072)
-                self.running("old-1", 1, 7)
-                self.running("old-2", 1, 7)
-                self.assertEqual(self.helper("probe").returncode, 253)
 
     def test_a_probe_totals_every_container_or_offers_no_room(self):
         state = self.machine / "docker"

@@ -41,7 +41,7 @@ from pathlib import Path
 state = Path(__file__).resolve().parent.parent / "docker"
 images, containers = state / "images", state / "containers"
 words = sys.argv[1:]
-held = {path.name: path.read_text() for path in containers.glob("*")}    # name: memory
+held = {path.name for path in containers.glob("*")}    # each a file holding its memory
 if words[:2] == ["image", "inspect"]:
     sys.exit(not (images / words[2]).exists())
 elif words[:2] == ["image", "ls"]:
@@ -63,9 +63,9 @@ elif words[0] == "build":    # build -q -t IMAGE [--build-arg K=V ...] -f RECIPE
     (images / flags["-t"]).write_text(json.dumps(args) + "\n")
 elif words[0] == "ps":
     print("".join(f"{name}\n" for name in held), end="")
-elif words[0] == "inspect":    # an unknown container fails it, as docker's does
+elif words[0] == "inspect":    # an unknown or ended container fails it, as docker's does
     for name in words[3:]:
-        print({"{{.HostConfig.Memory}}": held[name].strip(),
+        print({"{{.HostConfig.Memory}}": (containers / name).read_text().strip(),
                "{{.HostConfig.NanoCpus}}": 0,
                "{{.State.Running}}": "true"}[words[2]])
 elif words[0] == "top":    # top NAME PS-OPTIONS: ps's header, then its lines of NAME's processes
@@ -153,7 +153,8 @@ elif words[0] == "run":
         if (inside != "/home/ak" and not inside.startswith("/home/ak/")
                 and inside.split("/")[1] not in ("in", "out", "mirror", "harness")):
             binds += ["--bind", str(vol), inside]
-    (containers / flags["--name"]).write_text(f"{int(flags['--memory'][:-1]) * 1048576}\n")
+    (root / "memory").write_text(f"{int(flags['--memory'][:-1]) * 1048576}\n")
+    (root / "memory").rename(containers / flags["--name"])    # never seen half written
     text = re.sub(
         r"(?<![\w.-])/(in|out|mirror|harness|home/ak|sys/fs/cgroup|proc/sys|proc/vmstat)\b",
         f"{root}/\\1", (root / script[1:]).read_text())
