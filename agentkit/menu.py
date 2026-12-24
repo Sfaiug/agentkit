@@ -2172,14 +2172,16 @@ def v5o_column_widths(infos, term_width):
     least = max([10] + [terminal.cells(_last_text(info, None, narrow=True)) for info in infos])
     free, under = room - fixed, term_width < 60 or room - fixed < least
     # `■ first` ends the names' column (`_head`), which grows for it, on every page as for a longer
-    # name, by cells no row's words beside it take: its progress line alone gives way.
+    # name, by cells no row's words beside it take: its progress line alone gives way.  Where not
+    # every seat put first has that room, each shows its `■` alone, in the row's first cell.
     said = [0 if under else terminal.cells(terminal.ANSI.sub("", _last_text(info, free, True))
                                            .lstrip("━╸─=- ")) for info in infos]
     wants = [terminal.cells(terminal.cut(info["name"], name_w)) + len("  ■ first") - name_w
              for info in infos if info.get("first")]
-    grow = max([0] + [cells for cells in wants
-                      if cells <= (free - max(said) if any(said) else free + 2)])
-    return {"room": room, "narrow": term_width < 60, "num": num_w, "name": name_w + grow,
+    grow = max([0, *wants])
+    first = grow <= max(0, free - max(said) if any(said) else free + 2)
+    grow = grow if first else 0
+    return {"room": room, "narrow": term_width < 60, "num": num_w, "name": name_w + grow, "first": first,
             "names": name_w, "orch": orch_w, "count": count_w, "worker": orch_w, "under": under,
             "sent": max(10, free - grow), "free": free - grow}
 
@@ -2219,9 +2221,12 @@ def _head(info, widths):
     name, mark = terminal.cut(info["name"], widths["names"]) if "born" not in info else "", ""
     # The owner, 21 Dec 2026, of a seat put first: "some kind of visual indication int he menu so
     # the user understands what is priority", that "just subtly idicates" it.
-    if info.get("first") and terminal.cells(name) + len("  ■ first") <= widths["name"]:
-        mark = (terminal.styled("■" if terminal.utf8() else "#", "accent")
-                + terminal.styled(" first", "muted"))
+    if info.get("first"):
+        mark = terminal.styled("■" if terminal.utf8() else "#", "accent")
+        if widths["first"]:
+            mark += terminal.styled(" first", "muted")
+        else:
+            number, mark = mark + number[1:], ""
     rest = [born_name(info["born"], widths["name"]) if "born" in info else
             terminal.pad(name, widths["name"] - terminal.cells(mark)) + mark,
             _styled_cell(orchestrator, widths["orch"], "muted")]
