@@ -82,7 +82,7 @@ class SavingASeatsHeldEffortsWaitsWithTheRule(unittest.TestCase):
 
         self.at(1001.0)
         with self.held(self.state / f".session-{SEAT}.lock", "Escape"):
-            spun, rule = self.judged(f"saving {SEAT}'s efforts", "config · saving")
+            spun, rule = self.judged(f"saving {SEAT}'s efforts", f"{SEAT} · models · saving")
 
             # Esc typed during the wait is let go; the wait stays up and keeps moving
             self.term.keys("Escape")

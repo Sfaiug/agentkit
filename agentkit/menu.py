@@ -4107,9 +4107,6 @@ CONFIG_ORDER = (0, 3, 1, 4, 2, 5)
 APPLY_KEY = "a apply to current sessions"     # new seats' `c` alone: a seat's marks are its own
 CONTINUE_KEY = "w {} continue with"     # `c`'s on a model, not the born row's: `▒`'s legend
 ROLE_MARKS = ("●○■□▒—", "*.x.%-")     # `c`'s (orch.role_texts), then without UTF-8; last is barred
-# Whom `c`'s marks are for, over a seat, when they are no seat's: [defaults], what the next `n`
-# starts from.  A window of its own edits nothing but these, so names no one.
-NEW_SEATS = "new seats"
 SWITCH_ASK = "Move {} to {}?"
 SWITCH_MEANS = "Its conversation goes on."
 MOVE_ASK = "Restart {} on {}?"
@@ -4275,11 +4272,10 @@ def packed(parts, gap, room):
 
 
 @terminal.clicks_its_own
-def your_runs_screen(cfg, session, selected, held, scope=None):
-    """`Your runs` on `c`, `config · your runs`, then ` · <scope>`, whom `c` names its marks
-    for (config_body): the lines
+def your_runs_screen(cfg):
+    """`Your runs` on `c`, `config · your runs`: the lines
     `ak models` prints (own.lines) for the team the page's own marks make, as it opens those
-    `c` draws, `held` over `selected` (held_over), read as `config · limits` reads history
+    `c` draws, read as `config · limits` reads history
     (matrix.counted) without touching the network.
     ↑/↓, k/j and the wheel move the highlight through the models' rows, from the first, and the
     pointer onto a row's mark that a click acts on (not the orchestrator drawn in use,
@@ -4298,7 +4294,7 @@ def your_runs_screen(cfg, session, selected, held, scope=None):
     or use holds it, as the team now's rows are.  Nothing is written: Esc forgets the page's
     marks.  Enter, and a click off a row's mark, do nothing;
     Esc goes back.
-    The warm server's word (_HubWake) draws it again over config.toml and the seat's marks as they
+    The warm server's word (_HubWake) draws it again over config.toml and its marks as they
     then read, the marks pressed kept and the highlight on its model; a run moved, history written
     or config.toml read again counts the history again off the drawing thread, drawn as it lands.
     Its config is held as `c` holds its own (holding), and what was held before is held again
@@ -4316,7 +4312,7 @@ def your_runs_screen(cfg, session, selected, held, scope=None):
             _closed(recount_r, recount_w)
             recount_r = recount_w = None
         with _HubWake() as hub:
-            _your_runs(holding(cfg), session, selected, held, scope, hub, recount_r, recount_w)
+            _your_runs(holding(cfg), hub, recount_r, recount_w)
     finally:
         _closed(recount_r, recount_w)
         _held = outer
@@ -4330,25 +4326,12 @@ def _closed(*ends):
                 os.close(end)
 
 
-def runs_team(cfg, session=None, selected=None, held=None):
-    """The team `your runs` and `config · limits` open on over `cfg`, for whom `c`'s marks are
-    for: seat `session`'s record, `selected` as `c` holds it, else new seats' [defaults], read
-    again as `c` reads them before a draw (marks_read) so one saved since is in, `held` over it
-    (held_over), as matrix.team_now has it; and the marks `your runs` opens with, its models
-    drawn in use: a role with none marked constrains nothing (own.ours), so what is marked on
-    screen always matches what is counted.  None for a seat `c` holds no marks of, its record
-    not read (`selected` None), which has no team.  Called before the history read, so the
-    record is read with `cfg`: one saved during it may name a model `cfg` lacks."""
-    if session and selected is None:
-        return None
-    selected = dict(selected or {})       # `c`'s own left as it holds it
-    marks_read(cfg, session, selected)
-    return team_over(cfg, selected, held)
-
-
-def team_over(cfg, selected, held=None):
-    """runs_team's team and opening marks over the marks `selected`, as already read."""
-    now = matrix.team_now(cfg, held_over(cfg, selected, held or {}))
+def team_over(cfg, selected):
+    """The team of the marks `selected` over `cfg`, as matrix.team_now has it, what `your runs`
+    and `config · limits` open on for new seats' [defaults]; and the marks `your runs` opens
+    with, its models drawn in use: a role with none marked constrains nothing (own.ours), so
+    what is marked on screen always matches what is counted."""
+    now = matrix.team_now(cfg, selected)
     return now, {role: {one: True for one, drawn in team.items() if drawn}
                  for role, team in now.items()}
 
@@ -4368,21 +4351,17 @@ def runs_mark():
     return tuple(map(mark, (config.runs_moved_path(), db, f"{db}-wal")))
 
 
-def _your_runs(cfg, session, selected, held, scope, hub, recount_r, recount_w):
+def _your_runs(cfg, hub, recount_r, recount_w):
     """your_runs_screen's page over `cfg`, read until Esc, woken by `hub` and by a recount
     writing to `recount_w` what `recount_r` reads (None: no recount)."""
     from . import own     # here, not at the top: own imports menu
-    title = " · ".join(filter(None, ("config · your runs", scope)))
+    title = "config · your runs"
     clock = motion.Clock(page=True)
-    # The seat's marks as last read, the one read the team is drawn of: one that will not read
-    # again keeps them (seat_read), and `selected`, c's own, stays as c holds it.
-    local = dict(selected or {})
-    marks_read(cfg, session, local)
     # The page's own marks, never written, so a look at how another model did changes no run.
     # The owner, 8 Dec 2026: "I notice right now when I select models in the "your runs" page
     # then the models in the config page change as well [...] dont let this be the case. The two
     # should not be linked."
-    now, opened = team_over(cfg, local, held)
+    now, opened = team_over(cfg, cfg["defaults"])
     marked = opened
     pressed = {}     # each mark pressed here, (role, model at its effort): whether it is on
     # What a recount's thread hands the page, and the files and config the last count began on:
@@ -4508,10 +4487,9 @@ def _your_runs(cfg, session, selected, held, scope, hub, recount_r, recount_w):
                else moving(clock, wake, timeout=TICK))
         if key is None:
             fresh = hub.drain()
-            if fresh:     # config.toml and the seat's marks as they now read
+            if fresh:     # config.toml as it now reads
                 cfg = _reread(cfg)
-                marks_read(cfg, session, local)
-                now, opened = team_over(cfg, local, held)
+                now, opened = team_over(cfg, cfg["defaults"])
                 marked = opened    # each mark pressed here put back as last pressed, in order
                 for (role, *one), on in pressed.items():
                     # Selecting an orchestrator also clears its other opening marks.
@@ -4578,19 +4556,19 @@ def _review_barred(cfg, name):
 
 def config_columns(cfg, selected, name, pool=False):
     """The cells the keys stop on along `name`'s row of `c`, in CONFIG_ORDER: each role's mark
-    of `selected` and, where it is marked, that role's effort beside it; with no marks, the
-    three efforts.  A role it continues with shows its effort as a marked one does."""
+    of `selected` and, where it is marked, that role's effort beside it.  A role it continues
+    with shows its effort as a marked one does."""
     # 9 Dec 2026: barred reviewers show dim — and are skipped unless already marked in a legacy record.
-    texts = orch.role_texts(selected, name, ROLE_MARKS[0], config.offered(cfg), pool=pool) if selected else "●●●"
-    barred = bool(selected and texts[2] not in "■▒" and _review_barred(cfg, name))
+    texts = orch.role_texts(selected, name, ROLE_MARKS[0], config.offered(cfg), pool=pool)
+    barred = texts[2] not in "■▒" and _review_barred(cfg, name)
     return tuple(number for number in CONFIG_ORDER
-                 if (selected and number < 3 and not (number == 2 and barred))
+                 if number < 3 and not (number == 2 and barred)
                  or number >= 3 and texts[number - 3] in "●■▒")
 
 
-def _effort_room(selected, room=None):
-    # max folded effort past indent, 2-cell head, gap and optional mark
-    return (terminal.layout_width() if room is None else room) - 8 - (3 if selected else 0)
+def _effort_room(room=None):
+    # max folded effort past indent, 2-cell head, gap and mark
+    return (terminal.layout_width() if room is None else room) - 11
 
 
 def _model_folded(places, mine):
@@ -4630,7 +4608,7 @@ def _model_note(selected, name, spent):
     return ""
 
 
-def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=None, scope=None,
+def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=None,
                 rows=CONFIG_ROWS, shows=None, room=None, in_use=None, opened=None, pool=False):
     """The `c` screen's lines, and where its rows sit on them: {line: (row, cells)}.
 
@@ -4640,13 +4618,13 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     (config_columns): a cell for each level it offers, full up to it (effort_row.cell,
     effort_levels), then its word; a model with one effort is its word alone, and several
     efforts the role marks (role_choices.marked) their words, `high + xhigh`.  With no
-    `selected`, only the three efforts.  `moves`, a list, is handed each mark's line, key,
+    `selected` the marks are new seats'.  `moves`, a list, is handed each mark's line, key,
     glyph and how it moves once flipped or refused (motion.toggled), and each effort's line,
     key, word and how its cells move once a step changed it (_effort_moves), for the clock.
     A model `providers` read as spent is dim.  Then `Models`,
     `Subscriptions`, `Discord`, `Done check`, `Machines`, `Limits`, `Continue after safety
     pause`, what it does under it, `Money` and `Your runs`, with their values, as a page's rows
-    (page_body), unless `rows` is empty (a new session's screen).  A row is `("model", name)`
+    (page_body), unless `rows` is empty (a session's screen).  A row is `("model", name)`
     or `("row", one of CONFIG_ROWS)`, so a model that
     happens to be called `Discord` is still a model; `at` is the highlighted one and `column`
     the cell on it the keys act on.  `cells` are a model row's (first, last, column), for a
@@ -4655,22 +4633,21 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     name the bars give way, then the fixed columns, then the label, and where cutting the labels
     to what is left leaves no room, loses a name to `…` alone, or makes distinct names identical,
     each role folds onto a line of its own under the label, its head before it instead of over it.
-    `scope`, whom the marks are for -- NEW_SEATS or a seat's name, None in a window of its own
-    -- is the For line over the headings, and a seat's efforts are its record's
+    A seat's efforts are its record's
     (config.at_efforts).  `in_use` records the running status by model row and line within it,
     so it follows the row even when meters scroll with the page.  `opened`, (model, column),
     has that role's efforts listed under the model (effort_list).
     """
     room, marks = (terminal.layout_width() if room is None else room), ROLE_MARKS[not terminal.utf8()]
     names = config_models(cfg)
+    selected, pool = (selected, pool) if selected else (cfg["defaults"], True)
     if shows is None:
         shows = {name: config_columns(cfg, selected, name, pool=pool) for name in names}
-    chosen = [role_choices.marked(cfg, selected, role) if selected else {}
-              for role in config.ROLE_EFFORTS]
+    chosen = [role_choices.marked(cfg, selected, role) for role in config.ROLE_EFFORTS]
     cfg = config.at_efforts(cfg, selected)
     models = cfg["models"]
     levels = {name: effort_levels(models[name], cfg) for name in names}
-    holds = _effort_room(selected, room)
+    holds = _effort_room(room)
     beside = [(name, number) for name in names for number in shows[name] if number >= 3]
     keys = list(config.ROLE_EFFORTS.values())
     efforts, levelled = {}, {}
@@ -4689,14 +4666,14 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
         wide as the listed models' most cells and widest effort, so no mark or step moves it,
         else as wide as the efforts marked in it now; a shown one its model no longer takes
         widens it either way."""
-        mark = (4 if tall else 3) if selected else 0
+        mark = 4 if tall else 3
         lead = tall + 2 if tall else 0
         wide = {number: max([
             terminal.cells(head) - mark, lead + word if fixed else 0,
             *((lead if levelled[key] else 0) + terminal.cells(efforts[key])
               for key in beside if key[1] == number)])
             for number, head in enumerate(orch.ROLE_HEADS, 3)}
-        return {**{number - 3: mark for number in wide if mark}, **wide}
+        return {**{number - 3: mark for number in wide}, **wide}
     tall = max((len(taken) for taken in levels.values() if len(taken) > 1), default=0)
     # names win over places: the bars and fixed columns, else the fixed columns alone, else each
     # column only as wide as what is marked in it, the label cut to what is left
@@ -4728,26 +4705,23 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     label = min(label, max(1, room - 2 - (0 if folded else roles)))
     left = 2 + label                                        # the columns before the marks
     lines = [] if folded else [terminal.styled((" " * left + "".join(
-        "  " + terminal.pad(head, width.get(number, 0) + width[number + 3])
+        "  " + terminal.pad(head, width[number] + width[number + 3])
         for number, head in enumerate(orch.ROLE_HEADS))).rstrip(), "dim")]
     head_width = max(1, min(max(map(terminal.cells, orch.ROLE_HEADS)), room - 4 - 2 - max(
-        width.get(number, 0) + width[number + 3] for number in range(3))))   # a fold's heads
+        width[number] + width[number + 3] for number in range(3))))   # a fold's heads
     places = {}
-    if scope is not None:     # cut to the width, never `For`
-        named = terminal.cut(scope, max(1, room - 7))
-        lines.insert(0, "  " + terminal.styled("For  ", "dim") + terminal.styled(named, "bold"))
     for harness in dict.fromkeys(models[name]["harness"] for name in names):
         lines.append(model_heading(harness))
         for name in (name for name in names if models[name]["harness"] == harness):
             row = ("model", name)
-            texts = orch.role_texts(selected, name, marks, names, pool=pool) if selected else ()
+            texts = orch.role_texts(selected, name, marks, names, pool=pool)
             spent = usage.spent_meter(cfg, name, providers) if providers else None
             shown = model_label(cfg, name, label)
             line = "  " + (terminal.styled(shown, "dim") if spent else shown) + " " * (
                 label - terminal.cells(shown))
             cells, first, parts = [], left + 1, []
-            for number in CONFIG_ORDER if selected else CONFIG_ORDER[1::2]:
-                gap = 0 if selected and number >= 3 else 2      # a role's effort beside its mark
+            for number in CONFIG_ORDER:
+                gap = 0 if number >= 3 else 2      # a role's effort beside its mark
                 if folded and gap:                              # a role starts its own line
                     parts.append((line, cells))
                     last = 0
@@ -4788,7 +4762,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                                                 else None)))
                 first += width[number]
             beneath = []
-            if texts and (note := _model_note(selected, name, spent)):
+            if note := _model_note(selected, name, spent):
                 status = terminal.styled(note, "dim")
                 if after := _model_status(line, last, status, room):
                     line = after
@@ -4926,8 +4900,6 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
     key; `hold`'s keys stay at the efforts they stand at, one that followed the effort keeping
     it.  Where the seat, or new seats' `defaults`, tick it at one effort there, that steps in its
     place.  The efforts are read now (efforts_now).  What to say under the matrix, or ""."""
-    if seat and seat[0] is None:    # no record to hold a step over (for_selected)
-        return "session: the seat's record will not read"
     entry, key = cfg["models"][name], config.ROLE_EFFORTS[role]
     try:
         levels = efforts_now(cfg, name)
@@ -5427,10 +5399,10 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
 
 
 @terminal.clicks_its_own
-def config_matrix(cfg, keyboard, version, session=None, selected=None, providers=None, note="",
-                  fresh=False, born=False):
+def config_matrix(cfg, keyboard, version, session=None, selected=None, providers=None, born=False):
     """The `c` screen read with the keys until Esc; the config as it left it, each
-    subscription's meter over its page (config_meters).  `born`, it is a new session's models
+    subscription's meter over its page (config_meters).  Seat `session`'s is its matrix alone,
+    no row under it, no `a` and no build.  `born`, it is a new session's models
     screen instead (born_models): `selected` is the born row's own, each mark and effort changed
     there alone, for a seat not made yet; no row under the models and no `a`; Enter on a
     mark or an effort, or in an open list, starts the session, true, and Esc goes back to the
@@ -5452,8 +5424,7 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     emptying over two frames and one refused shaking (motion.toggled); `w` on a model's row
     marks or unmarks what its role continues with (continue_mark).  With no `session` the marks
     are new seats', [defaults], what the next `n` starts from (defaults_mark), no open seat
-    changing till Enter on a `fresh` window's `a` gives them to the seats ticked under the models
-    (apply_defaults).
+    changing till Enter on `a` gives them to the seats ticked under the models (apply_defaults).
     ↑/↓, k/j and the wheel move between rows and ←/→ between each mark and the effort beside a
     marked one (config_columns).  Space on an effort steps that role's alone up,
     from its highest round to its lowest, as a click on its
@@ -5472,16 +5443,16 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     A model's label takes no click: only its marks and efforts do.  Enter or a
     click on `Models` opens its page (models_page), on `Subscriptions` its page
     (config_subscriptions), on `Limits` its page (config_limits), and on `Your runs` the
-    tables of your own runs (your_runs_screen) for whom the marks are.
+    tables of your own runs (your_runs_screen).
     ↑ past the first model, and the pointer, reach
     the meters over the page: one is lit as the main screen lights it, and Enter or a click
     opens its row on `Subscriptions` (config_subscriptions); on `Discord` its two
     secrets are typed on the same keys (config_discord).  agentkit's build, `version`, is read
-    under the rows, dim, on every page.
+    under `c`'s rows, dim, on every page of them.
     On a screen too short for every row the part the highlight is on is shown, and what the
     last key could not do -- a pair that cannot run, a switch, a save or a failed catalog -- has
-    lines of its own under it, whatever the height, until the next key; `note` is said so
-    before the first.  The worker token's date stands under the rows from TOKEN_WARN_DAYS out.
+    lines of its own under it, whatever the height, until the next key.  The worker token's date
+    stands under the rows from TOKEN_WARN_DAYS out.
     """
     global _held
     outer = _held
@@ -5489,22 +5460,20 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
         _held = cfg, NOT_READ
     try:
         with _HubWake() as hub:
-            return _config_matrix(cfg, keyboard, version, session, selected, providers, note,
-                                  fresh, born, hub)
+            return _config_matrix(cfg, keyboard, version, session, selected or {}, providers, born, hub)
     finally:
         _held = outer
 
 
-def _config_matrix(cfg, keyboard, version, session, selected, providers, note, fresh, born, hub):
+def _config_matrix(cfg, keyboard, version, session, selected, providers, born, hub):
     """config_matrix's screen, drawn again on `hub`'s word and each STIR, a new seat's too:
     a meter that comes back shows without a key."""
     from . import watch   # here, not at the top: the menu draws without the tick
     standing = watch.token_standing() or ""     # a file's date, read once a visit
-    title, scope, under, marks = ("new session", None, (), False) if born else (
-        "config", None if fresh else session or NEW_SEATS, CONFIG_ROWS, bool(selected))
+    title, under = ("new session", ()) if born else config_face(session)
     seat = (session, selected) if session or born else None     # whose efforts a step changes
     pool = not seat                                             # new seats' page: any number of orchs
-    held = {}         # what it holds of them till it closes (held_over)
+    note, held = "", {}     # what the last key said; what it holds till it closes (held_over)
     here, column, top, clock = None, 0, 0, motion.Clock(page=True)
     opened = None     # the model whose efforts are listed under it, and the column that opened them
     refused = {}      # what the last `a` said (apply_defaults), fitted under the rows each draw
@@ -5515,7 +5484,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
         # opened here may have read it again (_reread)
         if not born:
             cfg = holding(_held[0])
-        if not born and selected is not None:
+        if not born:
             marks_read(cfg, session, selected)
         # the meter the highlight or the pointer is on, lit as the main screen lights one
         moves = []
@@ -5542,15 +5511,13 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                       max((col for col in columns if col < mark), default=columns[0]))
         on_model = here[0] == "model"
         acts = on_model and cell_acts(cfg, as_drawn, selected, here[1], column, pool=pool)
-        opens = lambda row: (row[0] not in ("model", "effort")     # else changed in place
-                             and row != SAFETY_PAUSE and (row != YOUR_RUNS or marks))
-        continues = marks and on_model and cell_acts(cfg, as_drawn, selected, here[1], column, "w", pool=pool)
+        opens = lambda row: row[0] not in ("model", "effort") and row != SAFETY_PAUSE     # else in place
+        continues = not born and on_model and cell_acts(cfg, as_drawn, selected, here[1], column, "w", pool=pool)
 
         def listing():
             """The efforts ticked in the cell at hand, where it has a list to open: a seat's
             orchestrator has none, as it runs at one effort."""
-            at = selected and here[0] == "model" and (pool or column % 3) and (
-                cfg, as_drawn, here[1], column)
+            at = here[0] == "model" and (pool or column % 3) and (cfg, as_drawn, here[1], column)
             return ticked_efforts(*at) if at and len(effort_list(*at)[2]) > 1 else []
         words = listing()
         ticks = here == SAFETY_PAUSE or here[0] == "effort" and ticked != [here[1]]
@@ -5560,17 +5527,17 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
         def make_keys(shown):
             return terminal.keys(
                 *[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * (continues and shown),
-                *([APPLY_KEY] if fresh else []), "esc back",
+                *([APPLY_KEY] if under else []), "esc back",
                 space="mark" if ticks else "efforts" if born and several and shown else
                 None if not (steps and shown) else
-                "step" if column >= 3 else "main" if continues or marks and not column else "mark",
+                "step" if column >= 3 else "main" if continues or not (born or column) else "mark",
                 enter="open" if opens(here) else "start" if born else
                 "efforts" if words and shown else None)
 
         keys, drawn_room = make_keys(True), terminal.layout_width()
         in_use = {}
         body, places = config_body(cfg, None if terminal.away() else here, column,
-                                   as_drawn, providers, moves, scope, under, shows=shows,
+                                   as_drawn, providers, moves, under, shows=shows,
                                    room=drawn_room, in_use=in_use, opened=opened, pool=pool)
 
         def keep_in_use(lines, visible):
@@ -5586,7 +5553,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                     return
 
         # agentkit's build, read under the page so every page shows it, and what was said under it
-        version_line = f"Version {version or '?'}"
+        version_line = "" if session else f"Version {version or '?'}"
         shown_note = (note.fit(terminal.layout_width() - 2,
                                max(1, page_room(note_lines(version_line), keys)))
                       if isinstance(note, orch.RoleRefusal) else note) or standing
@@ -5618,8 +5585,8 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
 
         def around(card, keys):   # the matrix laid out at this draw's size, the question under it
             over, meters, body, places, _ = meters_led(config_meters(cfg), *config_body(
-                cfg, None if terminal.away() else here, column, as_drawn, providers, scope=scope,
-                rows=under, shows=shows, opened=opened, pool=pool), card, keys)
+                cfg, None if terminal.away() else here, column, as_drawn, providers, rows=under,
+                shows=shows, opened=opened, pool=pool), card, keys)
             first, room = matrix_page(body, places, here, top, card, keys, over,
                                       keyed=_model_keyed(places, here, column))
             shown = [*over, *body[first:first + room]]
@@ -5641,7 +5608,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                 return act == "enter" if born else cfg
             continue
         try:
-            if act == "a" and fresh:
+            if act == "a" and under:
                 clock.forget()            # what moved ends as the sessions open
                 role = (list(config.ROLE_EFFORTS)[column % 3],) if here[0] == "model" else ()
                 refused = apply_defaults(cfg, grid, clock, role)
@@ -5674,12 +5641,11 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                     elif here == MACHINES:
                         config_machines(cfg)
                     elif here == LIMITS:
-                        config_limits(cfg, session, selected, held)
+                        config_limits(cfg)
                     elif here == MONEY:
                         config_money(cfg)
                     elif here == YOUR_RUNS:
-                        if marks:     # a record that will not read has nobody to take it
-                            your_runs_screen(cfg, session, selected, held, scope)
+                        your_runs_screen(cfg)
                     else:
                         config_discord()
             elif here[0] == "effort":
@@ -5718,7 +5684,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                 before = cell_efforts(cfg, as_drawn, here[1], role)
                 hold = effort_hold(shows[here[1]], column)
                 levels = effort_levels(cfg["models"][here[1]], cfg)
-                text, bar = effort_row.cell(levels, before, "?", _effort_room(as_drawn, drawn_room))
+                text, bar = effort_row.cell(levels, before, "?", _effort_room(drawn_room))
                 span = next((last - first + 1 for row, cells in places.values() if row == here
                              for first, last, at in cells if at == column), 0)
                 lead = min(span - terminal.cells(text), len(bar))
@@ -7950,12 +7916,12 @@ def limit_step(key, held, step):
                  if (rank(held) < rank(value) if step > 0 else rank(value) < rank(held))), None)
 
 
-def config_limits(cfg, session=None, selected=None, efforts=None):
+def config_limits(cfg):
     """`Limits`: each of LIMIT_NAMES' numbers a row (config_page) under its name there,
     its value and `default N` where that is not ak's default, then under each what it means,
     at 0 what off does (config.POLICY), and how its runs did (size_table):
-    the tasks `your runs`' first line counts for whom `c`'s marks are for, `efforts` held over
-    them (runs_team), and every own change, which has no builder and no reviewer. Read as the
+    the tasks `your runs`' first line counts as it opens, and every own change,
+    which has no builder and no reviewer. Read as the
     page opens and drawn again as the value moves, each explanation before its evidence.  ← and
     → move the pointed one a step (limit_step), saved to config.toml at once where
     config.host_policy takes it.  The owner's design of 5 Nov 2026."""
@@ -7970,17 +7936,12 @@ def config_limits(cfg, session=None, selected=None, efforts=None):
     # Counted over every task, a table mixed reviewers whose tasks went live 84% and 50% of the
     # time.  Asked on 8 Dec 2026 whether the tables count the tasks `your runs` counts, the
     # owner: "Build it".
-    team = runs_team(fresh, session, selected, efforts)
+    now, marked = team_over(fresh, fresh["defaults"])
     # back=False: a read left running would go on reading cfg while c changes it
     runs, _, paid, teams, _ = waited(lambda: matrix.counted(fresh, with_own=True),
                                      "config · limits", doing=RUNS_DID, back=False)
-    if team:
-        now, marked = team
-        tasks = ledger.summed(own.teamed(teams, marked, fresh, now))
-        whose = own.task_note(fresh, marked)
-    else:
-        tasks = ledger.summed([])
-        whose = "tasks: cannot read the seat's marks"
+    tasks = ledger.summed(own.teamed(teams, marked, fresh, now))
+    whose = own.task_note(fresh, marked)
 
     def under(key, held, table, width, note):
         _, _, meaning, off = config.POLICY[key]
@@ -8024,13 +7985,10 @@ def config_limits(cfg, session=None, selected=None, efforts=None):
 
 
 def show_config(dry_run=False, keyboard=None, session=None):
-    """`c`: every model in one matrix of `session`'s roles -- the seat the popup is over, read
-    from its own record -- and the efforts, under each subscription's meter, then
-    CONFIG_ROWS, agentkit's build under them, read with the menu's keyboard (config_matrix),
-    so nothing is typed.
-    With no seat, or for a seat with no record, the marks are new seats' ([defaults]); a
-    record that will not read has the efforts alone, saying so under the rows: the screen that
-    changes the models still opens.
+    """`c`: every model in one matrix of new seats' roles ([defaults]) and the efforts, under
+    each subscription's meter, then CONFIG_ROWS, agentkit's build under them, read with the
+    menu's keyboard (config_matrix), so nothing is typed.  For seat `session` that matrix
+    alone, of its own record's roles, one that will not read saying why instead.
 
     Providers, models, efforts and the two Discord secrets live here, the way they live in
     ~/.agentkit/config.toml and ~/.agentkit/secrets, so nobody opens either file; a seat's
@@ -8040,38 +7998,30 @@ def show_config(dry_run=False, keyboard=None, session=None):
     """
     try:
         cfg = config.load()
+        selected = config.load_session(cfg, session) if session else None
     except config.Error as exc:
         if keyboard is not None:
             keyboard.give()
-        pause(f"config: {exc}")
+        pause(f"{session or 'config'}: {exc}")
         return None
-    fresh = not session       # a seat with no record shows new seats' marks, yet is no fresh window
-    session, selected, note = for_selected(cfg, session)
-    scope = session or NEW_SEATS
-    providers = usage.held(cfg) if session and selected else {}     # what a flip is refused on
+    providers = usage.held(cfg) if session else {}     # what a flip is refused on
     # git asked once a visit, not each draw; nothing about a harness and nothing over the network
     version = update.agentkit_version()
     if dry_run or keyboard is None or not keyboard.take():
-        terminal.frame("config",
+        title, under = config_face(session)
+        terminal.frame(title,
                        [*config_meters(cfg)[0],
                         *config_body(cfg, selected=selected, providers=providers,
-                                     scope=None if fresh else scope, pool=not session)[0],
-                        *note_lines(f"Version {version or '?'}")],
+                                     rows=under)[0],
+                        *([] if session else note_lines(f"Version {version or '?'}"))],
                        "esc back")
         return cfg
-    return config_matrix(cfg, keyboard, version, session, selected, providers, note,
-                         fresh=fresh)
+    return config_matrix(cfg, keyboard, version, session, selected, providers)
 
 
-def for_selected(cfg, session):
-    """Whom `c`'s marks are for when it opens for `session`, the marks, and what to say about
-    them: a seat's record, None for one that will not read, said so; and [defaults], None's, for
-    None and for a seat with no record, which has no models to give."""
-    try:
-        selected = session and config.load_session(cfg, session, required=False)
-    except config.Error as exc:
-        return session, None, f"{session}'s roles are not shown: {exc}"
-    return (session, selected, "") if selected else (None, copy.deepcopy(cfg["defaults"]), "")
+def config_face(session):
+    """The title of `c` and its rows under the matrix: a seat's own page has the matrix alone."""
+    return (f"{session} · models", ()) if session else ("config", CONFIG_ROWS)
 
 
 class Unchanged(str):

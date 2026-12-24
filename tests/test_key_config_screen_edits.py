@@ -160,9 +160,10 @@ class ConfigScreenEdits(unittest.TestCase):
 
     def test_models_ticks_a_model_its_harness_lists_in_and_out(self):
         self.fakes["claude"].answer("models", CATALOG)
-        self.term.keys("j", "j")
-        self.term.wait(lambda screen: "› Models" in rows(screen)
-                       and key_line(screen) == KEYS.replace("␣ main   w ▒ continue with", "⏎ open"))
+        self.term.keys("Escape")
+        self.term.wait("c config")
+        self.term.keys("c", "j", "j")
+        self.term.wait(lambda screen: "› Models" in rows(screen))
         self.term.keys("Enter")
         self.term.wait(lambda screen: rows(screen)[0].startswith("agentkit · config · models")
                        and body(screen)[:2] == ["› Claude Code  Fable 5.1",

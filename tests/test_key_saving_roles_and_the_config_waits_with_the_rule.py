@@ -41,9 +41,9 @@ class SavingASeatsRolesWaitsWithTheRule(unittest.TestCase):
         # Opus 5.5 orchestrates and builds: four Rights land on its reviewer mark
         with self.held(self.state / f".session-{SEAT}.lock",
                        "Right", "Right", "Right", "Right", "Space"):
-            self.judged(f"saving {SEAT}'s roles", "config · saving")
+            self.judged(f"saving {SEAT}'s roles", f"{SEAT} · models · saving")
 
-        self.term.wait(lambda screen: re.fullmatch(r"agentkit · config +\d\d:\d\d",
+        self.term.wait(lambda screen: re.fullmatch(rf"agentkit · {SEAT} · models +\d\d:\d\d",
                                                    lines(screen)[0]))
         self.assertIn("opus", json.loads(self.record.read_text())["reviewers"])
 

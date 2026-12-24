@@ -72,8 +72,7 @@ class ConfigScope(unittest.TestCase):
         term.press(seat, "models") if seat else term.keys("c")
         keys = MARK_KEYS if seat else NEW_KEYS
         screen = term.wait(lambda screen: key_line(screen) == keys and "› Fable 5.1" in screen)
-        self.assertEqual([line for line in lines(screen) if line.startswith("  For")],
-                         [f"  For  {seat}"] if seat else [])
+        self.assertTrue(screen.startswith(f"agentkit · {f'{seat} · models' if seat else 'config'} "))
         term.keys("Right", "Right")         # past its effort
         mark = "●" if seat else "■"
         term.wait(f"› Fable 5.1   {mark}  ━━━━─   xhigh   [□]                  □")
@@ -97,14 +96,14 @@ class ConfigScope(unittest.TestCase):
         self.assertEqual(self.record("atoll-ask")["workers"], ["astra"])
         self.assertEqual(akconfig.read(self.home)["defaults"], self.defaults)
 
-    def test_a_record_broken_before_the_popup_opens_leaves_c_without_role_marks(self):
+    def test_a_broken_record_says_why_in_place_of_its_models(self):
         self.home.write(".agentkit/state/session-atoll-fix.json", "{bad JSON")
         term = self.menu()
         term.press("atoll-fix", "models")
         screen = term.wait("esc back")
-        self.assertIn("atoll-fix's roles are not shown", screen)
+        self.assertIn("atoll-fix: ", screen)
         self.assertIn("session-atoll-fix.json:", screen)
-        self.assertNotRegex(screen.split("\n  Models\n")[0], "[●○■□]")     # role marks
+        self.assertNotRegex(screen, "[●○■□]")     # role marks
 
     def test_in_a_window_of_its_own_c_edits_new_seats_and_no_seat(self):
         term = self.menu()

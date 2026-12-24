@@ -19,20 +19,19 @@ EVERY = ["low", "medium", "high", "xhigh", "max"]
 def with_token_notice(**record):
     return CHILD.replace("usage.collect =", f"""
 from agentkit import watch
-watch.token_standing = lambda: "claude worker token expires 2027-01-03 (in 18 days)"
+watch.token_standing = lambda: "claude worker token expires 2027-01-03 (in 18 days) " * 2
 config.update_session(session, **{record!r})
 usage.collect =""", 1)
 
 
 class ConfigBodyHelpers(Sandbox):
-    def draw(self, selected, width, utf8, scope=None, providers=None, moves=None):
+    def draw(self, selected, width, utf8, pool=False, providers=None, moves=None):
         with patch.object(terminal, "layout_width", return_value=width), \
                 patch.object(terminal, "utf8", return_value=utf8), \
                 patch.object(role_choices, "marked", wraps=role_choices.marked) as marked:
             lines, places = menu.config_body(self.cfg, ("model", "opus"), 0, selected,
-                                             providers=providers, moves=moves, scope=scope, rows=(),
-                                             pool=scope == menu.NEW_SEATS)
-        self.assertEqual(marked.call_count, len(ROLES) if selected else 0)
+                                             providers=providers, moves=moves, rows=(), pool=pool)
+        self.assertEqual(marked.call_count, len(ROLES))
         self.assertTrue(all(terminal.cells(line) <= width for line in lines), lines)
         rows, cells, row_lines = {}, {}, {}
         for line, ((_, name), spans) in places.items():
@@ -55,12 +54,12 @@ class ConfigBodyHelpers(Sandbox):
                 self.assertTrue(not places[mine[i]][1] and drawn[i].startswith("    "), drawn)
         return (lines, places), rows, cells
 
-    def shapes(self, record, scope=None, providers=None):
+    def shapes(self, record, pool=False, providers=None):
         drawn = []
         for width, utf8 in SHAPES:
             before = copy.deepcopy(record)
-            page, *rest = self.draw(record, width, utf8, scope, providers)
-            self.assertEqual((self.draw(record, width, utf8, scope, providers)[0], record),
+            page, *rest = self.draw(record, width, utf8, pool, providers)
+            self.assertEqual((self.draw(record, width, utf8, pool, providers)[0], record),
                              (page, before), (width, utf8))
             drawn.append((width, utf8, page, *rest))
         return drawn
@@ -124,10 +123,9 @@ class ConfigEffortWords(ConfigBodyHelpers):
         word = "adaptive-extended-reasoning-mode"
         self.cfg["models"]["opus"]["exec_effort"] = word
         marked = {"orchestrator": "opus", "workers": ["opus"], FIELD: {"executor": {"opus": [word]}}}
-        for record, folded in ((marked, "1 effort"), (None, word)):
-            for width, _, _, _, cells in self.shapes(record):
-                self.assertEqual(cells["opus", 4].split()[-1] if width > 40 else cells["opus", 4],
-                                 word if width > 40 else folded)
+        for width, _, _, _, cells in self.shapes(marked):
+            self.assertEqual(cells["opus", 4].split()[-1] if width > 40 else cells["opus", 4],
+                             word if width > 40 else "1 effort")
 
     def test_bar_level_clicks_count_only_visible_levels_and_combinations_or_counts_open(self):
         wide = {"orchestrator": "opus", "workers": ["opus"], "reviewers": ["opus"],

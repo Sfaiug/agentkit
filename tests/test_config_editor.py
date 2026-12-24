@@ -208,14 +208,13 @@ class Editor(unittest.TestCase):
         self.assertEqual(self.record()["workers"], ["opus", "astra", "Discord"])
 
     def test_main_screen_lists_values(self):
-        _, screen = self.drive(session="fix-api")
+        _, screen = self.drive()
         self.assertTrue(screen.startswith("agentkit · config "), screen)
-        for bit in ("For  fix-api", "orch", "Claude", "●", "■", "□",
-                    "━━━━─", "Models", "Discord", "Version 2816 · 2026-09-29",
-                    "esc back"):
+        for bit in ("orch", "Claude", "■", "□", "━━━━─", "Models", "Discord",
+                    "Version 2816 · 2026-09-29", "esc back"):
             self.assertIn(bit, screen)
         opus = config.model_name(config.load(), "opus")      # by its full name, orchestrating
-        self.assertTrue(any(line.startswith(f"  {opus} ") and "●" in line
+        self.assertTrue(any(line.startswith(f"  {opus} ") and "■" in line
                             for line in screen.splitlines()), screen)
         self.assertNotIn("Update", screen)
         self.assertNotIn("harnesses", screen)

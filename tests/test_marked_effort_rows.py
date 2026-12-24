@@ -99,7 +99,7 @@ reviewer = { acme = ["high"] }
                 patch.object(terminal, "on_screen", return_value=[]), \
                 patch.object(terminal, "frame", return_value={}) as frame, \
                 patch.object(own, "by_role", wraps=own.by_role) as reports:
-            menu._your_runs(self.cfg, None, self.record, {}, None, hub, None, None)
+            menu._your_runs(self.cfg, hub, None, None)
 
         def clickable(draw):
             return [cells[0][1] for (role, _), cells, line in draw.kwargs["places"].values()

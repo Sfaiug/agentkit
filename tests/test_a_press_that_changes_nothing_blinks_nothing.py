@@ -126,8 +126,7 @@ class APressThatChangesNothingBlinksNothing(Screens):
 
     def test_space_on_the_orchestrator_in_use_on_your_runs_blinks_nothing(self):
         config.save(self.cfg)
-        runs = lambda *keys: run(lambda: menu.your_runs_screen(
-            self.cfg, None, dict(self.cfg["defaults"]), {}), b"", *keys)[1]
+        runs = lambda *keys: run(lambda: menu.your_runs_screen(self.cfg), b"", *keys)[1]
         row_of = lambda screens, text: next(
             at(screen, text)[1] for screen in screens if text in "\n".join(texts(screen)))
         with patch.object(menu, "blink") as blinked, no_frame_passes():

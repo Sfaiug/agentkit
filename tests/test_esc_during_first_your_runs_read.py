@@ -49,15 +49,11 @@ class FirstYourRunsRead(Sandbox):
         self.assertFalse(self.reader.is_alive())
 
     def leave(self, *, click=False, fail=False):
-        selected = config.save_session(self.cfg, "acme", "opus", ["fable"])
+        selected = copy.deepcopy(self.cfg["defaults"])
         workers = self.cfg["defaults"]["workers"]
         before = workers.copy()
 
         def keys():
-            # Step the first builder's effort. Config holds it until its own Esc.
-            yield Key("right")
-            yield Key("right")
-            yield Key("space")
             yield Key("wheel-down", notches=100)
             page, marks = terminal.on_screen()[2:], copy.deepcopy(selected)
             self.assertIn("› Your runs", map(terminal.plain, page))
@@ -84,12 +80,9 @@ class FirstYourRunsRead(Sandbox):
         with patch.object(config, "load", return_value=self.cfg), \
                 self.held_count(fail), patch.object(menu, "blink"), \
                 patch.object(terminal, "taken", return_value=True), \
-                patch.object(terminal, "read_key", side_effect=keys()), \
-                patch.object(menu, "apply_held", return_value="") as apply:
-            menu.config_matrix(self.cfg, None, "abc1234", "acme", selected)
+                patch.object(terminal, "read_key", side_effect=keys()):
+            menu.config_matrix(self.cfg, None, "abc1234", None, selected)
         self.assertEqual(self.seen, [before])
-        apply.assert_called_once()
-        self.assertEqual(apply.call_args.args[2], {("fable", "exec_effort"): ("xhigh", "max")})
 
     def test_esc_returns_to_config_before_the_read_finishes(self):
         self.leave()
@@ -177,7 +170,7 @@ class FirstYourRunsRead(Sandbox):
                 patch.object(terminal, "read_key", poll), patch.object(terminal, "_key", streaming), \
                 patch.object(os, "read", replenish), \
                 self.held_count(action in ("failure", "scrolled esc")):
-            menu.your_runs_screen(self.cfg, None, self.cfg["defaults"], {})
+            menu.your_runs_screen(self.cfg)
             self.assertFalse(tail)
             if action == "stream":
                 self.assertEqual(read_key(0), Key("char", "y"))
@@ -203,7 +196,7 @@ class FirstYourRunsRead(Sandbox):
 
     def test_a_completed_read_opens_the_tables(self):
         with patch.object(terminal, "read_key", return_value=Key("esc")):
-            menu.your_runs_screen(self.cfg, None, self.cfg["defaults"], {})
+            menu.your_runs_screen(self.cfg)
         self.assertTrue(any(line.startswith("BUILDER") for line in terminal.on_screen()))
 
 

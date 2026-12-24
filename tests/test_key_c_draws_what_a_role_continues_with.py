@@ -95,7 +95,7 @@ class SeatsOwn(unittest.TestCase):
         Seat(home, "acme-fix", model="fable",
              record={"continue_with": {"orchestrator": ["astra"]}})
         term = models_page(self, home, "acme-fix", env={"NO_COLOR": "1"})
-        term.wait("For  acme-fix")
+        term.wait("acme-fix · models")
         term.wait(lambda screen: marks(screen, "6 Astra") == "▒□□")
 
 

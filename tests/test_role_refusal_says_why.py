@@ -192,11 +192,12 @@ class RoleRefusalSaysWhy(Sandbox):
                     menu.draw(cfg, {}, keys=menu.BORN_KEYS, cursor=menu.BORN, drawn={}, groups=groups)
                     note = orch.role_refusal(cfg, selected, {})
                     self.assertIsInstance(note, orch.RoleRefusal)
-                    with patch.object(terminal, "read_key", return_value=terminal.Key("esc")), \
+                    with patch.object(terminal, "read_key", side_effect=map(terminal.Key, ("space", "esc"))), \
+                            patch.object(menu, "flip_mark", return_value=note), \
                             patch.object(terminal, "follow", return_value=False):
                         menu._config_matrix(cfg, None, "2816 · 2026-09-29", None,
                                             {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["alpha"]},
-                                            {}, note, False, True, menu._HubWake())
+                                            {}, True, menu._HubWake())
                 for lines, cap in ((shown[0], 12), (shown[-1], 11)):
                     self.assertLessEqual(len(lines), cap, (extra, lines))
                     self.assertTrue(all(terminal.cells(line) <= 40 for line in lines), lines)
