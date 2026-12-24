@@ -2369,14 +2369,22 @@ def spent_meter(cfg, name, providers):
 
 
 def unready(cfg, name, providers):
-    """Why this model cannot run a turn here, or None when nothing says so: what its harness said,
-    so a named or saved model is refused or handed over as one whose harness cannot run.
+    """Why this model cannot run a turn here, or None when nothing says so: what `config.model`
+    refuses the entry of an offered one for, else what its harness said, so a named or saved
+    model is refused or handed over as one whose harness cannot run.  A name the config does not
+    offer is `config.model`'s Error.
 
     Read off the `harnesses` a pick's `readiness` asked; a read that carries none withholds
     nothing, as a turn goes ahead on an `auth` verb that said nothing.
     """
     # 9 Dec 2026: [models.*] (via c -> Models) is the sole runtime on/off switch; models_off/companies no longer block configured models.
-    return getattr(providers, "harnesses", {}).get(_asked(cfg, config.model(cfg, name)))
+    try:
+        entry = config.model(cfg, name)
+    except config.Error as error:
+        if name not in config.offered(cfg):
+            raise
+        return str(error)
+    return getattr(providers, "harnesses", {}).get(_asked(cfg, entry))
 
 
 def model_spent(cfg, name, providers):
@@ -2844,9 +2852,9 @@ def render(cfg, providers, order, *, repo=None):
             lines += [f"{config.provider_name(cfg, name)}: "
                       f"weekly_all {_pct(_left(shown_split['all_used']))} left, "
                       f"{scoped['name']} {_pct(_left(scoped['used']))} left, gap {gap:g}"]
-        models = [(n, e) for n, e in config.model_entries(cfg).items()
-                  if e.get("provider") == name]
-        budgets = [(n, model_budget(cfg, n, providers, now)) for n, _ in models]
+        models = staffing.known(cfg, [n for n, e in config.model_entries(cfg).items()
+                                      if e.get("provider") == name])
+        budgets = [(n, model_budget(cfg, n, providers, now)) for n in models]
         if len({value for _, value in budgets}) > 1:
             lines.append("  budget: " + "; ".join(f"{n} {_budget_label(*value)}"
                                                   for n, value in budgets))
@@ -2879,7 +2887,7 @@ def render(cfg, providers, order, *, repo=None):
     lines += [f"{name}: {note}" for name, _, prov, _ in _accounts(cfg, providers)
               if (note := credits_note(display_reading(prov, now)))]
     lines.append("drawn per run among: "
-                 + (", ".join(order) if order else "(none: every worker's provider is exhausted)"))
+                 + (", ".join(order) if order else "(none: no worker can run now)"))
     pair = review_pair(cfg, providers)
     if pair:
         lines.append(f"review: {pair['executor']} by {pair['reviewer']}"
@@ -2908,7 +2916,8 @@ def main(argv):
     cfg = config.load()
     providers = collect(cfg)
     repo = Path.cwd().name
-    order = pick_order(cfg, providers, quiet=as_json, repo=repo)
+    log = None if as_json else lambda line: print(f"pick executor: {line}", file=sys.stderr)
+    order = staffing.ready_order(cfg, providers, log=log, quiet=as_json, repo=repo)
     if as_json:
         now = _now()
         used = marked_providers(cfg)

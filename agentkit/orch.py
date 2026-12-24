@@ -5228,14 +5228,14 @@ def role_note(cfg, stuck, providers):
     active, reasons = [], []
     try:
         for name, role in stuck:
-            entry = config.model(cfg, name)
-            harness = entry["harness"]
+            harness = cfg["models"][name]["harness"]    # an incomplete entry's reason is `unready`'s
             display = terminal.plain(config.harness_name(harness)) or terminal.plain(harness)
-            if role == "review" and staffing.barred_reviewer(cfg, name):
+            unready = usage.unready(cfg, name, providers)
+            if role == "review" and staffing.known(cfg, name) and staffing.barred_reviewer(cfg, name):
                 reason = ("harness", display, "'s manifest has a malformed workspace entry")
-            elif role == "review" and not staffing.known(cfg, name):
+            elif role == "review" and not name:
                 reason = ("text", "its config.toml key is empty")
-            elif (unready := usage.unready(cfg, name, providers)):
+            elif unready:
                 clean = terminal.plain(unready)
                 reason = (("harness", display, clean[len(harness):])
                           if clean.startswith(f"{harness} ") else ("text", clean))
@@ -5351,9 +5351,10 @@ def role_mark(cfg, selected, name, column, providers, shown=None):
     group, drawn = (one["workers"] if column == 1 else one.get("reviewers", one["workers"])
                     for one in (selected, shown or selected))
     on = name not in drawn
-    if column == 2 and on:
+    if on:
         try:
-            if staffing.barred_reviewer(cfg, name):
+            config.model(cfg, name)     # an incomplete entry takes no new mark
+            if column == 2 and staffing.barred_reviewer(cfg, name):
                 return selected, (role_note(cfg, [(name, "review")], providers)
                                   or "marked models cannot run here")
         except config.Error as exc:

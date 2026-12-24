@@ -5,7 +5,7 @@ writes, so nothing here reaches a real usage endpoint or a real credential.
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, menu, terminal, usage
+from agentkit import config, menu, orch, staffing, terminal, turns, usage
 sys.path.insert(0, str(REPO / "tests"))
 from fixtures.subscriptions import number, said  # noqa: E402
 
@@ -171,6 +171,57 @@ class GentleProbe(unittest.TestCase):
                 self.assertEqual([meter["used"] for meter in read["beta"]["meters"]], [60])
                 self.assertEqual([read[name]["exhausted"] for name in ("alpha", "beta")],
                                  [True, False])
+
+    def test_ak_usage_shows_every_subscription_beside_an_incomplete_model_entry(self):
+        # alpha's two models split its week, so the table reads each one's own budget too
+        whole = CONFIG.split('B = ["one", "two"]')[1] + """
+[models.three]
+harness = "fake"
+model = "m-three"
+effort = "high"
+provider = "alpha"
+meter = "weekly_three"
+"""
+        self.answer("alpha", meters=[
+            {"name": name, "used": used, "resets_at": NOW + WEEK / 2, "window_secs": WEEK}
+            for name, used in (("weekly_all", 40), ("weekly_three", 70))])
+        for line in ('effort = "high"\n', 'model = "m-one"\n'):
+            for workers, picked in ((["two"], ["two"]), (["one", "two"], ["two"]), (["one"], [])):
+                with self.subTest(missing=line, workers=workers):
+                    (config.HOME / config.CONFIG_NAME).write_text(
+                        f'[defaults]\norchestrator = "two"\nworkers = {json.dumps(workers)}\n'
+                        + whole.replace(line, "", 1))
+                    out, err = io.StringIO(), io.StringIO()
+                    with redirect_stdout(out), redirect_stderr(err):
+                        self.assertEqual(usage.main([]), 0)
+                    for shown in ("Alpha", "Beta", "weekly_all 60% left",
+                                  f"among: {', '.join(picked) or '(none: no worker can run now)'}"):
+                        self.assertIn(shown, out.getvalue())
+                    self.assertEqual("skipped one: " in err.getvalue(), "one" in workers)
+                    with redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(usage.main(["--json"]), 0)
+                    said = json.loads(out.getvalue())
+                    self.assertEqual(set(said["providers"]), {"alpha", "beta"})
+                    self.assertEqual(said["pick_order"], picked)
+
+    def test_a_launch_passes_over_an_incomplete_model_entry_and_refuses_it_alone(self):
+        (config.HOME / config.CONFIG_NAME).write_text(CONFIG.replace('effort = "high"\n', "", 1))
+        cfg, missing = config.load(), "[models.one] is missing 'effort'"
+        # two's week is spent: a refusal here would end a job's task that only has to wait
+        self.answer("beta", meters=[self.meter("weekly", 100)])
+        with patch.object(config, "harness_present", return_value=True):
+            read = staffing.collect_usage(cfg)
+        with redirect_stderr(io.StringIO()), self.assertRaises(turns.QuotaDry):
+            staffing.pick_models(cfg, read, None, None, None, workers=["one", "two"])
+        self.assertIsNone(staffing.pair_refusal(cfg, read, ["one", "two"]))
+        self.assertIn(missing, staffing.pair_refusal(cfg, read, ["one"]))
+        self.assertIn(missing, staffing.pair_refusal(cfg, read, ["two"], want_review="one"))
+        marks = {"orchestrator": "two", "workers": ["two"], "reviewers": ["two"]}
+        self.assertIn(missing, orch.role_refusal(cfg, {**marks, "workers": ["one"]}, read))
+        for column in (1, 2):
+            kept, why = orch.role_mark(cfg, marks, "one", column, read)
+            self.assertEqual(kept, marks)
+            self.assertIn(missing, why)
 
     def test_each_provider_is_timed_when_it_is_asked_not_when_the_collection_began(self):
         # alpha's adapter takes 25 seconds, so beta is asked at NOW + 25 and not at NOW: a

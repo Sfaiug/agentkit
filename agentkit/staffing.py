@@ -161,19 +161,14 @@ def ready_order(cfg, providers, workers=None, log=None, writers=None, skip=(), *
 def takers(cfg, providers, role="executor"):
     """Reasons to skip offered models before `usage.pick_order` reads usage.
 
-    Both roles skip harnesses that cannot run; reviewers also skip barred harnesses
-    (`barred_reviewer`).  Eligible executors enter the draw regardless of lab.  The owner,
-    11 Dec 2026: "50/50 draw wins".
+    Both roles skip models that cannot run a turn here (`usage.unready`); reviewers also skip
+    barred harnesses (`barred_reviewer`).  Eligible executors enter the draw regardless of lab.
+    The owner, 11 Dec 2026: "50/50 draw wins".
     """
     from . import usage  # here, not at the top: usage imports staffing
-    offered = config.offered(cfg)
-    skip = {}
-    if getattr(providers, "harnesses", None):
-        skip = {name: usage.unready(cfg, name, providers) for name in offered}
-        skip = {name: why for name, why in skip.items() if why}
-    if role == "reviewer":
-        skip.update((name, why) for name in offered if (why := barred_reviewer(cfg, name)))
-    return skip
+    return {name: why for name in config.offered(cfg)
+            if (why := usage.unready(cfg, name, providers)
+                or role == "reviewer" and barred_reviewer(cfg, name))}
 
 
 def barred_reviewer(cfg, name):
@@ -295,7 +290,7 @@ def pair_refusal(cfg, providers, workers, want_exec=None, want_review=None, revi
     """The one sentence a launch is refused with when no worker can run, or None.
 
     Budgets are left out: a spent meter refills, and a run waiting on one is parked for a
-    reason.  Nothing refills a harness that is not installed or not logged in, so a launch
+    reason.  Nothing refills a model that cannot run here (`usage.unready`), so a launch
     left with no runnable executor or reviewer is refused instead of parking on a review
     nobody can give, and so is one whose every reviewer is barred from reviewing
     (`barred_reviewer`).  One runnable worker is enough to launch: it reviews its own work,
@@ -324,7 +319,14 @@ def pair_refusal(cfg, providers, workers, want_exec=None, want_review=None, revi
                    if bound_review else [want_review])
     if want_exec is False and reviews or any(reviewer_order(cfg, name, reviews) for name in ready):
         return None
-    if want_review is not False and (barred := barred_refusal(cfg, [want_review] if want_review else review_list)):
+    if want_review:
+        try:
+            config.model(cfg, want_review)
+        except config.Error as error:
+            return str(error)
+    # an incomplete entry's reason is `skipped`'s
+    judged = [want_review] if want_review else known(cfg, review_list)
+    if want_review is not False and (barred := barred_refusal(cfg, judged)):
         return barred
     why = "; ".join(f"{name}: {reason}" for name, reason in skipped.items() if reason)
     missing = []
