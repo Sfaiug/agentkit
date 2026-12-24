@@ -73,10 +73,15 @@ class GoneFromTmux(unittest.TestCase):
             moved = {**json.loads(path.read_text()), "conversation": None,
                      "left": [{"harness": "codex", "conversation": "conv-old"}]}
             path.write_text(json.dumps(moved))
-            done = home.ak("orch", "acme", "--dry-run")
-            self.assertEqual(done.code, 0, done.err)
-            self.assertEqual(done.out.splitlines()[0], f"orch: resuming acme on opus in {seat.cwd} "
-                                                       f"(a new conversation, with its past)")
+            # a conversation it left is no past yet: the owner's /new lists one too
+            for handed, said in ((False, "no conversation recorded; it starts fresh"),
+                                 (True, "a new conversation, with its past")):
+                if handed:
+                    home.write(".agentkit/state/handover-acme.md", "what was said\n")
+                done = home.ak("orch", "acme", "--dry-run")
+                self.assertEqual(done.code, 0, done.err)
+                self.assertEqual(done.out.splitlines()[0],
+                                 f"orch: resuming acme on opus in {seat.cwd} ({said})")
 
     def test_a_seat_with_its_conversation_recorded_would_reopen_that_one(self):
         with Home() as home:
