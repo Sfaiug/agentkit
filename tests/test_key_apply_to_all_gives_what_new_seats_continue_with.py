@@ -33,7 +33,7 @@ class ApplyToAllGivesWhatNewSeatsContinueWith(Sessions):
                        extra=extra and f"[defaults.continue_with]\n{extra}")
         self.up(SEATS)
         self.before = self.records()
-        self.term.keys("a", *(("Up", "Up", "Left", "Space", "Down", "Down", "Down") if later else ()))
+        self.term.keys("a", *(("Right", "Space", "Down", "Down", "Space", "Down") if later else ()))
         self.term.wait("⏎ apply to " if later else "Already up to date")
 
     def held(self):
@@ -66,7 +66,7 @@ class ApplyToAllGivesWhatNewSeatsContinueWith(Sessions):
 
     def test_none_in_defaults_leaves_none_in_any_seat(self):
         self.opened({})
-        self.term.keys("Enter", "Escape", "Escape")
+        self.term.keys("Enter", "Escape")
         self.term.wait(lambda screen: key_line(screen) == KEYS)
         self.assertEqual(self.held(), {"acme-api": None, "acme-web": OWN})
 

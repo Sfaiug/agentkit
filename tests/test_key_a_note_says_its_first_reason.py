@@ -81,14 +81,14 @@ class ANoteSaysItsFirstReason(unittest.TestCase):
         term.wait("c config")
         term.keys("c")
         term.wait(lambda screen: key_line(screen) == KEYS)
-        term.keys("a", "Escape")
+        term.keys("a")
         term.wait(lambda screen: "▸ Choose sessions" in screen and "⏎ apply to " in key_line(screen))
         term.keys("Enter")
         after = term.wait(lambda screen: "⏎ apply to " in key_line(screen) and "restart" not in screen
                           and any(line.startswith(f"  {names[0]}") for line in lines(screen)))
         # every row stays on screen, from the headings down to the last
         self.assertEqual(matrix(after)[0].split()[:1], ["orch"], after)
-        self.assertEqual(matrix(after)[-1].split("\n")[-1], "› ▸ Choose sessions  All 6 selected", after)
+        self.assertEqual(matrix(after)[-1].split("\n")[-1], "  ▸ Choose sessions  All 6 selected", after)
         note = panel_split(after)[1]
         self.assertEqual(len(note), 1, after)
         return note[0]

@@ -38,7 +38,7 @@ class NarrowHeaderKeepsWhereYouAre(unittest.TestCase):
         term.wait(lambda screen: "  a apply to current sessions   esc back" in lines(screen))
         term.keys("a")
         self.assertRegex(lines(term.wait("Already up to date"))[0], r"^agentkit · config +\d\d:\d\d$")
-        term.keys("Escape", "Escape", "Down", "Down", "Down", "Down", "Enter")
+        term.keys("Escape", "Down", "Down", "Down", "Down", "Enter")
         term.wait("+ add a subscription")
         term.keys("Down", "Down", "Enter")
         for width, header in [(40, NARROW), (100, WIDE), (40, NARROW)]:

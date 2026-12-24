@@ -18,8 +18,10 @@ from test_session_rosters import _spans
 from agentkit import config, handback, menu, orch, terminal, usage, watch  # noqa: E402
 
 def GRID(_draft, sheet):
-    """Apply's grid stub with no models above it: lays the panel and answers its keys."""
+    """Apply's grid stub with no models above it: opens the list, lays the panel, answers its keys."""
     here, top = ("all",), 0
+    if sheet.lay(([], [], {}, []), ("choose",), top, lambda *_a: "", ""):
+        sheet.press("space", ("choose",), top, False)
     while laid := sheet.lay(([], [], {}, []), here, top, lambda *_a: "", ""):
         over, body, places, moves, under, keys, here, top, _ = laid
         act, here, _, top = menu.matrix_key(

@@ -5485,7 +5485,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
     seat = (session, selected) if session or born else None     # whose efforts a step changes
     pool = not seat                                             # new seats' page: any number of orchs
     note, held = "", {}     # what the last key said; what it holds till it closes (held_over)
-    here, column, top = ("all",) if sheet else None, 0, 0
+    here, column, top = sheet and sheet.here, 0, 0
     clock = sheet and sheet.clock or motion.Clock(page=True)
     save = sheet.save if sheet else (lambda changed: selected.update(changed) or "") if born else (
         lambda changed: defaults_saved(cfg, selected, changed))
@@ -8342,7 +8342,7 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
         moving = [n for n, c in proposed.items() if c.switch_orchestrator]
         pane_of = (orch.running_panes() if moving else {}).get
         restarts = [n for n in moving if any(not orch.switch_lines(cfg, n, m, e, pane_of) for m, es in pool.items() for e in es)]
-        means = ""
+        means = ()
         if restarts:
             parts = []
             for lead, efforts in pool.items():
@@ -8355,8 +8355,8 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
                 if len(seen) > 1 or [*map(session_rosters._display, labels.values())].count(shown) > 1:
                     label += f" [{lead}, {harness}, {model or config.DEFAULT_MODEL}]"
                 parts.extend(f"{label} at {effort}" for effort in efforts)
-            means = (f"{', '.join(restarts)} restart{'s' * (len(restarts) == 1)} on "
-                     f"{' or '.join(parts)}.")          # one of them, drawn for each
+            means = (restarts, f"restart{'s' * (len(restarts) == 1)} on "
+                               f"{' or '.join(parts)}.")          # one of them, drawn for each
         runs = {n: (cfg["models"].get(n, {}).get("provider"), *config.worker_model(cfg, n))
                 for n in current_roles.given_models(cfg, checked_records, proposed, pool)}
         tok = apply_panel.SessionSelection.seat_token
@@ -8400,8 +8400,12 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
             clock.sweep()
         return updated, held
 
-    opened, turn, outcome, asked, confirmed, laid = True, True, None, None, True, ()
-    said, sheet = {}, SimpleNamespace(clock=clock, save=save, follow=follow, targets=[])
+    # The list starts folded and opens under the models where they leave it half the page.  The
+    # owner, 14 Dec 2026, on a list that took the page over: "I liked it before where it was sort
+    # of like a dropdown menu".
+    opened, turn, outcome, asked, confirmed, laid = False, True, None, None, True, ()
+    said, sheet = {}, SimpleNamespace(clock=clock, save=save, follow=follow, targets=[],
+                                      here=("role", *roles))
 
     def lay(page, here, top, make_keys, note):
         """Lay the panel under the models' page; None once no session is left."""
@@ -8431,8 +8435,11 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
             places = {**places, **{len(body) + 1 + line: place for line, place in hits.items()}}
             body = [*body, "", *panel]
             if asked and asked[1]:
-                # Escaped only as drawn: the live recheck compares `asked` as it is.
-                meaning = session_rosters._display(terminal.plain(asked[1]))
+                # Cut and escaped only as drawn: the live recheck compares `asked` as it is.  One
+                # line of names at most, as every line here is taken from the models above.
+                names, what = asked[1]
+                lead = first_names(names, lambda lead: terminal.cells(lead) <= width)
+                meaning = session_rosters._display(terminal.plain(f"{lead} {what}"))
                 status.extend(terminal.styled("  " + line, "dim") for line in terminal.wrap(meaning, width))
             under, confirmed = [*status, *note_lines(note)], True
             if outcome is not None:
@@ -8457,12 +8464,11 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
                 under = under[:max(0, page_room([], keys) - 2)] + ["  Enlarge the terminal to confirm."]
             over, _, body, places, moves = meters_led((over, {}), body, places,
                                                       under, keys, moves)
-            if turn:     # a list just opened shows from its heading, whatever the page showed
-                choose_line = next(ln for ln, (_, cs) in places.items() if any(c[3:] == (("choose",),) for c in cs))
-                top, turn = choose_line if here == ("choose",) else len(body) - len(panel), False
-                if matrix_page(body, places, here, top, under, keys, over)[0] > top:
-                    here, top = ("choose",), choose_line
-                    continue
+            if turn:     # Apply or its list just opened: from the heading if left under half the page
+                line = next(line for line, (_, cells) in places.items()
+                            if any(cell[3:] == (("choose",),) for cell in cells))
+                first, room = matrix_page(body, places, here, top, under, keys, over)
+                top, turn = line if line - first > room // 2 else top, False
             laid = over, body, places, status, keys
             return over, body, places, moves, under, keys, here, top, asked and asked[0]
 
@@ -8501,6 +8507,15 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
     return said
 
 
+def first_names(names, fits):
+    """Every one of `names` where that `fits`, else the first ones, at least one, and how many more."""
+    for count in range(len(names), 0, -1):
+        lead = ", ".join(names[:count]) + (f" and {len(names) - count} more"
+                                           if count < len(names) else "")
+        if count == 1 or fits(lead):
+            return lead
+
+
 def said_once(told, held, room):
     """`told`, then what `a` said (apply_defaults), `held`, in the `room` lines the rows leave a
     note (note_lines) and no more, at this draw's width: each reason once, led by the seats it
@@ -8514,13 +8529,9 @@ def said_once(told, held, room):
     width = terminal.layout_width() - 2       # a note's line (note_lines)
 
     def led(why, names, lines=None):
-        for count in range(len(names), 0, -1):
-            lead = ", ".join(names[:count]) + (f" and {len(names) - count} more"
-                                               if count < len(names) else "")
-            if count == 1 or terminal.cells(lead) < width and (     # and its colon
-                    lines is None or len(terminal.wrap(f"{lead}: {why}", width)) <= lines):
-                return f"{lead}: {why}"
-        return why
+        lead = first_names(names, lambda lead: terminal.cells(lead) < width and (     # and its colon
+            lines is None or len(terminal.wrap(f"{lead}: {why}", width)) <= lines))
+        return f"{lead}: {why}" if lead else why
 
     def tall(lines):
         return sum(len(terminal.wrap(line, width)) for line in lines)

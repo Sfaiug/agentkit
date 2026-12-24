@@ -1,4 +1,4 @@
-"""`a` on new seats' `c` opens Choose sessions under the draft models, and only Enter writes.
+"""`a` on new seats' `c` folds Choose sessions under the draft models, and only Enter writes.
 
 Every click on a model changes only Apply's draft — never config.toml or any session until Enter.
 Black-box over the seats of tests/test_key_apply_to_all_lists_its_sessions.py; this test fails
@@ -101,9 +101,7 @@ class InlineSessionSelector(Sessions):
     def test_the_focused_control_stays_in_view_on_a_short_narrow_screen(self):
         self.up(size=(40, 12))
         self.before = self.records()
-        self.assertIn("› ↓ Choose sessions  All 3 selected", self.asked())    # one row: no All yet
-        self.term.keys("Down")
-        self.term.wait("› ■ All (3)")
+        self.assertIn("› ■ All (3)", self.asked())
         self.term.keys("Down", "Right", "Space")
         self.term.wait("› Only Fable 5.1")
         self.term.keys("Escape")

@@ -64,8 +64,12 @@ class Sessions(unittest.TestCase):
         self.term.wait("a apply to current sessions")
 
     def asked(self, *before):
-        self.term.keys(*before, "a")
-        return lines(self.term.wait("⏎ apply to "))
+        """`a`'s page with its list, which starts folded, opened and the highlight on All."""
+        self.term.keys(*before, "a", "Down", "Down", "Down", "Space", "Down")
+        return lines(self.term.wait("› ■ All"))
+
+    def leave(self, shown):     # Esc out of Apply as `shown` stands: a list left open folds first
+        self.term.keys(*["Escape"] * (1 + ("↓ Choose sessions" in shown)))
 
     def page(self, *keys):
         self.up()
@@ -80,8 +84,7 @@ class Sessions(unittest.TestCase):
 
     def applied(self, *ticked, effort="xhigh"):
         self.term.keys("Enter")
-        shown = self.term.wait("updated")
-        self.term.keys(*(("Escape", "Escape") if "↓ Choose sessions" in shown else ("Escape",)))
+        self.leave(self.term.wait("updated"))
         self.term.wait(lambda screen: key_line(screen) == KEYS)
         for name, record in self.records().items():
             with self.subTest(seat=name):
@@ -109,6 +112,27 @@ class Sessions(unittest.TestCase):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class ApplyToAllListsItsSessions(Sessions):
+    def test_it_starts_folded_and_opens_with_every_model_in_view(self):
+        self.up(size=(100, 24))         # too short for the models and the whole list
+        models = [line.replace("›", " ").replace("[■]", " ■ ")
+                  for line in lines(self.term.screen())[2:8]]
+        self.term.keys("Right", "Right", "a")
+        self.assertEqual(lines(self.term.wait("⏎ apply to 3"))[2:12], [
+            *models, "", "  Apply to current sessions    □ orch › ■ builds   □ reviews",
+            "  ▸ Choose sessions  All 3 selected", "  3 of 3 sessions will change"])
+        self.click("Choose sessions", "Choose")
+        self.assertEqual(lines(self.term.wait("› ↓ Choose sessions"))[2:8], models)
+
+    def test_many_sessions_restarting_leave_every_model_in_view(self):
+        self.up({f"acme-component-{n}-tools": SEATS["acme-docs"] for n in range(12)}, size=(80, 18))
+        models = [re.sub("[›[\\]]", " ", line) for line in lines(self.term.screen())[2:8]]
+        self.term.keys("a")
+        self.assertEqual(lines(self.term.wait("⏎ apply to 12"))[2:16], [
+            *models, "", "  Apply to current sessions  › ■ orch   □ builds   □ reviews",
+            "  ▸ Choose sessions  All 12 selected", "  12 of 12 sessions will change",
+            "  acme-component-0-tools, acme-component-1-tools and 10 more restart on Fable",
+            "  5.1 at xhigh.", "", "  ↑↓←→ move   ␣ mark   ⏎ apply to 12   esc back"])
+
     def test_enter_gives_each_models_sessions_the_defaults(self):
         self.page()
         self.applied(*SEATS)
@@ -141,11 +165,11 @@ class ApplyToAllListsItsSessions(Sessions):
 
     def test_enter_waits_for_the_whole_question_to_fit(self):
         self.up({f"acme-component-{n}-deployment-tools": SEATS["acme-docs"] for n in range(7)},
-                size=(40, 12))
+                size=(40, 9))
         before = self.records()
         self.term.keys("a")
         self.term.wait("Enlarge the terminal")
-        self.term.keys("Enter", "Down", "Down", "Down", "Down")
+        self.term.keys("Enter", *["Down"] * 3, "Space", *["Down"] * 4)
         self.term.wait("› ■ acme-component-0")
         self.assertEqual(self.records(), before)
         self.term.resize(100, 30)

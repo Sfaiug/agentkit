@@ -108,7 +108,7 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
         term.wait("1 session will change")
         term.keys("Enter")
         term.wait("✓ 1 session updated")
-        term.keys("Escape", "Escape")
+        term.keys("Escape")
         return term.wait(lambda screen: "a apply to current sessions" in key_line(screen))
 
     def move_pointer_to(self, term, label):
@@ -191,7 +191,7 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
         term.keys("Right", "Right", "a")
         term.wait("⏎ apply to 1")
         self.assertEqual(lit_cells(self.rule(term), border), {})
-        term.keys("Escape", "Escape")
+        term.keys("Escape")
         term.wait(lambda screen: "a apply to current sessions" in key_line(screen))
         self.assertEqual(lit_cells(self.rule(term), border), {})
         self.at(began + SWEEP / 2)

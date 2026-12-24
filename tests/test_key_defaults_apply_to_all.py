@@ -74,7 +74,7 @@ class DefaultsApplyToAll(unittest.TestCase):
                               .read_text())) for name in SEATS)}
 
     def applied(self):
-        self.term.keys("a", "Up", "Up", "Space", "Left", "Space")
+        self.term.keys("a", "Right", "Space", "Right", "Space")
         self.term.wait(lambda screen: {
             "  4 of 4 sessions will change",
             "  acme-other restarts on Fable 5.1 at xhigh."}
@@ -86,7 +86,7 @@ class DefaultsApplyToAll(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, "a seat never restarted on fable")
             time.sleep(0.2)
         self.term.wait("✓ 4 sessions updated")
-        self.term.keys("Escape", "Escape")
+        self.term.keys("Escape")
         self.term.wait(lambda screen: key_line(screen) == KEYS)
         records = self.records()
         for record in records.values():
