@@ -220,6 +220,25 @@ class DryRun(unittest.TestCase):
             RESUME(cfg, "acme-fix", hand_over=False)
             handed("Acme release policy three.")
 
+    def test_a_seat_lost_before_its_new_model_s_first_turn_keeps_its_plan_and_past(self):
+        with redirect_stdout(io.StringIO()), \
+                patch.object(config, "harness_binary", return_value="/bin/true"):
+            orch.main(["acme-fix", "--model", "opus"])
+            self.assertEqual(orch.switch_orchestrator(config.load(), "acme-fix", "spark", providers={}), "")
+        self.assertNotIn("acme-fix", orch.taken_names())    # it owns no conversation there yet
+
+        def refused():
+            before = self.state()
+            with self.assertRaisesRegex(config.Error, "`ak orch acme-fix` opens it"):
+                orch.main(["acme-fix", "--model", "opus"])
+            self.assertEqual(self.state(), before)
+
+        self.assertTrue(orch.records()["acme-fix"]["left"])
+        refused()       # for the conversation it left alone
+        config.update_session("acme-fix", left=None)
+        config.plan_path("acme-fix").write_text("- [ ] The shop opens\n")
+        refused()       # and for its plan alone
+
     def test_a_partial_clone_s_launch_carries_the_rules_git_reads_for_it(self):
         def git(cwd, *args):
             subprocess.run(["git", "-C", str(cwd), "-c", "user.name=Acme", "-c",
