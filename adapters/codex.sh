@@ -130,6 +130,9 @@ who() {
   email=$(claim '["email"]') && [ -n "$email" ] && printf '; logged in as %s' "$email"
 }
 
+# Which login a turn uses is codex's own choice: `auth_mode`, else the key wherever one is saved.
+BY_KEY='((.auth_mode // (if .OPENAI_API_KEY == null then "chatgpt" else "apikey" end)) == "apikey")'
+SAVED_KEY='(.OPENAI_API_KEY | strings | select(test("[^[:space:]]")))'
 # Match the exact token usage sent, even when auth rejects it as blank.
 ACCESS_TOKEN='(.tokens.access_token? // .access_token? | strings | select(length > 0))'
 digest() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
@@ -190,6 +193,12 @@ auth() {
     echo "codex: no $AUTH; run \`codex login\`" >&2; return 1; }
   command -v jq >/dev/null || {
     echo "codex: $AUTH is present but jq is missing, so it could not be read" >&2; return 2; }
+  # A login by API key has no expiry, and no ChatGPT token left beside it answers for it.
+  if jq -e "$BY_KEY" "$AUTH" >/dev/null 2>&1; then
+    jq -e "$SAVED_KEY" "$AUTH" >/dev/null 2>&1 || {
+      echo "codex: $AUTH carries no API key; run \`codex login\`" >&2; return 1; }
+    echo "codex: the API key in $AUTH is saved"; return 0
+  fi
   # The key itself, not the file's size: a file that is not JSON, or that carries no access
   # token, is a `no` and never a login nobody looked inside.
   tok=$(jq -r "$ACCESS_TOKEN"' | select(test("[^[:space:]]"))' "$AUTH" 2>/dev/null) && [ -n "$tok" ] || {
@@ -513,13 +522,11 @@ lend)
   # Renewing retires the refresh token used, so the copy's is a placeholder wherever the login
   # keeps tokens: with none at all codex sends no credentials (401), and with one it runs a
   # turn on the access token until the `exp` that token carries.  A login by API key
-  # (`codex login --with-api-key`) is lent as it is: no renewal retires a key.  Which of the
-  # two a turn uses is codex's own choice: `auth_mode`, else the key wherever one is saved.
+  # (`codex login --with-api-key`) is lent as it is: no renewal retires a key.
   [ $# -ge 1 ] || { echo "codex.sh lend needs <home>" >&2; exit 2; }
   command -v jq >/dev/null || { echo "codex.sh lend: jq is required" >&2; exit 2; }
   lent=$(jq -c --argjson now "$(date +%s)" '
-      (if (.auth_mode // (if .OPENAI_API_KEY == null then "chatgpt" else "apikey" end)) == "apikey"
-       then .OPENAI_API_KEY | strings | select(test("[^[:space:]]")) | null
+      (if '"$BY_KEY"' then '"$SAVED_KEY"' | null
        else .tokens.access_token? | strings | select(test("[^[:space:]]"))
          | (split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .exp
             | numbers)? // 0 end) as $ends

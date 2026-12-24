@@ -3,7 +3,8 @@
 ak asks a harness's adapter `auth` before every turn and `auth seat` about a seat's own login,
 and reads the exit code, 0 yes or 1 no, and the one line printed on either stream, which the
 owner sees.  Claude Code keeps two logins that expire apart, the seat's and a long-lived worker
-token, so `auth seat` reads the seat's alone; Grok Build keeps one, and `seat` asks the same.
+token, so `auth seat` reads the seat's alone; Grok Build and Codex keep one, and `seat` asks
+the same.
 A lapsed login that can be renewed gets a turn of the harness where only a turn renews it.
 
 Black-box: the adapters beside the program `AK_BIN` names (or `AK_ROOT`'s) run as ak runs them,
@@ -30,6 +31,7 @@ EMAIL = "acme@example.com"
 CREDS = ".claude/.credentials.json"
 TOKEN = ".agentkit/secrets/claude_oauth_token"
 AUTH = ".grok/auth.json"
+CODEX = ".codex/auth.json"
 REFUSED = ".agentkit/state/grok-refused"
 # Where Claude Code writes down whose its login is.
 WHO = {".claude.json": {"oauthAccount": {"emailAddress": EMAIL}}}
@@ -37,7 +39,8 @@ LAPSED, FRESH = 1_000_000_000_000, 4_102_444_800_000      # 2001 and 2100, in mi
 EARLIER, LATER = "2001-09-09T01:46:40Z", "2100-01-01T00:00:00Z"
 VERBS = (("auth",), ("auth", "seat"))
 # Each harness's program, and the login a turn of it renews.
-PROGRAM = {"claude": ("claude", CREDS), "grokbuild": ("grok", AUTH)}
+PROGRAM = {"claude": ("claude", CREDS), "grokbuild": ("grok", AUTH),
+           "codex": ("codex", CODEX)}
 # A start of the harness: written down, held a second so that an ask made at once arrives
 # while it runs, and leaving the login `renewed` beside HOME holds, where the case has one.
 TURN = LOG + 'sleep 1\n[ ! -e {renewed} ] || cp {renewed} "$HOME"/{login}\n'
@@ -184,6 +187,22 @@ class AuthReadsLogin(unittest.TestCase):
         # a login saved since holds another key
         self.reads("grokbuild", {AUTH: session(LATER), REFUSED: digest("acme-old-key")},
                    (0, SAVED))
+
+    # Codex
+
+    def test_codex_a_login_by_api_key_answers_whatever_chatgpt_token_is_beside_it(self):
+        key, lapsed = {"OPENAI_API_KEY": "acme-key"}, {"access_token": "acme-old", "expires_at": 1}
+        for login in ({"auth_mode": "apikey", **key}, {**key, "tokens": lapsed},
+                      {"auth_mode": "apikey", **key, "tokens": lapsed}):
+            with self.subTest(login=login):
+                self.reads("codex", {CODEX: login}, (0, f"codex: the API key in ~/{CODEX} is saved"))
+
+    def test_codex_the_login_it_does_not_use_never_answers(self):
+        self.reads("codex", {CODEX: {"auth_mode": "apikey", "OPENAI_API_KEY": " ",
+                                     "tokens": {"access_token": "acme-token"}}},
+                   (1, f"codex: ~/{CODEX} carries no API key; run `codex login`"))
+        self.reads("codex", {CODEX: {"auth_mode": "chatgpt", "OPENAI_API_KEY": "acme-key"}},
+                   (1, f"codex: ~/{CODEX} carries no access token; run `codex login`"))
 
 
 if __name__ == "__main__":
