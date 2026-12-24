@@ -1813,7 +1813,10 @@ def listing(reconcile=True):
         if name in names:
             continue
         plugin = seat_plugin(record, cfg=cfg)
-        owned = resumable(record, cfg=cfg)
+        # One moved to another model and lost before its first turn there owns no conversation of
+        # that harness's yet; it opens with its past all the same, its `handover`.
+        owned = (resumable(record, cfg=cfg)
+                 or bool(record.get("left") and not record.get("conversation")))
         row = ghost(name, record)
         if owned or row["closed"] or plugin.always_offered or needs_owner(name):
             row["resumable"] = owned
@@ -6349,10 +6352,8 @@ def main(argv):
                 return resume(cfg, name, dry_run=dry_run)
             # Naming a model or a worker list asks for a new seat, which takes no listed one's
             # name, as the menu's n does not: until 24 Dec 2026 it opened in a closed one's
-            # place, whose plan and past were gone without a word.  One moved to another model
-            # and lost before its first turn there may be unlisted, and has both all the same.
-            if (name in taken_names() or (record or {}).get("left")
-                    or plan.path(name).exists()):
+            # place, whose plan and past were gone without a word.
+            if name in taken_names() or plan.path(name).exists():
                 raise config.Error(f"{name} is a closed session, and --model and --workers are for a "
                                    f"new one: `ak orch {name}` opens it with its plan and its past, "
                                    f"and once it is open the menu changes its models")

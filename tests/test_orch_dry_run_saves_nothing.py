@@ -225,7 +225,11 @@ class DryRun(unittest.TestCase):
                 patch.object(config, "harness_binary", return_value="/bin/true"):
             orch.main(["acme-fix", "--model", "opus"])
             self.assertEqual(orch.switch_orchestrator(config.load(), "acme-fix", "spark", providers={}), "")
-        self.assertNotIn("acme-fix", orch.taken_names())    # it owns no conversation there yet
+        orch.seat_plugin({"orchestrator": "spark"}).launched("acme-fix", config.CODE, None)  # as `launch` does
+        # it owns no conversation there yet, and its row says nothing of starting fresh
+        self.assertFalse(orch.resumable(orch.records()["acme-fix"]))
+        row, = orch.listing()
+        self.assertEqual((row["name"], row["resumable"], row.get("restart")), ("acme-fix", True, None))
 
         def refused():
             before = self.state()
@@ -238,6 +242,13 @@ class DryRun(unittest.TestCase):
         config.update_session("acme-fix", left=None)
         config.plan_path("acme-fix").write_text("- [ ] The shop opens\n")
         refused()       # and for its plan alone
+        # with neither, a new seat takes its name, and one whose launch fails leaves the record
+        config.plan_path("acme-fix").unlink()
+        before = config.session_path("acme-fix").read_bytes()
+        with patch.object(orch, "fresh_command", side_effect=config.Error("no harness")), \
+                redirect_stdout(io.StringIO()), self.assertRaisesRegex(config.Error, "no harness"):
+            orch.main(["acme-fix", "--model", "gemini"])
+        self.assertEqual(config.session_path("acme-fix").read_bytes(), before)
 
     def test_a_partial_clone_s_launch_carries_the_rules_git_reads_for_it(self):
         def git(cwd, *args):
