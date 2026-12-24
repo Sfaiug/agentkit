@@ -98,6 +98,20 @@ class ApplyDraftGrid(Sessions):
     def test_same_by_mouse_at_40_columns(self):
         self.run_flow(mouse=True)
 
+    def test_an_effort_some_sessions_keep_is_partly_on_and_taken_out_of_them_all(self):
+        self.up(SEATS)                                  # acme-api builds with fable at max
+        self.term.keys("Right", "Right")                # Apply then starts on builds
+        self.asked()
+        self.click("Fable 5.1 ", "xhigh", 1)
+        self.term.wait("− max")
+        self.click("− max", "−")
+        self.term.wait("[■]max")
+        self.term.keys("Space")
+        self.term.wait("[□]max")
+        self.term.keys("Enter")
+        self.term.wait("updated")
+        self.assertEqual(self.roles()["acme-api"]["role_choices"], {"executor": {"fable": ["xhigh"]}})
+
     def test_hand_ticked_role_keeps_guess_replaceable_and_edited_draft_freezes_efforts(self):
         self.up(SEATS)
         self.asked()

@@ -202,9 +202,10 @@ def batch(cfg, records, checked, original, draft, selected):
 
 
 def kept(cfg, records, proposed, role):
-    """The models that some of `records` mark in `role` once `proposed` is applied."""
-    return {model for name, one in config.session_selections(cfg, records).items() for model in (
-        proposed[name].roles if name in proposed else {}).get(role, role_choices.marked(cfg, one, role))}
+    """{model: efforts} that some of `records` mark in `role` once `proposed` is applied."""
+    return _grouped(dict.fromkeys(
+        pair for name, one in config.session_selections(cfg, records).items() for pair in _pairs((
+            proposed[name].roles if name in proposed else {}).get(role, role_choices.marked(cfg, one, role)))))
 
 
 def given_models(cfg, records, proposed, pool=()):
