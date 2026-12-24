@@ -2844,9 +2844,9 @@ def render(cfg, providers, order, *, repo=None):
             lines += [f"{config.provider_name(cfg, name)}: "
                       f"weekly_all {_pct(_left(shown_split['all_used']))} left, "
                       f"{scoped['name']} {_pct(_left(scoped['used']))} left, gap {gap:g}"]
-        models = [(n, e) for n, e in config.model_entries(cfg).items()
-                  if e.get("provider") == name]
-        budgets = [(n, model_budget(cfg, n, providers, now)) for n, _ in models]
+        models = staffing.known(cfg, [n for n, e in config.model_entries(cfg).items()
+                                      if e.get("provider") == name])
+        budgets = [(n, model_budget(cfg, n, providers, now)) for n in models]
         if len({value for _, value in budgets}) > 1:
             lines.append("  budget: " + "; ".join(f"{n} {_budget_label(*value)}"
                                                   for n, value in budgets))
@@ -2879,7 +2879,7 @@ def render(cfg, providers, order, *, repo=None):
     lines += [f"{name}: {note}" for name, _, prov, _ in _accounts(cfg, providers)
               if (note := credits_note(display_reading(prov, now)))]
     lines.append("drawn per run among: "
-                 + (", ".join(order) if order else "(none: every worker's provider is exhausted)"))
+                 + (", ".join(order) if order else "(none: no worker can run now)"))
     pair = review_pair(cfg, providers)
     if pair:
         lines.append(f"review: {pair['executor']} by {pair['reviewer']}"
@@ -2908,7 +2908,8 @@ def main(argv):
     cfg = config.load()
     providers = collect(cfg)
     repo = Path.cwd().name
-    order = pick_order(cfg, providers, quiet=as_json, repo=repo)
+    log = None if as_json else lambda line: print(f"pick executor: {line}", file=sys.stderr)
+    order = staffing.ready_order(cfg, providers, log=log, quiet=as_json, repo=repo)
     if as_json:
         now = _now()
         used = marked_providers(cfg)

@@ -161,18 +161,22 @@ def ready_order(cfg, providers, workers=None, log=None, writers=None, skip=(), *
 def takers(cfg, providers, role="executor"):
     """Reasons to skip offered models before `usage.pick_order` reads usage.
 
-    Both roles skip harnesses that cannot run; reviewers also skip barred harnesses
-    (`barred_reviewer`).  Eligible executors enter the draw regardless of lab.  The owner,
-    11 Dec 2026: "50/50 draw wins".
+    Both roles skip entries `config.model` refuses and harnesses that cannot run; reviewers
+    also skip barred harnesses (`barred_reviewer`).  Eligible executors enter the draw
+    regardless of lab.  The owner, 11 Dec 2026: "50/50 draw wins".
     """
     from . import usage  # here, not at the top: usage imports staffing
-    offered = config.offered(cfg)
     skip = {}
-    if getattr(providers, "harnesses", None):
-        skip = {name: usage.unready(cfg, name, providers) for name in offered}
-        skip = {name: why for name, why in skip.items() if why}
-    if role == "reviewer":
-        skip.update((name, why) for name in offered if (why := barred_reviewer(cfg, name)))
+    for name in config.offered(cfg):
+        try:
+            config.model(cfg, name)
+        except config.Error as error:   # one incomplete entry holds back no other model
+            skip[name] = str(error)
+            continue
+        why = (role == "reviewer" and barred_reviewer(cfg, name)
+               or usage.unready(cfg, name, providers))
+        if why:
+            skip[name] = why
     return skip
 
 
