@@ -210,6 +210,10 @@ def _probe(cfg, provider, now, account=None):
         # the plan the frame it read names, null included; an answer that read no frame has no
         # key, and keeps the reading's (`_kept`)
         out["plan"] = _text(data["plan"])
+    if via and harness_plugin(harness).mode(config.model(cfg, via)) == "payg":
+        out["expired"] = False      # paid by the token, it needs no plan, whatever this ask read
+    elif "expired" in data:
+        out["expired"] = data["expired"] is True
     credits = _balance_value(data.get("credits"))
     if credits is not None:
         out["credits"] = credits
@@ -250,9 +254,6 @@ def _probe(cfg, provider, now, account=None):
         out["none"] = True
         why = data.get("none")
         out["none_reason"] = why if isinstance(why, str) and why else "no meter"
-        if "expired" in data:   # its provider's own word; a model paid by the token needs no plan
-            plan = via is None or harness_plugin(harness).mode(config.model(cfg, via)) != "payg"
-            out["expired"] = plan and data["expired"] is True
     if not out["meters"] and not out["error"] and not out.get("none"):
         out["error"] = "unknown: adapter returned no meters"
     if said and probe_refused(said) is None:

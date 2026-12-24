@@ -154,7 +154,9 @@ class MimoPlan(unittest.TestCase):
         for hours, url, says, runs in ((0, PLAN, paid, True), (1, PLAN, over, False),
                                        (2, PLAN, failed, False), (6, PLAN, unread, False),
                                        (8, PLAN, unread, True), (9, PLAN, over, False),
-                                       (10, PLAN, paid, True), (11, PAID, over, True)):
+                                       (10, PLAN, paid, True), (11, PAID, over, True),
+                                       (12, PLAN, over, False), (13, PAID, unread, True),
+                                       (14, PLAN, over, False), (15, PAID, failed, True)):
             self.endpoint(url)
             now, said = start + hours * 3600, json.dumps({"meters": [], "error": None, **says})
             with self.subTest(hours=hours), patch.object(time, "time", return_value=now), \
