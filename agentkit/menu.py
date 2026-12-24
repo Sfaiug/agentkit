@@ -8261,14 +8261,19 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
             original = copy.deepcopy(draft)
 
     def save(changed):
-        nonlocal edited
+        nonlocal edited, original
         if touched := current_roles.differing(cfg, draft, changed):
             # the first role changed takes the guess's place: a builder dropped restarts no session
             included.difference_update(guess)
             guess.clear()
             included.update(touched)
         if changed != draft:
-            edited = True
+            if not edited:
+                # Freeze every model's efforts so an edited draft stops following [models] too.
+                frozen = {n: config.efforts_of(e) for n, e in cfg["models"].items() if isinstance(e, dict)}
+                original = {**original, "efforts": copy.deepcopy(frozen)}
+                changed = {**changed, "efforts": {**frozen, **(changed.get("efforts") or {})}}
+                edited = True
             draft.clear()
             draft.update(changed)
         return ""
@@ -8480,7 +8485,7 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
             opened = turn = not opened
         elif act == "space" and here[0] == "role":
             included ^= {here[1]}
-            guess.clear()
+            guess.discard(here[1])
         elif act == "space":
             selection.mark(here, sheet.targets)
         return here

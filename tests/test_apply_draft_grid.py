@@ -7,14 +7,15 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures import akconfig  # noqa: E402
 from fixtures.akbin import REAL_TMUX  # noqa: E402
 from test_key_apply_to_all_lists_its_sessions import Sessions  # noqa: E402
-from test_key_defaults_apply_to_all import key_line  # noqa: E402
+from test_key_defaults_apply_to_all import MODELS, key_line  # noqa: E402
 
 BACK = lambda s: "a apply to current sessions" in key_line(s)
 SEATS = {
     "acme-api": {"model": "fable", "record": {"workers": ["fable", "opus"], "reviewers": ["fable"],
-                                              "efforts": {"fable": {"effort": "xhigh"}}}},
+                                              "efforts": {"fable": {"effort": "xhigh", "exec_effort": "max"}}}},
     "acme-docs": {"model": "astra", "screen": "codex-prompt-pane.txt", "record": {
         "workers": ["fable", "astra"], "reviewers": ["astra"], "efforts": {"astra": {"effort": "low"}}}},
     "acme-web": {"model": "fable", "record": {"workers": ["opus"], "reviewers": ["fable"],
@@ -88,6 +89,29 @@ class ApplyDraftGrid(Sessions):
 
     def test_same_by_mouse_at_40_columns(self):
         self.run_flow(mouse=True)
+
+    def test_hand_ticked_role_keeps_guess_replaceable_and_edited_draft_freezes_efforts(self):
+        self.up(SEATS)
+        self.asked()
+        self.click("Apply to current", "□ builds")
+        self.term.wait("■ builds")
+        self.click("6 Astra ", "■")                     # first grid edit replaces `orch` guess alone
+        screen = self.term.wait(lambda s: "□ orch" in s and "■ builds" in s and "■ reviews" in s)
+        self.assertNotIn("restart", screen)
+
+        self.click("Opus 5.5 ", "□", 1)
+        self.term.wait("3 of 3 sessions will change")
+        self.term.keys("Enter")
+        self.term.wait("3 sessions updated")
+        akconfig.write(self.home, {**MODELS, "fable": {"harness": "claude", "effort": "low"}},
+                       workers=["fable"], reviewers=["astra"])
+        self.term.keys("Left")
+        screen = self.term.wait("Already up to date")
+        self.assertIn("Fable 5.1   ■  ━━━━─   xhigh", screen)
+        self.term.keys("Escape", "Escape")
+        self.term.wait(BACK)
+        self.term.keys("a")
+        self.assertIn("Fable 5.1   ■  ━────   low", self.term.wait("⏎ apply to "))
 
 
 if __name__ == "__main__":

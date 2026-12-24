@@ -167,7 +167,9 @@ def _changes(cfg, session, original, draft, targets):
                 switch_orchestrator = not drop_back_to
             continue
         current = _pairs(role_choices.marked(cfg, session, role))
-        merged = _merged(current, _pairs(role_choices.marked(cfg, original, role)), target)
+        was = role_choices.marked(cfg, original, role)
+        gone = was.keys() - {m for m, _ in target}       # models dropped whole leave at every effort
+        merged = _merged([(m, e) for m, e in current if m not in gone], _pairs(was), target)
         if set(merged) != set(current):
             roles[role] = _grouped(merged)
     preserve = (role_choices.marked(cfg, session, "reviewer")

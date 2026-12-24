@@ -84,13 +84,16 @@ class CurrentRoleChanges(Sandbox):
         self.assertEqual(res_empty.with_workers(self.cfg, empty_rev)["reviewers"], [])
         self.assertFalse(self.diff(empty_rev, self.original, {**self.original, "reviewers": []}, ("reviewer",)))
 
-        # Explicit untick removes only that (model, effort) pair, keeping extra effort and builder.
+        # Dropping a model whole removes it at every effort; dropping one effort keeps extra efforts.
         custom = self.seat("acme-custom", workers=["opus", "astra", "spark"], reviewers=["fable"],
                            **{FIELD: {"executor": {"opus": ["xhigh", "high"]}}})
         untick_opus = {**self.original, "workers": ["astra"]}
         unticked = self.diff(custom, self.original, untick_opus, ("executor",))
-        self.assertEqual(unticked.roles, {"executor": {"opus": ["high"], "astra": ["xhigh"], "spark": ["xhigh"]}})
+        self.assertEqual(unticked.roles, {"executor": {"astra": ["xhigh"], "spark": ["xhigh"]}})
         self.assertFalse(self.diff(unticked.with_workers(self.cfg, custom), self.original, untick_opus, ("executor",)))
+        drop_one = {**self.original, FIELD: {"executor": {"opus": ["low"]}}}
+        kept_extra = self.diff(custom, self.original, drop_one, ("executor",))
+        self.assertEqual(kept_extra.roles, {"executor": {"opus": ["high", "low"], "astra": ["xhigh"], "spark": ["xhigh"]}})
 
         # Reviewer-only edit is independent of executor and orchestrator, keeping session effort.
         rev_draft = {**self.original, "workers": ["opus", "astra", "neon"], "reviewers": ["opus", "fable"]}
