@@ -555,8 +555,8 @@ class Matrix(unittest.TestCase):
         lines = screen.click(line.index("○") + 1, number,  # moves the seat, as the key does
                              lambda lines: "●" in row(lines, "spark")[1])
         self.assertEqual(screen.record()["orchestrator"], "spark")
-        number, line = row(lines, "opus")      # a click on an effort's word steps it, its build's
-        lines = screen.click(line.index("xhigh") + 1, number,
+        number, line = row(lines, "opus")      # a click on an effort's last cell takes it, its build's
+        lines = screen.click(line.index("─") + 1, number,
                              lambda lines: effort(lines, "opus") == "max")
         column = lines[-1].index("esc back") + 3      # and one on `esc back` leaves
         os.write(screen.master, f"\x1b[<0;{column};{len(lines)}M\x1b[<0;{column};{len(lines)}m"
@@ -572,13 +572,13 @@ class Matrix(unittest.TestCase):
         number, _ = row(lines, "opus")
         orch, builds, reviews = lines[number:number + 3]    # the lines under the label, from 0
         self.assertEqual(builds.split()[0], "builds")
-        lines = screen.click(builds.index("xhigh") + 1, number + 2,
-                             lambda lines: "max" in lines[row(lines, "opus")[0] + 1])
+        lines = screen.click(builds.index("■") + 1, number + 2,
+                             lambda lines: "□" in lines[row(lines, "opus")[0] + 1])
         number, _ = row(lines, "opus")
         self.assertEqual((lines[number], lines[number + 2]), (orch, reviews))
         self.assertIn("Opus 5.5", highlighted(lines))
         screen.leave()
-        self.assertEqual(screen.record()["efforts"]["opus"]["exec_effort"], "max")
+        self.assertEqual(screen.record()["workers"], ["astra"])
 
     def test_a_models_name_at_a_pages_foot_its_marks_under_the_page_takes_no_click(self):
         screen = Screen(self, rows=18, cols=20, metered=False)

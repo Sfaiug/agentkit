@@ -3982,7 +3982,7 @@ def sweep(log):
     today keeps its row and its number the whole week.  One an older ak put to sleep is kept
     until the tick reopens it (`watch.slept`).
     """
-    from . import watch   # here, not at the top: watch imports this module
+    from . import job as jobs, watch   # here, not at the top: both import this module
     found = {s["name"]: s for s in sessions()}
     sweep_finished(found, log)
     protected = set()
@@ -3998,6 +3998,8 @@ def sweep(log):
                     protected.add(owner)
         except (config.Error, TypeError, ValueError, AttributeError) as exc:
             log(f"WARN cannot identify the owner of {directory.name}: {exc}")
+    protected.update(name for name in jobs.pending_handbacks()
+                     if not watch.seat_closed_by_owner(name))
     now = time.time()
     for name, record in records().items():
         seat = found.get(name)

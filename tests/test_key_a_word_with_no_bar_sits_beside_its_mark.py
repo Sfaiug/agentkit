@@ -1,6 +1,6 @@
 """A model with one effort has no bar on `c`, so its effort word sits beside its mark where a
-barred model's first cell stands, in all three role columns, and a click or Space on that word
-still steps it (the owner, 25 Nov 2026).  Black-box: `AK_BIN` as the menu over akseat.py seats
+barred model's first cell stands, in all three role columns, where a click on that word opens a
+worker's efforts and Space still steps it (the owner, 25 Nov 2026).  Black-box: `AK_BIN` as the menu over akseat.py seats
 in an akterm.py terminal, its harness fakeadapter.py's; it fails against `/bin/false`."""
 
 import json
@@ -64,12 +64,16 @@ class WordWithNoBar(unittest.TestCase):
         # a cell-less model's words start where the barred model's first cells start
         self.assertEqual(haiku_line.index("xhigh"), bars[1], f"\n{opus_line}\n{haiku_line}")
         self.assertEqual(haiku_line.index("none"), bars[2], f"\n{opus_line}\n{haiku_line}")
-        # the blank space where the word used to stand is on nothing; a click on the word steps it
+        # the blank space where the word used to stand is on nothing; a click on the word opens its list
         old_column = opus_line.index("high") + 1
         term.type(f"\x1b[<35;{old_column};{haiku_row}M")
         term.wait(lambda screen: not any(line.startswith("›") for line in screen.split("\n")))
         column = bars[1] + 1
         term.type(f"\x1b[<0;{column};{haiku_row}M\x1b[<0;{column};{haiku_row}m")
+        term.wait("builds   □ none  [■]xhigh")
+        term.keys("Escape")
+        term.wait(lambda screen: "builds   □ none" not in screen)
+        term.keys("Space")
         stepped = term.wait(lambda screen: "xhigh" not in model_row(screen, "Haiku 4.5")[0])
         self.assertEqual([word.start() for word in re.finditer(
             "none", model_row(stepped, "Haiku 4.5")[0])], bars[1:])

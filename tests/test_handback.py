@@ -501,8 +501,7 @@ class HandBack(Sandbox):
         job_dir.mkdir(parents=True)
         line = "job job-once: 1 task(s) need you. Result: x. Decide the next step."
         jobs.save_job(job_dir, {"job_id": "job-once", "seat": SEAT, "tasks": [],
-                               "finished_at": 9990, "handback_pending": line,
-                               "handback_card": "job job-once: 1 task(s) need you"})
+                               "finished_at": 9990, "handback_pending": line})
         self.rows = [self.live()]
         seat = self.claude()
         self.tick()
@@ -550,19 +549,22 @@ class HandBack(Sandbox):
         job_dir = config.JOBS / "job-enter"
         job_dir.mkdir(parents=True)
         line = "job job-enter: 1 task(s) need you. Result: x. Decide the next step."
-        jobs.save_job(job_dir, {"job_id": "job-enter", "seat": SEAT, "tasks": [],
-                               "finished_at": 9990, "handback_pending": line,
-                               "handback_card": "job job-enter: 1 task(s) need you"})
+        jobs.save_job(job_dir, {"job_id": "job-enter", "seat": "old", "tasks": [],
+                               "finished_at": 9990, "handback_pending": line})
+        config.rename_session("old", SEAT)      # renamed since, and back without its conversation
+        watch.seat_write(SEAT, wait={"kind": "job", "on": "job-enter", "over": watch.FRESH_NOTE})
+        told = line + watch.FRESH_NOTE
         self.rows = [self.live()]
         seat = self.claude()
         seat.fails = True           # the text goes in and its Enter does not
         self.tick()
-        self.assertEqual((seat.read, seat.composer), ([], line))
+        self.assertEqual((seat.read, seat.composer), ([], told))
         self.assertEqual(jobs.read_job(job_dir)["handback_pending"], line)
         seat.enter()                # the owner sends it before the next pass
+        watch.seat_write(SEAT, wait=None)
         self.tick()
         self.tick()
-        self.assertEqual((seat.read, seat.typed), ([line], 1))
+        self.assertEqual((seat.read, seat.typed), ([told], 1))
         self.assertNotIn("handback_pending", jobs.read_job(job_dir))
         self.assertEqual(self.cards, [])
 
@@ -910,9 +912,12 @@ class HandBack(Sandbox):
         self.assertTrue(watch.unheard([(runs[0], typed)]))
         # the daily sweep past a week keeps a gone seat with waiting endings, never an owner-closed one
         config.update_session(SEAT, seen=9990)
-        config.save_session(self.cfg, "closed", "fable", ["astra"],
-                            {"cwd": str(self.root), "created": 100, "seen": 9990,
-                             "conversation": "thread-closed", "id_source": orch.LAUNCHER})
+        for name in ("closed", "job-only"):
+            config.save_session(self.cfg, name, "fable", ["astra"],
+                                {"cwd": str(self.root), "created": 100, "seen": 9990,
+                                 "conversation": f"thread-{name}", "id_source": orch.LAUNCHER})
+            (config.JOBS / name).mkdir(parents=True)
+            jobs.save_job(config.JOBS / name, {"seat": name, "handback_pending": "its line"})
         watch.seat_write("closed", stopped_at=9990, closed_by_owner=True)
         self.ended("run-closed", owner="closed", state="fail", verdict="FAIL", handback_pending=True)
         with patch.object(orch, "sweep_finished"), \
@@ -920,6 +925,7 @@ class HandBack(Sandbox):
                 patch.object(watch.time, "time", return_value=9990 + config.SESSION_STALE + 1):
             orch.sweep(self.logs.append)
         self.assertIn(SEAT, config.session_records())
+        self.assertIn("job-only", config.session_records())
         self.assertNotIn("closed", config.session_records())
         # it comes back: one hand-back each, and nothing pending for any later tick to repeat
         self.rows = [self.live()]
@@ -1216,13 +1222,13 @@ class HandBack(Sandbox):
         line = "job job-2: 1 task(s) need you. Result: x. Decide the next step."
         jobs.save_job(job_dir, {"job_id": "job-2", "seat": SEAT, "tasks": [{"name": "a",
                                "state": "failed"}], "finished_at": 9990,
-                               "handback_pending": line, "handback_card": "job job-2: needs you"})
+                               "handback_pending": line})
         self.rows = [self.live()]
         # two overlapping passes, each with its own copy of the record
         first, second = jobs.read_job(job_dir), jobs.read_job(job_dir)
         self.assertEqual(jobs.job_hand_back(SEAT, first["handback_pending"],
                                            self.logs.append), "sent")
-        jobs.mark_job_delivery(job_dir, first, handback_pending=None, handback_card=None,
+        jobs.mark_job_delivery(job_dir, first, handback_pending=None,
                               card_sent={"kind": "handback", "at": 9990})
         jobs.deliver_job_handbacks(self.logs.append)
         self.assertEqual(len(self.typed), 1)
@@ -1231,7 +1237,7 @@ class HandBack(Sandbox):
         self.assertNotIn("handback_pending", saved)
         self.assertEqual(saved["card_sent"]["kind"], "handback")
         # and the stale copy cannot put the job's tasks back as they were
-        jobs.mark_job_delivery(job_dir, second, card_pending=True)
+        jobs.mark_job_delivery(job_dir, second, handback_typed=None)
         self.assertEqual(jobs.read_job(job_dir)["card_sent"]["kind"], "handback")
 
     def test_a_stale_snapshot_cannot_mark_the_attempt_that_replaced_it(self):
@@ -1312,21 +1318,21 @@ class HandBack(Sandbox):
                                                   if k != "handback_pending"})
         self.assertNotIn("handback_pending", caller)
 
-    def test_a_job_removed_while_notifying_the_owner_stays_removed(self):
+    def test_a_job_removed_while_its_seat_is_reopened_stays_removed(self):
         job_dir = config.JOBS / "job-5"
         job_dir.mkdir(parents=True)
         job = {"job_id": job_dir.name, "seat": SEAT, "tasks": [{"name": "a", "state": "failed"}]}
         path = jobs.receipt_path(job_dir)
 
-        def send(kind, text, **kw):
+        def reopen(*_args, **_kw):
             self.assertIn("handback_pending", jobs.read_job(job_dir))
-            self.assertTrue(kw["before_publish"]())
-            self.assertNotIn("handback_pending", jobs.read_job(job_dir))
             path.unlink()
-            return 0
+            self.rows = [self.live()]
+            return "resumed"
 
-        with patch.object(notify, "shaped", side_effect=send), patch.object(orch, "stop_scope"):
+        with patch.object(orch, "ensure", side_effect=reopen), patch.object(orch, "stop_scope"):
             self.assertEqual(jobs.run_job_loop(self.cfg, job_dir, job), 1)
+        self.assertEqual(len(self.typed), 1)
         self.assertFalse(path.exists())
         self.assertNotIn("card_sent", job)
 
@@ -1733,9 +1739,8 @@ class HandBack(Sandbox):
         job_dir = config.JOBS / "job-1"
         job_dir.mkdir(parents=True)
         line = "job job-1: 1 task(s) need you. Result: x. Decide the next step."
-        card = "job job-1: 1 task(s) need you"
         pending = {"job_id": "job-1", "seat": SEAT, "tasks": [], "finished_at": 9990,
-                   "handback_pending": line, "handback_card": card}
+                   "handback_pending": line}
         jobs.save_job(job_dir, dict(pending))
         self.rows = [self.live()]
         self.screen = "working"
@@ -1749,13 +1754,17 @@ class HandBack(Sandbox):
         self.tick()
         self.assertEqual(len(self.typed), 1)
         self.assertEqual(self.cards, [])
-        # gone by the time the tick gets there: the owner's card is the job's short one and
-        # never the typed line, because a path has no place on a card or in the row reading it
+        # gone by the time the tick gets there: reopened to hear it, and nobody else does
         jobs.save_job(job_dir, dict(pending))
         self.rows = []
+        with ThreadPoolExecutor(1) as other, notify.session_lock(SEAT):
+            # its holder may want the job's lock next, as a PR decision's sender does a run's
+            other.submit(jobs.deliver_job_handbacks, self.logs.append).result(timeout=10)
+            self.assertEqual(self.reopened, [])
         self.tick()
-        self.assertEqual([text for _, text, _ in self.cards], [card])
-        self.assertNotIn("handback_card", jobs.read_job(job_dir))
+        self.assertEqual((self.reopened, self.typed, self.cards),
+                         ([(SEAT, True)], [(SEAT, line)] * 2, []))
+        self.assertEqual(jobs.read_job(job_dir)["card_sent"]["kind"], "handback")
 
     def test_a_blocked_merge_fixer_ends_the_delivery_retry_blocked(self):
         directory = self.ended("run-16", owner=SEAT, merge_failed=True, no_merge=False,
