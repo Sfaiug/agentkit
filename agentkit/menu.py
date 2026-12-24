@@ -4114,7 +4114,7 @@ REMOVE_SUBSCRIPTION_ASK = ("Remove {}?",
 CONFIG_ORDER = (0, 3, 1, 4, 2, 5)
 APPLY_KEY = "a apply to current sessions"     # new seats' `c` alone: a seat's marks are its own
 CONTINUE_KEY = "w {} continue with"     # `c`'s on a model, not the born row's: `▒`'s legend
-ROLE_MARKS = ("●○■□▒—−", "*.x.%--")   # `c`'s (orch.role_texts), then without UTF-8; barred, partly on
+ROLE_MARKS = ("●○■□▒—", "*.x.%-")     # `c`'s (orch.role_texts), then without UTF-8; last is barred
 SWITCH_ASK = "Move {} to {}?"
 SWITCH_MEANS = "Its conversation goes on."
 MOVE_ASK = "Restart {} on {}?"
@@ -4645,8 +4645,8 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     A seat's efforts are its record's
     (config.at_efforts).  `in_use` records the running status by model row and line within it,
     so it follows the row even when meters scroll with the page.  `opened`, (model, column),
-    has that role's efforts listed under the model (effort_list).  An open mark in `kept`, (model,
-    column), is one some of Apply's sessions keep of their own: partly on, `−`.
+    has that role's efforts listed under the model (effort_list).
+    An open mark whose (model, column) is in `kept` stays with some of Apply's sessions: `−`.
     """
     room, marks = (terminal.layout_width() if room is None else room), ROLE_MARKS[not terminal.utf8()]
     names = config_models(cfg)
@@ -4745,7 +4745,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                     continue
                 text = texts[number] if number < 3 else efforts[name, number]
                 if text == marks[3] and (name, number) in kept:
-                    text = marks[6]
+                    text = "−-"[not terminal.utf8()]     # partly on, as a group of sessions is
                 keyed = at == row and number == column
                 kind = ("dim" if spent or text in (marks[1], marks[3])
                         else "accent" if number < 3 else None)
