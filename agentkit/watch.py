@@ -4298,8 +4298,11 @@ def owes_work(name, mine, index, at):
     beside what it was cut off owing (`cut_off`), brings one back after a reboot.  The done check
     its finished plan owes is none of it: only the seat's own `ak plan` makes one, so a seat
     nobody is in waits for it idle, and no reboot reopens one for it."""
+    from . import job as jobs
     return bool(notify.last(name) or still_owed(name, stopped=False, check=False) is not None
-                or wait_unheard(seat_read(name)) or unheard(mine) or runs_owe(mine, index, at))
+                or wait_unheard(seat_read(name)) or unheard(mine)
+                or look.once("pending job handbacks", jobs.pending_handbacks).get(name)
+                or runs_owe(mine, index, at))
 
 
 def runs_owe(mine, index, at):
@@ -5008,10 +5011,12 @@ def wait_over(cfg, log):
                 log(f"{name}: its wait on {wait['on']} named a session; ended, as ak waits only "
                     "on a pull request or run")
             continue
+        owed = False
         if wait.get("kind") == "job":
             job = jobs.read_job(config.JOBS / wait["on"])
             if job and transitions.launched_session({"launched_session": job.get("seat")}) == name:
-                if job.get("handback_pending"):
+                owed = bool(job.get("handback_pending"))
+                if owed and (not closed or jobs.waits_live(job)):
                     continue
                 # its line handed back, or answered by resuming the runs it told of, whose own
                 # endings then tell the seat (`job.answer_job_line`)
@@ -5021,7 +5026,6 @@ def wait_over(cfg, log):
                             "wait is over")
                     continue
         run = wait.get("run") and run_record.read_state(config.RUNS / wait["run"])
-        owed = False
         if run and transitions.launched_session(run) == name:
             # its own run hands this ending back with the verdict, PR and result: that line is
             # the one the seat hears, and a second for the same ending would join it in the
@@ -6787,7 +6791,7 @@ def seat_died_at(name):
 
 
 def orphan_fresh(state, name, now=None):
-    """Whether that run ended while the seat was alive or within ten minutes of its death.
+    """Whether that run or job ended while the seat was alive or within ten minutes of its death.
 
     Only then is the orphan path a reopening: a run that ended long after its seat went is not
     brought back to life for it.  A death nothing recorded is no reason to keep it closed.
@@ -6855,43 +6859,41 @@ def sweep_preexisting(log, now=None):
     return len(marked)
 
 
-def tell_gone(state, run_dir, name, line, opening, log, tried=None):
-    """Who hears of a run's end where nobody is in `name`: `orchestrator`, reopened and told
-    `line` (or `opening` where too long, `handback.seat_notice`); `nobody`, nothing left of the
-    seat; or None while the end waits (`handback_wait_reason`).  Never reopened: owner-closed,
-    long gone, or history; a wait naming this run reopens it (`wait_over`).  A failure is tried
-    once per pass in `tried`.  Run and seat locks are held."""
-    gone = f"the orchestrator session {name} this run was launched from is gone"
+def tell_gone(kind, state, directory, name, line, log, busy=None, *, prepare, waits):
+    """Who hears of the end of that run or job (`kind`) where nobody is in `name`: `orchestrator`,
+    reopened and told `line` as `prepare` fits it to its composer; `nobody`, nothing left of the
+    seat; or None while the end waits, for the why `waits` writes (`handback_wait_reason`).  Never
+    reopened: owner-closed, long gone, or history; a wait naming it reopens it (`wait_over`).  A
+    failure is tried once a pass (`busy`).  The end's and the seat's locks are held."""
+    gone = f"the orchestrator session {name} this {kind} was launched from is gone"
+    tried = {} if busy is None else busy.setdefault(None, {})
     pending, waited, why = state.get("handback_pending"), state.get("handback_wait_reason"), None
     if seat_closed_by_owner(name):
         why = OWNER_CLOSED_REASON
     elif seat_gone(name):
-        log(f"{gone} with nothing left to reopen: {run_dir.name} is told to nobody")
+        log(f"{gone} with nothing left to reopen: {directory.name} is told to nobody")
         return "nobody"
     elif not pending and is_preexisting(state):
         return None
-    elif (state.get("state") in run_record.ENDED and waited_on(
-            name, *handback._wait_facts(state, run_dir)) or not orphan_fresh(state, name)):
+    elif ((kind == "job" or state.get("state") in run_record.ENDED) and waited_on(
+            name, *handback._wait_facts(state, directory)) or not orphan_fresh(state, name)):
         pass
-    elif tried and name in tried:
+    elif name in tried:
         why = tried[name]
     else:
         if not waited:
             log(f"{gone}; reopening it")
-        failed = revive(name, line, log, prepare=lambda line: handback.seat_notice(
-            line, state, run_dir, opening))
+        failed = revive(name, line, log, prepare=prepare)
         if failed is None:
-            log(f"reopened {name} and asked it to continue {run_dir.name}")
+            log(f"reopened {name} and asked it to continue {directory.name}")
             return "orchestrator"
         why = f"it could not be reopened: {failed}"
-        if tried is not None:
-            tried[name] = why
+        tried[name] = why
     # Already waiting for the same is left alone: no rewrite and no second line every tick.
     if not pending or waited != why:
-        handback.mark_delivery(run_dir, state, handed_back=False, handback_pending=True,
-                               handback_wait_reason=why, handback_note=None)
+        waits(why)
         if why:
-            log(f"run {run_dir.name} waits for the {name} seat ({why})")
+            log(f"{kind} {directory.name} waits for the {name} seat ({why})")
     return None
 
 
@@ -6910,12 +6912,13 @@ def revive(name, line, log, cfg=None, *, prepare):
     except (config.Error, OSError) as exc:
         return str(exc)
     if back == "fresh":
-        line += FRESH_NOTE
+        line = line.removesuffix(FRESH_NOTE) + FRESH_NOTE
     name = config.resolve_session(name)
     owe_line(name, None, {"line": prepare(line)})
     if back:
         time.sleep(INBOX_WARMUP)     # the TUI has to be listening before it is typed into
-    tell_owed(name, log, cfg)
+    with suppress(config.Error, OSError):   # owed already: a caller told otherwise tells it twice
+        tell_owed(name, log, cfg)
     return None
 
 

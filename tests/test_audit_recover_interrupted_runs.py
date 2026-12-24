@@ -517,8 +517,9 @@ if role == "reviewer" and (root / "fail-review").exists():
                          ["launched_session"], "owner")
         self.assertEqual((self.root / "calls").read_text().splitlines(),
                          ["executor", "reviewer", "executor", "reviewer"])
-        # its seat has no pane: the job's end is the owner's, as a job whose seat is gone
-        self.assertEqual(self.notified.call_args.args[0], "needs")
+        # its seat has no pane and cannot be reopened here: the job's end waits for it
+        self.assertIn("all 2 tasks finished", job["handback_pending"])
+        self.notified.assert_not_called()
 
     def test_a_dead_job_outside_the_ticks_bounds_stays_for_a_person(self):
         config.save_session(self.cfg, "owner", self.executor, [self.executor, self.reviewer])

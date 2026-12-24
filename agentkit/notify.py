@@ -1,4 +1,4 @@
-"""Discord webhook notification: the orchestrator's, and a gone seat's job's.
+"""Discord webhook notification: the orchestrator's.
 
 Two shapes, each one line naming its seat and nothing it said (the owner keeps what a seat
 asked or did out of Discord): `ak notify needs "<question>"` when the orchestrator needs the
@@ -16,7 +16,7 @@ a question over before Discord took its card is never sent late. Nothing is sent
 retried, for a seat the owner closed himself, or an episode begun before this agentkit was
 installed.
 
-A run's ending is its seat's to hear and sends nothing (`watch.tell_gone`) -- a job that fans
+An ending is its seat's to hear and sends nothing (`watch.tell_gone`) -- a job that fans
 out into a dozen runs must not fan out into a dozen pings. Required events
 are persisted before delivery and retried by `ak watch`. No webhook means exit 0 and a stderr
 note; an unusable configured webhook or an event that cannot be persisted returns failure.
@@ -476,51 +476,13 @@ def name_lock(name, wait=True):
     return config.seat_file_lock(config.notify_path(name).with_suffix(".lock"), wait)
 
 
-class _PublishAborted(Exception):
-    """A pre-publication hook declined to publish the staged notice."""
-
-
-class _BeforePublishError(Exception):
-    """Carries a pre-publication hook error past `shaped`'s persistence catch."""
-
-
-def _run_before_publish(before_publish, on_abort=None):
-    if before_publish is None:
-        return
-    try:
-        proceed = before_publish()
-    except BaseException as exc:
-        if on_abort is not None:
-            on_abort()
-        raise _BeforePublishError() from exc
-    if proceed is False:
-        if on_abort is not None:
-            on_abort()
-        raise _PublishAborted()
-
-
-def record(session, kind, text, *, _before_publish=None, _on_temp_write_error=None, **extra):
+def record(session, kind, text, **extra):
     """Remember the last thing a session said, so the menu can show it as the session's state."""
     config.ensure_dirs()
     path = config.notify_path(session)
     tmp = path.with_suffix(".tmp")
-    payload = json.dumps({"session": session, "kind": kind, "text": text,
-                          "time": time.time(), **extra}) + "\n"
-
-    def discard():
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-    try:
-        tmp.write_text(payload)
-    except OSError as exc:
-        discard()
-        if _on_temp_write_error is not None:
-            _on_temp_write_error(exc)
-        raise
-    _run_before_publish(_before_publish, discard)
+    tmp.write_text(json.dumps({"session": session, "kind": kind, "text": text,
+                               "time": time.time(), **extra}) + "\n")
     tmp.replace(path)
 
 
@@ -2199,16 +2161,13 @@ def keep_back(name, text, question_id=None):
     return watch.keep(name, text, question_id=question_id)
 
 
-def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask_origin=None,
-           *, before_publish=None, on_temp_write_error=None):
+def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask_origin=None):
     """Record a line or a batch of validated (question, id) pairs, then evaluate the latch.
 
     A question the seat itself asks waits for its turn's end where `watch.keeps_back` says so:
     nothing is recorded here but the question, in the seat's record, which `ask_kept` turns
     into this notice when that turn has ended."""
     if worker_blocked(kind, dry_run):
-        if before_publish is not None:
-            before_publish()
         return 0
     if paths:
         raise config.Error("--file was removed: notification cards carry no attachments")
@@ -2231,8 +2190,7 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask
             ids = {question_key(q): qid for q, qid in text}
             text = [q for q, _ in text]
         with session_lock(name) as name:
-            _said(name, kind, text, event_id, question_ids=ids,
-                  before_publish=before_publish, on_temp_write_error=on_temp_write_error)
+            _said(name, kind, text, event_id, question_ids=ids)
             if event_id is None:
                 # the seat's newer word ends its `ak wait`; a question it kept back waits for
                 # its own turn's end, and is asked beside this one then (`ask_kept`)
@@ -2260,18 +2218,13 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask
                     and since <= stamp):
                 answer["since"] = stamp
         return transition(name, answer=answer, now=stamp, wait=0)
-    except _PublishAborted:
-        return 0
-    except _BeforePublishError as exc:
-        raise exc.__cause__
     except (OSError, ValueError, config.Error) as exc:
         print(f"notify: record could not be persisted ({type(exc).__name__}); retry required", file=sys.stderr)
         return 1
 
 
 def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times=None,
-          question_ids=None, replaces=-math.inf, since=None, *,
-          before_publish=None, on_temp_write_error=None):
+          question_ids=None, replaces=-math.inf, since=None):
     """Record what that session said, under its notice lock, which the caller holds; the
     notice it replaced, or None.  A watcher's repeated event re-records nothing, nor does its
     alert while the seat's own question stands unanswered.  A question -- `text` one, or the
@@ -2284,14 +2237,12 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
     from . import watch
     previous = last(name, include_seen=True)
     if event_id and previous and previous.get("source") == event_id:
-        _run_before_publish(before_publish)
         return previous
     extra = {"source": event_id, "watcher": _watcher_source(event_id)}
     if extra["watcher"] and watch.owner_question(previous) and not resolved(previous):
         # The seat's own question outranks a watcher's alert: its owner is asked already, and
         # the seat's screen says what the alert would.  Taken in its place, the question was
         # lost once the alert was retracted, though nobody had answered it.
-        _run_before_publish(before_publish)
         return previous
     fresh = []     # when this notice asks the owner each question it asks for the first time
     if kind == "needs":
@@ -2360,8 +2311,7 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
         extra["earlier_answer_at"] = earlier
     if at is not None:
         extra["time"] = at
-    record(name, kind, text, _before_publish=before_publish,
-           _on_temp_write_error=on_temp_write_error, **extra)
+    record(name, kind, text, **extra)
     for moment in fresh:
         history.owner_time("asked", moment, session=name)
     return previous
