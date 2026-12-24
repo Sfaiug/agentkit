@@ -44,7 +44,10 @@ class SwitchAsksNothingOfUsage(unittest.TestCase):
         akconfig.write(home, ["opus", "fable", "astra"], workers=["opus"])
         self.seat = Seat(home, SEAT, model="opus", record={
             "reviewers": ["astra"], "efforts": {"opus": {"effort": "xhigh"}}})
-        self.term = models_page(self, home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
+        # Drawn before the press: Claude's reading landing later puts its meter above the seat's
+        # row, and moves the row from under the click on its `models`.
+        self.term = models_page(self, home, SEAT, env={"NO_COLOR": "1", **OFFLINE},
+                                menu="empty until")
         self.term.wait(lambda screen: key_line(screen) == KEYS and "› Opus 5.5" in screen)
 
     def test_a_model_whose_window_is_full_is_typed_into_it(self):
