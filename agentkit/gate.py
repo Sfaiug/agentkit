@@ -1314,9 +1314,10 @@ def _gate_waiter_before(repo, exclude, since, is_landing=False, line=False, hold
     marked = any(map(config.seat_first, config.session_records().values()))
     me = (not (marked and _first_waits(exclude, line)),
           not is_landing, not line, holds, since, exclude or "")
+    # A run that left its line can wait for its own check beside the line's check of it: two waits.
     filed = _landing_waiters()
     waits = [(not (marked and by_seat and _first_waits(run_id, of)), False, not of, *wait, run_id)
-             for of, *wait, run_id, by_seat in filed if run_id != exclude]
+             for of, *wait, run_id, by_seat in filed if (run_id, of) != (exclude, line)]
     # Reading every run on the machine takes seconds cold.  A record ranks (its seat, not landing,
     # True) and cuts only waits of those three fields, so with no seat marked it decides nothing
     # for a line's check, and never for a waiter a file ranks behind by its first three.
@@ -1324,7 +1325,7 @@ def _gate_waiter_before(repo, exclude, since, is_landing=False, line=False, hold
         return True
     filed = {run_id for *_, run_id, _ in filed}
     for directory, other in run_record.unended() if marked or me[1:3] >= (False, True) else ():
-        if directory.name == exclude or other.get("state") != "running":
+        if directory.name == exclude and not line or other.get("state") != "running":
             continue
         turn = other.get("gate_turn")
         if not isinstance(turn, dict) or turn.get("pid") != other.get("pid"):

@@ -97,6 +97,17 @@ class FirstSeatsTakeTurnsFirst(unittest.TestCase):
         self.change("acme-change", state="stopped")
         self.assertFalse(gate._still_landing(context))      # nobody waits for it
 
+    def test_the_run_that_left_a_line_and_the_lines_check_of_it_are_two_waits(self):
+        line = self.line_check("acme-top", 1)
+        self.member("docs-other", "acme-top")
+        own = "acme-top", 10, False, False, None
+        self.change("acme-top", state="running", waiting_on=None, **run_record.process_owner(),
+                    gate_turn={"pid": os.getpid(), "of": ACME, "since": 10, "by_seat": True})
+        for first in True, False:
+            config.set_seat_first("acme", first)
+            self.assertEqual([gate._gate_waiter_before(ACME, *ask) for ask in (line, own)],
+                             [first, not first])
+
     def abandoned(self, command=None):
         """A line's check waiting for a turn, everybody having left its line: the thread it waits
         in, the list its hold comes in, and the lock on the turn it waits for."""
