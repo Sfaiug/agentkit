@@ -32,13 +32,13 @@ class PauseOption(LitRow):
         with patch.object(pty, "CHILD", CHILD):
             self.open()
         self.menu.send(pty.DOWN + RIGHT)
-        self.lit("seat-02", "▌▌ pause", "␣ mark")
+        self.lit("seat-02", "▌▌ pause", "␣ pause")
         self.menu.send(b" ")
-        self.lit("seat-02", "▸ play", "␣ mark")
+        self.lit("seat-02", "▸ play", "␣ play")
         self.assertIs(self.record("seat-02")["seat_paused"], True)
         self.assertNotIn("<tick>", self.menu.text())
         self.menu.send(pty.ENTER)
-        self.lit("seat-02", "▌▌ pause", "␣ mark")
+        self.lit("seat-02", "▌▌ pause", "␣ pause")
         self.assertNotIn("seat_paused", self.record("seat-02"))
         self.menu.saw("<tick>")
         self.assertNotIn("<opened", self.menu.text())
@@ -50,7 +50,7 @@ class PauseOption(LitRow):
         for option in "■ first", "□ first":
             page = len(self.menu.text())
             self.menu.send(b" ")
-            self.lit("seat-02", option, "␣ mark", after=page)
+            self.lit("seat-02", option, "␣ first", after=page)
             self.menu.saw("<weighed>", after=page)
         self.assertNotIn("<tick>", self.menu.text())
 
@@ -58,10 +58,10 @@ class PauseOption(LitRow):
         with patch.object(pty, "CHILD", LOOKS):
             self.open()
         self.menu.send(pty.DOWN + RIGHT)
-        for word in ("▌▌ paused", "● working"):
+        for word, key in ("▌▌ paused", "␣ play"), ("● working", "␣ pause"):
             page = len(self.menu.text())
             self.menu.send(b" ")
-            self.lit("seat-02", word, "␣ mark", after=page)
+            self.lit("seat-02", word, key, after=page)
 
 
 if __name__ == "__main__":

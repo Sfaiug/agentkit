@@ -12,14 +12,14 @@ import threading
 from . import config, terminal
 
 # Each, left to right: its words off and on, what the key line says of it where `⏎ open` stands,
-# in as many cells so nothing after it moves, and whether a seat's row (`menu.v5o_seat_info`) has
-# it on.  The owner, 21 Dec 2026: "should be like a button the user can press either with mouse and
-# coursor or arrow keys and then space or enter to select".
+# `{}` being its word, and whether a seat's row (`menu.v5o_seat_info`) has it on.  The owner,
+# 21 Dec 2026: "should be like a button the user can press either with mouse and coursor or arrow
+# keys and then space or enter to select".
 OPTIONS = {
-    "pause": ("▌▌ pause", "▸ play", "␣ mark", lambda row: row.get("paused")),
+    "pause": ("▌▌ pause", "▸ play", "␣ {}", lambda row: row.get("paused")),
     "models": ("models", "models", "⏎ open", lambda row: False),
-    "first": ("□ first", "■ first", "␣ mark", lambda row: row.get("first")),
-    "stop": ("stop", "close", "⏎ stop", lambda row: row["word"] == "done"),
+    "first": ("□ first", "■ first", "␣ {}", lambda row: row.get("first")),
+    "stop": ("stop", "close", "⏎ {}", lambda row: row["word"] == "done"),
 }
 ALONG = None, *OPTIONS       # the row itself, then each option
 _ASCII = str.maketrans({"■": "#", "□": "-", "▌": "|", "▸": ">", "␣": "space", "⏎": "enter"})
@@ -63,10 +63,16 @@ def _plain(said):
     return said if terminal.utf8() else said.translate(_ASCII)
 
 
-def keys(line, option):
-    """The key line `line`, as drawn, while `option` is lit, which Space and Enter both press."""
-    return line.replace(*(terminal.key_line(_plain(said))[0].strip()
-                          for said in ("⏎ open", OPTIONS[option][2])))
+def keys(line, option, row):
+    """The key line `line`, as drawn, while `option` of the seat `row` says is lit, which Space and
+    Enter both press: it has the option's word, which a phone's row has no room for.  The cell a
+    word is longer than `open` by comes out of the gap after it, or before it where it ends its
+    line, so nothing else moves."""
+    off, on, said, is_on = OPTIONS[option]
+    said = said.format((on if is_on(row) else off).split()[-1])
+    opens, says = (terminal.key_line(_plain(text))[0].strip() for text in ("⏎ open", said))
+    gap = " " * (terminal.cells(says) - terminal.cells(opens))
+    return line.replace(opens + gap if opens + gap in line else gap + opens, says)
 
 
 def press(row, option):

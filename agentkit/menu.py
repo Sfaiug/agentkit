@@ -2619,7 +2619,9 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     if not compact:
         out.append("")
     keys_top = len(out)
-    out += [seat_options.keys(line, option) for line in key_lines] if option else key_lines
+    if option:
+        key_lines = [seat_options.keys(line, option, offers) for line in key_lines]
+    out += key_lines
     if not owned:
         print("\n".join(out))
         return page, (len(pages) if ordered else 1)
