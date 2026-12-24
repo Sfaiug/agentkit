@@ -1799,11 +1799,18 @@ def listing(reconcile=True):
     found, cfg = sessions(), loaded()
     kept = records(cfg=cfg) if reconcile else config.session_records()
     names = {s["name"] for s in found}
+
+    def keeps_past(record):
+        # One moved to another model and ended before its first turn there owns no conversation of
+        # that harness's yet; it opens with its past all the same, its `handover`.
+        return (resumable(record, cfg=cfg)
+                or bool(record.get("left") and not record.get("conversation")))
+
     for session in found:
         record = kept.get(session["name"], {})
         plugin = seat_plugin(record, cfg=cfg)
         if session.get("exited") and plugin.always_offered:
-            session["resumable"] = bool(plugin.conversation(record, record.get("cwd")))
+            session["resumable"] = keeps_past(record)
             if not session["resumable"]:
                 session["restart"] = plugin.restart_word(record) or "starts fresh"
             else:
@@ -1813,10 +1820,7 @@ def listing(reconcile=True):
         if name in names:
             continue
         plugin = seat_plugin(record, cfg=cfg)
-        # One moved to another model and lost before its first turn there owns no conversation of
-        # that harness's yet; it opens with its past all the same, its `handover`.
-        owned = (resumable(record, cfg=cfg)
-                 or bool(record.get("left") and not record.get("conversation")))
+        owned = keeps_past(record)
         row = ghost(name, record)
         if owned or row["closed"] or plugin.always_offered or needs_owner(name):
             row["resumable"] = owned

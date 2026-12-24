@@ -252,6 +252,29 @@ class DryRun(unittest.TestCase):
             orch.main(["acme-fix", "--model", "gemini"])
         self.assertEqual(config.session_path("acme-fix").read_bytes(), before)
 
+    def test_a_moved_codex_seat_whose_pane_exited_before_its_first_turn_keeps_its_past(self):
+        with redirect_stdout(io.StringIO()), \
+                patch.object(config, "harness_binary", return_value="/bin/true"):
+            orch.main(["acme-fix", "--model", "opus"])
+            self.assertEqual(orch.switch_orchestrator(config.load(), "acme-fix", "astra", providers={}), "")
+        orch.seat_plugin({"orchestrator": "astra"}).launched("acme-fix", str(config.CODE), None)
+        self.assertTrue(orch.records()["acme-fix"]["left"])
+        self.assertFalse(orch.resumable(orch.records()["acme-fix"]))
+        pane = {"name": "acme-fix", "path": str(config.CODE), "created": 1, "attached": False,
+                "exited": True, "legacy": False, "resumable": False, "id": "$1"}
+        with patch.object(orch, "sessions", side_effect=lambda: [dict(pane)]):
+            for reconcile in (True, False):
+                with self.subTest(reconcile=reconcile):
+                    row, = orch.listing(reconcile=reconcile)
+                    self.assertEqual((row["resumable"], row.get("restart")), (True, None))
+            # once a Codex conversation was recorded and lost, or with no past, it starts a new one
+            for fields in ({"conversation": "lost-thread"}, {"conversation": None, "left": None}):
+                with self.subTest(fields=fields):
+                    config.update_session("acme-fix", **fields)
+                    row, = orch.listing()
+                    self.assertEqual((row["resumable"], row.get("restart")),
+                                     (False, "starts a new Codex conversation"))
+
     def test_a_partial_clone_s_launch_carries_the_rules_git_reads_for_it(self):
         def git(cwd, *args):
             subprocess.run(["git", "-C", str(cwd), "-c", "user.name=Acme", "-c",
