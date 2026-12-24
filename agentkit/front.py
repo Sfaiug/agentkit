@@ -12,7 +12,7 @@ import fcntl
 import re
 import subprocess
 
-from . import config, host, land, orch, record, run, transitions, turns
+from . import config, host, orch, record, run, turns
 
 SEAT_SCOPE = re.compile(r"agentkit-seat-(.+)-[0-9a-f]{8}\.scope")   # as `orch.seat_command` has it
 BEHIND = 100    # what systemd gives a unit nobody set
