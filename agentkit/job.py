@@ -563,14 +563,12 @@ def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, bus
     try:
         seat = config.resolve_session(seat)     # a receipt names the seat as it was launched
         if _direct(typed):
-            if not watch._direct_mark(typed):
-                return "busy"
             arrived = watch.offer_arrived(seat, typed)
             if arrived:
                 return "sent"
             if arrived is None:
                 with handback.launcher_world(seat) as live:
-                    return "busy" if live or watch.slept(seat) else "gone"
+                    return "busy" if live or not watch._direct_mark(typed) or watch.slept(seat) else "gone"
             typed = None
     except (OSError, config.Error):             # a seat unread says nothing either way
         return "busy"
@@ -589,9 +587,7 @@ def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, bus
 
 
 def _direct(typed):
-    """Whether that mark is of a result queued on its conversation: it went in through no
-    composer, so what is read there (`watch.offer_arrived`) alone says whether it arrived, never
-    a seat gone, no input receipt or another line pending since."""
+    """Whether that mark is of a result queued on its conversation (`watch.offer_arrived`)."""
     return isinstance(typed, dict) and "message_id" in typed
 
 

@@ -4990,7 +4990,7 @@ def wait_over(cfg, log):
             if not same_wait(marked, wait) or marked.get("told") or not marked.get("over"):
                 continue
             wait = marked
-        typed, arrived = wait.get("typed"), None
+        typed = wait.get("typed")
         if jobs._direct(typed):
             if not (wait.get("over") and _direct_mark(typed)):
                 continue
@@ -5077,9 +5077,9 @@ def wait_over(cfg, log):
             was, typed = typed, mark
             return wait_mark(name, wait, expected_typed=was, typed=mark)
 
-        if type_at_prompt(session, wake_line(wait["over"]), log, cfg=cfg,
-                          typed=None if arrived is False else typed, receipt=receipt,
-                          stale=lambda held: not same_wait(seat_read(held).get("wait"), wait)):
+        if type_at_prompt(session, wake_line(wait["over"]), log, cfg=cfg, typed=typed,
+                          receipt=receipt, stale=lambda held: not same_wait(
+                              seat_read(held).get("wait"), wait)):
             if wait_mark(name, wait, told=time.time()):
                 log(f"{name}: told that {wait['over']}; its wait is over")
 
@@ -6494,8 +6494,7 @@ def _offer_main(session, mark, receipt, stale, cfg):
                 return False
     except (OSError, config.Error):
         return False
-    return receipt is None or _wait_ready(
-        lambda name: offer_arrived(name, mark, cfg, deadline) is True, held)
+    return receipt is None or _wait_ready(lambda name: offer_arrived(name, mark, cfg, deadline) is True, held)
 
 
 def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
@@ -6875,9 +6874,8 @@ def tell_gone(kind, state, directory, name, line, log, busy=None, *, prepare, wa
     reopened and told `line` as `prepare` fits it to its composer; `nobody`, nothing left of the
     seat; or None while the end waits, for the why `waits` writes (`handback_wait_reason`).  Never
     reopened: owner-closed, long gone, or history; a wait naming it reopens it (`wait_over`).  A
-    failure is tried once a pass (`busy`).  The end's and the seat's locks are held.
-    A line an earlier pass queued on its conversation waits there: it is owed under its mark, to
-    be looked for before it is said again.  One in a composer went with it."""
+    failure is tried once a pass (`busy`).  The end's and the seat's locks are held.  A line queued
+    on its conversation is owed under its mark to be looked for first; one in a composer went with it."""
     from . import job as jobs  # here, not at the top: it reaches watch
     typed = state.get("handback_typed") if jobs._direct(state.get("handback_typed")) else None
     if typed is not None:

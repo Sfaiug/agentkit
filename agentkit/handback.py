@@ -911,9 +911,8 @@ def undelivered(state):
 
 
 def waits(state):
-    """Whether this ending waits for its seat's next quiet prompt and nothing has said it yet:
-    undelivered, and its line not already on its way, which is the typed path's
-    (`handback_typed`)."""
+    """Whether this ending waits for its seat's next quiet prompt: undelivered, and its line not
+    already on its way (`handback_typed`)."""
     return undelivered(state) and not state.get("handback_typed")
 
 

@@ -1209,7 +1209,7 @@ class MainTarget(NamedTuple):
     header: bytes
 
 
-def _main_target(name, expected, deadline, confirm):
+def _main_target(name, expected, deadline, confirm, *, reopened=False):
     def bounded(fh, first=False):
         if not first:
             seen[Path(fh.name)] = _stamp(os.fstat(fh.fileno()))
@@ -1244,7 +1244,9 @@ def _main_target(name, expected, deadline, confirm):
         return None
 
     def start(receipt, fh):
-        found = _open_thread(record, receipt)
+        found = _open_thread(record, receipt) or (
+            claimed(record, receipt) if reopened and not receipt.keys() & {"event", "ambiguous"}
+            and receipt.get("expected") == expected else None)
         if not found or found[0] != expected:
             return None
         return receipt, found, _launch_socket(receipt, fh, read=local)
@@ -1691,10 +1693,11 @@ def plain_stop(script, caller):
         pass
 
 
-def _with_main(name, expected, deadline, on_idle=None, on_known=None):
+def _with_main(name, expected, deadline, on_idle=None, on_known=None, *, reopened=False):
     """Use the main thread's own server while the seat still owns that rollout."""
     def observe():
-        return Client.main_target(name, expected, deadline=deadline)
+        return (Client.main_target(name, expected, deadline=deadline)
+                or (reopened and _main_target(name, expected, deadline, None, reopened=True) or None))
 
     try:
         target = observe()
@@ -1881,18 +1884,11 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
     def old(stamp):
         return 0 < stamp < time.time() - LOST_AFTER
 
-    def settled(record=None):
-        """Whether the offer is old, and its seat's launch too, whose first start its receipt keeps."""
-        with contextlib.suppress(OSError, config.Error):
-            launch = since is not None and old(offered_at) and path_for(
-                (config.session_record(name) if record is None else record) or {})
-            return bool(launch and old(launch.stat().st_mtime))
-        return False
-
     def unqueued(client):
         """Whether the queue holds the line no more, and nothing there has moved for LOST_AFTER."""
-        with contextlib.suppress(config.Error):
-            if settled():
+        launch = since is not None and old(offered_at) and path_for(config.session_record(name) or {})
+        with contextlib.suppress(OSError, config.Error):
+            if launch and old(launch.stat().st_mtime):
                 queue = client.call("thread/queue/list", {"threadId": expected})
                 thread = client.call("thread/read", {"threadId": expected, "includeTurns": False}).get("thread")
                 return (queue.get("nextCursor") is None and isinstance(queue.get("data"), list)
@@ -1932,12 +1928,7 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
             cursors.add(cursor)
             page = client.call("thread/turns/list", params | {"cursor": cursor})
 
-    seen = _with_main(name, expected, deadline, on_known=read)
-    if seen is None and (record := config.session_record(name) or {}) and settled(record):
-        if (record.get("conversation") == expected and record.get("codex_queues")
-                and result_thread(record) is False):
-            return False    # reopened there and prompted by nobody: what the queue held is long a turn
-    return seen
+    return _with_main(name, expected, deadline, on_known=read, reopened=True)
 
 
 def _asked(record, read):

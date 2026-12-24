@@ -1246,8 +1246,8 @@ class Harness:
 
     def queue_result(self, name, expected, line, message_id, allow, deadline=None):
         """Offer one result to the idle main conversation. 'accepted' confirms queueing only.
-        Only 'unsent' rules out delivery: after an 'uncertain' offer `result_seen` alone does.
-        The caller holds the seat's session lock."""
+        Only 'unsent' rules out delivery. Never retry an 'uncertain' offer. The caller holds
+        the seat's session lock."""
         return self._to_main("queue_submission", name, expected, line, message_id, allow, deadline)
 
     def continue_main(self, name, expected, line, message_id, allow, deadline=None):
@@ -1264,10 +1264,9 @@ class Harness:
         return hook(name, expected, line, message_id, allow, receipt, deadline=deadline) if hook else "unsent"
 
     def result_seen(self, name, expected, line, message_id, deadline=None, **hint):
-        """True when the result reached a turn on the verified main conversation, which says
-        nothing about that turn's completion; False once it never will, the one answer after which
-        it is offered again; else None. A `hint` such as `offered_at`, the `time.time()` it was
-        offered at, only bounds how far back that reads; one given as None is none."""
+        """True when the result reached a turn on the verified main conversation (saying nothing of
+        completion); False once it never will; else None. `hint` (e.g. `offered_at`) bounds how far
+        back that reads; one given as None is none."""
         hook = self._hook("read_result_seen")
         hint = {key: value for key, value in hint.items() if value is not None}
         seen = hook(name, expected, line, message_id, deadline=deadline, **hint) if hook else None

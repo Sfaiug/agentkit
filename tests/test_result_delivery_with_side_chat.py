@@ -131,7 +131,7 @@ class SideChat(MainResult):
     def test_a_line_main_never_got_is_sent_once_more(self):
         for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed:
             watch.time.time.return_value, self.lost, self.starts = 10000, True, False
-            send, mark, told = caller()
+            send, _mark, told = caller()
             for watch.time.time.return_value, sent in (10000, 1), (10300, 1), (10301, 2), (10302, 2):
                 send()
                 self.assertEqual((told(), len(self.queued)), (False, sent))
@@ -139,6 +139,29 @@ class SideChat(MainResult):
             for _ in range(2):
                 send()
                 self.assertEqual((told(), len(self.queued)), (True, 2))
+            self.queued.clear()
+        # Turn started before closing is confirmed on a reopened unprompted seat; failed reopen keeps mark.
+        for setup, failed_reopen in ((self.owed, False), (self.wait_end, True)):
+            watch.time.time.return_value, self.starts = 10000, False
+            send, _mark, told = setup()
+            send()
+            if not failed_reopen:
+                self.starts, watch.time.time.return_value = True, 10400
+                os.utime(self.reopened("main", self.root), (10001, 10001))
+                send()
+            else:
+                self.seats, dies = [], [True, False]
+                def ensure(*_a, **_k):
+                    r, at = self.reopened("main", self.root), watch.time.time.return_value
+                    os.utime(r, (at, at))
+                    if not dies.pop(0):
+                        codex.capture(r, self.event | {"source": "resume"})
+                        self.starts, self.seats = True, [{"name": "acme", "created": int(at)}]
+                    return "resumed"
+                with patch.object(orch, "ensure", ensure):
+                    for watch.time.time.return_value in (10100, 10101 + watch.DEAD_BACKOFF, 10161 + watch.DEAD_BACKOFF):
+                        send()
+            self.assertEqual((told(), len(self.queued)), (True, 1))
             self.queued.clear()
 
     def test_unsent_takes_back_the_mark_that_replaced_an_earlier_launch_s(self):
@@ -162,10 +185,13 @@ class SideChat(MainResult):
         for damage in ({"message_id": None}, {"harness": "codex" * 60}, {"at": "torn"}):
             self.assertIsNone(watch.offer_arrived("acme", left | damage, self.cfg))
         self.told_once(send, mark, told)
-        receipt = codex.prepare("acme", self.root, "main")  # reopened on main: its queue can still hold the line
-        for launched, sent in (9990, False), (9000, True):      # by now it has sent what it held
+        mark_main = left | {"conversation": "main", "at": 8950}
+        os.utime(codex.prepare("acme", self.root, "main"), (9000, 9000))    # server not up yet
+        self.assertFalse(handback.finish_typed("acme", mark_main, QUIET))
+        receipt, watch.time.time.return_value = self.reopened("main", self.root), 10301
+        for launched, sent in (10001, False), (10000, True):      # live reopened server, unprompted
             os.utime(receipt, (launched, launched))
-            self.assertIs(handback.finish_typed("acme", left | {"conversation": "main", "at": 8950}, QUIET), sent)
+            self.assertIs(handback.finish_typed("acme", mark_main, QUIET), sent)
 
     def goes_on_in(self, thread, cwd=None, edit=""):    # `/new`, or `/resume` back
         day, cwd = self.path.parent / "2026/12/17", str(cwd or self.root)
