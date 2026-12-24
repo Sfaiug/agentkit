@@ -38,9 +38,9 @@ def scopes():
 
 
 def once():
-    """Set each weight under the seats' slice that does not read what it should.  One attach
-    starts two passes at once, from two of its hooks, so a pass reads and sets under one lock:
-    whoever sets last has read last."""
+    """Set each weight under the runs' and the seats' slices that does not read what it should.  One
+    attach starts two passes at once, from two of its hooks, so a pass reads and sets under one
+    lock: whoever sets last has read last."""
     config.ensure_dirs()
     with (config.STATE / "front.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

@@ -38,7 +38,7 @@ class StopOption(LitRow):
         self.menu.saw("<closed acme-api>")
         self.rests("done-docs")
         self.menu.send(TO_STOP)
-        self.lit("done-docs", "close", "⏎ stop")
+        self.lit("done-docs", "close", "⏎ close")
         self.menu.send(pty.ENTER)
         self.menu.saw("<closed done-docs>")
         self.rests("acme-api")
@@ -48,7 +48,7 @@ class StopOption(LitRow):
         lines = self.open([f"done-{n:02}" for n in range(30)], rows=14)
         page = [line.split()[-6] for line in lines if "✓ done" in line]
         self.menu.send(pty.DOWN * (len(page) - 1) + TO_STOP)
-        self.lit(page[-1], "close", "⏎ stop")
+        self.lit(page[-1], "close", "⏎ close")
         self.menu.send(pty.ENTER)
         self.menu.saw(f"<closed {page[-1]}>")
         self.rests(f"done-{len(page):02}")

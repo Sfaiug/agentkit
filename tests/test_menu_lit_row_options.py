@@ -41,10 +41,10 @@ class FirstOption(LitRow):
         self.menu.send(pty.DOWN)
         self.lit("seat-02", "□ first", "move   ⏎ open   n new")
         self.menu.send(RIGHT * THERE)
-        self.lit("seat-02", "□ first", "move   ␣ mark   n new")
+        self.lit("seat-02", "□ first", "move   ␣ first  n new")
         for key, option in ((b" ", "■ first"), (pty.ENTER, "□ first")):
             self.menu.send(key)
-            self.lit("seat-02", option, "␣ mark")
+            self.lit("seat-02", option, "␣ first")
             self.assertEqual("seat_first" in self.record("seat-02"), option == "■ first")
         self.menu.send(LEFT * THERE)
         self.lit("seat-02", "□ first", "⏎ open")
@@ -56,13 +56,22 @@ class FirstOption(LitRow):
         number = row(self.open(), "seat-02")
         first = self.menu.highlighted(self.menu.after_key(move(10, number))).index("□") + 1
         self.menu.send(move(first, number))
-        self.lit("seat-02", "□ first", "␣ mark")
+        self.lit("seat-02", "□ first", "␣ first")
         self.menu.click(first, number)
-        self.lit("seat-02", "■ first", "␣ mark")
+        self.lit("seat-02", "■ first", "␣ first")
         self.assertIn("seat_first", self.record("seat-02"))
         self.assertNotIn("<opened", self.menu.text())
         self.menu.click(30, number)
         self.menu.saw("<opened seat-02>")
+
+    def test_a_phones_key_line_has_the_words_its_row_has_no_room_for(self):
+        for cols, seats, keys in (46, 3, "move   {:<9}n new   c config"), (40, 30, "move{:>9}"):
+            self.open([f"seat-{n:02}" for n in range(seats)], cols=cols)
+            self.menu.send(pty.DOWN)
+            for said in "␣ pause", "⏎ open", "␣ first", "⏎ stop":
+                self.menu.send(RIGHT)
+                self.menu.frame(lambda lines: lines[-2].rstrip().endswith(keys.format(said))
+                                and any("▌▌  models  □  stop" in line for line in lines))
 
     def test_of_more_pages_than_one_the_options_come_first_once_the_row_is_pointed_at(self):
         self.open([f"seat-{n:02}" for n in range(30)], rows=14)
@@ -71,14 +80,14 @@ class FirstOption(LitRow):
         self.assertNotIn("first", "".join(lines))
         name = self.menu.highlighted(lines).split()[2]
         self.menu.send(pty.DOWN + b"k" + RIGHT * THERE)
-        self.lit(name, "□ first", "␣ mark")
+        self.lit(name, "□ first", "␣ first")
         self.menu.send(RIGHT * (len(seat_options.OPTIONS) + 1 - THERE))
         self.menu.frame(lambda lines: name not in "".join(lines) and "⏎ open" in lines[-1])
 
     def test_lit_on_a_seat_that_goes_it_is_lit_on_no_other(self):
         self.open(tick=0.2)
         self.menu.send(pty.DOWN + RIGHT * THERE)
-        self.lit("seat-02", "□ first", "␣ mark")
+        self.lit("seat-02", "□ first", "␣ first")
         self.menu.set_seats(["seat-01", "seat-03"])
         self.lit("seat-03", "□ first", "⏎ open")
         self.menu.send(RIGHT * THERE + b"n")    # nor on the way back from what a key opens
@@ -95,7 +104,7 @@ class FirstOption(LitRow):
             self.menu.send(pty.DOWN + RIGHT * THERE + b" ")
             self.menu.saw(why)
             self.menu.send(pty.ESC)
-            self.lit(name, "□ first", "␣ mark")
+            self.lit(name, "□ first", "␣ first")
 
 
 class Drawn(Sandbox):
