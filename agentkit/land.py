@@ -229,11 +229,16 @@ def _class(state):
     owner, 21 Dec 2026: "always the first session gets  all hardware requirements it needs"."""
     if state.get("repair") or update.first_place(state):
         return 0
-    try:    # name and mark in one walk, so a rename meanwhile cannot split the two
-        _, seat = config.followed_session(transitions.launched_name(state))
-    except config.Error:
-        return 2
-    return 1 if config.seat_first(seat) and state.get("landing_reds", 0) < 2 else 2
+    return 1 if _first(state) else 2
+
+
+def _first(state):
+    return state.get("landing_reds", 0) < 2 and transitions.launched_first(state)
+
+
+def first_waits(turn):
+    """Whether a change launched under a name marked first waits in the line `turn` for a check."""
+    return any(_first(state) for _, state in line(turn) if unchecked(state["waiting_on"]))
 
 
 def line(turn):
@@ -257,6 +262,12 @@ def line(turn):
         if green_delivery(member[1]["waiting_on"])
         else _class(member[1]),
         member[1]["waiting_on"]["joined"], member[0].name))
+
+
+def unchecked(wait):
+    """Whether `wait`'s member has no verdict yet: it waits for the check under way in its line,
+    whichever changes that holds, as the next starts only behind it."""
+    return not {"land", "fix"} & wait.keys()
 
 
 def green_delivery(wait):
@@ -1499,7 +1510,7 @@ def _waits_for_company(turn, held, stacks, checks, suite, log):
     since = min((state["waiting_on"]["joined"] for state in members
                  if state.get("state") == "waiting" and not record.process_active(state)
                  and (state.get("review") or {}).get("verdict") == "PASS"
-                 and not {"land", "fix"} & state["waiting_on"].keys()), default=0)
+                 and unchecked(state["waiting_on"])), default=0)
     if any(state.get("first") or state.get("repair") or update.first_place(state)
            for state in members):
         return False
