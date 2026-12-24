@@ -116,14 +116,19 @@ class ApplyWorkerMarks(Sandbox):
                          (["high"], "low", {"executor": {"neon": ["high"]}}))
 
     def test_removed_pairs_keep_extras_and_clear_superseded_efforts(self):
-        # Turning off scalar xhigh keeps session-specific high and spark without leaving xhigh active.
+        # Dropping a model whole removes it even at extra efforts; dropping one effort keeps extras.
         custom = self.seat("acme-custom", workers=["opus", "astra", "spark"],
                            **{FIELD: {"executor": {"opus": ["xhigh", "high"]}}})
-        kept_high = self.apply_diff(custom, {**self.original, "workers": ["astra"]}, ("executor",))
+        dropped = self.apply_diff(custom, {**self.original, "workers": ["astra"]}, ("executor",))
+        self.assertEqual((dropped["workers"], dropped["reviewers"],
+                          role_choices.marked(self.cfg, dropped, "executor")),
+                         (["astra", "spark"], ["opus", "astra", "spark"],
+                          {"astra": ["xhigh"], "spark": ["xhigh"]}))
+        kept_high = self.apply_diff(custom, {**self.original, FIELD: {"executor": {"opus": ["low"]}}}, ("executor",))
         self.assertEqual(("reviewers" in kept_high, kept_high["workers"], kept_high[FIELD],
                           role_choices.marked(self.cfg, kept_high, "executor")),
-                         (False, ["opus", "astra", "spark"], {"executor": {"opus": ["high"]}},
-                          {"opus": ["high"], "astra": ["xhigh"], "spark": ["xhigh"]}))
+                         (False, ["opus", "astra", "spark"], {"executor": {"opus": ["high", "low"]}},
+                          {"opus": ["low", "high"], "astra": ["xhigh"], "spark": ["xhigh"]}))
 
         # Turning off the extra effort restores sparse scalar storage with no superseded effort active.
         orig_two = {**self.original, FIELD: {"executor": {"opus": ["xhigh", "high"]}}}

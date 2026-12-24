@@ -119,6 +119,33 @@ def _running_orchestrator(cfg, session, key="orchestrator"):
     return None
 
 
+def _shown(cfg, record, role):
+    """What the grid shows of `role` in `record`: its marked pairs, and what it continues with."""
+    return (_pairs(role_choices.marked(cfg, record, role)),
+            (record.get("continue_with") or {}).get(_LISTS[role]) or [])
+
+
+def differing(cfg, one, other):
+    """The roles two drafts show differently."""
+    return {role for role in config.ROLE_EFFORTS if _shown(cfg, one, role) != _shown(cfg, other, role)}
+
+
+def either(cfg, original, draft, selected):
+    """`original` with what `draft` shows of the `selected` roles too, once that is applied: a
+    later draft without it takes it out again, as it does what new seats started with."""
+    out = {**original, "reviewers": list(role_choices.reviewers(original) or ()),
+           "continue_with": dict(original.get("continue_with") or {}),
+           role_choices.FIELD: dict(original.get(role_choices.FIELD) or {})}
+    for role in selected:
+        (pairs, names), (more, others) = (_shown(cfg, one, role) for one in (original, draft))
+        marks = _grouped(dict.fromkeys([*pairs, *more]))
+        out[role_choices.FIELD][role] = marks
+        out["continue_with"][_LISTS[role]] = list(dict.fromkeys([*names, *others]))
+        if role != "orchestrator":
+            out[_LISTS[role]] = list(marks)
+    return out
+
+
 def changes(cfg, session, original, draft, selected):
     """Report changed marks, whether to switch orchestrators and which reviewers to keep."""
     return _changes(cfg, session, original, draft, _targets(cfg, draft, selected))
@@ -140,7 +167,9 @@ def _changes(cfg, session, original, draft, targets):
                 switch_orchestrator = not drop_back_to
             continue
         current = _pairs(role_choices.marked(cfg, session, role))
-        merged = _merged(current, _pairs(role_choices.marked(cfg, original, role)), target)
+        was = role_choices.marked(cfg, original, role)
+        gone = was.keys() - {m for m, _ in target}       # models dropped whole leave at every effort
+        merged = _merged([(m, e) for m, e in current if m not in gone], _pairs(was), target)
         if set(merged) != set(current):
             roles[role] = _grouped(merged)
     preserve = (role_choices.marked(cfg, session, "reviewer")

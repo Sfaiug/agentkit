@@ -1,7 +1,6 @@
-"""`a` on new seats' `c` opens Choose sessions under the models, and only Enter writes.
+"""`a` on new seats' `c` opens Choose sessions under the draft models, and only Enter writes.
 
-The models stay in view to read: with Opus 5.5 right above the disclosure, a click on its empty
-builds square once saved it to config.toml and so to the efforts of acme-api.
+Every click on a model changes only Apply's draft — never config.toml or any session until Enter.
 Black-box over the seats of tests/test_key_apply_to_all_lists_its_sessions.py; this test fails
 against `/bin/false`.
 """
@@ -42,18 +41,26 @@ class InlineSessionSelector(Sessions):
         self.assertEqual(shown[3:shown.index("  ↓ Choose sessions  All 3 selected") - 2],
                          [line.replace("› Opus", "  Opus").replace("[□]", " □ ").rstrip()
                           for line in lines(grid)[3:lines(grid).index("  Models") - 1]])
-        for press in (("  Opus 5.5 ", "□", 1), ("  Opus 5.5 ", "□", 2), ("  Opus 5.5 ", "□"),
-                      ("  Fable 5.1 ", "━", 1), ("  Fable 5.1 ", "xhigh", 1), ("  6 Astra ", "medium")):
+        for press, shown in ((("Opus 5.5 ", "□", 1),
+                              lambda s: "■" in next(l for l in lines(s) if "Opus 5.5 " in l)),
+                             (("Opus 5.5 ", "□", 1), "■ reviews"),
+                             (("Opus 5.5 ", "□", 0), "■ orch"),
+                             (("Fable 5.1 ", "━", 0), "━────   low"),
+                             (("Fable 5.1 ", "xhigh", 0), "Fable 5.1  builds"),
+                             (("6 Astra ", "medium"), "6 Astra  reviews")):
             self.click(*press)
-        # each key's draw is waited for, so every press before it was read
-        self.term.keys("Up", "Right", "Space")
+            self.term.wait(shown)
+        # each click changed the draft alone, never config.toml or any session
+        self.click("Choose sessions", "Choose")
         self.term.wait("› ▸ Choose sessions  All 3 selected")
         self.unwritten()
-        self.term.keys("Right", "Space")
+        self.term.keys("Space")
         self.assertIn("  ■ All (3)", lines(self.term.wait("› ↓ Choose sessions  All 3 selected")))
-        self.term.keys("Escape")
-        self.assertNotIn("All (3)", self.term.wait("› ▸ Choose sessions  All 3 selected"))
-        self.term.keys("Escape")
+        self.term.keys("Escape")                # folds sessions first, effort list still open
+        self.assertIn("6 Astra  reviews", self.term.wait("› ▸ Choose sessions  All 3 selected"))
+        self.term.keys("Escape")                # folds the effort list
+        self.term.wait(lambda screen: "6 Astra  reviews" not in screen)
+        self.term.keys("Escape")                # leaves Apply, back to the cell on `c`
         left = self.term.wait(lambda screen: key_line(screen) == key_line(grid))
         self.assertEqual(lines(left)[3:], lines(grid)[3:])
         self.unwritten()
