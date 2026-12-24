@@ -4990,11 +4990,13 @@ def wait_over(cfg, log):
             if not same_wait(marked, wait) or marked.get("told") or not marked.get("over"):
                 continue
             wait = marked
-        typed = wait.get("typed")
+        typed, arrived = wait.get("typed"), None
         if jobs._direct(typed):
+            if not (wait.get("over") and _direct_mark(typed)):
+                continue
             arrived = offer_arrived(name, typed, cfg)
             if arrived and wait_mark(name, wait, expected_typed=typed, told=time.time()):
-                log(f"{name}: told that {wait.get('over')}; its wait is over")
+                log(f"{name}: told that {wait['over']}; its wait is over")
             if arrived or arrived is None and not (closed and known_kind):
                 continue        # a seat gone since is reopened: its harness still holds the line
         if not known_kind:
@@ -5075,9 +5077,9 @@ def wait_over(cfg, log):
             was, typed = typed, mark
             return wait_mark(name, wait, expected_typed=was, typed=mark)
 
-        if type_at_prompt(session, wake_line(wait["over"]), log, cfg=cfg, typed=typed,
-                          receipt=receipt, stale=lambda held: not same_wait(
-                              seat_read(held).get("wait"), wait)):
+        if type_at_prompt(session, wake_line(wait["over"]), log, cfg=cfg,
+                          typed=None if arrived is False else typed, receipt=receipt,
+                          stale=lambda held: not same_wait(seat_read(held).get("wait"), wait)):
             if wait_mark(name, wait, told=time.time()):
                 log(f"{name}: told that {wait['over']}; its wait is over")
 
@@ -6425,18 +6427,31 @@ def _main_route(name, cfg):
         return None, None
 
 
+def _direct_mark(mark):
+    """Whether `mark` is a whole direct-offer mark (`_offer_main`); a damaged one waits."""
+    with suppress(OSError, config.Error):
+        return (isinstance(mark, dict) and 0 < (_stamp(mark.get("at")) or 0) < math.inf
+                and all(isinstance(mark.get(key), str) and mark[key].strip()
+                        for key in ("harness", "conversation", "text", "message_id"))
+                and bool(harness_load(mark["harness"])._hook("read_result_seen")))
+    return False
+
+
 def offer_arrived(name, mark, cfg=None, deadline=None):
     """What became of the line queued under that mark (`_offer_main`): True where a turn of its
     conversation has it, None while it may still come, and False once it never will: nothing there
     holds it, or the seat has left that conversation.  Only on False is it sent again."""
-    there = mark.get("conversation")
+    if not _direct_mark(mark):
+        return None
+    there = mark["conversation"]
     try:
-        arrived = harness_load(mark.get("harness")).result_seen(
-            name, there, mark.get("text"), mark.get("message_id"),
-            deadline=deadline or time.monotonic() + SENT_WAIT, offered_at=mark.get("at"))
+        arrived = harness_load(mark["harness"]).result_seen(
+            name, there, mark["text"], mark["message_id"],
+            deadline=time.monotonic() + SENT_WAIT if deadline is None else deadline,
+            offered_at=mark["at"])
     except (OSError, config.Error):
-        arrived = None
-    if arrived is None and there:
+        return None
+    if arrived is None:
         with suppress(OSError, config.Error):   # a record gone or unread says nothing either way
             # a seat reopened on that conversation names it before its launch does (`queues_on`)
             kept = (config.resolved_record(name) or mark).get("conversation")
@@ -6864,11 +6879,11 @@ def tell_gone(kind, state, directory, name, line, log, busy=None, *, prepare, wa
     A line an earlier pass queued on its conversation waits there: it is owed under its mark, to
     be looked for before it is said again.  One in a composer went with it."""
     from . import job as jobs  # here, not at the top: it reaches watch
-    typed = state.get("handback_typed")
-    if jobs._direct(typed):
-        line = typed.get("text") or line
-    else:
-        typed = None
+    typed = state.get("handback_typed") if jobs._direct(state.get("handback_typed")) else None
+    if typed is not None:
+        if not _direct_mark(typed):
+            return None
+        line = typed["text"]
     gone = f"the orchestrator session {name} this {kind} was launched from is gone"
     tried = {} if busy is None else busy.setdefault(None, {})
     pending, waited, why = state.get("handback_pending"), state.get("handback_wait_reason"), None
@@ -6918,7 +6933,7 @@ def revive(name, line, log, cfg=None, *, prepare, typed=None):
     if back == "fresh":
         line = line.removesuffix(FRESH_NOTE) + FRESH_NOTE
     name = config.resolve_session(name)
-    owe_line(name, None, {"line": prepare(line), "typed": typed})
+    owe_line(name, None, {"line": prepare(line), **({"typed": typed} if typed else {})})
     if back:
         time.sleep(INBOX_WARMUP)     # the TUI has to be listening before it is typed into
     with suppress(config.Error, OSError):   # owed already: a caller told otherwise tells it twice

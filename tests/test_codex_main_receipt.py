@@ -147,9 +147,13 @@ class MainReceipt(LocalPeer, FreshStart):
         look(True, page=[TURN | {"startedAt": 101}])
         look(None, "other", MESSAGE)                # it still waits there
         look(None, nextCursor="more")
-        for moved in (101, None):   # a line leaves the queue before its turn is listed
+        for moved in (101, 0, None):   # a line leaves the queue before its turn is listed
             look(None, moved=moved)
-        look(None, page=[None])
+        for page in ([None], [before[0], None]):
+            look(None, page=page)
+        self.check(True, frame({"id": 3, "error": {"message": "unsupported"}}),
+                   turns([TURN | {"startedAt": 101}], 4), at=100.5,
+                   packets=[READ, packets[1], LIST | {"id": 4}], status="idle")
         age(101)        # its first start: that turn is not listed yet
         self.check(None, turns(before, 3), at=100.5, status="idle")
 
@@ -160,7 +164,9 @@ class MainReceipt(LocalPeer, FreshStart):
             os.utime(receipt, (launched, launched))
             codex.time.time.return_value = now
             look = lambda there: self.seen("acme", there, LINE, MESSAGE, deadline=112, offered_at=100.5)
-            self.assertEqual((look("main"), look("left")), (expected, None))
+            self.assertEqual((look("main"), look("left"), look(None)), (expected, None, None))
+        receipt.unlink()
+        self.assertIsNone(self.seen("acme", "main", LINE, MESSAGE, deadline=112, offered_at=100.5))
 
     def test_only_known_main_thread(self):
         for change in ({"id": "side"}, {"ephemeral": True},

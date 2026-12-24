@@ -291,7 +291,6 @@ class HandBack(Sandbox):
         config.update_session(SEAT, conversation="main")
         mark = {"harness": "codex", "conversation": "main", "text": "original result",
                 "message_id": "offer", "at": 9991}
-        config.update_session(SEAT, conversation="main")
         directory = self.ended("run-direct", owner="old", handback_pending=True,
                                handback_typed=mark, handback_wait_reason="busy",
                                handback_note="waiting",
@@ -1050,6 +1049,8 @@ class HandBack(Sandbox):
         changes = ({"pid": 42, "state": "running"}, {"interrupted_at": 9991}, {"state": "running"},
                    {"state": "pass"}, {"recovery_acknowledged_at": 9995},
                    {"handed_back": 9995, "reported": True}, {"recovery_notified": "nobody"},
+                   {"handback_pending": True, "handback_typed": {"message_id": "offer"}},
+                   {"handback_pending": True, "handback_typed": {"message_id": None}},
                    None, {})
         for seat in ("live", "reopenable", "gone"):
             for i, change in enumerate(changes):
@@ -1080,48 +1081,59 @@ class HandBack(Sandbox):
                         watch.pane_text.assert_not_called()
                         watch.live_state.assert_not_called()
 
-    QUEUED = {"harness": "codex", "conversation": "main", "text": "run-direct ended",
-              "line": "run-direct ended", "message_id": "offer", "at": 9991, "seat": 1}
-    INTERRUPTED = dict(state="interrupted", verdict=None, finished_at=None, interrupted_at=9990)
-
-    def arrived(self, seen):
-        """What the seat's conversation says of the line queued there."""
-        config.update_session(SEAT, conversation="main")
-        return patch.object(harness.load("codex"), "result_seen", return_value=seen)
-
     def test_direct_recovery_confirmation(self):
-        directory = self.ended("run-direct", owner=SEAT, handback_pending=True,
-                               handback_typed=self.QUEUED, **self.INTERRUPTED)
+        config.update_session(SEAT, conversation="main")
+        mark = {"harness": "codex", "conversation": "main", "text": "run-direct is unfinished",
+                "message_id": "offer", "at": 9991}
+        directory = self.ended("run-direct", owner=SEAT, state="interrupted", verdict=None,
+                               finished_at=None, interrupted_at=9990, handback_pending=True,
+                               handback_typed=mark)
         pending = record.read_state(directory)
         self.rows = [self.live()]
-        for arrived in None, True:
-            with self.subTest(arrived=arrived), self.arrived(arrived):
+        for seen in None, True:
+            with self.subTest(seen=seen), \
+                    patch.object(harness.load("codex"), "result_seen", return_value=seen):
                 handback.notify_recovery(directory, record.read_state(directory))
                 saved = record.read_state(directory)
-                self.assertEqual(saved.get("recovery_notified"), arrived and "orchestrator")
-                self.assertEqual((saved == pending, "handback_typed" in saved), (not arrived,) * 2)
+                self.assertEqual(saved.get("recovery_notified"), "orchestrator" if seen else None)
+                self.assertEqual((saved == pending, "handback_typed" in saved), (not seen,) * 2)
                 self.assertEqual((self.typed, self.reopened, self.cards), ([], [], []))
 
     def test_direct_announcement_confirmation(self):
         """A line queued on its seat's conversation is its ending's one line: a seat gone since is
         reopened to look for it there, and a merge since is recorded once it arrived.  Only where
         it never did is it sent again."""
-        tell = lambda directory: handback.notify_recovery(directory, record.read_state(directory))
-        announce = lambda directory: run.announce(record.read_state(directory), directory,
-                                                  self.logs.append)
-        sent = dict(owner=SEAT, handback_pending=True, handback_typed=self.QUEUED)
-        for send, ending in (announce, dict(state="fail", verdict="FAIL")), (tell, self.INTERRUPTED):
+        config.update_session(SEAT, conversation="main")
+        queued = {"harness": "codex", "conversation": "main", "text": "run-direct ended",
+                  "line": "run-direct ended", "message_id": "offer", "at": 9991, "seat": 1}
+        sent = dict(owner=SEAT, handback_pending=True, handback_typed=queued)
+        announce = lambda d: run.announce(record.read_state(d), d, self.logs.append)
+        tell = lambda d: handback.notify_recovery(d, record.read_state(d))
+        interrupted = dict(state="interrupted", verdict=None, finished_at=None, interrupted_at=9990)
+
+        def send_job(name):
+            (d := config.JOBS / name).mkdir(parents=True)
+            jobs.save_job(d, {"job_id": name, "seat": SEAT, "finished_at": 9990,
+                              "handback_pending": "job done", "handback_typed": queued})
+            jobs.deliver_job_handbacks(self.logs.append)
+            return jobs.read_job(d)
+
+        def send_run(fn, ending):
+            return lambda n: (fn(d := self.ended(n, **sent, **ending)), record.read_state(d))[1]
+
+        cases = (("fail", send_run(announce, dict(state="fail", verdict="FAIL"))),
+                 ("interrupted", send_run(tell, interrupted)), ("job", send_job))
+        for kind, send in cases:
             for arrived in True, False:
-                with self.subTest(ending=ending["state"], arrived=arrived), self.arrived(None) as look:
+                with self.subTest(ending=kind, arrived=arrived), \
+                        patch.object(harness.load("codex"), "result_seen", return_value=None) as look:
                     self.rows, self.typed, self.reopened = [], [], []
-                    directory = self.ended(f"run-{ending['state']}-{arrived}", **sent, **ending)
-                    send(directory)
+                    saved = send(f"end-{kind}-{arrived}")
                     self.tick()
-                    self.assertFalse({"handback_pending", "handback_typed"}
-                                     & record.read_state(directory).keys())
+                    self.assertFalse({"handback_pending", "handback_typed"} & saved.keys())
                     owed = watch.seat_read(SEAT)["owed_lines"]
                     self.assertEqual([(line["line"], line["typed"]) for line in owed],
-                                     [("run-direct ended", self.QUEUED)])
+                                     [("run-direct ended", queued)])
                     self.assertEqual((self.reopened, self.typed), ([(SEAT, True)], []))
                     look.return_value = arrived
                     for _ in range(2):
@@ -1129,14 +1141,15 @@ class HandBack(Sandbox):
                     self.assertIsNone(watch.seat_read(SEAT)["owed_lines"])
                     self.assertEqual(self.typed, [] if arrived else [(SEAT, "run-direct ended")])
         self.typed = []     # its seat is open again
-        directory = self.ended("run-merged", merged=True, **sent)
-        pending = record.read_state(directory)
-        for arrived in None, True:
-            with self.arrived(arrived):
+        for arrived in None, False, True:
+            with self.subTest(merged=arrived), \
+                    patch.object(harness.load("codex"), "result_seen", return_value=arrived):
+                directory = self.ended(f"run-merged-{arrived}", merged=True, **sent)
+                pending = record.read_state(directory)
                 announce(directory)
                 saved = record.read_state(directory)
                 self.assertEqual((saved == pending, bool(saved.get("handed_back"))),
-                                 (not arrived, bool(arrived)))
+                                 (arrived is None, arrived is not None))
         self.assertEqual((self.typed, self.cards), ([], []))
 
     def test_recovery_serializes_acknowledgment_with_delivery(self):

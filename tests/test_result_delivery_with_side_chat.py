@@ -159,6 +159,8 @@ class SideChat(MainResult):
                 send()
                 self.assertEqual((finish(), mark(), self.queued), (False, left, []))
         self.assertEqual((finish(), self.queued), (True, []))       # nothing there to finish
+        for damage in ({"message_id": None}, {"harness": "codex" * 60}, {"at": "torn"}):
+            self.assertIsNone(watch.offer_arrived("acme", left | damage, self.cfg))
         self.told_once(send, mark, told)
         receipt = codex.prepare("acme", self.root, "main")  # reopened on main: its queue can still hold the line
         for launched, sent in (9990, False), (9000, True):      # by now it has sent what it held

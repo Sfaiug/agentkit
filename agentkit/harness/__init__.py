@@ -1270,7 +1270,8 @@ class Harness:
         offered at, only bounds how far back that reads; one given as None is none."""
         hook = self._hook("read_result_seen")
         hint = {key: value for key, value in hint.items() if value is not None}
-        return hook(name, expected, line, message_id, deadline=deadline, **hint) if hook else None
+        seen = hook(name, expected, line, message_id, deadline=deadline, **hint) if hook else None
+        return seen if isinstance(seen, bool) else None
 
     def holds(self, record):
         """The type of each piece of background work that seat's harness says it runs now, in

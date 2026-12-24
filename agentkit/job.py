@@ -562,13 +562,18 @@ def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, bus
     """
     try:
         seat = config.resolve_session(seat)     # a receipt names the seat as it was launched
+        if _direct(typed):
+            if not watch._direct_mark(typed):
+                return "busy"
+            arrived = watch.offer_arrived(seat, typed)
+            if arrived:
+                return "sent"
+            if arrived is None:
+                with handback.launcher_world(seat) as live:
+                    return "busy" if live or watch.slept(seat) else "gone"
+            typed = None
     except (OSError, config.Error):             # a seat unread says nothing either way
         return "busy"
-    if _direct(typed):
-        arrived = watch.offer_arrived(seat, typed)
-        if arrived is not False:
-            return "sent" if arrived else "busy"
-        typed = None
     # A typed line waits for its own Enter, independently of whether the seat takes new lines.
     fresh = busy is not None and not typed
     if fresh and seat in busy:

@@ -1864,7 +1864,7 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
     recent, or, given the `time.time()` it was offered at and a finite deadline, one on the older
     pages the turns started since then could have pushed it to.  False once it never arrived
     (LOST_AFTER).  Else None."""
-    if not isinstance(line, str) or not line.strip() or not isinstance(message_id, str) or not message_id.strip():
+    if not all(isinstance(v, str) and v.strip() for v in (expected, line, message_id)):
         return None
     accepted = _result_content(line)
     params = {"threadId": expected, "limit": 2, "deferImages": True}
@@ -1879,24 +1879,28 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
                 and turn["id"].strip() else None)
 
     def old(stamp):
-        return stamp < time.time() - LOST_AFTER
+        return 0 < stamp < time.time() - LOST_AFTER
 
-    def settled():
+    def settled(record=None):
         """Whether the offer is old, and its seat's launch too, whose first start its receipt keeps."""
-        launch = path_for(config.session_record(name) or {})
-        return bool(since is not None and old(since) and launch and old(launch.stat().st_mtime))
+        with contextlib.suppress(OSError, config.Error):
+            launch = since is not None and old(offered_at) and path_for(
+                (config.session_record(name) if record is None else record) or {})
+            return bool(launch and old(launch.stat().st_mtime))
+        return False
 
     def unqueued(client):
         """Whether the queue holds the line no more, and nothing there has moved for LOST_AFTER."""
-        if not settled():
-            return False
-        queue = client.call("thread/queue/list", {"threadId": expected})
-        thread = client.call("thread/read", {"threadId": expected, "includeTurns": False}).get("thread")
-        return (queue.get("nextCursor") is None and isinstance(queue.get("data"), list)
-                and all(isinstance(entry, dict) and entry.get("clientUserMessageId") != message_id
-                        for entry in queue["data"])
-                and isinstance(thread, dict) and type(thread.get("updatedAt")) is int
-                and old(thread["updatedAt"]))
+        with contextlib.suppress(config.Error):
+            if settled():
+                queue = client.call("thread/queue/list", {"threadId": expected})
+                thread = client.call("thread/read", {"threadId": expected, "includeTurns": False}).get("thread")
+                return (queue.get("nextCursor") is None and isinstance(queue.get("data"), list)
+                        and all(isinstance(entry, dict) and entry.get("clientUserMessageId") != message_id
+                                for entry in queue["data"])
+                        and isinstance(thread, dict) and thread.get("id") == expected
+                        and type(thread.get("updatedAt")) is int and old(thread["updatedAt"]))
+        return False
 
     def read(client, target):
         absent = False if unqueued(client) else None
@@ -1915,15 +1919,13 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
             if since is None:
                 return None
             for turn in turns:
-                # a turn read before means the pages stopped going back, and one started before
-                # the offer puts the result, had it arrived, on a page read
+                # a turn read before means the pages stopped going back
                 if (not named(turn) or turn["id"] in seen
                         or type(turn.get("startedAt")) is not int):
                     return None
-                if turn["startedAt"] < since:
-                    return absent
                 seen.add(turn["id"])
-            if cursor is None:
+            # a turn started before the offer puts the result, had it arrived, on a page read
+            if any(turn["startedAt"] < since for turn in turns) or cursor is None:
                 return absent
             if not turns or not isinstance(cursor, str) or not cursor or cursor in cursors:
                 return None
@@ -1931,9 +1933,9 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
             page = client.call("thread/turns/list", params | {"cursor": cursor})
 
     seen = _with_main(name, expected, deadline, on_known=read)
-    if seen is None and settled():
-        record = config.session_record(name) or {}
-        if record.get("conversation") == expected and result_thread(record) is False:
+    if seen is None and (record := config.session_record(name) or {}) and settled(record):
+        if (record.get("conversation") == expected and record.get("codex_queues")
+                and result_thread(record) is False):
             return False    # reopened there and prompted by nobody: what the queue held is long a turn
     return seen
 

@@ -40,9 +40,12 @@ class ClosedSeatCountsWaitingHandbacks(Sandbox):
 
     def test_one_still_waiting_is_counted_alone(self):
         waiting = ended("fix-api-3", handed_back=False, reported=False)
+        queued = ended("fix-api-4", handed_back=False, reported=False,
+                       handback_typed={"message_id": "offer"})
         self.assertTrue(handback.waits(waiting[1]))
-        self.assertEqual(self.reason(self.heard + [waiting]),
-                         ("idle", f"{CLOSED} · 1 hand-backs waiting"))
+        self.assertTrue(watch.unheard([queued]))
+        self.assertEqual(self.reason(self.heard + [waiting, queued]),
+                         ("idle", f"{CLOSED} · 2 hand-backs waiting"))
 
 
 if __name__ == "__main__":
