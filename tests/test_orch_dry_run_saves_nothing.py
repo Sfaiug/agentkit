@@ -233,6 +233,7 @@ class DryRun(unittest.TestCase):
 
         def refused():
             before = self.state()
+            self.assertIn("acme-fix", orch.taken_names())     # as the menu's n asks it
             with self.assertRaisesRegex(config.Error, "`ak orch acme-fix` opens it"):
                 orch.main(["acme-fix", "--model", "opus"])
             self.assertEqual(self.state(), before)
@@ -241,7 +242,8 @@ class DryRun(unittest.TestCase):
         refused()       # for the conversation it left alone
         config.update_session("acme-fix", left=None)
         config.plan_path("acme-fix").write_text("- [ ] The shop opens\n")
-        refused()       # and for its plan alone
+        self.assertEqual(orch.listing(), [])
+        refused()       # and for its plan alone, unlisted
         # with neither, a new seat takes its name, and one whose launch fails leaves the record
         config.plan_path("acme-fix").unlink()
         before = config.session_path("acme-fix").read_bytes()
