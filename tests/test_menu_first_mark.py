@@ -1,5 +1,5 @@
 """A seat put first has `■ first` beside its name on the main screen, where no word gives way for
-any such seat's; else each has its `■` in the row's first cell, where the highlight's `›` goes."""
+any such seat's; else each has its `■` in the gutter after its number, clear of the highlight's `›`."""
 
 import unittest
 from unittest.mock import patch
@@ -22,7 +22,7 @@ class FirstMark(Sandbox):
         rows = self.rows("fix-api")
         for utf8, width, drawn in (
                 (True, 70, "  1  fix-api  ■ first  Opus 5.5 xhigh  ● working  no plan yet · 1 task"),
-                (True, 69, "■ 1  fix-api         Opus 5.5 xhigh  ● working  no plan yet · 1 task"),
+                (True, 69, "  1■ fix-api         Opus 5.5 xhigh  ● working  no plan yet · 1 task"),
                 (False, 69, "  1  fix-api  # first  Opus 5.5 xhigh  * working  no plan yet, 1 task")):
             with self.subTest(utf8=utf8, width=width), patch.object(terminal, "utf8", return_value=utf8):
                 self.assertEqual(terminal.plain(menu.v5o_seat_blocks(rows, width)[0][0], True), drawn)
@@ -38,7 +38,7 @@ class FirstMark(Sandbox):
                     self.assertNotIn("■", other)
                     self.assertEqual("■ first" in one, "■ first" in two)
                     ways.add("■ first" in one)
-                    self.assertEqual((one[0], two[0]), (" ", " ") if "■ first" in one else ("■", "■"))
+                    self.assertEqual((one[3], two[3]), (" ", " ") if "■ first" in one else ("■", "■"))
                     self.assertEqual(terminal.plain(terminal.highlight(heads[0]), True).rstrip(), "›" + one[1:])
         self.assertEqual(ways, {True, False})
 

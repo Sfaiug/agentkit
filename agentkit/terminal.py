@@ -1701,11 +1701,11 @@ def highlight(line, mark=True, band=True):
     from its first column to the layout's last where the terminal draws 256 colours or more.
     The row of a lit cell -- a mark on `c`, a list's answer (`choose`) -- has no band.
 
-    Every row a list draws starts with a space, or the `■` of a seat put first, so the mark takes
-    it and no column moves; a row's second line, on a phone, is brightened and banded without one.
+    Every row a list draws starts with a space, so the mark takes it and no column moves; a
+    row's second line, on a phone, is brightened and banded without one.
     """
     if mark:
-        line = styled("›" if utf8() else ">", "accent") + re.sub(f"^(?:{ANSI.pattern})*.", "", line)
+        line = styled("›" if utf8() else ">", "accent") + line[1:]
     line = bright(line)
     if band and colour_depth() > 8:
         return backed(line, colour("selection"), 1, layout_width())
