@@ -2107,9 +2107,12 @@ def alias_names(names=None):
 
 def taken_names(found=None):
     """Every name a new seat may not have: one the menu lists, one a rename still leads from,
-    and one tmux holds for a session that is no seat, which `new-session` would refuse.
+    one tmux holds for a session that is no seat, which `new-session` would refuse, and one whose
+    record has a plan, listed or not, which `create` would delete.
     `found` is the listing a caller has in hand, the menu's last read."""
     names = {s["name"] for s in (listing() if found is None else found)}
+    names |= {name for name in config.session_records()
+              if name not in names and plan.path(name).exists()}
     return names | alias_names(names) | held_names()
 
 
@@ -6350,10 +6353,10 @@ def main(argv):
             # launched with where it was given one, and fresh where it was not.
             if not (forced or forced_workers):
                 return resume(cfg, name, dry_run=dry_run)
-            # Naming a model or a worker list asks for a new seat, which takes no listed one's
+            # Naming a model or a worker list asks for a new seat, which takes no closed one's
             # name, as the menu's n does not: until 24 Dec 2026 it opened in a closed one's
             # place, whose plan and past were gone without a word.
-            if name in taken_names() or plan.path(name).exists():
+            if name in taken_names():
                 raise config.Error(f"{name} is a closed session, and --model and --workers are for a "
                                    f"new one: `ak orch {name}` opens it with its plan and its past, "
                                    f"and once it is open the menu changes its models")
