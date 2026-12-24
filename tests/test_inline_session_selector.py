@@ -36,14 +36,14 @@ class InlineSessionSelector(Sessions):
         self.before = self.records()
         self.term.keys("Down", "Right")
         grid = self.term.wait(lambda screen: re.search(r"› Opus 5\.5 +□ +\[□\]", screen))
-        shown = self.asked()
+        shown = [line.replace("−", "□") for line in self.asked()]
         # the models as they were, under meters whose readings move on their own
         self.assertEqual(shown[3:shown.index("  ↓ Choose sessions  All 3 selected") - 2],
                          [line.replace("› Opus", "  Opus").replace("[□]", " □ ").rstrip()
                           for line in lines(grid)[3:lines(grid).index("  Models") - 1]])
-        for press, shown in ((("Opus 5.5 ", "□", 1),
+        for press, shown in ((("Opus 5.5 ", "−"),
                               lambda s: "■" in next(l for l in lines(s) if "Opus 5.5 " in l)),
-                             (("Opus 5.5 ", "□", 1), "■ reviews"),
+                             (("Opus 5.5 ", "−"), "■ reviews"),
                              (("Opus 5.5 ", "□", 0), "■ orch"),
                              (("Fable 5.1 ", "━", 0), "━────   low"),
                              (("Fable 5.1 ", "xhigh", 0), "Fable 5.1  builds"),
