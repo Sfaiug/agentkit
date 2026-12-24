@@ -117,11 +117,11 @@ class ApplyToAllListsItsSessions(Sessions):
         models = [line.replace("›", " ").replace("[■]", " ■ ")
                   for line in lines(self.term.screen())[2:8]]
         self.term.keys("Right", "Right", "a")
-        self.assertEqual(lines(self.term.wait("⏎ apply to 3"))[2:12], [
+        self.assertEqual(lines(self.term.wait("⏎ apply to 3").replace("−", "□"))[2:12], [
             *models, "", "  Apply to current sessions    □ orch › ■ builds   □ reviews",
             "  ▸ Choose sessions  All 3 selected", "  3 of 3 sessions will change"])
         self.click("Choose sessions", "Choose")
-        self.assertEqual(lines(self.term.wait("› ↓ Choose sessions"))[2:8], models)
+        self.assertEqual(lines(self.term.wait("› ↓ Choose sessions").replace("−", "□"))[2:8], models)
 
     def test_many_sessions_restarting_leave_every_model_in_view(self):
         self.up({f"acme-component-{n}-tools": SEATS["acme-docs"] for n in range(12)}, size=(80, 18))

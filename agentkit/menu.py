@@ -4114,7 +4114,7 @@ REMOVE_SUBSCRIPTION_ASK = ("Remove {}?",
 CONFIG_ORDER = (0, 3, 1, 4, 2, 5)
 APPLY_KEY = "a apply to current sessions"     # new seats' `c` alone: a seat's marks are its own
 CONTINUE_KEY = "w {} continue with"     # `c`'s on a model, not the born row's: `▒`'s legend
-ROLE_MARKS = ("●○■□▒—", "*.x.%-")     # `c`'s (orch.role_texts), then without UTF-8; last is barred
+ROLE_MARKS = ("●○■□▒—−", "*.x.%--")   # `c`'s (orch.role_texts), then without UTF-8; barred, partly on
 SWITCH_ASK = "Move {} to {}?"
 SWITCH_MEANS = "Its conversation goes on."
 MOVE_ASK = "Restart {} on {}?"
@@ -4617,7 +4617,8 @@ def _model_note(selected, name, spent):
 
 
 def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=None,
-                rows=CONFIG_ROWS, shows=None, room=None, in_use=None, opened=None, pool=False):
+                rows=CONFIG_ROWS, shows=None, room=None, in_use=None, opened=None, pool=False,
+                kept=()):
     """The `c` screen's lines, and where its rows sit on them: {line: (row, cells)}.
 
     Every offered model once, under its harness's name (model_heading), a line each: label,
@@ -4644,7 +4645,8 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     A seat's efforts are its record's
     (config.at_efforts).  `in_use` records the running status by model row and line within it,
     so it follows the row even when meters scroll with the page.  `opened`, (model, column),
-    has that role's efforts listed under the model (effort_list).
+    has that role's efforts listed under the model (effort_list).  An open mark in `kept`, (model,
+    column), is one some of Apply's sessions keep of their own: partly on, `−`.
     """
     room, marks = (terminal.layout_width() if room is None else room), ROLE_MARKS[not terminal.utf8()]
     names = config_models(cfg)
@@ -4742,6 +4744,8 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                     first += width[number]
                     continue
                 text = texts[number] if number < 3 else efforts[name, number]
+                if text == marks[3] and (name, number) in kept:
+                    text = marks[6]
                 keyed = at == row and number == column
                 kind = ("dim" if spent or text in (marks[1], marks[3])
                         else "accent" if number < 3 else None)
@@ -5547,7 +5551,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
         if not born:
             cfg = holding(_held[0])
         if sheet:
-            sheet.follow(cfg)
+            here = sheet.follow(cfg, here)
         elif not born:
             marks_read(cfg, session, selected)
         # the meter the highlight or the pointer is on, lit as the main screen lights one
@@ -5604,7 +5608,8 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
         in_use = {}
         body, places = config_body(cfg, None if terminal.away() else here, column,
                                    as_drawn, providers, moves, under, shows=shows,
-                                   room=drawn_room, in_use=in_use, opened=opened, pool=pool)
+                                   room=drawn_room, in_use=in_use, opened=opened, pool=pool,
+                                   kept=sheet.kept if sheet else ())
 
         def keep_in_use(lines, visible):
             if any(row in in_use and part == in_use[row][0] for row, _, part in visible.values()):
@@ -8322,6 +8327,8 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
             included.difference_update(guess)
             guess.clear()
             included.update(touched)
+            # what a press takes out goes from every ticked session, not only where new seats had it
+            original = current_roles.either(cfg, original, draft, touched, changed)
         if changed != draft:
             if not edited:
                 # Freeze every model's efforts so an edited draft stops following [models] too.
@@ -8376,6 +8383,8 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
             return question
         previous, checked_records = now, dict(ticked)
         proposed, refused = current_roles.batch(cfg, checked_records, checked_records, original, draft, included)
+        sheet.kept = {(m, n) for n, role in enumerate(config.ROLE_EFFORTS) if n and role in included
+                      for m in current_roles.kept(cfg, checked_records, proposed, role)}
         if not proposed:
             question, work, restarted = None, {}, frozenset()
             return None
@@ -8413,6 +8422,12 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
             len(checked_records), [(tok(checked_records[n]), v) for n, v in work.items()],
             tuple((m, tuple(es)) for m, es in pool.items()) if moving else (), runs))
         return question
+
+    def look(now, here):    # before the grid is drawn: new seats, the sessions, what Enter changes
+        nonlocal asked
+        follow(now)
+        here, asked = selection.refresh(*read_live(), here=here), ask(False)
+        return here
 
     def apply_once(shown_lines, shown_places):
         terminal.frame("config", shown_lines, "", places=shown_places)
@@ -8452,19 +8467,16 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
     # owner, 14 Dec 2026, on a list that took the page over: "I liked it before where it was sort
     # of like a dropdown menu".
     opened, turn, outcome, asked, confirmed, laid = False, True, None, None, True, ()
-    said, sheet = {}, SimpleNamespace(clock=clock, save=save, follow=follow, targets=[],
+    said, sheet = {}, SimpleNamespace(clock=clock, save=save, follow=look, targets=[],
                                       here=("role", *roles))
 
     def lay(page, here, top, make_keys, note):
         """Lay the panel under the models' page; None once no session is left."""
         nonlocal turn, asked, confirmed, laid
         while True:
-            seats, records = read_live()
-            if not seats:
+            if not (seats := selection.seats):
                 said["no session to apply them to"] = []
                 return None
-            here = selection.refresh(seats, records, here=here)
-            asked = ask(False)
             changed = sum(not isinstance(m, str) for m in work.values())
             panel, hits, targets = apply_panel.render(
                 cfg, included, seats, selection.checked, changed, expanded=opened,

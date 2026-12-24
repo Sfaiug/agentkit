@@ -130,14 +130,19 @@ def differing(cfg, one, other):
     return {role for role in config.ROLE_EFFORTS if _shown(cfg, one, role) != _shown(cfg, other, role)}
 
 
-def either(cfg, original, draft, selected):
+def either(cfg, original, draft, selected, after=None):
     """`original` with what `draft` shows of the `selected` roles too, once that is applied: a
-    later draft without it takes it out again, as it does what new seats started with."""
+    later draft without it takes it out again, as it does what new seats started with.  Given
+    `after`, the draft next, with only the marks it takes out, not one changed for another."""
     out = {**original, "reviewers": list(role_choices.reviewers(original) or ()),
            "continue_with": dict(original.get("continue_with") or {}),
            role_choices.FIELD: dict(original.get(role_choices.FIELD) or {})}
     for role in selected:
         (pairs, names), (more, others) = (_shown(cfg, one, role) for one in (original, draft))
+        if after is not None:
+            left = _pairs(role_choices.marked(cfg, after, role))
+            changed = {m for m, _ in set(left).difference(more)}
+            more, others = [(m, e) for m, e in more if (m, e) not in left and m not in changed], []
         marks = _grouped(dict.fromkeys([*pairs, *more]))
         out[role_choices.FIELD][role] = marks
         out["continue_with"][_LISTS[role]] = list(dict.fromkeys([*names, *others]))
@@ -194,6 +199,12 @@ def batch(cfg, records, checked, original, draft, selected):
         elif change := _changes(cfg, session, original, draft, targets):
             proposed[name] = change
     return proposed, refused
+
+
+def kept(cfg, records, proposed, role):
+    """The models that some of `records` mark in `role` once `proposed` is applied."""
+    return {model for name, one in config.session_selections(cfg, records).items() for model in (
+        proposed[name].roles if name in proposed else {}).get(role, role_choices.marked(cfg, one, role))}
 
 
 def given_models(cfg, records, proposed, pool=()):

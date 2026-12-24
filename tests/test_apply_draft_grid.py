@@ -55,7 +55,7 @@ class ApplyDraftGrid(Sessions):
                          {n: (before[n]["orchestrator"], before[n]["reviewers"]) for n in SEATS})
         self.assertEqual((self.config.read_bytes(), self.fakes["claude"].calls("interactive")), (raw, []))
 
-        self.click("Opus", "□", 2) if mouse else self.term.keys("Down", "Right", "Space")
+        self.click("Opus", "□", 1) if mouse else self.term.keys("Down", "Right", "Space")
         self.term.wait(lambda s: "■ builds" in s and "■ reviews" in s)
         self.click("Opus", "xhigh") if mouse else self.term.keys("Right", "Enter")
         self.term.wait("□ high")
@@ -76,6 +76,13 @@ class ApplyDraftGrid(Sessions):
         self.term.wait("3 sessions updated")
         for n, rec in self.roles().items():
             self.assertNotIn("opus", rec["reviewers"], n)
+        self.click("Astra", "−")            # only acme-docs builds with it: given to all, then to none
+        self.term.wait("3 of 3 sessions will change")
+        self.click("Astra", "■")
+        self.term.wait("1 of 3 sessions will change")
+        self.apply(mouse, 1)
+        self.term.wait("1 session updated")
+        self.assertEqual(self.roles()["acme-docs"]["workers"], [])
 
         self.click("esc back", "esc") if mouse else self.term.keys("Escape", "Escape")
         self.term.wait(BACK)
