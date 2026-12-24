@@ -3515,7 +3515,7 @@ def grid_rows(cfg, now, providers=None):
 
 def none_left(cfg, born, providers, now):
     """Whether no login has usage left for the new row's orchestrator, by `providers`, the cached
-    meters: each holds a refusal in force that parks it (usage.parked_until), or a full meter
+    meters: each has a plan that is over, a refusal in force (usage.parked_until), or a full meter
     gating it and no credits (usage.spent_meter).  A login that cannot be read is not known to be
     spent.  The logins are those `cfg` lists now, as the grid draws them; the model is the row's
     own (`born["cfg"]`), as Enter starts it, whatever Models runs since."""
@@ -3525,6 +3525,7 @@ def none_left(cfg, born, providers, now):
     try:
         return all(usage.parked_until(opened, model, login, now) is not None or usage.spent_meter(
                        opened, model, {provider: {**login, "meters": usage.legible(login, now)}})
+                   or login.get("expired")
                    for login in (usage.account_reading(providers.get(provider), account)
                                  for account in logins or [None]))
     except (AttributeError, KeyError, TypeError, ValueError):     # as `reading` takes a bad one

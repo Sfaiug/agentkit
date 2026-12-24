@@ -566,7 +566,8 @@ class SessionState(unittest.TestCase):
         self.stack.enter_context(patch.object(orch, "tmux_out", side_effect=self.tmux))
         self.stack.enter_context(patch.object(orch, "inside", return_value=True))
         self.stack.enter_context(patch.object(notify, "_attempt", side_effect=self.deliver))
-        self.stack.enter_context(patch.object(usage, "collect"))    # a seat's account, to health
+        # a seat's account, to health: nothing read of it, where a bare mock reads as a plan over
+        self.stack.enter_context(patch.object(usage, "collect", return_value={}))
         self.stack.enter_context(patch.object(record, "run_dirs", return_value=[]))
         self.stack.enter_context(patch.object(watch, "gh_json", return_value=(None, "offline")))
         # No command, network request or actual attach may escape this fixture.
