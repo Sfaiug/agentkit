@@ -1,13 +1,15 @@
 """`ak orch NAME --dry-run` for a seat whose harness is gone says how it would come back.
 
 A seat tmux lost, or one whose harness exited in a pane tmux still holds, is opened again as
-what it was: on its own conversation where its record names one, fresh where it names none.  A
-person checks which before the real open, so the dry run says where it would resume and on
-which conversation, prints the command, and starts, respawns and rewrites nothing.  Black-box:
-the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, with seats from
-tests/fixtures/akseat.py and the adapter fixture tests/fixtures/adapters/echo.sh.
+what it was: on its own conversation where its record names one, with its past where it was
+moved to another model, fresh where it names none.  A person checks which before the real
+open, so the dry run says where it would resume and on which conversation, prints the command,
+and starts, respawns and rewrites nothing.  Black-box: the program `AK_BIN` names runs from
+outside through tests/fixtures/akbin.py, with seats from tests/fixtures/akseat.py and the
+adapter fixture tests/fixtures/adapters/echo.sh.
 """
 
+import json
 import shlex
 import shutil
 import sys
@@ -63,6 +65,23 @@ class GoneFromTmux(unittest.TestCase):
             self.assertEqual(shlex.split(command)[-1], "/bin/sh")   # the adapter's TUI command
             self.assertEqual(record(home, "fix-api").read_text(), kept)
             self.assertNotEqual(home.tmux("list-sessions").code, 0)   # no server was started
+
+    def test_a_seat_moved_to_another_model_while_it_was_closed_would_open_with_its_past(self):
+        with Home() as home:
+            seat = Seat(home, "acme", alive=False)
+            path = record(home, "acme")
+            moved = {**json.loads(path.read_text()), "conversation": None,
+                     "left": [{"harness": "codex", "conversation": "conv-old"}]}
+            path.write_text(json.dumps(moved))
+            # a conversation it left is no past yet: the owner's /new lists one too
+            for handed, said in ((False, "no conversation recorded; it starts fresh"),
+                                 (True, "a new conversation, with its past")):
+                if handed:
+                    home.write(".agentkit/state/handover-acme.md", "what was said\n")
+                done = home.ak("orch", "acme", "--dry-run")
+                self.assertEqual(done.code, 0, done.err)
+                self.assertEqual(done.out.splitlines()[0],
+                                 f"orch: resuming acme on opus in {seat.cwd} ({said})")
 
     def test_a_seat_with_its_conversation_recorded_would_reopen_that_one(self):
         with Home() as home:

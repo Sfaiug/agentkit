@@ -2823,6 +2823,8 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
         where = "in the same window" if session else f"in {cwd}"
         log(f"orch: resuming {name} on {orchestrator} {where}"
             + (f" (conversation {recorded})" if recorded
+               else " (a new conversation, with its past)"     # its rulebook names it
+               if config.seat_file("handover", name).is_file()
                else f" ({harness_plugin(harness).fresh_words})"))
         if dry_run:
             print(shlex.join(cmd))
