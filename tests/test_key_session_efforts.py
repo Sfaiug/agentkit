@@ -1,9 +1,8 @@
-"""Each seat and its runs run at the efforts its record holds, their receipts saying so; a new
-seat on an old one's name, and a record from before, at its entries', the latter kept once a
-fresh window's `c` changes one, the shipped config's too, and one renamed while that waits for
-it.  Black-box: `AK_BIN` on a gitrig.py
-project, akseat.py seats, an akterm.py terminal and fakeadapter.py harnesses, judged by the
-effort each turn or launch is handed."""
+"""Each seat and its runs run at the efforts its record holds, their receipts saying so; a new seat
+on the name of a record with no plan or past, and a record from before, at its entries', the latter
+kept once a fresh window's `c` changes one, the shipped config's too, and one renamed while that
+waits for it.  Black-box: `AK_BIN` on a gitrig.py project, akseat.py seats, an akterm.py terminal
+and fakeadapter.py harnesses, judged by the effort each turn or launch is handed."""
 
 import fcntl
 import json
@@ -44,6 +43,9 @@ class TwoSeatsOnOneModel(unittest.TestCase):
         for effort in ("high", "max"):
             Seat(cls.home, f"acme-{effort}", cwd=cls.rig.path, alive=False, planned=True,
                  record={"reviewers": ["astra"], "efforts": {"opus": {"effort": effort}}})
+        # a first launch that failed: a closed seat with a plan or a past gives up its name to none
+        Seat(cls.home, "acme-failed", cwd=cls.rig.path, alive=False,
+             record={"conversation": None, "efforts": {"opus": {"effort": "max"}}})
 
     def test_each_seat_s_run_builds_at_that_seat_s_effort(self):
         for effort in ("high", "max"):
@@ -52,8 +54,8 @@ class TwoSeatsOnOneModel(unittest.TestCase):
                 self.assertEqual(handed, {effort})
                 self.assertEqual(receipt["efforts"]["opus"], {"effort": effort})
 
-    def test_a_seat_opens_at_its_effort_and_a_new_one_on_its_name_at_the_entry_s(self):
-        for args, effort in ((["acme-max"], "max"), (["acme-max", "--model", "opus"], "xhigh")):
+    def test_a_seat_opens_at_its_effort_and_a_new_one_on_a_failed_one_s_name_at_the_entry_s(self):
+        for args, effort in ((["acme-max"], "max"), (["acme-failed", "--model", "opus"], "xhigh")):
             done = self.home.ak("orch", *args, "--dry-run", cwd=self.rig.path)
             self.assertEqual(done.code, 0, done.err)
             self.assertEqual(self.fakes["claude"].calls("interactive")[-1]["argv"][1], effort)
