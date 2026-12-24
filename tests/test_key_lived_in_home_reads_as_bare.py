@@ -117,7 +117,7 @@ ENTRIES = {
     # an antigravity launch's agent, made under its rulebook's name (adapters/antigravity.sh)
     "antigravity/rulebook-acme.Qx7mZ2/.agents/agents/agentkit/agent.md":
         "---\nname: agentkit\ndescription: the agentkit orchestrator seat\nsubagent: false\n"
-        "tools:\n  - run_command\n---\n# rules\n",
+        "tools:\n  - run_command\n  - view_file\n---\n# rules\n",
     "antigravity/rulebook-acme.Qx7mZ2/.agents/hooks.json": json.dumps({"agentkit": {
         "PreInvocation": [{"type": "command", "command": "exit 0"}],
         "Stop": [{"type": "command", "command": "bash hooks/orchestrator-stop.sh"}]}},

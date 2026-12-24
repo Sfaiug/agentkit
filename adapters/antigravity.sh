@@ -202,7 +202,9 @@ interactive)
   # takes nothing a launch made after its check.  `tools` names the shell: agy 1.3.1 offers it
   # to a custom agent either way, but one whose front matter names no tools never ran a command
   # in six tries ("I do not have access to a bash/shell execution tool"), and an orchestrator
-  # that cannot run `ak` orchestrates nothing; naming it, every try did.
+  # that cannot run `ak` orchestrates nothing; naming it, every try did.  And it names the one
+  # that opens a file for the model to see: without it a seat of agy 1.6.3 could not look at a
+  # picture (the owner's screenshots, a screen it built) and measured its pixels instead.
   rb=${AGENTKIT_RULEBOOK:-$(python3 "$REPO/tools/rulebook.py" "${AGENTKIT_SESSION:-}")} || {
     echo "antigravity.sh interactive: no rulebook for this seat" >&2; exit 2; }
   state=$(dirname -- "$rb")
@@ -221,7 +223,7 @@ interactive)
   agents=$(mkdir -p -- "$state/antigravity" &&
     mktemp -d "$state/antigravity/$(basename -- "$rb" .md).XXXXXX") &&
     def="$agents/.agents/agents/agentkit" && mkdir -p -- "$def" &&
-    { printf -- '---\nname: agentkit\ndescription: the agentkit orchestrator seat\nsubagent: false\ntools:\n  - run_command\n---\n'
+    { printf -- '---\nname: agentkit\ndescription: the agentkit orchestrator seat\nsubagent: false\ntools:\n  - run_command\n  - view_file\n---\n'
       cat -- "$rb"; } >"$def/agent.md" &&
     jq -n --arg pre "$pre" --arg stop "$stop" \
       '{agentkit: {PreInvocation: [{type: "command", command: $pre}],
