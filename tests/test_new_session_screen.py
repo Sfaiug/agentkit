@@ -438,6 +438,7 @@ class NewRow(Sandbox):
                 ("credits left", False, week(100, credits=5), None),
                 ("refused", True, week(40, exhausted_until=20000), None),
                 ("refused till a moment ago", False, week(40, exhausted_until=9999), None),
+                ("its plan over", True, {"meters": [], "none": True, "expired": True}, None),
                 ("another model's cap", False, capped, None),
                 ("another model refused", False, {**capped, "exhausted_until": 20000,
                  "exhausted_meters": [["weekly_scoped", "Fable"]]}, None),

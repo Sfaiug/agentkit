@@ -144,6 +144,28 @@ class MimoPlan(unittest.TestCase):
         self.addCleanup((self.root / "opencode").chmod, 0o755)
         self.assertEqual(self.mode(), "payg")
 
+    def test_an_expired_plan_takes_no_work_until_it_is_paid_again(self):
+        start, held = time.time(), {}
+        month = {"name": "plan", "used": 30, "resets_at": start + WEEK, "window_secs": 4 * WEEK}
+        paid = {"plan": "Standard", "meters": [month], "expired": False}
+        over = {"plan": None, "none": "no meter: MiMo plan expired", "expired": True}
+        failed, unread = {"error": "HTTP 503"}, {"none": "no meter: browser session refused"}
+        # unread for more than six hours, it may be paid for again, for all ak knows
+        for hours, url, says, runs in ((0, PLAN, paid, True), (1, PLAN, over, False),
+                                       (2, PLAN, failed, False), (6, PLAN, unread, False),
+                                       (8, PLAN, unread, True), (9, PLAN, over, False),
+                                       (10, PLAN, paid, True), (11, PAID, over, True)):
+            self.endpoint(url)
+            now, said = start + hours * 3600, json.dumps({"meters": [], "error": None, **says})
+            with self.subTest(hours=hours), patch.object(time, "time", return_value=now), \
+                    patch.object(config, "run_adapter",
+                                 return_value=subprocess.CompletedProcess([], 0, said)):
+                held = usage._kept(held, usage._probe(self.cfg, "mimo", now), now)
+                read = usage._gate_flags({"mimo": dict(held)}, now, self.cfg)
+                self.assertEqual(usage.pick_order(self.cfg, read, ["mimo"], quiet=True),
+                                 ["mimo"] if runs else [])
+                self.assertIs(usage.model_spent(self.cfg, "mimo", read)[0], not runs)
+
     def test_opencode_config_set_is_payg(self):
         self.endpoint(PLAN)
         with patch.dict(os.environ, {"OPENCODE_CONFIG": str(self.root / "custom.json")}):

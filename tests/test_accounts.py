@@ -326,6 +326,9 @@ class Accounts(unittest.TestCase):
         self.assertIn("exhausted_until", providers["anthropic"])
         self.assertTrue(usage.model_exhausted(self.cfg, "opus", providers)[0])
         self.assertEqual([c["token"] for c in self.calls()], ["tok-default", "tok-default"])
+        # refused as unpaid, it is not drawn for a new session either while another has room
+        usage.mark_exhausted(self.cfg, "anthropic", words="billing_error")
+        self.assertTrue(usage.model_spent(self.cfg, "opus", usage.collect(self.cfg))[0])
 
 
 if __name__ == "__main__":

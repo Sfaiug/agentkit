@@ -2,7 +2,7 @@
 
 budget = fraction left / fraction of the window left, taking the minimum across the model's
 non-session gate meters. Above 1 means slack to spend; below 1 means ahead of pace. It orders
-no pick. A provider the harness reports no meter for at all (`[usage] none`) is neutral at 1.0;
+no pick. A provider without any meter (`[usage] none`) is neutral at 1.0, or 0.0 on an ended plan;
 only a failed probe is unknown. A usage-limit reset in hand adds nothing to budget or headroom:
 ak never spends one by itself, and one nobody spends is not usage ak can run on.
 
@@ -250,6 +250,9 @@ def _probe(cfg, provider, now, account=None):
         out["none"] = True
         why = data.get("none")
         out["none_reason"] = why if isinstance(why, str) and why else "no meter"
+        if "expired" in data:   # its provider's own word; a model paid by the token needs no plan
+            plan = via is None or harness_plugin(harness).mode(config.model(cfg, via)) != "payg"
+            out["expired"] = plan and data["expired"] is True
     if not out["meters"] and not out["error"] and not out.get("none"):
         out["error"] = "unknown: adapter returned no meters"
     if said and probe_refused(said) is None:
@@ -388,10 +391,15 @@ def _kept(cached, fresh, now):
     The reading's `plan` is one value beside its meters, the last frame's to name: an answer
     holding the key read a frame and sets it, null included, its meters there or not, and
     every other keeps it.  `unpaid_at` (`plan_on`) is a refusal's, and only meters end it.
+    A plan that is over (`expired`) stays so until a meter is read, PROBE_TRUSTED_FOR at most:
+    one ak can no longer read may be paid for again, which only a turn then finds out.
     """
     cached = cached if isinstance(cached, dict) else {}
     if "plan" not in fresh and "plan" in cached:
         fresh = {**fresh, **{key: cached[key] for key in ("plan", "plan_at") if key in cached}}
+        if (cached.get("expired") and not fresh.get("meters")
+                and now - (_number(cached.get("plan_at")) or 0) <= PROBE_TRUSTED_FOR):
+            fresh.setdefault("expired", True)
     logout_at = _logout_at(cached)
     if fresh.get("meters") or fresh.get("none"):
         # Keep the past logout cutoff when the clock moved forward; drop it on clock step-back.
@@ -782,7 +790,7 @@ def _gate_flags(providers, now, cfg, provider=None):
             spent = spent or meter["exhausted"]
         # a spent window with credits left is usage left, ranked after every window still open
         prov["on_credits"] = spent and credits_left(prov) > 0
-        prov["exhausted"] = parked or (spent and not prov["on_credits"])
+        prov["exhausted"] = parked or prov.get("expired") or (spent and not prov["on_credits"])
         split = _split_week(cfg, name, prov)
         # Derived on every read, including old caches and changes to config.toml.
         prov.pop("effective_used", None)
@@ -2252,7 +2260,8 @@ def provider_budget(prov, now=None):
     """The smallest non-session budget; every gate must support the spending rate."""
     now = time.time() if now is None else now
     if prov.get("none") and not prov.get("error"):
-        return 1.0, None   # meterless but answering: neutral, never unknown
+        # meterless but answering: neutral, or its plan is over, never unknown
+        return 0.0 if prov.get("expired") else 1.0, None
     budgets = [_budget(prov, meter, now) for meter in prov.get("meters") or []
                if meter.get("window_secs") != SESSION_SECS]
     return min(budgets, key=lambda value: (value[1] is None, value[0]),
@@ -2289,7 +2298,7 @@ def back_at(cfg, name, prov, now=None):
 
 
 def model_exhausted(cfg, name, providers, *, reading=None):
-    """(exhausted, why) for the meters gating this model: one of them reads 100% used.
+    """(exhausted, why) for the meters gating this model: one reads 100% used, or its plan is over.
 
     Or its provider refused a worker outright, which is the same answer from the only party
     that really knows: a meter below 100 is not permission to be refused again.  Where the
@@ -2303,6 +2312,8 @@ def model_exhausted(cfg, name, providers, *, reading=None):
     meters, _ = _gating_meters(cfg, name, read)
     provider = config.model(cfg, name)["provider"]
     prov = read.get(provider, {})
+    if prov.get("expired"):
+        return True, f"{provider}'s subscription has ended"
     now = time.time()
     until = parked_until(cfg, name, prov, now)
     if until is not None:
@@ -2380,8 +2391,9 @@ def model_spent(cfg, name, providers):
         if left:
             return False, f"{worst['name']} {worst['used']}% used, {left}"
         return True, f"{worst['name']} {worst['used']}% used >= 100"
-    if not watched:
-        return False, f"{label} (not reported)"
+    if not watched:     # an ended subscription reads none: its provider's word or refusal stands
+        spent, why = model_exhausted(cfg, name, providers)
+        return spent, why or f"{label} (not reported)"
     worst = max(watched, key=lambda m: m["used"])
     return False, f"{worst['name']} {worst['used']}% used < 100"
 
