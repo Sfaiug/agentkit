@@ -2124,7 +2124,22 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
             # Its first landing wait starts here, as its file says: a waiter on older code
             # ranks it by this marker, and must rank it by the same start.
             _seed_landing_wait(run_dir, me_since)
-        waiting.enter_context(landing_wait(is_landing, me_since, self_id, line, False))
+        # What it ranks by (`_gate_waiter_before`): its own, or a round check's of no run.
+        rank = own = self_id, me_since, is_landing, line
+
+        def stand():
+            """Whether what a line's check ranks by changed: it is its own only while its line
+            waits for it (`_still_landing`), as a change can join a line everybody had left."""
+            nonlocal rank
+            if not line or (rank is own) == _still_landing(context):
+                return False
+            rank = (None, time.time(), False, False) if rank is own else own
+            return True
+
+        def filed(holds):
+            run_id, since, landing, its_line = rank
+            return landing_wait(landing, since, run_id, its_line, holds)
+        waiting.enter_context(filed(False))
         # Only turns granted stay open between looks, one handle each: probes left open filled
         # the table the next look read the minimum in.
         seen_slots, owned = 0, {}
@@ -2195,7 +2210,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                     else:
                         new_limit = pinned if pinned is not None else derived_heavy_limit(
                             readings, held - idle, *cost, unit=pieces, others=others, check=True,
-                            seen=seen, landing_since=landing_since if line else None,
+                            seen=seen, landing_since=landing_since if rank[3] else None,
                             reserve=reserve)
                     while len(slots) < new_limit:
                         slots.append(open_slot(len(slots)))
@@ -2231,12 +2246,11 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                     for fh in opened:
                         if owned.get(fh.name) is not fh:
                             fh.close()
-        place = me_since
         slot, limit, held = admit(seen=seen)
         if not limit:
             files.close()
             return None
-        if not slot or _gate_waiter_before(repo, self_id, me_since, is_landing, line, False):
+        if not slot or _gate_waiter_before(repo, *rank, False):
             if not wait:
                 files.close()
                 return None
@@ -2247,7 +2261,8 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
             if log is not None:
                 log(f"done-when: {said}")
             marked = mark_gate_wait(run_dir, repo) if run_dir else None
-            waited_since = me_since if is_landing else marked or time.time()
+            if not is_landing:
+                rank = self_id, marked or time.time(), False, False
             step = history.close_step(run_dir.name) if run_dir else None
             turnless = False
             try:
@@ -2257,12 +2272,12 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                     if (until or time.sleep)(GATE_POLL):
                         turnless = True
                         break
-                    if is_landing and not _still_landing(context):
-                        # Nobody in the line waits for it: it waits as a round check of no run.
-                        is_landing, line, self_id, waited_since = False, False, None, time.time()
+                    if stand():
                         waiting.close()
+                        waiting.enter_context(filed(False))
+                        counted = (time.time(), time.monotonic())
                     # a checker's wait is its member's, kept beside that member's line time
-                    if run_dir or is_landing:
+                    if run_dir or rank[2]:
                         counted = count_wait(self_id, "suite" if run_dir else "lander", counted)
                     # Rank decides this host's turns, never who asks the helper (owner, 30 Oct
                     # 2026: nothing waits for compute), as the first may not ask for long: it
@@ -2276,17 +2291,15 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                         turnless = True
                         break
                     said = f"waiting for a heavy suite turn · {held} running · {max(0, limit - held)} more fit"
-                    if slot and not _gate_waiter_before(repo, self_id, waited_since,
-                                                        is_landing, line, False):
+                    if slot and not _gate_waiter_before(repo, *rank, False):
                         turnless = bool(until and until(0))
                         break
                     slot = give_back(slot)
             finally:
                 if run_dir:
                     mark_gate_wait(run_dir, None)
-                if run_dir or is_landing:
+                if run_dir or rank[2]:
                     count_wait(self_id, "suite" if run_dir else "lander", counted)
-            place = waited_since
             if run_dir:
                 history.open_step(run_dir.name, step)
             if turnless:
@@ -2308,29 +2321,35 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
 
     def beyond(freed):
         """Of `freed`, turns past this check's first, those it ranks first for as it holds one."""
-        if freed and _gate_waiter_before(repo, self_id, place, is_landing, line, True):
+        if freed and _gate_waiter_before(repo, *rank, True):
             return give_back(freed)
         return freed
 
     def more(mine, idle, cost):
+        # A check admitted as its own stays so; one admitted as nobody's asks whether it is again.
+        if rank is not own and stand():
+            hold.landing_since = landing_since
+            with hold.lock:     # its next look queues it as what it is now
+                hold.queue.close()
+                hold.shown = False
         freed, limit, _ = admit(mine, idle, cost)
         return beyond(freed), limit
 
     @contextmanager
     def queued():
-        counted = (time.time(), time.monotonic())
-        with landing_wait(is_landing, place, self_id, line, True):
+        counted, (_, since, landing, _) = (time.time(), time.monotonic()), rank
+        with filed(True):
             if run_dir:
-                mark_gate_wait(run_dir, repo, place)
+                mark_gate_wait(run_dir, repo, since)
             try:
                 yield
             finally:
                 if run_dir:
                     mark_gate_wait(run_dir, None)
-                if run_dir or is_landing:
+                if run_dir or landing:
                     count_wait(self_id, "suite" if run_dir else "lander", counted)
     hold = _GateHold(files, slot[:1] + beyond(slot[1:]), context, limit, more, queued, cost,
-                     landing_since=landing_since if line else None, stamp=True,
+                     landing_since=landing_since if rank[3] else None, stamp=True,
                      give_back=give_back)
     slot_lock = hold.lock
     return hold

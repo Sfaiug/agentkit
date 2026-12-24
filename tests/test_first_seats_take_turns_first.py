@@ -8,7 +8,9 @@ import fcntl
 import os
 from pathlib import Path
 import sys
+import threading
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_gate_landers as landers
@@ -20,7 +22,7 @@ ACME = landers.ACME
 
 class FirstSeatsTakeTurnsFirst(unittest.TestCase):
     until, mark = landers.GateLanders.until, landers.GateLanders.mark
-    turn = landers.GateLanders.turn
+    turn, line_waits = landers.GateLanders.turn, staticmethod(landers.GateLanders.line_waits)
 
     def setUp(self):
         landers.GateLanders.setUp(self)
@@ -94,6 +96,55 @@ class FirstSeatsTakeTurnsFirst(unittest.TestCase):
         self.assertEqual(self.next(*asks), ["docs-top"])
         self.change("acme-change", state="stopped")
         self.assertFalse(gate._still_landing(context))      # nobody waits for it
+
+    def abandoned(self, command=None):
+        """A line's check waiting for a turn, everybody having left its line: the thread it waits
+        in, the list its hold comes in, and the lock on the turn it waits for."""
+        holder = gate.gate_lock(ACME, 0).open("a")
+        self.addCleanup(holder.close)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        self.member("docs-top", "acme")
+        context = {"repo": ACME, "run_id": "docs-top", "landing": True, "since": 9000,
+                   "line": ".merge-acme.lock"}
+        held = []
+        check = threading.Thread(daemon=True, target=lambda: held.append(gate._acquire_gate_turn(
+            None, self.root / "line.log", None, command, self.root, context=context)))
+        check.start()
+        self.until(self.line_waits, "the line's check to wait")
+        self.change("docs-top", state="stopped")
+        self.until(lambda: not self.line_waits(), "it to wait as nobody's")
+        return check, held, holder
+
+    def test_a_check_everybody_had_left_is_its_own_once_its_change_joins_the_line(self):
+        check, held, holder = self.abandoned()
+        docs = self.round_check("docs-round", 2, by_seat=True)
+        self.assertEqual(self.next(docs), ["docs-round"])
+        self.member("acme-change", "acme")
+        self.until(self.line_waits, "it to wait as its line's again")
+        self.assertEqual(self.next(docs), [])
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        check.join(20)
+        held[0].release()
+
+    def test_so_is_one_that_asks_for_more_turns(self):
+        # one turn on this host, whatever room it has
+        self.stack.enter_context(patch.object(gate, "derived_heavy_limit", return_value=1))
+        check, held, holder = self.abandoned("AK_SHARD=1 true")
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        check.join(20)
+        hold = held[0]
+        self.addCleanup(hold.release)
+        first, more = hold.take(lambda: False), []
+        taker = threading.Thread(target=lambda: more.append(hold.take(lambda: False)), daemon=True)
+        taker.start()
+        self.until(lambda: hold.shown, "its next piece to wait")
+        self.assertFalse(self.line_waits())
+        self.member("acme-change", "acme")
+        self.until(self.line_waits, "it to ask as its line's again")
+        self.assertEqual(self.next(self.line_check("docs-line", 1)), [])
+        hold.give(first)
+        taker.join(20)
+        self.assertEqual(more, [first])
 
     def test_beside_a_wait_on_code_from_before_the_mark_somebody_goes(self):
         # That wait gives way to the line's check, which so must not give way to it.
