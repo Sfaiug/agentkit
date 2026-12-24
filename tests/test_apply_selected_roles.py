@@ -24,8 +24,7 @@ class ApplySelectedRoles(Sessions):
 
     def enter(self):
         self.term.keys("Enter")
-        self.term.wait("updated")
-        self.term.keys("Escape", "Escape")
+        self.leave(self.term.wait("updated"))
         self.term.wait(BACK)
         return {n: json.loads(b) for n, b in self.raw().items()}
 
@@ -48,7 +47,7 @@ class ApplySelectedRoles(Sessions):
                           {**before["acme-docs"]["efforts"], "fable": {"effort": "xhigh"}}, self.given))
         self.term.keys("a")
         self.assertNotIn("⏎ apply to", key_line(self.term.wait("Already up to date")))
-        self.term.keys("Escape", "Escape")
+        self.term.keys("Escape")
         self.term.wait(BACK)
         snap, _ = self.raw(), self.asked("Left", "Left")
         self.term.keys("Down", "Right", "Space")

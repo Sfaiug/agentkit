@@ -45,14 +45,12 @@ class MarkDefaultOrchestrators(unittest.TestCase):
                           seat.read_bytes()), ("■", "high", "xhigh", seat_before))
         applied = screen.press(b"a", lambda ls: any("Choose sessions" in ln for ln in ls))
         self.assertEqual((mark(applied, "fable"), mark(applied, "opus")), ("■", "■"))
-        screen.press(ESC, lambda ls: any("▸ Choose sessions" in ln for ln in ls))
         screen.press(ESC, lambda ls: any("Your runs" in ln for ln in ls))
         # Apply offers the pair as stepped, and leaves a session that runs one of them alone.
         # `press`, not `through`: a slow save's wait answers the probe before the step is drawn.
         screen.press(RIGHT + SPACE, lambda ls: effort(ls, "fable") == "max")
         asked = screen.press(b"a", lambda ls: any("Choose sessions" in ln for ln in ls))
         self.assertEqual((effort(asked, "fable"), "  Already up to date" in asked), ("max", True))
-        screen.press(ESC, lambda ls: any("▸ Choose sessions" in ln for ln in ls))
         screen.press(ESC, lambda ls: any("Your runs" in ln for ln in ls))
         saved_text = screen.path.read_text()
         screen.leave()

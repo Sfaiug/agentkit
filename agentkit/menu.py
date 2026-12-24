@@ -5485,7 +5485,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
     seat = (session, selected) if session or born else None     # whose efforts a step changes
     pool = not seat                                             # new seats' page: any number of orchs
     note, held = "", {}     # what the last key said; what it holds till it closes (held_over)
-    here, column, top = ("all",) if sheet else None, 0, 0
+    here, column, top = sheet and sheet.here, 0, 0
     clock = sheet and sheet.clock or motion.Clock(page=True)
     save = sheet.save if sheet else (lambda changed: selected.update(changed) or "") if born else (
         lambda changed: defaults_saved(cfg, selected, changed))
@@ -8400,8 +8400,12 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
             clock.sweep()
         return updated, held
 
-    opened, turn, outcome, asked, confirmed, laid = True, True, None, None, True, ()
-    said, sheet = {}, SimpleNamespace(clock=clock, save=save, follow=follow, targets=[])
+    # The list starts folded and opens under the models where they leave it half the page.  The
+    # owner, 14 Dec 2026, on a list that took the page over: "I liked it before where it was sort
+    # of like a dropdown menu".
+    opened, turn, outcome, asked, confirmed, laid = False, True, None, None, True, ()
+    said, sheet = {}, SimpleNamespace(clock=clock, save=save, follow=follow, targets=[],
+                                      here=("role", *roles))
 
     def lay(page, here, top, make_keys, note):
         """Lay the panel under the models' page; None once no session is left."""
@@ -8457,12 +8461,11 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
                 under = under[:max(0, page_room([], keys) - 2)] + ["  Enlarge the terminal to confirm."]
             over, _, body, places, moves = meters_led((over, {}), body, places,
                                                       under, keys, moves)
-            if turn:     # a list just opened shows from its heading, whatever the page showed
-                choose_line = next(ln for ln, (_, cs) in places.items() if any(c[3:] == (("choose",),) for c in cs))
-                top, turn = choose_line if here == ("choose",) else len(body) - len(panel), False
-                if matrix_page(body, places, here, top, under, keys, over)[0] > top:
-                    here, top = ("choose",), choose_line
-                    continue
+            if turn:     # Apply or its list just opened: from the heading if left under half the page
+                line = next(line for line, (_, cells) in places.items()
+                            if any(cell[3:] == (("choose",),) for cell in cells))
+                first, room = matrix_page(body, places, here, top, under, keys, over)
+                top, turn = line if line - first > room // 2 else top, False
             laid = over, body, places, status, keys
             return over, body, places, moves, under, keys, here, top, asked and asked[0]
 
