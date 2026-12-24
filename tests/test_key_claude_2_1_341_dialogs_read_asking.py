@@ -21,6 +21,8 @@ from fixtures.akbin import Home
 from fixtures.akseat import FIXTURES, Seat
 
 QUESTION = (FIXTURES / "claude-2.1.341-question-pane.txt").read_text(encoding="utf-8")
+# 2.1.291's card: its options start at the left edge over a rule, as a typed draft does
+RULED = (FIXTURES / "claude-question-ruled-footer-pane.txt").read_text(encoding="utf-8")
 # its `Type something else` under the pointer, typed into or not
 SUBMIT = (QUESTION.replace("  ❯ 1. Red", "    1. Red")
           .replace("    3. Type something else", "  ❯ 3. Type something else")
@@ -33,6 +35,8 @@ SCREENS = {"question": (QUESTION, "AskUserQuestion", "asking.question"),
                                "asking.question"),
            "a hint no rule names": (QUESTION.replace("enter to select", "return to pick"),
                                     "AskUserQuestion", None),
+           "such a hint under options at the left edge": (
+               RULED.replace("Enter to select", "Return to pick"), "AskUserQuestion", None),
            "plan": ("claude-2.1.341-plan-pane.txt", "ExitPlanMode", "asking.plan"),
            "permission": ("claude-2.1.341-permission-pane.txt", "Bash", "asking.permission")}
 
