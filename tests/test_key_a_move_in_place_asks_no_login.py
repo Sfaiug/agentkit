@@ -9,6 +9,7 @@ harnesses fakes; fails against `/bin/false`."""
 import json
 import sys
 from pathlib import Path
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -20,7 +21,6 @@ from fixtures.akterm import models_page
 SEAT = "acme-fix"
 KEYS = "  ↑↓←→ move   esc back"
 NO_LOGIN = "token expired; run login"
-METER = '{"meters": [{"name": "weekly_all", "used": 10}]}'
 DEEPSEEK, ACME_GLM = "opencode/deepseek-v4.1-flash-free", "acme/glm-5.3-flash"
 OFFLINE = {name: "http://127.0.0.1:9"
            for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY")}
@@ -40,12 +40,16 @@ class AMoveInPlaceAsksNoLogin(unittest.TestCase):
         self.home = home = Home()
         self.addCleanup(home.close)
         self.fakes = fakeadapter.install(home, claude="pass", codex="pass")
-        for fake in self.fakes.values():
-            fake.answer("usage", METER)
+        # Held before the menu opens: a first reading landing later draws the usage grid above
+        # the seat's row, and moves the row from under the click on its `models`.
+        home.metered("anthropic", "openai")
         self.fakes["claude"].answer("auth", NO_LOGIN, 1)
         akconfig.write(home, ["opus", "fable", "astra"], workers=["opus"])
+        # `seen` now: the menu's maintenance, behind its first frame, dates a seat not yet seen
+        # (orch.stamp), which would change the record while a test holds it to stay as it was.
         self.seat = Seat(home, SEAT, model="opus",
-                         record={"reviewers": ["astra"], "efforts": {"opus": {"effort": "xhigh"}}})
+                         record={"reviewers": ["astra"], "efforts": {"opus": {"effort": "xhigh"}},
+                                 "seen": int(time.time())})
         self.path = home.path / ".agentkit" / "state" / f"session-{SEAT}.json"
         self.term = self.open_c("› Opus 5.5")
 
@@ -125,7 +129,8 @@ class AMoveInPlaceAsksNoLogin(unittest.TestCase):
                        "kill-session", "-t", f"={SEAT}")
         self.home.write(f".agentkit/state/opencode-launch-{token}/session", "ses_0fa1c2d3e4ffAcme")
         seat = Seat(self.home, SEAT, model="deepseek", screen="opencode-prompt-pane.txt",
-                    composer="┃  Ask anything…", record={"opencode_launch": token})
+                    composer="┃  Ask anything…",
+                    record={"opencode_launch": token, "seen": int(time.time())})
         term = self.open_c("› DeepSeek V4.1 Flash Free")
         pid, before = self.pid(seat), self.path.read_bytes()
         term.keys("Down", "Space")          # Acme GLM's orchestrator mark, on provider `acme`
