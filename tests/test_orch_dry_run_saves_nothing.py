@@ -195,12 +195,13 @@ class DryRun(unittest.TestCase):
             self.assertEqual(orch.main(["acme-fix"]), 0)
         self.assertEqual(orch.records()["acme-fix"]["repo"], str(checkout))
         handed(policy)
-        # a new seat by that name whose launch fails leaves the record it had as it was
-        before = config.session_path("acme-fix").read_bytes()
-        with patch.object(orch, "fresh_command", side_effect=config.Error("no harness")), \
-                redirect_stdout(io.StringIO()), self.assertRaisesRegex(config.Error, "no harness"):
-            orch.main(["acme-fix", "--model", "gemini"])
-        self.assertEqual(config.session_path("acme-fix").read_bytes(), before)
+        # closed, its name is no new seat's: that one would forget its plan and its past
+        config.plan_path("acme-fix").write_text("- [ ] The shop opens\n")
+        before = self.state()
+        for flags in (["--model", "gemini"], ["--workers", "gemini"], ["--model", "gemini", "--dry-run"]):
+            with self.subTest(flags), self.assertRaisesRegex(config.Error, "`ak orch acme-fix` opens it"):
+                orch.main(["acme-fix", *flags])
+        self.assertEqual(self.state(), before)
         # reopened, and moved to another model: each launch reads the rules as last fetched,
         # as every open seat has them, and the tick's fetch brings what was merged since
         cfg = config.load()
@@ -218,6 +219,25 @@ class DryRun(unittest.TestCase):
             upstream.rename(upstream.with_name("acme-gone.git"))
             RESUME(cfg, "acme-fix", hand_over=False)
             handed("Acme release policy three.")
+
+    def test_a_seat_lost_before_its_new_model_s_first_turn_keeps_its_plan_and_past(self):
+        with redirect_stdout(io.StringIO()), \
+                patch.object(config, "harness_binary", return_value="/bin/true"):
+            orch.main(["acme-fix", "--model", "opus"])
+            self.assertEqual(orch.switch_orchestrator(config.load(), "acme-fix", "spark", providers={}), "")
+        self.assertNotIn("acme-fix", orch.taken_names())    # it owns no conversation there yet
+
+        def refused():
+            before = self.state()
+            with self.assertRaisesRegex(config.Error, "`ak orch acme-fix` opens it"):
+                orch.main(["acme-fix", "--model", "opus"])
+            self.assertEqual(self.state(), before)
+
+        self.assertTrue(orch.records()["acme-fix"]["left"])
+        refused()       # for the conversation it left alone
+        config.update_session("acme-fix", left=None)
+        config.plan_path("acme-fix").write_text("- [ ] The shop opens\n")
+        refused()       # and for its plan alone
 
     def test_a_partial_clone_s_launch_carries_the_rules_git_reads_for_it(self):
         def git(cwd, *args):

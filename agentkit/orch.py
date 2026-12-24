@@ -6340,12 +6340,22 @@ def main(argv):
             print(f"orch: attaching to {name} in {session['path']} "
                   f"({age(session['created'])} old)")
             return 0 if dry_run else attach(name)
-        if session or (records().get(name) and not (forced or forced_workers)):
+        record = records().get(name)
+        if session or record:
             # the seat is not gone, only its process -- or the seat is gone and its record is
             # not.  Either way it is opened again as what it was, on the conversation it was
             # launched with where it was given one, and fresh where it was not.
-            # Naming a model or a worker list is the one way to ask for a new seat by that name.
-            return resume(cfg, name, dry_run=dry_run)
+            if not (forced or forced_workers):
+                return resume(cfg, name, dry_run=dry_run)
+            # Naming a model or a worker list asks for a new seat, which takes no listed one's
+            # name, as the menu's n does not: until 24 Dec 2026 it opened in a closed one's
+            # place, whose plan and past were gone without a word.  One moved to another model
+            # and lost before its first turn there may be unlisted, and has both all the same.
+            if (name in taken_names() or (record or {}).get("left")
+                    or plan.path(name).exists()):
+                raise config.Error(f"{name} is a closed session, and --model and --workers are for a "
+                                   f"new one: `ak orch {name}` opens it with its plan and its past, "
+                                   f"and once it is open the menu changes its models")
     if not dry_run and not (typed_here() and not config.current_session()):
         # An agent's guessed `ak orch help` or `ak orch roles` once opened a real seat, which
         # sat in the owner's list as "needs you": only a person opens a seat.  A terminal a seat

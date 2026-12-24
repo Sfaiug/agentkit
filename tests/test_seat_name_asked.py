@@ -318,9 +318,9 @@ class SeatNameAsked(Sandbox):
         self.rules.clear()
         with patch.object(terminal, "readline", side_effect=AssertionError("unexpected question")), \
                 patch.object(orch, "typed_here", return_value=True), redirect_stdout(io.StringIO()):
-            self.assertEqual(orch.main(["new", "--model", "opus", "--workers", "astra"]), 0)
+            self.assertEqual(orch.main(["typed", "--model", "opus", "--workers", "astra"]), 0)
             self.assertTrue(orch.ensure(self.cfg, "acme", log=lambda _: None))
-        for name in ("new", "acme"):
+        for name in ("typed", "acme"):
             self.assertNotIn("unnamed", config.load_session(self.cfg, name))
         self.assertTrue(all(RULE not in body for body in self.rules))
 
