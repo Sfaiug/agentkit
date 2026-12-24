@@ -64,7 +64,7 @@ asking = "screen"
 at_prompt = "screen"
 
 # What its hook says of a prompt reaches the model with it and stays in the conversation, as the
-# `ephemeralMessage` the launch's hook hands agy: a file the owner pasted, a changed rulebook, a
+# `systemMessage` the launch's hook hands agy: a file the owner pasted, a changed rulebook, a
 # run that ended (`orch.prompt_news`).  agy 1.6.3 shows the model the first 49 KB or so of one and
 # says nothing of the rest.  No `state`: the screen has the say.
 [[hooks.event]]
