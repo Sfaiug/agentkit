@@ -8342,7 +8342,7 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
         moving = [n for n, c in proposed.items() if c.switch_orchestrator]
         pane_of = (orch.running_panes() if moving else {}).get
         restarts = [n for n in moving if any(not orch.switch_lines(cfg, n, m, e, pane_of) for m, es in pool.items() for e in es)]
-        means = ""
+        means = ()
         if restarts:
             parts = []
             for lead, efforts in pool.items():
@@ -8355,8 +8355,8 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
                 if len(seen) > 1 or [*map(session_rosters._display, labels.values())].count(shown) > 1:
                     label += f" [{lead}, {harness}, {model or config.DEFAULT_MODEL}]"
                 parts.extend(f"{label} at {effort}" for effort in efforts)
-            means = (f"{', '.join(restarts)} restart{'s' * (len(restarts) == 1)} on "
-                     f"{' or '.join(parts)}.")          # one of them, drawn for each
+            means = (restarts, f"restart{'s' * (len(restarts) == 1)} on "
+                               f"{' or '.join(parts)}.")          # one of them, drawn for each
         runs = {n: (cfg["models"].get(n, {}).get("provider"), *config.worker_model(cfg, n))
                 for n in current_roles.given_models(cfg, checked_records, proposed, pool)}
         tok = apply_panel.SessionSelection.seat_token
@@ -8435,8 +8435,11 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
             places = {**places, **{len(body) + 1 + line: place for line, place in hits.items()}}
             body = [*body, "", *panel]
             if asked and asked[1]:
-                # Escaped only as drawn: the live recheck compares `asked` as it is.
-                meaning = session_rosters._display(terminal.plain(asked[1]))
+                # Cut and escaped only as drawn: the live recheck compares `asked` as it is.  One
+                # line of names at most, as every line here is taken from the models above.
+                names, what = asked[1]
+                lead = first_names(names, lambda lead: terminal.cells(lead) <= width)
+                meaning = session_rosters._display(terminal.plain(f"{lead} {what}"))
                 status.extend(terminal.styled("  " + line, "dim") for line in terminal.wrap(meaning, width))
             under, confirmed = [*status, *note_lines(note)], True
             if outcome is not None:
@@ -8504,6 +8507,15 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
     return said
 
 
+def first_names(names, fits):
+    """Every one of `names` where that `fits`, else the first ones, at least one, and how many more."""
+    for count in range(len(names), 0, -1):
+        lead = ", ".join(names[:count]) + (f" and {len(names) - count} more"
+                                           if count < len(names) else "")
+        if count == 1 or fits(lead):
+            return lead
+
+
 def said_once(told, held, room):
     """`told`, then what `a` said (apply_defaults), `held`, in the `room` lines the rows leave a
     note (note_lines) and no more, at this draw's width: each reason once, led by the seats it
@@ -8517,13 +8529,9 @@ def said_once(told, held, room):
     width = terminal.layout_width() - 2       # a note's line (note_lines)
 
     def led(why, names, lines=None):
-        for count in range(len(names), 0, -1):
-            lead = ", ".join(names[:count]) + (f" and {len(names) - count} more"
-                                               if count < len(names) else "")
-            if count == 1 or terminal.cells(lead) < width and (     # and its colon
-                    lines is None or len(terminal.wrap(f"{lead}: {why}", width)) <= lines):
-                return f"{lead}: {why}"
-        return why
+        lead = first_names(names, lambda lead: terminal.cells(lead) < width and (     # and its colon
+            lines is None or len(terminal.wrap(f"{lead}: {why}", width)) <= lines))
+        return f"{lead}: {why}" if lead else why
 
     def tall(lines):
         return sum(len(terminal.wrap(line, width)) for line in lines)
