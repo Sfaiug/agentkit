@@ -567,10 +567,10 @@ class Matrix(unittest.TestCase):
         self.assertEqual(screen.record()["workers"], ["astra"])
 
     def test_a_models_name_at_a_pages_foot_its_marks_under_the_page_takes_no_click(self):
-        screen = Screen(self, rows=14, cols=20, metered=False)
+        screen = Screen(self, rows=15, cols=20, metered=False)
         before = screen.frame()
         number = before.index("  Opus 5.5") + 1
-        self.assertEqual(before[number], "", "Opus 5.5's name is not the page's last line")
+        self.assertRegex(before[number], "^  ↓ [0-9]+ more$", "Opus 5.5's marks are on the page")
         # the blank after its name, as on no row
         after = screen.through(f"\x1b[<0;18;{number}M\x1b[<0;18;{number}m".encode())
         self.assertEqual(after[1:], before[1:])
