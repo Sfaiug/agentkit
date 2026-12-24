@@ -153,6 +153,7 @@ class SeatMove(Sandbox):
         self.assertEqual(self.owed(), ["/effort xhigh", "/model claude-opus-5-5", "/effort xhigh",
                                        "/model claude-fable-5-1", "/effort xhigh",
                                        "a run of yours ended"])
+        self.assertEqual(watch.move_behind.call_count, 3)
 
     def test_a_move_in_place_refused_by_either_write_leaves_the_seat_to_move_again(self):
         for refusing in ((config, "update_session"), (watch, "owe_line")):
@@ -161,8 +162,10 @@ class SeatMove(Sandbox):
                 self.assertIn("disk full", self.move("opus", effort="max"))
             self.assertEqual((self.owed(), self.record()["orchestrator"], self.effort()),
                              ([], "opus", "xhigh"))
+        watch.move_behind.assert_not_called()
         self.assertEqual(self.move("fable"), "")
         self.assertEqual(self.owed(), ["/model claude-fable-5-1", "/effort xhigh"])
+        watch.move_behind.assert_called_once_with(SEAT)
 
     def test_a_move_in_place_keeps_the_account_its_record_holds_then(self):
         config.update_session(SEAT, account="second")   # a recovery since the move read it

@@ -119,7 +119,7 @@ class OrchestratorMarkAsksFirst(Sandbox):
                 patch.object(orch, "launch_pane", return_value="%7"), \
                 patch.object(orch, "tmux_out", return_value=(0, "0")), \
                 patch.object(config, "run_adapter", return_value=reply), \
-                patch.object(orch, "switch_lines", check), patch.object(watch, "move_behind"):
+                patch.object(orch, "switch_lines", check):
             for before, current, expected in changes:
                 save(before)
                 selected = config.load_session(cfg, "fix-api")

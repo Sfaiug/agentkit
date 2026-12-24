@@ -376,7 +376,7 @@ class Switch(Sandbox):
             return self.tmux(*args, **kwargs)
 
         with patch.object(orch, "tmux_out", side_effect=live_tmux), \
-                patch.object(watch, "move_behind"), patch.object(watch, "announce_state"):
+                patch.object(watch, "announce_state"):
             self.assertEqual(orch.switch_orchestrator(self.cfg, "fix-api", "opus", spent,
                                                       effort="max"), "")
             self.assertEqual(orch.switch_orchestrator(self.cfg, "fix-api", "fable", spent), "")

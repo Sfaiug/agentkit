@@ -133,8 +133,9 @@ class Sandbox(unittest.TestCase):
         # `catalog_now`'s short wait and races `tmp.cleanup()` on `STATE/listings/`
         self.stack.enter_context(patch.dict(config._ASKED, clear=True))
         self.stack.enter_context(patch.object(config, "_ask", return_value=None))
-        # no detached tick child in an in-process test's throwaway HOME
+        # no detached tick or move child in an in-process test's throwaway HOME
         self.stack.enter_context(patch.object(watch, "start_tick"))
+        self.stack.enter_context(patch.object(watch, "move_behind"))
         self.stack.enter_context(patch.object(orch, "sessions", return_value=[]))
         self.stack.enter_context(patch.object(terminal, "height", return_value=24))
         self.stack.enter_context(patch.object(menu.time, "time", return_value=10000))
