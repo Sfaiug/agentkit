@@ -4646,7 +4646,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     (config.at_efforts).  `in_use` records the running status by model row and line within it,
     so it follows the row even when meters scroll with the page.  `opened`, (model, column),
     has that role's efforts listed under the model (effort_list).
-    An open mark whose (model, column) is in `kept` stays with some of Apply's sessions: `−`.
+    `kept`, {(model, column): efforts}, is what some of Apply's sessions keep: open here, `−`.
     """
     room, marks = (terminal.layout_width() if room is None else room), ROLE_MARKS[not terminal.utf8()]
     names = config_models(cfg)
@@ -4745,7 +4745,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                     continue
                 text = texts[number] if number < 3 else efforts[name, number]
                 if text == marks[3] and (name, number) in kept:
-                    text = "−-"[not terminal.utf8()]     # partly on, as a group of sessions is
+                    text = effort_row.MARKS[not terminal.utf8()][2]
                 keyed = at == row and number == column
                 kind = ("dim" if spent or text in (marks[1], marks[3])
                         else "accent" if number < 3 else None)
@@ -4789,7 +4789,8 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                 lines.append(terminal.highlight(part.rstrip(), number == 0, band=False)
                              if at == row else part.rstrip())
             if opened and opened[0] == name:
-                listed, spots, _ = effort_list(cfg, selected, *opened, at)
+                listed, spots, _ = effort_list(cfg, selected, *opened, at,
+                                               dict(kept).get((name, opened[1] % 3), ()))
                 places.update((len(lines) + line, spot) for line, spot in spots.items())
                 lines += listed
     if not rows:
@@ -4827,13 +4828,13 @@ def ticked_efforts(cfg, record, name, column):
     return role_choices.marked(cfg, record, list(config.ROLE_EFFORTS)[column % 3]).get(name, [])
 
 
-def effort_list(cfg, record, name, column, at=None):
+def effort_list(cfg, record, name, column, at=None, kept=()):
     """The open list of `name`'s efforts in the role of `c`'s `column` (effort_row.render): each
-    it offers and each `record` ticks, the one the row `at` is on lit."""
+    it offers and each `record` ticks, the one the row `at` is on lit, `kept` as config_body's."""
     return effort_row.render(terminal.plain(config.model_name(cfg, name)),
                              orch.ROLE_HEADS[column % 3], effort_levels(cfg["models"][name], cfg),
                              ticked_efforts(cfg, record, name, column),
-                             at[1] if at and at[0] == "effort" else None)
+                             at[1] if at and at[0] == "effort" else None, kept)
 
 
 def effort_levels(entry, cfg):
@@ -8383,8 +8384,8 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
             return question
         previous, checked_records = now, dict(ticked)
         proposed, refused = current_roles.batch(cfg, checked_records, checked_records, original, draft, included)
-        sheet.kept = {(m, n) for n, role in enumerate(config.ROLE_EFFORTS) if n
-                      for m in current_roles.kept(cfg, checked_records, proposed, role)}
+        sheet.kept = {(m, n): e for n, role in enumerate(config.ROLE_EFFORTS) if n
+                      for m, e in current_roles.kept(cfg, checked_records, proposed, role).items()}
         if not proposed:
             question, work, restarted = None, {}, frozenset()
             return None

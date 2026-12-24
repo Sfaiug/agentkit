@@ -5,14 +5,16 @@ role at, each a square mark and its word (`render`).
 
 from . import terminal
 
-# `c`'s marks where any may be on (menu.ROLE_MARKS), on then off, then without UTF-8; one kind of
-# mark for every role, as a role may run at several efforts whichever it is
-MARKS = ("■□", "x.")
+# `c`'s marks where any may be on (menu.ROLE_MARKS), on, off, then on in only some of Apply's
+# sessions, as a group of them is there, then without UTF-8; one kind of mark for every role, as
+# a role may run at several efforts whichever it is
+MARKS = ("■□−", "x.-")
 
 
-def render(name, role, offered, chosen, focus=None):
+def render(name, role, offered, chosen, focus=None, kept=()):
     """(lines, places, targets): model `name`'s checklist for `role`, the efforts `offered` in
-    order, each once, then each of `chosen` no longer offered, `chosen` marked and `focus` lit
+    order, each once, then each of `chosen` no longer offered, `chosen` marked, any other in
+    `kept` partly on, and `focus` lit
     (terminal.toggle, its mark bracketed where there is no colour).  Nothing is cut: the name
     wraps at its words and the choices between one another, and a word longer than a line takes
     lines of its own.  Without UTF-8 a character that is not ASCII is its escape, `\\u661f`,
@@ -27,7 +29,7 @@ def render(name, role, offered, chosen, focus=None):
     chosen = list(chosen)
     words = list(dict.fromkeys([*offered, *chosen]))
     plain = not terminal.utf8()
-    on, off = MARKS[plain]
+    on, off, some = MARKS[plain]
     # a plain terminal's stream writes only ASCII
     drawn = (lambda text: text.encode("ascii", "backslashreplace").decode()) if plain else str
     room = terminal.layout_width()
@@ -43,8 +45,8 @@ def render(name, role, offered, chosen, focus=None):
     indent = at if at + 5 + max(map(terminal.cells, shown), default=0) <= room else 2
     places, targets = {}, []
     for word, text in zip(words, shown):
-        marked, lit = word in chosen, word == focus
-        tick = terminal.toggle(on if marked else off, 3, "accent" if marked else "dim", lit)
+        mark, lit = on if word in chosen else some if word in kept else off, word == focus
+        tick = terminal.toggle(mark, 3, "dim" if mark == off else "accent", lit)
         targets.append(("effort", word))
         parts = terminal.wrap(text, room - indent - 5) or [""]
         own = targets[-1] if len(parts) > 1 else None

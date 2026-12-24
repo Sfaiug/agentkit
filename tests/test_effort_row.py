@@ -114,7 +114,7 @@ class EffortRow(unittest.TestCase):
                     self.assertTrue(text.startswith(ascii_(name, utf8) + " builds "), text)
                     # each choice reads its mark and its word, its escapes read as Python
                     # reads them, over the cells a click is on it: no two alike
-                    on, off = effort_row.MARKS[not utf8]
+                    on, off, _ = effort_row.MARKS[not utf8]
                     hits, read = clicked(lines, places), {}
                     for (line, column), what in sorted(hits.items()):
                         if what:
