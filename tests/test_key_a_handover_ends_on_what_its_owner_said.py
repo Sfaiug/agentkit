@@ -19,6 +19,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import FIXTURES, PANE, Seat
 from fixtures.akterm import models_page
 from fixtures.hookdrive import Hooks, conversation
+from test_key_fetch_inbox import Mac, publish
 from test_key_seat_switches_in_place import KEYS, OFFLINE, SEAT, key_line, rows
 
 FIRST = "Add a retry button to the upload page."
@@ -153,6 +154,21 @@ class AHandoverEndsOnWhatItsOwnerSaid(unittest.TestCase):
         never = r"### \S+ \S+ · sent while opus worked, which never read it\n"
         self.assertRegex(self.handed.read_text(), rf"{re.escape(CARD)}\n\n### \S+ \S+\n{FIRST}\n\n"
                          rf"{never}{THIRD}\n\n{never}{LAST}\n\n$")
+
+    def test_it_says_where_each_file_its_owner_pasted_from_their_mac_is(self):
+        shot, plan = "/var/folders/ab/T/Screenshot 2026-11-03 at 10.45.04.png", "/Users/acme/plan.pdf"
+        asked, waiting = f"Like {shlex.quote(shot)} please.", f"Then as in {plan}"
+        mac = Mac(self.home, lambda inbox, ident: publish(inbox, f"{ident}.png", "pixels"))
+        self.addCleanup(mac.stop.set)
+        mac.start()
+        Hooks(self.home).prompt(asked, self.seat, session_id=self.record()["conversation"])
+        with conversation(self.home, self.seat).open("a") as kept:      # never read, so never fetched
+            kept.write(line(later=1, type="queue-operation", operation="enqueue", content=waiting))
+        self.moved("Down", "grok", "│ ❯")
+        owner = self.handed.read_text().rpartition(OWNER)[2]
+        copy = re.search(rf"\n{re.escape(asked)}\n\nak: {re.escape(shot)} is at (.+)\n\n", owner)
+        self.assertEqual(Path(copy[1]).read_text(), "pixels")
+        self.assertIn(f"\n{waiting}\n\nak: {plan} is on the Mac: ak fetch {plan}\n\n", owner)
 
     def test_moved_with_only_a_card_answered_it_ends_on_that_answer(self):
         # its conversation holds no message of its owner's, one card

@@ -2,9 +2,11 @@
 
 from contextlib import redirect_stdout
 import io
+import os
 from pathlib import Path
 import shlex
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -61,6 +63,54 @@ class PastedMacPaths(unittest.TestCase):
                         redirect_stdout(io.StringIO()):
                     self.assertEqual(macbridge.fetch_main(argv[2:]), 0)
                 self.assertEqual(fetch.call_args.args[0], path)
+
+    def test_a_later_reader_is_told_of_the_copy_fetched_last(self):
+        path, copies = "/Users/acme/plan.pdf", []
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(macbridge, "home", return_value=Path(folder)):
+            for fetched in (300, 100, 200):     # of the same path, whatever its random part sorts as
+                with macbridge.ask(macbridge.directories(), path, 0) as answer:
+                    answer.dest.write_text(str(fetched))
+                    answer.delivered = True
+                os.utime(answer.dest, (fetched, fetched))
+                copies.append(answer.dest)
+            with macbridge.ask(macbridge.directories(), "/Users/acme/other.pdf", 0) as answer:
+                answer.dest.touch()
+                answer.delivered = True
+            self.assertEqual(macbridge.copies(f"Read {path} and {path}"), [f"{path} is at {copies[0]}"])
+            self.assertEqual(macbridge.copies(f"Read {folder} and /etc/hosts"), [])
+            self.assertEqual(macbridge.copies(f"{path}'s title\nand it's wrong"), [])
+
+    def test_a_late_word_that_the_mac_has_no_such_file_is_no_copy(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(macbridge, "home", return_value=Path(folder)):
+            inbox = macbridge.directories() / "inbox"
+            for path in ("/Users/acme/project", "/Users/acme/notes.missing"):
+                with self.subTest(path=path):
+                    late = inbox / f"{macbridge.mark(path)}89abcdef.missing"
+                    late.touch()
+                    self.assertEqual(macbridge.copies(path),
+                                     [f"{path} is on the Mac: ak fetch {path}"])
+            late.write_text("kept")     # a file of that very name
+            self.assertEqual(macbridge.copies(path), [f"{path} is at {late}"])
+
+    def test_a_path_is_read_wherever_its_owner_dropped_it(self):
+        plan, shot = "/Users/acme/plan.pdf", "/var/folders/ab/T/shot.png"
+        for before in ("", "- ", "-", "this:", "it is gone.", "like this...", "(as here).", "file://",
+                       "@", "(", "--file="):
+            for path in (plan, shot):
+                with self.subTest(before=before, path=path):
+                    self.assertEqual(macbridge.pasted(f"{before}{path} please"), [path])
+        for before in ("still to be revised", "/private"):
+            with self.subTest(before=before):
+                self.assertEqual(macbridge.pasted(f"{before}{shot} please"), [shot])
+
+    def test_a_users_folder_of_another_path_or_url_is_no_mac_path(self):
+        for before in ("src", "https://acme.com", "http://localhost:3000", ".", "..", "src/..", "~",
+                       "**", "${ROOT}"):
+            with self.subTest(before=before):
+                self.assertEqual(macbridge.pasted(f"{before}/Users/a.tsx"), [])
+                self.assertEqual(macbridge.pasted(f"Fix '{before}/Users/a.tsx'"), [])
 
 
 if __name__ == "__main__":

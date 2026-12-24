@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 from test_seat_move_keeps_conversation import NOW, OWN, SEAT, SeatMove
-from agentkit import config, harness, lifecycle, notify, orch, questions, turn_end, watch
+from agentkit import config, harness, lifecycle, macbridge, notify, orch, questions, turn_end, watch
 from agentkit.harness import Harness, claude, codex
 
 ASKED = {"who": "user", "text": "Make the endpoint answer 404 for a missing id"}
@@ -231,6 +231,24 @@ class HandsOver(SeatMove):
             r'## What it did while this was written\n\nBash\n{"command": "git push"}\n\n'
             r'Bash\n{"command": "make live"}\n\n'
             rf"## What your owner said\n\n### \S+ \S+\n{said}\n\n$"))
+
+    def test_its_owner_s_words_are_handed_over_whatever_looking_for_their_mac_file_raises(self):
+        said = "As in /Users/acme/plan.pdf"
+        with (patch.object(Harness, "user_messages", return_value=[{"at": NOW, "text": said}]),
+              patch.object(macbridge, "copies", side_effect=RuntimeError("no home"))):
+            self.assertEqual(self.move("astra"), "")
+        self.assertRegex(self.handover(), rf"## What your owner said\n\n### \S+ \S+\n{said}\n\n$")
+
+    def test_only_a_card_s_answer_is_searched_for_its_owner_s_mac_files(self):
+        plan = "/Users/acme/plan.pdf"
+        cards = [{"at": NOW, "question": "Save it to /Users/acme/Desktop?", "choices": [],
+                  "answer": answer} for answer in ("To the server", f"As in {plan}")]
+        with (patch.object(Harness, "user_messages", return_value=[]),
+              patch.object(Harness, "answers", return_value=cards)):
+            self.assertEqual(self.move("astra"), "")
+        self.assertRegex(self.handover(), r"Desktop\?\n\nThe owner answered:\nTo the server\n\n\n### "
+                         rf"[^#]+Desktop\?\n\nThe owner answered:\nAs in {plan}\n\n\n"
+                         rf"ak: {plan} is on the Mac: ak fetch {plan}\n\n$")
 
     def test_moved_mid_turn_its_conversation_is_read_once_for_its_words_and_once_for_its_calls(self):
         def item(kind, part, text):

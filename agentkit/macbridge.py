@@ -3,6 +3,7 @@
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import fcntl
+import hashlib
 from itertools import count
 import json
 import logging
@@ -116,9 +117,15 @@ class Answer:
     delivered: bool = False
 
 
+def mark(path):
+    """What the name of every copy of the Mac's `path` begins with, so that whoever reads the path
+    later finds them (`copies`)."""
+    return hashlib.sha256(path.encode(errors="replace")).hexdigest()[:8]
+
+
 @contextmanager
 def ask(root, path, connection):
-    ident = secrets.token_hex(8)
+    ident = mark(path) + secrets.token_hex(4)
     request = root / "requests" / ident
     temp = request.with_name(f".{ident}.tmp")
     dest = root / "inbox" / (ident + extension(path))
@@ -172,10 +179,18 @@ def fetch_one(path, timeout):
             time.sleep(min(POLL, remaining))
 
 
-def pasted_context(said):
-    """Fetch the owner's pasted shell words, sharing one ten-second wait on the Mac."""
+# Where a Mac path starts among its owner's words.  Only a Mac has a /var/folders, so that is one
+# with no space before it too, as a screenshot is dropped behind a word ("it is gone/var/...").  A
+# /Users right after a name, or a `.` or `..` that ends no sentence, is the rest of another path or a
+# URL: src/Users/a.tsx, ../Users/a.tsx, https://acme.com/Users/42.
+MAC_PATH = re.compile(r"['\"]?(?:(?<![\w~*}])(?<!(?<![\w.)])\.)(?<!(?<![\w.)])\.\.)/Users"
+                      r"|/var/folders)/")
+
+
+def pasted(said):
+    """The Mac paths among the shell words of `said`, each once."""
     paths, end = {}, 0
-    for match in re.finditer(r"['\"]?/(?:Users|var/folders)/", said):
+    for match in MAC_PATH.finditer(said):
         if match.start() < end:
             continue
         word = shlex.shlex(said[match.start():], posix=True)
@@ -187,19 +202,46 @@ def pasted_context(said):
             break       # an unclosed word consumed the rest of the prompt
         end = match.start() + word.instream.tell()
         paths[path] = None
+    return list(paths)
+
+
+def fetch_command(path):
+    # The invoking shell unquotes argv; ak fetch then normalizes the pasted word.
+    retry = shlex.quote(path.replace("\\", "\\\\"))
+    return f"ak fetch {shlex.quote(retry)}"
+
+
+def pasted_context(said):
+    """Fetch the owner's pasted shell words, sharing one ten-second wait on the Mac."""
     deadline = time.monotonic() + 10
     lines = []
-    for path in paths:
+    for path in pasted(said):
         try:
             local = fetch_one(path, max(0, deadline - time.monotonic()))
         except (config.Error, OSError) as exc:
-            # The invoking shell unquotes argv; ak fetch then normalizes the pasted word.
-            retry = shlex.quote(path.replace("\\", "\\\\"))
             lines.append(f"{path}: the Mac did not answer with a file ({exc}); "
-                         f"try ak fetch {shlex.quote(retry)} later.")
+                         f"try {fetch_command(path)} later.")
         else:
             lines.append(f"{path} is at {local}")
     return "\n".join(lines)
+
+
+def copies(said):
+    """Where each Mac file pasted in `said` is, a line each, for a model that was not told with its
+    prompt: the copy fetched here last, else the command that fetches one.  None for a file ak can
+    read at its own path, as where it runs on that Mac, nor for a word no fetch takes, as where an
+    apostrophe in prose ran it on over the next line."""
+    lines = []
+    for path in pasted(said):
+        if os.path.exists(path) or any(c in path for c in "\0\r\n\t"):
+            continue
+        # An empty .missing is the Mac's word that it has no such file, left by an answer too late.
+        held = sorted((copy for copy in (home() / "inbox").glob(f"{mark(path)}*{extension(path)}")
+                       if copy.suffix != ".missing" or copy.stat().st_size),
+                      key=lambda copy: copy.stat().st_mtime)
+        lines.append(f"{path} is at {held[-1]}" if held else
+                     f"{path} is on the Mac: {fetch_command(path)}")
+    return lines
 
 
 def serve():
