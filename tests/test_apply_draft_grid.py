@@ -41,7 +41,8 @@ class ApplyDraftGrid(Sessions):
     def run_flow(self, mouse=False):
         self.up(SEATS, size=(40, 40) if mouse else (100, 30))
         raw, before = self.config.read_bytes(), self.roles()
-        self.asked()
+        # only acme-docs builds with it, shown before `builds` is ticked
+        self.assertIn("−", next(line for line in self.asked() if "Astra " in line))
         self.click("Fable", "■", 1) if mouse else self.term.keys(*["Up"] * 7, "Right", "Right", "Space")
         screen = self.term.wait(lambda s: "□ orch" in s and "■ builds" in s and "□ reviews" in s
                                 and "2 of 3 sessions will change" in s)

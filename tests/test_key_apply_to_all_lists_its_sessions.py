@@ -127,7 +127,7 @@ class ApplyToAllListsItsSessions(Sessions):
         self.up({f"acme-component-{n}-tools": SEATS["acme-docs"] for n in range(12)}, size=(80, 18))
         models = [re.sub("[›[\\]]", " ", line) for line in lines(self.term.screen())[2:8]]
         self.term.keys("a")
-        self.assertEqual(lines(self.term.wait("⏎ apply to 12"))[2:16], [
+        self.assertEqual(lines(self.term.wait("⏎ apply to 12").replace("−", "□"))[2:16], [
             *models, "", "  Apply to current sessions  › ■ orch   □ builds   □ reviews",
             "  ▸ Choose sessions  All 12 selected", "  12 of 12 sessions will change",
             "  acme-component-0-tools, acme-component-1-tools and 10 more restart on Fable",

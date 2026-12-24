@@ -43,7 +43,7 @@ class InlineSessionSelector(Sessions):
                           for line in lines(grid)[3:lines(grid).index("  Models") - 1]])
         for press, shown in ((("Opus 5.5 ", "−"),
                               lambda s: "■" in next(l for l in lines(s) if "Opus 5.5 " in l)),
-                             (("Opus 5.5 ", "□", 1), "■ reviews"),
+                             (("Opus 5.5 ", "−"), "■ reviews"),
                              (("Opus 5.5 ", "□", 0), "■ orch"),
                              (("Fable 5.1 ", "━", 0), "━────   low"),
                              (("Fable 5.1 ", "xhigh", 0), "Fable 5.1  builds"),

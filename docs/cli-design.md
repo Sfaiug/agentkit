@@ -1,6 +1,6 @@
 # CLI design
 
-Every screen speaks this page's one design language, so nobody needs a manual.
+Every screen speaks this page's one design language.
 `menu.py` draws each with `terminal.py`'s helpers, never its own; what each does lives in its
 code and tests.
 

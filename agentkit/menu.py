@@ -8383,7 +8383,7 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
             return question
         previous, checked_records = now, dict(ticked)
         proposed, refused = current_roles.batch(cfg, checked_records, checked_records, original, draft, included)
-        sheet.kept = {(m, n) for n, role in enumerate(config.ROLE_EFFORTS) if n and role in included
+        sheet.kept = {(m, n) for n, role in enumerate(config.ROLE_EFFORTS) if n
                       for m in current_roles.kept(cfg, checked_records, proposed, role)}
         if not proposed:
             question, work, restarted = None, {}, frozenset()
