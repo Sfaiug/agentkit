@@ -30,7 +30,7 @@ def hidden(lines):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class OnATerminal(unittest.TestCase):
-    def test_a_sessions_models_walked_from_the_first_to_the_last_and_back(self):
+    def _home(self):
         home = Home()
         self.addCleanup(home.close)
         config = home.path / ".agentkit/config.toml"
@@ -39,7 +39,10 @@ class OnATerminal(unittest.TestCase):
             f'label = "{label}"\neffort = "high"\n' for n, label in enumerate(MORE)))
         Seat(home, "acme-fix")
         home.tick()
-        term = Terminal(home, size=(120, 18))
+        return home
+
+    def test_a_sessions_models_walked_from_the_first_to_the_last_and_back(self):
+        term = Terminal(self._home(), size=(120, 18))
         term.press("acme-fix", "models")
 
         def at(name):
@@ -56,6 +59,35 @@ class OnATerminal(unittest.TestCase):
         self.assertEqual((shown + above, below), (every, 0))
         term.keys(*["Up"] * (every + 2))
         self.assertEqual(sum(at("Fable 5.1")), every)
+
+    def test_a_row_cut_by_the_count_stays_under_the_pointer_and_takes_a_click(self):
+        term = Terminal(self._home(), size=(100, 42))
+        term.wait("esc leave")
+        term.keys("c")
+        line = lambda screen, text: next(
+            (n for n, row in enumerate(screen.splitlines(), 1) if row.startswith(text)), 0)
+        before = line(term.wait(lambda screen: line(screen, "  Limits") and "↓" in screen), "  Limits")
+        term.type(f"\x1b[<35;5;{before}M")
+        self.assertEqual(line(term.wait(lambda screen: line(screen, "› Limits")), "› Limits"), before)
+        term.type("\x1b[<35;1;1M")
+        term.wait(lambda screen: line(screen, "  Limits") == before)
+        term.type(f"\x1b[<35;5;{before - 1}M")
+        term.wait(lambda screen: line(screen, "  Limits") == before and "↓" in screen)
+        term.keys("Escape")
+        term.wait("esc leave")
+        term.press("acme-fix", "models")
+        term.wait("Fable 5.1")
+        term.resize(24, 17)
+        narrow = term.wait(lambda screen: len(screen.splitlines()[1]) == 24
+                           and "Opus 5.5" in screen and "↓" in screen).splitlines()
+        opus = next(n for n, row in enumerate(narrow, 1) if "Opus 5.5" in row)
+        builds = opus + 2
+        col = next(n for n, ch in enumerate(narrow[builds - 1], 1) if ch in "■□")
+        was = narrow[builds - 1][col - 1]
+        term.type(f"\x1b[<35;{col};{builds}M")
+        self.assertEqual(line(term.wait(lambda screen: line(screen, "› Opus 5.5")), "› Opus 5.5"), opus)
+        term.type(f"\x1b[<0;{col};{builds}M\x1b[<0;{col};{builds}m")
+        term.wait(lambda screen: screen.splitlines()[builds - 1][col - 1] == ("□" if was == "■" else "■"))
 
 
 class AtManyHeights(Sandbox):

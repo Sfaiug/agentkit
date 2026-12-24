@@ -5253,12 +5253,18 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     room), the first line of `body` shown and how many are.  `top` stays where it was while the
     page holds every line of `here`, or for a row taller than the page its `keyed`th line (from
     0), or with none any of its lines, clear of page_said where the page has room for both, else
-    moves the least that makes it so, never past the last page."""
+    moves the least that makes it so, never past the last page; the pointer lighting a row on the
+    page, or leaving rows, never turns it."""
     room = max(1, page_room(under, keys, over, lead))
     # A page too short for every row follows `here` rather than keep its top, which a review of
     # 7 Nov 2026 asked for: on 40×12 no layout of the models screen shows every role's line, so
     # a page kept at its top would hide the role the highlight moves to.
     drawn = [line for line in places if here in rows_on(places, line)] or [0]
+    if terminal.as_drawn() and 0 <= top <= max(0, len(body) - room) and (
+            terminal.off_rows() or (ptr := terminal.pointer())
+            and terminal.pointer_spot().what == here and not terminal.away()
+            and 0 <= (at := ptr.row - 3 - len(over)) < room and top + at in drawn):
+        return top, room
     lo, hi = drawn[-1] - room + 1, drawn[0]       # the tops holding every line of the row
     if lo > hi:                                   # taller than the page: keep line `keyed` shown
         want = keyed if isinstance(keyed, (tuple, list)) else (keyed,)
