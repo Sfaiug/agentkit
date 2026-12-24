@@ -27,6 +27,7 @@ import json
 import locale
 import os
 import re
+import struct
 import sys
 import tempfile
 import threading
@@ -420,8 +421,22 @@ def finished_code(merged, checkouts):
     return "\n".join(shown) or "  none merged", trees
 
 
+def spent(harness_name, out):
+    """The input, cache write, cache read and output tokens the turn in `out` reported, its
+    models summed: each None where that is not four counts SQLite can hold, whatever its harness's
+    reader raises, as no check fails for its usage."""
+    try:
+        _, _, by_model = harness.load(harness_name).turn_usage(out)
+        counts = tuple(map(sum, zip(*by_model.values())))
+        struct.pack("4q", *counts)
+        return counts
+    except Exception:
+        return (None,) * 4
+
+
 def gaps(cfg, name, launch):
-    """The findings that quote the owner, the checker and the fingerprint of what it read.
+    """The findings that quote the owner, the checker with what its turn `spent`, and the
+    fingerprint of what it read.
     Only a check that found no gap counts towards a done (`keep`)."""
     clean = None
     try:
@@ -515,6 +530,7 @@ def gaps(cfg, name, launch):
             except worker.LoginExpired as expired:
                 raise config.Error(str(expired)) from None
             review = hand_in.read(out / hand_in.FILE)
+            identity += spent(entry["harness"], out)
         if not review or not review.done:
             raise config.Error(f"{model} could not check {name}: its turn did not end in "
                                "`ak hand-in done`")
@@ -553,7 +569,8 @@ def main(argv):
     except (OSError, ValueError) as exc:
         raise config.Error(f"could not check {name}: {exc}") from None
     history.done_check(name, time.time(), len(found), checker=identity,
-                       seconds=time.monotonic() - started, fingerprint=digest)
+                       seconds=time.monotonic() - started, fingerprint=digest,
+                       seat=history.seat_key(launch))
     if not found:
         print(f"{name}: its work holds everything its owner asked")
         return 0

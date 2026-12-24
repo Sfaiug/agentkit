@@ -10,6 +10,8 @@ from fixtures.hand_in import submitting
 from fixtures.sandbox import Sandbox
 from agentkit import config, history, roundloop, turns, update, usage, worker
 
+SEAT_ROLES = {role: {"reported_tokens": None} for role in ("orchestrator", "checker")}
+
 
 class DeliveryUsage(Sandbox):
     def test_failed_attempt_and_delivery_each_contribute_once_per_receipt(self):
@@ -23,9 +25,11 @@ class DeliveryUsage(Sandbox):
         a, b = sorted(history.delivery_receipts(10, 10), key=lambda r: r["conversation"])
         self.assertEqual(a["live_at"], 9)
         self.assertEqual(a["usage"], {
+            **SEAT_ROLES,
             "executor": {"reported_tokens": 40, "reporting_runs": 2, "linked_runs": 2},
             "reviewer": {"reported_tokens": 5, "reporting_runs": 1, "linked_runs": 2}})
         self.assertEqual(b["usage"], {
+            **SEAT_ROLES,
             "executor": {"reported_tokens": 17, "reporting_runs": 1, "linked_runs": 2},
             "reviewer": {"reported_tokens": None, "reporting_runs": 0, "linked_runs": 2}})
 
@@ -117,6 +121,7 @@ class DeliveryUsage(Sandbox):
             db.execute("DROP TABLE reviews")
         receipt, = history.delivery_receipts(0, 10)
         self.assertEqual(receipt["usage"], {
+            **SEAT_ROLES,
             "executor": {"reported_tokens": 0, "reporting_runs": 1, "linked_runs": 1},
             "reviewer": {"reported_tokens": None, "reporting_runs": 0, "linked_runs": 1}})
         self.assertEqual(receipt["runs"]["old"]["turn_usage"], [])

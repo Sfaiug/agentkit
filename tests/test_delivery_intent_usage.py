@@ -1,0 +1,104 @@
+"""A receipt sums what its seat's own turns and its done checks used from the owner's request to
+the done, whatever the seat was called or talked in meanwhile."""
+
+from contextlib import closing, redirect_stderr, redirect_stdout
+import io
+import json
+import sqlite3
+import unittest
+from unittest.mock import patch
+
+from fixtures.sandbox import Sandbox
+import test_delivery_intent_link as link
+from agentkit import config, done_check, hand_in, harness, history, orch, seat_tokens, worker
+from agentkit.harness import claude
+
+KINDS = ("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens")
+
+
+class DeliveryIntentUsage(Sandbox):
+    said = link.DeliveryIntentLink.said
+    done = link.DeliveryIntentLink.done
+
+    def setUp(self):
+        super().setUp()
+        (config.HOME / config.CONFIG_NAME).write_text('[done_check]\nmodel = "opus"\n')
+        self.seat("fix-api", "a", 5)
+
+    def seat(self, name, conversation, created):
+        config.save_session(self.cfg, name, "opus", ["opus"], {
+            "cwd": "/acme", "conversation": conversation, "id_source": harness.LAUNCHER,
+            "created": created})
+
+    def used(self, conversation, at, tokens):
+        """A usage line of `tokens` in that conversation, read as a tick does."""
+        path = claude.transcript_path({"cwd": "/acme"}, conversation)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as out:
+            print(json.dumps({"type": "assistant", "timestamp": at, "message": {
+                "id": f"{conversation}-{at}", "role": "assistant", "content": [],
+                "usage": {"input_tokens": tokens}}}), file=out)
+        seat_tokens.read(0, at)
+
+    def check(self, name, at, models, *, gap=False):
+        """`ak orch check` ending `at`, its turn reporting `models`' counts."""
+        def turn(_cfg, _model, _ask, _workspace, out, **_kw):
+            out.mkdir()
+            (out / "events.jsonl").write_text(json.dumps({"type": "result", "modelUsage": {
+                model: dict(zip(KINDS, counts)) for model, counts in models.items()}}) + "\n")
+            found = [{"kind": "finding", "path": "owner/1.md", "line": 1, "what": "No receipts",
+                      "why": "Asked for", "evidence": {"quote": "continue"}}] if gap else []
+            hand_in.write(out / hand_in.FILE, [{"kind": "turn", "role": "reviewer-scratch"},
+                                               *found, {"kind": "done"}])
+
+        with patch.object(done_check.time, "time", return_value=at), \
+                patch.object(worker, "turn", turn), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(orch.main(["check", name]), int(gap))
+
+    def usage(self):
+        return [tuple(receipt["usage"][role]["reported_tokens"] for role in ("orchestrator", "checker"))
+                for receipt in history.delivery_receipts(0, 1000)]
+
+    def test_a_done_sums_its_seats_turns_and_checks_across_a_rename_and_a_new_conversation(self):
+        self.seat("parser", "other", 6)
+        first = self.said("a", 10)
+        self.used("a", 15, 200)
+        self.done(20)
+        self.said("a", 100)
+        self.used("a", 110, 300)
+        self.used("other", 120, 50)
+        config.rename_session("fix-api", "receipts")
+        config.update_session("receipts", conversation="b", left=[first])
+        self.said("b", 140)
+        self.used("b", 150, 700)
+        self.check("receipts", 160, {"lead": (10, 20, 30, 40), "helper": (0, 0, 0, 300)}, gap=True)
+        self.check("fix-api", 180, {"lead": (500, 0, 0, 0)})
+        self.ended("built", owner="receipts", started_at=190, merged=True)
+        self.done(200)
+        self.assertEqual(self.usage(), [(None, None), (1000, 900)])
+
+    def test_a_usage_row_that_grows_keeps_the_seat_it_was_first_filed_under(self):
+        self.used("a", 15, 200)
+        self.seat("fix-api", "a", 9)
+        self.used("a", 15, 300)
+        with closing(sqlite3.connect(history.path())) as db:
+            self.assertEqual(db.execute("SELECT tokens, seat FROM seat_usage").fetchall(), [(300, 5)])
+
+    def test_a_report_or_a_created_ak_cannot_read_costs_no_row(self):
+        config.update_session("fix-api", created="soon")
+        self.said("a", 10)
+        self.used("a", 15, 200)
+        self.check("fix-api", 16, {"lead": (2 ** 63, 0, 0, 0)})
+        self.done(20)
+        with closing(sqlite3.connect(history.path())) as db:
+            self.assertEqual(db.execute("SELECT gaps, checker, input, cache_write, cache_read, output, "
+                                        "seat FROM done_checks").fetchall(),
+                             [(0, "opus", None, None, None, None, None)])
+            self.assertEqual(db.execute("SELECT tokens, seat FROM seat_usage").fetchall(), [(200, None)])
+            self.assertEqual(db.execute("SELECT at, seat FROM dones").fetchall(), [(20, None)])
+        self.assertEqual(self.usage(), [(None, None)])
+
+
+if __name__ == "__main__":
+    unittest.main()
