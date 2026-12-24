@@ -1,0 +1,20 @@
+❯ Use AskUserQuestion exactly once, with exactly three questions in this order. 1: header "Colour", question "Which colour do you prefer?", options "Red" and "Blue",
+  multiSelect false. 2: header "Rollout", question "Which features should every member get?", multiSelect true, options "Price graph" (description "The price history, drawn
+  in the list."), "Wide list" (description "Every product that does not lose money.") and "Night mode" (description "A dark page after sunset."). 3: header "Size", question
+  "Which size do you prefer?", options "Small" and "Large", multiSelect false. After I answer, reply OK and nothing else.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Colour ✔   Rollout   Size   Submit
+
+  Which features should every member get?
+  ❯ 1. [ ] Price graph
+           The price history, drawn in the list.
+    2. [ ] Wide list
+           Every product that does not lose money.
+    3. [ ] Night mode
+           A dark page after sunset.
+    4. [ ] Type something else
+       Next
+
+  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── acme ─

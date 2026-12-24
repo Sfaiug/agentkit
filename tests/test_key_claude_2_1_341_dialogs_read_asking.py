@@ -5,6 +5,9 @@ and closes it with a rule carrying the session's name.  Read with that rule as i
 and its hint matching no rule, each dialog read as the composer and its PermissionRequest as a
 question answered: on 11 Dec 2026 a seat sat at a question for 18 hours reading `working`.  Each
 fixture ends on a 237x54 pane's last rows as captured, its transcript and names invented.
+2.1.358's question taking several answers has a hint of its own, which read answered from its
+first draw, or from the answer before it on a card of several (24 Dec 2026): a hint no rule
+names leaves what the hook said standing.
 Black-box: the seat's screen and its hook fact, read by `ak orch why`.
 """
 
@@ -26,6 +29,10 @@ SCREENS = {"question": (QUESTION, "AskUserQuestion", "asking.question"),
            "submit": (SUBMIT, "AskUserQuestion", "asking.question"),
            "two questions": ("claude-2.1.341-two-questions-pane.txt", "AskUserQuestion",
                              "asking.question"),
+           "several answers": ("claude-2.1.358-several-answers-pane.txt", "AskUserQuestion",
+                               "asking.question"),
+           "a hint no rule names": (QUESTION.replace("enter to select", "return to pick"),
+                                    "AskUserQuestion", None),
            "plan": ("claude-2.1.341-plan-pane.txt", "ExitPlanMode", "asking.plan"),
            "permission": ("claude-2.1.341-permission-pane.txt", "Bash", "asking.permission")}
 
@@ -33,7 +40,7 @@ SCREENS = {"question": (QUESTION, "AskUserQuestion", "asking.question"),
 class Dialogs(unittest.TestCase):
     def test_each_needs_you_by_its_hook_else_by_its_own_rule(self):
         for name, (screen, tool, rule) in SCREENS.items():
-            for heard in (True, False):
+            for heard in (True, False) if rule else (True,):
                 with self.subTest(name, heard=heard), Home() as home:
                     Seat(home, "acme", model="opus", screen=screen)
                     if heard:
