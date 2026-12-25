@@ -353,10 +353,10 @@ def spilled(cwd):
 
 def _own(scratch, clean, cwd, writable, hidden, check=False):
     """A copy of /run without services, and empty temporary and runtime directories: each in
-    scratch, but /dev/shm and a check's temporary ones (None) in memory, counted against the
-    run's cap. On disk, tests' short-lived files made one host write 9 TB a day and four files of
+    scratch, but /dev/shm and a capped check's temporary ones (None) in memory, counted against
+    the cap. On disk, tests' short-lived files made one host write 9 TB a day and four files of
     database tests take 204 seconds, not 114 (25 Dec 2026)."""
-    from . import config
+    from . import config, host
     own = {path.resolve() for path in TRANSIENT}
     for path in config.manifest_paths(("$XDG_RUNTIME_DIR",), clean, cwd):
         if path.is_dir():
@@ -369,7 +369,8 @@ def _own(scratch, clean, cwd, writable, hidden, check=False):
     # Bubblewrap's /dev has a shm directory even where the host's links into /run.
     own.add(Path("/dev/shm"))
     memory, note = {Path("/dev/shm")}, check and spilled(cwd)
-    if check and not (note.exists() and time.time() - note.stat().st_mtime < 86400):
+    # Without a cap no kill would end files that outgrow the memory: the host would run out.
+    if check and host.memory_capped() and not (note.exists() and time.time() - note.stat().st_mtime < 86400):
         memory.update((Path("/tmp").resolve(), Path("/var/tmp").resolve()))
     binds = {path: None if path in memory else Path(scratch, str(i))
              for i, path in enumerate(sorted(own))}
@@ -420,7 +421,10 @@ def _bind(own, writable, homes=(), thrown=()):
         if path in overlays:
             args.extend(["--overlay-src", str(path), "--tmp-overlay", str(path)])
         elif binds[path] is None:
-            args.extend(["--tmpfs", str(path)])
+            # A tmpfs stops at half the host's memory, which a cap may exceed, and a full one kills
+            # nothing, so `spilled` would never hear of it. 4 TiB leaves the end to the cap.
+            args.extend([*(() if path == Path("/dev/shm") else ("--size", str(4 << 40))),
+                         "--tmpfs", str(path)])
         elif (parent is None or parent in overlays or (parent in readonly and path in writable)
               or binds[parent] is None
               or binds[parent] / path.relative_to(parent) != binds[path]):
