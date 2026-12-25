@@ -15,7 +15,7 @@ of an entry counting its own turns and done checks
   first (all plans summed), then name and effort, null last; `usage.orchestrator` is their sum.
 - A row's plan is the one its login's reading last at or before the row's `at` names, else its
   first reading after; the readings are those `days` counts steps between.
-- A row takes its output and other tokens at the rates the same call's `week_meters` gives its
+- A row takes its tokens at the rate the same call's `week_meters` gives its
   model under its provider and plan, its provider the one configured provider whose models alone
   its harness runs (a turn's, the one its `harness` receipt names).  All its tokens are `unrated`
   where it names no model, its harness is no one provider's alone or its receipt is gone or no

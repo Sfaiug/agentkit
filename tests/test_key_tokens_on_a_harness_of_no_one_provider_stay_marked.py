@@ -40,8 +40,9 @@ class TokensOnAHarnessOfNoOneProviderStayMarked(WeekMeters):
              **IDLE},
             {"name": "bolt", "effort": "low", "points": {}, "unrated": 200_000, **IDLE}])
         self.assertEqual(answer["week_meters"], {"acme": {"Max": {
-            "points": 10, "counted": 1, "tokens": {"anvil-1": {"output": 0, "other": 100_000}},
-            "rates": {"anvil-1": {"output": 100, "other": 100}}}}})
+            "points": 10, "counted": 1,
+            "tokens": {"anvil-1": {"input": 100_000, "cache_write": 0, "cache_read": 0, "output": 0}},
+            "rates": {"anvil-1": 100}}}})
 
 
 if __name__ == "__main__":

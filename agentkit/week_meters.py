@@ -26,10 +26,10 @@ RESET_DROP = 5          # a fall past this under the week's high is a reset seen
 
 
 def days(cfg, since, until, *, meters=None):
-    """[(provider, plan, points, {model: {"output": count, "other": count}})] for each login,
-    plan and UTC day with a step that counts between `since` and `until`.  A step belongs to the
-    day of its second reading.  Its points are summed exactly, so that days summed and rounded
-    once are what `math.fsum` makes of their steps.
+    """[(provider, plan, points, {model: {"input", "cache_write", "cache_read", "output"}})] for
+    each login, plan and UTC day with a step that counts between `since` and `until`.  A step
+    belongs to the day of its second reading.  Its points are summed exactly, so that days summed
+    and rounded once are what `math.fsum` makes of their steps.
 
     A login's readings are its kept countable readings of its shared week (`_readings`), in the
     order of `at`, then of the row; any other row, and any late echo of an earlier week, is no
@@ -40,12 +40,13 @@ def days(cfg, since, until, *, meters=None):
     naming none counts neither points nor tokens.  A step that counts holds the login's rows of
     its provider's harnesses (`_ours`) after its first reading and by its second: a seat row its
     `tokens`, a turn row its four counts summed, each a whole number or a turn row's NULL,
-    summing above zero.  Output counts apart from the rest, zero where the row kept none.  A
-    step holding a row of no model counts its points apart from its day's, with no tokens, as
-    what that row ran is unknown: so none of it is fitted, a day with no token changing no rate
-    (`rates.fitted`), while its plan's rise stays whole (`rates.counted`).  Read in one
-    transaction of the history, so a row written meanwhile is in all reads or none.  A history
-    that cannot answer, such as one whose readings keep no plan, gives no days."""
+    summing above zero.  Each row hands its four kinds on, a seat row whose harness told no kinds
+    counting all its tokens as input.  A step holding a row of no model counts its points apart
+    from its day's, with no tokens, as what that row ran is unknown: so none of it is fitted, a
+    day with no token changing no rate (`rates.fitted`), while its plan's rise stays whole
+    (`rates.counted`).  Read in one transaction of the history, so a row written meanwhile is in
+    all reads or none.  A history that cannot answer, such as one whose readings keep no plan,
+    gives no days."""
     ours = _ours(cfg)
     try:
         with closing(history._connect(readonly=True)) as db:
@@ -55,13 +56,14 @@ def days(cfg, since, until, *, meters=None):
             if not logins:
                 return []
             # Either table missing means no rows of its kind yet.
-            output = _optional(db, "seat_usage", "output")
-            seats = (db.execute(f"SELECT account, event, model, at, tokens, {output} FROM seat_usage "
-                                "WHERE at > ? AND at <= ?", (since, until)).fetchall()
+            kinds = _optional(db, "seat_usage", *rates.WEIGHTS)
+            seats = (db.execute(f"SELECT account, event, model, at, tokens, {kinds} "
+                                "FROM seat_usage WHERE at > ? AND at <= ?",
+                                (since, until)).fetchall()
                      if db.execute("SELECT 1 FROM pragma_table_info('seat_usage')").fetchone()
                      else [])
-            turns = (db.execute("SELECT account, turn, model, at, input, cache_write, cache_read, "
-                                "output FROM turn_usage WHERE at > ? AND at <= ?",
+            turns = (db.execute(f"SELECT account, turn, model, at, {', '.join(rates.WEIGHTS)} "
+                                "FROM turn_usage WHERE at > ? AND at <= ?",
                                 (since, until)).fetchall()
                      if db.execute("SELECT 1 FROM pragma_table_info('turn_usage')").fetchone()
                      else [])
@@ -70,8 +72,8 @@ def days(cfg, since, until, *, meters=None):
     # {(provider, account): [(at, model, tokens)]}: a row of no one provider's harness is under
     # provider None, no login's, so in no step
     ran = {}
-    for account, event, model, at, tokens, output in seats:
-        if (found := _seat(ours, event, tokens, output)) is not None:
+    for account, event, model, at, tokens, *counts in seats:
+        if (found := _seat(ours, event, tokens, counts)) is not None:
             provider, tokens = found
             ran.setdefault((provider, account), []).append((at, usage._text(model), tokens))
     for account, turn, model, at, *counts in turns:
@@ -111,8 +113,8 @@ def run_usage(cfg, since, until, fitted, *, meters=None):
             active = shared_weeks(cfg, since, until, db=db) if meters is None else meters
             logins = _readings(db, active, since, until)
             turns = db.execute(
-                "SELECT run_id, role, account, turn, model, at, input, cache_write, cache_read, "
-                "output FROM turn_usage WHERE at > ? AND at <= ?", (since, until)).fetchall()
+                f"SELECT run_id, role, account, turn, model, at, {', '.join(rates.WEIGHTS)} "
+                "FROM turn_usage WHERE at > ? AND at <= ?", (since, until)).fetchall()
     except (OSError, sqlite3.Error):
         return {}
     rows = []
@@ -141,14 +143,14 @@ def seat_usage(cfg, since, until, fitted, *, meters=None):
             db.execute("BEGIN")
             active = shared_weeks(cfg, since, until, db=db) if meters is None else meters
             logins = _readings(db, active, since, until)
-            seat = _optional(db, "seat_usage", "orchestrator", "effort", "output")
+            seat = _optional(db, "seat_usage", "orchestrator", "effort", *rates.WEIGHTS)
             release = _optional(db, "done_checks", "orchestrator_harness", "orchestrator_model")
             # a history no tick has made `seat_turn_models` in yet names no turn's harness or model
             models = ("seat_turn_models" if db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name = 'seat_turn_models'").fetchone()
                 else "(SELECT NULL AS event, NULL AS harness, NULL AS model)")
             seats, turns, checks = (_readable(db, query, since, until) for query in (
-                f"SELECT {seat}, account, event, model, at, tokens "
+                f"SELECT account, event, model, at, tokens, {seat} "
                 "FROM seat_usage WHERE at > ? AND at <= ?",
                 "SELECT orchestrator, effort, harness, model, seconds FROM seat_turns "
                 f"LEFT JOIN {models} USING (event) "
@@ -157,8 +159,8 @@ def seat_usage(cfg, since, until, fitted, *, meters=None):
     except (OSError, sqlite3.Error):
         return {}, [], []
     rows = []
-    for orchestrator, effort, output, account, event, model, at, tokens in seats:
-        if (found := _seat(ours, event, tokens, output)) is not None:
+    for account, event, model, at, tokens, orchestrator, effort, *counts in seats:
+        if (found := _seat(ours, event, tokens, counts)) is not None:
             rows.append(((orchestrator if isinstance(orchestrator, str) else None,
                           effort if isinstance(effort, str) else None),
                          found[0], account, model, at, found[1]))
@@ -184,10 +186,10 @@ def _readable(db, query, since, until):
 def _valued(logins, fitted, rows):
     """{key: rates.Usage} of `(key, provider, account, model, at,
     tokens)` rows: each row's plan is the one its login's reading (`logins`) last at or before
-    `at` names, else its first reading after; where that names a plan with rates in `fitted`
-    for its model, each kind takes `tokens * rate / MILLION` points under `(provider, plan,
-    model)`, summed exactly (a plan taking none not named), else, as for a row of provider None,
-    its tokens are `unrated`."""
+    `at` names, else its first reading after; where that names a plan with a rate in `fitted`
+    for its model, its tokens take `rates.points` under `(provider, plan, model)`, summed
+    exactly (a plan taking none not named), else, as for a row of provider None, its tokens are
+    `unrated`."""
     times = {login: [at for at, *_ in readings] for login, readings in logins.items()}
     used = defaultdict(rates.Usage)
     for key, provider, account, model, at, tokens in rows:
@@ -195,11 +197,11 @@ def _valued(logins, fitted, rows):
         plan = (readings[max(0, bisect_right(times[provider, account], at) - 1)][1]
                 if readings else None)
         model = usage._text(model)
-        by_kind = fitted.get((provider, plan), {}).get(model)
+        rate = fitted.get((provider, plan), {}).get(model)
         entry = used[key]
-        if by_kind is None:
+        if rate is None:
             entry.unrated[model] += sum(tokens.values())
-        elif points := rates.points(tokens, by_kind):
+        elif points := rates.points(tokens, rate):
             entry.points[provider, plan, model] += points
     return used
 
@@ -329,35 +331,40 @@ def _readings(db, meters, since, until):
     return logins
 
 
-def _seat(ours, event, tokens, output):
+def _seat(ours, event, tokens, counts):
     """(provider, tokens) of a `seat_usage` row whose `tokens` is a whole number above zero, None
-    for any other: the provider of its event's harness (`_tokens`)."""
+    for any other: the provider of its event's harness (`_tokens`), with any tokens its four kinds
+    do not account for counted as input."""
     if type(tokens) is not int or tokens <= 0:
         return None
     ran_on = event.split(":", 1)[0] if isinstance(event, str) else None
-    return _tokens(ours, ran_on, tokens, output)
+    if (all(count is None or type(count) is int and count >= 0 for count in counts)
+            and (total := sum(count or 0 for count in counts)) <= tokens):
+        parts = [count or 0 for count in counts]
+        parts[0] += tokens - total
+    else:
+        parts = [tokens, 0, 0, 0]
+    return _tokens(ours, ran_on, parts)
 
 
 def _turn(ours, turn, counts):
     """(provider, tokens) of a `turn_usage` row whose four counts are whole numbers (or NULL)
     summing above zero, None for any other: the provider of its `harness` receipt (`_tokens`),
     None where that is gone or unreadable."""
-    if not all(count is None or type(count) is int for count in counts):
+    if not all(count is None or type(count) is int and count >= 0 for count in counts):
         return None
-    tokens = sum(count or 0 for count in counts)
-    if tokens <= 0:
+    parts = [count or 0 for count in counts]
+    if sum(parts) <= 0:
         return None
     try:
         ran_on = _harness(turn) if isinstance(turn, str) else None
     except ValueError:      # bytes no text decodes, or a NUL in its name
         ran_on = None
-    return _tokens(ours, ran_on, tokens, counts[-1])
+    return _tokens(ours, ran_on, parts)
 
 
-def _tokens(ours, ran_on, tokens, output):
+def _tokens(ours, ran_on, counts):
     """(provider, tokens): the configured provider that alone runs harness `ran_on`, else None,
-    and the recorded total split, all of it other when no output count is usable."""
+    and `counts` keyed by `rates.WEIGHTS`."""
     provider = next((name for name, match in ours.items() if match(ran_on)), None)
-    if type(output) is not int or not 0 <= output <= tokens:
-        output = 0
-    return provider, {"output": output, "other": tokens - output}
+    return provider, dict(zip(rates.WEIGHTS, counts))
