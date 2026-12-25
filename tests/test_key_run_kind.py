@@ -51,7 +51,7 @@ class TaskAndFollowUp(unittest.TestCase):
         cls.gh = GitHub(cls.home)
         cls.gh.grant(cls.rig.slug, "WRITE")
         akconfig.write(cls.home, ["opus", "astra"])
-        # Changing the failure's output avoids the stop for identical failures before round 3.
+        # Changing the failure's output avoids the stop for identical failures before its last round.
         attempt = {"sh": "printf 'attempt\\n' >> retry.txt", "commit": "try the follow-up",
                    "final": "Tried.", "hand_in": [["done"]]}
         fakeadapter.install(cls.home, claude=["work", attempt], codex=[FOLLOW_UP, "fail"])
@@ -75,10 +75,11 @@ class TaskAndFollowUp(unittest.TestCase):
         self.assertIsNone(state(self.fix).get("plan_line"))
         self.assertIsNone(self.rows[self.fix.name]["plan_line"])
 
-    def test_the_size_line_reads_the_task_s_one_round_and_not_the_fix_s_three(self):
+    def test_the_size_line_reads_the_task_s_one_round_and_not_the_fix_s_five(self):
         task, fix = self.rows[self.task.name], self.rows[self.fix.name]
         self.assertEqual((task["final_state"], task["rounds_used"]), ("pass", 1))
-        self.assertEqual((fix["final_state"], fix["rounds_used"]), ("fail", 3),
+        # three, and the two extra ones: its checks stay red and no review leaves a finding
+        self.assertEqual((fix["final_state"], fix["rounds_used"]), ("fail", 5),
                          (self.fix / "result.md").read_text())
         self.assertEqual(self.status.code, 0, self.status.out + self.status.err)
         self.assertIn("widgets: last 20 tasks: median 1 rounds", self.status.out)
