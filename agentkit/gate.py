@@ -3908,7 +3908,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
             # Later named reds keep their helper output.
             alones.update((f"{index + 1}/{count}", None) for index in named if index not in retried)
-            # never started, or lost by a machine, a red confirmed alone settling a landing's check (`repeat`)
+            # never started, or lost by a machine, once a red confirmed alone settled a landing's
+            # check (`repeat`)
             unrun = [index for index, result in enumerate(results) if result is None]
             ours = [index for index in range(count)
                     if index not in unrun and (index not in named or index in retried)]
