@@ -39,17 +39,13 @@ import stat
 import sys
 import threading
 import time
-import urllib.error
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from . import command_help, config, history, look, retention, transitions
+from . import channels, command_help, config, history, look, retention, transitions
 from . import harness
 
-FILE_CAP = 8 * 1024 * 1024
-UA = "agentkit/1 (+https://github.com)"
 # Where a seat's question must have asked: a seat's bar and its menu row show a question from its
 # start and cut the rest, so context written before the ask hides it.  One classic terminal line.
 ASK_CAP = 80
@@ -62,9 +58,7 @@ CARD_WAIT = 60
 READING = 15 * 60
 SINK_ENV = "AK_NOTIFY_SINK"   # the suites' destination; it outranks the owner's webhook
 SINK_LOG_ENV = "AK_NOTIFY_SINK_LOG"   # where a diversion is written, for the suite to fail on
-WEBHOOK_ENV = "AGENTKIT_DISCORD_WEBHOOK"
-USER_ID_ENV = "AGENTKIT_DISCORD_USER_ID"
-ENV_NAMES = (SINK_ENV, SINK_LOG_ENV, WEBHOOK_ENV, USER_ID_ENV)
+ENV_NAMES = (SINK_ENV, SINK_LOG_ENV, *channels.ENV_NAMES)
 RETRY_BACKOFF = (60, 180, 600, 1800, 3600)
 WATCHER_SOURCES = ("auth:", "stuck:", "stall:", "wait:")
 USAGE = command_help.NOTIFY_USAGE
@@ -138,23 +132,6 @@ def terminal_notice(session, text, dry_run=False, targets=None):
     return sent
 
 
-def _secret(env_var, filename):
-    """$env_var, else the one-line secrets file, else None."""
-    value = os.environ.get(env_var)
-    if value:
-        return value.strip()
-    path = config.SECRETS / filename
-    try:
-        if not path.exists():
-            return None
-        return path.read_text().strip() or None
-    except (OSError, UnicodeError) as exc:
-        if filename == "discord_webhook":
-            raise config.Error("notify: cannot read the configured webhook") from None
-        print(f"notify: cannot read {path} ({exc})", file=sys.stderr)
-        return None
-
-
 def sink():
     """The suites' destination, or None outside a test.
 
@@ -187,44 +164,17 @@ def webhook(report=False):
     """
     marker = sink()
     if marker is None:
-        return _secret(WEBHOOK_ENV, "discord_webhook")
+        return channels.configured_webhook()
     target = marker if marker.startswith(("https://", "http://")) else "off"
     if report:
         try:
-            configured = _secret(WEBHOOK_ENV, "discord_webhook")
+            configured = channels.configured_webhook()
         except config.Error:
             configured = None
         if configured and configured != target:
             diverted(f"{SINK_ENV} is set; this notification went to the test sink and not to "
                      "the configured webhook")
     return target
-
-
-def _scrub(exc, url):
-    """The URL is the secret; scrub it in case the exception quotes it back."""
-    return str(exc).replace(url, "<webhook>")
-
-
-def _read(paths):
-    """[(name, bytes)] for the attachments, or an Error naming the file that cannot be sent.
-
-    A refused attachment is an error, not a truncated message: a deliverable the user was told
-    to expect and never got is worse than a command that says why.
-    """
-    files = []
-    for raw in paths:
-        path = Path(raw).expanduser()
-        if not path.is_file():
-            raise config.Error(f"--file {path}: no such file")
-        size = path.stat().st_size
-        if size > FILE_CAP:
-            raise config.Error(f"--file {path}: {size} bytes is over Discord's "
-                               f"{FILE_CAP // (1024 * 1024)} MB limit per file")
-        try:
-            files.append((path.name, path.read_bytes()))
-        except OSError as exc:
-            raise config.Error(f"--file {path}: {exc}")
-    return files
 
 
 def title(kind, session):
@@ -234,138 +184,9 @@ def title(kind, session):
             f"{' '.join((session or '').split()) or 'agentkit'}")
 
 
-def card_payload(kind, session, line=None, mention=True):
-    """What a page posts: its title, or `line` in its place, then, if `mention`, the owner's
-    mention, the only one it may ping.  No embed: what was asked or done stays in the seat.
-    Once out it is never edited: the owner has read it by the time it is answered (owner, 19 Oct
-    2026)."""
-    user_id = _secret(USER_ID_ENV, "discord_user_id") if mention else None
-    return {"username": "agentkit",
-            "content": (line or title(kind, session)) + (f" <@{user_id}>" if user_id else ""),
-            "allowed_mentions": {"users": [user_id]} if user_id else {"parse": []}}
-
-
-def webhook_url(url, message_id=None):
-    """Keep webhook query options (e.g. thread_id), replacing wait for POST receipts."""
-    parts = urlsplit(url)
-    query = [(k, v) for k, v in parse_qsl(parts.query) if k != "wait"]
-    path = parts.path.rstrip("/")
-    if message_id:
-        path += f"/messages/{message_id}"
-    else:
-        query.append(("wait", "true"))
-    return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), ""))
-
-
-def _check_url(url):
-    """Reject a missing host or malformed port before loading the HTTP client."""
-    parts = urlsplit(url)
-    if not parts.hostname:
-        raise ValueError("webhook has no host")
-    parts.port   # reject malformed port numbers before treating them as an outage
-
-
 def post(payload, files, message, receipt=None):
-    """POST; optionally collect a message id without putting the webhook secret in state."""
-    result = receipt if receipt is not None else {}
-    url = webhook(report=True)
-    if not url or url.lower() == "off":
-        result["status"] = "disabled"
-        print(f"notify: no webhook configured; message: {message}", file=sys.stderr)
-        return 0
-    if not url.startswith(("https://", "http://")):
-        result.update(status="blocked", error="webhook is not an http(s) URL")
-        print("notify: the configured webhook is not an http(s) URL", file=sys.stderr)
-        return 1
-    try:
-        _check_url(url)
-        target = webhook_url(url) if receipt is not None else url
-    except ValueError as exc:
-        result.update(status="blocked", error=type(exc).__name__)
-        print(f"notify: webhook POST failed ({type(exc).__name__})", file=sys.stderr)
-        return 1
-    # Load the HTTP client only when a post goes out; short-lived commands pay none.
-    from http.client import HTTPException
-    import urllib.request
-    body, ctype = json.dumps(payload).encode(), "application/json"
-    try:
-        req = urllib.request.Request(target, data=body,
-                                     headers={"Content-Type": ctype, "User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            reply = resp.read()
-        result["status"] = "delivered"
-        if receipt is not None:
-            try:
-                data = json.loads(reply)
-            except ValueError:
-                data = None
-            if isinstance(data, dict) and str(data.get("id", "")).isdigit():
-                receipt.update(message_id=str(data["id"]),
-                               webhook=hashlib.sha256(url.encode()).hexdigest())
-            if isinstance(data, dict) and isinstance(data.get("mentions"), list):
-                _learn(data["mentions"])
-    except urllib.error.HTTPError as exc:
-        result.update(status="pending" if exc.code in (408, 429) or exc.code >= 500 else "blocked",
-                      error=f"HTTP {exc.code}")
-        if exc.code == 429:
-            result["retry_after"] = retry_after(exc)
-        print(f"notify: webhook POST failed (HTTP {exc.code})", file=sys.stderr)
-        return 1
-    except (urllib.error.URLError, OSError, ValueError, HTTPException) as exc:
-        # Exception text can contain tokens or query parameters even without the full URL.
-        result.update(status="blocked" if isinstance(exc, ValueError) else "pending",
-                      error=type(exc).__name__)
-        print(f"notify: webhook POST failed ({type(exc).__name__})", file=sys.stderr)
-        return 1
-    return 0
-
-
-def _learn(mentions):
-    """Keep the name Discord gave the user a delivered card pinged, for the `c` screen's row.
-
-    No bot may ask Discord who an id is, and a webhook's own GET names nobody; the message a
-    card created does, in its `mentions`. Best effort: the card was delivered either way.
-    """
-    for user in mentions:
-        if isinstance(user, dict) and user.get("id") and isinstance(user.get("username"), str):
-            path = config.STATE / "discord-user.json"
-            tmp = path.with_suffix(".tmp")
-            try:
-                tmp.write_text(json.dumps({"id": str(user["id"]), "name": user["username"]}) + "\n")
-                tmp.replace(path)
-            except OSError:
-                pass
-
-
-def pinged(user_id):
-    """The Discord name a delivered card's receipt gave `user_id`, or None until one has."""
-    try:
-        data = json.loads((config.STATE / "discord-user.json").read_text())
-    except (OSError, ValueError):
-        return None
-    return data.get("name") if isinstance(data, dict) and data.get("id") == user_id else None
-
-
-def retry_after(exc):
-    """Discord's seconds, or HTTP's seconds/date header, bounded like our own backoff."""
-    from email.utils import parsedate_to_datetime
-    from http.client import HTTPException
-    delay = 0
-    value = exc.headers.get("Retry-After", "") if exc.headers else ""
-    try:
-        delay = float(value)
-    except ValueError:
-        try:
-            delay = parsedate_to_datetime(value).timestamp() - time.time()
-        except (ValueError, TypeError, OverflowError):
-            pass
-    try:
-        body = json.loads(exc.read())
-        if isinstance(body, dict):
-            delay = max(delay, float(body.get("retry_after", 0)))
-    except (OSError, ValueError, TypeError, HTTPException):
-        pass
-    return min(RETRY_BACKOFF[-1], max(RETRY_BACKOFF[0], delay)) if math.isfinite(delay) else RETRY_BACKOFF[-1]
+    """Deliver through the configured channel; the outbox and tests send through here."""
+    return channels.post(webhook(report=True), payload, message, receipt)
 
 
 def worker_blocked(kind, dry_run=False):
@@ -1732,7 +1553,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
     # the seat's word shows its notice on one line; the card carries the notice as written
     if previous and " ".join(str(previous["text"]).split()) == text:
         text = previous["text"]
-    payload = card_payload(kind, session)
+    payload = channels.card_payload(title(kind, session))
     # Confirm native request ids only when a fresh needs event will be written, off outbox_lock.
     answer = {k: v for k, v in answer.items() if k != "terminal_queue"}
     confirmed = _confirmed_question_ids(session, answer, recheck=recheck) if asking else ([], [])
@@ -1796,7 +1617,7 @@ def page(key, about, text, line=None, owed=False, mention=True, happened=False):
     caller asks for again, is retried as a card is (`retry_pending`).
     It reads as a seat's question does, `about` standing where the seat's name would, or as
     `line` where given, pinging the owner if `mention`."""
-    payload = card_payload("needs", about, line, mention)
+    payload = channels.card_payload(line or title("needs", about), mention)
     key = _page_id(key)
     with ExitStack() as after, outbox_lock():
         event = _read_event(key)
@@ -2173,7 +1994,7 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask
         raise config.Error("--file was removed: notification cards carry no attachments")
     name = config.resolve_session(session) if session else config.current_session()
     if dry_run:
-        print(json.dumps(card_payload(kind, name), indent=2))
+        print(json.dumps(channels.card_payload(title(kind, name)), indent=2))
         terminal_notice(name, f"{TITLES[kind]} · {name or 'agentkit'}: {text}", dry_run=True)
         return 0
     if not name:
@@ -2484,52 +2305,11 @@ def ask_kept(name, ended=False, *, observed=None):
     return True
 
 
-def check():
-    """Prove the webhook is live without posting: Discord answers a GET with the hook object.
-
-    0 on 200, 1 on anything else, and 2 -- via config.Error -- only when none is configured.
-    """
-    url = _secret(WEBHOOK_ENV, "discord_webhook")
-    if not url:
-        raise config.Error("--check: no webhook configured; put one in "
-                           f"{config.SECRETS / 'discord_webhook'} or ${WEBHOOK_ENV}")
-    if not url.startswith(("https://", "http://")):
-        # exit 2 means "nothing configured"; a webhook that is configured but unusable is a
-        # failed check like any other, and the caller has to tell those two apart
-        print("notify: fail (the configured webhook is not an http(s) URL)", file=sys.stderr)
-        return 1
-    try:
-        _check_url(url)
-    except ValueError as exc:
-        # Exception text can quote a malformed port or host slice that _scrub() does not match.
-        print(f"notify: fail (no response: {type(exc).__name__})", file=sys.stderr)
-        return 1
-    from http.client import HTTPException
-    import urllib.request
-    try:
-        # inside the try: Request() itself rejects a URL urlopen would never reach, and that is
-        # a failed check like any other, not a traceback
-        req = urllib.request.Request(url, method="GET", headers={"User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            code = resp.status
-            resp.read()
-    except urllib.error.HTTPError as exc:
-        code = exc.code           # a 401/404 is the webhook answering: report the code, not a crash
-    except (urllib.error.URLError, OSError, ValueError, HTTPException) as exc:
-        # HTTPException/ValueError text can carry raw status bytes (with CRLF) or URL slices.
-        detail = (type(exc).__name__ if isinstance(exc, (ValueError, HTTPException))
-                  else _scrub(exc, url))
-        print(f"notify: fail (no response: {detail})", file=sys.stderr)
-        return 1
-    print(f"notify: {'ok' if code == 200 else 'fail'} ({code})")
-    return 0 if code == 200 else 1
-
-
 def main(argv):
     if command_help.show("notify", argv):
         return 0
     if argv == ["--check"]:
-        return check()
+        return channels.check()
     if argv == ["settled"]:
         return settled()
     kind = argv[0] if argv[:1] == ["needs"] else None

@@ -138,7 +138,7 @@ from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import command_help, config, gitcall, handback, history, ledger, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
+from . import channels, command_help, config, gitcall, handback, history, ledger, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
 from . import apply_panel, carried, current_roles, effort_row, live_sync, logins, look, machines, money, open_runs, parsed
 from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, size_table, standby, takers, warm
 from .harness import load as harness_plugin
@@ -4114,27 +4114,9 @@ EFFORT_RANK = ("none", "minimal", *config.EFFORTS)
 ADD_STEPS = ("model", "effort")   # `add a subscription`'s lists, each opening under the last
 
 
-def _secret(name):
-    """What ~/.agentkit/secrets/<name> holds, or "": the file install.sh and `Discord` write."""
-    try:
-        return (config.SECRETS / name).read_text().strip()
-    except OSError:
-        return ""
-
-
-def discord_shown():
-    """Who a card pings and where it goes, as `Discord` shows them: `@acme-owner` -- the name a
-    delivered card's receipt gave this user id (notify.pinged), the id's last 4 digits until
-    one has -- and `…a1B2c3`, the only part of the webhook ever shown; "" for one not set."""
-    hook, user = _secret("discord_webhook"), _secret("discord_user_id")
-    name = notify.pinged(user) if user else None
-    return (f"@{name}" if name else f"id …{user[-4:]}" if user else "",
-            f"…{hook[-6:]}" if hook else "")
-
-
 def discord_value():
     """`Discord`'s value on `c`: `@acme-owner · webhook …a1B2c3`, or `not connected`."""
-    who, hook = discord_shown()
+    who, hook = channels.discord_shown()
     return " · ".join(filter(None, (who, f"webhook {hook}"))) if hook else "not connected"
 
 
@@ -7248,7 +7230,7 @@ def config_discord():
     """`Discord`: who a card mentions and the webhook it goes to, a row each (config_page),
     each typed anew under its row (discord_secret)."""
     def page():
-        who, hook = discord_shown()
+        who, hook = channels.discord_shown()
         return [("Mention", who or "nobody", lambda draw: discord_secret(
                     draw, "discord_user_id", "your Discord user id")),
                 ("Webhook", hook or "not connected", lambda draw: discord_secret(
@@ -7262,7 +7244,7 @@ def discord_secret(draw, name, hint):
     that is not digits is refused.  What to say under the rows, `New` where what it wrote
     differs from the secret as the field opened on it, or ""."""
     # the person's change is from what they opened on: install.sh may write it meanwhile
-    was = _secret(name)
+    was = channels.saved_secret(name)
     value = terminal.field("    ", hint, around=lambda line: draw([line]))
     value = "" if value is None or terminal.is_esc(value) else value.strip()
     if not value:

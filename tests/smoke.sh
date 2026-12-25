@@ -527,7 +527,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from agentkit import config, menu, notify, orch, run, terminal, usage, watch, record
+from agentkit import channels, config, menu, notify, orch, run, terminal, usage, watch, record
 sys.path.insert(0, str(config.REPO / "tests"))
 from fixtures.tick import only_passes
 
@@ -909,7 +909,7 @@ class SessionState(unittest.TestCase):
         event = json.loads(next(notify.outbox().glob("*.json")).read_text())
         self.notice("needs", "May I merge?")
         self.assertEqual(len(list(notify.outbox().glob("*.json"))), 1)
-        with patch.object(notify, "_secret", return_value="https://discord.example/hook?thread_id=42"), \
+        with patch.object(channels, "_secret", return_value="https://discord.example/hook?thread_id=42"), \
                 patch("urllib.request.urlopen") as request:
             self.open()
             self.tick()

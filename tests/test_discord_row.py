@@ -23,7 +23,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, menu, notify, terminal, update
+from agentkit import channels, config, menu, notify, terminal, update
 from agentkit.terminal import Key
 
 USER = "123456789012345678"
@@ -100,8 +100,8 @@ class DiscordRow(unittest.TestCase):
 
     def deliver(self):
         receipt = {}
-        self.assertEqual(notify.post(notify.card_payload("needs", "seat"), [], "Merge?",
-                                     receipt), 0)
+        self.assertEqual(notify.post(channels.card_payload(notify.title("needs", "seat")),
+                                     [], "Merge?", receipt), 0)
         self.assertEqual(receipt["status"], "delivered")
 
     def test_the_name_is_learned_from_a_receipt_and_drawn_with_the_webhook_tail(self):
