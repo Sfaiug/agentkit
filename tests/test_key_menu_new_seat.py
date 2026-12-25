@@ -22,13 +22,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, REPO, Home
 from fixtures.akseat import Seat
-from fixtures.akscreen import seat_line
+from fixtures.akscreen import seat_line, words
 from fixtures.akterm import Terminal
 
 ROW_KEYS = "  ⏎ start   tab models   esc back"
 PICKER_KEYS = "  ↑↓←→ move   ⏎ start   esc back"
 # The born row before a key: the pointer, its number, the caret, the name Enter alone gives it.
-BORN = re.compile(r"› 2  ▏[a-z0-9-]+ +Fable 5.1 xhigh  new")
+BORN = re.compile(r"› 2 ▏[a-z0-9-]+ Fable 5.1 xhigh new")
 
 
 def rows(screen):
@@ -81,9 +81,9 @@ class NewRow(unittest.TestCase):
 
     def back_on_the_menu(self, name, row):
         """The menu's lines once the person has left the seat, by detaching, and it lists the
-        seat as `row`, after the pointer's column."""
+        seat as `row`, its words after the pointer's column."""
         self.assertEqual(self.home.tmux("detach-client", "-s", f"={name}").code, 0)
-        return rows(self.menu.wait(lambda shown: any(line[2:] == row
+        return rows(self.menu.wait(lambda shown: any(words(line).lstrip("› ") == row
                                                      for line in rows(shown))))
 
     # The normal way in is a session: open it, pick who orchestrates, executes and reviews,
@@ -102,7 +102,7 @@ class NewRow(unittest.TestCase):
         launched = self.fakes["claude"].calls("interactive")[-1]
         self.assertEqual(launched["argv"],
                          ["claude-fable-5-1", "xhigh", record["conversation"], "new"])
-        shown = self.back_on_the_menu("fix-api", "2  fix-api  Fable 5.1 xhigh  ○ idle")
+        shown = self.back_on_the_menu("fix-api", "2 fix-api Fable 5.1 xhigh ○ idle")
         self.assertLess(shown.index("not assigned yet"),
                         next(at for at, line in enumerate(shown) if "  fix-api  " in line))
 
@@ -114,7 +114,7 @@ class NewRow(unittest.TestCase):
         self.opened("fix-api")
         with open(self.home.path / ".agentkit/state/seat-acme.announce", "a") as announcing:
             fcntl.flock(announcing, fcntl.LOCK_EX)
-            self.back_on_the_menu("fix-api", "2  fix-api  Fable 5.1 xhigh  ○ idle")
+            self.back_on_the_menu("fix-api", "2 fix-api Fable 5.1 xhigh ○ idle")
 
     def test_tab_opens_the_model_picker_and_esc_comes_back_to_the_row(self):
         fable = "› Fable 5.1  [●] ━━━━─   xhigh    ■  ━━━━─   xhigh    ■  ━━━━─   xhigh"
@@ -131,7 +131,7 @@ class NewRow(unittest.TestCase):
         self.menu.keys("Escape")
         # A capture mid-redraw can still have the previous screen's key line at the bottom.
         self.menu.wait(lambda screen: ROW_KEYS in rows(screen)
-                       and any(BORN.fullmatch(line) for line in rows(screen)))
+                       and any(BORN.fullmatch(words(line)) for line in rows(screen)))
         records = (self.home.path / ".agentkit/state").glob("session-*.json")
         self.assertEqual([path.name for path in records], ["session-acme.json"])
 
@@ -144,9 +144,9 @@ class NewRow(unittest.TestCase):
         self.menu.wait(lambda screen: under(rows(screen), "Codex") == unmarked)
         self.menu.keys("Escape")
         # the row's line names the picks: astra only reviews
-        name = "› 2  fix-api▏  Fable 5.1 xhigh  new"
-        crew = "     build: Fable 5.1 xhigh   review: Fable 5.1 xhigh, 6 Astra high"
-        self.menu.wait(lambda screen: ROW_KEYS in rows(screen) and name in rows(screen)
+        name = "› 2 fix-api▏ Fable 5.1 xhigh new"
+        crew = "       build: Fable 5.1 xhigh   review: Fable 5.1 xhigh, 6 Astra high"
+        self.menu.wait(lambda screen: ROW_KEYS in rows(screen) and name in map(words, rows(screen))
                        and seat_line(rows(screen)) == crew)
         self.menu.keys("Enter")
         record = self.opened("fix-api")
@@ -154,7 +154,7 @@ class NewRow(unittest.TestCase):
                          ("fable", ["fable"], ["fable", "astra"]))
         # what the next new seat starts from
         self.assertEqual(akconfig.read(self.home)["defaults"]["workers"], ["fable"])
-        self.back_on_the_menu("fix-api", "2  fix-api  Fable 5.1 xhigh  ○ idle")
+        self.back_on_the_menu("fix-api", "2 fix-api Fable 5.1 xhigh ○ idle")
 
 
 class OrchestratorQuestion(unittest.TestCase):

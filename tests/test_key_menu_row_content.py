@@ -17,12 +17,12 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akscreen import seat_line
+from fixtures.akscreen import seat_line, words
 from fixtures.akterm import Terminal
 
 SIZE = (100, 30)
 OPENS = 60      # the first draw looks at every seat, which a loaded host makes slow
-CREW = "     build and review: Fable 5.1 xhigh"     # under a row, at its name
+CREW = "       build and review: Fable 5.1 xhigh"     # under a row, at its name
 BAR = re.compile(r" (?P<cells>[━╸─]+) (?P<done>\d+) of (?P<total>\d+)$")
 
 
@@ -48,7 +48,7 @@ def row(screen, name):
     """A seat's row and its detail, each without its trailing blanks."""
     lines = [line.rstrip() for line in screen.splitlines()] + [""]
     at = next((n for n, line in enumerate(lines)
-               if re.match(rf"[› ] \d+  {re.escape(name)} ", line)), None)
+               if re.match(rf"[› ] +\d+ +{re.escape(name)} ", line)), None)
     assert at is not None, f"no row for {name}:\n{screen}"
     return lines[at], seat_line(lines) if lines[at].startswith("›") else lines[at + 1]
 
@@ -74,7 +74,7 @@ def shows(*rows):
     def test(screen):
         lines = [line.rstrip() for line in screen.splitlines()]
         return "esc leave" in screen and all(
-            any(re.match(rf"[› ] \d+  {re.escape(name)} +{pattern}", line) and grown(line)
+            any(re.match(rf"›? \d+ {re.escape(name)} {pattern}", words(line)) and grown(line)
                 for line in lines)
             for name, pattern in rows)
     return test
@@ -90,19 +90,19 @@ class SeatsTmuxLost(unittest.TestCase):
 
     def test_a_lost_seat_opens_who_builds_and_reviews_once_the_highlight_moves_onto_it(self):
         menu = Terminal(self.home, size=SIZE)
-        screen = menu.wait(shows(("ghost-a", "Fable 5.1 xhigh  ○ idle"),
-                                 ("ghost-b", "Fable 5.1 xhigh  ! needs you")), bound=OPENS)
-        self.assertEqual(row(screen, "ghost-a")[0], "› 1  ghost-a  Fable 5.1 xhigh  ○ idle")
-        self.assertTrue(row(screen, "ghost-b")[0].startswith(
-            "  2  ghost-b  Fable 5.1 xhigh  ! needs you"))
+        screen = menu.wait(shows(("ghost-a", "Fable 5.1 xhigh ○ idle"),
+                                 ("ghost-b", "Fable 5.1 xhigh ! needs you")), bound=OPENS)
+        self.assertEqual(words(row(screen, "ghost-a")[0]), "› 1 ghost-a Fable 5.1 xhigh ○ idle")
+        self.assertTrue(words(row(screen, "ghost-b")[0]).startswith(
+            " 2 ghost-b Fable 5.1 xhigh ! needs you"))
         self.assertNotIn(CREW, screen)    # nobody has pointed at a row yet
         menu.keys("j")
-        screen = menu.wait(lambda screen: "› 2  ghost-b" in screen and CREW in screen)
+        screen = menu.wait(lambda screen: "›  2   ghost-b" in screen and CREW in screen)
         ghost_b = row(screen, "ghost-b")
-        self.assertTrue(ghost_b[0].startswith("› 2  ghost-b"), screen)
+        self.assertTrue(ghost_b[0].startswith("›  2   ghost-b"), screen)
         self.assertEqual(ghost_b[1], CREW)
         menu.keys("k")
-        menu.wait(lambda screen: "› 1  ghost-a  Fable 5.1 xhigh  ○ idle  " in screen
+        menu.wait(lambda screen: "› 1 ghost-a Fable 5.1 xhigh ○ idle " in words(screen)
                   and screen.count(CREW) == 1 and row(screen, "ghost-a")[1] == CREW)
         menu.keys("Escape")
         self.assertEqual(menu.exit_code(), 0)
@@ -110,10 +110,11 @@ class SeatsTmuxLost(unittest.TestCase):
     def test_from_a_pipe_every_lost_seat_opens_who_builds_and_reviews(self):
         done = self.home.ak(input="\n")
         self.assertEqual(done.code, 0, done.err)
-        self.assertEqual(row(done.out, "ghost-a"),
-                         ("  1  ghost-a  Fable 5.1 xhigh  ○ idle", CREW))
+        ghost_a = row(done.out, "ghost-a")
+        self.assertEqual((words(ghost_a[0]), ghost_a[1]),
+                         (" 1 ghost-a Fable 5.1 xhigh ○ idle", CREW))
         ghost_b = row(done.out, "ghost-b")
-        self.assertTrue(ghost_b[0].startswith("  2  ghost-b  Fable 5.1 xhigh  ! needs you"), done.out)
+        self.assertTrue(words(ghost_b[0]).startswith(" 2 ghost-b Fable 5.1 xhigh ! needs you"), done.out)
         self.assertEqual(ghost_b[1], CREW)
 
 
@@ -136,9 +137,9 @@ class PlanBars(unittest.TestCase):
                ["- [x] tidy the readme", checked(" ", "ship it")]),
               ("atoll-ask", "claude-question-pane.txt", []))
         menu = Terminal(cls.home, size=SIZE)
-        cls.screen = menu.wait(shows(("atoll-fix", "Fable 5.1 xhigh  ● working .* 3 of 7$"),
-                                     ("atoll-job", "Fable 5.1 xhigh  ● working .* 1 of 2$"),
-                                     ("atoll-ask", "Fable 5.1 xhigh  ! needs you$")), bound=OPENS)
+        cls.screen = menu.wait(shows(("atoll-fix", "Fable 5.1 xhigh ● working .* 3 of 7$"),
+                                     ("atoll-job", "Fable 5.1 xhigh ● working .* 1 of 2$"),
+                                     ("atoll-ask", "Fable 5.1 xhigh ! needs you$")), bound=OPENS)
 
     def assertShare(self, line, done, total):
         bar = BAR.search(line)
@@ -173,12 +174,12 @@ class DoneSeat(unittest.TestCase):
                [checked("x", f"part {n}", "abc1234") for n in range(2)]),
               ("atoll-ask", "claude-question-pane.txt", []))
         self.menu = Terminal(self.home, size=SIZE)
-        self.screen = self.menu.wait(shows(("atoll-done", "Fable 5.1 xhigh  ✓ done .* 2 of 2$"),
-                                           ("atoll-ask", "Fable 5.1 xhigh  ! needs you$")), bound=OPENS)
+        self.screen = self.menu.wait(shows(("atoll-done", "Fable 5.1 xhigh ✓ done .* 2 of 2$"),
+                                           ("atoll-ask", "Fable 5.1 xhigh ! needs you$")), bound=OPENS)
 
     def test_a_seat_whose_plan_is_all_done_reads_done_with_a_full_bar(self):
-        self.assertRegex(row(self.screen, "atoll-done")[0],
-                         r"^› 1  atoll-done  Fable 5.1 xhigh  ✓ done +━+ 2 of 2$")
+        self.assertRegex(words(row(self.screen, "atoll-done")[0]),
+                         r"^› 1 atoll-done Fable 5.1 xhigh ✓ done ━+ 2 of 2$")
 
 
 if __name__ == "__main__":

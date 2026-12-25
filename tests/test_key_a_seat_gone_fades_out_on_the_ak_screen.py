@@ -55,7 +55,7 @@ def fading(line, was):
 def row(rows, name):
     """The screen row, from 0, seat `name` is numbered on; None where it has none."""
     return next((n for n, line in enumerate(rows)
-                 if re.match(rf"[› ] +\d  {name} ", plain(line))), None)
+                 if re.match(rf"[› ] +\d +{name} ", plain(line))), None)
 
 
 class AkScreen:

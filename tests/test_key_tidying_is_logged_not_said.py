@@ -40,10 +40,10 @@ class TidyingIsLogged(unittest.TestCase):
         with Home() as home:
             record = seats(home)
             menu = Terminal(home)
-            menu.wait(lambda screen: f"1  {LIVE[0]}" in screen and f"2  {LIVE[1]}" in screen)
+            menu.wait(lambda screen: f"1   {LIVE[0]}" in screen and f"2   {LIVE[1]}" in screen)
             menu.wait(lambda _: not record.exists())
             menu.keys("j")
-            menu.wait(f"› 2  {LIVE[1]}")
+            menu.wait(f"›  2   {LIVE[1]}")
             log = home.path / ".agentkit" / "tmp" / "watch.log"
             self.assertRegex(log.read_text(encoding="utf-8"), FORGOT)
             menu.keys("Escape")
@@ -57,7 +57,7 @@ class TidyingIsLogged(unittest.TestCase):
             menu.wait("WARN not logged")
             menu.wait(lambda _: not record.exists())
             menu.keys("Escape")       # the notice
-            menu.wait(lambda screen: f"› 1  {LIVE[0]}" in screen and f"2  {LIVE[1]}" in screen)
+            menu.wait(lambda screen: f"›  1   {LIVE[0]}" in screen and f"2   {LIVE[1]}" in screen)
             menu.keys("Escape")
             self.assertEqual(menu.exit_code(), 0)
 

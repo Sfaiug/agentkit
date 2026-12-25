@@ -18,6 +18,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.aklooks import looks
+from fixtures.akscreen import words
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 
@@ -119,13 +120,13 @@ class FeaturesScreen(unittest.TestCase):
 
     def test_the_heading_counts_the_features_hidden_from_everyone_at_its_right(self):
         term = self.menu()
-        screen = steady(term, "› 1  acme-fix")    # a seat is highlighted before its heading
+        screen = steady(term, "›  1   acme-fix")    # a seat is highlighted before its heading
         heading = row(screen, "ACME")
         self.assertRegex(heading, r"^ACME {2,}3 hidden features$")
         term.keys("k")
         screen = steady(term, "› ACME")
         self.assertEqual(row(screen, "ACME"), "› " + heading)
-        self.assertEqual(row(screen, "acme-fix"), "  1  acme-fix  Opus 5.5 xhigh  ○ idle")
+        self.assertEqual(words(row(screen, "acme-fix")), " 1 acme-fix Opus 5.5 xhigh ○ idle")
         term.keys("Escape")
         self.assertEqual(term.exit_code(), 0)
 

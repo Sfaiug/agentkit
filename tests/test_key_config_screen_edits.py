@@ -81,7 +81,7 @@ class ConfigScreenEdits(unittest.TestCase):
         self.record.write_text(json.dumps(self.seat.record))
         self.given = tomllib.loads(self.config.read_text())
         self.term = models_page(self, self.home, SEAT, env={"NO_COLOR": "1"}, menu=lambda screen:
-                                f"› 1  {SEAT}" in screen and "esc leave" in screen)
+                                f"›  1   {SEAT}" in screen and "esc leave" in screen)
         self.term.wait(lambda screen: key_line(screen) == ORCH_KEYS and "› Fable 5.1" in screen)
 
     def test_space_on_a_build_effort_steps_it_up_in_the_seat_s_record(self):
@@ -92,7 +92,7 @@ class ConfigScreenEdits(unittest.TestCase):
         self.term.wait(lambda screen: "› 6 Astra     ○                   ■  ━━━━──  xhigh    ■  ━━━───  high"
                        in rows(screen))
         self.term.keys("Escape")            # the page applies it as it closes
-        self.term.wait(lambda screen: f"› 1  {SEAT}" in screen and "esc leave" in screen)
+        self.term.wait(lambda screen: f"›  1   {SEAT}" in screen and "esc leave" in screen)
         self.assertEqual(json.loads(self.record.read_text())["efforts"]["astra"],
                          {"effort": "high", "exec_effort": "xhigh"})
         self.assertEqual(tomllib.loads(self.config.read_text()), self.given)

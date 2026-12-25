@@ -62,7 +62,7 @@ class MenuLiveLine(Sandbox):
 
     def test_a_the_highlighted_seat_opens_its_line_and_no_other_row_grows(self):
         lines, _ = self.draw("fix-api")
-        indent = " " * (2 + 1 + 2)                     # under the name
+        indent = " " * (2 + 2 + 3)                     # under the name
         self.assertEqual(lines[-3], indent + CREW)
         self.assertEqual(sum(CREW in line for line in lines), 1)   # web is not highlighted
         lines, _ = self.draw("web")

@@ -332,7 +332,7 @@ class MenuKeys(unittest.TestCase):
         self.assertFalse(any("seat-a" in line for line in lines), lines)
         highlighted = menu.highlighted(lines)
         self.assertIn("seat-b", highlighted)
-        self.assertRegex(highlighted, r"^› 1  seat-b")   # its number moved; the highlight did not
+        self.assertRegex(highlighted, r"^›  1   seat-b")   # its number moved; the highlight did not
         menu.send(ENTER)
         menu.saw("<opened seat-b>")
         menu.leave()

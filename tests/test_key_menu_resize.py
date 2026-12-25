@@ -53,7 +53,7 @@ def narrow(screen):
     lines = shown(screen)
     return (framed(40)(screen) and "  Claude   ━━────────  21% left" in lines
             and "  ChatGPT  ━━━━━━━───  69% left" in lines
-            and re.search(rf"^› 1  {re.escape(NARROW_FIX)}\n    ━+╸?─* 3 of 7$", screen, re.M)
+            and re.search(rf"^›  1   {re.escape(NARROW_FIX)}\n    ━+╸?─* 3 of 7$", screen, re.M)
             and [line for line in lines if line.strip()][-2:]
             == ["  ↑↓←→ move   ⏎ open   n new   c config", "  esc leave"])
 

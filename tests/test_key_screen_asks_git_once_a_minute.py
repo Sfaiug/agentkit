@@ -31,7 +31,7 @@ BOUND = 120       # a read a loaded host takes long over
 
 def row(name, word=""):
     """A test of a screen: that seat has a row, reading `word`."""
-    return lambda screen: re.search(rf"^[› ] +\d+  {re.escape(name)} .*{word}", screen, re.M)
+    return lambda screen: re.search(rf"^[› ] +\d+ +{re.escape(name)} .*{word}", screen, re.M)
 
 
 def under(screen, heading, name):

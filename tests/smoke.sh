@@ -3569,7 +3569,7 @@ screen, said = lines[:told], lines[told:again]
 assert WARNING not in "\n".join(screen + lines[again:]), lines
 assert not any(REAPED in line for line in lines) and REAPED in watch.log_path().read_text(), lines
 assert not [line for line in said if " — " in line], said   # no ending is handed back here
-assert any(line.strip().startswith("1  orch-notice") for line in screen), screen
+assert any(line.strip().startswith("1   orch-notice") for line in screen), screen
 assert any("% left" in line for line in screen), screen
 # The menu at rest is the projects and their seats: a run of nobody's is neither a
 # heading nor a row, whatever its repository, and `ak run status` is where it is looked up.

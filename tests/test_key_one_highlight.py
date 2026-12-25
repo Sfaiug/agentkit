@@ -138,12 +138,12 @@ class OneHighlight(unittest.TestCase):
 
     def test_a_seat_is_on_the_selection_from_its_mark_to_the_layouts_last_column(self):
         shown = self.main(COLORTERM="truecolor")
-        (_, acme), (number, beta) = self.row(shown, "1  acme"), self.row(shown, "2  beta")
+        (_, acme), (number, beta) = self.row(shown, "1   acme"), self.row(shown, "2   beta")
         self.assertEqual(lit_rows(shown), {acme: list(range(1, WIDTH + 1))})
         self.assertLessEqual(grounds(shown), {None, BLACK, SELECTION})
-        self.term.type(point(number + 3, beta))     # on its name
-        shown = self.rest(lambda shown: starts(shown, "› 2  beta", beta))
-        self.assertTrue(plain(shown[acme - 1]).startswith("  1  acme"))
+        self.term.type(point(number + 4, beta))     # on its name
+        shown = self.rest(lambda shown: starts(shown, "›  2   beta", beta))
+        self.assertTrue(plain(shown[acme - 1]).startswith("   1   acme"))
         self.assertEqual(lit_rows(shown), {beta: list(range(1, WIDTH + 1))})
         self.assertLessEqual(grounds(shown), {None, BLACK, SELECTION})
 
@@ -409,14 +409,14 @@ class OneHighlight(unittest.TestCase):
         new.write_text("1000")
         new.replace(clock)
         shown = self.main(COLORTERM="truecolor", AK_MOTION_CLOCK=str(clock))
-        acme = self.row(shown, "1  acme")[1]
+        acme = self.row(shown, "1   acme")[1]
         band, backs = lit_rows(shown)[acme], []
         for moment in ("1010", "1010.1", "1010.15", "1010.2"):
             new.write_text(moment)
             new.replace(clock)
             if not backs:
                 self.term.keys("Down")      # at 1010, as the clock stands: acme still lit
-            shown = self.rest(lambda shown: starts(shown, "› 2  beta"))
+            shown = self.rest(lambda shown: starts(shown, "›  2   beta"))
             backs += [{ground(shown[acme - 1][column - 1][1]) for column in band}]
         self.assertEqual((backs[0], backs[-1]), ({SELECTION}, {BLACK}))
         sums = [sum(map(int, back.split(";")[2:])) for (back,) in backs]
@@ -431,12 +431,12 @@ class OneHighlight(unittest.TestCase):
         clock, raw = self.home.root / "clock", self.home.root / "raw"
         clock.write_text("1000")
         shown = self.main(COLORTERM="truecolor", AK_MOTION_CLOCK=str(clock))
-        acme, (number, beta) = self.row(shown, "1  acme")[1], self.row(shown, "2  beta")
+        acme, (number, beta) = self.row(shown, "1   acme")[1], self.row(shown, "2   beta")
         piped = self.home.tmux("pipe-pane", "-O", "-t", self.term.pane, f"cat >>{raw}",
                                server=SERVER)
         self.assertEqual(piped.code, 0, piped.err)
-        self.term.type("1" + point(number + 3, beta) + "9")
-        self.assertNotIn(acme, lit_rows(self.rest(lambda shown: starts(shown, "›  2  beta"))))
+        self.term.type("1" + point(number + 4, beta) + "9")
+        self.assertNotIn(acme, lit_rows(self.rest(lambda shown: starts(shown, "›  2   beta"))))
         lit = [(lit_rows(shown).keys(), lit_rows(shown, COMES).keys())
                for shown in map(looks, draws(raw.read_text("utf-8")))]
         self.assertTrue(any(acme in fading and beta in coming for fading, coming in lit), lit)
@@ -453,8 +453,8 @@ class OneHighlight(unittest.TestCase):
         """`name`'s row, lit, its seat to go as ak's clock stands at `since`: the row where it was
         under the card asked under it, and its band's backgrounds then, a tenth of a second
         on, there still with the pointer moved onto `answer`, and at 0.2 s."""
-        shown = self.rest(lambda shown: starts(shown, f"› 1  {name}") and lit_rows(shown))
-        row = self.row(shown, f"1  {name}")[1]
+        shown = self.rest(lambda shown: starts(shown, f"›  1   {name}") and lit_rows(shown))
+        row = self.row(shown, f"1   {name}")[1]
         band, backs = lit_rows(shown)[row], []
         self.term.press(name, "stop") if answer == "× Stop" else self.term.keys("x")
         for after, on in (("", "✓ Keep"), (".1", "✓ Keep"), (".1", answer), (".2", answer)):
@@ -462,7 +462,7 @@ class OneHighlight(unittest.TestCase):
                 self.term.type(point(*self.row(shown, answer)))
             self.tick(f"{since}{after}")
             shown = self.rest(lambda shown: any(f"› {on}" in plain(line) for line in shown))
-            self.assertTrue(starts(shown, f"  1  {name}", row))
+            self.assertTrue(starts(shown, f"   1   {name}", row))
             backs += [{ground(shown[row - 1][column - 1][1]) for column in band}]
         return backs
 

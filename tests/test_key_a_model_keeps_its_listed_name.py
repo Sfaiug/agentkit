@@ -49,7 +49,7 @@ class AModelKeepsItsListedName(unittest.TestCase):
         done = home.ak(input="\n", env={"COLUMNS": "100"})
         self.assertEqual(done.code, 0, done.err)
         shown = lines(done.out) + [""]
-        at = next((n for n, line in enumerate(shown) if re.match(r"[› ] 1  fix-api ", line)),
+        at = next((n for n, line in enumerate(shown) if re.match(r"[› ] +1 +fix-api ", line)),
                   None)
         self.assertIsNotNone(at, done.out)
         return shown[at + 1]

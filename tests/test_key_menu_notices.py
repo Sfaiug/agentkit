@@ -24,7 +24,7 @@ from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 
 NOTICE = ".agentkit/state/update-result"
-ROWS = "  2  beta"
+ROWS = "   2   beta"
 TAKEN, UPDATED = b"\x1b[?1049h", b"\x1b[?2026l"    # the screen taken; an update written whole
 OPENS = 60      # the first draw looks at every seat, which a loaded host makes slow
 
@@ -65,7 +65,7 @@ class NewCode(unittest.TestCase):
             menu.wait(ROWS, bound=OPENS)
             drawn = time.time()             # the menu started before it drew
             menu.keys("j")
-            menu.wait("› 2  beta")
+            menu.wait("›  2   beta")
             # what it writes from here, which tmux shows none of: only a start takes the screen
             said = home.root / "program-bytes"
             done = home.tmux("pipe-pane", "-t", menu.pane, f"cat >{shlex.quote(str(said))}",
@@ -82,7 +82,7 @@ class NewCode(unittest.TestCase):
                     TAKEN)[2].count(UPDATED) < 2:
                 self.assertLess(time.monotonic(), deadline, "the menu never started again")
                 time.sleep(0.05)
-            self.assertIn("› 2  beta", menu.wait("esc leave"))
+            self.assertIn("›  2   beta", menu.wait("esc leave"))
             menu.keys("Escape")
             self.assertEqual(menu.exit_code(), 0)
 

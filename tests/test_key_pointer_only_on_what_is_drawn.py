@@ -71,7 +71,7 @@ class OnlyWhatIsDrawn(unittest.TestCase):
         # read whether or not the menu's probe has landed, whose adapters a busy host keeps for
         # minutes: it redraws only the other providers' words, which no test reads
         self.shown = lines(self.term.wait(lambda screen: KEYS in lines(screen)
-                                          and "› 1  atoll-fix  " in screen))
+                                          and "›  1   atoll-fix  " in screen))
 
     def leave(self):
         for name in attached(self.home):
@@ -88,7 +88,7 @@ class OnlyWhatIsDrawn(unittest.TestCase):
         last = 100                                  # the layout's, as wide as the terminal
         self.assertLess(len(self.shown[row]), last)
         self.term.type(point(last, row + 1))
-        self.term.wait("› 2  atoll-ask  ")
+        self.term.wait("›  2   atoll-ask  ")
         self.term.type(point(1, 1))                 # the header: nothing
         self.term.wait(lit_none)
         self.assertEqual(attached(self.home), [])

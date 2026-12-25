@@ -6,22 +6,22 @@ agentkit                           14:02
 
 
 atoll
-  1  atoll-job    Fable 5.1  ● working
+   1   atoll-job  Fable 5.1  ● working
     ━━━━━━━━─────────── 3 of 7 · 2 tasks
-     build and review: Opus 5.5 xhigh
-  2  atoll-solo   Fable 5.1  ● working
+       build and review: Opus 5.5 xhigh
+   2   atoll-so…  Fable 5.1  ● working
     ────────────── no plan yet · 2 tasks
-     build and review: Opus 5.5 xhigh
+       build and review: Opus 5.5 xhigh
 
 agentkit
-  3  herdr-quiet  Fable 5.1  ! needs you
-     build and review: Opus 5.5 xhigh
-  4  herdr-long   Fable 5.1  ● working
+   3   herdr-qu…  Fable 5.1  ! needs you
+       build and review: Opus 5.5 xhigh
+   4   herdr-lo…  Fable 5.1  ● working
     ──────────────────────── no plan yet
-     build and review: Opus 5.5 xhigh
+       build and review: Opus 5.5 xhigh
 
 not assigned yet
-  5  scribe       Fable 5.1  ! needs you
-     build and review: Opus 5.5 xhigh
+   5   scribe     Fable 5.1  ! needs you
+       build and review: Opus 5.5 xhigh
 
   n new   c config   esc leave
