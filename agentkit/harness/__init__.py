@@ -1175,6 +1175,13 @@ class Harness:
         kind = hook(record, cwd, conversation) if isinstance(kinds, list) and kinds and hook else ""
         return None if kind is None else bool(kind) and kind in kinds
 
+    def goal_refused(self, record, cwd, conversation):
+        """When its provider's safety check refused the turn that left that conversation's goal
+        stopped, whatever turns ended since, or None (`goal_error`); OSError as `error`."""
+        hook = self._hook("goal_error")
+        kind, at = hook(record, cwd, conversation) if hook else (None, None)
+        return at if kind in (self._section("stall", {}).get("safety_kinds") or ()) else None
+
     def interrupted(self, record, cwd, conversation):
         """When the owner interrupted that conversation's turn, where the harness recorded it as
         the last event -- an end it reports by no hook -- or None.  OSError where a record

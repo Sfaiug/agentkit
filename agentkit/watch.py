@@ -8339,12 +8339,15 @@ def _announce_health(session, cfg, state, records, harness=None, *, look=False):
 
 def safety_refusal(plugin, name, queues=False):
     """(conversation, when) of the safety refusal that seat's record ends on, or None; OSError where
-    it cannot be read.  With `queues`, of the one its server takes a line on (`queues_on`)."""
+    it cannot be read.  With `queues`, of the one its server takes a line on (`queues_on`), and of
+    one its goal still stands on after the turn of a line, ak's or its owner's (`goal_refused`)."""
     record = config.session_record(name) or {}
     cwd = record.get("cwd")
     main = plugin.queues_on(record) if queues else plugin.conversation(record, cwd)
-    refused = main and plugin.safety_paused(record, cwd, main)
-    return (main, plugin.error_at(record, cwd, main)[1]) if refused else None
+    if main and plugin.safety_paused(record, cwd, main):
+        return main, plugin.error_at(record, cwd, main)[1]
+    at = plugin.goal_refused(record, cwd, main) if main and queues else None
+    return (main, at) if at else None
 
 
 def safety_held(cfg, session, harness, state, dry_run, log):
