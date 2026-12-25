@@ -96,6 +96,8 @@ REOPENED_LINE = ("This conversation was closed while its seat ran on {}. What ha
 REOPENED_CUT = "continue the turn cut off there from where they leave it; do not start over."
 REOPENED_READ = "answer only that you have read them."
 CONTINUE_LINE = "continue"
+# what a line handed to a seat right after a refused turn ends on (`safety_cut`)
+REFUSED_TOO = " (Then go on with the turn that was cut off before this and finish it; do not start over.)"
 MIDTURN_TRIES = 3       # passes that may type it before a seat is left at its prompt
 MARKER = "agentkit review of"
 RETRY_BACKOFF = (600, 1800, 3600)  # after that, hourly; a head is never abandoned
@@ -6484,6 +6486,8 @@ def _offer_main(session, mark, receipt, stale, cfg):
             plugin, thread = _main_route(held, cfg) if held else (None, None)
             if not thread:
                 return False
+            if text != keystroke(plugin.name, text) and safety_cut(plugin, held, cfg):
+                text += REFUSED_TOO
             mark |= {"harness": plugin.name, "conversation": thread, "text": text, "source": "ak",
                      "message_id": str(uuid.uuid4()), "at": time.time()}
 
@@ -6573,7 +6577,7 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
         arrived = offer_arrived(session["name"], typed, cfg)
         if arrived is None:
             return False
-        if arrived and typed["text"] == text or not arrived and receipt is None:
+        if arrived and typed["line"] == text or not arrived and receipt is None:
             return True     # an earlier line's arrival tells nothing of this one
     if isinstance(typed, dict) and typed.get("pane"):
         # ak's editor's line is in the pane its mark names, whichever the owner selects since:
@@ -6899,7 +6903,7 @@ def tell_gone(kind, state, directory, name, line, log, busy=None, *, prepare, wa
     if typed is not None:
         if not _direct_mark(typed):
             return None
-        line = typed["text"]
+        line = typed["line"]
     gone = f"the orchestrator session {name} this {kind} was launched from is gone"
     tried = {} if busy is None else busy.setdefault(None, {})
     pending, waited, why = state.get("handback_pending"), state.get("handback_wait_reason"), None
@@ -8363,6 +8367,16 @@ def safety_refusal(plugin, name, queues=False):
         return main, plugin.error_at(record, cwd, main)[1]
     at = plugin.goal_refused(record, cwd, main) if main and queues else None
     return (main, at) if at else None
+
+
+def safety_cut(plugin, name, cfg):
+    """Whether that seat's last turn was refused by its provider's safety check, and is to go on: a
+    line handed to it then asks for that turn too (`REFUSED_TOO`).  With no goal, nothing else
+    does once the line's own turn has ended: its record ends on the refusal no more."""
+    with suppress(OSError, config.Error):       # unread, or the switch mistyped: off
+        return bool(config.continue_safety_pause(config.load() if cfg is None else cfg)
+                    and safety_refusal(plugin, name))
+    return False
 
 
 def safety_held(cfg, session, harness, state, dry_run, log):

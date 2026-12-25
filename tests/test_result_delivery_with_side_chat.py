@@ -9,6 +9,7 @@ from unittest.mock import patch
 from fixtures.sandbox import REPO
 from fixtures.seats import SEAT, Seats
 from test_codex_main_result import MainResult, frame, unframe
+from test_seat_error_record import failed
 from agentkit import config, handback, job as jobs, looker, notify, orch, record, watch
 from agentkit.harness import codex
 
@@ -162,6 +163,20 @@ class SideChat(MainResult):
                     for watch.time.time.return_value in (10100, 10101 + watch.DEAD_BACKOFF, 10161 + watch.DEAD_BACKOFF):
                         send()
             self.assertEqual((told(), len(self.queued)), (True, 1))
+            self.queued.clear()
+
+    def test_a_line_after_a_refused_turn_asks_for_that_turn_too(self):
+        said = lambda: self.turns[-1]["items"][0]["content"][0]["text"]
+        for kind, on, tail in (("cyber_policy", True, watch.REFUSED_TOO), ("cyber_policy", False, ""),
+                               ("cyber_policy", "yes", ""), ("server_overloaded", True, "")):
+            with self.path.open("a") as out:
+                out.writelines(json.dumps(entry) + "\n" for entry in failed("codex", kind, None, "Declined."))
+            self.starts = False     # looked for by the line it was, once sent
+            with patch.object(config, "load", return_value=self.cfg | {"continue_safety_pause": on}):
+                send, _mark, told = self.owed()
+                for self.starts in (False, True):
+                    send()
+            self.assertEqual((told(), said(), self.queued), (True, "continue the API" + tail, ["main"]))
             self.queued.clear()
 
     def test_unsent_takes_back_the_mark_that_replaced_an_earlier_launch_s(self):
