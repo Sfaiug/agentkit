@@ -54,7 +54,7 @@ class DoneCheckSeat(Seats):
 
         def run():
             with look.one_look():
-                return done_check.main([name])
+                return done_check.check(*config.followed_session(name))[0]
         check = self.pool.submit(run)
         self.assertTrue(begun.wait(10))
 

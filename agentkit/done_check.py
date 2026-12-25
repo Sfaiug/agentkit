@@ -16,11 +16,16 @@ replies, questions and choices included: that is decided here, not by the model.
 gap, 0 with none, and 2 (an Error) where nothing could be checked; each exit 0 or 1 is a row
 of the history's `done_checks`, for the owner to compare orchestrators by.
 
+It lives as long as its seat, not as long as the command that asked for it, whose harness may end
+it sooner: 14 of 54 checks were lost so and made again (23-25 Dec 2026).  Any ask meanwhile waits
+for the one going, and gaps nobody was there to be given are the next ask's (`ask`).
+
 A check that finds no gap keeps what it read (`keep`), and one that finds a gap forgets it.
 Later words alone leave the checked plan done (`owed`).
 """
 
 import base64
+import fcntl
 import hashlib
 import itertools
 import json
@@ -32,11 +37,12 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import (command_help, config, hand_in, harness, history, notify, plan, record, staffing,
-               transitions, usage, worker)
+from . import (command_help, config, hand_in, harness, history, notify, owner, plan, record,
+               staffing, transitions, usage, worker)
 
 ASK = """\
 # Does seat {name}'s work hold everything its owner asked of it?
@@ -96,6 +102,8 @@ you found no gaps.
 # what a seat owes while its plan's every line is done and no check found that it holds
 # everything its owner said, as `stop.owed_line` names it
 OWED = "a check of its finished plan against what its owner said"
+GAPS, FAILED = 1, 2     # what `ak orch check` exits with on a gap, and where it could not check
+FOLLOW = 0.2            # seconds between two reads of what a check going on says
 MISSING = "missing"     # a check read owner words here, but none remain
 
 
@@ -473,7 +481,7 @@ def gaps(cfg, name, launch):
                 kept = f"pictures/{n}{Path(picture['name']).suffix[:16]}"
                 files[kept] = base64.b64decode(picture["data"])
                 shown.append(f"  - {kept}: {picture['name']}, kept "
-                             + time.strftime(plan.STAMP, time.localtime(picture["at"])))
+                             + stamp(picture["at"]))
             # A run launched before this seat was made is a gone seat's whose name it took; where
             # the run or the seat holds no time, nothing proves that, so the run stays.
             created = launch.get("created") if isinstance(launch, dict) else None
@@ -557,28 +565,154 @@ def gaps(cfg, name, launch):
         keep(name, clean, launch)
 
 
-def main(argv):
-    if len(argv) != 1:
-        raise config.Error("usage: ak orch check SEAT")
-    name, launch = config.followed_session(config.typed_session(argv[0]))
+def check(name, launch):
+    """Make the check: what `ak orch check` exits with and prints."""
     started = time.monotonic()
-    # a record ak cannot read leaves the seat unchecked, exit 2: an uncaught one would exit 1,
-    # which says a gap
     try:
         found, identity, digest = gaps(config.load(), name, launch)
-    except (OSError, ValueError) as exc:
-        raise config.Error(f"could not check {name}: {exc}") from None
+    except config.Error as exc:
+        return FAILED, str(exc)
+    except (OSError, ValueError) as exc:    # a record ak cannot read leaves the seat unchecked
+        return FAILED, f"could not check {name}: {exc}"
     history.done_check(name, time.time(), len(found), checker=identity,
                        seconds=time.monotonic() - started, fingerprint=digest,
                        seat=history.seat_key(launch))
     if not found:
-        print(f"{name}: its work holds everything its owner asked")
-        return 0
-    print(f"{name}: {len(found)} thing{'s' if len(found) > 1 else ''} its owner asked "
-          "not in its work")
-    encoding = sys.stdout.encoding or "utf-8"
+        return 0, f"{name}: its work holds everything its owner asked"
+    lines = [f"{name}: {len(found)} thing{'s' if len(found) > 1 else ''} its owner asked "
+             "not in its work"]
     for row in found:
         quote = row["evidence"]["quote"].replace("\n", "\n  ")
-        text = f'- {row["what"]}\n  the owner: "{quote}"'
-        print(text.encode(encoding, "backslashreplace").decode(encoding))
-    return 1
+        lines.append(f'- {row["what"]}\n  the owner: "{quote}"')
+    return GAPS, "\n".join(lines)
+
+
+def detach(said, name, launch):
+    """`check` in a process of its own, forked twice into a session of its own: neither a signal
+    to this command's group nor a harness ending its children reaches it, while it stays in the
+    seat's scope and ends with it.  It writes to `said` what it says as it goes, then a NUL and
+    its result."""
+    sys.stdout.flush()      # what this command printed is its own to say
+    child = os.fork()
+    if child:
+        os.waitpid(child, 0)
+        return
+    try:
+        os.setsid()
+        if os.fork() == 0:
+            os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+            for stream in (1, 2):       # the command's own would keep its reader waiting
+                os.dup2(said.fileno(), stream)
+            sys.stdout = sys.stderr = open(2, "w", buffering=1, encoding="utf-8",
+                                           errors="backslashreplace", closefd=False)
+            owner.mark("ak orch check")
+            result = json.dumps(check(name, launch))
+            sys.stderr.flush()
+            said.write(f"\0{result}\n".encode())
+    except BaseException:
+        traceback.print_exc()
+    finally:
+        os._exit(0)
+
+
+def going(view):
+    """Whether the check writing the file open as `view` lives: it holds that file locked."""
+    try:
+        fcntl.flock(view, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+
+
+def stamp(at):
+    return time.strftime(plan.STAMP, time.localtime(at))
+
+
+def split(written):
+    """What a check said as it went, and its result, None while it wrote none whole."""
+    words, _, result = written.partition(b"\0")
+    return words, json.loads(result) if result.endswith(b"\n") else None
+
+
+def follow(view):
+    """The result of the check writing `view`, what it says meanwhile on stderr; None where it
+    died without one."""
+    written = b""
+    while True:
+        live = going(view)      # asked first, so the read after its end holds all it wrote
+        written += view.read()
+        words, result = split(written)
+        whole = words.rfind(b"\n") + 1
+        sys.stderr.write(words[:whole].decode(errors="replace"))
+        sys.stderr.flush()
+        if result or not live:
+            return result
+        written = written[whole:]
+        time.sleep(FOLLOW)
+
+
+def ask(name, launch):
+    """What the seat's check exits with, its words printed: the one going, else the gaps of one
+    that ended with nobody waiting, else a new one.
+
+    The seat's `check` file is there while a check goes on or its gaps are nobody's yet.  Every
+    ask reads and replaces it under the seat's lock, which a rename moving it takes too, and a
+    new check has a new file, so who follows an earlier one still reads that one's result."""
+    said = late = None
+    with notify.session_lock(name) as current:
+        path = config.seat_file("check", current)
+        try:
+            view = path.open("rb")
+        except FileNotFoundError:
+            view = None
+        if view and not going(view):
+            _, late = split(view.read())
+            if not late or late[0] != GAPS:     # died, or left nothing that is still news
+                view = late = None
+        if not view:
+            path.unlink(missing_ok=True)
+            said = path.open("xb", buffering=0)
+            # apart from `said`, which all the check starts may inherit: this ends with it alone
+            lock = path.open("rb")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            said.write(f"{time.time()}\n".encode())
+            view = path.open("rb")
+    with view:
+        if late:
+            print(f"{name}: found {stamp(os.fstat(view.fileno()).st_mtime)} by a check no command "
+                  "waited for")
+        else:
+            began = float(view.readline())
+            if said:
+                with said, lock:
+                    detach(said, name, launch)
+            else:
+                print(f"ak orch check: waiting for the check of {name} going since "
+                      f"{stamp(began)}", file=sys.stderr)
+        result = late or follow(view)
+        if not result:
+            if said:
+                raise config.Error(f"the check of {name} ended without a result; ask again")
+            return ask(name, launch)
+        code, words = result
+        if code != FAILED:
+            encoding = sys.stdout.encoding or "utf-8"
+            print(words.encode(encoding, "backslashreplace").decode(encoding), flush=True)
+        # given only now: a command ended before it printed leaves the gaps to the next
+        with notify.session_lock(name) as current:
+            path = config.seat_file("check", current)
+            if path.exists() and os.path.samestat(path.stat(), os.fstat(view.fileno())):
+                path.unlink()
+    if code == FAILED:
+        raise config.Error(words)
+    return code
+
+
+def main(argv):
+    if len(argv) != 1:
+        raise config.Error("usage: ak orch check SEAT")
+    name, launch = config.followed_session(config.typed_session(argv[0]))
+    try:
+        return ask(name, launch)
+    except OSError as exc:      # uncaught it would exit 1, which says a gap
+        raise config.Error(f"could not check {name}: {exc}") from None

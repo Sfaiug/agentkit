@@ -82,9 +82,8 @@ class CodexOwnerSnapshot(Seats):
                 self.assertEqual(notify.owner_messages(SEAT), [])
                 self.assertEqual(plugin.answers(*seat), [])
                 self.assertIs(done_check.owed(SEAT, ["- [x] Ship the banner"]), True)
-                with patch.object(worker, "turn", side_effect=AssertionError), \
-                        self.assertRaisesRegex(config.Error, r"rollout\.jsonl:3:"):
-                    done_check.main([SEAT])
+                with patch.object(worker, "turn", side_effect=AssertionError):
+                    self.assertRegex(done_check.check(SEAT, self.record)[1], r"rollout\.jsonl:3:")
 
     def test_a_skipped_card_needs_no_timestamp(self):
         header, _, _, card, pick = self.rollout.read_text().splitlines()
@@ -94,7 +93,7 @@ class CodexOwnerSnapshot(Seats):
                 skipped["payload"]["output"] = json.dumps({"answers": {"colour": {"answers": words}}})
                 self.rollout.write_text("\n".join([header, card, json.dumps(skipped), ""]))
                 self.assertFalse(done_check.owed(SEAT, ["- [x] Ship the banner"]))
-                self.assertEqual(done_check.main([SEAT]), 0)
+                self.assertEqual(done_check.check(SEAT, self.record)[0], 0)
 
     def test_bad_path_in_an_earlier_conversation_holds_the_plan(self):
         config.update_session(SEAT, left=[{"harness": "codex", "conversation": "earlier",
