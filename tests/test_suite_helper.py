@@ -205,6 +205,17 @@ class SuiteHelper(unittest.TestCase):
         self.check({})
         self.assertIn("suite on acme-mac: 3 pieces, 2 CPUs and 1640 MiB each", self.logs)
 
+    def test_a_day_after_a_vm_ran_out_of_memory_the_next_vms_are_as_large_as_pieces_need(self):
+        self.check({2: helper.SHORT})
+        path, = config.STATE.glob("helper-memory-*")
+        for hours, mib in ((23, 1640), (25, 820)):
+            with self.subTest(hours=hours):
+                then = time.time() - hours * 3600
+                os.utime(path, (then, then))
+                self.logs.clear()
+                self.check({})
+                self.assertIn(f"suite on acme-mac: 3 pieces, 2 CPUs and {mib} MiB each", self.logs)
+
     def test_a_vm_that_ran_out_of_memory_counts_when_a_sibling_runs_out_of_time(self):
         ran, lock = [], threading.Lock()
 
