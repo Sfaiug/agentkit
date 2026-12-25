@@ -326,13 +326,10 @@ def main(root, others=None):
     installed = str(guard.shim_dir())
     env["PATH"] = os.pathsep.join(part for part in env.get("PATH", "").split(os.pathsep)
                                   if part != installed)
-    # Go caches builds under HOME, each file's fresh: the files testing ak's support for users'
-    # Go projects build Go, so they share one cache. A path is bytes, any of them its own: only
-    # Go's line end is not. Asking forks no telemetry sidecar ("2"): one outlives `go`, still
-    # writing in HOME as it goes.
-    env["GOCACHE"] = os.fsdecode(subprocess.run(
-        "go env GOCACHE", shell=True, capture_output=True,
-        env=dict(env, GO_TELEMETRY_CHILD="2")).stdout.removesuffix(b"\n"))
+    # The caller's Go build cache, which a check's box names, stays its own: a turn's box shows one
+    # beneath writes kept on disk (`box._warm`), and unmounting that waits until everything the
+    # host has written there is synced: seconds or more on a busy one, twice a fake turn.
+    env.pop("GOCACHE", None)
     env["PYTHONPYCACHEPREFIX"] = pycache.name
     pending = iter(todo)
     name = next(pending, None)
