@@ -226,20 +226,21 @@ class HeldLineIsSent(Seats):
         self.assertEqual(done["card_sent"]["kind"], "handback")
         self.assertFalse(set(jobs.LINE_STRUCK) & set(done))
 
-    def held_with_recovery(self, name, first="job", told=""):
-        """A pending job's line and a marked recovery line, both typed undrawn, `first` first."""
+    def held_with_recovery(self, name, told=""):
+        """A pending job's line, typed before the relaunch's mark was written (none is after it),
+        then the marked recovery line, both undrawn."""
         self.enterContext(self.jobs_home(f"jobs-{name}"))
         self.pane, self.keys, self.typed, self.undrawn = self.base, [], [], []
-        watch.relaunched(SEAT, "claude", watch.MIDTURN_LINE, NOW, launched=False)
+        watch.seat_write(SEAT, midturn=None)
         job_dir = config.JOBS / f"job-{name}"
         job_dir.mkdir()
         line = f"job {job_dir.name}: all 1 tasks finished. {told}Decide the next step."
         jobs.save_job(job_dir, {"job_id": job_dir.name, "seat": SEAT, "finished_at": 9990,
                                 "tasks": [], "handback_pending": line})
-        passes = [lambda: jobs.deliver_job_handbacks(lambda _: None), self.recover]
-        for step in passes if first == "job" else reversed(passes):
-            step()
-        self.assertEqual((sorted(self.undrawn), self.keys), (sorted([line, watch.MIDTURN_LINE]), []))
+        jobs.deliver_job_handbacks(lambda _: None)
+        watch.relaunched(SEAT, "claude", watch.MIDTURN_LINE, NOW, launched=False)
+        self.recover()
+        self.assertEqual((self.undrawn, self.keys), ([line, watch.MIDTURN_LINE], []))
         return line, list(self.undrawn)
 
     def recover(self):
@@ -310,33 +311,34 @@ class HeldLineIsSent(Seats):
         self.assertEqual(sent, [(PANE, FIRST)])
 
     def test_recovery_joins_job(self):
-        for first in ("job", "recovery"):
-            line, _ = self.held_with_recovery(f"alone-{first}", first)
-            self.draw(line)
-            last = self.finish()        # its last read before Enter is the last composer check
-            self.assertGreater(last, 1)
-            self.assertEqual(self.keys, ["Enter"])
-            self.assertIsNotNone(self.mark(), "the job line alone went: the recovery is still owed")
-            for at in range(1, last + 1):
-                with self.subTest(first=first, at=at, last=last):
-                    line, texts = self.held_with_recovery(f"{first}-{at}", first)
-                    self.draw(line)
-                    self.finish(at, *texts)
-                    if at == last:
-                        self.assertEqual(self.keys, ["Enter"])
-                    self.finish()       # a group read changed under the lock waits for this pass
-                    self.recover()
-                    self.assertEqual((self.keys, self.pane), (["Enter"], self.base))
-                    self.assertIsNone(self.mark())
-                    self.assertEqual(self.typed, texts)
+        line, _ = self.held_with_recovery("alone")
+        self.draw(line)
+        last = self.finish()        # its last read before Enter is the last composer check
+        self.assertGreater(last, 1)
+        self.assertEqual(self.keys, ["Enter"])
+        self.assertIsNotNone(self.mark(), "the job line alone went: the recovery is still owed")
+        for at in range(1, last + 1):
+            with self.subTest(at=at, last=last):
+                line, texts = self.held_with_recovery(f"joined-{at}")
+                self.draw(line)
+                self.finish(at, *texts)
+                if at == last:
+                    self.assertEqual(self.keys, ["Enter"])
+                self.finish()       # a group read changed under the lock waits for this pass
+                self.recover()
+                self.assertEqual((self.keys, self.pane), (["Enter"], self.base))
+                self.assertIsNone(self.mark())
+                self.assertEqual(self.typed, texts)
 
-    def test_recovery_joins_job_before_the_retry_enter(self):
+    def test_recovery_joins_a_move_before_the_retry_enter(self):
         for joins in (False, True):
             with self.subTest(joins=joins):
-                line, texts = self.held_with_recovery(f"retry-{joins}", "recovery")
-                self.draw(line)
+                self.held_with_recovery(f"retry-{joins}")
+                self.type(move := "/model opus", switch=True)
+                texts = list(self.undrawn)
+                self.draw(move)
                 # the first Enter is not taken: the retry goes on what its own check read
-                shown = [lambda: self.draw(*(texts if joins else [line])), lambda: None]
+                shown = [lambda: self.draw(*(texts if joins else [move])), lambda: None]
                 self.finish(enter=lambda: shown.pop(0)())
                 self.assertEqual((self.keys, self.pane), (["Enter"] * 2, self.base))
                 self.assertEqual(self.mark() is None, joins)
@@ -351,16 +353,16 @@ class HeldLineIsSent(Seats):
         last = self.finish()
         cropped = "".join(f"  {row}\n" for row in wrap(recovery, 35)) + "\n".join(
             base.splitlines()[-2:])
-        for at, (first, echoed, taken, draft) in enumerate((
-                ("recovery", False, False, recovery),
-                ("job", False, False, f"Hold off on it. {recovery}"),
-                ("job", True, False, recovery),     # a taller pane shows an earlier delivery's echo
-                ("job", False, False, None),        # a shorter one shows only the draft's end
-                ("recovery", True, True, f'Why did the prompt say "{recovery}"?'),
-                ("job", True, True, f"{recovery}\n  What triggered it?"))):
-            with self.subTest(first=first, echoed=echoed, taken=taken, draft=draft):
+        for at, (echoed, taken, draft) in enumerate((
+                (False, False, recovery),
+                (False, False, f"Hold off on it. {recovery}"),
+                (True, False, recovery),    # a taller pane shows an earlier delivery's echo
+                (False, False, None),       # a shorter one shows only the draft's end
+                (True, True, f'Why did the prompt say "{recovery}"?'),
+                (True, True, f"{recovery}\n  What triggered it?"))):
+            with self.subTest(echoed=echoed, taken=taken, draft=draft):
                 self.base = base
-                line, texts = self.held_with_recovery(f"drafted-{at}", first)
+                line, texts = self.held_with_recovery(f"drafted-{at}")
                 mark = self.mark()
                 self.draw(line)
 
