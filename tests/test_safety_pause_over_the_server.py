@@ -3,10 +3,11 @@ server regardless of the screen. If nothing was sent, the usual typing rules sti
 from datetime import datetime, timezone
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import test_seat_error_record as seats
 from agentkit import config, harness, orch, watch
+from agentkit.harness import codex
 
 
 def load_tests(loader, tests, pattern):
@@ -60,6 +61,20 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual(self.typed, [])
         self.assertEqual(sum(self.name in line and "through its own server" in line
                              for line in self.lines), len(self.tries))
+
+    def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
+        refused, turns, client = self.now, self.refused(), Mock()
+        self.now += 60      # a line owed the seat went in as the refused turn ended
+        turns += [{**entry, "timestamp": self.refused()[0]["timestamp"]}
+                  for entry in seats.answered("codex", "Noted.")]
+        self.name = self.record("codex", turns, "› half a line")
+        with patch.object(codex, "_asked", lambda record, read: read(client, "main")):
+            for status, at, tries in (("active", refused, 0), ("paused", refused, 0),
+                                      ("blocked", refused + 30, 0),     # by its model, in that turn
+                                      ("blocked", refused, 1), ("blocked", refused, 0)):
+                client.call.return_value = {"goal": {"status": status, "updatedAt": at}}
+                self.assertEqual(self.look(1), tries, (status, at))
+        self.assertEqual((self.look(watch.GIVE_UP), self.typed), (0, []))   # its server cannot say
 
     def test_after_forty_minutes_the_next_try_waits_four(self):
         self.seat_refused()

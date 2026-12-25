@@ -761,9 +761,10 @@ def _last_entry(saved, thread, pick, reset=lambda: None):
     return last_entry(saved, pick)
 
 
-def error_at(record, cwd, conversation, field="message"):
-    """(error, moment) from the same `task_complete` entry `error` reads; the moment is the
-    entry's own `timestamp`, or None where no error ends the record or that entry names none."""
+def error_at(record, cwd, conversation, field="message", ended=None):
+    """(error, moment) from the same `task_complete` entry `error` reads, or that of the turn which
+    `ended` in that whole second; the moment is the entry's own `timestamp`, or None where no error
+    ends the record or that entry names none."""
     # Codex 0.172.0 writes `completed_at` in whole seconds and `timestamp` to the millisecond.
     # Measured 1 Dec 2026 on a real Codex 0.172.0 seat across three logins (loopback refusing
     # the first two in the same words): after moving at 1.26 s, the continue prompt stamped at
@@ -776,9 +777,11 @@ def error_at(record, cwd, conversation, field="message"):
 
     def turn(entry):
         payload = entry.get("payload")
-        return entry.get("type") == "response_item" or (
-            entry.get("type") == "event_msg" and isinstance(payload, dict)
-            and payload.get("type") in ("task_started", "task_complete"))
+        event = entry.get("type") == "event_msg" and isinstance(payload, dict) and payload.get("type")
+        if ended:
+            at = moment(entry.get("timestamp")) or ended + 2
+            return at < ended or at < ended + 2 and event == "task_complete"
+        return entry.get("type") == "response_item" or event in ("task_started", "task_complete")
     path = transcript(record, cwd, conversation)
     if not path:
         return None, None
@@ -1958,6 +1961,18 @@ def goal(record):
     return _asked(record, lambda client, thread: (
         found := client.call("thread/goal/get", {"threadId": thread})["goal"])
         and f"{found['status']}: {found['objective']}")
+
+
+def goal_error(record, cwd, conversation):
+    """`error_at`'s kind and moment for the turn whose error left that thread's goal `blocked`, which
+    a line's turn since leaves so, else ("", None).  Measured on Codex 0.179.0 and 0.180.0, 25 Dec
+    2026: the goal's `updatedAt`, in whole seconds, is that turn's end, or no turn's: its model's."""
+    status, since = _asked(record, lambda client, _: (
+        (found := client.call("thread/goal/get", {"threadId": conversation})["goal"])["status"],
+        found["updatedAt"])) or ("", None)
+    kind, at = (error_at(record, cwd, conversation, "codex_error_info", since)
+                if status == "blocked" else ("", None))
+    return (kind, at) if at and at >= since else ("", None)
 
 
 def trust(hooks, matchers=None):
