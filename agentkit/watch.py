@@ -10697,7 +10697,7 @@ def say(dry_run, log, text, url, session, merged=False):
     seat = orch.find(config.resolve_session(session)) if session else None
     if seat and not any(seat.get(key) for key in ("exited", "resumable", "restart")):
         line = notice()
-        if held and held.get("line") != line and not finished():
+        if held and held.get("line", "").removesuffix(REFUSED_TOO) != line and not finished():
             return False
         if not type_at_prompt(seat, line, log, typed=held, receipt=kept):
             return False

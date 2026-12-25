@@ -183,6 +183,23 @@ class SideChat(MainResult):
             self.assertEqual((told(), said(), self.queued), (True, "continue the API" + tail, ["main"]))
             self.queued.clear()
 
+    def test_a_decision_typed_with_that_sentence_is_known_by_its_mark(self):
+        url, keyed = "https://github.com/other/api/pull/3", []
+        directory = self.ended("20260101-0900-api", "acme", pr=url, foreign=True)
+        config.update_session("acme", codex_queues=None)     # its lines go in as keys
+        with self.path.open("a") as out:
+            out.writelines(json.dumps(entry) + "\n" for entry in failed("codex", "cyber_policy", None, "Declined."))
+        typing = lambda _seat, text, *_a, typed, **_kw: (typed(), keyed.append(text))[1]
+        with patch.object(config, "load", return_value=self.cfg | {"continue_safety_pause": True}), \
+             patch.multiple(watch, type_checked=typing, takes_line=lambda *_a, **_k: True,
+                            _past_text=lambda *_a: None, pane_unread=lambda *_a: False,
+                            composer_holds=lambda *_a, **_k: "empty",    # drawn late: no Enter yet
+                            _unprompted=lambda *_a: watch.time.time()):
+            for _ in range(2):
+                self.assertFalse(watch.say(False, QUIET, "PR #3: changes", url, "acme"))
+        self.assertEqual([line.endswith(watch.REFUSED_TOO) for line in keyed], [True])
+        self.assertEqual(record.read_state(directory)["decision_typed"]["line"], keyed[0])
+
     def test_unsent_takes_back_the_mark_that_replaced_an_earlier_launch_s(self):
         send, mark, told = self.wait_end(typed={"line": watch.wake_line(WAIT["over"]), "seat": 9000, "pid": 41})
         keep = watch.wait_mark
