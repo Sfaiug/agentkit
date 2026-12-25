@@ -95,6 +95,37 @@ class UsageStaysOnTop(Sandbox):
                 self.assertEqual(after[:at], before[:top] + before[top + up:row + 1] + [""])
                 self.assertTrue(up == 0 or up > 0 and after[at + 4:] == ["", "", after[-1]])
 
+    def test_a_question_never_turns_the_page_nor_scrolls_the_screen(self):
+        """As `stop` asks, its own shorter key line in the page's place and its card wrapped."""
+        shown = lambda screen: [m[0] for line in screen if "Stop" not in line
+                                for m in [re.search(r"acme-\d\d", line)] if m]
+        for width, height, past in ((30, 15, False), (60, 11, False), (40, 22, False),
+                                    (46, 22, False), (50, 20, False), (60, 28, True),
+                                    (70, 24, False), (70, 24, True)):
+            wrap = lambda said: [f"  {line}" for line in terminal.wrap(said, width - 2)]
+            for seat in ("acme-02", "acme-04", "acme-10", "acme-11"):
+                card = ["", *wrap(menu.STOP_ASK.format(seat)), *wrap(menu.stop_means(2)),
+                        "  ✓ Keep", "  × Stop", ""]
+                keys = terminal.keys("esc back", enter="keep")
+                with patch.object(menu, "past_offered", return_value=past):
+                    before = self.draw(width, height, cursor=seat)[0]
+                    after = self.draw(width, height, cursor=seat, keys=keys, ask=(seat, card))[0]
+                was, at = (next(n for n, line in enumerate(screen) if seat in line)
+                           for screen in (before, after))
+                foot = terminal.ANSI.sub("", "\n".join(terminal.key_line(keys, width))).split("\n")
+                with self.subTest(width=width, height=height, past=past, seat=seat,
+                                  screen="\n".join(after)):
+                    self.assertLessEqual(set(shown(after)), set(shown(before)))
+                    self.assertLessEqual(at, was)
+                    self.assertLessEqual(len(after), height - 2)
+                    if height > 15:     # one shorter has no room for the readings beside a card
+                        self.assertIn("Claude 21%", re.sub(r" +[━╸─]+ +", " ", "\n".join(after)))
+                    self.assertEqual(after[-len(foot):], foot)
+                    self.assertIn("\n".join(card), "\n".join(after))
+                    if at < was and after[0].startswith("agentkit") and height > 20:
+                        end = after.index("  × Stop") + 1
+                        self.assertLessEqual(len(after) - len(foot) - end, 2)   # no line stands free
+
     def test_a_short_screen_keeps_every_reading_whole(self):
         labels = [terminal.plain(label) for _, label, _, _ in menu.usage_rows(self.cfg)]
         for width, height, seats, keys in ((100, 14, 14, None), (40, 14, 14, None),

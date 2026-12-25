@@ -2331,8 +2331,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     `p past` is on the key line while a seat the owner stopped is
     offered (`closed` on its row, `orch.ghost`), the past screen's.  `ask` is the seat `stop` is
     asking about and the card it
-    asks on (`terminal.confirm`): the card is drawn under its row, the rows below moving down or
-    off the page, and `drawn["ask"]` is the screen row of its first line.
+    asks on (`terminal.confirm`), `keys` its key line: the card is drawn under its row, the rows
+    below moving down or off the page, and `drawn["ask"]` is the screen row of its first line.
 
     `look` is whether the seats are looked at for this draw or drawn as recorded, and
     `records` the run records it is drawn from, read here when they are not handed in;
@@ -2366,6 +2366,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     order = [name for project in ordered for name in
              ([project["checkout"]] if "switches" in project else [])
              + [info["name"] for info in project["seats"]]]
+    if ask:       # the page is laid out by the keys it had, and the question's drawn in their place
+        ask_keys, keys = keys, terminal.keys(KEYS, enter="open")
     if past_offered(found):
         keys = keys.replace("c config", "p past   c config", 1)
     # one reading of the wall clock, cached meters and logins for the whole draw, so the grid
@@ -2515,7 +2517,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                          if any(name == cursor for _, name in lines)), page)
         page = min(max(page, 0), len(pages) - 1)
         key_lines = terminal.key_line(key_text, width)
-        if len(pages) > 1 and not ask and not newrow:   # a question's, the new row's: no page turns
+        if len(pages) > 1 and not newrow:   # the new row's turn no page
             needing = [any(words.get(name) == "needs you" for _, name in lines) for lines in pages]
             key_lines = terminal.key_line(paged_keys, width, page_mark(
                 page, len(pages), owned, (any(needing[:page]), any(needing[page + 1:])), fixed=owned))
@@ -2523,6 +2525,17 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         if not owned or len(key_lines) <= k_paged:
             break
         k_paged = len(key_lines)
+    if ask:
+        key_lines = terminal.key_line(ask_keys, width)
+        k_single = k_paged = len(key_lines)
+        # the usage folds for a question only where its row and its card have no room without
+        lacks = lambda meters, compact: (len(asked) + sum(name == asking for _, name in pages[page])
+                                         - _room(meters, paged, compact, 0))
+        meters, compact = next(form for form in ((meters, compact), (summary, False), (summary, True))
+                               if form[1] or lacks(*form) <= 0)
+        if (over := lacks(meters, compact)) > 0:
+            kept = max(0, len(meters) - over)
+            meters = usage_summary(cfg, layout, max(1, kept), rows, cells=cells)[:kept]
     # The layout is min(terminal width, 120); beyond that the margin grows, never the text.
     out = []
     # what may move: (key, the word it shows, its first cell, highlighted)
@@ -2532,7 +2545,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         out += [terminal.header_line("updating" if updating is not None else "",
                                      time.strftime("%H:%M"), width),
                 terminal.rule_line(width, updating or 0)]
-    grid = len(out) + 1 if reach else None     # its first row
+    grid = len(out) + 1 if reach and meters is meters_full else None     # its first row
     out += meters
     if (meters and not compact) or standing:
         out.append(standing)
@@ -2552,6 +2565,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
             asked = [indent + terminal.styled(line, "amber")
                      for line in terminal.wrap(refusal.fit(said_room, fits), said_room)]
         left = max(1, lines - len(asked[:fits]))
+        at = min(at, left + next(n for n, (_, name) in enumerate(body) if name == asking))  # its name
         gone = max(0, at - left)
         body = (body[gone:at] + [(line, None) for line in asked[:fits]] + body[at:gone + left])
         at -= gone
