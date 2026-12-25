@@ -5,13 +5,18 @@ What a model's tokens take of them, each plan's `rates`, has its own key
 
 - A login's readings are its `meter_readings` rows of source `probe` of the meter its shared week
   is, no model's own cap of that name (`scope`), whose `used` is a number from 0 to 100 and whose
-  `at` a number, in the order of `at`.  A login keeps the week the usage cache names for it,
+  `at` a number, in the order of `at`, with any reading whose usable `resets_at` is over two hours
+  before its week's dropped as a late echo (no reading at all); a reading with no usable
+  `resets_at` changes no week by it.  A login keeps the week the usage cache names for it,
   whatever its window, though config.toml no longer lists it; one the cache names none for takes
   it from its own readings (tests/test_key_a_login_that_cannot_be_read_now_keeps_its_weeks.py).
-- A step is two of a login's readings next to each other.  It counts where both name one plan and
-  the second holds no less than the first, its points the difference; across two plans, with a
-  reading naming none (none or an empty text), or downward, it counts for nothing.  A login
-  none of whose readings names one is read as on the plan it is on now.
+- A new week begins at a reading whose usable `resets_at` is over two hours later than the week's
+  or that reads over 5 points under the week's high, setting the week's high to that reading.  A
+  step is two of a login's readings next to each other: it counts where both are in one week and
+  name one plan, its points what the second rises past the week's high before it (0 where it does
+  not, still keeping its tokens on its day); into a new week, across two plans, or with a reading
+  naming none (none or an empty text), it counts neither points nor tokens.  A login none of
+  whose readings names one is read as on the plan it is on now.
 - A step's tokens are the login's rows after its first reading and by its second: `seat_usage`
   rows whose event's harness runs the provider's models alone, and `turn_usage` rows whose turn's
   `harness` receipt does, one that is no text naming none; a seat row's `tokens`, a turn row's
@@ -77,9 +82,9 @@ class WeekMeters(unittest.TestCase):
         self.rows = {table: [] for table in TABLES}
 
     def read(self, ago, used, plan="Max", account="default", provider="acme", meter="weekly",
-             source="probe", scope=None, window=7 * DAY):
+             source="probe", scope=None, window=7 * DAY, resets_at=THEN + DAY):
         """A reading of the login's meter `ago` hours before THEN, spanning `window` seconds."""
-        self.rows["meter_readings"].append((provider, account, meter, used, THEN + DAY, window,
+        self.rows["meter_readings"].append((provider, account, meter, used, resets_at, window,
                                             THEN - ago * HOUR, source, plan, scope))
 
     def seat(self, ago, tokens, model="anvil-1", account="default", harness="echo"):
@@ -167,7 +172,8 @@ class ModelsJsonWeekMeters(WeekMeters):
         self.read(40, 20, account="archived", meter=None)
         # the steps of a week begun again, 9.5, 0.1, 0.2 and 0.2, sum to 10 points
         for n, used in enumerate((0, 9.5, 0, 0.1, 0, 0.2, 0, 0.2)):
-            self.read(100 - 10 * n, used, plan="Ultra", account="second")
+            self.read(100 - 10 * n, used, plan="Ultra", account="second",
+                      resets_at=THEN + (1 + n // 2) * 7 * DAY)
         # a provider whose steps count for nothing is not listed
         self.read(50, 30, plan=None, provider="brine")
         self.read(40, 32, plan=None, provider="brine")

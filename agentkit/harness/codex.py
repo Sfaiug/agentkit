@@ -411,6 +411,16 @@ def _by_type(running):
     return max(0, fresh - cached - written), written, cached, output
 
 
+def _counts(usage, total, prior_output=0):
+    """`RUNNING`'s counts in `usage`, filling a missing output from `total` beyond its input,
+    else `prior_output`: 0 would hand all of it to the next step that writes one."""
+    running = _running(usage)
+    if _count(usage.get("output_tokens")) is None:
+        fresh = _count(usage.get("input_tokens"))
+        running[-1] = prior_output if fresh is None else max(0, total - fresh)
+    return running
+
+
 def seat_token_usage(entry, cursor):
     from . import moment
     payload = entry.get("payload") or {}
@@ -420,23 +430,31 @@ def seat_token_usage(entry, cursor):
         return None
     if entry.get("type") != "event_msg" or payload.get("type") != "token_count":
         return None
-    usage = (payload.get("info") or {}).get("total_token_usage") or {}
+    info = payload.get("info")
+    info = info if isinstance(info, dict) else {}
+    usage = info.get("total_token_usage")
+    usage = usage if isinstance(usage, dict) else {}
     total = _count(usage.get("total_tokens"))
-    running = _running(usage)
     if total is not None and moment(entry.get("timestamp")) is not None:
         # A cursor saved before the counts were carried read steps whose counts it lacks.
-        known = "running" in cursor or "total" not in cursor
+        first = "total" not in cursor
+        known = "running" in cursor or first
         previous, before = cursor.get("total", 0), cursor.get("running", [0] * len(RUNNING))
-        if _count(usage.get("output_tokens")) is None:
-            # Its output is what its total holds beyond its input, else, with no input to tell
-            # it from, the step before's: 0 would hand all of it to the next step that has one.
-            fresh = _count(usage.get("input_tokens"))
-            running[-1] = before[-1] if fresh is None else max(0, total - fresh)
-        grown = [max(0, now - was) for was, now in zip(before, running)]
+        running = _counts(usage, total, before[-1])
+        # Codex 0.178 writes a continued session in a new rollout whose first step already carries
+        # its parent's running total: count that step's own request (`last_token_usage`) when it
+        # is strictly below the total and gives counts by kind, then grow from the total.
+        last = info.get("last_token_usage")
+        last_total = _count(last.get("total_tokens")) if isinstance(last, dict) else None
+        if (first and last_total is not None and last_total < total
+                and any(_count(last.get(key)) is not None for key in RUNNING)):
+            spent, grown = last_total, _counts(last, last_total)
+        else:
+            spent = max(0, total - previous)
+            grown = [max(0, now - was) for was, now in zip(before, running)]
         cursor["total"], cursor["running"] = max(previous, total), running
         return (entry["timestamp"], f"{Path(cursor['source']).name}:{total}",
-                max(0, total - previous), cursor.get("model"),
-                list(_by_type(grown)) if known else None)
+                spent, cursor.get("model"), list(_by_type(grown)) if known else None)
 
 
 def seat_turn(entry):

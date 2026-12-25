@@ -18,8 +18,11 @@ import sqlite3
 
 from . import config, history, rates, staffing, usage
 
+HOUR = 3600
 DAY = 86400
 WEEK = 7 * DAY
+RESET_SHIFT = 2 * HOUR  # resets_at drift past this marks a new week, or a late echo before it
+RESET_DROP = 5          # a fall past this under the week's high is a reset seen before resets_at moves
 
 
 def days(cfg, since, until, *, meters=None):
@@ -28,20 +31,21 @@ def days(cfg, since, until, *, meters=None):
     day of its second reading.  Its points are summed exactly, so that days summed and rounded
     once are what `math.fsum` makes of their steps.
 
-    A login's readings are its countable readings (`_countable`) of its shared week
-    (`shared_weeks`), in the order of `at`, then of the row; any other row is no reading.  A step
-    is two of a login's readings next to each other: it counts where both name one plan
-    (`usage._text`) and the second holds no less than the first, rising by the difference, as a
-    step across two plans, from or to a reading naming none, or down (a week that began again)
-    says nothing of what its tokens took.  It holds the login's
-    rows of its provider's harnesses (`_ours`) after its first reading and by its second:
-    a seat row its `tokens`, a turn row its four counts summed, each a whole number or a turn
-    row's NULL, summing above zero.  Output counts apart from the rest, zero where the row
-    kept none.  A step holding a row of no model counts its points apart from its day's, with no
-    tokens, as what that row ran is unknown: so none of it is fitted, a day with no token
-    changing no rate (`rates.fitted`), while its plan's rise stays whole (`rates.counted`).  Read
-    in one transaction of the history, so a row written meanwhile is in all reads or none.  A
-    history that cannot answer, such as one whose readings keep no plan, gives no days."""
+    A login's readings are its kept countable readings of its shared week (`_readings`), in the
+    order of `at`, then of the row; any other row, and any late echo of an earlier week, is no
+    reading at all.  A step is two of a login's readings next to each other: it counts where
+    both are in one week and name one plan (`usage._text`), rising by what its second reading
+    passes the week's highest reading before it, or 0 where it does not pass it (still keeping
+    its tokens on its day).  A step into a new week, across two plans, or from or to a reading
+    naming none counts neither points nor tokens.  A step that counts holds the login's rows of
+    its provider's harnesses (`_ours`) after its first reading and by its second: a seat row its
+    `tokens`, a turn row its four counts summed, each a whole number or a turn row's NULL,
+    summing above zero.  Output counts apart from the rest, zero where the row kept none.  A
+    step holding a row of no model counts its points apart from its day's, with no tokens, as
+    what that row ran is unknown: so none of it is fitted, a day with no token changing no rate
+    (`rates.fitted`), while its plan's rise stays whole (`rates.counted`).  Read in one
+    transaction of the history, so a row written meanwhile is in all reads or none.  A history
+    that cannot answer, such as one whose readings keep no plan, gives no days."""
     ours = _ours(cfg)
     try:
         with closing(history._connect(readonly=True)) as db:
@@ -78,14 +82,14 @@ def days(cfg, since, until, *, meters=None):
     for login, readings in logins.items():
         kept = sorted(ran.get(login, []), key=lambda row: row[0])
         times = [at for at, *_ in kept]
-        for (began, low, plan), (at, used, then) in zip(readings, readings[1:]):
-            if plan is None or plan != then or used < low:
+        for (began, plan, _), (at, then, rise) in zip(readings, readings[1:]):
+            if plan is None or plan != then or rise is None:
                 continue
             step = kept[bisect_right(times, began):bisect_right(times, at)]
             named = all(model is not None for _, model, _ in step)
             day = found.setdefault((*login, plan, int(at // DAY), named),
                                    [Fraction(0), defaultdict(Counter)])
-            day[0] += Fraction(used - low)
+            day[0] += Fraction(rise)
             if named:
                 for _, model, counts in step:
                     day[1][model].update(counts)
@@ -188,7 +192,7 @@ def _valued(logins, fitted, rows):
     used = defaultdict(rates.Usage)
     for key, provider, account, model, at, tokens in rows:
         readings = logins.get((provider, account))
-        plan = (readings[max(0, bisect_right(times[provider, account], at) - 1)][2]
+        plan = (readings[max(0, bisect_right(times[provider, account], at) - 1)][1]
                 if readings else None)
         model = usage._text(model)
         by_kind = fitted.get((provider, plan), {}).get(model)
@@ -277,22 +281,51 @@ def _harness(turn):
     return _receipt(turn, "harness")
 
 
+def _reset(value):
+    """A reading's usable `resets_at` (a finite number above zero), else None."""
+    value = usage._number(value)
+    return value if value is not None and value > 0 else None
+
+
 def _readings(db, meters, since, until):
-    """{(provider, account): [(at, used, plan)] in order} of each login's countable readings
-    (`_countable`) of its shared week in [since, until] (`meters`, `of_week`).  Where none of
-    them names a plan, as those kept before `usage._keep` took a reading's own, each is of the
-    plan its login is on now (`usage.plan`)."""
+    """{(provider, account): [(at, plan, rise)] in order} of each login's countable readings
+    (`_countable`) of its shared week in [since, until] (`meters`, `of_week`).  A reading whose
+    usable `resets_at` (`_reset`) is over two hours (`RESET_SHIFT`) before its week's is a late
+    echo of the week before and dropped as no reading at all; one with no usable `resets_at`
+    changes no week by it.  A new week begins at the first reading, at one whose usable
+    `resets_at` is over two hours later than the week's, or at one reading over `RESET_DROP`
+    points under the week's high, with `rise` None and the week's high set to it; every other
+    reading's `rise` is what it passes the week's high before it, 0 where it does not.  Where
+    none of the kept readings names a plan, as those kept before `usage._keep` took a reading's
+    own, each is of the plan its login is on now (`usage.plan`)."""
     rows = db.execute(
-        "SELECT provider, account, meter, window_secs, at, used, plan FROM meter_readings "
-        f"WHERE {_countable(db)} ORDER BY at, rowid", (since, until)).fetchall()
-    logins = {}
-    for provider, account, meter, spans, at, used, plan in rows:
-        if of_week(meters.get((provider, account)), meter, spans):
-            logins.setdefault((provider, account), []).append((at, used, usage._text(plan)))
+        "SELECT provider, account, meter, window_secs, at, used, plan, resets_at "
+        f"FROM meter_readings WHERE {_countable(db)} ORDER BY at, rowid",
+        (since, until)).fetchall()
+    logins, weeks = {}, {}      # weeks: {(provider, account): [high, week_reset]}
+    for provider, account, meter, spans, at, used, plan, resets_at in rows:
+        login = (provider, account)
+        if not of_week(meters.get(login), meter, spans):
+            continue
+        reset, week = _reset(resets_at), weeks.get(login)
+        if week is None:
+            weeks[login], rise = [used, reset], None
+        elif week[1] is not None and reset is not None and week[1] - reset > RESET_SHIFT:
+            continue            # late echo of an earlier week: no reading at all
+        elif ((week[1] is not None and reset is not None and reset - week[1] > RESET_SHIFT)
+              or week[0] - used > RESET_DROP):
+            week[:], rise = [used, reset], None
+        else:
+            if week[1] is None and reset is not None:
+                week[1] = reset
+            rise = used - week[0] if used > week[0] else 0
+            if used > week[0]:
+                week[0] = used
+        logins.setdefault(login, []).append((at, usage._text(plan), rise))
     for login, found in logins.items():
-        if not any(plan for *_, plan in found):
+        if not any(plan for _, plan, _ in found):
             now = usage.plan(*login)
-            logins[login] = [(at, used, now) for at, used, _ in found]
+            logins[login] = [(at, now, rise) for at, _, rise in found]
     return logins
 
 

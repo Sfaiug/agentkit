@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import test_owner_words as fixture
-from agentkit import config, done_check, hand_in, history, orch, plan, worker
+from agentkit import config, done_check, hand_in, history, plan, worker
 
 ASK = "Email a receipt."
 STEP = "- [x] Send receipts"
@@ -46,7 +46,7 @@ class DoneCheckMeasurements(unittest.TestCase):
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             clock.time.return_value = 100
             clock.monotonic.return_value = 40
-            self.assertEqual(orch.main(["check", "lagoon"]), int(gap))
+            self.assertEqual(done_check.check(*config.followed_session("lagoon"))[0], int(gap))
         return models
 
     def test_existing_history_keeps_each_result_with_what_that_check_read(self):

@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 import test_delivery_intent_link as link
-from agentkit import config, done_check, hand_in, harness, history, orch, seat_tokens, worker
+from agentkit import config, done_check, hand_in, harness, history, seat_tokens, worker
 from agentkit.harness import claude
 
 KINDS = ("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens")
@@ -55,7 +55,7 @@ class DeliveryIntentUsage(Sandbox):
                 patch.object(worker, "turn", turn), \
                 patch.object(done_check.asks, "listed", return_value=[]), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            self.assertEqual(orch.main(["check", name]), int(gap))
+            self.assertEqual(done_check.check(*config.followed_session(name))[0], int(gap))
 
     def usage(self):
         return [tuple(receipt["usage"][role]["reported_tokens"] for role in ("orchestrator", "checker"))
