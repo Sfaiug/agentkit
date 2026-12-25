@@ -39,6 +39,7 @@ RECIPE = "tools/helper/Containerfile"     # a repository's recipe when `suite_im
 # piece's whole line as one, and the machine's shell gets it as one, the piece's command in it.
 MAX_ARG_STRLEN = 128 * 1024
 VM_CPUS = 2     # the least a piece's VM gets (`room`)
+LARGER = 24 * 3600    # the seconds VMs that ran out of memory are followed by larger ones (`short`)
 
 
 # A suite on the helper: `key` names its directory there and its VMs, `repo` the history it
@@ -346,9 +347,14 @@ def places(piece_cpus, piece_mem_mb, cwd):
 
 
 def _least(repo):
-    """The MiB each VM of the repository's suites gets at least, more than one ran out of."""
+    """The MiB each VM of the repository's suites gets at least, more than one ran out of in the
+    last LARGER seconds.  Kept for good, one bad day in November still gave 6,560 MiB each to
+    pieces that use 334 at most, so a machine with room for four ran one or two (25 Dec 2026).
+    Asked anew each day, a repository that does need more loses a piece or two a day finding
+    out, and each runs here."""
+    path = config.STATE / f"helper-memory-{repo}"
     try:
-        return int((config.STATE / f"helper-memory-{repo}").read_text())
+        return int(path.read_text()) if time.time() - path.stat().st_mtime < LARGER else 0
     except (OSError, ValueError):
         return 0
 
