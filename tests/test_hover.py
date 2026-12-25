@@ -744,7 +744,7 @@ class MainMenu(unittest.TestCase):
         on(menu, "seat-a")
         # five hundred moves at once are one draw, the highlight where they ended
         drawn = menu.text().count("<drawing")
-        menu.send(b"".join(move(1 + n % 90, top) for n in range(500)))
+        menu.send(b"".join(move(1 + n % 90, top) for n in range(499)) + move(70, top))
         on(menu, "seat-a")
         time.sleep(0.5)
         self.assertLessEqual(menu.text().count("<drawing") - drawn, 1)

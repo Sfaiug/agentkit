@@ -43,7 +43,7 @@ class Breathes(Sandbox):
                         run("g2", "acme-api", state="queued"),
                         run("g3", "acme-docs", state="running", step="executor")]
 
-    def drawn(self, cursor, width=99):       # where the working line is half a cell alone
+    def drawn(self, cursor, width=99):       # where the working line ends on half a cell
         clock = motion.Clock()
         clock.grows = {}            # opened long ago: no line grows in
         with patch.object(terminal, "width", return_value=width), \
@@ -112,6 +112,7 @@ class Breathes(Sandbox):
                                      {dot, (row, terminal.cells(line[:tip]) + 1)})
 
     def test_each_breathes_in_the_dots_phase(self):
+        config.plan_path("acme-api").write_text("- [x] a\n" + "- [ ] b\n" * 29)      # half a cell alone
         lines, clock = self.drawn("acme-api")
         dot = self.cell(lines, lambda line: " acme-api " in line, "●", last=False)
         tip = self.cell(lines, lambda line: " acme-api " in line, "╸")

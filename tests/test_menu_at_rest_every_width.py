@@ -585,9 +585,7 @@ class V5oMenu(Sandbox):
             ordered, _, _, _ = menu.v5o_groups(self.cfg, self.seats)
             widths = menu.v5o_column_widths([seat for project in ordered
                                              for seat in project["seats"]], width)
-            name_w = widths["name"]
-            orch_w = widths.get("orch", widths.get("worker", 0))
-            count_at = widths["names"] + name_w + 2 + orch_w + 2
+            count_at = widths["states"]
             screen, _ = self.draw(width, 40)       # every row on one page
             by_number = {}
             for line in screen.splitlines():

@@ -1,5 +1,6 @@
-"""The row the owner points at on the main screen ends in its seat's `first` option: the arrows and
-Space or Enter, or a click, turn it, its seat left closed and nothing else moved."""
+"""The row the owner points at on the main screen has its seat's options beside its name, `first`
+among them: the arrows and Space or Enter, or a click, turn it, its seat left closed and nothing
+else moved."""
 
 import itertools
 import json
@@ -8,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import test_menu_keys as pty
-from agentkit import menu, seat_options, terminal
+from agentkit import menu, motion, seat_options, terminal
 from fixtures.sandbox import Sandbox
 from test_hover import move
 from test_open_line_only_while_pointed import row
@@ -61,7 +62,7 @@ class FirstOption(LitRow):
         self.lit("seat-02", "■ first", "␣ first")
         self.assertIn("seat_first", self.record("seat-02"))
         self.assertNotIn("<opened", self.menu.text())
-        self.menu.click(30, number)
+        self.menu.click(10, number)
         self.menu.saw("<opened seat-02>")
 
     def test_a_phones_key_line_has_the_words_its_row_has_no_room_for(self):
@@ -111,9 +112,9 @@ class Drawn(Sandbox):
     SEATS = {"acme-api": ("working", (3, 8)), "acme-billing-export-2026": ("working", None),
              "checkout-redesign": ("needs you", None), "acme-web": ("out of usage", None)}
 
-    def row(self, width, name, pointing=True, utf8=True, names=tuple(SEATS), first=None):
-        """The last line of seat `name`'s row, drawn `width` columns wide among `names`, and
-        which line of the screen it is."""
+    def row(self, width, name, pointing=True, utf8=True, names=tuple(SEATS), first=None, clock=None):
+        """The screen drawn `width` columns wide among `names`, `name` lit, and which of its lines
+        that seat's row starts on."""
         infos = [dict(seat(n, each, self.SEATS[each][0], ""), bar=self.SEATS[each][1], first=each == first,
                       tasks=("t1",) * (self.SEATS[each][0] == "working"), orchestrator="Opus 5.5 xhigh")
                  for n, each in enumerate(names, 1)]
@@ -122,35 +123,75 @@ class Drawn(Sandbox):
                 patch.object(terminal, "width", return_value=width), \
                 patch.object(terminal, "height", return_value=40):
             drawn = {}
-            menu.draw(self.cfg, [], drawn=drawn, look=False, cursor=name, pointing=pointing,
+            menu.draw(self.cfg, [], drawn=drawn, look=False, cursor=name, pointing=pointing, clock=clock,
                       groups=([{"name": "acme", "checkout": None, "seats": infos}], infos, 0, 0))
-            last = max(at for at, (what, *_) in drawn["spots"].items() if what == name)
-            return terminal.plain(terminal.on_screen()[last - 1], spaced=True), last
+            return ([terminal.plain(line, spaced=True) for line in terminal.on_screen()],
+                    min(at for at, (what, *_) in drawn["spots"].items() if what == name) - 1)
 
-    def test_they_stand_at_the_right_edge_and_nothing_beside_them_moves(self):
+    def test_they_take_the_place_of_whole_cells_beside_the_name_and_no_word_moves(self):
+        def cells(line):
+            return {found.start(): found[0] for found in re.finditer(r"\S+(?: \S+)*", line)}
         for names in (tuple(self.SEATS), ("checkout-redesign", "acme-web")):
             for width, name, mark in itertools.product(range(40, 131, 2), names, "□■"):
                 with self.subTest(width=width, name=name, mark=mark, seats=len(names)):
                     how = {"names": names, "first": name if mark == "■" else None}
                     rest, at = self.row(width, name, pointing=False, **how)
                     lit, lit_at = self.row(width, name, **how)
-                    self.assertEqual((lit_at, self.row(width, name, names=names)[1]), (at, at))
-                    self.assertTrue(rest.strip("› "))       # no line is kept for them at rest
-                    self.assertEqual(terminal.cells(lit), min(width, 120))
-                    options = (f"║ pause  models  {mark} first  stop  " if width > 59 else
-                               f"║  models  {mark}  stop  ")
-                    left, edge, right = lit.rpartition(options)
-                    self.assertEqual((edge, right), (options, ""))
-                    line = re.search("[━╸─]|$", rest.rstrip()).start()      # where it starts
-                    (words, said), (kept, count) = ((text[:line].rstrip(), text[line:].strip("━╸─ "))
-                                                    for text in (rest, left))
-                    # what has room beside them is whole where it was, else gone; the name is cut
-                    self.assertRegex(words, "^" + re.escape(kept).replace("…", r"\S*") + "(  |$)")
-                    self.assertTrue(said.startswith(count))
-                    for whole, now, end in (words, kept, len(words)), (said, count, line + len(said)):
-                        self.assertTrue(now == whole or end > len(left) - 2, lit)
-        self.assertEqual(self.row(34, "acme-web"), self.row(34, "acme-web", pointing=False))
-        self.assertTrue(self.row(80, "acme-api", utf8=False)[0].endswith("  | pause  models  - first  stop  "))
+                    options = (f" ║ pause  models  {mark} first  stop  " if width > 59 else
+                               f" ║  models  {mark}  stop  ")
+                    line = lit.pop(at).ljust(min(width, 120))
+                    self.assertEqual((lit_at, len(line)), (at, min(width, 120)))
+                    before, there, after = line.partition(options)
+                    self.assertEqual(there, options)
+                    # what they reach is gone whole, and all else is what it was, where it was
+                    last = len(before + options)
+                    was = cells(rest.pop(at))
+                    kept = cells(before + " " * len(options) + after)
+                    self.assertEqual(kept, {first: text for first, text in was.items()
+                                            if first + len(text) <= len(before) or first >= last})
+                    top = rest.index("acme")
+                    self.assertEqual((lit[top:at], lit[at:-6]), (rest[top:at], rest[at:-6]))
+                    # right beside the name, and only the model gives way where the screen has the room
+                    self.assertRegex(before, r"^› +\d+ [ ■] \S+ *$")
+                    self.assertTrue(was[len(before) + 1].startswith("Opus"))
+                    if width > 113:
+                        self.assertEqual(len(was) - len(kept), 1)
+        rest, at = self.row(80, "acme-api", pointing=False, names=("acme-api", "acme-web"))
+        self.assertRegex(rest[at], r" [━╸]+─+ 3 of 8 · 1 task$")     # no row at rest says less for them
+        self.assertEqual(self.row(30, "acme-web"), self.row(30, "acme-web", pointing=False))
+        lit, at = self.row(80, "acme-api", utf8=False)
+        self.assertIn("  | pause  models  - first  stop  ", lit[at])
+        self.assertTrue("".join(self.row(40, "acme-api", utf8=False)[0]).isascii())   # a cut name's too
+
+    def test_a_press_is_none_once_a_draw_moved_its_option_or_made_stop_close(self):
+        both = "acme-api", "acme-billing-export-2026"
+        for names, word, none in (both, "working", False), (both[:1], "working", True), (both, "done", True):
+            with self.subTest(names=names, word=word), patch.object(terminal, "_PRESSED", False):
+                for shown, now in (both, "working"), (names, word):
+                    with patch.dict(self.SEATS, {"acme-api": (now, (3, 8))}):
+                        lines, at = self.row(100, "acme-api", names=shown)
+                    if not terminal._PRESSED:        # the button goes down on this one
+                        click = terminal.Key("click", "", lines[at].index("stop") + 1, at + 1)
+                        terminal._PRESSED = terminal.under(click, terminal._SPOTS)
+                self.assertEqual(terminal._release(click) is None, none)
+
+    def test_a_row_moves_on_while_its_options_stand_over_its_state(self):
+        """The light on its line without a plan, and the one over a line just done."""
+        def moving(width, word, bar, pointing):
+            clock = motion.Clock()
+            clock.grows = {}        # its lines grew in as the menu opened
+            with patch.object(terminal, "colour_depth", return_value=24), \
+                    patch.object(motion, "moment", return_value=100) as now:
+                for said in "working", word:
+                    with patch.dict(self.SEATS, {"acme-api": (said, bar)}):
+                        _, at = self.row(width, "acme-api", pointing=pointing, clock=clock)
+                now.return_value = 100.4
+                return re.findall(rf"\x1b\[({at + 1}|{at + 2});(\d+)H(?:\x1b\[[\d;]*m)*[━╸─]", clock.frame())
+        for width, (word, bar) in itertools.product((60, 100), (("working", None), ("done", (8, 8)))):
+            with self.subTest(width=width, word=word):
+                line = moving(width, word, bar, pointing=True)
+                self.assertTrue(line)
+                self.assertEqual(line, moving(width, word, bar, pointing=False))
 
 
 if __name__ == "__main__":

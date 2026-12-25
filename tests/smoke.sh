@@ -3569,9 +3569,10 @@ done
 # the client, no menu behind it, became one: this server's two seats, in order, over its keys
 grep -q 'n new   c config   esc leave' "$WORK/back-menu.txt" || BACK=1
 [ -z "$(ovtmux list-clients 2>/dev/null)" ] || BACK=1
-# two seats holding a sleep, with nothing asked or owed: at rest
+# two seats holding a sleep, with nothing asked or owed: at rest, the one just left lit
 IDLE_GLYPH=$(LC_ALL=C.UTF-8 PYTHONPATH="$REPO" python3 -c 'from agentkit import terminal; print(terminal.glyph("idle"))')
-grep -qE "1 +$OV1 +$FABLE xhigh +$IDLE_GLYPH idle" "$WORK/back-menu.txt" || BACK=1
+grep -qE "1 +$OV1 +[^ ]+ pause  models  [^ ]+ first  stop +$IDLE_GLYPH idle" "$WORK/back-menu.txt" || BACK=1
+grep -qE "^ +$FABLE xhigh +review " "$WORK/back-menu.txt" || BACK=1
 grep -qE "2 +$OV2 +$ASTRA xhigh +$IDLE_GLYPH idle" "$WORK/back-menu.txt" || BACK=1
 # 2 opens that seat in this terminal; its bar is the last thing drawn, so this waits for that
 ovhost send-keys -t ovhost 2 Enter

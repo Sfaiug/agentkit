@@ -82,7 +82,8 @@ class SeatBar(Sandbox):
         info = menu.v5o_seat_info(self.cfg, 1, seat, menu.run_records(), {}, {}, NOW)
         watch.announce_state(seat, cfg=self.cfg)
         row = "\n".join(terminal.plain(line) for line in menu.v5o_seat_blocks([info], 100)[0])
-        last = menu._last_text(info, menu.v5o_column_widths([info], 100)["sent"])
+        widths = menu.v5o_column_widths([info], 100)
+        last = menu._last_text(info, widths["room"] - widths["lasts"], narrow=True)
         return info["word"], last, row, re.sub(r"#\[[^\]]*\]", "", self.options[statusbar.TOP])
 
     def reading(self, seat, **facts):

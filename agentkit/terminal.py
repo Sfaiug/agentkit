@@ -367,7 +367,7 @@ def cut(text, room, spaced=False):
     if (end < len(text) and text[end] != " " and boundary > 0
             and cells(prefix[boundary:]) <= 4):
         prefix = prefix[:boundary]
-    return prefix.rstrip() + "…"
+    return prefix.rstrip() + ("…" if utf8() else ".")
 
 
 def sentences(text, room):
@@ -540,7 +540,7 @@ def layout_width(term_width=None):
 
 
 def content_width(term_width=None):
-    """Seat rows never stretch to the edge: content is capped at 100 columns."""
+    """What a listing prints is capped at 100 columns."""
     room = term_width if term_width is not None else width()
     return max(1, min(int(room), 100))
 
@@ -556,8 +556,7 @@ def header_line(screen, clock, term_width=None):
     if ascii_:
         clock = clock.encode("ascii", "backslashreplace").decode()
     if room <= cells(clock):
-        shown = cut(clock, room)
-        return styled(shown.replace("…", ".") if ascii_ else shown, "muted")
+        return styled(cut(clock, room), "muted")
     sep = " - " if ascii_ else " · "
     parts = ["agentkit", *(screen.split(" · ") if screen else [])]
     if ascii_:
@@ -566,8 +565,6 @@ def header_line(screen, clock, term_width=None):
         left = cells(parts[1]) - past
         parts[1:2] = [cut(parts[1], left)] if left >= 8 else []
     title = cut(sep.join(parts), room - cells(clock) - 1)
-    if ascii_:
-        title = title.replace("…", ".")
     at = len(parts[0])
     return (title[:at] + styled(title[at:], "muted") + " " * (room - cells(title) - cells(clock))
             + styled(clock, "muted"))
@@ -1754,7 +1751,11 @@ def bright(text):
 def selected(line, first, last):
     """`line` with its cells `first` to `last`, counted from 1, lit: a cell the keys or the
     pointer are on (`toggle`, `lit`), on the theme's selection, reversed at eight colours and as
-    it is with none."""
+    it is with none.  In a row lit itself (`highlight`) it is on the accent, all of it in the ink
+    that reads there; from that row's first column it is the row, lit already."""
+    if first > 1 and colour_depth() > 8 and _grounds(line)[:1] == (
+            ink(colour("selection"), "48"),):
+        return _on(line, f"{ink(colour('on-accent'))};{ink(colour('accent'), '48')}", first, last)
     return backed(line, colour("selection"), first, last) if colour_depth() else line
 
 
@@ -1868,11 +1869,11 @@ def lights():
     it with no screen saying where it is (`motion.Clock.light`)."""
     back, found = ink(colour("selection"), "48"), {}
     for row, line in enumerate(_PAINTED, 1):
-        at = 1
+        at, whole = 1, _grounds(line)[:1] == (back,)    # a row's own light, on past a cell of it
         for on, run in groupby(_grounds(line), key=back.__eq__):
             size = len(list(run))
             if on:
-                what, which = held(row, at)
+                what, which = held(row, 1 if whole else at)
                 found.setdefault(what, []).append((row, at, at + size - 1, which))
             at += size
     return found

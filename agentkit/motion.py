@@ -563,8 +563,11 @@ class Clock:
         for what in (was.keys() | glows.keys()) - self.lights.keys():
             glow = glows.get(what)
             if what in was:
+                # a row's light goes out whole, under the option lit in it too (terminal.selected)
+                spans = {row: (row, first, terminal.layout_width() if what[1] is None else last, line)
+                         for row, first, last, line in reversed(was[what])}
                 glow = (now, LEAVES, lighting(glow, now) if glow else SELECTED, BACKGROUND,
-                        was[what])
+                        [*spans.values()])
             still = [span for span in glow[4] if terminal.held(*span[:2]) == (what, span[3])]
             if still:
                 self.glows[what] = *glow[:4], still

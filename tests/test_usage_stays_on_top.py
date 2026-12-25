@@ -368,7 +368,7 @@ class UsageStaysOnTop(Sandbox):
         self.meters["openai"] = {"meters": [{"name": "weekly", "used": 31, "window_secs": WEEK}]}
         lines = self.point(28, 30, "ChatGPT", [old] + [new] * 5)
         self.assertTrue(any(re.match(r"  ChatGPT +━", line) for line in lines), lines)
-        self.assertTrue(any("acme-00" in line for line in lines), lines)
+        self.assertTrue(any(re.match("[ ›]  1   acme", line) for line in lines), lines)
 
 
 if __name__ == "__main__":
