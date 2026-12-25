@@ -56,6 +56,7 @@ class HourlyRetry(Sandbox):
             self.assertEqual(watch.loop_wait(state), wake)
             self.assertIsNone(history.close_step(self.run_dir.name))
             self.peer = self.admit("peer")
+            os.environ["AK_MIN_FREE_MB"] = "99999"
             self.change(process_identity=dict(state["process_identity"], started_at=1234))
             time.time.return_value += delay
             self.assertIsNone(gate.slot_place(record.read_state(self.run_dir)))
@@ -72,6 +73,7 @@ class HourlyRetry(Sandbox):
             time.time.return_value += delay
             with record.record(self.peer) as other:
                 other["state"] = "pass"
+            os.environ["AK_MIN_FREE_MB"] = "0"
             self.enterContext(patch.object(update, "first_place", return_value=True))
 
         with run.run_slot(self.run_dir), patch.object(host, "process_identity", return_value=None), \
@@ -97,7 +99,7 @@ class HourlyRetry(Sandbox):
     def test_stop_while_queued_stands(self):
         gate.time.sleep = lambda _: self.change(state="stopped", slot_waiting=False)
         with self.assertRaises(record.StopRequested):
-            self.retry(lambda _: self.admit("peer"))
+            self.retry(lambda _: (self.admit("peer"), os.environ.update(AK_MIN_FREE_MB="99999")))
         self.assertEqual(record.read_state(self.run_dir)["state"], "stopped")
         self.assertIsNone(history.close_step(self.run_dir.name))
 

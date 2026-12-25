@@ -98,7 +98,7 @@ class HomesPageSaysHowManySessionsItCarries(unittest.TestCase):
         shown = self.term.wait(lambda screen: "› builds and reviews" in screen
                                and VALUE.search(" ".join(screen.split())))
         self.term.keys("Escape")
-        self.term.wait(lambda screen: "› this one" in screen and "runs at once" not in screen)
+        self.term.wait(lambda screen: "› this one" in screen and "builds and reviews" not in screen)
         return VALUE.search(" ".join(shown.split()))[1]
 
     def test_each_value_is_read_off_the_last_7_days_as_the_page_opens(self):
@@ -122,7 +122,7 @@ class HomesPageSaysHowManySessionsItCarries(unittest.TestCase):
         before = self.config.read_bytes()
         self.term.keys("Enter")
         self.term.wait("› builds and reviews")
-        self.term.keys("Down", "Down", "Down", "Down")
+        self.term.keys("Down", "Down", "Down")
         on_row = self.term.wait("› sessions at once")
         keys = next(line for line in reversed(on_row.splitlines()) if line.strip())
         self.assertNotIn("⏎", keys)

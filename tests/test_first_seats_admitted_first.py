@@ -26,14 +26,6 @@ class FirstSeats(AdmissionFixture, unittest.TestCase):
         self.assertEqual(gate.slot_queue()[2], ["later", "earlier"])
         self.assertTrue(self.claim("later"))
 
-    def test_the_slot_must_be_free(self):
-        self.queued("holder", 1, "fix-api")
-        self.assertTrue(self.claim("holder"))
-        self.queued("later", 2, "acme")
-        self.assertFalse(self.claim("later"))
-        self.assertEqual(self.state("later")["slot_wait_kind"], "count")
-        self.assertEqual(self.state("holder")["state"], "running")
-
     def test_memory_and_pinned_load_still_hold_the_first_seat(self):
         self.pair()
         for kind, readings in (("memory", {"free_mb": 0}), ("load", {"load": 9})):

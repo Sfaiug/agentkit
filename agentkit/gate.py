@@ -164,9 +164,8 @@ def host_status_line():
     """The host-admission header at the top of human ``ak run status`` output.
 
     Two lines: the admission gates, then the heavy-suite turns in force and whether
-    an explicit `max_gates` pins them or the slice's headroom derives them.  A
-    positive `max_runs` is a gate like the others, so the first line names it:
-    `at most 4 runs at once`.  Only a pinned `max_load` reads the load, so only it shows it.
+    an explicit `max_gates` pins them or the slice's headroom derives them.  Only a
+    pinned `max_load` reads the load, so only it shows it.
     A third names each seat holding a core (`cores.holding`), while one is: a seat's own shell
     takes from the room `derived_heavy_limit` reads, and only that seat is told.
     """
@@ -182,12 +181,6 @@ def host_status_line():
         signal = f" · load {_load(host._reading(readings, 'load', 'load1'))}"
     admitted = ("a run is admitted while " + " and ".join(gates) if gates else
                 "a run is admitted (host memory and load gates off)")
-    try:
-        limit = config.max_runs()
-    except config.Error:
-        limit = 0
-    if limit:
-        admitted += f" · at most {config.whole(limit)} run{'s' if limit != 1 else ''} at once"
     try:
         pinned = config.max_gates()
     except config.Error:
@@ -439,29 +432,24 @@ def _still(starting):
             if runs else "")
 
 
-def slot_line(running, ahead, limit, first=False):
-    """The count wait's sentence: "ahead" is only the runs queued before this one.
-
-    Running runs are no queue, so a full limit says so by itself; a `first` run
-    skips the count cap and waits only on the queue.  A paused seat's is in none.
-    """
+def slot_line(ahead):
+    """The queue wait's sentence: "ahead" is only the runs queued before this one.
+    A paused seat's is in none."""
     if ahead is None:
         return "waiting · its session is paused"
-    if limit and running >= limit and not first:
-        return f"waiting for a slot · limit full ({running} running) · {ahead} ahead"
     return f"waiting for a slot · {ahead} ahead"
 
 
 def slot_note(state):
     # A run behind the first polls nothing that refreshes its own reason: its place is the queue's.
-    _, running, queue, *_ = slot_queue()
+    _, _, queue, *_ = slot_queue()
     if state.get("run_id") in queue[1:]:
-        counts = running, queue.index(state["run_id"])
+        ahead = queue.index(state["run_id"])
     elif state.get("slot_wait_reason"):
         return state["slot_wait_reason"]
     else:
-        counts = slot_counts(state)[:2]
-    return slot_line(*counts, config.max_runs(), not slot_order(state)[0])
+        ahead = slot_counts(state)[1]
+    return slot_line(ahead)
 
 
 def _in_swap(memory):
@@ -683,10 +671,10 @@ def _gates_admit(state, readings, is_first, holders):
     return True
 
 
-def claim_slot(state, limit, readings=None, launch=False):
-    """Called under slot_lock: count, seat turns and the host gates decide admission.  A gated
-    `launch` only records why it waits: its waiter owns the start."""
-    # AK_MAX_RUNS=0 is the test-suite escape hatch: it disables count and host gates together.
+def claim_slot(state, readings=None, launch=False):
+    """Called under slot_lock: queue order, seat turns and the host gates decide admission.  A
+    gated `launch` only records why it waits: its waiter owns the start."""
+    # AK_MAX_RUNS=0 is the test-suite escape hatch: it disables host gates together.
     ungated = os.environ.get("AK_MAX_RUNS") == "0"
     bypass = state.get("run_depth", 0) or ungated
     green = landing.green_delivery(state.get("waiting_on") or {})
@@ -699,7 +687,7 @@ def claim_slot(state, limit, readings=None, launch=False):
     if ahead is None:
         state["queued_at"] = time.time()    # it queues on play, and waits for a slot from then on
         state.pop("slot_waited", None)
-        state["slot_wait_reason"], state["slot_wait_kind"] = slot_line(running, ahead, limit), "paused"
+        state["slot_wait_reason"], state["slot_wait_kind"] = slot_line(ahead), "paused"
         return False
     if state.get("slot_wait_kind") == "paused":
         state.pop("slot_wait_kind", None)
@@ -707,8 +695,8 @@ def claim_slot(state, limit, readings=None, launch=False):
     # gate guards, every member behind it in the line waits on it, and the queue's one admission
     # a poll has nothing to pace for it: 47 taking turns there held every other run back for half
     # an hour (30 Oct 2026). Who merges next is the line's order (`deliver.merge_lock`).
-    if ahead or (limit and running >= limit and not is_first):
-        return _held(state, slot_line(running, ahead, limit, is_first), "count")
+    if ahead:
+        return _held(state, slot_line(ahead), "count")
     state.pop("slot_stall", None)
     if (not green and not _host_admits(state, readings, is_first, holders)) or launch:
         return False
@@ -907,7 +895,6 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
             if waiting_behind:
                 behind = True
                 continue
-        limit = config.max_runs()
         # Entering the pinned checkout keeps the pid and slot but loses the parsed records.
         # The first read only suggests skipping the inventory. Both locks decide ownership.
         if first_poll and mine(run_record.read_state(run_dir) or {}):
@@ -945,7 +932,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
             first_poll = False
             _REFUSAL.kind = _REFUSAL.bound = None
             try:
-                admitted = claim_slot(state, limit)
+                admitted = claim_slot(state)
             finally:
                 refusal, bound = _REFUSAL.kind, _REFUSAL.bound
                 _REFUSAL.kind = _REFUSAL.bound = None

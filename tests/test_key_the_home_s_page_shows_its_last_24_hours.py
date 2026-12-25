@@ -59,11 +59,11 @@ class TheHomesPageShowsItsLast24Hours(unittest.TestCase):
             self.keep(offset, who, load)
         marks = "·" * 20 + "█▄██"
         flat = self.visit(f"{marks} short of processors in 2 of 24 hours")
-        self.assertLess(flat.index("runs at once"), flat.index("sessions at once"))
+        self.assertLess(flat.index("short of first"), flat.index("sessions at once"))
         self.assertLess(flat.index("sessions at once"), flat.index(ROW))
         before = self.config.read_bytes()
         self.keep(13 * H + 1800, {"home": self.here}, 8.0)     # kept while the page is open
-        self.term.keys(*["Down"] * 5)
+        self.term.keys(*["Down"] * 4)
         screen = self.term.wait(f"› {ROW}")
         self.assertIn(f"{ROW} {marks} short of processors in 2 of 24 hours", " ".join(screen.split()))
         keys = next(line for line in reversed(screen.splitlines()) if line.strip())
@@ -72,7 +72,7 @@ class TheHomesPageShowsItsLast24Hours(unittest.TestCase):
         self.term.wait("› sessions at once")
         self.assertEqual(self.config.read_bytes(), before)
         self.term.keys("Escape")
-        self.term.wait(lambda s: "› this one" in s and "runs at once" not in s)
+        self.term.wait(lambda s: "› this one" in s and "builds and reviews" not in s)
         self.visit("·" * 10 + "█" + "·" * 9 + "█▄██ short of processors in 3 of 24 hours")
         self.term.keys("Escape", "Escape", "Escape", "Escape")
         self.assertEqual(self.term.exit_code(), 0)

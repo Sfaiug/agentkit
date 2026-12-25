@@ -7649,9 +7649,9 @@ def machine_label(name, names, taken=()):
 
 
 def config_machines(cfg):
-    """Recorded machines; Enter opens each one's cap on runs at once (runs_row) under its work
-    marks (mark_row), its 7-day shortage (machine_short_first), the home's sessions at once
-    (carried.value), its last 24 hours (machine_hours) and last 7 days (machine_work).  Each machine that copies
+    """Recorded machines; Enter opens each one's page with its work marks (mark_row), its 7-day
+    shortage (machine_short_first), the home's sessions at once (carried.value), its last 24
+    hours (machine_hours) and last 7 days (machine_work).  Each machine that copies
     this one (standby.copies) is said on the row of the first listed machine but the home whose
     last reading names its host (machine_value), one machine one row, else under them on a row of
     its own; why they cannot be read under the rows.  One whose record says it takes over ends its
@@ -7692,44 +7692,6 @@ def config_machines(cfg):
         cfg.setdefault("machines", {}).update({name: {} for name in names})
         return _saved(cfg, cfg, before)
 
-    def runs_row(where, held, *said, on_save=None):
-        """`runs at once` (the owner, 25 Nov 2026: "one number per machine"), `max_runs` in the
-        table of cfg at the keys `where` names as the field saves, its top for none: `held`, the
-        number in force, or `no limit`, then `said`, dim.  Enter opens a field: a whole number
-        of 1 or more is saved there, 0 or nothing typed takes it off, anything else is refused
-        in a sentence."""
-        def field(draw, cfg=cfg):     # the config drawn: one its draws read since is not saved
-            typed = terminal.field("    ", "a whole number, or 0 for no limit",
-                                   around=lambda line: draw([line]))
-            if typed is None or terminal.is_esc(typed):
-                return ""
-            if typed and not re.fullmatch(r"[0-9]+", typed.strip()):
-                return "runs at once must be a whole number, or 0 for no limit"
-            number = config.read_whole(typed.strip())
-            before, table = copy.deepcopy(cfg), cfg
-            for depth, key in enumerate(where):
-                if not isinstance(table.get(key, {}), dict):
-                    return (f"config: [{'.'.join(where[:depth + 1])}] must be a table"
-                            if number else "")
-                table = table.setdefault(key, {}) if number else table.get(key, {})
-            was = table.get("max_runs")
-            if number:
-                table["max_runs"] = number
-            elif "max_runs" in table:
-                del table["max_runs"]
-            elif _stale(cfg):       # none to take off as drawn: config.toml may hold one now
-                raise Changed
-            else:
-                return ""
-            err = _saved(cfg, cfg, before)
-            if err or _same_value(was, number or None):
-                return err
-            if on_save is not None:
-                on_save(number)
-            return New()
-        return ("runs at once", [(config.whole(held) if held else "no limit", None),
-                                 *((words, "dim") for words in said)], field)
-
     def stand_ins(known):
         """Each record here (standby.copies) as (machine, host, age, takes), `machine` the first
         of `known` but the home whose last reading names its host, else None; and why not."""
@@ -7767,10 +7729,6 @@ def config_machines(cfg):
             return (label, "home"), [(said, "dim")], (pick, word)
         return [row(found) for found in takers()]
 
-    # the keys of the table whose number this one's row last drew, where its field saves: a
-    # tick may find this host a listed machine, or no longer one, while the field is open
-    here = []
-
     def mark_row(name, word, label, *said):
         """`label`, on where `name`'s work (machines.work) holds `word`, else off and `said` dim.
         Space flips `word` in its table's `work`, the home's the top of cfg's."""
@@ -7789,23 +7747,14 @@ def config_machines(cfg):
                 ("mark", flip))
 
     def home_page(sessions, short_first, hours, week):
-        saved = []              # [number] just saved by Enter, drawn once for its blink
-
         def page():
             nonlocal cfg
             cfg = _reread(cfg)
-            if saved:
-                held, said = saved.pop(), ()
-            else:
-                where, held = config.max_runs_at()
-                here[:] = where
-                config.load()       # as on Machines' own page
-                said = ("set by AK_MAX_RUNS",) if "AK_MAX_RUNS" in os.environ else ()
+            config.load()       # as on Machines' own page
             return [mark_row(machines.HERE, "turns", "builds and reviews",
                              "runs here only when no other machine takes it"),
                     mark_row(machines.HERE, "tests", "tests",
                              "run here only when no other machine takes them"),
-                    runs_row(here, held, *said, on_save=saved.append),
                     ("short of first", short_first, None),
                     ("sessions at once", sessions, None), ("last 24 hours", hours, None),
                     ("last 7 days", week, None)], ""
@@ -7813,25 +7762,19 @@ def config_machines(cfg):
 
     def work_page(name, short_first, hours, week):
         # the first draw uses the reading `opens` took under `waited`; later draws refresh it
-        first, saved, last_home = [hours], [], [()]
+        first = [hours]
 
         def page():
             nonlocal cfg
             cfg = _reread(cfg)
             if name not in machines._listed(cfg):   # removed elsewhere: closed, not written back
                 return [], ""
-            if saved:
-                cap, extra = saved.pop(), last_home[0]
-            else:
-                cap = machines.max_runs(name, cfg)
-                config.load()       # as on Machines' own page
-                extra = last_home[0] = home_rows(name)
+            config.load()       # as on Machines' own page
             return [*(mark_row(name, word, label)
                       for word, label in (("turns", "builds and reviews"), ("tests", "tests"))),
-                    runs_row(("machines", name), cap, on_save=saved.append),
                     ("short of first", short_first, None),
                     ("last 24 hours", first.pop() if first else machine_hours(name), None),
-                    ("last 7 days", week, None), *extra], ""
+                    ("last 7 days", week, None), *home_rows(name)], ""
         return page
 
     def stand_in_opens(host):

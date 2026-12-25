@@ -40,13 +40,6 @@ class AFieldSavedBlinksItsRow(unittest.TestCase):
             term.wait("› Money")
             term.keys("Enter")
             term.wait("Currency")
-        elif self.page == "config_machines":
-            term.keys(*["Down"] * 4)
-            term.wait("› Machines")
-            term.keys("Enter")
-            term.wait("+ add a machine")
-            term.keys("Enter")
-            term.wait("runs at once")
         else:
             raise AssertionError(f"unexpected page: {self.page!r}")
         return term
@@ -119,35 +112,6 @@ class AFieldSavedBlinksItsRow(unittest.TestCase):
 
         # clearing a set VAT blinks its row too
         self.save_and_check(vat, "", "none", reach)
-
-    def test_machine_runs_at_once_saved_blinks_its_row(self):
-        first = self.opened("config_machines")
-        runs = next(n for n, row in enumerate(first) if "runs at once" in plain(row))
-
-        def reach(term):
-            term.keys("Down", "Down")
-            term.wait("› runs at once")
-
-        reach(self.term)
-        self.settled()
-        after = self.save_and_check(runs, "4", "  4", reach)
-
-        # typing the same value again blinks nothing
-        self.term.keys("Enter")
-        self.term.wait("⏎ save")
-        self.term.type("4")
-        self.term.keys("Enter")
-        self.unlit(after, runs)
-
-        # Esc blinks nothing
-        self.term.keys("Enter")
-        self.term.wait("⏎ save")
-        self.term.type("9")
-        self.term.keys("Escape")
-        self.unlit(after, runs)
-
-        # clearing the cap with 0 blinks its row too
-        self.save_and_check(runs, "0", "no limit", reach)
 
 
 if __name__ == "__main__":

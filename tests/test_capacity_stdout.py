@@ -23,7 +23,7 @@ from fixtures.akbin import AK, Home
 from agentkit import config, gitcall, record
 
 TASK = "---\nrepo: none\nrounds: 1\n---\n# Acme fix\n\n## Done when\n```bash\ntest -f done\n```\n"
-NOTE = "waiting for a slot · limit full (1 running) · 1 ahead\n"
+NOTE = "waiting for a slot · 1 ahead\n"
 RECEIPT = r"waited \d+ min for a slot \(count\)\n"
 ODD = "acme-·-\udcff"   # a character past ASCII and a byte no text holds, in a path the log names
 

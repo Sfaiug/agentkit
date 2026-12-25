@@ -28,16 +28,8 @@ class SlotNoteAhead(unittest.TestCase):
         state = {"run_id": "r", "run_depth": 0, "first": first}
         with patch.object(gate, "_slot_census", return_value=([{}] * running, ahead, [])), \
                 patch.object(host, "host_readings", side_effect=AssertionError("must not read")):
-            self.assertFalse(gate.claim_slot(state, 4))
+            self.assertFalse(gate.claim_slot(state))
             return state["slot_wait_reason"], gate.slot_note({"run_id": "r", "first": first})
-
-    def test_full_limit_with_nobody_queued_ahead(self):
-        line = "waiting for a slot · limit full (4 running) · 0 ahead"
-        self.assertEqual(self.lines(4, 0), (line, line))
-
-    def test_full_limit_and_a_queue(self):
-        line = "waiting for a slot · limit full (4 running) · 2 ahead"
-        self.assertEqual(self.lines(4, 2), (line, line))
 
     def test_free_limit_counts_only_the_queue(self):
         line = "waiting for a slot · 1 ahead"

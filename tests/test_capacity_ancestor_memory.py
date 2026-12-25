@@ -77,12 +77,12 @@ class CapacityAncestorMemory(Sandbox):
             db.execute(history.SCHEMA)
             db.execute("INSERT OR REPLACE INTO runs (run_id, repo, final_state, finished_at, peak_rss_mb) VALUES (?, 'acme', ?, ?, ?)", (run_id or f"m{self.samples}", state, NOW - 60 if state == "pass" else None, peak))
 
-    def claim(self, name="r", *, limit=0, finish=True, **extra):
+    def claim(self, name="r", *, finish=True, **extra):
         directory = config.RUNS / name
         directory.mkdir(parents=True, exist_ok=True)
         state = {"run_id": name, "state": "queued", "slot_waiting": True, "run_depth": 0, "queued_at": self.now, "started_at": self.now, "round_summaries": [], "scope": "agentkit-run-w", **OWNER, **extra}
         record.save_state(directory, state)
-        admitted = gate.claim_slot(state, limit)
+        admitted = gate.claim_slot(state)
         admitted and finish and state.update(state="pass", slot_waiting=False)
         record.save_state(directory, state)
         return admitted, state

@@ -119,7 +119,7 @@ class QueuePosition(LaunchSandbox):
             state = self.recover(directory, False)
             self.assertNotIn("launch_owner", state)
             with patch.dict(os.environ, AK_MAX_RUNS="0"):
-                self.assertTrue(gate.claim_slot(state, 0))
+                self.assertTrue(gate.claim_slot(state))
             record.save_state(directory, state)
             self.assertEqual(self.recover(directory, background, LATER)["queued_at"], LATER, background)
         child_died = self.receipt("child-died", **VERIFIED)

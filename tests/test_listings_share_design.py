@@ -466,24 +466,6 @@ class Listings(Sandbox):
         self.assertTrue(record.read_state(continued).get("recovery_acknowledged_at"))
         self.assertIn("✓ done", self.status([continued.name]))
 
-    def test_v5z_s_the_host_line_names_a_count_cap(self):
-        base = "host: 8 cpus · 4 G free · a run is admitted while ≥ 3.2 G free"
-        heavy = "heavy suites: 2 at once (derived)"
-        for limit, tail in (("4", " · at most 4 runs at once"),
-                            ("1", " · at most 1 run at once"), ("0", "")):
-            with self.subTest(limit=limit), patch.dict(os.environ, {"AK_MAX_RUNS": limit}):
-                first, second = self.status([]).splitlines()[:2]
-                self.assertEqual(first, base + tail)
-                self.assertEqual(second, heavy)
-        # the config's own key, with no override
-        shipped = (REPO / config.DEFAULT_CONFIG_NAME).read_text()
-        (config.HOME / config.CONFIG_NAME).write_text("max_runs = 2\n" + shipped)
-        with patch.dict(os.environ):
-            os.environ.pop("AK_MAX_RUNS", None)
-            first, second = self.status([]).splitlines()[:2]
-            self.assertEqual(first, base + " · at most 2 runs at once")
-            self.assertEqual(second, heavy)
-
     def test_v5z_i_state_words_come_from_terminal_states(self):
         # A run is working, needs you or done, like every session and every project.
         self.assertEqual(menu.run_state_word(record.read_state(self.working)), "working")

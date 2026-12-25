@@ -1537,7 +1537,6 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
                    if key not in ("workers", "reviewers")}
     else:
         groups = launch_lists(cfg)
-    limit = config.max_runs()
     url = (opts or {}).get("--review-pr")
     plan_line = receipt.get("plan_line")
     path = run_dir / "task.md" if run_dir else (Path(task_file) if task_file else None)
@@ -1611,7 +1610,7 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
         if not bound:
             # A fix run waits for its slot from its first record on: whatever cuts its handoff
             # off before the launch, it is a slot wait, which the tick resumes.
-            gate.claim_slot(state, limit, launch=True)
+            gate.claim_slot(state, launch=True)
         run_record.save_state(run_dir, state)
     history_start(state)
     redress_seat(session_at_launch)   # the seat's bar says it from the start

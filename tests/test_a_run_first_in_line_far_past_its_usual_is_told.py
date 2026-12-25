@@ -34,7 +34,7 @@ class FirstInLineFarPastItsUsual(unittest.TestCase):
         `end` if `let_in`: whether its last poll let it in."""
         with patch.object(gate, "_host_admits", lambda *_: let_in and self.clock >= end):
             for self.clock in [*range(int(start), int(end), 30), end]:
-                admitted = gate.claim_slot({"run_id": run_id, "run_depth": 0}, 4)
+                admitted = gate.claim_slot({"run_id": run_id, "run_depth": 0})
         return admitted
 
     def firsts_let_in_after(self, wait):

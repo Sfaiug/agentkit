@@ -60,7 +60,7 @@ class TheHomesPageHasATestsMark(unittest.TestCase):
         flat = " ".join(self.on_row("builds and reviews ● on").split())
         self.assertIn("tests ● on", flat)
         self.assertLess(flat.index("builds and reviews"), flat.index("tests ● on"))
-        self.assertLess(flat.index("tests ● on"), flat.index("runs at once"))
+        self.assertLess(flat.index("tests ● on"), flat.index("short of first"))
 
         self.term.keys("Down")
         self.on_row("tests ● on")
