@@ -1081,13 +1081,13 @@ def _prove_tip(turn, held, log):
     the newest of their runs still on disk.  A pass, or an earlier one's evidence, settles those
     owed before the fetch, as the tip holds them; a red is the target's own (`_red_tip`)."""
     owed = behind.owed(turn)
-    for merge in reversed(owed):
-        if state := record.read_state(directory := config.RUNS / merge["run"]):
-            break
-    else:
+    # Merged, each left the line, and a PR's seat mends the target no more: a repair run does.
+    runs = [(directory, {**state, "review_pr": None, "waiting_on": {
+                "line": turn.name, "joined": owed[0]["at"]}}) for merge in reversed(owed)
+            if (state := record.read_state(directory := config.RUNS / merge["run"]))]
+    if not runs:
         return owed and log(f"WARN {turn.name} owes a suite with no run left to check it under")
-    # Merged, it left the line, and a PR's seat mends the target no more: a repair run does.
-    state |= {"review_pr": None, "waiting_on": {"line": turn.name, "joined": owed[0]["at"]}}
+    directory, state = runs[0]
     repo, upstream, tip, tree = _fetch_target(state)
     kept, (root, red) = _answering(turn, "trees").get(tree, {}), _red(turn, tree)
     if red and kept.get("tested") != tree:
@@ -1096,7 +1096,8 @@ def _prove_tip(turn, held, log):
             if time.time() - red["at"] < turns.transient_delay(red["probes"]):
                 return
         elif not (repair and transitions.delivered(repair)):
-            return _repair(turn, directory, state, root, red, log)      # or the one open already
+            # the one open already, or another: refused under one run, the next may start it
+            return any(_repair(turn, *merged, root, red, log) for merged in runs)
     with ExitStack() as opened:
         scratch, text = _scratch(repo, tip, opened)
         if scratch is None:

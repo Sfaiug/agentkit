@@ -118,11 +118,16 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
 
     def test_a_red_tip_whose_named_tests_fail_again_alone_is_repaired_and_blamed_at_once(self):
         self.merge("fix-a", **{"test_tax.sh": "exit 1\n", "AGENTS.md": f"---\ntests: {NAMING}\n---\n"})
+        with record.record(self.merge("fix-b")) as state:
+            state["launched_session"] = "gone"      # its seat closed since, it starts no repair
         with (patch.object(gate, "derived_heavy_limit", return_value=2),
+              patch.object(watch, "seat_closed", side_effect=lambda name: name == "gone"),
               patch.object(land, "_blame_tip") as walk):
-            land.check_line(self.turn)
+            for _ in range(3):
+                land.check_line(self.turn)
         self.assertEqual(walk.call_args.args[3:7], (self.base, NAMING, "2/2", ["test_tax.sh"]))
-        self.assertEqual((len(self.prepared), self.owed()), (1, ["fix-a"]))
+        walk.assert_called_once()
+        self.assertEqual((len(self.prepared), self.owed()), (1, ["fix-a", "fix-b"]))
 
     def test_it_waits_for_company_from_the_oldest_merge_owed(self):
         self.merge("fix-a")
