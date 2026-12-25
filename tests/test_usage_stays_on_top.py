@@ -11,6 +11,7 @@ fake seats, no tmux.
 
 from contextlib import redirect_stdout
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -47,7 +48,7 @@ class UsageStaysOnTop(Sandbox):
                        "anthropic": {"meters": [{"name": "weekly_all", "used": 79}]},
                        "openai": {"meters": [{"name": "weekly", "used": 31, "window_secs": WEEK}]}}
 
-    def draw(self, width, height, seats=14, cursor=None, keys=None, piped=False):
+    def draw(self, width, height, seats=14, cursor=None, keys=None, piped=False, ask=None):
         (config.STATE / "usage.json").write_text(json.dumps({"fetched_at": 10000,
                                                              "providers": self.meters}))
         drawn = {}
@@ -55,7 +56,7 @@ class UsageStaysOnTop(Sandbox):
                 patch.object(terminal, "height", return_value=height), \
                 redirect_stdout(io.StringIO()) as out:
             menu.draw(self.cfg, self.seats[:seats], keys or terminal.keys(menu.KEYS, enter="open"),
-                      0, cursor, None if piped else drawn, look=False)
+                      0, cursor, None if piped else drawn, ask, look=False)
         return terminal.ANSI.sub("", out.getvalue().replace("\033[K", "")).split("\n")[:-1], drawn
 
     def point(self, width, height, label, rows=None):
@@ -80,6 +81,19 @@ class UsageStaysOnTop(Sandbox):
             self.assertIn("esc leave", lines[-1])
         lines, _ = self.draw(80, 24, seats=1)      # one seat: the keys still on the bottom row
         self.assertEqual((len(lines), "esc leave" in lines[-1]), (22, True), lines)
+
+    def test_a_question_takes_the_lines_under_its_row_and_only_what_lacks_from_above(self):
+        card = ["", "  Stop it?", "", "  ✓ Keep", "  × Stop", ""]
+        for height, number in itertools.product((18, 24, 43), range(1, 15)):
+            seat = f"acme-{number - 1:02d}"
+            before, after = (self.draw(100, height, cursor=seat, ask=ask)[0]
+                             for ask in (None, (seat, card)))
+            top, at = before.index("acme"), after.index(card[1])
+            row = next(n for n, line in enumerate(before) if re.search(rf" {number} +{seat}", line))
+            up = row + 2 - at
+            with self.subTest(height=height, number=number, screen="\n".join(after)):
+                self.assertEqual(after[:at], before[:top] + before[top + up:row + 1] + [""])
+                self.assertTrue(up == 0 or up > 0 and after[at + 4:] == ["", "", after[-1]])
 
     def test_a_short_screen_keeps_every_reading_whole(self):
         labels = [terminal.plain(label) for _, label, _, _ in menu.usage_rows(self.cfg)]

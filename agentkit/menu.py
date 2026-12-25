@@ -2331,8 +2331,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     `p past` is on the key line while a seat the owner stopped is
     offered (`closed` on its row, `orch.ghost`), the past screen's.  `ask` is the seat `stop` is
     asking about and the card it
-    asks on (`terminal.confirm`): the card is drawn under its row, the rows below moving down,
-    and `drawn["ask"]` is the screen row of its first line.
+    asks on (`terminal.confirm`): the card is drawn under its row, the rows below moving down or
+    off the page, and `drawn["ask"]` is the screen row of its first line.
 
     `look` is whether the seats are looked at for this draw or drawn as recorded, and
     `records` the run records it is drawn from, read here when they are not handed in;
@@ -2388,7 +2388,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     said_room = max(1, widths["room"] - (2 + widths["num"] + 2))
     indent = " " * (2 + widths["num"] + 2)     # under the name
     # why Enter on the new row makes nothing, or made nothing last (`start_born`): amber, its
-    # card, budgeted with the keys as `stop`'s question is, so no row's lines push it off
+    # card, on the lines under it as `stop`'s question is, so no row's lines push it off
     warned = newrow and (born_refusal(newrow) or newrow.get("said"))
     refusal = warned if isinstance(warned, orch.RoleRefusal) else None
     if refusal is not None:
@@ -2407,11 +2407,10 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     # line starts with where the owner is (`page_mark`). Allow two digits to choose the
     # usage layout, then check the actual page count when packing the rows.
     paged_keys = key_text + ("" if owned else "   " + PAGE_KEYS)
-    # A question under a row is budgeted with the key line, so it never pushes a row off.
-    k_single = len(terminal.key_line(key_text, width)) + len(asked)
+    k_single = len(terminal.key_line(key_text, width))
     # the new row's keys turn no pages (`born_key`), so its key line has no page mark
     k_paged = k_single if newrow else len(terminal.key_line(
-        paged_keys, width, page_mark(98, 99, owned))) + len(asked)
+        paged_keys, width, page_mark(98, 99, owned)))
 
     def _flat(blocks):
         flat = []
@@ -2450,7 +2449,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     # Each page reserves the most lines any seat on it can show, up to half the screen.
     # Moving the highlight never changes which rows fit (`project_pages`).
     opens = (min(max(map(len, said.values()), default=0), max(1, height // 2))
-             if owned and not asked else 0)
+             if owned else 0)
     # a worker login that ends soon, or has, stands under the usage on every screen, grid or
     # folded, keyboard or not, while no pointer is there; a compact screen gives it a row
     from . import watch    # here, not at the top: the menu draws without the tick
@@ -2542,6 +2541,22 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         out.append("")             # one blank above the projects
     body = pages[page] if ordered else flat
     top, above = len(out), None
+    at = max((number for number, (_, name) in enumerate(body, 1) if name == asking), default=0)
+    if asked and at:
+        # The page stays as it was, what a question has no room above hidden while it asks, and
+        # its row moves up only by what the page lacks for it.  A screen too short for all of the
+        # new row's warning keeps the lines it has room for, never pushing the row off it.
+        lines, opens = _room(meters, paged, compact, 0), 0      # what a row opens is the page's
+        fits = len(asked) if ask else min(len(asked), max(0, lines - 1))
+        if refusal is not None and 0 < fits < len(asked):
+            asked = [indent + terminal.styled(line, "amber")
+                     for line in terminal.wrap(refusal.fit(said_room, fits), said_room)]
+        left = max(1, lines - len(asked[:fits]))
+        gone = max(0, at - left)
+        body = (body[gone:at] + [(line, None) for line in asked[:fits]] + body[at:gone + left])
+        at -= gone
+    else:
+        at = 0
     own_rows = [row for row, (_, name) in enumerate(body, top + 1) if name == cursor]
     seats = {info["name"]: info for info in infos}
     selected = seats.get(cursor)
@@ -2549,17 +2564,6 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     pointer = terminal.pointer()
     if pointer and not newborn and pointer.row not in own_rows:
         pointing, option = False, None    # a redraw moved the row from under the pointer
-    at = max((number for number, (_, name) in enumerate(body, 1) if name == asking), default=0)
-    if asked and at:
-        # a screen too short for all of the new row's warning keeps the lines it has room for,
-        # never pushing the row off it
-        fits = len(asked) + (0 if ask else min(0, _room(meters, paged, compact)))
-        if refusal is not None and 0 < fits < len(asked):
-            asked = [indent + terminal.styled(line, "amber")
-                     for line in terminal.wrap(refusal.fit(said_room, fits), said_room)]
-        body = body[:at] + [(line, None) for line in asked[:max(0, fits)]] + body[at:]
-    else:
-        at = 0
     # the meter the pointer, else the highlight, is on
     usage_spots = meter_spots(layout, rows, grid) if grid else {}
     on = None if terminal.away() else terminal.pointer_spot(usage_spots).what or cursor
