@@ -17,7 +17,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akscreen import seat_line, words
+from fixtures.akscreen import seat_models, words
 from fixtures.akterm import Terminal
 
 SIZE = (100, 30)
@@ -50,7 +50,7 @@ def row(screen, name):
     at = next((n for n, line in enumerate(lines)
                if re.match(rf"[› ] +\d+ +{re.escape(name)} ", line)), None)
     assert at is not None, f"no row for {name}:\n{screen}"
-    return lines[at], seat_line(lines) if lines[at].startswith("›") else lines[at + 1]
+    return lines[at], seat_models(lines) if lines[at].startswith("›") else lines[at + 1]
 
 
 def grown(line):
@@ -95,15 +95,16 @@ class SeatsTmuxLost(unittest.TestCase):
         self.assertEqual(words(row(screen, "ghost-a")[0]), "› 1 ghost-a Fable 5.1 xhigh ○ idle")
         self.assertTrue(words(row(screen, "ghost-b")[0]).startswith(
             " 2 ghost-b Fable 5.1 xhigh ! needs you"))
-        self.assertNotIn(CREW, screen)    # nobody has pointed at a row yet
+        self.assertEqual(row(screen, "ghost-a")[1], ("", ""))    # nobody has pointed at a row yet
+        top = lambda name: (f"       {name:<15}  build   Fable 5.1 xhigh",
+                            "       Fable 5.1 xhigh  review  Fable 5.1 xhigh")
         menu.keys("j")
-        screen = menu.wait(lambda screen: "›  2   ghost-b" in screen and CREW in screen)
-        ghost_b = row(screen, "ghost-b")
-        self.assertTrue(ghost_b[0].startswith("›  2   ghost-b"), screen)
-        self.assertEqual(ghost_b[1], CREW)
+        screen = menu.wait(lambda screen: "›  2   ghost-b" in screen
+                           and row(screen, "ghost-b")[1] == top("ghost-b"))
+        self.assertTrue(row(screen, "ghost-b")[0].startswith("›  2   ghost-b"), screen)
         menu.keys("k")
         menu.wait(lambda screen: "› 1 ghost-a Fable 5.1 xhigh ○ idle " in words(screen)
-                  and screen.count(CREW) == 1 and row(screen, "ghost-a")[1] == CREW)
+                  and row(screen, "ghost-a")[1] == top("ghost-a"))
         menu.keys("Escape")
         self.assertEqual(menu.exit_code(), 0)
 

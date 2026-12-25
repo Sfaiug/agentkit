@@ -20,7 +20,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akscreen import lines, seat_line, words
+from fixtures.akscreen import lines, seat_models, words
 from fixtures.akterm import SERVER, Terminal
 
 PICKS = "  ↑↓←→ move   ␣ mark   ⏎ start   esc back"
@@ -77,8 +77,9 @@ class NewSessionMeterRefresh(unittest.TestCase):
 
         term.keys("Escape")
         term.wait(lambda screen: "› 1 fix-api▏ Fable 5.1 xhigh new" in map(words, lines(screen))
-                  and seat_line(lines(screen))
-                  == "       build: Fable 5.1 high   review: Fable 5.1 high, 6 Astra high")
+                  and seat_models(lines(screen)) == (
+                      " " * 24 + "build   Fable 5.1 high",
+                      "       Fable 5.1 xhigh  review  Fable 5.1 high, 6 Astra high"))
         term.keys("Enter")
         record = home.path / ".agentkit/state/session-fix-api.json"
         term.wait(lambda _: record.exists())

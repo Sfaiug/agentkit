@@ -62,9 +62,7 @@ class UnsentMark(Sandbox):
                 under = lines[head + 1:]
                 self.assertTrue(under[0].startswith("¶ Fix the login"), under)
                 said = " ".join(under).partition("¶ ")[2]
-                self.assertIn(TEXT, said)            # whole, wrapped at words, never cut
-                # what it opened before
-                self.assertTrue(under[-1].startswith("build: opus"), under)
+                self.assertEqual(said, TEXT)            # whole, wrapped at words, never cut
         opened = block(info, pointed=True)[1]
         self.assertIn(f"{AMBER}¶ Fix", opened)
 

@@ -174,10 +174,11 @@ class OutOfUsageOnScreen(unittest.TestCase):
         [row] = [line for line in lines if "acme-api" in line]
         self.assertRegex(row, r"○ out of usage +back \d\d:\d\d")
         screen.send(b"j")      # the highlight on its row opens its lines
-        lines = screen.frame(lambda lines: any("build and review" in line for line in lines))
-        at = next(n for n, line in enumerate(lines) if "build and review" in line)
-        # its line, the crew alone
-        self.assertRegex(lines[at], r"^ +build and review: Opus \S+ \S+$")
+        lines = screen.frame(lambda lines: any("build   Opus" in line for line in lines))
+        top = next(n for n, line in enumerate(lines) if "build   Opus" in line)
+        self.assertRegex(lines[top], r"^ +acme-api +build   Opus \S+ \S+$")
+        self.assertRegex(lines[top + 1], r"^ +Opus \S+ \S+ +review  Opus \S+ \S+$")
+        at = next(n for n, line in enumerate(lines) if line.startswith("›"))
         self.assertEqual(lines[at + 1], "")     # and nothing to choose under it
         screen.leave()
 

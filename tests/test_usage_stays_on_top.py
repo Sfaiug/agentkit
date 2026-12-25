@@ -98,6 +98,14 @@ class UsageStaysOnTop(Sandbox):
                 self.assertRegex(text, rf"{re.escape(label)} \d+%", (width, height, label))
             self.assertIn("ChatGPT 69%", text)
 
+    def test_a_release_s_news_costs_the_usage_its_own_line_and_no_other(self):
+        forms = lambda news: [(text.startswith("agentkit"), "━" in text)
+                              for width in (60, 80, 120) for height in range(14, 26)
+                              for text in ["\n".join(self.draw(width, height + news)[0])]]
+        plain = forms(0)
+        with patch.object(menu, "release_notice", return_value="Opus 5.5  newer: Opus 5.6"):
+            self.assertEqual(forms(1), plain)
+
     def test_a_short_empty_screen_keeps_readings_without_reserving_page_keys(self):
         for width, height in ((30, 8), (28, 9)):
             for piped in (False, True):

@@ -2,21 +2,23 @@
 
 The owner, 9 Nov 2026: "when the user wants to see what the session said, he can just press on
 it"; 17 Nov 2026: "on the menu screen, we never show the task status but just have the 'x task'
-indicator".  Whatever a seat's word, its highlighted row opens who builds and who reviews
-(`menu.detail`): never a question, what got done, an idle seat's way back in or its tasks in
-flight, which its row counts.  Text the owner left unsent still opens first, whole.  From a pipe
-every row opens its line.  Offline.
+indicator".  Whatever a seat's word, two lines under the usage say who builds and who reviews
+(`menu.crew_lines`): never a question, what got done, an idle seat's way back in or its tasks in
+flight, which its row counts.  Text the owner left unsent opens under the rows, whole.  From a
+pipe every row opens its line.  Offline.
 """
 
 from contextlib import redirect_stdout
 import io
 import os
 from pathlib import Path
+import re
 import sys
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures.akscreen import seat_models  # noqa: E402
 from fixtures.sandbox import Sandbox  # noqa: E402
 from agentkit import config, menu, terminal, watch  # noqa: E402
 
@@ -41,41 +43,74 @@ class RowOpens(Sandbox):
                                      "state": "running", "launched_session": "acme-plan"})
                         for run, step in (("g1", "executor"), ("g2", "reviewer"))]
 
-    def screen(self, cursor=None, owned=True, width=100):
+    def screen(self, cursor=None, owned=True, width=100, pointing=True):
         drawn = {} if owned else None
         keys = terminal.keys(menu.KEYS, enter="open") if owned else menu.KEYS
         with patch.object(terminal, "width", return_value=width), \
                 patch.object(terminal, "height", return_value=30), \
                 redirect_stdout(io.StringIO()) as out:
             menu.draw(self.cfg, self.seats, keys, 0, cursor, drawn, look=False,
-                      records=self.records)
-        return terminal.ANSI.sub("", out.getvalue().replace("\033[K", "")).split("\n")
+                      records=self.records, pointing=pointing)
+        return [line.rstrip() for line in
+                terminal.ANSI.sub("", out.getvalue().replace("\033[K", "")).split("\n")]
 
     def opened(self, lines):
         """The lines between the last seat and the keys, indented to the name column."""
-        rows = [next(n for n, line in enumerate(lines) if f" {name} " in line) for name in SAID]
+        rows = [next(n for n, line in enumerate(lines) if re.match(rf"[› ] +\d+ +{name} ", line))
+                for name in SAID]
         self.assertEqual(rows, list(range(rows[0], rows[0] + len(SAID))))
         keys = next(n for n, line in enumerate(lines) if "esc leave" in line)
         return [line[7:] for line in lines[rows[-1] + 1:keys] if line]
 
+    def models(self, name):
+        return (f"       {name:<14}  build   6 Astra xhigh",
+                "       Opus 5.5 xhigh  review  Fable 5.1 xhigh")
+
     def test_a_seat_that_needs_you_opens_its_models_never_its_tasks_or_its_question(self):
         lines = self.screen("acme-plan")
-        self.assertEqual(self.opened(lines), [CREW])
-        self.assertEqual(sum(CREW in line for line in lines), 1)
+        self.assertEqual((seat_models(lines), self.opened(lines)), (self.models("acme-plan"), []))
         self.assertNotIn("Which schema", "\n".join(lines))
 
     def test_a_done_seat_and_an_idle_one_open_their_models_alone(self):
         for name in ("acme-docs", "acme-fix"):
             with self.subTest(name=name):
                 lines = self.screen(name)
-                self.assertEqual(self.opened(lines), [CREW])
+                self.assertEqual((seat_models(lines), self.opened(lines)), (self.models(name), []))
                 self.assertNotIn(SAID[name][1][:12], "\n".join(lines))
 
     def test_text_the_owner_left_unsent_opens_first_whole_then_the_same_line(self):
         watch.seat_write("acme-plan", unsent=UNSENT)
-        under = self.opened(self.screen("acme-plan"))
-        self.assertEqual(" ".join(under[:-1]), f"¶ {UNSENT}")
-        self.assertEqual(under[-1], CREW)
+        lines = self.screen("acme-plan")
+        self.assertEqual(" ".join(self.opened(lines)), f"¶ {UNSENT}")
+        self.assertEqual(seat_models(lines), self.models("acme-plan"))
+
+    def test_its_models_stand_in_the_same_two_lines_under_the_usage(self):
+        self.metered()
+        says = {"opus": "Opus 5.5 xhigh", "astra": "6 Astra xhigh", "fable": "Fable 5.1 xhigh",
+                "spark": "Spark 1.3 Contributor xhigh"}
+        crews = {"acme-same": ("opus", ["astra"], ["astra"]), "acme-solo": ("astra", [], ["opus"]),
+                 "acme-wide": ("astra", [*says], ["fable"])}
+        for name, (main, builds, reviews) in crews.items():
+            config.save_session(self.cfg, name, main, builds, {"reviewers": reviews})
+            watch.seat_write(name, word="idle", reason="")
+        self.seats = [{"name": name, "created": 9000} for name in crews]
+        for width in range(40, 131):
+            rest = self.screen("acme-same", width=width, pointing=False)
+            top = rest.index("not assigned yet") - 3
+            self.assertEqual(rest[top:top + 3], ["", "", ""], width)
+            for name, (main, builds, reviews) in crews.items():
+                with self.subTest(width=width, name=name):
+                    lines = self.screen(name, width=width)
+                    self.assertEqual(lines[top:top + 2], [
+                        f"       {who:<14}  {role}  {terminal.cut(models, min(width, 120) - 31)}"
+                        if models else f"       {who}" for who, role, models in (
+                            (name, "build ", ", ".join(map(says.get, builds))),
+                            (says[main], "review", ", ".join(map(says.get, reviews))))])
+                    # but for them, the lit row and the header's clock, all is as it was at rest
+                    row = next(n for n, line in enumerate(lines)
+                               if re.match(rf"› +\d+ +{name} ", line))
+                    self.assertLessEqual({n for n, both in enumerate(zip(lines, rest, strict=True))
+                                          if both[0][1:] != both[1][1:]}, {0, top, top + 1, row})
 
     def test_squares_the_owner_left_unsent_are_drawn_as_typed_beside_tasks_in_flight(self):
         # beside the row's count, or under a row too narrow for it

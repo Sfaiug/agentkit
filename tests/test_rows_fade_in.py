@@ -28,8 +28,9 @@ class FadeIn(Sandbox):
         self.stack.enter_context(patch.dict(os.environ, {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}))
         self.stack.enter_context(patch.object(terminal, "colour_depth", return_value=24))
         self.stack.enter_context(patch.object(terminal, "_POINTER", None))
+        self.unsent = ""
         self.stack.enter_context(patch.object(menu, "seat_row_state", side_effect=lambda cfg, s, **_kw:
-                                              {"word": "working", "reason": "", "since": None}))
+                                              {"word": "working", "reason": "", "since": None, "unsent": self.unsent}))
         self.seats = [{"name": name, "repo": "", "path": "", "created": 9000} for name in NAMES]
         for name in NAMES:
             config.save_session(self.cfg, name, "opus", ["astra"])
@@ -48,14 +49,14 @@ class FadeIn(Sandbox):
     def test_the_line_above_the_keys_fades_in_as_the_highlight_moves(self):
         # the clock stands still: a draw slower than the fade, as a garbage collection under
         # load makes one, would see it over before it starts
+        self.unsent = "Deploy after review"
         self.stack.enter_context(patch.object(motion.time, "monotonic", return_value=10.0))
         self.draw("acme-01")
         self.assertFalse([cell for cell in self.clock.cells if cell[1] == 1])   # drawn as it is
         lines, _ = self.draw("acme-02")
         row = len(lines) - 3
-        builds = f"build and review: {config.model_at(self.cfg, None, 'astra', 'executor')}"
-        self.assertIn(builds, lines[row - 1])
-        # the line it opens, and no other, comes up out of the background
+        self.assertEqual(lines[row - 1].strip(), f"¶ {self.unsent}")
+        # the unsent line it opens, and no other (not the top model lines), comes up
         self.assertEqual([cell for cell in self.clock.cells if cell[1] == 1], [(row, 1)])
         animation, until = self.clock.cells[row, 1]
         began = until - motion.FADE
@@ -117,6 +118,7 @@ class FadeIn(Sandbox):
                             self.assertNotIn(colours[0], (back, full))
 
     def test_a_highlight_move_during_a_page_fade_gets_its_full_reveal(self):
+        self.unsent = "Deploy after review"
         with patch.object(motion.time, "monotonic", return_value=10.0) as now:
             _, drawn = self.draw("acme-01", height=14)
             cursor = drawn["turns"][1]
@@ -129,8 +131,7 @@ class FadeIn(Sandbox):
             cursor = drawn["order"][drawn["order"].index(cursor) + 1]
             now.return_value = 11.1
             lines, _ = self.draw(cursor, page=1, height=14)
-            builds = f"build and review: {config.model_at(self.cfg, None, 'astra', 'executor')}"
-            row = next(n for n, line in enumerate(lines, 1) if builds in line)
+            row = next(n for n, line in enumerate(lines, 1) if f"¶ {self.unsent}" in line)
             animation, until = self.clock.cells[row, 1]
             self.assertAlmostEqual(until, 11.25)
             self.assertEqual(animation(11.1), terminal.fade(animation(until), 1))
@@ -158,7 +159,8 @@ class FadeIn(Sandbox):
                         "word": word, "reason": "Status changed.", "since": None}):
                     lines, _ = self.draw(cursor, page=1, height=14)
                 self.assertEqual(self.clock.seen[("page",)][1], 11.0)
-                row = next(n for n, line in enumerate(lines, 1) if f" {cursor} " in line)
+                row = next(n for n, line in enumerate(lines, 1)
+                           if line.startswith("›") and f" {cursor} " in line)
                 animation, until = self.clock.cells[row, 1]
                 self.assertAlmostEqual(until, 12.1)
                 self.assertIn("48;2;", animation(11.1))

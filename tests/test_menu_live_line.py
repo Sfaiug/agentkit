@@ -12,11 +12,13 @@ import os
 import unittest
 from unittest.mock import patch
 
+from fixtures.akscreen import seat_models
 from fixtures.sandbox import Sandbox
 from agentkit import config, menu, record, statusbar, terminal
 
 NOW = 1_800_000_000
-CREW = "build and review: Opus 5.5 xhigh"   # each seat's
+CREW = lambda name, who="Opus 5.5 xhigh": (f"       {name:<15}  build   {who}",
+                                           f"       Fable 5.1 xhigh  review  {who}")
 
 
 def screen(text):
@@ -62,12 +64,11 @@ class MenuLiveLine(Sandbox):
 
     def test_a_the_highlighted_seat_opens_its_line_and_no_other_row_grows(self):
         lines, _ = self.draw("fix-api")
-        indent = " " * (2 + 2 + 3)                     # under the name
-        self.assertEqual(lines[-3], indent + CREW)
-        self.assertEqual(sum(CREW in line for line in lines), 1)   # web is not highlighted
+        self.assertEqual(seat_models(lines), CREW("fix-api"))
+        self.assertEqual(sum("build" in line for line in lines), 1)   # web is not highlighted
         lines, _ = self.draw("web")
-        self.assertEqual(lines[-3], indent + CREW)
-        self.assertEqual(sum(CREW in line for line in lines), 1)
+        self.assertEqual(seat_models(lines), CREW("web"))
+        self.assertEqual(sum("build" in line for line in lines), 1)
         # no screen names a task
         self.assertNotIn("gh2", "\n".join(lines))
         self.assertNotIn("lg1", "\n".join(lines))
@@ -95,7 +96,7 @@ class MenuLiveLine(Sandbox):
                 patch.object(menu, "switches", return_value=[]):
             lines, _ = self.draw(config.CODE / "acme")
         self.assertTrue(any(line.startswith("›") and "acme" in line for line in lines), lines)
-        self.assertFalse(any(CREW in line for line in lines), lines)
+        self.assertEqual(seat_models(lines), ("", ""), lines)
 
     def test_e_a_model_is_drawn_on_one_line_as_text(self):
         # it may be named anything, a control character or an escape among it, and so may the
@@ -110,8 +111,7 @@ class MenuLiveLine(Sandbox):
             menu.draw(self.cfg, self.seats, cursor="fix-api", drawn={})
         self.assertNotIn("\x1b[2J", out.getvalue())
         lines = screen(out.getvalue())
-        self.assertEqual(lines[-3].strip(),
-                         "build and review: opus Fast xhigh")
+        self.assertEqual(seat_models(lines), CREW("fix-api", "opus Fast xhigh"))
 
 
 if __name__ == "__main__":

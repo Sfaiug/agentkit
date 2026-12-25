@@ -105,7 +105,7 @@ class UnsentTextWhole(Sandbox):
         self.assertNotIn(TEXT, screen)
         # its lines above the keys are half the screen at most, the last ending in `…`,
         # and the rows after it stay on the page
-        self.assertIn("the legacy fields the importer needs.… ←", screen)
+        self.assertIn("the legacy fields the… ←", screen)
         self.assertIn("2 acme-web opus ! needs you", screen)
         self.assertTrue(screen.endswith("← 1 / 3 → n new c config esc leave"), screen)
 
