@@ -82,7 +82,7 @@ elif mode == "memory":
                             ("credentials", Path.home() / ".git-credential-cache")):
         try:
             with tempfile.TemporaryFile(dir=directory) as scratch:
-                scratch.write(b"disk scratch")
+                scratch.write(b"scratch")
                 seen[name] = "writable"
                 seen[name + "_disk"] = os.fstat(scratch.fileno()).st_dev == out.stat().st_dev
         except OSError:
@@ -244,12 +244,12 @@ class TurnWritesStayHome(unittest.TestCase):
         self.assertEqual(seen, {"login": "refreshed login", "session": "saved conversation"})
         self.assertEqual(target.read_text(), "refreshed login")
 
-    def test_shared_memory_uses_disk(self):
+    def test_shared_memory_is_memory(self):
         (self.home / ".git-credential-cache").mkdir()
         seen, _, out = self.turn(self.wt, "memory")
         self.assertEqual(seen["credentials"], "refused")
         self.assertEqual(seen["shm"], "writable")
-        self.assertTrue(seen["shm_disk"])
+        self.assertFalse(seen["shm_disk"])
         self.assertFalse(any(path.name.startswith("tmp") for path in out.rglob("*")))
 
     def test_muse_refusal_records_only_its_accounts_quota_outside_the_box(self):

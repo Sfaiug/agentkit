@@ -2041,6 +2041,12 @@ def _oom_kill_count(cgroup):
     return memory_events(cgroup_path(cgroup)).get("oom_kill", 0) if cgroup else 0
 
 
+def memory_capped():
+    """Whether this process's own cgroup, whose kills `_oom_kill_count` reads, has a memory cap."""
+    group = process_cgroup()
+    return bool(group) and _read_number(cgroup_path(group) / "memory.max") is not None
+
+
 def _scope_readings(scope_dir):
     """(live processes, resident bytes) from a scope's cgroup files, or None.
 
