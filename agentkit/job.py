@@ -753,6 +753,7 @@ def deliver_job_handbacks(log):
             try:    # one typed stays as typed, whatever its seat waits on since
                 fresh = watch.started_fresh(config.resolve_session(seat), job_dir.name)
                 line = (typed or {}).get("line") or line
+                line = line.removesuffix(watch.REFUSED_TOO)
                 line = seat_line(job_dir, line.removesuffix(fresh) + fresh)
             except (OSError, config.Error) as exc:
                 if not _direct(typed):      # one queued is looked for all the same

@@ -9,6 +9,7 @@ from unittest.mock import patch
 from fixtures.sandbox import REPO
 from fixtures.seats import SEAT, Seats
 from test_codex_main_result import MainResult, frame, unframe
+from test_seat_error_record import failed
 from agentkit import config, handback, job as jobs, looker, notify, orch, record, watch
 from agentkit.harness import codex
 
@@ -21,6 +22,7 @@ class SideChat(MainResult):
         super().setUp()
         self.queued, self.turns, self.pane = [], [], (REPO / "tests/fixtures/codex-draft-pane.txt").read_text()
         self.status, self.lost, self.starts, self.after_read = "idle", False, True, QUIET
+        self.goal = "usageLimited"
         self.seats, self.paths = [{"name": "acme", "created": 9000}], {"main": self.path}
         codex.time.time = watch.time.time
         os.utime(self.receipt, (9000, 9000))
@@ -54,7 +56,7 @@ class SideChat(MainResult):
         if method == "thread/turns/list":
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
-            return {"goal": {"status": "usageLimited"}}
+            return {"goal": {"status": self.goal}}
         if method == "thread/queue/add":
             self.queued.append(params["threadId"])
             self.turns.append({"id": str(len(self.turns)), "startedAt": 10000, "items": [{
@@ -163,6 +165,40 @@ class SideChat(MainResult):
                         send()
             self.assertEqual((told(), len(self.queued)), (True, 1))
             self.queued.clear()
+
+    def test_a_line_after_a_refused_turn_asks_for_that_turn_too(self):
+        said = lambda: self.turns[-1]["items"][0]["content"][0]["text"]
+        for kind, on, self.goal, tail in (("cyber_policy", True, "blocked", watch.REFUSED_TOO),
+                                          ("cyber_policy", True, "paused", ""),     # by its owner
+                                          ("cyber_policy", False, "blocked", ""),
+                                          ("cyber_policy", "yes", "blocked", ""),
+                                          ("server_overloaded", True, "blocked", "")):
+            with self.path.open("a") as out:
+                out.writelines(json.dumps(entry) + "\n" for entry in failed("codex", kind, None, "Declined."))
+            self.starts = False     # looked for by the line it was, once sent
+            with patch.object(config, "load", return_value=self.cfg | {"continue_safety_pause": on}):
+                send, _mark, told = self.owed()
+                for self.starts in (False, True):
+                    send()
+            self.assertEqual((told(), said(), self.queued), (True, "continue the API" + tail, ["main"]))
+            self.queued.clear()
+
+    def test_a_decision_typed_with_that_sentence_is_known_by_its_mark(self):
+        url, keyed = "https://github.com/other/api/pull/3", []
+        directory = self.ended("20260101-0900-api", "acme", pr=url, foreign=True)
+        config.update_session("acme", codex_queues=None)     # its lines go in as keys
+        with self.path.open("a") as out:
+            out.writelines(json.dumps(entry) + "\n" for entry in failed("codex", "cyber_policy", None, "Declined."))
+        typing = lambda _seat, text, *_a, typed, **_kw: (typed(), keyed.append(text))[1]
+        with patch.object(config, "load", return_value=self.cfg | {"continue_safety_pause": True}), \
+             patch.multiple(watch, type_checked=typing, takes_line=lambda *_a, **_k: True,
+                            _past_text=lambda *_a: None, pane_unread=lambda *_a: False,
+                            composer_holds=lambda *_a, **_k: "empty",    # drawn late: no Enter yet
+                            _unprompted=lambda *_a: watch.time.time()):
+            for _ in range(2):
+                self.assertFalse(watch.say(False, QUIET, "PR #3: changes", url, "acme"))
+        self.assertEqual([line.endswith(watch.REFUSED_TOO) for line in keyed], [True])
+        self.assertEqual(record.read_state(directory)["decision_typed"]["line"], keyed[0])
 
     def test_unsent_takes_back_the_mark_that_replaced_an_earlier_launch_s(self):
         send, mark, told = self.wait_end(typed={"line": watch.wake_line(WAIT["over"]), "seat": 9000, "pid": 41})
