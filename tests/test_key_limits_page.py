@@ -133,7 +133,7 @@ class LimitsPage(unittest.TestCase):
                 self.assertEqual(shown[at:at + 9], [
                     f"› {NAMES[0]}", "    ◂ 4 ▸ default 3", f"  {NAMES[1]}",
                     "    1000 default 300", f"  {NAMES[2]}", "    off default 50",
-                    "  Extra rounds with one or two findings", "  left", drawn])
+                    "  Extra rounds with two or fewer", "  findings left", drawn])
 
     def test_moving_to_1000_lines_per_executor_task_saves_it(self):
         term = self.c({"executor_lines": 900, "max_runs": 7, "custom_flag": True})

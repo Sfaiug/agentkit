@@ -129,6 +129,8 @@ CATALOG_NOW = 0.05             # seconds catalog_now waits on one before the one
 # forward, extra rounds with exactly one left merge 56% of runs at 31.3 M tokens per merged
 # change, with one or two 63% at 30.1 M; on the 2,639 runs of the reviewer before (30 Oct-17
 # Nov), 89.7% at 17.1 M against 92.5% at 16.6 M.  Three left gains too little to tell.
+# 25 Dec 2026: none left counts too, a change its review passed and its checks then failed: until
+# then such a run ended with its extra rounds unspent, 35 of them in a week.
 # Owner, 20 Nov 2026: yes to ending a run its review left many blocking findings
 # (`transitions.rescope`), "the user can choose how many findings should force a rescope".  On
 # those 339 runs, after a review that left six or more, 0 of 69 next rounds merged and 5 got
@@ -149,7 +151,7 @@ POLICY = {
     "orchestrator_lines": (50, 0, "the most added lines an orchestrator builds",
                            "Off: orchestrators build nothing themselves."),
     "extra_rounds": (2, 0, "the further review rounds a change has while its last review left "
-                     "one or two blocking findings",
+                     "two or fewer blocking findings",
                      "Off: a change has no further round, however few findings are left."),
     "rescope_findings": (6, 0, "the blocking findings in one review that send a change back to "
                          "be split or re-scoped", "Off: no stop for rescoping."),

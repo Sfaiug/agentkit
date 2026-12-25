@@ -4051,7 +4051,7 @@ LIMIT_NAMES = {"review_rounds": ("Review rounds", "review", "rounds", range(0, 6
                                   (*range(0, 1001, 100), "no limit")),
                "orchestrator_lines": ("Max lines per orchestrator task", "orchestrator", "lines",
                                       (*range(0, 201, 25), "no limit")),
-               "extra_rounds": ("Extra rounds with one or two findings left", "extra", "rounds",
+               "extra_rounds": ("Extra rounds with two or fewer findings left", "extra", "rounds",
                                 None),
                "rescope_findings": ("Rescoping threshold", None, None, None)}
 # What a subscription offers on its row of `Subscriptions`, each where it applies

@@ -1,7 +1,7 @@
 """On `config · limits`, ← and → move the limit the pointer is on one step down or up, saved to
 config.toml at once: `Review rounds` 0 to 5, `Max lines per executor task` 0 to 1000 in hundreds
 then `no limit`, `Max lines per orchestrator task` 0 to 200 in 25s then `no limit`,
-`Extra rounds with one or two findings left` by one from 0 with no top, past the most digits
+`Extra rounds with two or fewer findings left` by one from 0 with no top, past the most digits
 Python writes in decimal too.  A value between steps, as written by hand, moves to the next step
 in the arrow's direction, and neither arrow moves past an end.  The pointed row shows its value
 as `◂ value ▸`, a side's arrow left out at that end, a click on one moving it as its key does,
@@ -32,7 +32,7 @@ LIMITS = {"Review rounds": ("review_rounds", list(range(6)), 3),
           "Max lines per executor task": ("executor_lines", [*range(0, 1001, 100), "no limit"], 300),
           "Max lines per orchestrator task": ("orchestrator_lines", [*range(0, 201, 25), "no limit"],
                                               50),
-          "Extra rounds with one or two findings left": ("extra_rounds", [0, 1, 2, 3, 4, ...], 2)}
+          "Extra rounds with two or fewer findings left": ("extra_rounds", [0, 1, 2, 3, 4, ...], 2)}
 NAMES = list(LIMITS)
 WIDE = max(map(len, NAMES))
 KEY_LINE = "  ↑↓ limit   ←→ value   esc back"
@@ -179,7 +179,7 @@ class ArrowSteps(unittest.TestCase):
         term = self.limits(size=(40, 40))
         # each label's lines, one too wide for the line wrapped at its words
         for label, value in (([NAMES[1]], "◂ 300 ▸"), ([NAMES[2]], "◂ 50 ▸"),
-                             (["Extra rounds with one or two findings", "left"], "◂ 2 ▸")):
+                             (["Extra rounds with two or fewer", "findings left"], "◂ 2 ▸")):
             with self.subTest(name=label[0]):
                 term.keys("j")
 

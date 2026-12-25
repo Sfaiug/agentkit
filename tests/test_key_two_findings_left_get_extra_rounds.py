@@ -3,7 +3,8 @@
 At the end of its `review_rounds` (three), a task's run whose last review left two blocking
 findings goes on to a fixer round and a review as the rounds before did, and so does each extra
 round that ends the same way, `extra_rounds` (two) of them at most, as with one left
-(tests/test_key_one_finding_left_gets_extra_rounds.py).  With three left the run ends FAIL after
+(tests/test_key_one_finding_left_gets_extra_rounds.py) and with none: a change its third review
+passed while the task's check failed.  With three left the run ends FAIL after
 three, as it always did.  The owner, 20 Nov 2026: yes to two or fewer.  Black-box: the program
 `AK_BIN` names runs from outside through tests/fixtures/akbin.py, on a project from gitrig.py
 with the GitHub of fakegh.py, a config from akconfig.py, a task from taskfile.py and scripted
@@ -44,6 +45,23 @@ class TwoLeftAfterThree(unittest.TestCase):
         self.assertEqual((self.state["state"], self.state["merged"]), ("pass", True))
         self.assertEqual([turn["role"] for turn in self.fakes["claude"].runs()],
                          ["executor", "fixer", "fixer", "fixer"])
+
+
+class NoneLeftAfterThree(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        other = {"final": "Found one.", "hand_in": [finding("other.txt"), ["done"]]}
+        dispute = {"final": "Disputed.", "hand_in": [
+            ["dispute", "other.txt:1", "not a defect", "--run", "true"], ["done"]]}
+        # the fix of the finding takes away the file the task's check asks for
+        breaks = {**FIX, "sh": "printf 'ready\\n' > other.txt; rm retry.txt", "write": {}}
+        run(cls, [WORK, dispute, breaks, "pass", FIX], [other, other, "pass", "pass"])
+
+    def test_a_fourth_round_mends_the_check_and_the_change_merges(self):
+        self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
+        self.assertEqual(rounds(self.state), [(1, "FAIL", 1), (2, "FAIL", 1), (3, "FAIL", 0),
+                                              (4, "PASS", 0)])
+        self.assertEqual((self.state["state"], self.state["merged"]), ("pass", True))
 
 
 class ThreeLeftAfterThree(unittest.TestCase):

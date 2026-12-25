@@ -1,7 +1,7 @@
 """A seat's own pull request whose third review left one blocking finding goes on, `extra_rounds` more.
 
 At the end of its `review_rounds` (three), the review of a seat's own pull request whose last
-round left one or two blocking findings hands them to the writer's model as the rounds before
+round left two or fewer blocking findings hands them to the writer's model as the rounds before
 did, and reviews what it pushes a fourth time; a PASS there lands the PR.  Each extra round
 ending the same way earns the next, `extra_rounds` (two) of them at most.  With three findings
 left after three, the run ends FAIL, as it always did.  Black-box: the program `AK_BIN` names runs from
