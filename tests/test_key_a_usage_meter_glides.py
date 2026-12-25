@@ -71,12 +71,15 @@ class MeterGlides(MovingMeters, unittest.TestCase):
         self.drawn(term, "30% left")
         self.at(home, 1002 + GLIDE / 2)
         _, half = self.between(term, 30, 80)
-        term.keys("Up")
-        term.wait(lambda _: "48;" in self.line(term, colours=True), bound=10)     # lit
+        term.keys("Up", "Right")
+        term.wait(lambda screen: any(row.strip() == "Claude II" for row in screen.splitlines())
+                  and "48;" in (line := self.line(term, colours=True))[line.index("Claude II"):],
+                  bound=10)                 # Claude II, lit
         self.assertEqual(OWN.search(self.line(term))[2], str(half))
         lit = self.line(term)               # Claude II, the last cell, lit over its whole width
-        term.keys("Up")                     # onto Claude I: Claude II fades from that width
-        term.wait(lambda _: (line := self.line(term, colours=True)).find("48;")
+        term.keys("Left")                   # onto Claude I: Claude II fades from that width
+        term.wait(lambda screen: any(row.strip() == "Claude I" for row in screen.splitlines())
+                  and (line := self.line(term, colours=True)).find("48;")
                   < line.find("Claude I "), bound=10)
         self.assertEqual(self.line(term), lit)
         self.at(home, 1002 + GLIDE + 0.05)

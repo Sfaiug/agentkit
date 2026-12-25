@@ -64,12 +64,12 @@ carries the colour (`terminal.state_text`, `terminal.state_colour`).
 
 ## Keys
 
-Every screen reads single keys, no Enter.
+Screens read single keys, no Enter.
 
-- **Arrows, Space and Enter:** arrows move the highlight, on selection: a row whole, a cell
-  over its width, its row bold (`terminal.highlight`, `terminal.selected`). Space marks; Enter
-  opens (`terminal.keys`), `c`'s pages (`Your runs` too) from its rows; either presses main's
-  options. A card asking has the highlight.
+- **Arrows, Space and Enter:** arrows move the highlight as they point (`terminal.moved`), on
+  selection: a row whole, a cell over its width, its row bold (`terminal.highlight`,
+  `terminal.selected`). Space marks; Enter opens (`terminal.keys`), `c`'s pages from its rows;
+  either presses main's options. A card asking has the highlight.
 - **Esc:** goes back; on main, leaves.
 - **A screen's own keys:** its key line names them after the shared ones.
 - **Digits:** open that seat.

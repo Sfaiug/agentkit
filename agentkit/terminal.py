@@ -1695,6 +1695,20 @@ def step(key):
             or {"k": -1, "j": 1}.get(key.char, 0))
 
 
+def moved(here, rows, drawn, down=0, along=0):
+    """The one of `rows` an arrow takes the highlight to from `here`: `down` that many lines or
+    `along` its own, stopping at the ends.  Each row is a line but those that are cells of one
+    line `drawn`, as `under` reads them -- meters, buttons -- which ↑/↓ leave for the line above
+    or below, in their own column or its last."""
+    line_of = {cell[3]: line for line, (_, cells, *_) in enumerate(drawn) for cell in cells
+               if cell[3:]}
+    lines = [list(line) for _, line in groupby(rows, lambda row: line_of.get(row, row))]
+    at = next((at for at, line in enumerate(lines) if here in line), len(lines))
+    column = lines[at].index(here) + along if at < len(lines) else 0
+    line = lines[min(max(at + down, 0), len(lines) - 1)]
+    return line[min(max(column, 0), len(line) - 1)]
+
+
 def highlight(line, mark=True, band=True):
     """The keys' row: `›` in the accent colour in its first column, its text bright, and with
     `band`, as a row Enter or a click acts on as a whole (a seat), on the theme's selection

@@ -65,7 +65,7 @@ class Sessions(unittest.TestCase):
 
     def asked(self, *before):
         """`a`'s page with its list, which starts folded, opened and the highlight on All."""
-        self.term.keys(*before, "a", "Down", "Down", "Down", "Space", "Down")
+        self.term.keys(*before, "a", "Down", "Space", "Down")
         return lines(self.term.wait("› ■ All"))
 
     def leave(self, shown):     # Esc out of Apply as `shown` stands: a list left open folds first
@@ -159,7 +159,7 @@ class ApplyToAllListsItsSessions(Sessions):
         self.assertIn("  ■ Fable 5.1 xhigh (2)  Only Fable 5.1", self.asked("Right", "Right"))
         for name in self.seats:
             self.assertEqual(self.home.tmux("kill-session", "-t", f"={name}").code, 0)
-        self.term.keys("Down", "Down", "Down")
+        self.term.keys("Down", "Down")
         self.assertEqual(key_line(self.term.wait("  › ■ acme-api")), PAGE_KEYS.replace("2", "1"))
         self.assertNotIn("acme-web", self.term.screen())
 
@@ -169,7 +169,7 @@ class ApplyToAllListsItsSessions(Sessions):
         before = self.records()
         self.term.keys("a")
         self.term.wait("Enlarge the terminal")
-        self.term.keys("Enter", *["Down"] * 3, "Space", *["Down"] * 4)
+        self.term.keys("Enter", "Down", "Space", *["Down"] * 3)
         self.term.wait("› ■ acme-component-0")
         self.assertEqual(self.records(), before)
         self.term.resize(100, 30)
@@ -202,7 +202,7 @@ class ApplyToAllListsItsSessions(Sessions):
         self.assertIn("  ■ Unreadable xhigh (1)  Only Unreadable", shown)
         self.assertIn("    builds: Fable 5.1 xhigh · reviews: Fable 5.1 xhigh", shown)
         self.assertIn("  ■ Unreadable record (1)  Only Unreadable record", shown)
-        self.term.keys("Down", "Down", "Left", "Space")
+        self.term.keys("Down", "Space")
         self.assertIn("    ■ acme-web", lines(self.term.wait("□ acme-api")))
         self.term.keys("Right", "Space")
         self.assertIn("    ■ acme-api", lines(self.term.wait("□ acme-web")))
