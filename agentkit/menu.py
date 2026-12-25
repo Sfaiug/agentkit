@@ -2173,7 +2173,7 @@ def v5o_column_widths(infos, term_width):
     # goes under it: never some rows one way and some the other (the owner, 29 Oct 2026).
     least = max([10] + [terminal.cells(_last_text(info, None, narrow=True)) for info in infos])
     free, under = room - fixed, term_width < 60 or room - fixed < least
-    return {"room": room, "narrow": term_width < 60, "num": num_w, "at": at, "name": name_w,
+    return {"room": room, "narrow": term_width < 60, "num": num_w, "names": at, "name": name_w,
             "orch": orch_w, "count": count_w, "worker": orch_w, "under": under,
             "sent": max(10, free), "free": free}
 
@@ -2192,7 +2192,7 @@ def beside(info, line, widths, room, folded):
     -- its count, its state, its model -- its name cut last.  At rest no row makes room for them."""
     if terminal.cells(line) <= room:
         return line
-    name = min(widths["name"], room - widths["at"])
+    name = min(widths["name"], room - widths["names"])
     for gone in {}, {"count": 0}, {"count": 0, "orch": 0, "name": name}:
         head = "  " if folded else _head(info, {**widths, **gone})
         if terminal.cells(head.rstrip()) <= room:
@@ -2223,7 +2223,7 @@ def _head(info, widths):
     head = number + gutter + "  ".join(rest)
     if terminal.cells(head) <= widths["room"]:
         return head
-    left = widths["room"] - widths["at"]
+    left = widths["room"] - widths["names"]
     return number + (gutter + terminal.cut(" ".join(rest), left) if left > 0 else "")
 
 
@@ -2244,7 +2244,7 @@ def v5o_seat_blocks(infos, term_width, widths=None, most=None, details=None):
     room, narrow = widths["room"], widths["narrow"]
     if not infos:
         return []
-    indent = " " * widths["at"]       # under the name
+    indent = " " * widths["names"]       # under the name
     blocks = []
     for info in infos:
         head = _head(info, widths)
@@ -2370,8 +2370,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     # sentence column starts at the same column under every project.
     widths = v5o_column_widths([seat for project in ordered
                                 for seat in project["seats"]], width)
-    said_room = max(1, widths["room"] - widths["at"])
-    indent = " " * widths["at"]     # under the name
+    said_room = max(1, widths["room"] - widths["names"])
+    indent = " " * widths["names"]     # under the name
     # why Enter on the new row makes nothing, or made nothing last (`start_born`): amber, its
     # card, budgeted with the keys as `stop`'s question is, so no row's lines push it off
     warned = newrow and (born_refusal(newrow) or newrow.get("said"))
