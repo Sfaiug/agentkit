@@ -4731,8 +4731,7 @@ def cmd_project(argv):
         if config.update_session(name, repo=str(repo), filed=True) is None:
             raise config.Error(f"no orchestrator session {name!r}")
     print(f"filed {name} under {repo.name}")
-    sample = []
-    flight = in_flight(name, repo, stands, sample)
+    flight = in_flight(name, repo, stands)
     print(f"in flight on {repo.name}, plan around it:" if flight
           else f"nothing else in flight on {repo.name}")
     room = terminal.layout_width() - 4
@@ -4755,23 +4754,10 @@ def cmd_project(argv):
                 f"of by time, and a round runs none of the change's tests: {runner}",
                 terminal.layout_width()):
             print(part.replace("~", " "))
-    if sample:
-        overall, words, points = history.size_medians(sample)
-        for part in terminal.wrap(
-                f"review rounds on {repo.name}: a median {overall:g} over the "
-                f"last {len(sample)} finished task{'s' * (len(sample) > 1)}, grouped by the "
-                "project path each run recorded",
-                terminal.layout_width()):
-            print(part)
-        for size, value in ((f"{history.SUMMARY_WORDS} words", words),
-                            (f"{history.SUMMARY_POINTS} numbered points", points)):
-            result = f"median {value:g}" if value is not None else "-"
-            for part in terminal.wrap(f"over {size}: {result}", room + 2):
-                print(f"  {part}")
     return 0
 
 
-def in_flight(name, repo, stands=None, sample=None):
+def in_flight(name, repo, stands=None):
     """What the other seats have in flight on that checkout, so two sessions never build the
     same thing unaware: [(seat, open plan lines, changed files)] by name.
 
@@ -4782,9 +4768,6 @@ def in_flight(name, repo, stands=None, sample=None):
     seat with neither is left out.  A going run launched from no seat counts as `run <id>`.
     Every repo is filed against one look at ~/code (`stands`, as `checkout_of` takes it),
     however many seats and runs there are.
-    A list as `sample` takes, from the same pass over the runs, (rounds, task_words,
-    task_points) for the newest `history.SUMMARY_TASKS` ended tasks whose launch saved
-    `repo` as their `project`: failures in, stopped runs out, as `history.size_summary` counts.
     """
     from . import menu, watch  # here, not at the top: menu imports this module
     stands = listed() if stands is None else stands
@@ -4794,24 +4777,10 @@ def in_flight(name, repo, stands=None, sample=None):
     filed = {seat for seat, record in config.session_records().items()
              if checkout_of(record.get("repo"), stands) == target}
     seats = {seat: ([], set()) for seat in filed if seat != name}
-    rows, ended = [], []
-    # the sandbox as named and as resolved now: a launch saves either
-    suite = tuple(os.path.join(tmp, "smoke-") for tmp in (config.TMP, os.path.realpath(config.TMP)))
+    rows = []
     for directory in run_record.run_dirs():
         state = run_record.read_state(directory) or {}
         if not transitions.going(state):
-            rounds = state.get("round_summaries")
-            # saved values alone, never what a path the record names is now: the project its
-            # launch settled, so a worktree since reused for another project keeps its runs
-            # where they ran, and a suite's stamp or sandbox (`menu.smoke_run`) as saved
-            if (state.get("project") == str(repo) and not state.get("notify_sink")
-                    and not any(str(state.get(key)).startswith(suite) for key in ("task", "repo"))
-                    and isinstance(rounds, list)
-                    and state.get("state") in run_record.ENDED and state["state"] != "stopped"
-                    and run_record.finite_number(state.get("finished_at"))
-                    and transitions.run_kind(state) == "task"):
-                ended.append((state["finished_at"], len(rounds),
-                              state.get("task_words"), state.get("task_points")))
             continue
         seat = transitions.launched_session(state)
         if (seat != name and not menu.smoke_run(state)
@@ -4828,9 +4797,6 @@ def in_flight(name, repo, stands=None, sample=None):
                     plan.place(seat, written["project"]), stands) == target):
                 lines.append(plan.BOX.sub("", line, count=1).strip())
     rows.extend((seat, lines, files) for seat, (lines, files) in seats.items() if lines or files)
-    if sample is not None:
-        ended.sort(key=lambda row: row[:2], reverse=True)
-        sample.extend(row[1:] for row in ended[:history.SUMMARY_TASKS])
     return sorted(rows)
 
 
