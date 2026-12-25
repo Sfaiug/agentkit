@@ -1297,6 +1297,12 @@ class Harness:
         hook = self._hook("goal")
         return hook(record) if hook else None
 
+    def goal_stopped(self, record):
+        """Whether that seat's owner stopped its goal, which ak then leaves (`continue_main`);
+        False too where its harness cannot be asked now."""
+        hook = self._hook("goal_stopped")
+        return bool(hook and hook(record))
+
     @property
     def keeps_errors(self):
         """Whether `error` reads anything: a transcript alone may hold no error a reader knows."""

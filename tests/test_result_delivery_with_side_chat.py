@@ -22,6 +22,7 @@ class SideChat(MainResult):
         super().setUp()
         self.queued, self.turns, self.pane = [], [], (REPO / "tests/fixtures/codex-draft-pane.txt").read_text()
         self.status, self.lost, self.starts, self.after_read = "idle", False, True, QUIET
+        self.goal = "usageLimited"
         self.seats, self.paths = [{"name": "acme", "created": 9000}], {"main": self.path}
         codex.time.time = watch.time.time
         os.utime(self.receipt, (9000, 9000))
@@ -55,7 +56,7 @@ class SideChat(MainResult):
         if method == "thread/turns/list":
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
-            return {"goal": {"status": "usageLimited"}}
+            return {"goal": {"status": self.goal}}
         if method == "thread/queue/add":
             self.queued.append(params["threadId"])
             self.turns.append({"id": str(len(self.turns)), "startedAt": 10000, "items": [{
@@ -167,8 +168,11 @@ class SideChat(MainResult):
 
     def test_a_line_after_a_refused_turn_asks_for_that_turn_too(self):
         said = lambda: self.turns[-1]["items"][0]["content"][0]["text"]
-        for kind, on, tail in (("cyber_policy", True, watch.REFUSED_TOO), ("cyber_policy", False, ""),
-                               ("cyber_policy", "yes", ""), ("server_overloaded", True, "")):
+        for kind, on, self.goal, tail in (("cyber_policy", True, "blocked", watch.REFUSED_TOO),
+                                          ("cyber_policy", True, "paused", ""),     # by its owner
+                                          ("cyber_policy", False, "blocked", ""),
+                                          ("cyber_policy", "yes", "blocked", ""),
+                                          ("server_overloaded", True, "blocked", "")):
             with self.path.open("a") as out:
                 out.writelines(json.dumps(entry) + "\n" for entry in failed("codex", kind, None, "Declined."))
             self.starts = False     # looked for by the line it was, once sent

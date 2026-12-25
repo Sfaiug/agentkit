@@ -1856,17 +1856,24 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
     return outcome
 
 
-def continue_submission(name, expected, *args, **kwargs):
+def _goal_on(client, thread):
+    """What sets that thread's goal going again (method and params): None where it has none
+    unfinished, False where its owner stopped it."""
     # Measured on Codex 0.179.0, 22 Dec 2026: a safety refusal leaves a goal `blocked`, a queued
     # line then runs one turn and leaves it so, and setting it `active` goes on turn after turn.
-    def goal(client):
-        found = client.call("thread/goal/get", {"threadId": expected})["goal"]
-        status = "complete" if found is None else found["status"]
-        if status in ("blocked", "usageLimited", "active"):    # its owner stopped none of these
-            return "thread/goal/set", {"threadId": expected, "status": "active", "origin": "automatic"}
-        return None if status == "complete" else False
+    found = client.call("thread/goal/get", {"threadId": thread})["goal"]
+    status = "complete" if found is None else found["status"]
+    if status in ("blocked", "usageLimited", "active"):    # its owner stopped none of these
+        return "thread/goal/set", {"threadId": thread, "status": "active", "origin": "automatic"}
+    return None if status == "complete" else False
 
-    return queue_submission(name, expected, *args, goal=goal, **kwargs)
+
+def continue_submission(name, expected, *args, **kwargs):
+    return queue_submission(name, expected, *args, goal=lambda client: _goal_on(client, expected), **kwargs)
+
+
+def goal_stopped(record):
+    return _asked(record, lambda client, thread: _goal_on(client, thread) is False)
 
 
 def goal_goes_on(path, thread, log):

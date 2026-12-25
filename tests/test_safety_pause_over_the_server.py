@@ -114,6 +114,28 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual([self.look(), self.look(watch.STALL_WAIT)], [0, 0])
         self.assertEqual(self.typed, [watch.CONTINUE_LINE])
 
+    def test_a_line_typed_after_a_refused_turn_asks_for_that_turn_too(self):
+        cfg, keyed = self.cfg | {"continue_safety_pause": True}, []
+        typing = lambda _seat, text, *_a, typed, **_kw: (typed(), keyed.append(text))[1]
+        owed = lambda: watch.seat_read(self.name).get("owed_lines")
+        self.enterContext(patch.object(orch, "find", lambda _n: dict(self.seat, created=1)))
+        self.enterContext(patch.object(watch, "type_checked", side_effect=typing))
+        self.enterContext(patch.multiple(watch, takes_line=lambda *_a, **_k: True, _past_text=lambda *_a: None,
+                                         composer_holds=lambda *_a, **_k: "empty", pane_unread=lambda *_a: False))
+        long = "x" * watch.longest()
+        for line, said in (("run X ended PASS.", ["run X ended PASS." + watch.REFUSED_TOO]),
+                           (long, [])):     # no room: the refused turn goes on first
+            self.seat_refused()
+            config.update_session(self.name, codex_queues=None)     # its lines go in as keys
+            watch.seat_write(self.name, owed_lines=[{"id": "1", "line": line}])
+            watch.tell_owed(self.name, self.lines.append, cfg)
+            self.assertEqual((keyed, bool(owed())), (said, True))
+            if said:    # known by its mark: read as gone in, never typed again
+                watch.seat_write(self.name, owed_lines=[{**owed()[0], "entered": owed()[0]["typed"]}])
+                watch.tell_owed(self.name, self.lines.append, cfg)
+                self.assertEqual((keyed, owed()), (said, None))
+            keyed.clear()
+
     def test_no_try_while_off_dry_asked_or_stopped_otherwise(self):
         self.seat_refused()
         for off in ({}, {"continue_safety_pause": False}, {"continue_safety_pause": "yes"}):
