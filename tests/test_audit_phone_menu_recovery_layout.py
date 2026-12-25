@@ -50,8 +50,8 @@ HANG = 180
 LONG_REASON = ("reviewer astra died on API/transport errors 3 times and no eligible reviewer is "
                "left on another provider; waiting for review. See {}/round-1-reviewer*/stderr.log "
                "and the round summaries in result.md before deciding whether to resume")
-NUMBERED = re.compile(r"^\s*[›>]?\s*(\d+)  \S")    # a seat or run row, highlighted or not, in a box or not
-MARKED = re.compile(r"^\s*[›>] +(\d+)  \S")    # the highlighted seat row, and its number (in a box, padded)
+NUMBERED = re.compile(r"^\s*[›>]?\s*(\d+) {2,}\S")    # a seat or run row, highlighted or not, in a box or not
+MARKED = re.compile(r"^\s*[›>] +(\d+) {2,}\S")    # the highlighted seat row, and its number (in a box, padded)
 
 
 class Sandbox(unittest.TestCase):
@@ -689,12 +689,12 @@ class Phone(Sandbox):
         # it; a number opens the other; `stop` stops the one left last
         with redirect_stdout(io.StringIO()):
             self.assertEqual(orch.main(["rename", first, "Phone Audit"]), 0)
-        phone.menu("1  phone-au", "models")
+        phone.menu("1   phone-au", "models")
         phone.keys("Right", "Right", "Enter")
         screen = phone.until("phone-audit", "esc back", prompt="esc back")
         self.fits(screen, width, height)
         phone.keys("Escape")
-        screen = phone.until("esc leave", "1  phone-au", prompt="esc leave")
+        screen = phone.until("esc leave", "1   phone-au", prompt="esc leave")
         record = json.loads(config.session_path("phone-audit").read_text())
         self.assertEqual((record["orchestrator"], record["workers"]),
                          ("astra", ["opus", "astra", "fable", "spark", "grok", "gemini", "mimo"]))
@@ -703,10 +703,10 @@ class Phone(Sandbox):
         phone.keys("acme", "Enter")          # the row's crew, as the last creation's: astra
         phone.until("acme  ", "Ctrl-b m  menu", absent=["esc leave"])
         self.assertTrue(self.has_seat("acme"))
-        phone.menu("1  phone-au", "2  acme")     # in the order they were made
+        phone.menu("1   phone-au", "2   acme")     # in the order they were made
         phone.press("1")
         phone.until("   phone-a", absent=["esc leave"])   # its bar: line one cut on a phone
-        phone.menu("2  acme")
+        phone.menu("2   acme")
         phone.press("2")
         phone.until("acme  ", absent=["esc leave"])
         phone.menu("stop")
@@ -715,7 +715,7 @@ class Phone(Sandbox):
         self.stop_answered(phone)
         # the stopped seat is off its project and on the past screen, numbered from 1 there, where
         # `x` asks first
-        screen = phone.until("1  phone-audit", "p past", absent=["acme"], prompt="esc leave")
+        screen = phone.until("1   phone-audit", "p past", absent=["acme"], prompt="esc leave")
         self.whole_page(screen, width, height)
         self.assertFalse(self.has_seat("acme"))
         self.assertEqual(self.marked(screen), 1)
@@ -725,7 +725,7 @@ class Phone(Sandbox):
         self.assertEqual(self.marked(screen), 1)
         phone.press("x")
         phone.keys("Down", "Enter")       # Remove, on the card it asks on
-        screen = phone.until("1  phone-audit", "esc leave", absent=["acme", "p past"],
+        screen = phone.until("1   phone-audit", "esc leave", absent=["acme", "p past"],
                              prompt="esc leave")
         self.whole_page(screen, width, height)
         # eleven more seats, one named at the cap: ten first launched before phone-audit, as
@@ -754,7 +754,7 @@ class Phone(Sandbox):
             def twelve(screen):
                 last = next((line for line in reversed(screen) if line.strip()), "")
                 place = self.place(screen).split(" / ")
-                return ("11  phone-au" in "\n".join(screen) and last.endswith("esc leave")
+                return ("11   phone-au" in "\n".join(screen) and last.endswith("esc leave")
                         and (12 in self.numbers(screen) or len(place) == 2 and place[0] != place[1]))
             screen = phone.wait(twelve, "all twelve seats read")
             self.whole_page(screen, width, height)
@@ -762,7 +762,7 @@ class Phone(Sandbox):
             self.assertTrue(self.numbers(screen) == set(range(1, 13))
                             or re.fullmatch(r"\d+ / \d+", self.place(screen)), screen)
         else:
-            screen = phone.until("esc leave", "12  zz-very-long-session-", prompt="esc leave")
+            screen = phone.until("esc leave", "12   zz-very-long-session-", prompt="esc leave")
             self.whole_page(screen, width, height)
             self.assertEqual(self.numbers(screen), set(range(1, 13)))
         self.assertEqual(self.marked(screen), 11)
@@ -816,7 +816,7 @@ class Phone(Sandbox):
         screen = phone.until("esc leave", absent=["not a key"], prompt="esc leave")
         # the terminal turned, then held short: the layout follows on the next redraw
         phone.resize(100, 30)
-        screen = phone.redraw("12  zz-very-long-session-", "esc leave")
+        screen = phone.redraw("12   zz-very-long-session-", "esc leave")
         self.whole_page(screen, 100, 30)
         self.assertNotIn("j more", "\n".join(screen))
         phone.resize(40, 12)

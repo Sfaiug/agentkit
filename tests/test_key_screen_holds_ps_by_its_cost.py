@@ -43,7 +43,7 @@ class ScreenHoldsPsByItsCost(unittest.TestCase):
         home.fake("ps", f'#!/bin/sh\necho "$*" >>{shlex.quote(str(calls))}\nsleep {COST}\n'
                         f'exec {shlex.quote(PS)} "$@"\n')
         menu = Terminal(home, "--client", size=(100, 40))
-        menu.wait(lambda screen: re.search(r"^[› ] +\d+  fix-api ", screen, re.M), bound=BOUND)
+        menu.wait(lambda screen: re.search(r"^[› ] +\d+ +fix-api ", screen, re.M), bound=BOUND)
         start, before = time.monotonic(), self.read(calls)
         for _ in range(WATCHED // 5):
             (home.path / ".agentkit/state/runs-moved").touch()

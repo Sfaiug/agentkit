@@ -45,7 +45,7 @@ exec {real} "$@"
 
 def row(name, word=""):
     """A test of a screen: that seat has a row, reading `word`."""
-    return lambda screen: re.search(rf"^[› ] +\d+  {re.escape(name)} .*{word}", screen, re.M)
+    return lambda screen: re.search(rf"^[› ] +\d+ +{re.escape(name)} .*{word}", screen, re.M)
 
 
 @unittest.skipUnless(REAL_TMUX and Path("/proc/self/task").exists(), "no tmux, or no /proc")

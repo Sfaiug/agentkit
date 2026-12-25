@@ -19,8 +19,8 @@ Layout is at most 120 columns, seat content 100, drawn for 40 and wider (owner, 
 its seats, models or subscriptions (`+ add a subscription`'s too), two spaces in; a blank
 line parts projects.
 
-Rows are tables of fixed columns, sized once per draw and split by two-space gutters,
-never ` · `: number, name, model, state, and a last that takes the rest.
+Rows are fixed columns, sized once per draw, split by two-space gutters, never ` · `:
+number, first's `■` or blank, name, model, state, and a last taking the rest.
 
 Nothing is cut inside a word, glyph or sentence. A column gives way first,
 long lines wrap at words; below 60 a row folds onto an indented line. No

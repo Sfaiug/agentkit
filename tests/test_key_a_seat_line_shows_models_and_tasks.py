@@ -39,11 +39,11 @@ class ASeatThatNeedsYou(unittest.TestCase):
             done = home.ak(input="\n", env={"COLUMNS": "100"})
         self.assertEqual(done.code, 0, done.err)
         lines = [line.rstrip() for line in done.out.splitlines()] + [""]
-        at = next((n for n, line in enumerate(lines) if re.match(r"[› ] 1  fix-api ", line)), None)
+        at = next((n for n, line in enumerate(lines) if re.match(r"[› ] +1 +fix-api ", line)), None)
         self.assertIsNotNone(at, done.out)
         self.assertIn("! needs you", lines[at])
         # under the name: the builder and the orchestrator reviewing, and no task's squares
-        self.assertEqual(lines[at + 1], "     build: Spark 1.3 Contributor xhigh   "
+        self.assertEqual(lines[at + 1], "       build: Spark 1.3 Contributor xhigh   "
                                         "review: Opus 5.5 xhigh")
         self.assertNotIn("Which branch", done.out)
 

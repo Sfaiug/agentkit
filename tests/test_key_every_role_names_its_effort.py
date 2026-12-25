@@ -17,6 +17,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
+from fixtures.akscreen import words
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
 from test_key_menu_open_line import opened
@@ -58,7 +59,7 @@ class EveryRoleNamesItsEffort(unittest.TestCase):
             lambda screen: screen.rstrip().endswith(KEY)).rstrip("\n").split("\n")[-2:]]
 
     def test_the_menu_row_names_the_orchestrator_at_its_effort(self):
-        self.assertRegex(self.row, r"^› \d+  fix-api +Opus 5\.5 xhigh  ")
+        self.assertRegex(words(self.row), r"^› \d+ fix-api Opus 5\.5 xhigh ")
 
     def test_the_line_above_the_keys_names_each_builder_and_reviewer_at_its_effort(self):
         self.assertEqual(self.under.strip(), CREW)

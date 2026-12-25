@@ -127,13 +127,13 @@ class TextHasThreeWeights(unittest.TestCase):
             self.assert_line(theme, rows[meter], "the meter", texts[meter].index("━"),
                              texts[meter].index("40% left"))
             self.assert_in(theme, "text", look(rows, "40% left"), "the meter's `% left`")
-            seat = first(texts, " 1  acme  ", "2 of 5")
+            seat = first(texts, " 1   acme  ", "2 of 5")
             self.assert_line(theme, rows[seat], "the seat's line", texts[seat].index("━"))
             self.assert_in(theme, "muted", look(rows, "2 of 5"), "the seat's count")
             self.assert_in(theme, "text", look(rows, "acme", on="2 of 5"), "the seat's name")
-            number = texts[seat].index(" 1  acme") + 1
+            number = texts[seat].index(" 1   acme") + 1
             self.assert_in(theme, "dim", rows[seat][number][1], "the seat's number")
-            model = re.search(r" 1  acme  (.+?)  ", texts[seat])[1]
+            model = re.search(r" 1   acme  (.+?)  ", texts[seat])[1]
             self.assert_in(theme, "muted", look(rows, model, on="2 of 5"), "the seat's model")
             keys = first(texts, "esc leave")
             self.assert_in(theme, "dim", rows[keys][texts[keys].index("c config")][1],

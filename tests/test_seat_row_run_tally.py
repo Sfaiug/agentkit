@@ -199,7 +199,7 @@ class Tallies(Sandbox):
         self.assertEqual(pages, (0, 1))
         # Seat rows carry number, name, orchestrator, state and one last column, and a
         # working seat's is never `N running`.
-        for row in ("3  herdr", "Fable 5.1", "2  atoll-proxy", "1  atoll-fix", "4  scribe"):
+        for row in ("3   herdr", "Fable 5.1", "2   atoll-proxy", "1   atoll-fix", "4   scribe"):
             self.assertIn(row, screen)
         self.assertNotIn("1 running", screen)
         self.assertNotIn("Ship the tally", screen)
@@ -233,7 +233,7 @@ class Tallies(Sandbox):
         self.assertNotIn("no runs yet", screen)
         self.assertNotIn("press r", screen)
         # Narrow rows keep the head line and put the last column below it.
-        self.assertIn("atoll-proxy", screen)
+        self.assertIn("atoll-pr…", screen)
         self.assertIn("\n    ─────────────── no plan yet · 1 task\n", screen)
         self.assertTrue(all(terminal.cells(line) <= 40 for line in screen.splitlines()))
         # At every width the last column is drawn whole beside whole names, and every

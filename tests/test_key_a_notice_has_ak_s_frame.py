@@ -91,13 +91,13 @@ class ANoticeHasAksFrame(unittest.TestCase):
         self.open()
         self.menu.wait(ROWS, bound=OPENS)
         self.menu.keys("j")
-        self.menu.wait("› 2  beta")
+        self.menu.wait("›  2   beta")
         # nothing pressed: the open menu reads its news as it draws again by itself
         self.leave("update: install.sh failed\n")
         self.note(["update: install.sh failed"])
         self.menu.keys("Escape")
         screen = self.menu_back()
-        self.assertIn("› 2  beta", screen)
+        self.assertIn("›  2   beta", screen)
         self.assertFalse(self.menu.status.exists(), "Esc at the notice left the menu")
         self.left(["update: install.sh failed"])
 

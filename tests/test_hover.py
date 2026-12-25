@@ -731,13 +731,13 @@ class MainMenu(unittest.TestCase):
                    and not highlighted(played(text)), "c config lit, and no seat")
         # a key moves the one highlight on from the pointer's, and the key line's light goes
         menu.send(b"k")
-        menu.frame(lambda lines: any(line.startswith("› 2  seat-b") for line in lines))
+        menu.frame(lambda lines: any(line.startswith("›  2   seat-b") for line in lines))
 
         def seat_b_alone(text):         # its row lit to its end, and nothing else
             grid = played(text)
             rows = highlighted(grid)
             return (list(marked(grid, "lit").values()) == rows and "seat-b" in "".join(rows)
-                    and texts(grid)[keyline[1] - 3] == "     ¶ Deploy?")
+                    and texts(grid)[keyline[1] - 3] == "       ¶ Deploy?")
         menu.until(seat_b_alone, "seat-b alone lit")
         top = next(number for number, line in enumerate(lines, 1) if "seat-a" in line)
         menu.send(move(20, top))

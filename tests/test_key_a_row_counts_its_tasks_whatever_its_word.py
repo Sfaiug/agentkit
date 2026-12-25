@@ -53,7 +53,7 @@ class EveryWord(unittest.TestCase):
 
         def row(name, word):
             """The seat's row in the last draw: the menu draws again once its probe lands."""
-            found = [line for line in lines if re.match(rf"[› ] \d+  {name} ", line)]
+            found = [line for line in lines if re.match(rf"[› ] +\d+ +{name} ", line)]
             self.assertTrue(found, done.out)
             self.assertIn(word, found[-1])
             return found[-1]

@@ -19,7 +19,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akscreen import seat_line
+from fixtures.akscreen import seat_line, words
 from fixtures.akterm import Terminal
 
 ROW_KEYS = "  ⏎ start   tab models   esc back"
@@ -55,8 +55,8 @@ class BuildersCanRunHere(unittest.TestCase):
     def test_with_one_marked_program_missing_n_keeps_both_marks(self):
         self.uninstall("codex")
         row, under, menu = self.new_row()
-        self.assertRegex(row, r"^› 1  ▏[a-z-]+ +Opus 5\.5 xhigh  new$")
-        self.assertEqual(under, "     build and review: Opus 5.5 xhigh, 6 Astra xhigh")
+        self.assertRegex(words(row), r"^› 1 ▏[a-z-]+ Opus 5\.5 xhigh new$")
+        self.assertEqual(under, "       build and review: Opus 5.5 xhigh, 6 Astra xhigh")
         menu.type("fix-api")
         menu.keys("Enter")
         menu.wait("Ctrl-b m  menu")
@@ -73,8 +73,8 @@ class BuildersCanRunHere(unittest.TestCase):
                        workers=["opus", "astra"])
         self.uninstall("claude", "codex")
         row, under, menu = self.new_row()
-        self.assertRegex(row, r"^› 1  ▏[a-z-]+ +Spark 1\.3 Contributor xhigh  new$")
-        self.assertEqual(under, "     build and review: Opus 5.5 xhigh, 6 Astra xhigh")
+        self.assertRegex(words(row), r"^› 1 ▏[a-z-]+ Spark 1\.3 Contributor xhigh new$")
+        self.assertEqual(under, "       build and review: Opus 5.5 xhigh, 6 Astra xhigh")
         menu.type("fix-api")
         menu.keys("Enter")
         path = self.home.path / ".agentkit/state/session-fix-api.json"
@@ -89,8 +89,8 @@ class BuildersCanRunHere(unittest.TestCase):
 
     def test_with_every_program_installed_the_row_is_todays(self):
         row, under, _ = self.new_row()
-        self.assertRegex(row, r"^› 1  ▏[a-z-]+ +Opus 5\.5 xhigh  new$")
-        self.assertEqual(under, "     build and review: Opus 5.5 xhigh, 6 Astra xhigh")
+        self.assertRegex(words(row), r"^› 1 ▏[a-z-]+ Opus 5\.5 xhigh new$")
+        self.assertEqual(under, "       build and review: Opus 5.5 xhigh, 6 Astra xhigh")
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, Home
+from fixtures.akscreen import words
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 
@@ -87,9 +88,9 @@ class WorkingDot(unittest.TestCase):
         """The menu once each seat's row says what its pane shows."""
         term = Terminal(self.home, size=(100, 30))
         self.addCleanup(self.home.tmux, "kill-session", "-t", term.pane, server=SERVER)
-        term.wait(lambda screen: f"› 1  {WORKING[0]}  Opus 5.5 xhigh  ● working" in screen
-                  and f"2  {WORKING[1]}  Opus 5.5 xhigh  ● working" in screen
-                  and f"3  {IDLE}  Opus 5.5 xhigh  ○ idle" in screen)
+        term.wait(lambda screen: f"› 1 {WORKING[0]} Opus 5.5 xhigh ● working" in words(screen)
+                  and f"2 {WORKING[1]} Opus 5.5 xhigh ● working" in words(screen)
+                  and f"3 {IDLE} Opus 5.5 xhigh ○ idle" in words(screen))
         return term
 
     def watch(self, term, bound=15):
@@ -137,7 +138,7 @@ class WorkingDot(unittest.TestCase):
         for highlighted in (False, True):
             if highlighted:
                 term.keys("Down", "Down")
-                term.wait(f"› 3  {IDLE}  Opus 5.5 xhigh  ○ idle")
+                term.wait(lambda screen: f"› 3 {IDLE} Opus 5.5 xhigh ○ idle" in words(screen))
                 # come to rest as it rested on the first row: the highlight moves a moment after
                 # the key that moved it (tests/test_highlight_glows.py), the watch after none
                 deadline = time.monotonic() + 15

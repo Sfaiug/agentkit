@@ -131,7 +131,7 @@ class UsageStaysOnTop(Sandbox):
         lines, _ = self.draw(30, 9, keys=LONG_KEYS)
         self.assertLessEqual(len(lines), 7, lines)
         self.assertTrue(lines[0].endswith(" · …"), lines)
-        self.assertTrue(any(re.match(r"[›> ] +\d+  ", line) for line in lines), lines)
+        self.assertTrue(any(re.match(r"[›> ] +\d+ +", line) for line in lines), lines)
         # a first reading as wide as the line keeps what it has left, its label giving way
         self.meters["anthropic"] = {"meters": [{"name": "weekly_all", "used": 100}],
                                     "credits": 62469.67}

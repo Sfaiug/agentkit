@@ -519,11 +519,11 @@ class V5oMenu(Sandbox):
         self.assertEqual(pagination, (0, 1))
         lines = screen.splitlines()
         at = next(n for n, line in enumerate(lines) if "ghost-seat" in line)
-        self.assertRegex(lines[at], r"^\s*6  ghost-seat\s+\S+\s+○ idle$")
+        self.assertRegex(lines[at], r"^\s*6 +ghost-seat\s+\S+\s+○ idle$")
         # The live rows are untouched, and every number is still global.
         self.assertIn("atoll-job", screen)
         numbers = sorted(int(m.group(1)) for line in screen.splitlines()
-                         for m in [re.match(r"^\s*(\d+)  \S", line)] if m)
+                         for m in [re.match(r"^\s*(\d+) {2,}\S", line)] if m)
         self.assertEqual(numbers, [1, 2, 3, 4, 5, 6])
 
     def test_v5o_s_an_orphan_run_is_no_row_and_needs_nobody(self):
@@ -587,12 +587,12 @@ class V5oMenu(Sandbox):
                                              for seat in project["seats"]], width)
             name_w = widths["name"]
             orch_w = widths.get("orch", widths.get("worker", 0))
-            count_at = 2 + widths["num"] + 2 + name_w + 2 + orch_w + 2
+            count_at = widths["names"] + name_w + 2 + orch_w + 2
             screen, _ = self.draw(width, 40)       # every row on one page
             by_number = {}
             for line in screen.splitlines():
                 # a head row, never a continuation: those are indented four columns
-                m = re.match(r"^ {2}(\d+) +\S", line)
+                m = re.match(r"^ {2,3}(\d+) +\S", line)
                 if m:
                     # First match wins: a head row precedes its continuation.
                     by_number.setdefault(m.group(1), line)

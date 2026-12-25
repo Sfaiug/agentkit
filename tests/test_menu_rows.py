@@ -110,7 +110,7 @@ class MenuRows(Sandbox):
                              for number, name in ((1, "fix-api-checks"), (2, "fix-web-checks"))]
                     for info, block in zip(infos, menu.v5o_seat_blocks(infos, width)):
                         rows = [terminal.plain(line) for line in block]
-                        self.assertIn(info["name"][:7], rows[0])
+                        self.assertIn(info["name"][:min(7, width - 15)], rows[0])
                         self.assertTrue(any(terminal.state_text(word) in row for row in rows), rows)
                         self.assertTrue(all(terminal.cells(line) <= width for line in block))
 

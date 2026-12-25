@@ -151,7 +151,7 @@ class Projects(Sandbox):
 
     @staticmethod
     def numbered(screen):
-        return {name: int(number) for number, name in re.findall(r"^\s*(\d+)  (\S+)", screen, re.M)}
+        return {name: int(number) for number, name in re.findall(r"^\s*(\d+) {2,}(\S+)", screen, re.M)}
 
     def test_c_numbers_survive_repeat_draws_state_changes_and_pages(self):
         # Put the first alphabetical seat in the last project: visual order is not numbering.

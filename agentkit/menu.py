@@ -2145,7 +2145,8 @@ def v5o_column_widths(infos, term_width):
     widths sized from those rows.
     """
     room = terminal.content_width(term_width)
-    num_w = min(max([terminal.cells(info["number"]) for info in infos] + [1]), 4)
+    num_w = min(max([terminal.cells(info["number"]) for info in infos] + [2]), 4)
+    at = 2 + num_w + 3        # the names' own column, `■` in the middle of the three cells before it
     name_w = min(max([born_cells(info["born"]) if "born" in info else terminal.cells(info["name"])
                       for info in infos] + [1]), 24)
     # a model's full name whole where the row has room, cut by the loop below where it has not
@@ -2156,35 +2157,25 @@ def v5o_column_widths(infos, term_width):
     # Keep up to eight cells of each label beside the state; otherwise it goes below the
     # row so the name and orchestrator can use its space.
     state_w = 2 + count_w
-    if 2 + num_w + 2 + min(name_w, 8) + 2 + min(orch_w, 8) + state_w > room:
+    if at + min(name_w, 8) + 2 + min(orch_w, 8) + state_w > room:
         count_w = state_w = 0
     # The return-to name gives way first, then the running model's effort (`_orchestrator`).
-    fits = room - (2 + num_w + 2 + name_w + 2 + state_w)
+    fits = room - (at + name_w + 2 + state_w)
     orch_w = max([terminal.cells(_orchestrator(info, fits)) for info in infos] + [0])
-    while 2 + num_w + 2 + name_w + 2 + orch_w + state_w > room and max(name_w, orch_w) > 1:
+    while at + name_w + 2 + orch_w + state_w > room and max(name_w, orch_w) > 1:
         if name_w >= orch_w:
             name_w -= 1
         else:
             orch_w -= 1
-    fixed = 2 + num_w + 2 + name_w + 2 + orch_w + state_w + 2
+    fixed = at + name_w + 2 + orch_w + state_w + 2
     # Every row's last column stands beside it, its line taking what its count leaves, or --
     # on a phone, or where that room would not hold some row's count or mark -- every row's
     # goes under it: never some rows one way and some the other (the owner, 29 Oct 2026).
     least = max([10] + [terminal.cells(_last_text(info, None, narrow=True)) for info in infos])
     free, under = room - fixed, term_width < 60 or room - fixed < least
-    # `■ first` ends the names' column (`_head`), which grows for it, on every page as for a longer
-    # name, by cells no row's words beside it take: its progress line alone gives way.  Where not
-    # every seat put first has that room, each shows its `■` alone, in the gutter after its number.
-    said = [0 if under else terminal.cells(terminal.ANSI.sub("", _last_text(info, free, True))
-                                           .lstrip("━╸─=- ")) for info in infos]
-    wants = [terminal.cells(terminal.cut(info["name"], name_w)) + len("  ■ first") - name_w
-             for info in infos if info.get("first")]
-    grow = max([0, *wants])
-    first = grow <= max(0, free - max(said) if any(said) else free + 2)
-    grow = grow if first else 0
-    return {"room": room, "narrow": term_width < 60, "num": num_w, "name": name_w + grow, "first": first,
-            "names": name_w, "orch": orch_w, "count": count_w, "worker": orch_w, "under": under,
-            "sent": max(10, free - grow), "free": free - grow}
+    return {"room": room, "narrow": term_width < 60, "num": num_w, "names": at, "name": name_w,
+            "orch": orch_w, "count": count_w, "worker": orch_w, "under": under,
+            "sent": max(10, free), "free": free}
 
 
 def _orchestrator(info, room):
@@ -2201,13 +2192,9 @@ def beside(info, line, widths, room, folded):
     -- its count, its state, its model -- its name cut last.  At rest no row makes room for them."""
     if terminal.cells(line) <= room:
         return line
-    name = min(widths["name"], room - widths["num"] - 4)
-    for gone in {}, {"count": 0}, {"count": 0, "orch": 0, "name": name,
-                                   "names": min(name, widths["names"])}:
-        # `■ first` goes with the room it stood in, as the row's own option says it; `■` alone stays
-        shown = ({**info, "first": False} if widths["first"] and "name" in gone and name < widths["name"]
-                 else info)
-        head = "  " if folded else _head(shown, {**widths, **gone})
+    name = min(widths["name"], room - widths["names"])
+    for gone in {}, {"count": 0}, {"count": 0, "orch": 0, "name": name}:
+        head = "  " if folded else _head(info, {**widths, **gone})
         if terminal.cells(head.rstrip()) <= room:
             break
     left = room - terminal.cells(head) - 2
@@ -2219,19 +2206,16 @@ def _head(info, widths):
     """A seat row's fixed columns -- number, name, orchestrator, state -- in `widths`.
     Where even their narrowest do not fit, the number keeps its place behind the indent the
     highlight's `›` takes. A zero state width puts that column below the row instead."""
-    number, gutter = "  " + _styled_cell(info["number"], widths["num"], "dim", right=True), "  "
+    number = "  " + _styled_cell(info["number"], widths["num"], "dim", right=True)
     orchestrator = _orchestrator(info, widths["orch"])
-    name, mark = terminal.cut(info["name"], widths["names"]) if "born" not in info else "", ""
     # The owner, 21 Dec 2026, of a seat put first: "some kind of visual indication int he menu so
-    # the user understands what is priority", that "just subtly idicates" it.
-    if info.get("first"):
-        mark = terminal.styled("■" if terminal.utf8() else "#", "accent")
-        if widths["first"]:
-            mark += terminal.styled(" first", "muted")
-        else:
-            gutter, mark = mark + " ", ""
+    # the user understands what is priority", that "just subtly idicates" it.  Its cell is kept on
+    # every row, so none moves as one is put first (25 Dec 2026: "sometimes everything moves a bit
+    # to the right and sometimes it doesn't").
+    mark = terminal.styled("■" if terminal.utf8() else "#", "accent") if info.get("first") else " "
+    gutter = f" {mark} "
     rest = [born_name(info["born"], widths["name"]) if "born" in info else
-            terminal.pad(name, widths["name"] - terminal.cells(mark)) + mark,
+            terminal.pad(info["name"], widths["name"]),
             _styled_cell(orchestrator, widths["orch"], "muted")]
     if widths["count"]:
         rest.append(_styled_cell(terminal.state_text(info["count"]), widths["count"],
@@ -2239,7 +2223,7 @@ def _head(info, widths):
     head = number + gutter + "  ".join(rest)
     if terminal.cells(head) <= widths["room"]:
         return head
-    left = widths["room"] - terminal.cells(number) - 2
+    left = widths["room"] - widths["names"]
     return number + (gutter + terminal.cut(" ".join(rest), left) if left > 0 else "")
 
 
@@ -2260,7 +2244,7 @@ def v5o_seat_blocks(infos, term_width, widths=None, most=None, details=None):
     room, narrow = widths["room"], widths["narrow"]
     if not infos:
         return []
-    indent = " " * (2 + widths["num"] + 2)        # under the name
+    indent = " " * widths["names"]       # under the name
     blocks = []
     for info in infos:
         head = _head(info, widths)
@@ -2386,8 +2370,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     # sentence column starts at the same column under every project.
     widths = v5o_column_widths([seat for project in ordered
                                 for seat in project["seats"]], width)
-    said_room = max(1, widths["room"] - (2 + widths["num"] + 2))
-    indent = " " * (2 + widths["num"] + 2)     # under the name
+    said_room = max(1, widths["room"] - widths["names"])
+    indent = " " * widths["names"]     # under the name
     # why Enter on the new row makes nothing, or made nothing last (`start_born`): amber, its
     # card, budgeted with the keys as `stop`'s question is, so no row's lines push it off
     warned = newrow and (born_refusal(newrow) or newrow.get("said"))
