@@ -3275,14 +3275,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         silenced = set()    # the pieces whose first go silence stopped, each to go again
         starved = set()     # those whose last go here the kernel killed for memory
         asked_at = {}       # by piece, when its last go ended: its next one is owed from then
-        # Whether its turn asked the machines (`gate_turn`). One with a turn free here at once asks
-        # them too, for the pieces still waiting for one after a poll: the home has no room for
-        # those. In the 14 days to 25 Dec 2026 it did not: 443 of 561 landing checks ran here
-        # alone, nearly all with pieces waiting, the other machine idle two thirds of the time.
-        asks = away or getattr(_GATE_HELD, "here", None)
         home_reason = getattr(_GATE_HELD, "here", None) or (
-            "no place is left on the suite helper" if away else
-            "command is not sent to the suite helper (suite already holds a local turn)")
+            "no place is left on the suite helper" if away else "a turn here was free first")
         home_reasons = {}
         prepared = getattr(_GATE_HELD, "prepared", None)
         # Reprice the first look for this command. Sampling again spends the helper's deadline.
@@ -3537,9 +3531,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 back = code
                             else:
                                 results[index], where[index] = result, there
-                                reserve = (hold and not asks and not pieces_left.there
-                                           and not known and not there
-                                           and code == 1 and not killed and bool(tests))
+                                reserve = (hold and not pieces_left.there and not known
+                                           and not there and code == 1 and not killed
+                                           and bool(tests))
                         finally:
                             pieces_left.done(index, back, turn, there, reserve)
                         if there and not back and flaky is not None:
@@ -3625,6 +3619,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 futures.extend(pool.submit(place) for _ in range(here))
                 if away:
                     run_there(away)
+                # Also for a suite with a turn free here at once: until 25 Dec 2026 it never asked,
+                # and 443 of 561 landing checks of 14 days ran here alone, nearly all with pieces
+                # waiting, the other machine idle two thirds of that time.
                 futures.append(pool.submit(ask))
                 try:
                     while not (here or hold or pieces_left.defer) and waited():
