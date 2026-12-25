@@ -348,7 +348,7 @@ def places(piece_cpus, piece_mem_mb, cwd):
 
 def _least(repo):
     """The MiB each VM of the repository's suites gets at least, more than one ran out of in the
-    last LARGER seconds.  Kept for good, one bad day in October still gave 5,240 MiB each to
+    last LARGER seconds.  Kept for good, one bad day in November still gave 6,560 MiB each to
     pieces that use 334 at most, so a machine with room for four ran one or two (25 Dec 2026).
     Asked anew each day, a repository that does need more loses a piece or two a day finding
     out, and each runs here."""
