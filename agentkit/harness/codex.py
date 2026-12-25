@@ -762,9 +762,9 @@ def _last_entry(saved, thread, pick, reset=lambda: None):
 
 
 def error_at(record, cwd, conversation, field="message", ended=None):
-    """(error, moment) from the same `task_complete` entry `error` reads, or that of the turn which
-    `ended` in that whole second; the moment is the entry's own `timestamp`, or None where no error
-    ends the record or that entry names none."""
+    """(error, moment) from the same `task_complete` entry `error` reads, or from the first with an
+    error stamped in the whole second `ended` or the next, whatever turns ended since; the moment is
+    the entry's own `timestamp`, or None where there is no such error or that entry names none."""
     # Codex 0.172.0 writes `completed_at` in whole seconds and `timestamp` to the millisecond.
     # Measured 1 Dec 2026 on a real Codex 0.172.0 seat across three logins (loopback refusing
     # the first two in the same words): after moving at 1.26 s, the continue prompt stamped at
@@ -774,18 +774,25 @@ def error_at(record, cwd, conversation, field="message", ended=None):
     # account should switch if another has usage remaining. This should happen as fast as
     # possible."; 26 Nov 2026: "All should work the same way with ak."
     from . import moment
+    # Newest first.  Measured 25 Dec 2026 on Codex 0.179.0: a goal's `updatedAt` came up to 7 ms
+    # before the refused turn's stamp, across a second's edge too, and a line's turn ended 0.3 s on.
+    errors = []
 
     def turn(entry):
         payload = entry.get("payload")
         event = entry.get("type") == "event_msg" and isinstance(payload, dict) and payload.get("type")
         if ended:
             at = moment(entry.get("timestamp")) or ended + 2
-            return at < ended or at < ended + 2 and event == "task_complete"
+            if ended <= at < ended + 2 and event == "task_complete" and payload.get("error"):
+                errors.append(entry)
+            return at < ended
         return entry.get("type") == "response_item" or event in ("task_started", "task_complete")
     path = transcript(record, cwd, conversation)
     if not path:
         return None, None
-    entry = _last_entry(path, conversation, turn)
+    entry = _last_entry(path, conversation, turn, errors.clear)
+    if ended:
+        entry = errors[-1] if errors else None
     payload = entry.get("payload") if entry and entry.get("type") == "event_msg" else None
     failed = payload.get("error") if payload and payload.get("type") == "task_complete" else None
     message = failed.get(field) if isinstance(failed, dict) else None
@@ -1970,9 +1977,8 @@ def goal_error(record, cwd, conversation):
     status, since = _asked(record, lambda client, _: (
         (found := client.call("thread/goal/get", {"threadId": conversation})["goal"])["status"],
         found["updatedAt"])) or ("", None)
-    kind, at = (error_at(record, cwd, conversation, "codex_error_info", since)
-                if status == "blocked" else ("", None))
-    return (kind, at) if at and at >= since else ("", None)
+    return (error_at(record, cwd, conversation, "codex_error_info", since)
+            if status == "blocked" else ("", None))
 
 
 def trust(hooks, matchers=None):

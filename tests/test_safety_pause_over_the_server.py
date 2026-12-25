@@ -64,9 +64,12 @@ class Health(seats.SeatErrorRecord):
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()
-        self.now += 60      # a line owed the seat went in as the refused turn ended
-        turns += [{**entry, "timestamp": self.refused()[0]["timestamp"]}
-                  for entry in seats.answered("codex", "Noted.")]
+        # Lines went in as the refused turn ended: two were done within its window of two seconds.
+        for after, line in ((.7, seats.answered("codex", "Noted.")),
+                            (.7, seats.failed("codex", "server_overloaded", None, "Busy.")),
+                            (60, seats.answered("codex", "Noted."))):
+            self.now += after
+            turns += [{**entry, "timestamp": self.refused()[0]["timestamp"]} for entry in line]
         self.name = self.record("codex", turns, "› half a line")
         with patch.object(codex, "_asked", lambda record, read: read(client, "main")):
             for status, at, tries in (("active", refused, 0), ("paused", refused, 0),
