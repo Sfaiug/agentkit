@@ -6537,7 +6537,8 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
     no seat whose process tmux says.  `stale` is asked under the send lock
     too, with the name the seat goes by then, before each key and a mark's confirmation: a line
     that has stopped being this seat's to have, or a pane whose process changed since its pin
-    (`_respawned`), is typed no further.  Every Enter, the first, its retry and a mark's,
+    (`_respawned`), is typed no further.  So is any but a move's while the line of a relaunch
+    still stands (`marked_line`), one typed already aside.  Every Enter, the first, its retry and a mark's,
     goes only while the composer holds the line alone (`composer_holds`, `type_checked`).  The
     line is delivered only once its composer reads empty with no unread terminal input, the
     first pass's as a mark's: one the owner edited while its Enter was confirmed no longer
@@ -6599,6 +6600,13 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
             if clock("AK_OWED_CLOCK") - unseen < UNSEEN_FOR:
                 return False
         # an Enter not the caller's took it, or it was lost: typed again, as a first pass types it
+    overtaken = stale
+
+    def stale(held):
+        # a relaunch's own line goes first: after any other it is dropped as told
+        # (`continue_turns`), and the turn it goes on with stays cut off.  A move's begins no turn
+        return overtaken(held) or not switch and marked_line(held) is not None
+
     if not switch and usage_out(session["name"]):
         # the seat moves to a model that has usage for a line owed it (`restart_elsewhere`), as for
         # a turn cut off (`continue`), but none was: it is told of no cut
@@ -7002,10 +7010,7 @@ def tell_owed(name, log, cfg=None):
         owe_line(name, was, read[0])
 
     def overtaken(held):
-        # a relaunch's own line goes first: after any other it is dropped as told
-        # (`continue_turns`), and the turn it goes on with stays cut off
-        return ((seat_read(held).get("owed_lines") or [None])[0] != read[0]
-                or not owed.get("switch") and marked_line(held) is not None)
+        return (seat_read(held).get("owed_lines") or [None])[0] != read[0]
 
     asks = owed.get("switch") and owed.get("answered") != typed
     seen = typed in (owed.get("entered"), owed.get("answered"))
