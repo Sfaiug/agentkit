@@ -64,7 +64,7 @@ class EveryRoleNamesItsEffort(unittest.TestCase):
         self.assertEqual(self.under.strip(), CREW)
 
     def test_line_two_of_the_bar_names_each_builder_and_reviewer_at_its_effort(self):
-        self.assertEqual(self.bar[0].split()[-3:], ["Opus", "5.5", "xhigh"])
+        self.assertIn(" fix-api   Opus 5.5 xhigh   ", self.bar[0])
         self.assertRegex(self.bar[1], rf"^ *{re.escape(CREW)} +{KEY}$")
 
 

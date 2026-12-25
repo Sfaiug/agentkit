@@ -1,10 +1,11 @@
-"""The options at the right end of the main screen's lit row: what the owner does to its seat
-without opening it.
+"""The options at the right end of the main screen's lit row, and of a seat's own bar: what the
+owner does to that seat without opening it, or leaving it.
 
 Known here alone: their order, their words, the cells each stands in and what a press of a mark
 writes.  `menu` leaves the last line of the row to them (`menu.beside`), draws what `drawn` says,
 goes along them with ← and → (`ALONG`) and answers their press: a mark's by `press`, and `models`
-and `stop`, each a screen of its own, itself.
+and `stop`, each a screen of its own, itself.  On the bar, `on_bar`'s, a click presses them
+(`statusbar`).
 """
 
 import threading
@@ -22,6 +23,7 @@ OPTIONS = {
     "stop": ("stop", "close", "⏎ {}", lambda row: row["word"] == "done"),
 }
 ALONG = None, *OPTIONS       # the row itself, then each option
+BAR = 120    # the narrowest client whose bar has them: the widest that screen is (layout_width)
 _ASCII = str.maketrans({"■": "#", "□": "-", "▌": "|", "▸": ">", "␣": "space", "⏎": "enter"})
 
 
@@ -48,15 +50,32 @@ def drawn(row, edge, lit=None, col=None):
     if col is not None:
         lit = next((option for option, (first, last) in places.items() if first <= col <= last),
                    None)
-    for option, (*_, is_on) in OPTIONS.items():
-        off, on = _said(option, edge)
-        said, colour = (on, "accent") if is_on(row) else (off, "dim")
+    for option in OPTIONS:
         before, after = "[]" if option == lit and not terminal.colour_depth() else "  "
-        face = (before + " ".join(terminal.styled(part, "muted" if part.isalpha() else colour)
-                                  for part in _plain(said).split())
-                + after + " " * (room[option] - 2 - terminal.cells(said)))
+        said, face = _face(option, row, edge, terminal.styled)
+        face = before + face + after + " " * (room[option] - 2 - terminal.cells(said))
         text += terminal.selected(face, 1, room[option]) if option == lit else face
     return text, places, lit
+
+
+def _face(option, row, edge, paint):
+    """What `option` says of the seat `row` says, and that with each part as `paint` colours it."""
+    off, on = _said(option, edge)
+    said, colour = (on, "accent") if OPTIONS[option][3](row) else (off, "dim")
+    return said, " ".join(paint(part, "muted" if part.isalpha() else colour)
+                          for part in _plain(said).split())
+
+
+def on_bar(row):
+    """The options of the seat `row` says as its bar has them, tmux text: each takes a click over
+    its cells, which is told the word it was on."""
+    text = " "
+    for option, cells in rooms(BAR).items():
+        said, face = _face(option, row, BAR, lambda part, kind: (
+            f"#[fg=#{terminal.colour(kind, tmux=True)}]{part}"))
+        text += (f"#[range=user|{said.split()[-1]}]{' ' * (cells - 1 - terminal.cells(said))}"
+                 f"{face} #[norange]")
+    return text + "#[default]"
 
 
 def _plain(said):
@@ -84,7 +103,7 @@ def press(row, option):
         raise config.Error(f"{row['name']} has no record to mark")
     if option == "first":      # beside the screen: a tick comes to it a minute after its start
         from . import front
-        threading.Thread(target=front.once, daemon=True).start()
+        threading.Thread(target=front.once).start()
     elif not marked:       # what waited for the play goes on now
         from . import watch
         watch.start_tick()

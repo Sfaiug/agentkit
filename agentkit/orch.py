@@ -2237,18 +2237,30 @@ def menu_key():
     client with none behind it becomes one, through `sh`, as the server's own shell may be any."""
     ak = shlex.join([sys.executable, str(versions.live() / "bin" / "ak")])
     become = shlex.quote(f'test -n "${MENU_ENV}" || exec env {MENU_ENV}=1 {ak}')
-    return (f"set-option -sF '{LEFT}#{{client_tty}}' '#{{session_name}}' \\; detach-client -E "
-            + tmux_word(f"exec /bin/sh -c {become}"))
+    return (f"set-option -sF '{LEFT}#{{client_tty}}' '#{{session_name}}:#{{mouse_status_range}}' ; "
+            f"detach-client -E " + tmux_word(f"exec /bin/sh -c {become}"))
+
+
+def job(verb):
+    """A tmux command running `ak orch` on `verb` behind the server.  ak is named by its path, as
+    in `menu_key`: the server's PATH may hold none.  `run-shell` draws a job's output, and its
+    failure, over the pane, so the tick's log takes all of it and the job always succeeds."""
+    from . import watch   # here, not at the top: watch imports this module
+    ak = shlex.join([sys.executable, str(versions.live() / "bin" / "ak"), "orch"])
+    log = shlex.quote(str(watch.log_path()))
+    return "run-shell -b " + tmux_word(f"{tmux_text(ak)} {verb} >>{tmux_text(log)} 2>&1; true")
 
 
 def left_seat():
-    """The seat Ctrl-b m was last pressed in on this terminal, told once, or None."""
+    """The seat Ctrl-b m was last pressed in on this terminal, told once, or None, and the word of
+    its bar clicked instead (`statusbar`), or ""; no seat's name has tmux's `:`."""
     try:
         option = LEFT + os.ttyname(0)
     except OSError:
-        return None
+        return None, ""
     rc, out = tmux_out("show-options", "-sqv", option, ";", "set-option", "-su", option)
-    return out.strip() or None if rc == 0 else None
+    name, _, word = out.strip().partition(":") if rc == 0 else ("", "", "")
+    return name or None, word
 
 
 def tmux_conf():
@@ -2305,7 +2317,7 @@ def server_conf():
             + "".join(f"set -gq {option} {tmux_word(value)}\n"
                       for option, value in {**hook_options(), **look_options()}.items()) +
             "set -g allow-passthrough on\n"
-            f"bind-key {MENU_KEY} {menu_key()}\n"
+            f"bind-key {MENU_KEY} {{ {menu_key()} }}\n"
             + seat_switch.bindings())
 
 
@@ -2317,10 +2329,8 @@ def hook_options():
     tmux runs `pane-died` when a pane's program exits or is killed under `remain-on-exit`, and
     never for `respawn-pane -k` or `kill-session`, the ways ak ends one: so the owner's `/exit`,
     a crash and a kill from outside run `ak orch ended` (`cmd_ended`), and no relaunch or stop
-    of ak's does.  Server-wide, because tmux 3.5 holds the hook per window, not per seat.  ak is
-    named by its path, as in `menu_key`: the server's PATH may hold none.  `run-shell`
-    draws a job's output, and its failure, over the pane, so the tick's log takes all of it and
-    the job always succeeds.  A pane left dead says how to open it again, where tmux would say
+    of ak's does.  Server-wide, because tmux 3.5 holds the hook per window, not per seat.
+    A pane left dead says how to open it again, where tmux would say
     `Pane is dead`; a tmux before 3.3 has no option for that, and `-q` keeps it quiet.
 
     A client that detaches or switches away leaves the seat's window at its own terminal's size,
@@ -2336,13 +2346,7 @@ def hook_options():
     only when no window option is set, without applying cached manual dimensions), or setting its
     explicit value back so policies like `smallest` are preserved.
     """
-    from . import watch   # here, not at the top: watch imports this module
-    ak = shlex.join([sys.executable, str(versions.live() / "bin" / "ak"), "orch"])
-    log = shlex.quote(str(watch.log_path()))
     width, height = SEAT_SIZE.split("x")
-
-    def job(verb):
-        return "run-shell -b " + tmux_word(f"{tmux_text(ak)} {verb} >>{tmux_text(log)} 2>&1; true")
     front = job("front")
     # inside `run-shell -C`, tmux expands `#{S:...}` / `#{W:...}` into one guarded restore per
     # detached seat window not already SEAT_SIZE (empty expands to a silent no-op).  The inner
@@ -6321,6 +6325,10 @@ def main(argv):
         from . import front, seat_switch   # here, not at the top: both import this module
         front.once()
         seat_switch.keep()
+        return 0
+    if argv[:1] == ["press"]:
+        from . import statusbar   # here, not at the top: it imports this module
+        statusbar.press(*argv[1:])
         return 0
     if argv[:1] == ["rename"]:
         return cmd_rename(argv[1:])
