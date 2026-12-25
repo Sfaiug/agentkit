@@ -190,7 +190,11 @@ def prepare(root, sha, migrate=True):
         remove(root, release / ".venv")             # a committed one is never reused
         python = config.get("python", "python3")
         must(release, "virtualenv", [python, "-m", "venv", ".venv"])
-        must(release, "pip install", [".venv/bin/pip", "install", "-q", "-r", requirements])
+        must(release, "pip install",
+             [".venv/bin/pip", "install", "-q", "-r", requirements, "--no-compile"])
+        # On every processor at once, where pip compiles a file at a time (26 Dec 2026: 2 s for
+        # 10).  Like pip it passes over a file that is no Python of this version.
+        run(release, [".venv/bin/python", "-m", "compileall", "-qq", "-j", "0", ".venv/lib"])
     if config.get("install"):
         must(release, "install", ["bash", "-c", config["install"]])
     if migrate and config.get("migrate"):
