@@ -11,7 +11,10 @@ format, which nothing else in ak knows:
   taken for each other; then the reading as machines.json takes it.  A reading JSON cannot hold
   (`allow_nan=False`) is left out.
 - After its write, a check unlinks each file named a date `datetime.date.fromisoformat` reads
-  and `.jsonl`, of a day before the check's less history.READINGS_KEPT_FOR; no other name.
+  and `.jsonl` (or `.sum`, its packed day readings), of a day before the check's less
+  history.READINGS_KEPT_FOR; no other name.
+- A finished day (`until` past its UTC end) is packed beside it as `YYYY-MM-DD.sum`, stamped
+  with its `.jsonl` stat, so later reads skip `.jsonl` unless it changes or the sum fails.
 
 What the disk refuses is skipped on writes and reads alike: a check goes on, and an unreadable
 file or unusable line is left out.
@@ -28,13 +31,20 @@ import math
 import os
 import socket
 import stat
+import struct
 import time
+import zlib
 
 from . import config, history
 
 HOUR = 3600
 _US = 1_000_000
 _HOUR_US = HOUR * _US
+_DAY, _EPOCH, _SUM = 86400, datetime.date(1970, 1, 1), ".sum"
+_MAGIC, _HEAD, _REC = b"AKRD0001", struct.Struct("<8sI"), struct.Struct("<dqqddqd")
+_I64_MAX, _F64_INT = 1 << 63, 1 << 53
+_NONBLOCK = lambda path, flags: os.open(path, flags | os.O_NONBLOCK)  # noqa: E731
+_STAMP = lambda st: [st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns]  # noqa: E731
 _Num = namedtuple("_Num", "value text")  # JSON float kept as both float (`at`) and decimal text (`load`)
 PROCESSORS_SHORT = 1       # above 1, work stood in line for a processor
 # a tenth or more: on 25 Nov 2026 the busiest home's hours all read 0, and anything near a tenth
@@ -42,12 +52,9 @@ PROCESSORS_SHORT = 1       # above 1, work stood in line for a processor
 MEMORY_WAIT_SHORT = Fraction(1, 10)
 
 
-class Hour(namedtuple("Hour", "start processors memory memory_wait short_of")):
-    """One hour's readings, starting at `start` (inclusive) for 3600 seconds: `processors` is
-    the mean of `load / cores`, `memory` the mean share of `memory_mb` in use, `memory_wait`
-    the share of the hour work stood waiting for memory from rises of `memory_stall_us` between
-    readings, each None where the hour has no usable reading (or, for `memory_wait`, no step
-    carrying the counter), and `short_of` is `("processors",)`, `("memory",)`, both, or `()`."""
+class Hour(namedtuple("Hour", "start processors memory memory_wait short_of storage storage_free_mb")):
+    """One hour over `[start, start + 3600)`: means `processors`, `memory`, `storage` (None if no
+    reading gives both disk sizes), `memory_wait`, last `storage_free_mb`, and `short_of`."""
 
 
 def keep(at, said):
@@ -71,7 +78,7 @@ def keep(at, said):
             os.close(day)
         gone = _date(at - history.READINGS_KEPT_FOR)
         for entry in os.listdir(folder):
-            found = _day(entry)
+            found = _day(entry) or _day(entry, _SUM)
             if found is not None and found < gone:
                 with suppress(OSError):
                     os.unlink(folder / entry)
@@ -84,94 +91,174 @@ def hours(name, until, count, *, home):
     Each entry is an `Hour` covering `[start, start + 3600)`.  Reads every day file in the
     readings folder and places each usable line by its own `at`, computing no calendar date.
     """
+    if count <= 0:
+        return []
     edges = [until - (count - i) * HOUR for i in range(count + 1)]
     folder = config.STATE / "readings"
     try:
-        files = sorted(entry for entry in os.listdir(folder) if _day(entry) is not None)
+        files = sorted((d, e) for e in os.listdir(folder) if (d := _day(e)) is not None)
     except OSError:
         files = []
 
-    key, other = ("home", "machine") if home else ("machine", "home")
-    seen = [0] * count
-    # exact rational sums avoid both float overflow near float max and rounding past 1 at exact 1
-    processors = [Fraction(0)] * count
-    memory = [Fraction(0)] * count
-    before = None   # latest usable reading before edges[0]: (at, stall)
-    ordered = []    # (at, stall, index) for every usable reading inside the window
-    for entry in files:
-        with suppress(OSError):
-            # open closes an opener's descriptor it refuses (a directory); nonblocking skips a FIFO
-            with open(folder / entry, "rb",
-                      opener=lambda path, flags: os.open(path, flags | os.O_NONBLOCK)) as file:
-                if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-                    continue
-                for raw in file:
-                    reading = _usable(raw, key, other, name)
-                    if reading is None:
-                        continue
-                    at, load, cores, memory_mb, free_mb, stall = reading
-                    # against the very edges the hours start at, so no rounding moves a line
-                    index = bisect.bisect_right(edges, at) - 1
-                    if not 0 <= index < count:
-                        if at < edges[0] and (before is None or at >= before[0]):
-                            before = (at, stall)
-                        continue
-                    seen[index] += 1
-                    processors[index] += Fraction(load) / Fraction(cores)
-                    memory[index] += (Fraction(memory_mb) - Fraction(free_mb)) / Fraction(memory_mb)
-                    ordered.append((at, stall, index))
+    slot = ("h:" if home else "m:") + name
+    seen, storage_n = [0] * count, [0] * count
+    processors, memory, storage = [0.0] * count, [0.0] * count, [0.0] * count
+    free_at, free_last, raw_proc, packed_bufs, before, ordered = [None] * count, [None] * count, {}, [], None, []
+    for day, entry in files:
+        over = until >= (day - _EPOCH).days * _DAY + _DAY
+        if (hit := _day_rows(folder / entry, folder / f"{day.isoformat()}{_SUM}", slot, over, edges[0], edges[-1])) is None:
+            continue
+        if hit[0] == "before":
+            before = hit[1] if before is None or hit[1][0] >= before[0] else before
+            continue
+        packed = hit[0] == "packed"
+        if packed:
+            packed_bufs.append(hit[1])
+        rows = (((at, pn / pd, mem, None if st < 0 else st, None if sr < 0.0 else sr, None if df < 0.0 else df)
+                 for at, pn, pd, mem, sr, st, df in _REC.iter_unpack(hit[1][2])) if packed else hit[1])
+        for at, proc, mem, stall, stor, dfree in rows:
+            # against the very edges the hours start at, so no rounding moves a line
+            index = bisect.bisect_right(edges, at) - 1
+            if not 0 <= index < count:
+                if at < edges[0] and (before is None or at >= before[0]):
+                    before = (at, stall)
+                continue
+            seen[index] += 1
+            if packed:
+                processors[index] += proc
+            else:
+                raw_proc[index] = raw_proc.get(index, Fraction(0)) + proc
+            memory[index] += mem
+            if stor is not None:
+                storage[index], storage_n[index] = storage[index] + stor, storage_n[index] + 1
+            if dfree is not None and (free_at[index] is None or at >= free_at[index]):
+                free_at[index], free_last[index] = at, dfree
+            ordered.append((at, stall, index))
     wait_us = [None] * count
     ordered.sort(key=lambda item: item[0])
     prev = before
     for at, stall, index in ordered:
         if prev is not None and stall is not None and prev[1] is not None:
             prev_at, prev_stall = prev
-            if wait_us[index] is None:
-                wait_us[index] = Fraction(0)
+            wait_us[index] = wait_us[index] or 0
             if stall > prev_stall:
-                delta = stall - prev_stall
-                dt = Fraction(at) - Fraction(prev_at)
-                # cap at dt and at one hour; checking dt >= HOUR first keeps large intervals tiny
-                limit = _HOUR_US if dt >= HOUR else dt * _US
-                wait_us[index] += delta if delta <= limit else limit
+                delta, raw_dt = stall - prev_stall, at - prev_at
+                wait_us[index] += (min(delta, _HOUR_US) if raw_dt >= HOUR + 1 else delta if delta < raw_dt * _US - 1
+                                   else min(delta, _HOUR_US if (dt := Fraction(at) - Fraction(prev_at)) >= HOUR else dt * _US))
         prev = (at, stall)
-    return [_hour(edges[i], seen[i], processors[i], memory[i], wait_us[i]) for i in range(count)]
+    return [_hour(edges[i], seen[i],
+                  raw_proc.get(i, Fraction(0)) + sum(
+                      (Fraction(pn, pd) for lo, hi, buf in packed_bufs if hi >= edges[i] and lo < edges[i + 1]
+                       for at, pn, pd, *_ in _REC.iter_unpack(buf) if edges[i] <= at < edges[i + 1]), Fraction(0))
+                  if seen[i] and (i in raw_proc or abs(processors[i] / seen[i] - PROCESSORS_SHORT) < 1e-6) else processors[i],
+                  memory[i], wait_us[i], storage[i] / storage_n[i] if storage_n[i] else None, free_last[i])
+            for i in range(count)]
 
 
-def _hour(start, count, proc_sum, mem_sum, wait_us):
-    """Build one `Hour`, judging shortages on the exact rational means before converting to float."""
+def _hour(start, count, proc_sum, mem_sum, wait_us, storage, free_mb):
     if not count:
-        return Hour(start, None, None, None, ())
+        return Hour(start, None, None, None, (), None, None)
     proc = proc_sum / count
     wait = None if wait_us is None else min(wait_us, _HOUR_US) / Fraction(_HOUR_US)
     short = (*(("processors",) if proc > PROCESSORS_SHORT else ()),
              *(("memory",) if wait is not None and wait >= MEMORY_WAIT_SHORT else ()))
-    return Hour(start, float(proc), float(mem_sum / count),
-                None if wait is None else float(wait), short)
+    free_mb = int(free_mb) if isinstance(free_mb, float) and free_mb.is_integer() else free_mb
+    return Hour(start, float(proc), float(mem_sum / count), None if wait is None else float(wait), short, storage, free_mb)
 
 
-def _usable(raw, key, other, name):
-    """`(at, load, cores, memory_mb, free_mb, memory_stall_us)` for a usable line matching `key`
-    == `name` without `other`, else None.  `memory_stall_us` is a whole number of 0 or more, or
-    None when absent or anything else."""
+def _day_rows(path, sum_path, slot, over, e0, e_end):
+    with suppress(OSError):
+        if not stat.S_ISREG((st := os.stat(path)).st_mode):
+            return None
+        if (hit := _read_sum(sum_path, stamp := _STAMP(st), slot, e0, e_end)) is not None:
+            return None if hit[0] == "none" else hit
+        with open(path, "rb", opener=_NONBLOCK) as file:
+            if not stat.S_ISREG((fst := os.fstat(file.fileno())).st_mode):
+                return None
+            groups = {}
+            for raw in file:
+                if (parsed := _usable(raw, None if over else slot)) is not None:
+                    groups.setdefault(parsed[0], []).append(parsed[1])
+            for rows in groups.values():
+                rows.sort(key=lambda item: item[0])
+            if over and stamp == _STAMP(fst) == _STAMP(os.fstat(file.fileno())):
+                _write_sum(sum_path, stamp, groups)
+            return ("raw", rows) if (rows := groups.get(slot)) else None
+
+
+def _write_sum(sum_path, stamp, groups):
+    payload, packed = bytearray(), {}
+    for tag, rows in groups.items():
+        off = len(payload)
+        for at, proc, mem, stall, storage, dfree in rows:
+            if (isinstance(at, int) and at >= _F64_INT or isinstance(dfree, int) and dfree >= _F64_INT
+                    or max(proc.numerator, proc.denominator, stall or 0) >= _I64_MAX):
+                return
+            payload += _REC.pack(float(at), proc.numerator, proc.denominator, mem,
+                                 -1.0 if storage is None else storage, -1 if stall is None else stall, -1.0 if dfree is None else float(dfree))
+        packed[tag] = [float(rows[0][0]), float(rows[-1][0]), rows[-1][3], off, len(payload) - off, zlib.crc32(memoryview(payload)[off:])]
+    with suppress(OSError, ValueError):
+        hdr = json.dumps({"s": stamp, "n": len(payload), "m": packed}, separators=(",", ":"), allow_nan=False).encode()
+        tmp = sum_path.with_name(f".{sum_path.name}.{os.getpid()}.{id(payload)}.tmp")
+        try:
+            tmp.write_bytes(_HEAD.pack(_MAGIC, len(hdr)) + hdr + payload)
+            os.replace(tmp, sum_path)
+        finally:
+            with suppress(OSError):
+                tmp.unlink()
+
+
+def _read_sum(sum_path, stamp, slot, e0, e_end):
+    with suppress(OSError, ValueError, TypeError, AttributeError, KeyError, struct.error, RecursionError):
+        with open(sum_path, "rb", opener=_NONBLOCK) as file:
+            raw = file.read() if stat.S_ISREG(os.fstat(file.fileno()).st_mode) else b""
+        magic, hlen = _HEAD.unpack_from(raw)
+        end = _HEAD.size + hlen
+        hdr = json.loads(raw[_HEAD.size:end].decode()) if magic == _MAGIC and end <= len(raw) else {}
+        if hdr.get("s") != stamp or type(hdr.get("n")) is not int or end + hdr["n"] != len(raw):
+            return None
+        if (span := hdr["m"].get(slot)) is None:
+            return ("none", None)
+        lo, hi, stall, off, ln, crc = span
+        if (not isinstance(span, list) or _finite(lo) is None or _finite(hi) is None or lo > hi
+                or (stall is not None and (type(stall) is not int or stall < 0))
+                or not all(type(v) is int for v in (off, ln, crc)) or off < 0 or ln <= 0 or ln % _REC.size or off + ln > hdr["n"]):
+            return None
+        if hi < e0 or lo >= e_end:
+            return ("before", (hi, stall)) if hi < e0 else ("none", None)
+        buf = raw[end + off:end + off + ln]
+        return ("packed", (lo, hi, buf)) if len(buf) == ln and zlib.crc32(buf) == crc else None
+
+
+def _usable(raw, slot=None):
     try:
         line = json.loads(raw.decode("utf-8"), parse_float=lambda text: _Num(float(text), text))
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None
-    if not isinstance(line, dict) or line.get(key) != name or other in line:
+    if not isinstance(line, dict) or ("home" in line) == ("machine" in line):
+        return None
+    who = line["home"] if "home" in line else line["machine"]
+    if not isinstance(who, str):
+        return None
+    tag = ("h:" if "home" in line else "m:") + who
+    if slot is not None and tag != slot:
         return None
     at = _finite(line.get("at"))
     load = _finite(line.get("load"), exact=True)
     cores = _finite(line.get("cores"), exact=True)
-    memory_mb = _finite(line.get("memory_mb"), exact=True)
-    free_mb = _finite(line.get("free_mb"), exact=True)
+    memory_mb = _finite(line.get("memory_mb"))
+    free_mb = _finite(line.get("free_mb"))
     if (at is None or load is None or cores is None or memory_mb is None or free_mb is None
             or at < 0 or load < 0 or cores < 1 or memory_mb < 1
             or not (0 <= free_mb <= memory_mb)):
         return None
     stall = line.get("memory_stall_us")
     stall = stall if type(stall) is int and stall >= 0 else None
-    return at, load, cores, memory_mb, free_mb, stall
+    dfree, disk_mb = _finite(line.get("disk_free_mb")), _finite(line.get("disk_mb"))
+    dfree = None if dfree is None or dfree < 0 else dfree
+    storage = (disk_mb - dfree) / disk_mb if disk_mb is not None and dfree is not None and disk_mb >= 1 and dfree <= disk_mb else None
+    proc = Fraction(load, cores) if type(load) is int and type(cores) is int else Fraction(load) / Fraction(cores)
+    return tag, (at, proc, (memory_mb - free_mb) / memory_mb, stall, storage, dfree)
 
 
 def _finite(value, *, exact=False):
@@ -196,12 +283,12 @@ def _finite(value, *, exact=False):
     return value if math.isfinite(number) else None
 
 
-def _day(name):
-    """The date a day file is named for, or None for any other name."""
-    if not name.endswith(".jsonl"):
+def _day(name, suffix=".jsonl"):
+    """The date a day file (or its kept sum) is named for, or None for any other name."""
+    if not name.endswith(suffix):
         return None
     with suppress(ValueError):
-        return datetime.date.fromisoformat(name.removesuffix(".jsonl"))
+        return datetime.date.fromisoformat(name.removesuffix(suffix))
     return None
 
 
