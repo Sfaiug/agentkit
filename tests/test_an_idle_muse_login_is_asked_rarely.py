@@ -66,10 +66,10 @@ class IdleMuseLogin(unittest.TestCase):
         akconfig.write(self.home, ["spark"])
         self.sessions = self.home.path / ".local/share/muse/sessions"
 
-    def ask(self, when, account=""):
+    def ask(self, when, account="", **extra_env):
         clock.standing(self.home, "AK_USAGE_CLOCK", when)
         proc = subprocess.run([str(REPO / "adapters/muse.sh"), "usage"],
-                              env={**self.home.env, "AGENTKIT_ACCOUNT": account},
+                              env={**self.home.env, "AGENTKIT_ACCOUNT": account, **extra_env},
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
@@ -179,6 +179,44 @@ class IdleMuseLogin(unittest.TestCase):
         self.assertEqual((self.ask(later)["measured_at"], self.ask(later, "second")["measured_at"],
                           self.meta.requests),
                          (later, later, ["key-default", "key-second", "key-default", "key-second"]))
+
+    def test_a_changed_or_removed_login_refreshes_after_ten_minutes(self):
+        self.home.write(".muse-second/muse/auth.json",
+                        {"providers": {"meta": {"api_key": "key-second"}}})
+        akconfig.write(self.home, ["spark"], providers={"meta": {
+            "mode": "subscription", "usage_model": "spark", "usage_effort": "minimal",
+            "accounts": ["default", "second"]}})
+        self.weekly["used_percent"] = 100
+        self.assertEqual((self.ask(NOW)["meters"][1]["used"],
+                          self.ask(NOW, "second")["meters"][1]["used"]), (100, 100))
+
+        # Replacing the default login refreshes only it past ten minutes; `second` stays idle.
+        self.weekly["used_percent"] = 3
+        self.home.write(".config/muse/auth.json", {"providers": {"meta": {"api_key": "key-new"}}})
+        self.assertEqual((self.ask(NOW + muse_usage.CACHE_TTL - 1)["meters"][1]["used"],
+                          len(self.meta.requests)), (100, 2))
+        t2 = NOW + 1200
+        self.assertEqual((self.ask(t2)["meters"][1]["used"],
+                          self.ask(t2, "second")["meters"][1]["used"],
+                          self.meta.requests), (3, 100, ["key-default", "key-second", "key-new"]))
+        # The cache must never store the raw key in plaintext.
+        self.assertNotIn("key-new", (self.home.path / ".agentkit/state/usage-meta-probe.json").read_text())
+
+        # Replacing a named account refreshes it past ten minutes, and removing a login stops holding it.
+        self.home.write(".muse-second/muse/auth.json",
+                        {"providers": {"meta": {"api_key": "key-second-new"}}})
+        (self.home.path / ".config/muse/auth.json").unlink()
+        t3 = t2 + 1200
+        removed = self.ask(t3)
+        self.assertIn("not logged in", removed["error"])
+        self.assertEqual((self.ask(t3, "second")["meters"][1]["used"], self.meta.requests),
+                         (3, ["key-default", "key-second", "key-new", "key-second-new"]))
+
+        # Switching META_API_KEY refreshes past ten minutes too.
+        self.assertEqual(self.ask(t3 + 1200, META_API_KEY="key-env-1")["measured_at"], t3 + 1200)
+        self.assertEqual(self.ask(t3 + 2400, META_API_KEY="key-env-1")["measured_at"], t3 + 1200)
+        self.assertEqual(self.ask(t3 + 2400, META_API_KEY="key-env-2")["measured_at"], t3 + 2400)
+        self.assertEqual(self.meta.requests[-2:], ["key-env-1", "key-env-2"])
 
 
 if __name__ == "__main__":

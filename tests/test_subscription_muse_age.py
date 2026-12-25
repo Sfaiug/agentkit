@@ -14,7 +14,6 @@ from agentkit.harness import muse, muse_usage
 class MuseAge(Sandbox):
     def setUp(self):
         super().setUp()
-        self.stack.enter_context(patch.dict(os.environ, XDG_DATA_HOME=str(self.root / ".local/share")))
         self.stack.enter_context(patch.object(muse_usage, "STEM", "usage-meta.second"))
         self.cache = config.STATE / "usage-meta.second-probe.json"
 
@@ -54,11 +53,6 @@ class MuseAge(Sandbox):
             finished = clock.return_value
             self.assertEqual(self.measured(answer), started)
             saved = self.cache.read_bytes()
-            # Something ran in Muse's session store so the test hits the ten-minute cooldown.
-            session = muse.sessions() / "2026/12/25/acme/session.jsonl"
-            session.parent.mkdir(parents=True, exist_ok=True)
-            session.write_text("")
-            os.utime(session, (finished, finished))
             # The cache keeps that start where an ak still reading only `started_at` finds it.
             self.assertEqual(json.loads(saved)["started_at"], started)
             # The lookup and stream must not eat into the cooldown after the response.

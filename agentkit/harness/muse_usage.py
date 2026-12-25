@@ -1,6 +1,7 @@
 """Cached Muse subscription meters from one bounded model request."""
 
 import fcntl
+import hashlib
 import http.client
 import http.server
 import json
@@ -35,17 +36,22 @@ def left(reserve=0.0):
     return max(0.0, float(os.environ[usage_probe.WORK_DEADLINE_ENV]) - time.monotonic() - reserve)
 
 
+def _parse_auth(raw):
+    try:
+        meta = json.loads(raw).get("providers", {}).get("meta", {})
+    except Exception:
+        return None, None
+    key, base = meta.get("api_key"), meta.get("api_base_url")
+    return (key if isinstance(key, str) and key else None,
+            base if isinstance(base, str) and base.startswith("https://") else None)
+
+
 def auth_file():
     """(api_key or None, api base URL or None) from Muse's file credential backend."""
     try:
-        with open(AUTH) as fh:
-            meta = json.load(fh).get("providers", {}).get("meta", {})
-    except Exception:
+        return _parse_auth(AUTH.read_bytes())
+    except OSError:
         return None, None
-    key = meta.get("api_key")
-    base = meta.get("api_base_url")
-    return (key if isinstance(key, str) and key else None,
-            base if isinstance(base, str) and base.startswith("https://") else None)
 
 
 class _Capture(http.server.BaseHTTPRequestHandler):
@@ -322,6 +328,27 @@ def _current(meters, now):
                and end > now for m in meters)
 
 
+def _login():
+    """Digest of the active Meta login, or None when logged out or unreadable."""
+    env_key = os.environ.get("META_API_KEY") or ""
+    try:
+        with open(AUTH, "rb") as fh:
+            raw, mtime = fh.read(), os.fstat(fh.fileno()).st_mtime_ns
+    except FileNotFoundError:
+        raw, mtime = None, None
+    except OSError:
+        return None
+    if not env_key and raw is None:
+        return None
+    if env_key or (raw is not None and _parse_auth(raw)[0]):
+        mtime = None
+    digest = hashlib.sha256()
+    for part in (env_key.encode(), b"" if mtime is None else str(mtime).encode(),
+                 b"none" if raw is None else b"file:" + raw):
+        digest.update(f"{len(part)}:".encode() + part)
+    return digest.hexdigest()
+
+
 def _used_since(at):
     """Whether any file under Muse's session store (`muse.sessions()`) is newer than `at`, or
     the store cannot be read to say none is."""
@@ -367,7 +394,7 @@ def cached():
     # does a meter that has reset since: the TTL is between paid requests, and a window that
     # rolls over inside it is dropped by `ak usage` until the next one reads the new window.
     # Past CACHE_TTL, a successful reading with an unreset meter still answers up to IDLE_TTL
-    # while no file under Muse's shared session store is newer than it.
+    # while the login is unchanged and no file under Muse's shared session store is newer than it.
     with (state / f"{STEM}-probe.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         now = _now()
@@ -386,15 +413,19 @@ def cached():
             taken = _number(data.get("measured_at", data.get("started_at", saved_at)))
             if age < CACHE_TTL or (not data.get("error") and _current(meters, now)
                                    and taken is not None
+                                   and isinstance(data.get("login"), str)
+                                   and data["login"] == _login()
                                    and not _used_since(min(taken, saved_at))):
                 fetched = data.pop("fetched_at")
+                data.pop("login", None)
                 # Dated from its request's start, or where it was saved without one, from its save.
                 data.setdefault("measured_at", data.pop("started_at", fetched))
                 return data
+        login = _login()
         save(cache, result(error="Muse usage probe did not complete within its budget"))
         data = fresh()
         # A login can change mid-probe. Date the reading from the start, the cooldown from completion.
-        save(cache, {**data, "started_at": now})
+        save(cache, {**data, "started_at": now, **({"login": login} if login is not None else {})})
         return {**data, "measured_at": now}
 
 

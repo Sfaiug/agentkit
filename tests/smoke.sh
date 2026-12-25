@@ -433,11 +433,6 @@ with tempfile.TemporaryDirectory(prefix=".ak-test-usage-fresh-", dir=config.REPO
     # Rendering never updates the snapshot, and never says how old it is.
     now[0] += 300
     assert json.loads(cache.read_text())["fetched_at"] == now[0] - 300
-    # Something ran in Muse's session store after the reading, so past ten minutes it spends one request.
-    session = root / ".local/share/muse/sessions/2026/12/25/smoke/session.jsonl"
-    session.parent.mkdir(parents=True, exist_ok=True)
-    session.write_text("")
-    os.utime(session, (1000001.0, 1000001.0))
     # One second short of Muse's own ten minutes the tick asks its adapter, which answers out
     # of its cache: no model request, and the row carries the reading it has and no age.
     now[0] = 1000000 + muse_usage.CACHE_TTL - 1
