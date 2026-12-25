@@ -7752,21 +7752,6 @@ def machine_work(name, now):
     ))
 
 
-def machine_label(name, names, taken=()):
-    """How `config · machines` names `name` among the listed `names`: the part after the last `@`,
-    cut at its first `.` where that part begins with a letter, or `name` itself where another row
-    (another of `names`, or a separate row already showing `taken`) would show the same name."""
-    def short(listed):
-        host = listed.rpartition("@")[2]
-        if not host:
-            return listed
-        return host.partition(".")[0] if host[0].isalpha() else host
-    shown = short(name)
-    if shown in taken or sum(short(other) == shown for other in dict.fromkeys(names)) > 1:
-        return name
-    return shown
-
-
 def config_machines(cfg):
     """Recorded machines; Enter opens each one's page with its work marks (mark_row), its 7-day
     shortage (machine_short_first), the home's sessions at once (carried.value), its last 24
@@ -7836,7 +7821,7 @@ def config_machines(cfg):
         def row(found):
             def pick(draw):
                 if found not in takers():     # said, or config_page would blink the row
-                    return f"{found} no longer takes over"
+                    return f"{machines.label(found, cfg=cfg, host=found)} no longer takes over"
                 before = copy.deepcopy(cfg)
                 if cfg.pop("home", None) != found:      # it named another, or none: now this one
                     cfg["home"] = found
@@ -7896,7 +7881,7 @@ def config_machines(cfg):
                     ("last 7 days", week, None), *home_rows(name)], ""
         return page
 
-    def stand_in_opens(host):
+    def stand_in_opens(host, shown):
         def page():
             nonlocal cfg
             cfg = _reread(cfg)
@@ -7904,7 +7889,7 @@ def config_machines(cfg):
             return home_rows(None, host), ""
 
         def open_page(draw):
-            return config_page(f"machines · {host}", page) or ""
+            return config_page(f"machines · {shown}", page) or ""
         return open_page
 
     def opens(name, label):
@@ -7929,11 +7914,14 @@ def config_machines(cfg):
         nonlocal cfg
         cfg = _reread(cfg)
         known = machines.known()
+        record = {machine.name: {"said": machine.said} for machine in known if machine.said}
         found, why = stand_ins(known)
         joined = {same: stand_in_value(age, takes, own=False)
                   for same, _, age, takes in found if same}
-        apart = [((host, ("stand-in", host)), stand_in_value(age, takes),
-                  stand_in_opens(host) if takes in standby.OVER else None)
+        apart_hosts = [host for same, host, _, _ in found if not same]
+        apart = [((shown := machines.label(host, apart_hosts, cfg=cfg, record=record, host=host),
+                   ("stand-in", host)), stand_in_value(age, takes),
+                  stand_in_opens(host, shown) if takes in standby.OVER else None)
                  for same, host, age, takes in found if not same]
         def row_value(machine):
             work = machines.work(machine.name, cfg)
@@ -7944,8 +7932,9 @@ def config_machines(cfg):
                     (on, "accent") if word in work else (off, "dim"), (f" {label}", None)]
             return [marks, (machine_value(machine, joined.get(machine.name)), None)]
         names = [machine.name for machine in known]
-        taken = {host for (host, _), _, _ in apart}
-        rows = [((label := machine_label(machine.name, names, taken), machine.name),
+        taken = {shown for (shown, _), _, _ in apart}
+        rows = [((label := machines.label(machine.name, names, taken, cfg=cfg, record=record),
+                  machine.name),
                  row_value(machine), opens(machine.name, label))
                 for machine in known] + apart
         # a file that will not load closes the page, saying why on `c`; read last, so one
@@ -9773,7 +9762,7 @@ def main(argv):
         flags[arg] += 1
     home = config.server_alias()
     if home and flags["--client"] > 1:
-        print(f"this machine is a client of {home} and opens no menu for another client")
+        print(f"this machine is a client of {machines.label(home)} and opens no menu for another client")
         return 1
     if home and flags["--client"]:
         return client(home, flags["--dry-run"], 2)

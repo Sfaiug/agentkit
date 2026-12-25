@@ -40,7 +40,7 @@ import tempfile
 import time
 from datetime import datetime
 
-from . import (command_help, config, gitcall, host, lend, orch, owner, retention,
+from . import (command_help, config, gitcall, host, lend, machines, orch, owner, retention,
                transitions, usage, versions, worker)
 from . import record as run_record
 from .harness import load as harness_plugin
@@ -880,7 +880,7 @@ def update_self():
     if alias:
         code, why = follow(alias)
         if why and not code:    # a move that failed said why already
-            say(f"update: agentkit: does not follow {alias} yet: {why}")
+            say(f"update: agentkit: does not follow {machines.label(alias)} yet: {why}")
         return code
     code, lines = update_once("update")
     for line in lines:
@@ -2080,7 +2080,7 @@ def main(argv):
         # A client's seats and runs are its home's, and the gate needs the home's logins and
         # shared browser: here it can only fail, putting each upgrade back, or leaving it where
         # the updater installs only the latest release.  So no harness or gate is even read.
-        say(f"update: harnesses: skipped: this machine is {alias}'s client; "
+        say(f"update: harnesses: skipped: this machine is {machines.label(alias)}'s client; "
             "they are its owner's own")
         return self_plan() if dry_run else update_self()
     live = live_gate()

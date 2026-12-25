@@ -205,7 +205,8 @@ def host_status_line():
     # From a shell outside it, ak's slice is not the unit above, yet its swap is what a wait names.
     if ours and ours[4] and ours != unit and not (unit and unit[3] == name):
         segment += f" · {name} {host._g(ours[0])} of {host._g(ours[1])} G in use{_in_swap(ours)}"
-    first = (f"host: {int(cpus)} cpus{signal} · "
+    named = "" if (who := machines.label(machines.HERE)) == machines.HERE else f"{who} · "
+    first = (f"host: {named}{int(cpus)} cpus{signal} · "
              f"{host._g(_free_mb(readings))} G free{segment} · "
              f"{admitted}")
     held = " · ".join(f"{seat} {terminal.format_age(seconds)}"

@@ -840,6 +840,9 @@ def _work_in(cfg):
             value = table["work"]
             if not isinstance(value, list) or any(word not in ("turns", "tests") for word in value):
                 raise Error(f"{HOME / CONFIG_NAME}: {where}work must list only turns and tests")
+    if "machine_names" in cfg:
+        from . import machines
+        machines.validate_names(cfg)
 
 
 def model_entries(cfg):
