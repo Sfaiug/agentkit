@@ -46,7 +46,7 @@ class ScrolledViewReadsNothing(unittest.TestCase):
         self.assertEqual((found["state"], found["authority"], found["hooked"]),
                          ("asking", "hook", "asking"))
 
-    def test_an_option_beside_the_pill_is_no_draft(self):
+    def test_an_option_beside_a_pill_naming_a_small_end_is_no_draft(self):
         # 2.1.358 writes `(ctrl+end)`, and no key in a pane under 38 columns: both here on
         # 2.1.326's pane with an option as its last row
         for key in ("(ctrl+end) ", ""):
