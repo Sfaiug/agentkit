@@ -99,7 +99,7 @@ class AMeterOpensItsSubscription(unittest.TestCase):
     def on_chatgpt(self):
         """The ak screen opened, its keys' highlight on ChatGPT's meter."""
         self.open()
-        self.term.keys("Up")                  # with no seat, onto the grid's last meter
+        self.term.keys("Up", "Right")         # with no seat, onto the grid's last line, along it
         self.term.wait(lambda screen: MAIN_KEYS in lines(screen) and lit(screen) == "ChatGPT")
 
     def test_the_keys_on_a_meter_and_enter_open_its_row_and_esc_comes_back_to_it(self):

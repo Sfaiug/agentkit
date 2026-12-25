@@ -20,7 +20,7 @@ class EnterOnApplyToAllAppliesAtOnce(Sessions):
         return shown[next(n for n, line in enumerate(shown) if "↓ Choose" in line) + 1:end]
 
     def test_enter_gives_only_the_ticked_seats_the_defaults(self):
-        self.page("Down", "Down", "Down", "Space")
+        self.page("Down", "Down", "Space")
         self.assertEqual(self.two(), [
             "  − All (3)", "  − Fable 5.1 (2)  Only Fable 5.1", PAGE[2],
             "  › □ acme-api", *PAGE[4:]])

@@ -31,7 +31,7 @@ class ApplyToAllKeepsTheUntickedSessions(Sessions):
         path.write_text(json.dumps(record))
 
     def test_a_model_unticked_keeps_its_sessions(self):
-        self.page("Down", "Down", "Down", "Down", "Down", "Space")
+        self.page("Down", "Down", "Down", "Down", "Space")
         self.term.wait(lambda screen: key_line(screen) == PAGE_KEYS.replace("2", "1")
                        and "› □ 6 Astra low (1)  Only 6 Astra" in lines(screen)
                        and "  1 of 2 sessions will change" in lines(screen) and "restart" not in screen
@@ -64,7 +64,7 @@ class ApplyToAllKeepsTheUntickedSessions(Sessions):
     def test_only_enter_checks_the_panes_again_for_an_unchanged_selection(self):
         self.page()
         self.assertEqual(self.home.tmux("kill-pane", "-t", self.seats["acme-web"].pane).code, 0)
-        self.term.keys("Down", "Down", "Down")
+        self.term.keys("Down", "Down")
         self.assertEqual(lines(self.term.wait("  › ■ acme-api").rstrip())[-4:-2], QUESTION)
         self.term.keys("Enter")
         self.term.wait("acme-docs, acme-web restart on Fable 5.1 at xhigh.")

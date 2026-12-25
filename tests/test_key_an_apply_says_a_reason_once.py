@@ -99,7 +99,7 @@ class AnApplySaysAReasonOnce(unittest.TestCase):
         self.term.wait("c config")
         self.term.keys("c")
         self.term.wait(lambda screen: key_line(screen) == KEYS)
-        self.term.keys("a", "Down", "Down", "Down", "Space")        # opens its list
+        self.term.keys("a", "Down", "Space")        # opens its list
         before = self.term.wait("␣ fold")
         self.term.keys("Enter")
         return self.term.wait(lambda screen: "⏎ apply to " in key_line(screen)

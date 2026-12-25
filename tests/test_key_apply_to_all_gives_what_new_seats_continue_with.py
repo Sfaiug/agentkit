@@ -33,7 +33,7 @@ class ApplyToAllGivesWhatNewSeatsContinueWith(Sessions):
                        extra=extra and f"[defaults.continue_with]\n{extra}")
         self.up(SEATS)
         self.before = self.records()
-        self.term.keys("a", *(("Right", "Space", "Down", "Down", "Space", "Down") if later else ()))
+        self.term.keys("a", *(("Right", "Space", "Down", "Space", "Down") if later else ()))
         self.term.wait("⏎ apply to " if later else "Already up to date")
 
     def held(self):
@@ -58,7 +58,7 @@ class ApplyToAllGivesWhatNewSeatsContinueWith(Sessions):
 
     def test_a_seat_unticked_keeps_its_own(self):
         self.opened(LATER)
-        self.term.keys("Down", "Down", "Down", "Down", "Space")         # acme-web's row
+        self.term.keys("Down", "Down", "Right", "Space")        # acme-web, beside acme-api
         self.term.wait(lambda screen: "■ acme-api› □ acme-web" in screen
                        and "⏎ apply to 1" in key_line(screen))
         self.applied({"acme-api": LATER, "acme-web": OWN})

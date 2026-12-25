@@ -4055,6 +4055,7 @@ SAFETY_PAUSE_NOTE = ("On, ak declines a safety pause's model switch and the seat
                      "it waits for you.")     # its line under it
 MONEY = ("row", "Money")         # the currency prices are in (config_money)
 YOUR_RUNS = ("row", "Your runs") # the tables of your own runs (your_runs_screen)
+GRID = "usage", "model", "effort"    # what a row over Apply's panel is: a meter, a model, its efforts
 # The config.POLICY numbers on `Limits`: each one's name there, how `Limits`' value on `c` says
 # it, before the number and its unit after, None where `c` leaves it out, and the steps ← and →
 # move it through (limit_step), None where they count by one from 0 with no top, as config.toml
@@ -5359,7 +5360,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     `body`'s, and `over_places` are `over`'s, each cell on a line a row of its own (a meter on
     `c`).  ↑/↓, k/j and the wheel move `here` through `rows`, turning the pages of a row
     taller than the page, as far as its line `keyed` stays shown (matrix_page), before
-    they leave it.  A click on a row
+    they leave it, and ←/→ along those that share a line (terminal.moved).  A click on a row
     makes it `here`, and one on a cell makes that the column, acting `space` on the first
     `marks` columns and, on another's, the cell of it clicked, from 0; `column` is None where
     no cell was clicked; a cell that only explains is none.  The pointer does the same and acts
@@ -5450,7 +5451,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         clock.settle()                # a key ends what moves on its last frame
     if act in ("esc", "eof"):
         return "back", here, column, top
-    step = terminal.step(key)
+    step, drawn = terminal.step(key), [*(over_places or {}).values(), *places.values()]
     if step and rows:
         mine = [line for line, (row, _) in places.items() if row == here]
         turned = matrix_page(body, places, here, top + step * room, below, sized, over, lead,
@@ -5458,7 +5459,9 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         if mine and (mine[-1] >= top + room if step > 0 else mine[0] < top) and turned != top:
             top = turned          # a row taller than the page: its next page before the next row
         else:
-            here = rows[min(max(rows.index(here) + step, 0), len(rows) - 1)]
+            here = terminal.moved(here, rows, drawn, step)
+    elif act in ("left", "right") and here in rows:
+        here = terminal.moved(here, rows, drawn, along=1 if act == "right" else -1)
     return act, here, column, top
 
 
@@ -5508,7 +5511,7 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     click on `Models` opens its page (models_page), on `Subscriptions` its page
     (config_subscriptions), on `Limits` its page (config_limits), and on `Your runs` the
     tables of your own runs (your_runs_screen).
-    ↑ past the first model, and the pointer, reach
+    ↑ past the first model, and the pointer, reach, and ←/→ go along,
     the meters over the page: one is lit as the main screen lights it, and Enter or a click
     opens its row on `Subscriptions` (config_subscriptions); on `Discord` its two
     secrets are typed on the same keys (config_discord).  agentkit's build, `version`, is read
@@ -5560,7 +5563,6 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
         # the meter the highlight or the pointer is on, lit as the main screen lights one
         moves = []
         over, meters = config_meters(cfg, None if terminal.away() else here, moves)
-        meters = {} if sheet else meters
         names = config_models(cfg)
         models = [*(("model", name) for name in names),
                   *(("row", row) for row in under)]
@@ -5576,7 +5578,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
         elif opened:       # its model unmarked since, here or by another screen
             here, opened = ("model", opened[0]) if here[0] == "effort" else here, None
         # the highlight is the row itself; Apply's panel knows its own (lay)
-        here = here if here in rows or sheet and here[0] not in ("model", "effort") else models[0]
+        here = here if here in rows or sheet and here[0] not in GRID else models[0]
         columns = shows[here[1]] if here[0] == "model" else ()
         if here[0] == "model" and column not in columns:      # no effort or review here: step left
             mark = column - 3 if column >= 3 else column
@@ -5634,9 +5636,9 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
         told = said_once("\n".join(filter(None, (version_line, shown_note))),
                          refused, page_room((), keys, over) - len(body))
         if sheet:
-            if (laid := sheet.lay((over, body, places, moves), here, top, make_keys, note)) is None:
+            if (laid := sheet.lay((over, meters, body, places, moves), here, top, make_keys, note)) is None:
                 return cfg
-            over, body, places, moves, below, keys, here, top, apply = laid
+            over, meters, body, places, moves, below, keys, here, top, apply = laid
             rows, told = [*rows, *sheet.targets], ""
         else:
             over, meters, body, places, moves = meters_led((over, meters), body, places,
@@ -8487,14 +8489,14 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
             width = terminal.layout_width() - 2
             n = len(terminal.wrap(apply_panel._status(included, len(selection.checked), changed), width))
             panel, status = panel[:-n], panel[-n:]
-            sheet.targets, listed_here = targets, here[0] not in ("model", "effort")
+            sheet.targets, listed_here = targets, here[0] not in GRID
             if listed_here and here not in targets:
                 here = targets[0]
                 continue
             space = "mark" if here != ("choose",) else "fold" if opened else "open"
             keyed = lambda enter: (terminal.keys("esc back", space=space, enter=enter)
                                    if listed_here else make_keys(True, enter))
-            keys, (over, body, places, moves) = keyed(asked and asked[0]), page
+            keys, (over, meters, body, places, moves) = keyed(asked and asked[0]), page
             places = {**places, **{len(body) + 1 + line: place for line, place in hits.items()}}
             body = [*body, "", *panel]
             if asked and asked[1]:
@@ -8525,15 +8527,15 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
                 asked = None
                 keys = keyed(None)
                 under = under[:max(0, page_room([], keys) - 2)] + ["  Enlarge the terminal to confirm."]
-            over, _, body, places, moves = meters_led((over, {}), body, places,
-                                                      under, keys, moves)
+            over, meters, body, places, moves = meters_led((over, meters), body, places,
+                                                           under, keys, moves)
             if turn:     # Apply or its list just opened: from the heading if left under half the page
                 line = next(line for line, (_, cells) in places.items()
                             if any(cell[3:] == (("choose",),) for cell in cells))
                 first, room = matrix_page(body, places, here, top, under, keys, over)
                 top, turn = line if line - first > room // 2 else top, False
             laid = over, body, places, status, keys
-            return over, body, places, moves, under, keys, here, top, asked and asked[0]
+            return over, meters, body, places, moves, under, keys, here, top, asked and asked[0]
 
     def press(act, here, top, lists):
         """A key of the panel's own, or Enter where no effort `lists` its choices, which applies:
@@ -8543,7 +8545,7 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
         if act == "back" and opened:
             opened = False
             return ("choose",) if here in sheet.targets else here
-        if act == "enter" and not lists:
+        if act == "enter" and not lists and here[0] != "usage":     # a meter opens
             if asked and confirmed and ask(True) == asked and terminal.as_drawn():
                 first, room = matrix_page(body, places, here, top, status, keys, over)
                 page, spots = page_shown(body, places, here, first, room, len(over))
@@ -8555,8 +8557,6 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
             return here
         if act == "back" or here not in sheet.targets:
             return None
-        if act in ("left", "right"):
-            return session_rosters.adjacent(places, here, 1 if act == "right" else -1)
         if act == "space" and here == ("choose",):
             opened = turn = not opened
         elif act == "space" and here[0] == "role":
@@ -9509,9 +9509,8 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                         order = [name for name in order        # meters': a key goes on past
                                  if isinstance(name, tuple) == isinstance(cursor, tuple)]
                     if order:     # with no seat highlighted, from under the meters
-                        at = (order.index(cursor) if cursor in order
-                              else len(order)) + terminal.step(key)
-                        cursor = order[min(max(at, 0), len(order) - 1)]
+                        cursor = terminal.moved(cursor, order, shown["spots"].values(),
+                                                terminal.step(key))
                     look, pointing, option = False, True, None   # it moves over what is in hand
                     continue
                 # ← and → go along the row's options, else turn the page, as a click on an arrow does
@@ -9519,7 +9518,9 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                         if key.name == "click" else {"left": -1, "right": 1}.get(key.name, 0))
                 if turn:
                     look, at = False, seat_options.ALONG.index(option) + turn
-                    if (key.name != "click" and shown["offers"] and (pointing or pages == 1)
+                    if key.name != "click" and isinstance(cursor, tuple):      # on a meter
+                        cursor = terminal.moved(cursor, order, shown["spots"].values(), along=turn)
+                    elif (key.name != "click" and shown["offers"] and (pointing or pages == 1)
                             and 0 <= at < len(seat_options.ALONG)):
                         option, pointing = seat_options.ALONG[at], True
                     elif (there := turned(shown.get("turns") or [], page, cursor, turn)) != cursor:

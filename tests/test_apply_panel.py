@@ -72,8 +72,9 @@ class ApplyPanel(unittest.TestCase):
             focused, same, _ = self.draw(*args, at=target)
             self.assertEqual(same, places)
             self.assertEqual(focused[row][first - 3:first - 1], "› " if utf8 else "> ")
-            if i:
-                self.assertEqual(press(terminal.Key("down"), TARGETS[i - 1])[1], target)
+            if i:      # ↓ to the next line, → to what is beside it
+                key = terminal.Key("down" if target == ("choose",) else "right")
+                self.assertEqual(press(key, TARGETS[i - 1])[1], target)
             click = terminal.Key("click", row=3 + row, col=first)
             self.assertEqual(press(click, TARGETS[i - 1]), ("space", target, 0))
 

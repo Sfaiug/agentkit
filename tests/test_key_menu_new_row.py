@@ -155,7 +155,7 @@ class NewRowPage(unittest.TestCase):
         meter = lambda screen: any(line.startswith("  ChatGPT  ")
                                    for line in screen.splitlines())
         term.wait(lambda screen: first_page(screen) and "esc leave" in screen and "›" in screen)
-        term.keys("Up")
+        term.keys("Up", "Right")
         term.wait(lambda screen: first_page(screen) and meter(screen) and "esc leave" in screen)
         term.keys("n")
         term.wait(lambda screen: "▏" in screen and "esc back" in screen)    # the new row

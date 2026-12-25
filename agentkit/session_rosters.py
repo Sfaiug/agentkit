@@ -98,16 +98,6 @@ def _lit(text, active, lead="  "):
     return lead + (terminal.selected(text, 1, terminal.cells(text)) if active else text)
 
 
-def adjacent(places, here, step):
-    """Move between buttons sharing a line, stopping at either end."""
-    for row, cells in places.values():
-        if row is None:
-            for i, cell in enumerate(cells):
-                if cell[3] == here and 0 <= i + step < len(cells):
-                    return cells[i + step][3]
-    return here
-
-
 def render(cfg, sessions, checked, *, labels=None, at=None, width=None):
     """Return `(lines, places, targets)` for the current sessions selector.
 

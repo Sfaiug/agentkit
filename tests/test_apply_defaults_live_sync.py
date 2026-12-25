@@ -20,12 +20,12 @@ from agentkit import config, handback, menu, orch, terminal, usage, watch  # noq
 def GRID(_draft, sheet):
     """Apply's grid stub with no models above it: opens the list, lays the panel, answers its keys."""
     here, top = ("all",), 0
-    lay = lambda here, top: sheet.lay(([], [], {}, []), sheet.follow(
+    lay = lambda here, top: sheet.lay(([], {}, [], {}, []), sheet.follow(
         menu.holding(menu._held[0]), here), top, lambda *_a: "", "")
     if lay(("choose",), top):
         sheet.press("space", ("choose",), top, False)
     while laid := lay(here, top):
-        over, body, places, moves, under, keys, here, top, _ = laid
+        over, _, body, places, moves, under, keys, here, top, _ = laid
         act, here, _, top = menu.matrix_key(
             "config", body, places, sheet.targets, here, top, "", keys,
             timeout=menu.STIR, clock=sheet.clock, moves=moves, under=under, over=over)
