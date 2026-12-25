@@ -363,13 +363,21 @@ class SuitePieces(unittest.TestCase):
         return code, text
 
     def test_repeat_failure_takes_the_next_turn_and_decides_the_piece(self):
-        code, text = self.local_split()
-        self.assertEqual(self.calls[2], "alone")
-        self.assertEqual(self.raw["1/4"], [1, 1])
-        self.assertEqual(code, 1)
-        self.assertEqual(self.confirmed, {"1/4": ["a"]})
-        self.assertEqual(self.flaky, [])
-        self.assertIn("its failed tests failed again, run alone\nisolated failure", text)
+        for asks in (None, "helper busy"):
+            with self.subTest(asks=asks):
+                code, text = self.local_split(asks=asks)
+                self.assertEqual(self.calls[2], "alone")
+                self.assertEqual(self.raw["1/4"], [1, 1])
+                self.assertEqual(code, 1)
+                self.assertEqual(self.confirmed, {"1/4": ["a"]})
+                self.assertEqual(self.flaky, [])
+                self.assertIn("its failed tests failed again, run alone\nisolated failure", text)
+
+    def test_a_piece_reserved_for_its_early_repeat_is_never_a_machine_s(self):
+        left, there = gate._Pieces(range(3)), object()
+        self.assertEqual(left.next(lambda: False, None)[0], 0)
+        left.done(0, False, True, None, repeat=True)
+        self.assertEqual((left.mine(None), left.mine(there)), ([0, 1, 2], [1, 2]))
 
     def test_passing_alone_still_owes_the_whole_piece_after_its_siblings(self):
         code, text = self.local_split(0)
@@ -483,8 +491,8 @@ class SuitePieces(unittest.TestCase):
         self.assertEqual(confirmed, {"1/4": ["1"], "2/4": ["2"]})
 
     def test_only_a_local_named_exit_one_with_work_waiting_and_no_known_red(self):
-        for options in (dict(known=["other"]), dict(asks="helper busy"), dict(last=True),
-                        dict(first=2), dict(names=False), dict(first=-15)):
+        for options in (dict(known=["other"]), dict(last=True), dict(first=2), dict(names=False),
+                        dict(first=-15)):
             with self.subTest(options=options):
                 code, text = self.local_split(0, **options)
                 self.assertEqual(code, 0, text)

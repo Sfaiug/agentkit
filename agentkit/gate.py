@@ -3531,9 +3531,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 back = code
                             else:
                                 results[index], where[index] = result, there
-                                reserve = (hold and not pieces_left.there and not known
-                                           and not there and code == 1 and not killed
-                                           and bool(tests))
+                                reserve = (hold and not known and not there
+                                           and code == 1 and not killed and bool(tests))
                         finally:
                             pieces_left.done(index, back, turn, there, reserve)
                         if there and not back and flaky is not None:
