@@ -41,8 +41,8 @@ import traceback
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import (command_help, config, hand_in, harness, history, notify, owner, plan, record,
-               staffing, transitions, usage, worker)
+from . import (command_help, config, hand_in, harness, history, macbridge, notify, owner, plan,
+               record, staffing, transitions, usage, worker)
 
 ASK = """\
 # Does seat {name}'s work hold everything its owner asked of it?
@@ -98,6 +98,11 @@ Hand in each gap separately, even when one quote covers several requests. Use
 Copy the words exactly from the owner's message or answer. Finish with `ak hand-in done` even if
 you found no gaps.
 """
+
+# under a message its owner pasted a Mac file in, for each whose copy is here (`macbridge.held`): of
+# 82 screenshots in 23 seats' messages 76 were, and a check that saw none took the seat's word for
+# what "here" and "this" meant (25 Dec 2026)
+SENT = "\n\nak: {path} is {beside}: open it, it shows what their words point at"
 
 # what a seat owes while its plan's every line is done and no check found that it holds
 # everything its owner said, as `stop.owed_line` names it
@@ -471,8 +476,12 @@ def gaps(cfg, name, launch):
             files, said = {"conversation.md": conversation}, {}
             for n, (_, words, text, *_) in enumerate(owner, 1):
                 path = f"{hand_in.OWNER_DIR}/{n}.md"
-                files[path] = text
-                said[path] = words
+                files[path], said[path] = text, words
+                for k, (sent, copy) in enumerate(macbridge.held(words), 1):
+                    if copy:
+                        beside = f"{hand_in.OWNER_DIR}/{n}-{k}{copy.suffix}"
+                        files[beside] = copy.read_bytes()
+                        files[path] += SENT.format(path=sent, beside=beside)
             files["plan.md"] = "".join(line + "\n" for line in planned)
             shown = []
             for n, picture in enumerate(pictures, 1):

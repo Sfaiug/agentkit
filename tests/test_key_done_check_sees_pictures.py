@@ -7,12 +7,14 @@ quoting that ask unless its workspace holds the seat's picture byte for byte, so
 the gap until the seat keeps the chart, and none after, the file itself deleted.  A picture is
 the seat's, as its plan is: it stays through a rename, a later one of the same file stands beside
 it, one named as long as the filesystem allows is seen, a look cut off partway loses none kept
-after it, and a seat renamed into a gone seat's name sees none of that seat's.  Black-box: the
+after it, and a seat renamed into a gone seat's name sees none of that seat's.  A screenshot the
+owner sent from their Mac is there too, beside the message it came with.  Black-box: the
 program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, on a Claude seat of
 tests/fixtures/akseat.py whose transcript the test writes, with a fake harness of fakeadapter.py
 for the model.
 """
 
+import hashlib
 import json
 import re
 import resource
@@ -37,11 +39,11 @@ class DoneCheckSeesPictures(unittest.TestCase):
     def setUp(self):
         self.home = home = Home()
         self.addCleanup(home.close)
-        fake = fakeadapter.install(home, claude="pass")["claude"]
+        self.fake = fake = fakeadapter.install(home, claude="pass")["claude"]
         akconfig.write(home, ["opus"], extra='[done_check]\nmodel = "opus"')
         self.seat = seat = Seat(home, "acme", alive=False, record={"conversation": CONVERSATION})
         folder = re.sub(r"[^A-Za-z0-9]", "-", str(seat.cwd))
-        home.write(f".claude/projects/{folder}/{CONVERSATION}.jsonl", json.dumps({
+        self.said = home.write(f".claude/projects/{folder}/{CONVERSATION}.jsonl", json.dumps({
             "type": "user", "timestamp": "2026-11-05T10:00:00Z",
             "message": {"role": "user", "content": ASKED}}) + "\n")
         home.write(".agentkit/state/plan-acme.md", f"- [x] {PLANNED} · check: `true` · acme · "
@@ -72,6 +74,17 @@ class DoneCheckSeesPictures(unittest.TestCase):
         self.look(CHART)
         done = self.home.ak("orch", "check", "acme")
         self.assertEqual(done.code, 0, done.out + done.err)
+
+    def test_a_screenshot_the_owner_sent_is_there_beside_their_message(self):
+        shot, seen = "/Users/acme/shot.png", self.fake.dir / "seen.png"
+        self.said.write_text(self.said.read_text().replace(ASKED, f"{ASKED} Like here: {shot}"))
+        copy = hashlib.sha256(shot.encode()).hexdigest()[:8] + "89abcdef.png"
+        self.home.write(f".agentkit/macbridge/inbox/{copy}", "").write_bytes(CHART)
+        self.fake.behave({"sh": f"cp \"$(sed -n 's|^ak: {shot} is \\(.*\\): open .*|\\1|p' owner/1.md)\" "
+                                f"{shlex.quote(str(seen))}", "hand_in": [["done"]]})
+        done = self.home.ak("orch", "check", "acme")
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(seen.read_bytes(), CHART)
 
     def test_a_picture_named_as_long_as_the_filesystem_allows_is_seen(self):
         self.look(CHART, name="s" * 250 + ".png")      # 254 bytes: no room for a prefix
