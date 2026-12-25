@@ -693,10 +693,16 @@ def main(argv):
             if any(row.get("kind") in CLOSING for row in rows):
                 raise config.Error("this turn is already closed; hand in records before done, blocked or not-needed")
             checks = rows[0].get("checks", {})
+            if "asks" in checks and argv != ["done"]:
+                raise config.Error("write asks.md and finish with `ak hand-in done`")
             row = checked(argv, rows[0]["workspace"], rows[0].get("role", "reviewer"),
                           rows[0].get("findings", []), rows[0].get("disputes", []), rows[1:],
                           shared_quote_dir=checks.get("shared_quote_dir"),
                           masked=checks.get("masked", ()), commit=checks.get("commit"))
+            if row["kind"] == "done" and "asks" in checks:
+                from . import asks
+                if why := asks.refusal(rows[0]["workspace"], checks["asks"]):
+                    raise config.Error("done refused: " + why)
             if row["kind"] == "done" and rows[0].get("role", "reviewer").startswith("reviewer"):
                 check_disputes(rows[0], rows[1:])
             if row["kind"] == "done" and not rows[0].get("role", "reviewer").startswith("reviewer"):

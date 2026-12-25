@@ -53,6 +53,7 @@ class DeliveryIntentUsage(Sandbox):
 
         with patch.object(done_check.time, "time", return_value=at), \
                 patch.object(worker, "turn", turn), \
+                patch.object(done_check.asks, "listed", return_value=[]), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             self.assertEqual(orch.main(["check", name]), int(gap))
 

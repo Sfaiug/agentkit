@@ -884,6 +884,8 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
     preamble = PREAMBLES[role]
     if hand_in.owner_check(role, (checks or {}).get("shared_quote_dir")):
         preamble = "You are the reviewer checking the owner's requests. Read the record without editing it."
+    elif (checks or {}).get("asks") is not None:
+        preamble = "You are the reviewer listing what the owner asked for. Write asks.md without editing the record."
     elif GATE in preamble:
         if users_declared(workspace, base) == "real":
             preamble = preamble.replace(GATE, f"{GATE}\n{REAL_USERS}")

@@ -11,9 +11,12 @@ from agentkit import config, done_check, gitcall, hand_in, history, worker
 
 
 class CombinedEvidence(unittest.TestCase):
-    setUp = fixture.OwnerWords.setUp
     record = fixture.OwnerWords.record
     append = fixture.OwnerWords.append
+
+    def setUp(self):
+        fixture.OwnerWords.setUp(self)
+        self.enterContext(patch.object(done_check.asks, "listed", return_value=[]))
 
     def test_one_turn_sees_only_shared_build_paths_from_distinct_merges(self):
         self.append(fixture.prompt(20, "Send daily reports and archive them."),

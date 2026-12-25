@@ -36,12 +36,13 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from . import (command_help, config, hand_in, harness, history, notify, plan, record, staffing,
-               transitions, usage, worker)
+               asks, transitions, usage, worker)
 
 ASK = """\
 # Does seat {name}'s work hold everything its owner asked of it?
 
 {workspace} holds the seat's record:
+- asks.md: everything the owner asked for that has to hold, one line each, written before you.
 - owner/: each message its owner wrote to it, and each answer they gave on its question
   cards after the question and choices it wrote, a file each, oldest first from 1.md.
 - conversation.md: each conversation it had as its harness keeps it, oldest first, a `---`
@@ -89,8 +90,12 @@ code. What is wrong on it is a gap. A picture in pictures/ stands in for a scree
 open: only there is a missing picture a gap, and say what kept you from opening it.
 
 Nobody looks again before the owner is told that all of it is done, so find everything now.
-Go through owner/ message by message, and through a drawing or proposal they picked part by
-part. Hand in every difference they did not agree to, the small ones too.
+Go through asks.md line by line: it holds everything they asked for, written down before you, as
+`owner/M.md | their words | what has to hold`. Look at each in the finished code: run or open it
+as the owner would. Where a line says less than their words, the words count, and "everywhere"
+means each place there is. End your closing words with an answer for every line: `N holds: what
+you ran or saw`, or `N gap`. What is missing or wrong and stands on no line is a gap too.
+Hand in every difference they did not agree to, the small ones too.
 
 Hand in each gap separately, even when one quote covers several requests. Use
 `ak hand-in finding owner/N.md:LINE "what is missing" "why it matters" --quote "the owner's words"`.
@@ -287,7 +292,7 @@ def covers(kept, owner, text):
     return False
 
 
-def keep(name, read, launch):
+def keep(name, read, launch, kind="checked"):
     """Keep or clear the receipt only for the launch checked. Renames and fresh starts
     take the same lock, so the last check to finish for that launch wins at its current name."""
     from . import look
@@ -300,7 +305,7 @@ def keep(name, read, launch):
         if (not isinstance(launch, dict) or now is None
                 or now.get("created") != launch.get("created")):
             return
-        path = config.seat_file("checked", current)
+        path = config.seat_file(kind, current)
         if read is None:
             path.unlink(missing_ok=True)
             return
@@ -426,13 +431,13 @@ def finished_code(merged, checkouts):
     return "\n".join(shown) or "  none merged", trees
 
 
-def spent(harness_name, out):
+def spent(harness_name, *outs):
     """The input, cache write, cache read and output tokens the turn in `out` reported, its
     models summed: each None where that is not four counts SQLite can hold, whatever its harness's
     reader raises, as no check fails for its usage."""
     try:
-        _, _, by_model = harness.load(harness_name).turn_usage(out)
-        counts = tuple(map(sum, zip(*by_model.values())))
+        rows = [c for out in outs if (got := harness.load(harness_name).turn_usage(out)) for c in got[2].values()]
+        counts = tuple(map(sum, zip(*rows)))
         struct.pack("4q", *counts)
         return counts
     except Exception:
@@ -470,7 +475,6 @@ def gaps(cfg, name, launch):
                 path = f"{hand_in.OWNER_DIR}/{n}.md"
                 files[path] = text
                 said[path] = words
-            files["plan.md"] = "".join(line + "\n" for line in planned)
             shown = []
             for n, picture in enumerate(pictures, 1):
                 # numbered, never named: a name the filesystem took leaves no room for more;
@@ -479,6 +483,8 @@ def gaps(cfg, name, launch):
                 files[kept] = base64.b64decode(picture["data"])
                 shown.append(f"  - {kept}: {picture['name']}, kept "
                              + time.strftime(plan.STAMP, time.localtime(picture["at"])))
+            list_keys = set(files)
+            files["plan.md"] = "".join(line + "\n" for line in planned)
             # A run launched before this seat was made is a gone seat's whose name it took; where
             # the run or the seat holds no time, nothing proves that, so the run stays.
             created = launch.get("created") if isinstance(launch, dict) else None
@@ -510,10 +516,11 @@ def gaps(cfg, name, launch):
                     f"PR: {state.get('pr') or 'none'}\n\n"
                     + (task.read_text(errors="replace") if task.is_file() else ""))
             files["overlap.jsonl"] = overlaps(runs, task_files=task_files)
-            for relative, text in files.items():
-                (workspace / relative).parent.mkdir(parents=True, exist_ok=True)
-                (workspace / relative).write_bytes(text if isinstance(text, bytes)
-                                                   else text.encode())
+            def write(subset):
+                for relative, text in subset.items():
+                    (workspace / relative).parent.mkdir(parents=True, exist_ok=True)
+                    (workspace / relative).write_bytes(text if isinstance(text, bytes) else text.encode())
+            write({k: files[k] for k in list_keys})
             try:
                 # an existing role: the reviewer's of a workspace, whose hand-in takes findings
                 # and refuses a quote its file does not hold.  On the account a run's turn
@@ -523,19 +530,27 @@ def gaps(cfg, name, launch):
                 identity = model, entry["harness"], config.model_id(entry)
                 account = usage.account(cfg, entry["provider"], model=model)[0]
                 env = {} if account is None else config.account_env(account)
-                # One line of the owner's can ask for several things.
-                env[hand_in.CHECKS_ENV] = json.dumps({"shared_quote_dir": hand_in.OWNER_DIR})
                 if locale.getencoding() != "UTF-8":
                     # Python's UTF-8 mode works in the C locale even without C.UTF-8 installed.
                     env.update(LC_ALL="C", PYTHONUTF8="1")
+                pictures_text, outs = "\n".join(shown) or "  none kept", []
+
+                def run_turn(prompt, turn_out, checks, places=()):
+                    worker.turn(cfg, model, prompt, workspace, turn_out, role="reviewer-scratch",
+                                env={**env, hand_in.CHECKS_ENV: json.dumps(checks)}, places=places)
+                    outs.append(turn_out)
+                    return hand_in.read(turn_out / hand_in.FILE)
+
+                ask_lines = asks.listed(name, launch, owner, workspace, pictures_text,
+                                        lambda p, c: run_turn(p, Path(tmp, "asks"), c))
+                write({asks.FILE: "".join(line + "\n" for line in ask_lines),
+                       **{k: v for k, v in files.items() if k not in list_keys}})
                 code, trees = finished_code([runs[run] for run in merged], checkouts)
-                worker.turn(cfg, model, ASK.format(name=name, workspace=workspace, code=code,
-                                                   pictures="\n".join(shown) or "  none kept"),
-                            workspace, out, role="reviewer-scratch", env=env, places=trees)
+                review = run_turn(ASK.format(name=name, workspace=workspace, code=code, pictures=pictures_text),
+                                  out, {"shared_quote_dir": hand_in.OWNER_DIR}, places=trees)
             except worker.LoginExpired as expired:
                 raise config.Error(str(expired)) from None
-            review = hand_in.read(out / hand_in.FILE)
-            identity += spent(entry["harness"], out)
+            identity += spent(entry["harness"], *outs)
         if not review or not review.done:
             raise config.Error(f"{model} could not check {name}: its turn did not end in "
                                "`ak hand-in done`")

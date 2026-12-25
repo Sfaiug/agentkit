@@ -42,6 +42,7 @@ class DoneCheckMeasurements(unittest.TestCase):
             hand_in.write(out / hand_in.FILE, [*rows, {"kind": "done"}])
 
         with patch.object(done_check, "time") as clock, patch.object(worker, "turn", turn), \
+                patch.object(done_check.asks, "listed", return_value=[]), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             clock.time.return_value = 100
             clock.monotonic.return_value = 40

@@ -359,6 +359,7 @@ class SeatMove(Sandbox):
             (out / hand_in.FILE).write_text(json.dumps({"kind": "turn", "role": "reviewer-scratch"})
                                             + "\n" + json.dumps({"kind": "done"}) + "\n")
         with patch.object(done_check, "checker", return_value="opus"), \
+                patch.object(done_check.asks, "listed", return_value=[]), \
                 patch.object(worker, "turn", side_effect=turn):
             self.assertEqual(done_check.main([SEAT]), 0)
         self.assertEqual(read, ["Email a receipt"])
