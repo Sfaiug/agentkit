@@ -10171,21 +10171,16 @@ def resume_waiting(dry_run=False, log=print, now=None, run=None):
     moves the very refs it reports on.  A job's run is its job's: the tick's pass
     leaves it, and the job's own ladder passes it as `run` to resume its wait.
     """
-    from . import land, run as run_mod
+    from . import behind, land, run as run_mod
     now = time.time() if now is None else now
-    lines = set()
+    lines = set() if run else behind.lines()     # those owing a suite, whoever waits there
     for run_dir in [run] if run else run_record.run_dirs():
         try:
             state = run_record.read_state(run_dir)
             if not state or state.get("state") not in ("fail", "waiting"):
                 continue
             if name := transitions.landing_line(state):
-                if name not in lines:
-                    lines.add(name)
-                    if dry_run:
-                        log(f"would start lander for {name}")
-                    else:
-                        land.start_line(config.RUNS / name, log)
+                lines.add(name)
                 continue    # saved verdicts also retry a wake that never started
             if state.get("job_id") and not run:
                 continue
@@ -10290,6 +10285,11 @@ def resume_waiting(dry_run=False, log=print, now=None, run=None):
                 log(f"WARN cannot check run {run_dir.name}: {exc}")
             except (OSError, ValueError):
                 pass
+    for name in sorted(lines):
+        if dry_run:
+            log(f"would start lander for {name}")
+        else:
+            land.start_line(config.RUNS / name, log)
 
 
 def revive_seats(cfg, log):
