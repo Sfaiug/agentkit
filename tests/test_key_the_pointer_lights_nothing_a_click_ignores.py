@@ -115,7 +115,7 @@ class MachinePointer(_PointerChecks, unittest.TestCase):
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
         for wait, keys in (("esc leave", ("c",)),
-                           (lambda s: "agentkit · config " in s and "Machines" in s, ("Down",) * 5),
+                           (lambda s: "agentkit · config " in s and "Machines" in s, ("Down",) * 4),
                            ("› Machines", ("Enter",)),
                            ("config · machines", ("Enter",))):
             self.term.wait(wait)

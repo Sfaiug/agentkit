@@ -61,7 +61,7 @@ class LimitsKeepsALimitLit(unittest.TestCase):
         self.term.wait("esc leave")
         self.term.keys("c")
         self.term.wait("Your runs")
-        self.term.keys(*["j"] * 7)     # Limits is the eighth row, the two models first.
+        self.term.keys(*["j"] * 6)     # Limits is the seventh row, the two models first.
         self.term.wait("› Limits")
         self.term.keys("Enter")
         return self.calm(lambda shown: any("←→ value" in plain(line) for line in shown)

@@ -27,7 +27,7 @@ class TheHomesPageShowsItsLast24Hours(unittest.TestCase):
         self.config = akconfig.write(self.home, ["fable"])
         self.term = Terminal(self.home, size=(120, 40), env={"NO_COLOR": "1"})
         for wait, keys in (("esc leave", ("c",)),
-                           (lambda s: "agentkit · config " in s and "Machines" in s, ("Down",) * 5),
+                           (lambda s: "agentkit · config " in s and "Machines" in s, ("Down",) * 4),
                            ("› Machines", ("Enter",))):
             self.term.wait(wait)
             self.term.keys(*keys)

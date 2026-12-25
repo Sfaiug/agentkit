@@ -1,4 +1,4 @@
-"""Models, Done check, Weekly audit, Limits and Money, the pages `c` opens, and Subscriptions show
+"""Models, Weekly audit, Limits and Money, the pages `c` opens, and Subscriptions show
 config.toml as another process saved it while they were open, on the draw the warm server's word
 wakes (`menu._HubWake`); `c` back holds it too, so its next save keeps it.  What a page made of
 the read before goes with it: an open list closes, a field's save is refused (`menu.Changed`) as
@@ -83,10 +83,6 @@ class ReloadOnWake(Sandbox):
                  lambda text, _: "Acme 1" in text,
                  lambda cfg: any(entry["model"] == ADDED["model"]
                                  for entry in cfg["models"].values())),
-                (("row", "Done check"), lambda: saved(lambda cfg: cfg.update(
-                    done_check={"model": self.first})),
-                 lambda text, _: config.model_name(self.cfg, self.first) in text,
-                 lambda cfg: cfg["done_check"] == {"model": self.first}),
                 # off `c`'s rows (AUDIT), its page kept
                 (menu.AUDIT, lambda: saved(lambda cfg: cfg.update(audit={"workers": []})),
                  lambda text, _: "nobody" in text,
@@ -109,17 +105,16 @@ class ReloadOnWake(Sandbox):
                 self.assertTrue(kept(config.load()))             # `c`'s save kept the edit
 
     def test_a_list_open_across_the_draw_closes_and_opened_again_picks_from_the_read(self):
-        drawn = self.keyed(key("enter", ("row", "Done check")), key("enter", ("row", 1)),
+        drawn = self.keyed(key("enter", menu.AUDIT), key("enter", ("row", 1)),
                            key(None, first=lambda: saved(lambda cfg: cfg.update(
-                               done_check={"on": False}))),
+                               audit={"on": True}))),
                            key("enter"),
-                           # on the first model: the seat's reviewer comes first
-                           lambda here, _: ("space", (*here[:2], 1 + config.offered(
+                           lambda here, _: ("space", (*here[:2], config.offered(
                                self.cfg).index(self.first))),
                            key("back"), key("back"), key("back"))
         _, _, rows, here = drawn[3]          # drawn after the word: no choice, its row lit
         self.assertEqual((here, [row for row in rows if len(row) == 3]), (("row", 1), []))
-        self.assertEqual(config.load()["done_check"], {"on": False, "model": self.first})
+        self.assertEqual(config.load()["audit"], {"on": True, "orchestrator": self.first})
 
     def test_a_field_open_across_the_draw_saves_nothing(self):
         def typed(_lead, _hint, around, **_kw):     # the other save while it is typed in
@@ -171,13 +166,13 @@ class ReloadOnWake(Sandbox):
         self.assertEqual(menu.subscription(rows[drawn[2][3][1] - 1]), menu.subscription(lit))
 
     def test_a_save_over_a_file_changed_since_the_draw_is_still_refused(self):
-        drawn = self.keyed(key("enter", ("row", "Done check")),
+        drawn = self.keyed(key("enter", ("row", "Money")),
                            key("space", ("row", 0), first=lambda: saved(lambda cfg: cfg.update(
-                               money={"currency": "EUR"}))),
+                               review_rounds=5))),
                            key("back"))
         self.assertIn(menu.CHANGED, drawn[-1][1])
         cfg = config.load()
-        self.assertEqual((cfg["money"], cfg.get("done_check")), ({"currency": "EUR"}, None))
+        self.assertEqual((cfg["review_rounds"], cfg.get("money")), (5, None))
 
     def test_models_takes_its_harnesses_and_providers_from_the_read(self):
         astra = dict(self.cfg["models"]["astra"], label="Acme external")

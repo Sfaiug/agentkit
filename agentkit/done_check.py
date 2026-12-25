@@ -117,36 +117,9 @@ FOLLOW = 0.2            # seconds between two reads of what a check going on say
 MISSING = "missing"     # a check read owner words here, but none remain
 
 
-def on(cfg):
-    """`[done_check] on`, true unless written false: off, a finished plan owes no check.  It
-    reads `on` alone, so a `model` the config no longer has never holds a seat the check is off
-    for."""
-    table = cfg.get("done_check")
-    return not (isinstance(table, dict) and table.get("on") is False)
-
-
-def setting(cfg):
-    """`[done_check]` as `c`'s `Done check` page and `checker` read it: `on` (on) and `model`,
-    the model that makes the check, None for the seat's reviewer.  A value config.toml holds that
-    neither can take is an Error naming it, so the page and `ak orch check` say the same."""
-    table = cfg.get("done_check", {})
-    if not isinstance(table, dict):
-        raise config.Error(f"~/.agentkit/{config.CONFIG_NAME}: [done_check] must be a table")
-    if not isinstance(table.get("on", True), bool):
-        raise config.Error(f"~/.agentkit/{config.CONFIG_NAME}: [done_check].on must be true or "
-                           f"false (got {table['on']!r})")
-    named = table.get("model")
-    if named is not None:
-        if not isinstance(named, str):
-            raise config.Error(f"~/.agentkit/{config.CONFIG_NAME}: [done_check].model must be a "
-                               f"model name (got {named!r})")
-        config.model(cfg, named)
-    return {"on": on(cfg), "model": named}
-
-
 def owed(name, text, *, automatic=False):
     """Whether the seat, its plan `text` holding lines and every one done, owes a done check:
-    one is on, the owner wrote a message or answered a question card in one of its
+    the owner wrote a message or answered a question card in one of its
     conversations, and no check that found no gap covers this plan and the start of their
     words (`covers`).  A record ak cannot read holds the seat.  Their words are read, and
     the seat's conversation proven its, only for such a plan, and only where what an answer was
@@ -163,8 +136,6 @@ def owed(name, text, *, automatic=False):
 def comparison(name, text):
     """Whether a check is due, or MISSING, cached alike for status and `ak plan`."""
     try:
-        if not on(config.load()):
-            return False
         with harness.strictly():
             proof = []      # the files proving the conversation claimed, read on a miss alone
             claimed = notify.conversations_of(name, proof=proof)
@@ -350,12 +321,9 @@ def look(argv):
 
 
 def checker(cfg, name):
-    """`[done_check] model` (setting), else the first of that seat's reviewers, as marked, that
-    can run now, or its orchestrator when its record leaves reviewers empty: the check is no
-    run, so it has no draw (`usage.pick_order`)."""
-    named = setting(cfg)["model"]
-    if named:
-        return named
+    """The first of that seat's reviewers, as marked, that can run now, or its orchestrator
+    when its record leaves reviewers empty: the check is no run, so it has no draw
+    (`usage.pick_order`)."""
     marks = config.selection(cfg, name)
     reviewers = marks.get("reviewers", marks["workers"])
     if not reviewers:

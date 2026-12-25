@@ -23,7 +23,8 @@ class DoneCheckMeasurements(unittest.TestCase):
         self.db = sqlite3.connect(history.path())
         self.addCleanup(self.db.close)
         self.setting = config.HOME / config.CONFIG_NAME
-        self.setting.write_text('[done_check]\nmodel = "astra"\n')
+        self.stack.enter_context(patch.object(done_check.staffing, "collect_usage", return_value={}))
+        self.stack.enter_context(patch.object(config, "harness_present", return_value=True))
 
     def check(self, *, gap=False, meanwhile=None):
         """Return the models that took a turn, advancing only the check's monotonic clock."""
@@ -63,7 +64,7 @@ class DoneCheckMeasurements(unittest.TestCase):
         self.assertEqual(checked.read_text().strip(), first)
 
         def change():
-            self.setting.write_text('[done_check]\nmodel = "opus"\n')
+            config.update_session("lagoon", reviewers=["opus"])
             planned.write_text(STEP + " by email")
 
         self.assertEqual(self.check(gap=True, meanwhile=change), ["astra"])

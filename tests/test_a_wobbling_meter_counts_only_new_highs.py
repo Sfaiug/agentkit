@@ -33,15 +33,14 @@ class AWobblingMeterCountsOnlyNewHighs(WeekMeters):
         self.read(24, 40.7, plan="Pro", account="second")
         found = self.week_meters()["acme"]
         self.assertEqual(found["Max"]["points"], 0.7)
-        self.assertEqual(found["Max"]["tokens"], {"anvil-1": {"output": 0, "other": 1_000_000}})
-        self.assertEqual(found["Max"]["rates"], {"anvil-1": {"output": 0.7, "other": 0.7}})
+        self.assertEqual(found["Max"]["tokens"], {
+            "anvil-1": {"input": 1_000_000, "cache_write": 0, "cache_read": 0, "output": 0}})
+        self.assertEqual(found["Max"]["rates"], {"anvil-1": 0.7})
         self.assertEqual(found["Pro"]["points"], 0.7)
         self.assertEqual(found["Pro"]["tokens"], {
-            "anvil-1": {"output": 0, "other": 100_000},
-            "anvil-2": {"output": 0, "other": 200_000}})
-        self.assertEqual(found["Pro"]["rates"], {
-            "anvil-1": {"output": 6, "other": 6},
-            "anvil-2": {"output": 0.5, "other": 0.5}})
+            "anvil-1": {"input": 100_000, "cache_write": 0, "cache_read": 0, "output": 0},
+            "anvil-2": {"input": 200_000, "cache_write": 0, "cache_read": 0, "output": 0}})
+        self.assertEqual(found["Pro"]["rates"], {"anvil-1": 6, "anvil-2": 0.5})
 
     def test_new_week_by_resets_at_shift_or_drop_over_five_and_exact_boundaries(self):
         t0 = THEN + DAY
@@ -65,9 +64,11 @@ class AWobblingMeterCountsOnlyNewHighs(WeekMeters):
         self.read(40, 36.9, plan="Pro", account="second", resets_at=t0)
         found = self.week_meters()["acme"]
         self.assertEqual(found["Max"]["points"], 7)
-        self.assertEqual(found["Max"]["tokens"], {"anvil-1": {"output": 0, "other": 400}})
+        self.assertEqual(found["Max"]["tokens"], {
+            "anvil-1": {"input": 400, "cache_write": 0, "cache_read": 0, "output": 0}})
         self.assertEqual(found["Pro"]["points"], 2)
-        self.assertEqual(found["Pro"]["tokens"], {"anvil-1": {"output": 0, "other": 5_000}})
+        self.assertEqual(found["Pro"]["tokens"], {
+            "anvil-1": {"input": 5_000, "cache_write": 0, "cache_read": 0, "output": 0}})
 
     def test_late_echo_is_no_reading_at_all_and_boundary_at_two_hours_stays(self):
         t1, t2 = THEN + DAY, THEN + 8 * DAY
@@ -82,7 +83,8 @@ class AWobblingMeterCountsOnlyNewHighs(WeekMeters):
         self.read(40, 15, resets_at=t2)                          # +3
         found = self.week_meters()["acme"]["Max"]
         self.assertEqual(found["points"], 5)
-        self.assertEqual(found["tokens"], {"anvil-1": {"output": 0, "other": 7_000}})
+        self.assertEqual(found["tokens"], {
+            "anvil-1": {"input": 7_000, "cache_write": 0, "cache_read": 0, "output": 0}})
 
     def test_unusable_resets_at_changes_no_week_and_plan_or_nameless_rules_hold(self):
         t1, t2 = THEN + DAY, THEN + 8 * DAY
@@ -113,7 +115,8 @@ class AWobblingMeterCountsOnlyNewHighs(WeekMeters):
         self.read(40, 23, plan="Flat", account="second", resets_at=t1)
         found = self.week_meters()["acme"]
         self.assertEqual(found["Max"]["points"], 8)
-        self.assertEqual(found["Max"]["tokens"], {"anvil-1": {"output": 0, "other": 1_800}})
+        self.assertEqual(found["Max"]["tokens"], {
+            "anvil-1": {"input": 1_800, "cache_write": 0, "cache_read": 0, "output": 0}})
         self.assertEqual(found["Flat"]["points"], 3)
         self.assertEqual(found["Flat"]["tokens"], {})
 

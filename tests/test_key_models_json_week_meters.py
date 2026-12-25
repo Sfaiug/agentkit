@@ -1,5 +1,6 @@
 """`ak models --json` names what each plan's weekly meters rose over the last 30 days, and the
-tokens that ran meanwhile (`week_meters`), by provider, plan, model and kind (output and other).
+tokens that ran meanwhile (`week_meters`), by provider, plan, model and kind (input, cache_write,
+cache_read and output).
 What a model's tokens take of them, each plan's `rates`, has its own key
 (tests/test_key_a_weeks_points_per_token_from_own_meters.py).
 
@@ -155,9 +156,10 @@ class ModelsJsonWeekMeters(WeekMeters):
         self.read(40, 32, plan="Plus", provider="brine")
         self.assertEqual(self.week_meters(), {
             "acme": {"Max": {"points": 20, "tokens": {
-                "anvil-1": {"output": 20, "other": 1_450},
-                "bloom-1": {"output": 0, "other": 200}}}},
-            "brine": {"Plus": {"points": 2, "tokens": {"bolt-1": {"output": 0, "other": 5_000}}}}})
+                "anvil-1": {"input": 1_400, "cache_write": 0, "cache_read": 50, "output": 20},
+                "bloom-1": {"input": 200, "cache_write": 0, "cache_read": 0, "output": 0}}}},
+            "brine": {"Plus": {"points": 2, "tokens": {
+                "bolt-1": {"input": 5_000, "cache_write": 0, "cache_read": 0, "output": 0}}}}})
 
     def test_steps_that_count_for_nothing_and_a_step_of_a_row_of_no_model_for_its_points_alone(self):
         steps = [(10, "Max"), (20, "Pro"), (30, "Pro"), (40, None), (50, "Pro"), (5, "Pro"),
@@ -180,7 +182,8 @@ class ModelsJsonWeekMeters(WeekMeters):
         self.read(30, 34, plan="", provider="brine")
         self.read(20, 36, plan="", provider="brine")
         self.assertEqual(self.week_meters(), {
-            "acme": {"Pro": {"points": 30, "tokens": {"anvil-1": {"output": 0, "other": 1_000_010}}},
+            "acme": {"Pro": {"points": 30, "tokens": {
+                "anvil-1": {"input": 1_000_010, "cache_write": 0, "cache_read": 0, "output": 0}}},
                      "Ultra": {"points": 10, "tokens": {}}}})
 
     def test_a_login_none_of_whose_readings_names_a_plan_counts_on_the_one_it_is_on_now(self):
@@ -210,7 +213,8 @@ class ModelsJsonWeekMeters(WeekMeters):
         self.rows["meter_readings"] = [row[:-1] for row in self.rows["meter_readings"]]
         self.assertEqual(self.week_meters({**TABLES, "meter_readings": TABLES[
             "meter_readings"].replace("scope, ", "")}),
-            {"acme": {"Max": {"points": 10, "tokens": {"anvil-1": {"output": 0, "other": 5}}}}})
+            {"acme": {"Max": {"points": 10, "tokens": {
+                "anvil-1": {"input": 5, "cache_write": 0, "cache_read": 0, "output": 0}}}}})
 
     def test_a_fresh_history_without_seat_usage_keeps_readings_and_turns(self):
         self.read(50, 0)
@@ -219,7 +223,8 @@ class ModelsJsonWeekMeters(WeekMeters):
         self.assertEqual(
             self.week_meters({name: columns for name, columns in TABLES.items()
                               if name != "seat_usage"}),
-            {"acme": {"Max": {"points": 10, "tokens": {"anvil-1": {"output": 0, "other": 100_000}}}}})
+            {"acme": {"Max": {"points": 10, "tokens": {
+                "anvil-1": {"input": 100_000, "cache_write": 0, "cache_read": 0, "output": 0}}}}})
 
     def test_a_history_whose_readings_keep_no_plan_gives_none(self):
         self.read(50, 10)
@@ -248,8 +253,10 @@ class ModelsJsonWeekMeters(WeekMeters):
             self.read(ago, 4 * used, plan="Pro", account="named")
         self.seat(45, 2_000, account="named")
         self.assertEqual(self.week_meters(), {"acme": {
-            "Max": {"points": 15, "tokens": {"anvil-1": {"output": 0, "other": 1_500}}},
-            "Pro": {"points": 5, "tokens": {"anvil-1": {"output": 0, "other": 2_000}}}}})
+            "Max": {"points": 15, "tokens": {
+                "anvil-1": {"input": 1_500, "cache_write": 0, "cache_read": 0, "output": 0}}},
+            "Pro": {"points": 5, "tokens": {
+                "anvil-1": {"input": 2_000, "cache_write": 0, "cache_read": 0, "output": 0}}}}})
 
 
 if __name__ == "__main__":

@@ -43,7 +43,8 @@ class AsWritten(Sandbox):
         self.assertEqual(orch.tmux_out("set-hook", "-g", "client-attached",
                                        "wait-for -S attached")[0], 0)
         attach = f"env -u TMUX tmux -L {orch.socket_name()} attach-session -t =fix-api:"
-        self.view("-f", "/dev/null", "new-session", "-d", "-s", "view", "-x", "120", "-y", "8",
+        # a cell too narrow for the seat's own options, which would end line one
+        self.view("-f", "/dev/null", "new-session", "-d", "-s", "view", "-x", "119", "-y", "8",
                   attach)
         self.view("set-option", "-t", "=view:", "status", "off")
         self.assertEqual(orch.tmux_out("wait-for", "attached")[0], 0)

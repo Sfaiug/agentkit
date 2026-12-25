@@ -1,14 +1,18 @@
-"""Points per million tokens fitted from a plan's own weekly meters.  Each model gets one rate
-for output and one for input, cache writes and cache reads together.  On 98 login-days of one
-plan held out in six folds, separating output cut the error per login-day from 11.0 points to
-6.6.  Four rates per model gave the same 6.6 and required twice as many independent columns.
-The fit is exact, in fractions of what it is handed, so no tolerance decides it.
+"""Points per million input tokens fitted from a plan's own weekly meters, one rate per model,
+with every kind of token weighed by its list price (`WEIGHTS`).  The fit is exact, in fractions
+of what it is handed, so no tolerance decides it.
 """
 
 from collections import Counter, defaultdict
 from fractions import Fraction
 
 MILLION = 1_000_000
+UNIT = 20
+# Each kind's weight in twentieths of an input token (1, 1.25, 0.05, 5): the ratios of the list
+# prices of every model ak's users ran in the last 30 days (Anthropic, OpenAI and Google alike).
+# One model's list price has cache reads at half this weight; its own rate takes that up.  Kept
+# as whole numbers so the fit stays exact.
+WEIGHTS = {"input": 20, "cache_write": 25, "cache_read": 1, "output": 100}
 
 
 class Usage:
@@ -55,9 +59,14 @@ class Usage:
         return {"points": plans, "unrated": self.unrated.total()}
 
 
-def points(tokens, by_kind):
-    """One model's tokens at its plan's fitted rates."""
-    return sum(count * by_kind[kind] for kind, count in tokens.items()) / MILLION
+def _weighed(tokens):
+    """`tokens`'s counts weighed in twentieths of an input token."""
+    return sum(count * WEIGHTS[kind] for kind, count in tokens.items())
+
+
+def points(tokens, rate):
+    """One model's tokens at its plan's fitted rate."""
+    return _weighed(tokens) * rate / (MILLION * UNIT)
 
 
 def counted(rise, tokens, fit):
@@ -70,31 +79,18 @@ def counted(rise, tokens, fit):
 
 
 def fitted(days):
-    """{(provider, plan): {model: {"output": rate, "other": rate}}} in points per million.
-    Fit non-negative rates by least squares over `week_meters.days`.  Where the columns are
-    linearly dependent, fit one rate per model on its daily totals for the whole plan.
-    Where those too are dependent, the plan has no rates."""
+    """{(provider, plan): {model: rate}} in points per million input tokens, each kind weighed by
+    `WEIGHTS`.  Fit non-negative rates by least squares over `week_meters.days`.  Where the days
+    cannot tell the plan's models apart, the plan has no rates."""
     plans = {}
-    for provider, plan, points, tokens in days:
-        plans.setdefault((provider, plan), []).append((Fraction(points), tokens))
-    return {plan: _fit(found) for plan, found in plans.items()}
-
-
-def _fit(days):
-    split = [(points, {(model, kind): count for model, counts in tokens.items()
-                       for kind, count in counts.items()}) for points, tokens in days]
-    rates = {}
-    for (model, kind), rate in _least(split).items():
-        rates.setdefault(model, {})[kind] = rate
-    if rates:
-        return rates
-    totals = [(points, {model: sum(counts.values()) for model, counts in tokens.items()})
-              for points, tokens in days]
-    return {model: {"output": rate, "other": rate} for model, rate in _least(totals).items()}
+    for provider, plan, rise, tokens in days:
+        weighed = {model: _weighed(counts) for model, counts in tokens.items()}
+        plans.setdefault((provider, plan), []).append((Fraction(rise), weighed))
+    return {plan: _least(found) for plan, found in plans.items()}
 
 
 def _least(days):
-    """`fitted`'s rates of one plan's [(points, {column: tokens})], by Lawson and Hanson's
+    """`fitted`'s rates of one plan's [(points, {model: twentieths})], by Lawson and Hanson's
     non-negative least squares: free one rate at a time, the one whose rise lowers the sum most,
     fit the free ones, and walk back to zero any that fit below it, until no held rate's rise
     lowers the sum.  Exact, so each step lowers the sum and it ends."""
@@ -113,7 +109,7 @@ def _least(days):
                     for row, aim in zip(gram, aimed)]
         held = [i for i in range(len(models)) if i not in free and downhill[i] > 0]
         if not held:
-            return {model: rate * MILLION for model, rate in zip(models, rates)}
+            return {model: rate * MILLION * UNIT for model, rate in zip(models, rates)}
         free.append(max(held, key=downhill.__getitem__))
         while True:
             best = _solved(gram, aimed, free)

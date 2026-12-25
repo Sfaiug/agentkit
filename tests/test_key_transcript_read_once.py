@@ -47,7 +47,7 @@ class TranscriptReadOnce(unittest.TestCase):
                                     said(ASKED, 0))
             plan = home.write(".agentkit/state/plan-acme.md",
                               "- [x] The upload page has a retry button\n")
-            akconfig.write(home, ["opus"], extra='[done_check]\nmodel = "opus"')
+            akconfig.write(home, ["opus"])
             fake.behave({"final": "Checked.", "hand_in": [["done"]]})
             checked = home.ak("orch", "check", "acme")
             self.assertEqual(checked.code, 0, checked.out + checked.err)

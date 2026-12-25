@@ -3646,7 +3646,7 @@ ASTRA=$(HOME="$OVH" PYTHONPATH="$REPO" python3 -c 'import sys; from agentkit imp
   = "#[fg=#868d97]Ctrl-b m#[fg=#acb4bd]  menu #[default]" ] || BACK=1
 [ "$(ovtmux show-options -t "$OV1" -v set-titles-string 2>/dev/null)" = "$OV1" ] || BACK=1
 # the binding and the three server options, out of agentkit's own file and into the server
-grep -q '^bind-key m set-option .* detach-client -E ' "$OVH/.agentkit/state/tmux.conf" || BACK=1
+grep -q '^bind-key m { set-option .* detach-client -E ' "$OVH/.agentkit/state/tmux.conf" || BACK=1
 grep -q '^set -g mouse on$' "$OVH/.agentkit/state/tmux.conf" || BACK=1
 grep -q '^set -g history-limit 50000$' "$OVH/.agentkit/state/tmux.conf" || BACK=1
 ovtmux list-keys -T prefix 2>/dev/null | grep -q ' m .*detach-client -E' || BACK=1

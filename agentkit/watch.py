@@ -96,6 +96,8 @@ REOPENED_LINE = ("This conversation was closed while its seat ran on {}. What ha
 REOPENED_CUT = "continue the turn cut off there from where they leave it; do not start over."
 REOPENED_READ = "answer only that you have read them."
 CONTINUE_LINE = "continue"
+# what a line handed to a seat right after a refused turn ends on (`refused_too`)
+REFUSED_TOO = " (Then go on with the turn that was cut off before this and finish it; do not start over.)"
 MIDTURN_TRIES = 3       # passes that may type it before a seat is left at its prompt
 MARKER = "agentkit review of"
 RETRY_BACKOFF = (600, 1800, 3600)  # after that, hourly; a head is never abandoned
@@ -5589,9 +5591,10 @@ def type_into(session, text, log, stale=lambda held: False, *, source="ak", aske
     """
     refused = lambda held: (not asked and owner_question(notify.last(held))
                             or stale(held) or relaunch_first(held, text))
-    if _main_route(session["name"], None)[1] is not False:
+    plugin, thread = _main_route(session["name"], None)
+    if thread is not False:
         return _offer_main(session, {"line": terminal_mod.keyed(text)}, None, refused, None) or None
-    return type_checked(session, text, log, None,
+    return type_checked(session, refused_too(plugin, session["name"], text, None), log, None,
                         guard=lambda: notify.session_lock(session["name"]),
                         veto=refused, source=source)
 
@@ -6484,6 +6487,7 @@ def _offer_main(session, mark, receipt, stale, cfg):
             plugin, thread = _main_route(held, cfg) if held else (None, None)
             if not thread:
                 return False
+            text = refused_too(plugin, held, text, cfg)
             mark |= {"harness": plugin.name, "conversation": thread, "text": text, "source": "ak",
                      "message_id": str(uuid.uuid4()), "at": time.time()}
 
@@ -6567,14 +6571,19 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
     answer, which only the owner's own prompt gives (`notify.progress`).  A line `too_long`
     refuses is never typed, only logged; one typed before that still gets its Enter.
     With a `receipt`, a seat whose harness's server takes lines gets no key but a move's (`_offer_main`).
+    A line typed may ask for a refused turn too (`refused_too`): its mark holds it as typed, and
+    `text` is taken either way.
     """
-    text = terminal_mod.keyed(text)    # as `type_checked` types it: marks match
+    # as `type_checked` types it: marks match
+    text = line = terminal_mod.keyed(text).removesuffix(REFUSED_TOO)
     if isinstance(typed, dict) and "message_id" in typed:
         arrived = offer_arrived(session["name"], typed, cfg)
         if arrived is None:
             return False
-        if arrived and typed["text"] == text or not arrived and receipt is None:
+        if arrived and typed["line"] == text or not arrived and receipt is None:
             return True     # an earlier line's arrival tells nothing of this one
+    if isinstance(typed, dict) and typed.get("line") == line + REFUSED_TOO:
+        text = typed["line"]
     if isinstance(typed, dict) and typed.get("pane"):
         # ak's editor's line is in the pane its mark names, whichever the owner selects since:
         # it is that pane's process the mark names
@@ -6582,9 +6591,8 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
         if typed == dict(_mark(there, text), pane=typed["pane"]):
             return _line_left(there, text, log, cfg, _respawned(there, stale), answered)
     session = pinned(session)
-    mark = _mark(session, text)
     stale = _respawned(session, stale)
-    if typed == mark:
+    if typed == _mark(session, text):
         with notify.session_lock(session["name"]) as held:
             # another pass's Enter, sent outside this lock, can be drawn late: as that pass's own
             # retry (`type_checked`), one more goes only to a line still there SENT_WAIT on
@@ -6609,10 +6617,10 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
             if clock("AK_OWED_CLOCK") - unseen < UNSEEN_FOR:
                 return False
         # an Enter not the caller's took it, or it was lost: typed again, as a first pass types it
-    overtaken = stale
+    text, overtaken = line, stale
 
     def stale(held):    # a move's line begins no turn, so it waits for no relaunch's
-        return overtaken(held) or not switch and relaunch_first(held, text)
+        return overtaken(held) or not switch and relaunch_first(held, line)
 
     if not switch and usage_out(session["name"]):
         # the seat moves to a model that has usage for a line owed it (`restart_elsewhere`), as for
@@ -6627,10 +6635,18 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
     if refusal:     # its builder's fault: a folded line reads as the owner's paste
         log(f"WARN {text[:60]}… not typed into {session['name']}: {refusal}")
         return False
-    if receipt and not switch and _main_route(session["name"], cfg)[1] is not False:
-        return _offer_main(session, mark, receipt, stale, cfg)
+    plugin, thread = (None, False) if switch else _main_route(session["name"], cfg)
+    if receipt and thread is not False:
+        return _offer_main(session, _mark(session, text), receipt, stale, cfg)
     receipt = receipt or (lambda mark: None)
     where = _past_text(session, cfg)
+    if not where and not takes_line(session, cfg=cfg, switch=switch):
+        return False
+    if plugin:      # read at its prompt, so past the end of its last turn
+        text = refused_too(plugin, session["name"], line, cfg)
+        if too_long(text):
+            return False    # no room to ask for the refused turn: that one goes on first (`health`)
+    mark = _mark(session, text)
     if where:
         with notify.session_lock(session["name"]) as held:
             if stale(held) or _past_text(session, cfg) != where:
@@ -6638,8 +6654,6 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
             kept_asked_first(dict(session, name=held))
             return _line_through(dict(session, name=held), where, held, mark, log, receipt, cfg,
                                  source=source, receipt_fields=receipt_fields)
-    if not takes_line(session, cfg=cfg, switch=switch):
-        return False
     composed = []
 
     def veto(held):
@@ -6899,7 +6913,7 @@ def tell_gone(kind, state, directory, name, line, log, busy=None, *, prepare, wa
     if typed is not None:
         if not _direct_mark(typed):
             return None
-        line = typed["text"]
+        line = typed["line"]
     gone = f"the orchestrator session {name} this {kind} was launched from is gone"
     tried = {} if busy is None else busy.setdefault(None, {})
     pending, waited, why = state.get("handback_pending"), state.get("handback_wait_reason"), None
@@ -8363,6 +8377,20 @@ def safety_refusal(plugin, name, queues=False):
         return main, plugin.error_at(record, cwd, main)[1]
     at = plugin.goal_refused(record, cwd, main) if main and queues else None
     return (main, at) if at else None
+
+
+def refused_too(plugin, name, line, cfg):
+    """`line` as that seat is handed it: asking for its last turn too (`REFUSED_TOO`) where its
+    provider's safety check refused that one and it is to go on.  Nothing else does once the line's
+    own turn has ended: its record ends on the refusal no more.  Not where its owner stopped its
+    goal, nor on a line that itself starts the seat again: a command or a relaunch's own."""
+    with suppress(OSError, config.Error):       # unread, or the switch mistyped: off
+        if (line not in (keystroke(plugin.name, line), marked_line(name))
+                and config.continue_safety_pause(config.load() if cfg is None else cfg)
+                and safety_refusal(plugin, name)
+                and not plugin.goal_stopped(config.session_record(name) or {})):
+            return line + REFUSED_TOO
+    return line
 
 
 def safety_held(cfg, session, harness, state, dry_run, log):
@@ -10669,7 +10697,7 @@ def say(dry_run, log, text, url, session, merged=False):
     seat = orch.find(config.resolve_session(session)) if session else None
     if seat and not any(seat.get(key) for key in ("exited", "resumable", "restart")):
         line = notice()
-        if held and held.get("line") != line and not finished():
+        if held and held.get("line", "").removesuffix(REFUSED_TOO) != line and not finished():
             return False
         if not type_at_prompt(seat, line, log, typed=held, receipt=kept):
             return False

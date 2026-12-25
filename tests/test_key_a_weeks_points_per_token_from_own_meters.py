@@ -1,5 +1,5 @@
-"""`ak models --json` fits each model's rates in points per million from the plan's own meters.
-Here the seats kept only totals, so output and other tokens take the same rate.
+"""`ak models --json` fits each model's rate in points per million input tokens from the plan's
+own meters.  Here the seats kept only totals, so all tokens count as input.
 
 - The rates are fitted on the plan's days, one a login, plan and day, as `week_meters` sums them:
   they are the rates, none below zero, with the least sum over the days of the squared difference
@@ -37,8 +37,7 @@ class AWeeksPointsPerTokenFromOwnMeters(WeekMeters):
 
     def check_rates(self, expected):
         rates = {plan: found["rates"] for plan, found in self.week_meters()["acme"].items()}
-        self.assertEqual(rates, {"Max": {model: {"output": rate, "other": rate}
-                                         for model, rate in expected.items()}})
+        self.assertEqual(rates, {"Max": expected})
 
     def test_a_plan_with_one_model_takes_its_points_over_its_tokens(self):
         self.days((10, {"anvil-1": 100_000}))

@@ -22,7 +22,8 @@ class DeliveryIntentUsage(Sandbox):
 
     def setUp(self):
         super().setUp()
-        (config.HOME / config.CONFIG_NAME).write_text('[done_check]\nmodel = "opus"\n')
+        self.stack.enter_context(patch.object(done_check.staffing, "collect_usage", return_value={}))
+        self.stack.enter_context(patch.object(config, "harness_present", return_value=True))
         self.seat("fix-api", "a", 5)
 
     def seat(self, name, conversation, created):

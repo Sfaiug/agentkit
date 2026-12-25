@@ -12,6 +12,7 @@ The pane is one captured from a real seat (renamed); the stage is `test_seat_acc
 """
 
 import json
+import os
 import sys
 import unittest
 from datetime import datetime, timezone
@@ -21,7 +22,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "tests"))
 from test_seat_account import CONVERSATION, NAME, SeatAccount  # noqa: E402
-from agentkit import config, notify, orch, watch  # noqa: E402
+from agentkit import config, done_check, notify, orch, watch  # noqa: E402
 
 TYPE_INTO = watch.type_into     # the real one: the stage fakes it, and its veto is what counts
 REFUSED = (REPO / "tests/fixtures/claude-session-limit-pane.txt").read_text(encoding="utf-8")
@@ -159,14 +160,16 @@ class SpentSeat(SeatAccount):
         self.assertEqual(self.went_on(), ([], watch.ACCOUNT_LINE))
 
     def test_a_wrapped_turn_prompted_since_or_done_since_stays_idle(self):
-        # done with the done check off: on, a finished plan owes it, which is no job done
-        # (tests/test_key_done_waits_for_the_check.py)
-        settings = config.HOME / "config.toml"
+        def finished():
+            self.wrapped()
+            line = "- [x] Both clips are rendered."
+            config.plan_path(NAME).write_text(line + "\n")
+            checked = config.seat_file("checked", NAME)
+            checked.write_text(done_check.fingerprint(
+                done_check.owner_words(NAME, notify.conversations_of(NAME)), [line]) + "\n")
+            os.utime(checked, (self.now, self.now))
         cases = {"prompted": lambda: self.wrapped(self.entry(30, "user", "Thanks, stop here.")),
-                 "done": lambda: (self.wrapped(),
-                                  config.plan_path(NAME).write_text("- [x] Both clips are rendered.\n"),
-                                  settings.write_text(settings.read_text()
-                                                      + "\n[done_check]\non = false\n"))}
+                 "done": finished}
         for case, arrange in cases.items():
             with self.subTest(case), patch.object(orch, "resume", return_value="resumed"):
                 arrange()

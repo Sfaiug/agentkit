@@ -106,7 +106,8 @@ bottom, and a list of seats longer than the room between them is drawn a page at
 turn, past the options of a row the owner points at, from a pipe the one `j` and `k` turn to -- and a row keeps the number it has in the whole list on whichever page
 it is drawn, so what a number opens never depends on the page that is up.
 
-`Ctrl-b m` inside a seat comes back here, that seat's row lit (`orch.left_seat`).
+`Ctrl-b m` inside a seat comes back here, that seat's row lit (`orch.left_seat`), and a click on
+its bar's `models`, `stop` or `close` presses that here, the seat again after it.
 
 On the server the menu is this process.  On a client -- a machine where install.sh recorded the
 server's ssh alias in ~/.agentkit/state/server -- `ak` runs the same menu over `ssh -t <alias>
@@ -138,7 +139,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import command_help, config, gitcall, handback, history, ledger, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
-from . import apply_panel, carried, current_roles, done_check, effort_row, live_sync, logins, look, machines, money, open_runs, parsed
+from . import apply_panel, carried, current_roles, effort_row, live_sync, logins, look, machines, money, open_runs, parsed
 from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, size_table, standby, takers, warm
 from .harness import load as harness_plugin
 
@@ -4043,11 +4044,10 @@ def show_notices(messages):
 
 # The rows under the models, each running its own step.  Owner, 10 Nov 2026: "Remove the weekly
 # audit feature for now. Dont delete it, but remove it."  `Weekly audit` (AUDIT), its value
-# audit_value's, stood between `Discord` and `Done check`.
-CONFIG_ROWS = ("Models", "Subscriptions", "Discord", "Done check", "Machines", "Limits",
+# audit_value's, stood between `Discord` and `Machines`.
+CONFIG_ROWS = ("Models", "Subscriptions", "Discord", "Machines", "Limits",
                "Continue after safety pause", "Money", "Your runs")
 AUDIT = ("row", "Weekly audit")  # on or off, and the models its seat takes (config.audit)
-DONE_CHECK = ("row", "Done check")   # on or off, and the model that makes it (done_check.setting)
 MACHINES = ("row", "Machines")
 LIMITS = ("row", "Limits")       # config.POLICY's numbers (config_limits)
 SAFETY_PAUSE = ("row", "Continue after safety pause")  # flipped in place: one value, no page
@@ -4634,7 +4634,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     glyph and how it moves once flipped or refused (motion.toggled), and each effort's line,
     key, word and how its cells move once a step changed it (_effort_moves), for the clock.
     A model `providers` read as spent is dim.  Then `Models`,
-    `Subscriptions`, `Discord`, `Done check`, `Machines`, `Limits`, `Continue after safety
+    `Subscriptions`, `Discord`, `Machines`, `Limits`, `Continue after safety
     pause`, what it does under it, `Money` and `Your runs`, with their values, as a page's rows
     (page_body), unless `rows` is empty (a session's screen).  A row is `("model", name)`
     or `("row", one of CONFIG_ROWS)`, so a model that
@@ -4802,7 +4802,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
         pause = on_value(config.continue_safety_pause(cfg))
     except config.Error as exc:
         pause = str(exc)
-    values = ("", "", discord_value(), done_check_value(cfg), machines_value(), limits_value(cfg),
+    values = ("", "", discord_value(), machines_value(), limits_value(cfg),
               pause, money_value(cfg), "")
     drawn = [(("row", row), row, [(value, "muted")] if isinstance(value, str) and value else value)
              for row, value in zip(CONFIG_ROWS, values)]
@@ -5719,8 +5719,6 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
                 if act == "enter":
                     if here == AUDIT:
                         config_audit(cfg)
-                    elif here == DONE_CHECK:
-                        config_done_check(cfg)
                     elif here == MACHINES:
                         config_machines(cfg)
                     elif here == LIMITS:
@@ -7101,11 +7099,10 @@ def _config_page(name, page, move, hub):
                 blink(held_cells(places, here))
 
 
-# What `Models`, `Discord`, `Weekly audit` and `Done check` say under their rows.
+# What `Models`, `Discord` and `Weekly audit` say under their rows.
 TICKS_NOTE = "Space on a model under its harness takes it in or out of the config."
 DISCORD_NOTE = "A card reads only Needs you · <seat> or Done · <seat>, and mentions you."
 AUDIT_NOTE = "Once a week ak opens a seat named audit with the week's largest loss."
-DONE_CHECK_NOTE = "A model reads what you asked a seat and names what its work does not hold."
 
 
 def models_page(cfg, keyboard):
@@ -7321,7 +7318,7 @@ def audit_names(cfg, names):
 
 def setting(cfg, page, table, read):
     """What `c`'s page `page` shows of `[table]` in config.toml and how it writes it, as `read`
-    (config.audit, done_check.setting, money.currency) takes the table: the setting, else the
+    (config.audit, money.currency) takes the table: the setting, else the
     one left once each key `read` cannot take on its own is dropped, so the first change mends a
     table nothing reads, and one that is not a table keeps nothing; why `read` takes none, or "";
     and `write(key, value)`, which sets `key` to `value`, or takes it out for None, beside the
@@ -7403,49 +7400,6 @@ def config_audit(cfg):
                 ("Reviews", audit_names(cfg, held["reviewers"]), models("reviewers"))], \
             "\n".join(filter(None, (why, AUDIT_NOTE)))
     config_page("weekly audit", page)
-
-
-def checker_name(cfg, name):
-    """The model that makes the done check, `name`, by its full name, else the seat's reviewer."""
-    return config.model_name(cfg, name) if name else "the seat's reviewer"
-
-
-def done_check_value(cfg):
-    """`Done check`'s value: on or off and the model that makes it, `on · the seat's reviewer`;
-    a setting the config cannot read is shown as the error that says why."""
-    try:
-        held = done_check.setting(cfg)
-    except config.Error as exc:
-        return str(exc)
-    return f"{'on' if held['on'] else 'off'} · {checker_name(cfg, held['model'])}"
-
-
-def config_done_check(cfg):
-    """`Done check`: whether it is on and the model that makes it, a row each (config_page),
-    each change written to `[done_check]` in config.toml at once (setting).  Space on `On`
-    turns it the other way (on_row); Enter on `Model` opens the seat's reviewer and every
-    model, `●` the one in use, Space moving the ● and Enter taking the highlighted one, the
-    seat's reviewer by taking `model` out."""
-    on, off = ("●", "○") if terminal.utf8() else ("*", ".")
-
-    def shown():
-        return setting(cfg, "done check", "done_check", done_check.setting)
-
-    def choices():
-        held, _, write = shown()
-        return [([(on, "accent") if name == held["model"] else (off, "dim"),
-                  (checker_name(cfg, name), None)],
-                 lambda name=name: write("model", name), name == held["model"])
-                for name in (None, *config.offered(cfg))]
-
-    def page():
-        nonlocal cfg
-        cfg = _reread(cfg)
-        held, why, write = shown()
-        return [on_row(held, write),
-                ("Model", checker_name(cfg, held["model"]), (choices, False))], \
-            "\n".join(filter(None, (why, DONE_CHECK_NOTE)))
-    config_page("done check", page)
 
 
 # What each currency `[money] currency` may name (money.TABLES) is called, after its sign.
@@ -9342,6 +9296,7 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
         live.watch(last)                  # read once, now: the first draw has nothing else
         back = orch.MENU_ENV in os.environ    # back from a seat, or the screen that opens one
         left = None                       # the seat Ctrl-b m left, till a read has it or a key comes
+        wanted = ""                       # ... and the word clicked on its bar, till it is answered
         newborn = None                    # the seat `n` is typing the name of (`born`)
         framed = False                    # the last wait read no key: its frame is still up
         came = set()                      # the seats that arrived alone, while on the page
@@ -9351,7 +9306,12 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
             cfg = live.cfg
             if back:
                 if newborn is None and not dry_run:
-                    left = orch.left_seat()
+                    left, wanted = orch.left_seat()
+                if wanted == "models":    # its own page, then the seat again
+                    show_config(dry_run, keyboard, left)
+                    live.away()
+                    open_session(cfg, {"name": left}, dry_run, keyboard=keyboard)
+                    continue
                 live.back()               # drawn as the last read left it, read behind it
                 clock.forget()            # drawn anew: nothing it drew before fades or replays
                 back = False
@@ -9392,6 +9352,7 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
             found, groups = last          # after any notice: what changed under it is drawn as is
             if left in (info["name"] for info in (groups or [(), ()])[1]):
                 cursor, pointing, left = left, True, None    # its row, as if pointed at
+                option = "stop" if wanted in ("stop", "close") else None
             past = past_offered(found)
             actions = ("n", "c", "stop") + ("p",) * past
             drawn = {} if keyboard.take() else None
@@ -9444,6 +9405,8 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                 tidy = None
             if ahead is not None:
                 (key, shown), ahead = ahead, None
+            elif wanted and option == "stop" and left is None:     # clicked on its bar, its row lit
+                key, shown = "stop", drawn
             else:
                 key, shown = moving(clock, live.wake_fds(),
                                     timeout=0 if updates and newborn is None else TICK), drawn
@@ -9456,7 +9419,7 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                     news = True
                 look = not news
                 continue
-            look, left = True, None
+            look, left, inside, wanted = True, None, key == "stop" and wanted, ""
             if newborn is not None and isinstance(key, terminal.Key):
                 if key.name != "point":   # a key ends its row's coming up on its last frame
                     clock.settle()
@@ -9605,8 +9568,9 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                 continue
             pointing = key == "stop"      # another opens something: the menu back opens no line
             if key == "stop" and drawn is not None:
-                # the lit row's seat: a done one closes at once, any other is asked under its row
-                if shown["offers"]["word"] != "done":
+                # the lit row's seat: a done one closes at once, any other is asked under its row;
+                # which, its bar said where the word was clicked there
+                if (inside or shown["offers"]["word"]) not in ("close", "done"):
                     # its runs are counted off the draw, so the card is up at once whatever
                     # the disk; one counted within a frame is simply had, a later one drawn in,
                     # the header's rule gliding till then as every wait's does
@@ -9624,6 +9588,10 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                         return drawn["ask"]
                     ask = asking(clock, around, lambda: None if counted[0] else runs.is_alive)
                     if not ask(STOP_ASK.format(cursor), means, "Stop"):
+                        if inside:        # kept: the seat again
+                            back = True
+                            live.away()
+                            open_session(cfg, {"name": cursor}, dry_run, keyboard=keyboard)
                         continue          # kept: the menu as it was, its option lit
                 stop_behind(cursor, dry_run)
                 # on to the seat that takes its place, or the last one's neighbour

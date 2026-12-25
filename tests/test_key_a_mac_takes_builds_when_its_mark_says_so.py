@@ -61,7 +61,7 @@ class AMacTakesBuildsWhenItsMarkSaysSo(unittest.TestCase):
         term.wait("esc leave")
         term.keys("c")
         term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen)
-        term.keys(*(["Down"] * 6))
+        term.keys(*(["Down"] * 5))
         term.wait("› Machines")
         term.keys("Enter")
         term.wait(lambda screen: "config · machines" in screen and "acme-mac" in screen)

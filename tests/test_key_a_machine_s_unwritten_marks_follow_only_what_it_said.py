@@ -28,7 +28,7 @@ class AMachinesUnwrittenMarksFollowOnlyWhatItSaid(unittest.TestCase):
         term.wait("esc leave")
         term.keys("c")
         term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen)
-        term.keys(*(["Down"] * 5))       # one model, then the fifth config row
+        term.keys(*(["Down"] * 4))       # one model, then the fourth config row
         term.wait("› Machines")
         term.keys("Enter")
         term.wait(lambda screen: "config · machines" in screen and "acme-new" in screen)

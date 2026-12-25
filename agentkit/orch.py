@@ -2237,18 +2237,30 @@ def menu_key():
     client with none behind it becomes one, through `sh`, as the server's own shell may be any."""
     ak = shlex.join([sys.executable, str(versions.live() / "bin" / "ak")])
     become = shlex.quote(f'test -n "${MENU_ENV}" || exec env {MENU_ENV}=1 {ak}')
-    return (f"set-option -sF '{LEFT}#{{client_tty}}' '#{{session_name}}' \\; detach-client -E "
-            + tmux_word(f"exec /bin/sh -c {become}"))
+    return (f"set-option -sF '{LEFT}#{{client_tty}}' '#{{session_name}}:#{{mouse_status_range}}' ; "
+            f"detach-client -E " + tmux_word(f"exec /bin/sh -c {become}"))
+
+
+def job(verb):
+    """A tmux command running `ak orch` on `verb` behind the server.  ak is named by its path, as
+    in `menu_key`: the server's PATH may hold none.  `run-shell` draws a job's output, and its
+    failure, over the pane, so the tick's log takes all of it and the job always succeeds."""
+    from . import watch   # here, not at the top: watch imports this module
+    ak = shlex.join([sys.executable, str(versions.live() / "bin" / "ak"), "orch"])
+    log = shlex.quote(str(watch.log_path()))
+    return "run-shell -b " + tmux_word(f"{tmux_text(ak)} {verb} >>{tmux_text(log)} 2>&1; true")
 
 
 def left_seat():
-    """The seat Ctrl-b m was last pressed in on this terminal, told once, or None."""
+    """The seat Ctrl-b m was last pressed in on this terminal, told once, or None, and the word of
+    its bar clicked instead (`statusbar`), or ""; no seat's name has tmux's `:`."""
     try:
         option = LEFT + os.ttyname(0)
     except OSError:
-        return None
+        return None, ""
     rc, out = tmux_out("show-options", "-sqv", option, ";", "set-option", "-su", option)
-    return out.strip() or None if rc == 0 else None
+    name, _, word = out.strip().partition(":") if rc == 0 else ("", "", "")
+    return name or None, word
 
 
 def tmux_conf():
@@ -2305,7 +2317,7 @@ def server_conf():
             + "".join(f"set -gq {option} {tmux_word(value)}\n"
                       for option, value in {**hook_options(), **look_options()}.items()) +
             "set -g allow-passthrough on\n"
-            f"bind-key {MENU_KEY} {menu_key()}\n"
+            f"bind-key {MENU_KEY} {{ {menu_key()} }}\n"
             + seat_switch.bindings())
 
 
@@ -2317,10 +2329,8 @@ def hook_options():
     tmux runs `pane-died` when a pane's program exits or is killed under `remain-on-exit`, and
     never for `respawn-pane -k` or `kill-session`, the ways ak ends one: so the owner's `/exit`,
     a crash and a kill from outside run `ak orch ended` (`cmd_ended`), and no relaunch or stop
-    of ak's does.  Server-wide, because tmux 3.5 holds the hook per window, not per seat.  ak is
-    named by its path, as in `menu_key`: the server's PATH may hold none.  `run-shell`
-    draws a job's output, and its failure, over the pane, so the tick's log takes all of it and
-    the job always succeeds.  A pane left dead says how to open it again, where tmux would say
+    of ak's does.  Server-wide, because tmux 3.5 holds the hook per window, not per seat.
+    A pane left dead says how to open it again, where tmux would say
     `Pane is dead`; a tmux before 3.3 has no option for that, and `-q` keeps it quiet.
 
     A client that detaches or switches away leaves the seat's window at its own terminal's size,
@@ -2336,13 +2346,7 @@ def hook_options():
     only when no window option is set, without applying cached manual dimensions), or setting its
     explicit value back so policies like `smallest` are preserved.
     """
-    from . import watch   # here, not at the top: watch imports this module
-    ak = shlex.join([sys.executable, str(versions.live() / "bin" / "ak"), "orch"])
-    log = shlex.quote(str(watch.log_path()))
     width, height = SEAT_SIZE.split("x")
-
-    def job(verb):
-        return "run-shell -b " + tmux_word(f"{tmux_text(ak)} {verb} >>{tmux_text(log)} 2>&1; true")
     front = job("front")
     # inside `run-shell -C`, tmux expands `#{S:...}` / `#{W:...}` into one guarded restore per
     # detached seat window not already SEAT_SIZE (empty expands to a silent no-op).  The inner
@@ -4727,8 +4731,7 @@ def cmd_project(argv):
         if config.update_session(name, repo=str(repo), filed=True) is None:
             raise config.Error(f"no orchestrator session {name!r}")
     print(f"filed {name} under {repo.name}")
-    sample = []
-    flight = in_flight(name, repo, stands, sample)
+    flight = in_flight(name, repo, stands)
     print(f"in flight on {repo.name}, plan around it:" if flight
           else f"nothing else in flight on {repo.name}")
     room = terminal.layout_width() - 4
@@ -4751,23 +4754,10 @@ def cmd_project(argv):
                 f"of by time, and a round runs none of the change's tests: {runner}",
                 terminal.layout_width()):
             print(part.replace("~", " "))
-    if sample:
-        overall, words, points = history.size_medians(sample)
-        for part in terminal.wrap(
-                f"review rounds on {repo.name}: a median {overall:g} over the "
-                f"last {len(sample)} finished task{'s' * (len(sample) > 1)}, grouped by the "
-                "project path each run recorded",
-                terminal.layout_width()):
-            print(part)
-        for size, value in ((f"{history.SUMMARY_WORDS} words", words),
-                            (f"{history.SUMMARY_POINTS} numbered points", points)):
-            result = f"median {value:g}" if value is not None else "-"
-            for part in terminal.wrap(f"over {size}: {result}", room + 2):
-                print(f"  {part}")
     return 0
 
 
-def in_flight(name, repo, stands=None, sample=None):
+def in_flight(name, repo, stands=None):
     """What the other seats have in flight on that checkout, so two sessions never build the
     same thing unaware: [(seat, open plan lines, changed files)] by name.
 
@@ -4778,9 +4768,6 @@ def in_flight(name, repo, stands=None, sample=None):
     seat with neither is left out.  A going run launched from no seat counts as `run <id>`.
     Every repo is filed against one look at ~/code (`stands`, as `checkout_of` takes it),
     however many seats and runs there are.
-    A list as `sample` takes, from the same pass over the runs, (rounds, task_words,
-    task_points) for the newest `history.SUMMARY_TASKS` ended tasks whose launch saved
-    `repo` as their `project`: failures in, stopped runs out, as `history.size_summary` counts.
     """
     from . import menu, watch  # here, not at the top: menu imports this module
     stands = listed() if stands is None else stands
@@ -4790,24 +4777,10 @@ def in_flight(name, repo, stands=None, sample=None):
     filed = {seat for seat, record in config.session_records().items()
              if checkout_of(record.get("repo"), stands) == target}
     seats = {seat: ([], set()) for seat in filed if seat != name}
-    rows, ended = [], []
-    # the sandbox as named and as resolved now: a launch saves either
-    suite = tuple(os.path.join(tmp, "smoke-") for tmp in (config.TMP, os.path.realpath(config.TMP)))
+    rows = []
     for directory in run_record.run_dirs():
         state = run_record.read_state(directory) or {}
         if not transitions.going(state):
-            rounds = state.get("round_summaries")
-            # saved values alone, never what a path the record names is now: the project its
-            # launch settled, so a worktree since reused for another project keeps its runs
-            # where they ran, and a suite's stamp or sandbox (`menu.smoke_run`) as saved
-            if (state.get("project") == str(repo) and not state.get("notify_sink")
-                    and not any(str(state.get(key)).startswith(suite) for key in ("task", "repo"))
-                    and isinstance(rounds, list)
-                    and state.get("state") in run_record.ENDED and state["state"] != "stopped"
-                    and run_record.finite_number(state.get("finished_at"))
-                    and transitions.run_kind(state) == "task"):
-                ended.append((state["finished_at"], len(rounds),
-                              state.get("task_words"), state.get("task_points")))
             continue
         seat = transitions.launched_session(state)
         if (seat != name and not menu.smoke_run(state)
@@ -4824,9 +4797,6 @@ def in_flight(name, repo, stands=None, sample=None):
                     plan.place(seat, written["project"]), stands) == target):
                 lines.append(plan.BOX.sub("", line, count=1).strip())
     rows.extend((seat, lines, files) for seat, (lines, files) in seats.items() if lines or files)
-    if sample is not None:
-        ended.sort(key=lambda row: row[:2], reverse=True)
-        sample.extend(row[1:] for row in ended[:history.SUMMARY_TASKS])
     return sorted(rows)
 
 
@@ -6321,6 +6291,10 @@ def main(argv):
         from . import front, seat_switch   # here, not at the top: both import this module
         front.once()
         seat_switch.keep()
+        return 0
+    if argv[:1] == ["press"]:
+        from . import statusbar   # here, not at the top: it imports this module
+        statusbar.press(*argv[1:])
         return 0
     if argv[:1] == ["rename"]:
         return cmd_rename(argv[1:])

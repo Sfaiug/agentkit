@@ -86,7 +86,7 @@ class HomesPageSaysHowManySessionsItCarries(unittest.TestCase):
         self.term.keys("c")
         self.term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen
                        and "esc back" in screen)
-        self.term.keys(*(["Down"] * 5))       # one model, then the fifth config row
+        self.term.keys(*(["Down"] * 4))       # one model, then the fourth config row
         self.term.wait("› Machines")
         self.term.keys("Enter")
         self.term.wait(lambda screen: "config · machines" in screen and "› this one" in screen

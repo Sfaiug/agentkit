@@ -31,7 +31,7 @@ class AsksAreListedWhole(unittest.TestCase):
         with Home() as home:
             fake = fakeadapter.install(home, claude="pass")["claude"]
             d, put = fake.dir, lambda t: f"printf %s {shlex.quote(t)} > asks.md"
-            akconfig.write(home, ["opus"], extra='[done_check]\nmodel = "opus"')
+            akconfig.write(home, ["opus"])
             seat = Seat(home, "acme", alive=False)
             home.write(conversation(home, seat), rows(FIRST, *cards.card("toolu_1", cards.NOTE)))
             home.write(".agentkit/state/plan-acme.md", "- [x] Retry · check: `true`\n")

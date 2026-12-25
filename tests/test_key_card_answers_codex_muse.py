@@ -34,7 +34,7 @@ def codex(home):
     """A Codex seat whose rollout holds an async card the owner answered, and one they did not,
     beside the launch receipt that names it."""
     cwd = str(Seat(home, "acme", model="astra", alive=False,
-                   record={"codex_launch": TOKEN}).cwd)
+                   record={"codex_launch": TOKEN, "reviewers": ["opus"]}).cwd)
     reply = "<send_user_message_question_reply>\n" + json.dumps([{
         "answer": ANSWER, "question": QUESTION,
         "questionItemId": json.dumps(["request_user_input_async", "call-acme", 0])}]) + (
@@ -59,7 +59,8 @@ def codex(home):
 
 def muse(home):
     """A Muse seat whose session log holds a card the owner answered, and one they put down."""
-    Seat(home, "acme", model="spark", alive=False, record={"muse_launch": TOKEN})
+    Seat(home, "acme", model="spark", alive=False,
+         record={"muse_launch": TOKEN, "reviewers": ["opus"]})
     session = "5b8d1e3a-2c7f-4a96-8e0b-3f1d6c9a7e25"
     home.write(f".agentkit/state/muse-launch-{TOKEN}/session", session)
 
@@ -88,7 +89,7 @@ class CardAnswersCodexMuse(unittest.TestCase):
         with Home() as home:
             fake = fakeadapter.install(home, **{harness: "pass", "claude": "pass"})["claude"]
             seat(home)
-            akconfig.write(home, [model, "opus"], extra='[done_check]\nmodel = "opus"')
+            akconfig.write(home, [model, "opus"])
             # no gap at all unless the workspace holds the question, both choices and the
             # answer, and nothing of the card that holds no answer
             sh = [f"grep -rqF -- {shlex.quote(given)} . || exit 1"

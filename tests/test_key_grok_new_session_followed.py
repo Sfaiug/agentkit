@@ -92,9 +92,9 @@ class GrokSeat(unittest.TestCase):
         self.addCleanup(home.close)
         fakes = fakeadapter.install(home, grokbuild="pass", claude="pass")
         self.fake, self.grok = fakes["claude"], fakes["grokbuild"]
-        akconfig.write(home, ["grok", "opus"], extra='[done_check]\nmodel = "opus"')
+        akconfig.write(home, ["grok", "opus"])
         self.seat = seat = Seat(home, "acme", model="grok", screen="grok-prompt-pane.txt",
-                                composer="│ ❯", record={"conversation": A})
+                                composer="│ ❯", record={"conversation": A, "reviewers": ["opus"]})
         # in the seat's directory too, so only its record keeps acme off its sessions
         Seat(home, "beta", model="grok", cwd=seat.cwd, alive=False, record={
             "conversation": OWN, "left": [{"harness": "grokbuild", "conversation": LEFT}]})

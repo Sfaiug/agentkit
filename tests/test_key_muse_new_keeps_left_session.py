@@ -50,8 +50,7 @@ class MuseNewKeepsLeftSession(unittest.TestCase):
         (adapters / "muse.sh").write_text(
             f'#!/bin/sh\nexec {shlex.quote(str(REPO / "adapters/muse.sh"))} "$@"\n')
         (adapters / "muse.sh").chmod(0o755)
-        akconfig.write(home, ["spark", "opus"], workers=["spark"],
-                       extra='[done_check]\nmodel = "opus"')
+        akconfig.write(home, ["spark", "opus"], workers=["spark"], reviewers=["opus"])
         home.write(".agentkit/state/plan-acme.md", "- [x] The upload page has a retry button · "
                    "check: `true` · acme · written 2026-11-08 10:05 · done 0123456789ab\n")
         self.checked = self.fake.dir / "checked.md"

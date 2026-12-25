@@ -42,7 +42,7 @@ class DoneCheckReadsReplies(unittest.TestCase):
             home.write(f".claude/projects/{folder}/{CONVERSATION}.jsonl", "".join(
                 json.dumps({**entry, "timestamp": f"2026-11-05T10:0{n}:00Z"}) + "\n"
                 for n, entry in enumerate(entries)))
-            akconfig.write(home, ["opus"], extra='[done_check]\nmodel = "opus"')
+            akconfig.write(home, ["opus"])
             # no gap at all unless the workspace holds the seat's reply
             sh = [f"grep -rqF -- {shlex.quote(REPLY)} . || exit 1"]
             sh += [f"{shlex.quote(AK)} hand-in finding "

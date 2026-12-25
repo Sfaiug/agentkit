@@ -144,20 +144,21 @@ class OtherSeats(Sandbox):
         for name in ("fix-api", "web", "zeta"):
             self.assertEqual(self.options[name][statusbar.NEED], "", name)
 
-    def test_e_every_bar_write_binds_the_click_on_a_name_and_nothing_else(self):
+    def test_e_every_bar_write_binds_the_clicks_on_what_it_says_and_nothing_else(self):
         statusbar.dress("fix-api", "fable")
         # on ak's own server, so one that was up before the names came gets it too
         writes = [(args, socket) for args, socket in self.calls if args[0] != "list-sessions"]
         self.assertTrue(writes)
+        clicks = [word for bind in statusbar._clicks() for word in (";", *bind)]
         for args, socket in writes:
-            self.assertEqual((args[-len(statusbar.CLICK):], socket),
-                             (statusbar.CLICK, "agentkit-test"))
+            self.assertEqual((args[-len(clicks):], socket), ((*clicks,), "agentkit-test"))
         self.assertEqual(statusbar.CLICK[:3], ("bind-key", "-n", "MouseDown1StatusRight"))
         self.assertEqual(statusbar.CLICK[5], f"#{{E:{statusbar.HIT}}}")   # only over the count
         self.assertEqual([line for line in orch.tmux_conf().read_text().splitlines()
                           if re.search(r"Mouse|Wheel|Drag", line)], [])
-        for value in statusbar.FORMATS:   # no range of ak's but the count
-            self.assertNotIn("range=", value)
+        # no range of ak's in a line's layout but its key's
+        self.assertEqual("".join(statusbar.FORMATS).split("range=")[1:],
+                         [f"user|menu]#{{{statusbar.KEY}}}#[norange]"])
 
     def test_f_an_older_reading_never_lands_after_a_newer_word(self):
         answers = {name: {"word": word, "reason": "", "since": None}
@@ -372,10 +373,11 @@ class OnTmux(Sandbox):
         with patch.object(orch, "tmux_out", side_effect=self.tmux):
             statusbar.redress({"name": "fix-api", "legacy": False},
                               {"word": "working", "reason": ""}, cfg=self.cfg)
-        # the one key bound beside tmux's own: a click where only the count is drawn
-        added = sorted(set(self.mouse_keys()) - set(default))
-        self.assertEqual([line.split()[3] for line in added], ["MouseDown1StatusRight"], added)
-        self.assertEqual(sorted(set(default) - set(self.mouse_keys())), [])
+        # the one key bound beside tmux's own, a click where only the count is drawn, and the one
+        # of its own bound again: a click on the seat's own words
+        added, gone = sorted({*self.mouse_keys()} - {*default}), {*default} - {*self.mouse_keys()}
+        self.assertEqual([line.split()[3] for line in (*added, *gone)],
+                         ["MouseDown1Status", "MouseDown1StatusRight", "MouseDown1Status"])
         self.pty, terminal_end = os.openpty()
         self.addCleanup(os.close, self.pty)
         fcntl.ioctl(terminal_end, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 100, 0, 0))
@@ -407,9 +409,13 @@ class OnTmux(Sandbox):
             self.assertEqual(self.active(), [window, window])
         # a click beside the count leaves the client where it is; one on it moves it.  Each
         # after a middle click, which nothing binds there, as tmux reads a left press straight
-        # after another within 300 ms, wherever it lands, as a second click, bound to nothing
-        for column, session in ((3, "fix-api"), (49, "fix-api"), (70, "fix-api"),
-                                (91, "orbit-proxies")):
+        # after another within 300 ms, wherever it lands, as a second click, bound to nothing.
+        # At 140 the count is columns 81 to 104, the seat's own options after it
+        for columns, column, session in ((106, 3, "fix-api"), (106, 49, "fix-api"),
+                                         (106, 70, "fix-api"), (106, 91, "orbit-proxies"),
+                                         (140, 80, "fix-api"), (140, 81, "orbit-proxies")):
+            self.tmux("switch-client", "-t", "=fix-api:")
+            self.width(columns)
             os.write(self.pty, f"\x1b[<1;{column};19M\x1b[<1;{column};19m"
                                f"\x1b[<0;{column};19M\x1b[<0;{column};19m".encode())
             self.until(lambda: self.tmux("list-clients", "-F",

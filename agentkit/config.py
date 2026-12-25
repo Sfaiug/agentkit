@@ -2813,15 +2813,20 @@ def seat_paused(record):
     return (record or {}).get("seat_paused") is True
 
 
-def paused(name):
-    """Whether the owner paused that seat, by the record its renames lead to now: one renamed since
-    its name was resolved is still paused.  A record that cannot be read says nothing of a pause.
+def marks(name):
+    """What the owner marked that seat, by the record its renames lead to now: one renamed since
+    its name was resolved is still paused.  A record that cannot be read says nothing of a mark.
     Read anew in a pass too: one begun before the owner pressed takes nothing back."""
     try:
         with look.aside():
-            return seat_paused(resolved_record(name))
+            record = resolved_record(name)
     except Error:
-        return False
+        record = None
+    return {"paused": seat_paused(record), "first": seat_first(record)}
+
+
+def paused(name):
+    return marks(name)["paused"]
 
 
 def set_seat_first(name, first):

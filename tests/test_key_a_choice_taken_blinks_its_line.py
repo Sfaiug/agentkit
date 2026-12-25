@@ -1,5 +1,5 @@
 """A choice taken in a list on a `c` page blinks its line while the clock stands: Enter on another
-model in Done check's `Model` list, and Space on a model that is off in Models' harness list,
+model in Weekly audit's `Orchestrator` list, and Space on a model that is off in Models' harness list,
 that choice's line on the accent, column 1 to the layout's last, its characters and all else as
 before.  Past motion.FADE the screen matches the one opened afresh, the pick in place (the owner,
 28 Nov 2026); picking the model already picked is held in
@@ -29,22 +29,22 @@ class AChoiceTakenBlinksItsLine(unittest.TestCase):
     blinks = value_flashes.APressThatChangesAValueFlashes.blinks
     past = value_flashes.APressThatChangesAValueFlashes.past
 
-    def test_picking_another_model_on_done_check_blinks_its_line(self):
-        first = self.opened("config_done_check", {"fable": "claude", "opus": "claude"})
-        model = next(n for n, row in enumerate(first) if "Model" in plain(row))
+    def test_picking_another_model_on_weekly_audit_blinks_its_line(self):
+        first = self.opened("config_audit", {"fable": "claude", "opus": "claude"})
+        row = next(n for n, line in enumerate(first) if "Orchestrator" in plain(line))
         self.term.keys("Down")
-        self.term.wait("› Model")
+        self.term.wait("› Orchestrator")
         self.term.keys("Enter")
-        self.term.wait("Fable 5.1")
+        self.term.wait("Opus 5.5")
         self.settled()
         self.term.keys("Down")
-        self.term.wait("›   ○ Fable 5.1")
+        self.term.wait("›   ○ Opus 5.5")
         before = self.settled()
-        choice = next(n for n, row in enumerate(before) if plain(row).startswith("›"))
+        choice = next(n for n, line in enumerate(before) if plain(line).startswith("›"))
         self.term.keys("Enter")
         self.blinks(before, choice, range(100))
-        after = self.past(choice, lambda term: (term.keys("Down"), term.wait("› Model")))
-        self.assertIn("Fable 5.1", plain(after[model]))
+        after = self.past(choice, lambda term: (term.keys("Down"), term.wait("› Orchestrator")))
+        self.assertIn("Opus 5.5", plain(after[row]))
 
     def test_marking_a_model_on_models_blinks_its_line(self):
         self.opened("models_page")

@@ -71,7 +71,7 @@ class MachinesPageShowsTwoMarks(unittest.TestCase):
         self.term.keys("c")
         self.term.wait(lambda screen: f"agentkit{sep}config " in screen
                        and "Machines" in screen and "esc back" in screen)
-        self.term.keys(*(["Down"] * 5))       # one model, then the fifth config row
+        self.term.keys(*(["Down"] * 4))       # one model, then the fourth config row
         self.term.wait(lambda screen: "› Machines" in screen or "> Machines" in screen)
         self.term.keys("Enter")
         return self.term.wait(lambda screen: f"config{sep}machines" in screen
@@ -171,7 +171,7 @@ class MachinesPageShowsTwoMarks(unittest.TestCase):
         self.term.wait("esc leave")
         self.term.keys("c")
         self.term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen)
-        self.term.keys(*(["Down"] * 5))
+        self.term.keys(*(["Down"] * 4))
         self.term.wait("› Machines")
         self.term.keys("Enter")
         screen = self.term.wait(lambda s: "config · machines" in s and host in s

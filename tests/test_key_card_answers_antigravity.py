@@ -83,7 +83,7 @@ class CardAnswersAntigravity(unittest.TestCase):
         with Home() as home:
             fake = fakeadapter.install(home, antigravity="pass", claude="pass")["claude"]
             Seat(home, "acme", model="gemini", alive=False,
-                 record={"conversation": CONVERSATION})
+                 record={"conversation": CONVERSATION, "reviewers": ["opus"]})
             store = home.path / ".gemini/antigravity-cli/conversations" / f"{CONVERSATION}.db"
             store.parent.mkdir(parents=True)
             with contextlib.closing(sqlite3.connect(store)) as db, db:
@@ -94,7 +94,7 @@ class CardAnswersAntigravity(unittest.TestCase):
                                        card(PICKED, 1_762_480_000, picked=2),
                                        card(WRITTEN, 1_762_480_600, written=WRITE_IN),
                                        card(SKIPPED, 1_762_481_200)])])
-            akconfig.write(home, ["gemini", "opus"], extra='[done_check]\nmodel = "opus"')
+            akconfig.write(home, ["gemini", "opus"])
             # no gap at all unless the workspace holds both answered questions, their choices
             # and the write-in, and nothing of the skipped card; then the model writes that
             # card's question down itself, a quote no answer of the owner's holds

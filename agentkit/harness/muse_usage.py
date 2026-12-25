@@ -1,9 +1,11 @@
 """Cached Muse subscription meters from one bounded model request."""
 
 import fcntl
+import hashlib
 import http.client
 import http.server
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -18,11 +20,12 @@ import urllib.parse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from agentkit import config, usage_probe
-from agentkit.harness import load as harness_plugin
+from agentkit.harness import load as harness_plugin, muse
 
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "muse"
 AUTH = CONFIG / "auth.json"
-CACHE_TTL = 600     # one billed request in ten minutes, however often the menu asks
+CACHE_TTL = 600         # one billed request in ten minutes, however often the menu asks
+IDLE_TTL = 3 * 3600     # while nothing ran under Muse's session store, a reading holds three hours
 # One of the provider's `accounts`, or "" for the usual login: adapters/muse-usage.sh has
 # pointed XDG_CONFIG_HOME at its login, and its cache, lock and quota record are its own too.
 ACCOUNT = os.environ.get(config.ACCOUNT_ENV) or ""
@@ -33,17 +36,22 @@ def left(reserve=0.0):
     return max(0.0, float(os.environ[usage_probe.WORK_DEADLINE_ENV]) - time.monotonic() - reserve)
 
 
+def _parse_auth(raw):
+    try:
+        meta = json.loads(raw).get("providers", {}).get("meta", {})
+    except Exception:
+        return None, None
+    key, base = meta.get("api_key"), meta.get("api_base_url")
+    return (key if isinstance(key, str) and key else None,
+            base if isinstance(base, str) and base.startswith("https://") else None)
+
+
 def auth_file():
     """(api_key or None, api base URL or None) from Muse's file credential backend."""
     try:
-        with open(AUTH) as fh:
-            meta = json.load(fh).get("providers", {}).get("meta", {})
-    except Exception:
+        return _parse_auth(AUTH.read_bytes())
+    except OSError:
         return None, None
-    key = meta.get("api_key")
-    base = meta.get("api_base_url")
-    return (key if isinstance(key, str) and key else None,
-            base if isinstance(base, str) and base.startswith("https://") else None)
 
 
 class _Capture(http.server.BaseHTTPRequestHandler):
@@ -160,7 +168,7 @@ def exhausted(body):
         return None
     stamp = calendar.timegm(when.timetuple())
     return [{"name": "window", "used": 100,
-             "resets_at": stamp, "window_secs": 604800 if stamp - time.time() > 18000 else 18000}]
+             "resets_at": stamp, "window_secs": 604800 if stamp - _now() > 18000 else 18000}]
 
 
 def model_policy():
@@ -272,7 +280,7 @@ def fresh():
         return result(error="Muse usage probe timed out")
     said, err = probe(key, origin, *policies)
     said = said or {}
-    meters = [meter for meter in said.pop("meters", []) if meter["resets_at"] > time.time()]
+    meters = [meter for meter in said.pop("meters", []) if meter["resets_at"] > _now()]
     return result(meters, err or (None if meters else "no current subscription meters"), **said)
 
 
@@ -299,13 +307,78 @@ def written(path):
         return None
 
 
+def _now():
+    """Unix seconds now: the file `AK_USAGE_CLOCK` names when set, else `time.time()`."""
+    clock = os.environ.get("AK_USAGE_CLOCK")
+    return float(Path(clock).read_text()) if clock else time.time()
+
+
+def _number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return float(value) if math.isfinite(float(value)) else None
+    except OverflowError:
+        return None
+
+
+def _current(meters, now):
+    """Whether any meter in `meters` has not yet reset at `now`."""
+    return any(isinstance(m, dict) and (end := _number(m.get("resets_at"))) is not None
+               and end > now for m in meters)
+
+
+def _login():
+    """Digest of the active Meta login, or None when logged out or unreadable."""
+    env_key = os.environ.get("META_API_KEY") or ""
+    try:
+        with open(AUTH, "rb") as fh:
+            raw, mtime = fh.read(), os.fstat(fh.fileno()).st_mtime_ns
+    except FileNotFoundError:
+        raw, mtime = None, None
+    except OSError:
+        return None
+    if not env_key and raw is None:
+        return None
+    if env_key or (raw is not None and _parse_auth(raw)[0]):
+        mtime = None
+    digest = hashlib.sha256()
+    for part in (env_key.encode(), b"" if mtime is None else str(mtime).encode(),
+                 b"none" if raw is None else b"file:" + raw):
+        digest.update(f"{len(part)}:".encode() + part)
+    return digest.hexdigest()
+
+
+def _used_since(at):
+    """Whether any file under Muse's session store (`muse.sessions()`) is newer than `at`, or
+    the store cannot be read to say none is."""
+    pending = [muse.sessions()]
+    while pending:
+        try:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(entry.path)
+                        elif (entry.is_file(follow_symlinks=False)
+                              and entry.stat(follow_symlinks=False).st_mtime > at):
+                            return True
+                    except FileNotFoundError:
+                        continue
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+    return False
+
+
 def save(path, data):
     # A private atomic file also prevents overlapping readers from seeing a partial result.
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=path.name + ".",
                                      delete=False) as fh:
         tmp = Path(fh.name)
         try:
-            json.dump({**data, "fetched_at": time.time()}, fh)
+            json.dump({**data, "fetched_at": _now()}, fh)
             fh.close()
             tmp.replace(path)
         finally:
@@ -320,9 +393,11 @@ def cached():
     # fresh request inside the TTL. All outcomes, including unknown, use the same cache, and so
     # does a meter that has reset since: the TTL is between paid requests, and a window that
     # rolls over inside it is dropped by `ak usage` until the next one reads the new window.
+    # Past CACHE_TTL, a successful reading with an unreset meter still answers up to IDLE_TTL
+    # while the login is unchanged and no file under Muse's shared session store is newer than it.
     with (state / f"{STEM}-probe.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        now = time.time()
+        now = _now()
         quota = state / f"{STEM}.json"
         before = written(quota)
         meters = [m for m in read(quota).get("meters", []) if m.get("resets_at", 0) > now]
@@ -331,16 +406,26 @@ def cached():
             stable = before is not None and before == written(quota)
             return result(meters, measured_at=before / 10**9 if stable else None)
         data = read(cache)
-        if (0 <= now - data.get("fetched_at", 0) < CACHE_TTL
-                and isinstance(data.get("meters"), list)):
-            fetched = data.pop("fetched_at")
-            # Dated from its request's start, or where it was saved without one, from its save.
-            data.setdefault("measured_at", data.pop("started_at", fetched))
-            return data
+        saved_at = _number(data.get("fetched_at"))
+        meters = data.get("meters")
+        age = None if saved_at is None else now - saved_at
+        if age is not None and 0 <= age < IDLE_TTL and isinstance(meters, list):
+            taken = _number(data.get("measured_at", data.get("started_at", saved_at)))
+            if age < CACHE_TTL or (not data.get("error") and _current(meters, now)
+                                   and taken is not None
+                                   and isinstance(data.get("login"), str)
+                                   and data["login"] == _login()
+                                   and not _used_since(min(taken, saved_at))):
+                fetched = data.pop("fetched_at")
+                data.pop("login", None)
+                # Dated from its request's start, or where it was saved without one, from its save.
+                data.setdefault("measured_at", data.pop("started_at", fetched))
+                return data
+        login = _login()
         save(cache, result(error="Muse usage probe did not complete within its budget"))
         data = fresh()
         # A login can change mid-probe. Date the reading from the start, the cooldown from completion.
-        save(cache, {**data, "started_at": now})
+        save(cache, {**data, "started_at": now, **({"login": login} if login is not None else {})})
         return {**data, "measured_at": now}
 
 

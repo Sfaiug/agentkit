@@ -65,10 +65,10 @@ class GrokShellCommandsAreNotOwnerWords(unittest.TestCase):
         with Home() as home:
             fake = fakeadapter.install(home, grokbuild="pass", claude="pass")["claude"]
             seat = Seat(home, "acme", model="grok", alive=False,
-                        record={"conversation": CONVERSATION})
+                        record={"conversation": CONVERSATION, "reviewers": ["opus"]})
             write_updates(home, seat.cwd, [shell_1092_row(SHELL_1092),
                                            shell_legacy_row(SHELL_LEGACY)])
-            akconfig.write(home, ["grok", "opus"], extra='[done_check]\nmodel = "opus"')
+            akconfig.write(home, ["grok", "opus"])
             done = home.ak("orch", "check", "acme")
             self.assertEqual(done.code, 0, done.out + done.err)
             self.assertEqual(fake.n, 0)
@@ -77,11 +77,11 @@ class GrokShellCommandsAreNotOwnerWords(unittest.TestCase):
         with Home() as home:
             fake = fakeadapter.install(home, grokbuild="pass", claude="pass")["claude"]
             seat = Seat(home, "acme", model="grok", alive=False,
-                        record={"conversation": CONVERSATION})
+                        record={"conversation": CONVERSATION, "reviewers": ["opus"]})
             write_updates(home, seat.cwd, [shell_1092_row(SHELL_1092),
                                            shell_legacy_row(SHELL_LEGACY),
                                            owner_row(OWNER_ASK)])
-            akconfig.write(home, ["grok", "opus"], extra='[done_check]\nmodel = "opus"')
+            akconfig.write(home, ["grok", "opus"])
             sh = [f"! grep -rqF -- {shlex.quote(cmd)} . || exit 1"
                   for cmd in (SHELL_1092, SHELL_LEGACY)]
             sh += [f"grep -rqF -- {shlex.quote(OWNER_ASK)} owner/ || exit 1"]

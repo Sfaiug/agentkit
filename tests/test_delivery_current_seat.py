@@ -15,7 +15,7 @@ CREATED = 1793870000
 class DeliveryCurrentSeat(unittest.TestCase):
     def test_runs_launched_before_the_seat_was_made_stay_out(self):
         with Home() as home:
-            akconfig.write(home, ["opus"], extra='[done_check]\nmodel = "opus"')
+            akconfig.write(home, ["opus"])
             seat = Seat(home, alive=False, record={"created": CREATED})
             home.write(conversation(home, seat), json.dumps(
                 {"type": "user", "timestamp": "2026-11-05T10:00:00Z",
