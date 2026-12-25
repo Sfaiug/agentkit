@@ -450,7 +450,7 @@ def press(name, word):
     that word said it was, whatever was marked elsewhere since, and its bar says so at once."""
     from . import watch   # as in `seats`
     said = {**config.marks(name), "paused": word == "play"}      # `first` is one word for both
-    seat_options.press({"name": name, **said}, "first" if word == "first" else "pause")
+    seat_options.press({"name": name, **said}, word if word == "first" else "pause", daemon=False)
     if session := orch.find(name):
         watch.announce_state(session)
 

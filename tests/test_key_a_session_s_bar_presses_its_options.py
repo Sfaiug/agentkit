@@ -7,6 +7,7 @@ screens, and leaving either is back in the session.  Black-box: `AK_BIN` from ou
 tests/fixtures/akbin.py; it fails against `/bin/false`.
 """
 
+import fcntl
 import json
 import sys
 import time
@@ -95,6 +96,33 @@ class ASessionsBarPressesItsOptions(unittest.TestCase):
         self.bar("docs", "✓ done", "□ first  close")
         self.click("close")
         self.term.wait(lambda screen: "esc leave" in screen and "docs" not in screen, bound=60)
+
+    def test_close_never_presses_the_row_a_kept_stop_left_lit(self):
+        self.term = Terminal(self.home, size=(140, 24))
+        self.term.wait("esc leave", bound=60)
+        self.term.keys("1")
+        self.bar("acme", "stop")
+        self.click("stop")
+        self.term.wait("Stop acme and everything it runs?")
+        self.term.keys("Escape")
+        self.bar("acme", "stop")
+        Seat(self.home, "late")      # made since the menu last read its list
+        self.home.write(".agentkit/state/plan-late.md", "- [x] the docs read\n")
+        self.assertEqual(self.home.tick().code, 0)
+        self.home.tmux("switch-client", "-t", "=late:")
+        self.bar("late", "✓ done", "close")
+        self.click("close")
+        alive = "list-sessions", "-F", "#{session_name}"
+        self.term.wait(lambda _: self.home.tmux(*alive).out.split() == ["acme", "docs"], bound=60)
+
+    def test_esc_leaves_the_main_screen_while_first_is_still_weighed(self):
+        self.term = Terminal(self.home, size=(140, 24))
+        with (self.home.path / ".agentkit/state/front.lock").open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.term.press("acme", "first")
+            self.term.wait("■ first")
+            self.term.keys("Escape")
+            self.assertEqual(self.term.exit_code(), 0)
 
     def test_menu_is_the_main_screen_and_a_narrower_bar_has_no_options(self):
         self.attach("acme", 119)

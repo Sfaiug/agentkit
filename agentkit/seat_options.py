@@ -94,8 +94,9 @@ def keys(line, option, row):
     return line.replace(opens + gap if opens + gap in line else gap + opens, says)
 
 
-def press(row, option):
-    """Turn that mark of the seat `row` says; what its row says of it from then on."""
+def press(row, option, daemon=True):
+    """Turn that mark of the seat `row` says; what its row says of it from then on.  The menu
+    leaves at once whatever a thread is doing; a job that ends here is no `daemon`'s: it waits."""
     field, write = {"pause": ("paused", config.set_seat_paused),
                     "first": ("first", config.set_seat_first)}[option]
     marked = not row[field]
@@ -103,7 +104,7 @@ def press(row, option):
         raise config.Error(f"{row['name']} has no record to mark")
     if option == "first":      # beside the screen: a tick comes to it a minute after its start
         from . import front
-        threading.Thread(target=front.once).start()
+        threading.Thread(target=front.once, daemon=daemon).start()
     elif not marked:       # what waited for the play goes on now
         from . import watch
         watch.start_tick()

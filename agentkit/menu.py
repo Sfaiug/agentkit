@@ -9452,7 +9452,7 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                 tidy = None
             if ahead is not None:
                 (key, shown), ahead = ahead, None
-            elif option == "stop" and wanted:      # clicked on its bar: pressed here
+            elif wanted and option == "stop" and left is None:     # clicked on its bar, its row lit
                 key, shown = "stop", drawn
             else:
                 key, shown = moving(clock, live.wake_fds(),
