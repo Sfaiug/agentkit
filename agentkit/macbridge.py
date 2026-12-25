@@ -226,22 +226,24 @@ def pasted_context(said):
     return "\n".join(lines)
 
 
-def copies(said):
-    """Where each Mac file pasted in `said` is, a line each, for a model that was not told with its
-    prompt: the copy fetched here last, else the command that fetches one.  None for a file ak can
-    read at its own path, as where it runs on that Mac, nor for a word no fetch takes, as where an
-    apostrophe in prose ran it on over the next line."""
-    lines = []
+def held(said):
+    """Each Mac file pasted in `said` with the copy fetched here last, None without one.  None for a
+    file ak can read at its own path, as where it runs on that Mac, nor for a word no fetch takes,
+    as where an apostrophe in prose ran it on over the next line."""
     for path in pasted(said):
         if os.path.exists(path) or any(c in path for c in "\0\r\n\t"):
             continue
         # An empty .missing is the Mac's word that it has no such file, left by an answer too late.
-        held = sorted((copy for copy in (home() / "inbox").glob(f"{mark(path)}*{extension(path)}")
-                       if copy.suffix != ".missing" or copy.stat().st_size),
-                      key=lambda copy: copy.stat().st_mtime)
-        lines.append(f"{path} is at {held[-1]}" if held else
-                     f"{path} is on the Mac: {fetch_command(path)}")
-    return lines
+        yield path, max((copy for copy in (home() / "inbox").glob(f"{mark(path)}*{extension(path)}")
+                         if copy.suffix != ".missing" or copy.stat().st_size),
+                        key=lambda copy: copy.stat().st_mtime, default=None)
+
+
+def copies(said):
+    """Where each Mac file pasted in `said` is (`held`), a line each, for a model that was not told
+    with its prompt: its copy, else the command that fetches one."""
+    return [f"{path} is at {copy}" if copy else f"{path} is on the Mac: {fetch_command(path)}"
+            for path, copy in held(said)]
 
 
 def serve():
