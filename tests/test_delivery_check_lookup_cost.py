@@ -47,7 +47,7 @@ def steps(lookup):
 
 
 def start(db, command, tree=None, run="fix-api"):
-    row = history._started(db, (run, 1, "done-when", tree, command, "host", 1, 2, 0))
+    row = history._started(db, (run, 1, "done-when", tree, command, "host", 1, 2, 0, None))
     return db.execute("SELECT rerun FROM checks WHERE rowid=?", (row,)).fetchone()[0]
 
 
