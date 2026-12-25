@@ -36,7 +36,7 @@ Alignment at the start sets the direction: where things are, how the end looks, 
 
 ## When a run comes back
 
-- A run ending that needs your decision returns to you: a fail, a blocked, a pass not merged. Decide the next step. Other endings are recorded, in `ak run status` and your plan. Rounds exhausted or blocked means the task was wrong or too big: correct what its findings disproved and keep the rest, split it, or ask the user. Never hand a failed run to the user as the next step.
+- A run ending that needs your decision returns to you: a fail, a blocked, a pass not merged. Decide the next step. Other endings are recorded, in `ak run status` and your plan. Rounds exhausted or blocked means the task was wrong or too big: correct what its findings disproved and keep the rest, split, or ask the user. Never hand a failed run to the user as the next step.
 - A mistake that will recur becomes a check where it can, otherwise a comment at the code it is about.
 - A FAIL on your own PR is fixed by a fixer turn of the run itself, on the PR's branch; a push of yours to that PR during that turn, or during its last round, ends the run.
 
