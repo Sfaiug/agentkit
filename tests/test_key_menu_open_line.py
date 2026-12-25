@@ -85,7 +85,7 @@ class OpenLine(unittest.TestCase):
                            ("0904-eeee", {"state": "pass", "step": "merge"})):
             home.write(f".agentkit/runs/20261020-{run}/run.json",
                        {**state, "launched_session": "fix-api"})
-        menu = Terminal(home, size=(100, 30), env={"TERM": "xterm"})
+        menu = Terminal(home, size=(102, 30), env={"TERM": "xterm"})     # room for every row's line
         cls.addClassCleanup(menu.exit_code)
         cls.addClassCleanup(menu.keys, "Escape")
         menu.wait(lambda screen: all(word in screen for word in ("✓ done", "● working",

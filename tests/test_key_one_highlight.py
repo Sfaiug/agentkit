@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.aklooks import SGR, looks, plain
+from fixtures.akscreen import words
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, models_page
 from fixtures.draws import draws
@@ -453,16 +454,16 @@ class OneHighlight(unittest.TestCase):
         """`name`'s row, lit, its seat to go as ak's clock stands at `since`: the row where it was
         under the card asked under it, and its band's backgrounds then, a tenth of a second
         on, there still with the pointer moved onto `answer`, and at 0.2 s."""
-        shown = self.rest(lambda shown: starts(shown, f"›  1   {name}") and lit_rows(shown))
-        row = self.row(shown, f"1   {name}")[1]
-        band, backs = lit_rows(shown)[row], []
+        shown = self.rest(lambda shown: any(words(plain(line)).startswith(f"› 1 {name} ")
+                                            for line in shown) and lit_rows(shown))
+        (row, band), backs = next(iter(lit_rows(shown).items())), []
         self.term.press(name, "stop") if answer == "× Stop" else self.term.keys("x")
         for after, on in (("", "✓ Keep"), (".1", "✓ Keep"), (".1", answer), (".2", answer)):
             if on == answer and len(backs) == 2:
                 self.term.type(point(*self.row(shown, answer)))
             self.tick(f"{since}{after}")
             shown = self.rest(lambda shown: any(f"› {on}" in plain(line) for line in shown))
-            self.assertTrue(starts(shown, f"   1   {name}", row))
+            self.assertTrue(words(plain(shown[row - 1])).startswith(f" 1 {name} "))
             backs += [{ground(shown[row - 1][column - 1][1]) for column in band}]
         return backs
 

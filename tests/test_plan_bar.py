@@ -151,7 +151,7 @@ class PlanBar(Sandbox):
         rows = [{"number": str(n), "name": name, "orchestrator": "Opus 5.5", "count": "working",
                  "word": "working", "sentence": "", "bar": bar, "unsent": unsent}
                 for n, (name, bar, unsent) in enumerate([
-                    ("acme-review-flow", (113, 117), ""), ("acme-checkout", (12, 13), ""),
+                    ("acme-reviews", (113, 117), ""), ("acme-checkout", (12, 13), ""),
                     ("fix-api", (1, 1), ""), ("acme-web", None, ""),
                     ("acme-docs", (4, 8), "a draft")], 1)]
         for width in range(40, 121):
