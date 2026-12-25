@@ -1,6 +1,6 @@
-"""The done check sees each picture of a screen its seat kept with `ak orch look FILE`, as the
-file was when kept: a screen the owner will see that the work changed and no kept picture shows
-is a gap, and `ak plan` prints, beside it, how to keep one.
+"""The done check sees each picture its seat kept with `ak orch look FILE`, as the file was when
+kept: a changed screen the check cannot open and no kept picture shows is a gap, and `ak plan`
+prints, beside it, how to keep one.
 
 The owner asks for a chart; the seat's plan has every line done.  The model's turn names a gap
 quoting that ask unless its workspace holds the seat's picture byte for byte, so the check finds

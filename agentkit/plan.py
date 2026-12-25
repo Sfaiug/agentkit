@@ -1184,9 +1184,9 @@ def main(argv):
                 print(" " * (number_width + 2) + continuation)
         from . import done_check    # here, not at the top: it reads the plan through this module
         if done_check.owed(name, text, automatic=True) and done_check.main([name]):
-            print("Build what is missing, or ask your owner whether to drop it. Keep a picture of "
-                  "each screen your work changed with `ak orch look FILE`, an image or a text "
-                  "capture of a terminal screen.")
+            print("Build what is missing, or ask your owner whether to drop it. The check opens "
+                  "each screen itself: `ak orch look FILE` keeps only what it cannot open, such "
+                  "as the drawing your owner picked.")
         return 0
     if argv[0] == "add" and len(argv) in (4, 6):
         usage = command_help.COMMANDS["plan"][0]

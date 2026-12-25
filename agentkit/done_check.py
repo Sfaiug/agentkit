@@ -7,9 +7,9 @@ cards beside the question and choices it wrote (`answers`), oldest first, one fi
 each conversation it had, those it left included (`notify.conversations_of`); each of those
 conversations as its harness keeps it (`said`), so a "yes" reads against what the seat proposed
 and a question against the seat's reply; its plan; each run it launched; the finished code those
-came to, for it to run (`finished_code`); and each picture of a
-screen it kept with `ak orch look` (`look`), so a screen the owner will see reads as it was kept,
-on every harness alike, never as the seat says it is.  The model
+came to, for it to run and to see its screens in (`finished_code`); and each picture it kept
+with `ak orch look` (`look`) of what no checkout shows, such as the drawing its owner picked.
+The model
 hands in each gap as a finding quoting the owner.  A quote that is not word for word in one
 message or answer of the owner's is no gap, whatever the model wrote in its workspace, the seat's
 replies, questions and choices included: that is decided here, not by the model.  Exit 1 with a
@@ -81,11 +81,16 @@ A later revision replaces the earlier ask. Assess the combined outcome of done p
 and merged runs against the latest request. Look for later changes that undid work the
 owner still wants.
 
-Report a gap when the combined work leaves a requested change missing, when the work changed
-a screen the owner will see and no picture shows it (quote the ask that changed it), or when
-the seat never answered a question or a request for an explanation. Anything they asked for
-that does not work in the finished code, alone or with the rest, is a gap too: say what you
-ran and what it showed.
+Report a gap when the combined work leaves a requested change missing, or when the seat never
+answered a question or a request for an explanation. Anything they asked for that does not
+work in the finished code, alone or with the rest, is a gap too: say what you ran and what it
+showed. Look at each screen the work changed as the owner will see it, opened from the finished
+code. What is wrong on it is a gap. A picture in pictures/ stands in for a screen you cannot
+open: only there is a missing picture a gap, and say what kept you from opening it.
+
+Nobody looks again before the owner is told that all of it is done, so find everything now.
+Go through owner/ message by message, and through a drawing or proposal they picked part by
+part. Hand in every difference they did not agree to, the small ones too.
 
 Hand in each gap separately, even when one quote covers several requests. Use
 `ak hand-in finding owner/N.md:LINE "what is missing" "why it matters" --quote "the owner's words"`.
@@ -305,7 +310,7 @@ def keep(name, read, launch):
 
 
 def look(argv):
-    """`ak orch look FILE`: keep a picture of a screen the seat's work changed for its done
+    """`ak orch look FILE`: keep a picture of what the seat's done check cannot open for its done
     check, as the file is now and beside every one kept before, a later one of the same file
     included.  The seat's, as its plan is: under its lock, which a rename takes too, so under the
     name it goes by now, and no conversation's."""

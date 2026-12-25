@@ -146,8 +146,8 @@ Task fields: repo, base, target, from, merge (squash|merge|rebase), rounds.""",
                    "Exits 1 naming each gap in the owner's words, 0 with none, 2 if it could not check.",
                    "ak orch check parser-fix"),
     "orch look": ("usage: ak orch look FILE",
-                  "Keep a picture of a screen this seat's work changed, an image or a text capture\n"
-                  "of a terminal screen, as it is now: its done check sees each one kept.",
+                  "Keep a picture, as it is now, of what this seat's done check cannot open itself,\n"
+                  "such as the drawing its owner picked: an image or a text capture of a screen.",
                   "ak orch look chart.png"),
     "orch stop": ("usage: ak orch stop NAME",
                   "Stop a session and keep it, its number reopening it; stop it again to remove it.",
