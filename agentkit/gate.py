@@ -1383,21 +1383,24 @@ class _Pieces:
     def __init__(self, which, defer=False):
         self.waiting, self.lost, self.out, self.there, self.defer = list(which), {}, {}, 0, defer
         self.cond, self.hold = threading.Condition(), None
-        self.early = None
+        self.early, self.stopped = None, False
+
+    def sendable(self):
+        """Those a machine asked now may take: an early repeat runs here alone (`repeat`)."""
+        return [index for index in self.waiting if index != self.early]
 
     def mine(self, there):
         if not there:
             return [] if self.defer and self.there else list(self.waiting)
-        return [index for index in self.waiting    # an early repeat runs here alone (`repeat`)
-                if index != self.early and there not in self.lost.get(index, ())]
+        return [index for index in self.sendable() if there not in self.lost.get(index, ())]
 
     def useful(self, alias, times, preparations):
         """Estimate the same pull on a snapshot. A reservation that lost a piece skips
         that one but can still take the next in queue order."""
         with self.cond:
-            if not self.waiting:
+            waiting = self.sendable()
+            if not waiting:
                 return False
-            waiting = self.waiting.copy()
             places = [(there, set(mine)) for there in self.out.values()
                       if (there or not self.defer) and (mine := self.mine(there))]
         try:
@@ -1472,7 +1475,8 @@ class _Pieces:
                 self.early = index
                 self.waiting.insert(0, index)
             if back:
-                self.waiting.insert(0, index)
+                if not self.stopped:
+                    self.waiting.insert(0, index)
                 if back in helper.GONE:    # lost, not turned away before its VM started
                     self.lost.setdefault(index, []).append(there)
                 self.there -= 1
@@ -1480,9 +1484,10 @@ class _Pieces:
         self.give(turn)
 
     def stop(self):
-        """Start none of those still waiting; those started end as they would (`done`)."""
+        """Start none of those still waiting, nor one a machine gives back later (`done`);
+        those started end as they would."""
         with self.cond:
-            self.waiting = []
+            self.waiting, self.stopped = [], True
             self.cond.notify_all()
 
 
@@ -3544,8 +3549,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 f"memory: its next VMs get {least} MiB")
                         elif back == helper.LOST and log:
                             # Without this a suite the helper lost reads as one it ran.
-                            log(f"the suite helper {there.alias} lost AK_SHARD={shard}; it runs "
-                                "again on the first machine with room, this one included")
+                            log(f"the suite helper {there.alias} lost AK_SHARD={shard}; " + (
+                                "it starts no more, the check being red" if pieces_left.stopped else
+                                "it runs again on the first machine with room, this one included"))
 
                 def ended():    # no piece waits or runs, or no place is left to take one
                     return over() or not (pieces_left.waiting or pieces_left.out) or not (
@@ -3580,7 +3586,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             # A place ending wakes this, yet it asks once a poll at most.
                             left = asked + GATE_POLL - time.monotonic()
                             pieces_left.cond.wait(left if left > 0 else GATE_POLL)
-                            if ended() or not pieces_left.waiting or (
+                            if ended() or not pieces_left.sendable() or (
                                     time.monotonic() < asked + GATE_POLL):
                                 continue
                         asked = time.monotonic()
@@ -3902,7 +3908,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
             # Later named reds keep their helper output.
             alones.update((f"{index + 1}/{count}", None) for index in named if index not in retried)
-            # never started, a red confirmed alone settling a landing's check (`repeat`)
+            # never started, or lost by a machine, a red confirmed alone settling a landing's check (`repeat`)
             unrun = [index for index, result in enumerate(results) if result is None]
             ours = [index for index in range(count)
                     if index not in unrun and (index not in named or index in retried)]
@@ -3934,7 +3940,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 measure.paced(path, count)
             measure.overflowed(path, mem)
             if unrun:
-                chunks.append(f"not started, AK_SHARD={pieces_left.early + 1}/{count}'s failed "
+                chunks.append(f"not finished, AK_SHARD={pieces_left.early + 1}/{count}'s failed "
                               "tests having failed again alone: "
                               + " ".join(f"AK_SHARD={index + 1}/{count}" for index in unrun))
             text = "\n\n".join(chunks + red + flakes)

@@ -378,6 +378,19 @@ class SuitePieces(unittest.TestCase):
         self.assertEqual(left.next(lambda: False, None)[0], 0)
         left.done(0, False, True, None, repeat=True)
         self.assertEqual((left.mine(None), left.mine(there)), ([0, 1, 2], [1, 2]))
+        # nor, waiting alone, a reason to ask one
+        self.assertEqual([left.next(lambda: False, there)[0] for _ in range(2)], [1, 2])
+        self.assertEqual((left.waiting, left.sendable(), left.useful("m", {}, {})), ([0], [], False))
+
+    def test_a_piece_a_machine_gives_back_after_the_red_is_confirmed_starts_no_more(self):
+        for back in (helper.LOST, helper.FULL):
+            with self.subTest(back=back):
+                left, there = gate._Pieces(range(2)), object()
+                left.there = 1
+                self.assertEqual(left.next(lambda: False, there)[0], 0)
+                left.stop()
+                left.done(0, back, True, there)
+                self.assertEqual((left.waiting, left.out, left.there), ([], {}, 0))
 
     def test_passing_alone_still_owes_the_whole_piece_after_its_siblings(self):
         code, text = self.local_split(0)
@@ -466,7 +479,7 @@ class SuitePieces(unittest.TestCase):
         self.assertEqual(land.red_part([SUITE], [code], {SUITE: pieces}, {SUITE: confirmed}, SUITE,
                                        False), {"command": SUITE, "piece": "1/4", "tests": ["a"],
                                                 "interrupted": True})
-        self.assertIn("not started, AK_SHARD=1/4's failed tests having failed again alone: "
+        self.assertIn("not finished, AK_SHARD=1/4's failed tests having failed again alone: "
                       "AK_SHARD=3/4 AK_SHARD=4/4", text)
 
     def test_only_one_repeat_gets_a_turn_ahead_of_waiting_pieces(self):
