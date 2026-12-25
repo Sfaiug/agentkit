@@ -7002,7 +7002,10 @@ def tell_owed(name, log, cfg=None):
         owe_line(name, was, read[0])
 
     def overtaken(held):
-        return (seat_read(held).get("owed_lines") or [None])[0] != read[0]
+        # a relaunch's own line goes first: after any other it is dropped as told
+        # (`continue_turns`), and the turn it goes on with stays cut off
+        return ((seat_read(held).get("owed_lines") or [None])[0] != read[0]
+                or not owed.get("switch") and marked_line(held) is not None)
 
     asks = owed.get("switch") and owed.get("answered") != typed
     seen = typed in (owed.get("entered"), owed.get("answered"))

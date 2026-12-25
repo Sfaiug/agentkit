@@ -30,6 +30,15 @@ class OwedLineToldOnce(Seats):
         self.assertIsNone(watch.seat_read(SEAT).get("owed_lines"))
         self.assertEqual(log, [f"told {SEAT}: {line}"])
 
+    def test_a_line_owed_waits_for_the_one_a_relaunched_seat_goes_on_with(self):
+        log = []
+        watch.owe_line(SEAT, None, {"line": "acme update"})
+        watch.relaunched(SEAT, "codex", watch.ACCOUNT_LINE, watch.time.time(), launched=False)
+        for look_or_tick in (watch.tell_owed, lambda *_: watch.continue_turns(self.cfg, log.append),
+                             watch.tell_owed):
+            look_or_tick(SEAT, log.append, self.cfg)
+        self.assertEqual(log, [f"told {SEAT}: {watch.ACCOUNT_LINE}", f"told {SEAT}: acme update"])
+
     def test_late_switch_teller_writes_no_switched_mark_and_logs_nothing(self):
         log, first, second = [], "/model claude-fable-5-1", "/effort xhigh"
         pin = watch.pinned(self.seat)
