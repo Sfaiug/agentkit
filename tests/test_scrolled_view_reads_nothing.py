@@ -46,15 +46,18 @@ class ScrolledViewReadsNothing(unittest.TestCase):
         self.assertEqual((found["state"], found["authority"], found["hooked"]),
                          ("asking", "hook", "asking"))
 
-    def test_an_option_beside_a_pill_naming_a_small_end_is_no_draft(self):
-        # 2.1.358 writes `(ctrl+end)`, here on 2.1.326's pane with an option as its last row
-        shown = pane("claude-question-waiting-scrolled-pane.txt")
-        for old, new in (("  55  ", "  ❯ 1. Table  "), ("(ctrl+End) ↓", "(ctrl+end) ↓")):
-            self.assertEqual(shown.count(old), 1)
-            shown = shown.replace(old, new)
-        found = watch.classify("claude", shown, ASKING, None, {}, 1100.0)
-        self.assertEqual((found["state"], found["authority"], found["hooked"]),
-                         ("asking", "hook", "asking"))
+    def test_an_option_beside_the_pill_is_no_draft(self):
+        # 2.1.358 writes `(ctrl+end)`, and no key in a pane under 38 columns: both here on
+        # 2.1.326's pane with an option as its last row
+        for key in ("(ctrl+end) ", ""):
+            with self.subTest(key=key):
+                shown = pane("claude-question-waiting-scrolled-pane.txt")
+                for old, new in (("  55  ", "  ❯ 1. Table  "), ("(ctrl+End) ↓", f"{key}↓")):
+                    self.assertEqual(shown.count(old), 1)
+                    shown = shown.replace(old, new)
+                found = watch.classify("claude", shown, ASKING, None, {}, 1100.0)
+                self.assertEqual((found["state"], found["authority"], found["hooked"]),
+                                 ("asking", "hook", "asking"))
 
     def test_scrolled_back_it_is_the_dialog_again(self):
         found = classify("claude-question-scrolled-back-pane.txt")
@@ -76,11 +79,12 @@ class ScrolledViewReadsNothing(unittest.TestCase):
         self.assertEqual((found["state"], found["hooked"]), ("asking", "asking"))
 
     def test_a_draft_quoting_the_pill_stays_a_draft(self):
-        typed = (FIX / "claude-draft-pane.txt").read_text(encoding="utf-8").replace(
-            "Fix the login redirect", "Explain Jump to bottom (ctrl+End) ↓")
-        rows = watch.pane_tail(typed).splitlines()
-        for shown in (rows, rows[:-1]):  # under its footer, and with none drawn
-            self.assertEqual(watch.screen_state("claude", "\n".join(shown))[0], "draft")
+        for pill in ("Jump to bottom (ctrl+End) ↓", "Jump to bottom ↓"):
+            typed = (FIX / "claude-draft-pane.txt").read_text(encoding="utf-8").replace(
+                "Fix the login redirect", f"Explain {pill}")
+            rows = watch.pane_tail(typed).splitlines()
+            for shown in (rows, rows[:-1]):  # under its footer, and with none drawn
+                self.assertEqual(watch.screen_state("claude", "\n".join(shown))[0], "draft")
 
     def test_esc_on_a_question_ends_its_turn(self):
         found = classify("claude-prompt-pane.txt", interrupted=1050.0)
