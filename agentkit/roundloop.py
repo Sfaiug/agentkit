@@ -1624,6 +1624,12 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check, proof_commits
         deferred = ("\n".join(f"runs after a passing review: {cmd}" for cmd in lp.every)
                     + "\nThese run after a passing review; their absence here is by design "
                       "and is never a finding.")
+    if deferred and gitcall.declared(lp.wt, "tests") in (*getattr(lp, "once", ()),
+                                                         *getattr(lp, "every", ())):
+        # On 24 and 25 Dec 2026 half the time reviewers' own test runs took went to tests the
+        # project already had: 8 of 180 such goes were red, against 85 of 215 of their probes.
+        deferred += ("\nak runs the project's own tests itself once you pass the change: run one "
+                     "of them only where you expect it to fail.")
     flaky = ""
     if re.search(r"^flaky: ", dw_log or "", re.M):
         flaky = ("A `flaky:` record is ak's own rule, not a weakened check: a done-when command "
