@@ -6574,18 +6574,25 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             return start
         moves += [(spot, key := ("added", subscription(sub)), True, came(key, body[spot]))
                   for spot, sub in enumerate(subs, 1)]
-        # as many lines whichever is lit, the lit row's own: a short page keeps them with it
-        places.update({len(body) + 1 + at: (here, [(1, width, None)]) for at in range(tall) if lit})
-        body += ["", *[*(told[lit - 1] if lit else []), *[""] * tall][:tall], ""]
+        keys = terminal.keys("esc back", enter="open" if here[0] == "row" else act_word(on)
+                             if on in acts else None)
+        # as many lines whichever is lit, the lit row's own; where not all fits, the rows scroll
+        # over them, so the arrows still go a row a press and what needs its owner is seen
+        under = ["", *(told[lit - 1] if lit else []), *[""] * tall][:tall + 1]
+        room = page_room(note_lines(said), keys)
+        if len(body) + len(under) + 2 <= room:
+            places.update({len(body) + n: (here, [(1, width, None)])
+                           for n in range(1, tall + 1) if lit})
+            body, under = body + under, []
+        under = under[:max(0, room - LEAST)]
+        body.append("")
         places[len(body)] = (("row", "add"), [(1, width, None, ("row", "add"), ("row", "add"))])
         add = "  + add a subscription"
         body.append(terminal.highlight(add) if at == ("row", "add") else add)
-        keys = terminal.keys("esc back", enter="open" if here[0] == "row" else act_word(on)
-                             if on in acts else None)
         # every STIR as the main screen and `c`, so a reading that lands -- one just added --
         # shows, gliding there
         act, moved, clicked, top = matrix_key("config · subscriptions", body, places, ids, here,
-                                              top, said, keys, timeout=STIR, marks=0, keyed=0,
+                                              top, said, keys, timeout=STIR, marks=0, under=under,
                                               clock=clock, moves=moves, wake=hub.fd,
                                               # every draw, Enter shown or not: Esc keeps its own
                                               enter_identity=(("row", "add") if here[0] == "row"

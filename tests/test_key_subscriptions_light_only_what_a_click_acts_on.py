@@ -2,9 +2,9 @@
 lit under the pointer: "when hovering here, it looks and feels like you can press it, but you
 cant"; docs/cli-design.md, Keys: "The pointer lights what a click acts on".  A subscription is open
 already on its own page, so a click on its meter acts on nothing, and the pointer there does what
-it does past its share: with the keys on a subscription's `− remove`, for that subscription and
+it does past its share: with the keys on a subscription's `remove`, for that subscription and
 for another, the screen with the pointer on its meter is the one with it past its share, colours
-and all, no cell of the meter's line on the selection -- `− remove` still lit on the first, the
+and all, no cell of the meter on the selection -- `remove` still lit on the first, the
 highlight moved onto the second -- and a click on the meter changes nothing on the screen or in
 config.toml.
 
@@ -48,17 +48,18 @@ class SubscriptionsLightOnlyWhatAClickActsOn(Screens):
                 self.assert_same(self.screens[f"page meter {label}"],
                                  self.screens[f"page past {label}"])
 
-    def test_no_cell_of_the_meters_line_is_on_the_selection(self):
+    def test_no_cell_of_the_meter_is_on_the_selection(self):
         for label in PAGE:
             with self.subTest(label):
                 lines = self.screens[f"page meter {label}"]
-                line = lines[cells(lines, label)[0]]
+                at, columns = cells(lines, label)
+                line = lines[at][:columns.stop]
                 self.assertEqual([column for column, (_, shown) in enumerate(line)
                                   if LIT in shown], [], plain(line))
 
     def test_the_act_the_keys_are_on_stays_lit(self):
         lines = self.screens[f"page meter {PAGE[0]}"]
-        act = lines[row(lines, lambda line: "− remove" in line)]
+        act = lines[row(lines, lambda line: " remove" in line)]
         self.assertTrue([column for column, (_, shown) in enumerate(act) if LIT in shown],
                         plain(act))
 
