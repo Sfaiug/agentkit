@@ -18,7 +18,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import Sandbox
-from agentkit import config, history, orch, plan
+from agentkit import config, orch, plan
 from agentkit import record as run_record
 
 TASK = "---\nfiles: {}\n---\n# t\n"
@@ -45,15 +45,8 @@ class InFlightByRepo(Sandbox):
         run_record.save_state(directory, {"run_id": name, "launched_session": seat,
                                           "repo": str(repo), "state": "queued"})
 
-    def ended(self, name, finished, rounds, **fields):
-        directory = config.RUNS / name
-        directory.mkdir(parents=True)
-        run_record.save_state(directory, {
-            "run_id": name, "repo": str(self.acme), "project": str(self.acme), "state": "pass",
-            "finished_at": finished, "round_summaries": [{"summary": "done"}] * rounds, **fields})
-
-    def project(self, checkout, columns=80):
-        with patch.dict(os.environ, {"COLUMNS": str(columns)}), redirect_stdout(io.StringIO()) as out:
+    def project(self, checkout):
+        with patch.dict(os.environ, {"COLUMNS": "80"}), redirect_stdout(io.StringIO()) as out:
             self.assertEqual(orch.main(["project", checkout]), 0)
         return out.getvalue().splitlines()
 
@@ -80,29 +73,6 @@ class InFlightByRepo(Sandbox):
             "  run r1",
             "    changing: app.py",
         ])
-
-    def test_project_shows_its_own_sizing_history(self):
-        self.ended("short", 1, 1, task_words=400, task_points=3)
-        self.ended("long", 2, 2, task_words=401)
-        self.ended("many", 3, 3, task_points=4)
-        self.ended("both", 4, 4, task_words=401, task_points=4)
-        self.add_run("going", "design", self.acme, "app.py")
-        self.assertEqual(self.project("acme", columns=40), [
-            "filed fix-api under acme", "in flight on acme, plan around it:",
-            "  design", "    changing: app.py",
-            "review rounds on acme: a median 2.5 over",
-            "the last 4 finished tasks, grouped by",
-            "the project path each run recorded",
-            "  over 400 words: median 3",
-            "  over 3 numbered points: median 3.5"])
-
-    def test_project_shows_retained_rounds_when_sqlite_cannot_encode_the_checkout_name(self):
-        repo = config.CODE / os.fsdecode(b"acme-caf\xe9")
-        (repo / ".git").mkdir(parents=True)
-        history.start_run("other", repo="bramble")
-        self.assertTrue(history.path().is_file())
-        self.ended("completed", 1, 1, repo=str(repo), project=str(repo))
-        self.assertIn("a median 1 over the last 1 finished task", " ".join(self.project(repo.name)))
 
     def test_one_look_at_the_checkouts_files_every_seat_and_run(self):
         # a look for each, asking git about every checkout there, took 18 s on a host with 50

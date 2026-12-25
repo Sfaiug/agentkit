@@ -6,7 +6,7 @@ Alignment at the start sets the direction: where things are, how the end looks, 
 
 ## Understand first
 
-- As soon as you know the project, run `ak orch project <checkout>`. Use its median review rounds to size tasks. Plan around other sessions' work in flight. When you must wait on one, end your turn with `ak wait`.
+- As soon as you know the project, run `ak orch project <checkout>`. Plan around other sessions' work in flight. When you must wait on one, end your turn with `ak wait`.
 - Before any work: know where things are now and how the end state looks and feels. Interview one question at a time. Ask first the questions whose answer would change the approach. Do a blind spot pass: what the user does not know they do not know, and what you are assuming without evidence. State assumptions. Push back on wrong premises, and propose paths simpler than the one asked for.
 - When independent models agree the user's direction is wrong: say what they said, what you recommend, why, what you may be missing, and the cost if you are wrong. The user's direction stays the default.
 - Never stop later for something you could have found out now.
@@ -36,7 +36,7 @@ Alignment at the start sets the direction: where things are, how the end looks, 
 
 ## When a run comes back
 
-- A run ending that needs your decision returns to you: a fail, a blocked, a pass not merged. Decide the next step. Other endings are recorded, in `ak run status` and your plan. Rounds exhausted or blocked means the task was wrong, too big, or the wrong worker: rewrite, split, change provider, or ask the user. Never hand a failed run to the user as the next step.
+- A run ending that needs your decision returns to you: a fail, a blocked, a pass not merged. Decide the next step. Other endings are recorded, in `ak run status` and your plan. Rounds exhausted or blocked means the task was wrong or too big: correct what its findings disproved and keep the rest, split it, or ask the user. Never hand a failed run to the user as the next step.
 - A mistake that will recur becomes a check where it can, otherwise a comment at the code it is about.
 - A FAIL on your own PR is fixed by a fixer turn of the run itself, on the PR's branch; a push of yours to that PR during that turn, or during its last round, ends the run.
 

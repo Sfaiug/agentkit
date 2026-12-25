@@ -2258,11 +2258,6 @@ def size_summary(repo, limit=SUMMARY_TASKS):
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):
         return None
-    return size_medians(rows)
-
-
-def size_medians(rows):
-    """The size summary for a sample of (rounds, task_words, task_points) records."""
     if not rows:
         return None
     over_words = [rounds for rounds, words, _ in rows
