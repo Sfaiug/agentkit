@@ -1998,6 +1998,9 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check, proof_commits
             "finding_count": len(findings),
             "files": dict(Counter(row["path"] for row in findings)),
             "summary": summary.strip(), **validation, **passed})
+    else:
+        # no round of its own, but the last review after round `rnd`: `extra_round` counts it
+        lp.state["landing_review"] = {"round": lp.rnd, "finding_count": len(submitted.findings)}
     lp.log(f"round {lp.rnd} verdict: {verdict}")
     lp.state["verdict"] = verdict
     if verdict == "FAIL":
