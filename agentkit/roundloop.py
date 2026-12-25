@@ -668,48 +668,51 @@ def chosen_tests(lp, named, head):
             lp.log(message)
     log_fn = safe_log if lp.log is not None else None
     logs = [lp.round_dir / f"chosen-{token[:8]}-{i + 1}.log" for i in range(len(groups))]
-    artifacts = [set(lp.artifacts) for _ in groups]
     def run_group(index):
         gitcall._RUN_CONTEXT.state = state
         gitcall._RUN_CONTEXT.process_suffix = f"{root_suffix}/{index}"
         return gate.run_done_when(
-            [command], lp.wt, logs[index], artifacts[index], lp.done_when_limit, log_fn,
+            [command], lp.wt, logs[index], None, lp.done_when_limit, log_fn,
             only=groups[index],
             checked=(lp.run_dir, lp.rnd, "chosen", head, f"{token}:{index + 1}/{len(groups)}"),
             **common)
     next_group, running, results, next_fit = 0, {}, [None] * len(groups), 0.0
-    with ThreadPoolExecutor(max_workers=len(groups)) as pool:
-        try:
-            while next_group < len(groups) or running:
-                run_record.stop_check(lp.run_dir)
-                while next_group < len(groups):
-                    if running and time.monotonic() < next_fit:
-                        break
-                    if running and not gate._piece_fits(*cost, None):
-                        next_fit = time.monotonic() + gate.GATE_POLL
-                        break
+    # One checkout listing before the first group and one after the last: per-group reads race
+    # with siblings' temporary files and directories in the shared checkout.
+    with gate.checkout_artifacts(lp.wt, lp.artifacts):
+        with ThreadPoolExecutor(max_workers=len(groups)) as pool:
+            try:
+                while next_group < len(groups) or running:
                     run_record.stop_check(lp.run_dir)
-                    running[pool.submit(run_group, next_group)] = next_group
-                    next_group += 1
-                    next_fit = 0.0
-                timeout = min(CHOSEN_STOP_POLL, max(0.0, next_fit - time.monotonic())) if next_group < len(groups) else CHOSEN_STOP_POLL
-                done, _ = wait(running, timeout=timeout, return_when=FIRST_COMPLETED)
-                for future in done:
-                    results[running.pop(future)] = future.result()
-                if done:
-                    next_fit = 0.0
-        except BaseException:
-            while any(not future.done() for future in running):
-                if group_root:
-                    worker.kill_marked(group_root, log=log_fn)
-                wait(running, timeout=0.1)
-            raise
-        finally:
-            lp.artifacts.update(*(art for res, art in zip(results, artifacts) if res is not None))
-    text = "\n\n".join(part for _, part in results if part)
-    (lp.round_dir / "donewhen.log").write_text(text)
-    for path in logs:
-        path.unlink(missing_ok=True)
+                    while next_group < len(groups):
+                        if running and time.monotonic() < next_fit:
+                            break
+                        if running and not gate._piece_fits(*cost, None):
+                            next_fit = time.monotonic() + gate.GATE_POLL
+                            break
+                        run_record.stop_check(lp.run_dir)
+                        running[pool.submit(run_group, next_group)] = next_group
+                        next_group += 1
+                        next_fit = 0.0
+                    timeout = min(CHOSEN_STOP_POLL, max(0.0, next_fit - time.monotonic())) if next_group < len(groups) else CHOSEN_STOP_POLL
+                    done, _ = wait(running, timeout=timeout, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        results[running.pop(future)] = future.result()
+                    if done:
+                        next_fit = 0.0
+            except BaseException:
+                for future in running:
+                    future.cancel()
+                while any(not future.done() for future in running):
+                    if group_root:
+                        worker.kill_marked(group_root, log=log_fn)
+                    wait(running, timeout=0.1)
+                raise
+            finally:
+                for path in logs:
+                    path.unlink(missing_ok=True)
+        text = "\n\n".join(part for _, part in results if part)
+        (lp.round_dir / "donewhen.log").write_text(text)
     return (False if any(ok is False for ok, _ in results)
             else None if all(ok is None for ok, _ in results) else True), text
 
@@ -1904,6 +1907,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check, proof_commits
     lp.state.pop("dispute_files", None)
     verdict = submitted.verdict
     overridden = None       # why the loop failed what the reviewer passed, for the hand-back
+    overridden_log = None
     if code != 0 and verdict == "PASS":
         verdict = "FAIL"
         overridden = f"the reviewer said PASS but {turns.killed_word(code) or f'exited {code}'}"
@@ -1960,11 +1964,13 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check, proof_commits
             verdict = "FAIL"
             overridden = ("the reviewer said PASS but the project's tests failed: "
                           + prompts.first_failure(failed_log))
+            overridden_log = str(lp.round_dir / "donewhen.log")
             lp.log(f"WARN {overridden}; overriding to FAIL")
         checkout_changed = moved()      # weighed again once they are chosen, and once they end
     if checkout_changed:
         verdict = "FAIL"
         overridden = "the checkout changed after verification"
+        overridden_log = None
         lp.log(f"WARN {overridden}; overriding to FAIL")
     prompts.record_findings(lp, review_dir, submitted, verdict)
     lp.state["notes"] = submitted.notes
@@ -2003,7 +2009,8 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check, proof_commits
                           "reviewer": lp.reviewer, "reviewer_provider": review_provider,
                           "returncode": code, "verdict": verdict, "done_when": ok,
                           **validation, **passed, **reviewed_head,
-                          **({"overridden": overridden} if overridden else {})}
+                          **({"overridden": overridden} if overridden else {}),
+                          **({"overridden_log": overridden_log} if overridden_log else {})}
     lp.state.pop("review_pending", None)
     transitions.drop_error_retry(lp.state, episode=True)
     fixed_from = lp.state.get("reviewed_sha") if lp.rnd > 1 else None     # round 1 judges a build, not a fix
@@ -2207,7 +2214,7 @@ def rounds(lp):
                     # A change past the ceiling is refused now, before its checks and their fixer.
                     first_review_ceiling(lp, record=False)
                 else:
-                    fixer_body = (f"{lp.context}\n\n{prompts.overridden_section(lp.state)}"
+                    fixer_body = (f"{lp.context}\n\n{prompts.overridden_section(lp.state, with_log=True)}"
                                   f"## Reviewer findings to fix\n"
                                   f"{prompts.without_followups(lp.findings)}")
                     summary = execute(lp, "fixer", fixer_body, name)
@@ -2274,8 +2281,8 @@ def fix_after_failed_review(lp, upstream, how):
         return False
     what = f"the {how} of {upstream}"
     while transitions.round_allowed(lp):
-        fix = (f"{lp.context}\n\n{prompts.overridden_section(lp.state)}## Reviewer findings to fix\n"
-               f"{prompts.without_followups(lp.findings)}")
+        fix = (f"{lp.context}\n\n{prompts.overridden_section(lp.state, with_log=True)}"
+               f"## Reviewer findings to fix\n{prompts.without_followups(lp.findings)}")
         if (lp.state.get("review") or {}).get("done_when") is False:
             # the output the review was given, still in the round directory it ran in
             log_path = lp.round_dir / "donewhen.log"

@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
-from agentkit import config, gate, gitcall, history, prompts, record, roundloop, suite_times, worker
+from fixtures.hand_in import submitting
+from agentkit import config, gate, gitcall, history, prompts, record, round_tests, roundloop, suite_times, worker
 
 SHA = "a" * 40
 WAIT = 'i=0; while [ ! -f {p} ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done'
@@ -113,6 +114,83 @@ class RoundsTestsSideBySide(Sandbox):
                     [(self.run_id, SHA, c, fin, nar, sid) for sid, c, fin, nar in rows])
                 db.commit()
                 self.assertIs(history.check_passed(self.run_id, "chosen", SHA), want, rows)
+
+    def test_checkout_artifacts_read_once_around_all_groups(self):
+        # a holds a mode-000 dir and edits a tracked file until b's run_done_when has returned
+        self.seed_times({"a": 10.0, "b": 10.0})
+        q = shlex.quote(str(self.sync))
+        (self.repo / "conf").write_text("v1\n")
+        (self.repo / "a").write_text(
+            f'mkdir -m 000 locked; echo v2 >conf; echo kept >gen.out; : >{q}/a\n'
+            + WAIT.format(p=f"{q}/b_done") + "\necho v1 >conf; rmdir locked\n")
+        (self.repo / "b").write_text(WAIT.format(p=f"{q}/a") + "\n")
+        (self.repo / "suite.sh").write_text('while read -r t; do sh "$t" || exit 1; echo "$t" >>"$AK_RAN"; done <"$AK_ONLY"\n')
+        gitcall.git(self.repo, "add", "conf", "a", "b", "suite.sh")
+        gitcall.git(self.repo, "-c", "user.name=A", "-c", "user.email=a@b", "commit", "-qm", "files")
+        gitcall.git(self.repo, "config", "user.name", "A")
+        gitcall.git(self.repo, "config", "user.email", "a@b")
+        head, real = gitcall.git(self.repo, "rev-parse", "HEAD"), gate.run_done_when
+        lp = SimpleNamespace(wt=self.repo, run_dir=self.run_dir, round_dir=self.run_dir,
+                             done_when_limit=60, turn_limit=30, rnd=1, state=self.state,
+                             artifacts=set(), log=lambda _: None)
+        def watch(*args, **kwargs):
+            res = real(*args, **kwargs)
+            if kwargs.get("only") == ["b"]:
+                (self.sync / "b_done").touch()
+            return res
+        with patch.object(gate, "places", return_value=2), patch.object(gate, "_piece_fits", return_value=True), \
+                patch.object(gate, "run_done_when", side_effect=watch):
+            ok, text = roundloop.chosen_tests(lp, ("bash suite.sh", ["a", "b"]), head)
+        self.assertTrue(ok, text)
+        self.assertIn("gen.out", lp.artifacts)
+        self.assertNotIn("conf", lp.artifacts)
+        (self.repo / "conf").write_text("fixed\n")
+        gitcall.commit_leftovers(self.repo, lambda _: None, lp.artifacts, {**self.state, "title": "Fix conf"})
+        self.assertEqual(gitcall.git(self.repo, "show", "HEAD:conf"), "fixed")
+
+    def test_overridden_fixer_reads_every_red_groups_failure(self):
+        self.seed_times({"slow": 10.0, "fast": 5.0})
+        (self.repo / "suite.sh").write_text(
+            't=$(cat "$AK_ONLY"); echo "$t" >"$AK_RAN"; echo "$t" >"$AK_FAILED"; echo "FAIL  $t broke"; exit 1\n')
+        gitcall.git(self.repo, "add", "slow", "fast", "suite.sh")
+        gitcall.git(self.repo, "-c", "user.name=A", "-c", "user.email=a@b", "commit", "-qm", "tests")
+        cfg = {"providers": {"a": {}, "b": {}},
+               "models": {"executor": {"harness": "test", "model": "exec", "effort": "medium", "provider": "a"},
+                          "reviewer": {"harness": "test", "model": "rev", "effort": "medium", "provider": "b"}}}
+        state = {**self.state, "title": "Fix API", "round_summaries": [], "executor": "executor",
+                 "reviewer": "reviewer", "rounds": 2, "base_sha": self.head}
+        class Loop(SimpleNamespace):
+            @property
+            def round_dir(self):
+                return self.run_dir / f"round-{self.rnd}"
+        lp = Loop(
+            cfg=cfg, wt=self.repo, run_dir=self.run_dir, base_sha=self.head, base="main",
+            upstream="origin/main", scratch=False, body="# Fix API", context="# Fix API",
+            cmds=["true"], once=[], every=[], validation=gitcall.commit_identity(self.repo),
+            done_when_limit=60, turn_limit=30, rnd=1,
+            rounds=2, executor="executor", reviewer="reviewer", review_sid=None, findings="",
+            state=state, artifacts=set(), save=lambda: None, write=lambda: None,
+            log=lambda _: None, role=lambda r: r, dir=lambda n: lp.round_dir / n)
+        lp.round_dir.mkdir(parents=True, exist_ok=True)
+        with patch.object(roundloop.turns, "call_retrying", side_effect=submitting((0, "VERDICT: PASS", None, False))), \
+                patch.object(round_tests, "chosen", return_value=("bash suite.sh", ["fast", "slow"])), \
+                patch.object(gate, "places", return_value=2), patch.object(gate, "_piece_fits", return_value=True):
+            verdict = roundloop.review(lp, "work", True, "$ true\n[exit 0]")
+        self.assertEqual(verdict, "FAIL")
+        # summary sections stay concise; the fixer prompt carries every red group's failure in dealt order
+        self.assertNotIn("FAIL  fast broke", prompts.overridden_section(lp.state))
+        fixer = prompts.overridden_section(lp.state, with_log=True)
+        self.assertIn("FAIL  slow broke", fixer)
+        self.assertIn("FAIL  fast broke", fixer)
+        self.assertLess(fixer.index("FAIL  slow broke"), fixer.index("FAIL  fast broke"))
+        seen = []
+        with patch.object(roundloop, "execute", side_effect=lambda _l, _r, body, _n: seen.append(body) or "fixed"), \
+                patch.object(roundloop, "verify_work", return_value=(True, "$ true\n[exit 0]")), \
+                patch.object(roundloop, "review", return_value="PASS"):
+            roundloop.rounds(lp)
+        self.assertEqual(len(seen), 1)
+        self.assertIn("FAIL  slow broke", seen[0])
+        self.assertIn("FAIL  fast broke", seen[0])
 
     def test_stop_reaches_every_group(self):
         self.seed_times({"a": 10.0, "b": 10.0, "c": 10.0})
