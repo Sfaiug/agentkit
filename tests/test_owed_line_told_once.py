@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.seats import NOW, RUN, SEAT, Seats
-from agentkit import config, handback, record, watch
+from agentkit import config, handback, notify, orch, record, watch
 
 
 class OwedLineToldOnce(Seats):
@@ -31,7 +31,7 @@ class OwedLineToldOnce(Seats):
         self.assertIsNone(watch.seat_read(SEAT).get("owed_lines"))
         self.assertEqual(log, [f"told {SEAT}: {line}"])
 
-    def test_every_line_waits_for_the_one_a_relaunched_seat_goes_on_with(self):
+    def test_a_line_owed_waits_for_the_one_a_relaunched_seat_goes_on_with(self):
         directory = config.RUNS / RUN
         ended = {"run_id": RUN, "title": "Task acme parser", "state": "fail", "verdict": "FAIL",
                  "launched_session": SEAT, "started_at": NOW - 600, "finished_at": NOW - 60}
@@ -50,13 +50,27 @@ class OwedLineToldOnce(Seats):
             self.wait_line()
             return self.tick
 
-        for sender in (owed, result, wait_end):
+        def parked():
+            return lambda: watch.tell_parked(RUN, "round 1 execute", SEAT, lambda _: None)
+
+        def nudge():
+            return lambda: watch.type_into(self.seat, "continue", lambda _: None)
+
+        def merge_question():
+            return lambda: watch.ask_inbox(self.cfg, "Merge? yes/no", "acme/pull/9", "abc", lambda _: None)
+
+        self.enterContext(patch.object(handback, "launcher_watched", return_value=True))
+        self.enterContext(patch.object(config, "inbox", return_value=SEAT))
+        self.enterContext(patch.object(orch, "ensure", return_value=False))
+        cards = self.enterContext(patch.object(notify, "shaped", return_value=0))
+        for sender in (owed, result, wait_end, parked, nudge, merge_question):
             with self.subTest(sender=sender.__name__):
                 self.typed.clear()
                 send = sender()
                 watch.relaunched(SEAT, "codex", watch.ACCOUNT_LINE, NOW, launched=False)
                 send()
                 self.assertEqual(self.typed, [])
+                cards.assert_not_called()       # nor told as a card instead
                 watch.continue_turns(self.cfg, lambda _: None)
                 send()
                 self.assertEqual((self.typed[0], len(self.typed)), (watch.ACCOUNT_LINE, 2))

@@ -330,15 +330,15 @@ class HeldLineIsSent(Seats):
                 self.assertIsNone(self.mark())
                 self.assertEqual(self.typed, texts)
 
-    def test_recovery_joins_a_nudge_before_the_retry_enter(self):
+    def test_recovery_joins_a_move_before_the_retry_enter(self):
         for joins in (False, True):
             with self.subTest(joins=joins):
                 self.held_with_recovery(f"retry-{joins}")
-                watch.type_into(self.seat, FIRST, lambda _: None)       # as a nudge is typed
+                self.type(move := "/model opus", switch=True)
                 texts = list(self.undrawn)
-                self.draw(FIRST)
+                self.draw(move)
                 # the first Enter is not taken: the retry goes on what its own check read
-                shown = [lambda: self.draw(*(texts if joins else [FIRST])), lambda: None]
+                shown = [lambda: self.draw(*(texts if joins else [move])), lambda: None]
                 self.finish(enter=lambda: shown.pop(0)())
                 self.assertEqual((self.keys, self.pane), (["Enter"] * 2, self.base))
                 self.assertEqual(self.mark() is None, joins)

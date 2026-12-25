@@ -183,7 +183,7 @@ def ask_inbox(cfg, question, url, sha, log, asked=False, typed=lambda: None):
         state, draft = _decided_state(held, harness, pane), composer_draft(harness, pane)
         if stuck:
             return state == "asking" or draft != ours
-        return state in ("draft", "asking") or bool(draft)
+        return state in ("draft", "asking") or bool(draft) or relaunch_first(held, line)
 
     if not type_checked(session, line, log, harness, pending=stuck,
                         guard=lambda: notify.session_lock(name), veto=veto):
@@ -733,6 +733,13 @@ def marked_line(name):
             and not prompted_since(name, _stamp(mark.get("at")) or 0)):
         return mark.get("line") or MIDTURN_LINE
     return None
+
+
+def relaunch_first(name, line):
+    """Whether that line waits for the one a relaunch marked for that seat (`marked_line`), read
+    under its send lock: after any other, that one is dropped as told (`continue_turns`), and the
+    turn it goes on with stays cut off."""
+    return marked_line(name) not in (None, line)
 
 
 def last_look(name, harness):
@@ -5577,9 +5584,11 @@ def type_into(session, text, log, stale=lambda held: False, *, source="ak", aske
     `stale` is asked beside the owner's question, under the same lock and with the name the
     seat goes by now, so what changed while the pane was read or the lock waited still counts.
     `asked` types it past an open question too: the line goes on with a turn it never stopped.
+    None goes in before a relaunch's own (`relaunch_first`).
     Queued on the seat's main conversation where its server takes lines (`_offer_main`), None not yet.
     """
-    refused = lambda held: (not asked and owner_question(notify.last(held))) or stale(held)
+    refused = lambda held: (not asked and owner_question(notify.last(held))
+                            or stale(held) or relaunch_first(held, text))
     if _main_route(session["name"], None)[1] is not False:
         return _offer_main(session, {"line": terminal_mod.keyed(text)}, None, refused, None) or None
     return type_checked(session, text, log, None,
@@ -6537,8 +6546,8 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
     no seat whose process tmux says.  `stale` is asked under the send lock
     too, with the name the seat goes by then, before each key and a mark's confirmation: a line
     that has stopped being this seat's to have, or a pane whose process changed since its pin
-    (`_respawned`), is typed no further.  So is any but a move's while the line of a relaunch
-    still stands (`marked_line`), one typed already aside.  Every Enter, the first, its retry and a mark's,
+    (`_respawned`), is typed no further.  So is any but a move's before a relaunch's own
+    (`relaunch_first`), one typed already aside.  Every Enter, the first, its retry and a mark's,
     goes only while the composer holds the line alone (`composer_holds`, `type_checked`).  The
     line is delivered only once its composer reads empty with no unread terminal input, the
     first pass's as a mark's: one the owner edited while its Enter was confirmed no longer
@@ -6602,10 +6611,8 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
         # an Enter not the caller's took it, or it was lost: typed again, as a first pass types it
     overtaken = stale
 
-    def stale(held):
-        # a relaunch's own line goes first: after any other it is dropped as told
-        # (`continue_turns`), and the turn it goes on with stays cut off.  A move's begins no turn
-        return overtaken(held) or not switch and marked_line(held) is not None
+    def stale(held):    # a move's line begins no turn, so it waits for no relaunch's
+        return overtaken(held) or not switch and relaunch_first(held, text)
 
     if not switch and usage_out(session["name"]):
         # the seat moves to a model that has usage for a line owed it (`restart_elsewhere`), as for
@@ -9157,8 +9164,9 @@ def tell_parked(run_id, step, seat, log):
                     f"run {run_id} stalled three times; parked.",
                     f"Resume: ak run resume {run_id}.")
                 told = type_into(found, line, log)
-                if told or told is None and _main_route(found["name"], None)[1]:
-                    return bool(told)   # not yet: its main conversation takes it on a later tick
+                if (told or marked_line(found["name"])
+                        or told is None and _main_route(found["name"], None)[1]):
+                    return bool(told)   # not yet: the seat takes it on a later tick
             except (config.Error, OSError):
                 pass
         if config.paused(seat):
