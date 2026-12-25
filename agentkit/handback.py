@@ -155,6 +155,8 @@ def retry_command(state):
 def final_check_line(state, cmds):
     """The run's `final check:` result.md line: what the once-commands came to, and where."""
     record = state.get("final_check") or {}
+    if record.get("where") == "behind":     # `deliver.land_from_line`
+        return "final check: the whole suite follows the merge"
     if record.get("outcome") in ("passed", "failed") and (
             record.get("sha") or record.get("where") in ("round", "landing")):
         sha = f" on {record['sha']}" if record.get("sha") else ""
@@ -1557,10 +1559,10 @@ def record_decision(run_dir, state, reason, merged=False):
     A PR of ours moving is news for the run that opened it, not for Discord: `waiting for the
     maintainer` becomes what they did, in the one line `ak run status` already shows.
     """
-    from . import watch  # here, not at the top: it reaches run
+    from . import deliver  # here, not at the top: it imports this module
     state["merge_note"] = note = " ".join(reason.split())
     if merged:
-        state.update(merged=True, **watch.merge_record(state.get("worktree"), state.get("delivery_sha")))
+        deliver.mark_merged(state, state.get("worktree"), state.get("delivery_sha"))
     run_record.save_state(run_dir, state)
     if merged:
         transitions.history_finish(state)

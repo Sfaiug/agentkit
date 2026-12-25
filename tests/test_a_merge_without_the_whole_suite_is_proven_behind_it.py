@@ -1,0 +1,143 @@
+"""A merge made ahead of the whole suite (`behind` beside its `land`) is proven behind it.
+
+It lands on whatever tree its clean rebase gives, and a pass with no member to check runs the whole
+suite on the target's tip, until one passes a commit holding every such merge.  Offline: real Git
+and suites in an acme sandbox, with fake wakes, repair launches and GitHub.
+"""
+
+import os
+import shutil
+import unittest
+from unittest.mock import patch
+
+import test_a_green_delivery_takes_its_turn_without_a_poll as deliveries
+import test_lander as fixture
+import test_lander_red_main as red_main
+from test_landing_red_on_the_tip_pauses import NAMING
+from agentkit import (behind, deliver, gate, gitcall, handback, land, orch, record, run, status,
+                      turns, watch)
+
+START = land.start_line     # the fixture fakes it
+SUITE = red_main.SUITE
+
+
+class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
+    setUp = red_main.RedMain.setUp
+    prepare = red_main.RedMain.prepare
+    member = red_main.RedMain.member
+    delivering = deliveries.GreenDeliveryTurn.delivering
+
+    def merge(self, name, upstreamed=False, **files):
+        directory = self.member(name, **{f"{name}.txt": f"{name}\n", **files})
+        with record.record(directory) as state:
+            state["waiting_on"].update(land="0" * 40, behind=True)
+        lp = self.delivering(directory, [])
+
+        def merge():
+            head = lp.state["delivery_sha"] = run.git(self.repo, "rev-parse", "HEAD")
+            self.assertEqual(deliver.merge_body(lp, head), [])      # names no tree as passed
+            run.git(self.repo, "push", "origin", "HEAD:main")
+            return deliver.merged(lp, "https://github.com/acme/widget/pull/7", "squash", "origin/main")
+        if upstreamed:      # its merge went through and its record did not
+            run.git(self.repo, "push", "origin", "HEAD:main")
+        with patch.object(gitcall, "gh", return_value=(1, "no GitHub here")):
+            deliver.land_from_line(lp, "origin/main", merge)
+        run.git(self.repo, "checkout", "main")
+        run.git(self.repo, "reset", "--hard", "origin/main")
+        self.base = run.git(self.repo, "rev-parse", "HEAD")
+        return directory
+
+    def owed(self):
+        return [merge["run"] for merge in behind.owed(self.turn)]
+
+    def starts(self):
+        with patch.object(orch, "start_in_slice", return_value=True):
+            started = START(self.turn)
+        with patch.object(land, "start_line") as line:
+            watch.resume_waiting(log=lambda _: None)
+        return started, line.called     # by a delivery's end, by the tick
+
+    def test_one_pass_proves_every_merge_before_it_and_owes_the_one_made_meanwhile(self):
+        first = self.merge("fix-a")
+        self.assertEqual(behind.owed(self.turn)[0]["commit"], self.base)
+        self.merge("fix-b")
+        state = record.read_state(first)
+        self.assertEqual([handback.final_check_line(state, []), status.status_final_check(first, state)],
+                         ["final check: the whole suite follows the merge"] * 2)
+        self.assertEqual((self.checks, self.starts()), ([], (True, True)))
+        both, check = self.base, self.gate_run
+
+        def merging(*args, **kw):
+            self.merge("fix-c")
+            return check(*args, **kw)
+        with patch.object(self, "gate_run", merging):
+            land.check_line(self.turn)
+        self.assertEqual([(cmds, kw["checked"][0].name, kw["checked"][3])
+                          for cmds, _, kw in self.checks], [([SUITE], "fix-b", both)])
+        self.assertEqual([gate._still_landing({"line": self.turn.name, "run_id": name})
+                          for name in ("fix-b", "fix-c")], [False, True])
+        self.assertEqual((self.owed(), self.starts()), (["fix-c"], (True, True)))
+        land.check_line(self.turn)
+        self.assertEqual(self.checks[1][2]["checked"][3], self.base)
+        self.assertEqual((self.owed(), self.starts()), ([], (False, False)))
+        self.assert_cleaned()
+
+    def test_a_merge_cut_off_unrecorded_is_owed_and_only_a_tip_its_suite_passed_settles_unrun(self):
+        self.assertTrue(record.read_state(self.merge("fix-a", upstreamed=True))["on_target"])
+        tree = run.git(self.repo, "rev-parse", "origin/main^{tree}")
+        land.note(self.turn, [tree], "earlier", checks=["true"])
+        with patch.object(land, "_check", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                land.check_line(self.turn)
+            self.assertEqual(self.owed(), ["fix-a"])    # killed, it loses nothing
+            land.note(self.turn, [tree], "earlier", checks=["true", SUITE])
+            land.check_line(self.turn)
+        self.assertEqual(self.owed(), [])
+
+    def test_a_member_to_check_goes_first_and_the_newest_run_left_carries_the_tips_check(self):
+        self.merge("fix-a")
+        shutil.rmtree(self.merge("fix-b"))
+        waiting = self.member("fix-c", joined=2, **{"c.txt": "c\n"})
+        land.check_line(self.turn)
+        self.assertIn("land", record.read_state(waiting)["waiting_on"])
+        self.assertEqual((len(self.checks), self.owed()), (1, ["fix-a", "fix-b"]))
+        land.check_line(self.turn)
+        self.assertEqual((self.checks[1][2]["checked"][0].name, self.owed()), ("fix-a", []))
+
+    def test_a_red_tip_that_names_no_test_climbs_the_ladder_and_then_gets_its_repair(self):
+        self.merge("fix-a", **{"broken.txt": "broken\n"})
+        now = [land.time.time()]
+        with patch.object(land.time, "time", side_effect=lambda: now[0]):
+            for step in range(1, len(turns.TRANSIENT_BACKOFF) + 2):
+                self.assertEqual(self.prepared, [])
+                for _ in range(2):      # the second not due yet, or its repair under way
+                    land.check_line(self.turn)
+                self.assertEqual(len(self.checks), step)
+                now[0] += turns.transient_delay(step)
+        self.assertEqual((len(self.prepared), self.owed()), (1, ["fix-a"]))
+
+    def test_a_red_tip_whose_named_tests_fail_again_alone_is_repaired_and_blamed_at_once(self):
+        self.merge("fix-a", **{"test_tax.sh": "exit 1\n", "AGENTS.md": f"---\ntests: {NAMING}\n---\n"})
+        with (patch.object(gate, "derived_heavy_limit", return_value=2),
+              patch.object(land, "_blame_tip") as walk):
+            land.check_line(self.turn)
+        self.assertEqual(walk.call_args.args[3:7], (self.base, NAMING, "2/2", ["test_tax.sh"]))
+        self.assertEqual((len(self.prepared), self.owed()), (1, ["fix-a"]))
+
+    def test_it_waits_for_company_from_the_oldest_merge_owed(self):
+        self.merge("fix-a")
+        now = [(since := behind.owed(self.turn)[0]["at"]) + 200]
+        with (patch.dict(os.environ, {"AK_MAX_RUNS": "4"}),
+              patch.object(gate, "fits_whole", return_value=False),
+              patch.object(gate, "green_seconds", return_value=100),
+              patch.object(land.time, "time", side_effect=lambda: now[0])):
+            self.merge("fix-b")
+            land.check_line(self.turn)
+            self.assertEqual((self.checks, self.owed()), ([], ["fix-a", "fix-b"]))
+            now[0] = since + 301
+            land.check_line(self.turn)
+        self.assertEqual((len(self.checks), self.owed()), (1, []))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

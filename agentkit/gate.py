@@ -24,7 +24,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from fractions import Fraction
 from pathlib import Path
 
-from . import config, cores, gitcall, handback, helper, history, host, look, machines, orch, stuck
+from . import behind, config, cores, gitcall, handback, helper, history, host, look, machines, orch, stuck
 from . import suite_times, terminal, transitions, turns
 from . import update
 from . import verification_admission
@@ -1243,7 +1243,9 @@ def _still_landing(context):
     if not line:
         return True
     return any(directory.name == context.get("run_id") or landing.unchecked(state["waiting_on"])
-               for directory, state in landing.line(config.RUNS / line))
+               for directory, state in landing.line(config.RUNS / line)) or any(
+        # merged ahead of the suite, which the line still owes it
+        merge["run"] == context.get("run_id") for merge in behind.owed(config.RUNS / line))
 
 
 def _landing_waiters():

@@ -8,7 +8,7 @@ A red suite piece runs again on the target's tip alone before anyone is blamed: 
 pauses the line on the retry ladder, and red through the ladder is the target's own and
 gets one repair, at once where the tests that failed it fail again there alone.  So does a
 file whose tests failed, then passed, on two trees (`_flaked`).  The lander never owns a member's
-process or delivery.
+process or delivery.  Merges that went ahead of the suite are proven behind it (`_prove_tip`).
 """
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -30,7 +30,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import (config, gitcall, landing_history, look, prompts, record, suite_maintenance,
+from . import (behind, config, gitcall, landing_history, look, prompts, record, suite_maintenance,
                suite_times, transitions, turns, update, versions)
 
 KEEP = 24 * 3600    # a recorded tree older than a day lands through its own suite again
@@ -386,7 +386,7 @@ def start_line(turn, log=lambda _: None):
                 return False
             members = line(turn)
             if not any(state.get("state") == "waiting" and not record.process_active(state)
-                       for _, state in members):
+                       for _, state in members) and not behind.owed(turn):
                 return False
         # The suite gets the run's derived allowance or the largest recorded need,
         # never the small scope of the run or tick that happened to start this pass.
@@ -524,6 +524,13 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
              red={tree: None})
         green.add(piece)
         return True
+    return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, probe,
+                    again, log)
+
+
+def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, probe, again, log):
+    """Keep the target's own red, `probe` what `piece` of `suite` printed on its tip: held on the
+    retry ladder, or repaired at once where its tests `again` failed again alone (`_probe_tip`)."""
     held = _red(turn, tree)[1] or {}
     # A repeat is kept as the whole ladder climbed: a later pass, after a PR's fixer took the
     # red or a crash came before its repair was noted, finds the target's own red, never a pause.
@@ -883,17 +890,8 @@ def check_line(turn, log=lambda _: None):
                 prefix.append((directory, state))
                 continue
             if target is None:
-                # The project's checkout, not the member's: a member delivers as soon as it
-                # has its `land`, its checkout going with it, while this pass goes on.
-                repo = Path(state["repo"])
-                gitcall.no_auto_gc(repo)
-                # The repository's machine-side settings, as a run's own checks get them.
-                os.environ.update(config.repo_env(repo))
-                upstream = _upstream(state)
-                run.fetch(repo, "origin", "--prune", check=True)
-                tip = run.git(repo, "rev-parse", f"{upstream}^{{commit}}")
-                target = tip, run.git(repo, "rev-parse", f"{tip}^{{tree}}")
-            tip, target_tree = target
+                target = _fetch_target(state)
+            repo, upstream, tip, target_tree = target
             root, red = _red(turn, target_tree)
             name = over = None
             if paused(red):
@@ -1060,6 +1058,64 @@ def check_line(turn, log=lambda _: None):
                 return
             if green_delivery(state["waiting_on"]):    # as its record took it: a fresh one
                 prefix.append((directory, state))     # it refused stacks nothing
+        _prove_tip(turn, held, log)
+
+
+def _fetch_target(state):
+    """`state`'s project, the branch it lands on, and that branch's commit and tree, fetched now."""
+    from . import run
+    # The project's checkout, not the member's: a member delivers as soon as it
+    # has its `land`, its checkout going with it, while this pass goes on.
+    repo = Path(state["repo"])
+    gitcall.no_auto_gc(repo)
+    # The repository's machine-side settings, as a run's own checks get them.
+    os.environ.update(config.repo_env(repo))
+    upstream = _upstream(state)
+    run.fetch(repo, "origin", "--prune", check=True)
+    tip = run.git(repo, "rev-parse", f"{upstream}^{{commit}}")
+    return repo, upstream, tip, run.git(repo, "rev-parse", f"{tip}^{{tree}}")
+
+
+def _prove_tip(turn, held, log):
+    """Run the target's whole suite on its tip for the merges the line owes that (`behind`), under
+    the newest of their runs still on disk.  A pass, or an earlier one's evidence, settles those
+    owed before the fetch, as the tip holds them; a red is the target's own (`_red_tip`)."""
+    owed = behind.owed(turn)
+    for merge in reversed(owed):
+        if state := record.read_state(directory := config.RUNS / merge["run"]):
+            break
+    else:
+        return owed and log(f"WARN {turn.name} owes a suite with no run left to check it under")
+    # Merged, it left the line, and a PR's seat mends the target no more: a repair run does.
+    state |= {"review_pr": None, "waiting_on": {"line": turn.name, "joined": owed[0]["at"]}}
+    repo, upstream, tip, tree = _fetch_target(state)
+    kept, (root, red) = _answering(turn, "trees").get(tree, {}), _red(turn, tree)
+    if red and kept.get("tested") != tree:
+        repair = red.get("run") and record.read_state(config.RUNS / red["run"])
+        if paused(red):
+            if time.time() - red["at"] < turns.transient_delay(red["probes"]):
+                return
+        elif not (repair and transitions.delivered(repair)):
+            return _repair(turn, directory, state, root, red, log)      # or the one open already
+    with ExitStack() as opened:
+        scratch, text = _scratch(repo, tip, opened)
+        if scratch is None:
+            return log(f"WARN {text.splitlines()[-1]}")
+        suite = gitcall.declared_suite(scratch, ref=tip)
+        if suite and not (kept.get("tested") == tree and suite in kept.get("checks", ())):
+            held.waited = _waits_for_company(turn, held, [(directory, state, scratch, tree)],
+                                             (suite,), suite, log, owed[0]["at"])
+            if held.waited:
+                return
+            ok, text, red = _check(directory, state, scratch, [suite], directory / "target-probe.log",
+                                   log, suite=suite, kind="tip")
+            if not ok:
+                again = red.get("tests")
+                return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
+                                red["piece"] if again else "", text, again, log)
+            note(turn, [tree], directory.name, checks=[suite], red={tree: None})
+    behind.settle(turn, owed)
+    log(f"{upstream} at {tip[:12]} settles the {len(owed)} merged ahead of its whole suite")
 
 
 def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
@@ -1475,7 +1531,7 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
         return {"fix": fix, "parts": parts, **({"hint": hint} if hint else {})}
 
 
-def _waits_for_company(turn, held, stacks, checks, suite, log):
+def _waits_for_company(turn, held, stacks, checks, suite, log, since=None):
     """Whether `checks`, the whole check of the last of `stacks` on those before it, wait, the
     pass then ending with none started: where they run a suite, the target's `suite` or a
     `tests:` line one of `stacks` declares (`_landing_checks`), while the host has no room
@@ -1483,7 +1539,8 @@ def _waits_for_company(turn, held, stacks, checks, suite, log):
     `--first`, no repair and no held install's fix (`update.first_place`, admitted as `--first`
     is), and its longest-ready member without a verdict, one `check_line` checks, has been in
     line under COMPANY times the longest any of those suites took in its last green whole check,
-    and under BATCH: a suite never measured green waits none, as its first check measures it.
+    and under BATCH, both from `since` where the check is no member's (`_prove_tip`): a suite
+    never measured green waits none, as its first check measures it.
     Nor do they wait where every suite without that room has a kept use (`gate.green_cpus`)
     above 0 and no higher than the processors the host had idle on average since the line's
     kept reading (`_idle_mean`): two lines held 64 hours from 17 to 20 Nov 2026 while their
@@ -1507,7 +1564,7 @@ def _waits_for_company(turn, held, stacks, checks, suite, log):
     if os.environ.get("AK_MAX_RUNS") == "0":
         return False
     members = [state for _, state in line(turn)]
-    since = min((state["waiting_on"]["joined"] for state in members
+    since = since or min((state["waiting_on"]["joined"] for state in members
                  if state.get("state") == "waiting" and not record.process_active(state)
                  and (state.get("review") or {}).get("verdict") == "PASS"
                  and unchecked(state["waiting_on"])), default=0)
