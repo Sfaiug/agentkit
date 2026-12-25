@@ -13,6 +13,7 @@ and the change merges.
 """
 
 import contextlib
+import json
 from pathlib import Path
 import sqlite3
 import sys
@@ -36,6 +37,7 @@ class ARedQuickSetThatStoppedEarlyRunsAgainItsFailedAndUnrunTests(unittest.TestC
 
     def test_a_red_chosen_go_that_stopped_early_hands_on_its_failed_and_unrun_tests(self):
         line = self.line(A, **{"suite.sh": STOPS, **dict.fromkeys(TESTS, "true\n")})
+        line.home.env["AK_HOST_READINGS"] = json.dumps(every.BUSY)
         line.home.write(".agentkit/state/test-times-0123456789ab.json",
                         {**dict.fromkeys(TESTS, 1), "t/slow.sh": 5})
         with contextlib.closing(sqlite3.connect(line.home.path / ".agentkit/history.db")) as db, db:

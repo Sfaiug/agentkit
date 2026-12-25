@@ -12,14 +12,19 @@ final check.
 import copy
 import hashlib
 import json
+import math
 import os
 import re
+import secrets
 import shlex
 import subprocess
 import tempfile
+import threading
 import time
 from collections import Counter
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager, nullcontext
+from fractions import Fraction
 from pathlib import Path
 
 from . import (beside_review, care_probe, change_rules, config, gitcall, hand_in, handback, history,
@@ -606,27 +611,107 @@ def verify_work(lp, cmds=None):
     return ok, text
 
 
+CHOSEN_STOP_POLL = 0.5   # seconds between stop checks while chosen groups run
+
+
+def _deal_chosen(tests, times, room):
+    """Deal `tests` longest recorded time first to the least-loaded group, up to
+    `ceil(total / longest)` and `room()` places, at least one."""
+    tests = list(tests)
+    if len(tests) <= 1:
+        return [tests]
+    durations = [(t, Fraction(str(times[t])) if t in times and math.isfinite(times[t]) else
+                  sum((Fraction(str(s)) for k, s in times.items()
+                       if k.startswith(f"{t}::") and math.isfinite(s)), Fraction(0)))
+                 for t in tests]
+    longest = max(s for _, s in durations)
+    most = min(len(tests), math.ceil(sum(s for _, s in durations) / longest)) if longest > 0 else 1
+    count = max(1, min(most, room())) if most > 1 else 1
+    if count == 1:
+        return [tests]
+    loads, groups = [Fraction(0)] * count, [[] for _ in range(count)]
+    for test, seconds in sorted(durations, key=lambda item: -item[1]):
+        slot = min(range(count), key=lambda i: (loads[i], len(groups[i]), i))
+        groups[slot].append(test)
+        loads[slot] += seconds
+    return groups
+
+
 def chosen_tests(lp, named, head):
     """`(ok, log)` of the target's `tests:` line on the tests `round_tests` chose (`named`), run on
     `head` once its reviewer passed it (`_review`).
 
-    A PASS alone runs them: run before each review, on 18-20 Nov 2026 about half their time fell
-    in runs that failed review (owner, 20 Nov 2026: "Once, after review passes").  On no suite
-    turn, the line given just those tests (`AK_ONLY`), recorded under its own `checks` kind
-    `chosen`, red by its exit, a pass that does not name each one as run among them
-    (`gate.unnamed`) or names one as run and failed (`gate._run_suite`), chosen from the time
-    record (`chosen`): it keeps no times, and its re-run asks for no part its tree lacks, as on
-    18 Nov 2026 one removed on 7 Nov, still timed, failed six runs' rounds in a quarter of an
-    hour.  Where its go named each as not there and none as run, and passed all else its tree
-    holds (`gate.passes_what_it_holds`), its tree holds none of them: it answers None, neither
-    pass nor fail, the PASS standing as for a review that chose none.  A stop in it leaves the
-    review to ask again.
+    Dealt longest recorded time first (`suite_times`) into up to `ceil(total / longest)` and
+    `gate.places`/`gate._piece_fits` groups (at least one), each via `gate.run_done_when`
+    (`shard="1/1"`, `checks` kind `chosen`, keeping no times).  Red lets siblings end; `None`
+    only when every group answers `None`; logs follow dealt order; a stop reaches every group.
     """
     from . import gate  # here, not at the top: it reaches run
-    return gate.run_done_when(
-        [named[0]], lp.wt, lp.round_dir / "donewhen.log", lp.artifacts, lp.done_when_limit,
-        lp.log, silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", only=named[1],
-        checked=(lp.run_dir, lp.rnd, "chosen", head), chosen=True)
+    command, tests = named
+    times = suite_times.read(suite_times.handed(lp.wt)) if len(tests) > 1 else {}
+    cost = gate.suite_cost(command, lp.wt, lp.run_dir)[1:] if len(tests) > 1 else None
+    groups = _deal_chosen(tests, times, lambda: gate.places(*cost))
+    common = dict(silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", chosen=True)
+    if len(groups) == 1:
+        return gate.run_done_when(
+            [command], lp.wt, lp.round_dir / "donewhen.log", lp.artifacts, lp.done_when_limit,
+            lp.log, only=groups[0], checked=(lp.run_dir, lp.rnd, "chosen", head), **common)
+    token = secrets.token_hex(12)
+    parent = getattr(gitcall._RUN_CONTEXT, "state", {})
+    run_id = parent.get("run_id") or lp.state.get("run_id") or (lp.run_dir and Path(lp.run_dir).name)
+    state = {**parent, **({"run_id": run_id} if run_id else {})}
+    root_suffix = f"{getattr(gitcall._RUN_CONTEXT, 'process_suffix', '')}/chosen-{token}"
+    group_root = worker.run_marker(run_id) + root_suffix if run_id else None
+    log_lock = threading.Lock()
+    def safe_log(message):
+        with log_lock:
+            lp.log(message)
+    log_fn = safe_log if lp.log is not None else None
+    logs = [lp.round_dir / f"chosen-{token[:8]}-{i + 1}.log" for i in range(len(groups))]
+    artifacts = [set(lp.artifacts) for _ in groups]
+    def run_group(index):
+        gitcall._RUN_CONTEXT.state = state
+        gitcall._RUN_CONTEXT.process_suffix = f"{root_suffix}/{index}"
+        return gate.run_done_when(
+            [command], lp.wt, logs[index], artifacts[index], lp.done_when_limit, log_fn,
+            only=groups[index],
+            checked=(lp.run_dir, lp.rnd, "chosen", head, f"{token}:{index + 1}/{len(groups)}"),
+            **common)
+    next_group, running, results, next_fit = 0, {}, [None] * len(groups), 0.0
+    with ThreadPoolExecutor(max_workers=len(groups)) as pool:
+        try:
+            while next_group < len(groups) or running:
+                run_record.stop_check(lp.run_dir)
+                while next_group < len(groups):
+                    if running and time.monotonic() < next_fit:
+                        break
+                    if running and not gate._piece_fits(*cost, None):
+                        next_fit = time.monotonic() + gate.GATE_POLL
+                        break
+                    run_record.stop_check(lp.run_dir)
+                    running[pool.submit(run_group, next_group)] = next_group
+                    next_group += 1
+                    next_fit = 0.0
+                timeout = min(CHOSEN_STOP_POLL, max(0.0, next_fit - time.monotonic())) if next_group < len(groups) else CHOSEN_STOP_POLL
+                done, _ = wait(running, timeout=timeout, return_when=FIRST_COMPLETED)
+                for future in done:
+                    results[running.pop(future)] = future.result()
+                if done:
+                    next_fit = 0.0
+        except BaseException:
+            while any(not future.done() for future in running):
+                if group_root:
+                    worker.kill_marked(group_root, log=log_fn)
+                wait(running, timeout=0.1)
+            raise
+        finally:
+            lp.artifacts.update(*(art for res, art in zip(results, artifacts) if res is not None))
+    text = "\n\n".join(part for _, part in results if part)
+    (lp.round_dir / "donewhen.log").write_text(text)
+    for path in logs:
+        path.unlink(missing_ok=True)
+    return (False if any(ok is False for ok, _ in results)
+            else None if all(ok is None for ok, _ in results) else True), text
 
 
 def passed_review_head(state):

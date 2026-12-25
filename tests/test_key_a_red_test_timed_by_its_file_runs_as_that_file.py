@@ -33,6 +33,7 @@ from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 from fixtures.notes import Notes
 from test_key_a_round_runs_its_changes_tests import SUITE
+from test_key_a_round_runs_the_tests_that_fail_most_at_landing import handed
 
 DAY = 86400
 NOW = 1_900_000_000
@@ -148,8 +149,11 @@ class ThreeRuns(unittest.TestCase):
 
     def test_runs_as_its_file_once_and_its_failing_exit_sends_the_round_back(self):
         # after the review, failing, its re-run failing, then passing after the next turn's review
-        ran = "suite ./tests/often.sh ./tests/quick.sh ./tests/other.sh"
-        self.assertEqual(self.notes["two"], ["review", ran, ran, "review", ran, "suite whole"])
+        want = {"./tests/often.sh", "./tests/quick.sh", "./tests/other.sh"}
+        first, second = handed(self.notes["two"])
+        self.assertEqual((set(first), first.count("./tests/often.sh"), self.notes["two"][-1]),
+                         (want, 2, "suite whole"))
+        self.assertEqual((set(second), len(second)), (want, len(want)))
         self.assertEqual([run["role"] for run in self.fakes["claude"].runs()],
                          ["executor", "executor", "fixer", "executor"])
         run_dir, state = self.states["two"]
@@ -161,8 +165,8 @@ class ThreeRuns(unittest.TestCase):
         # held.sh too, the target moved past its red; often.sh::stays_v1 by its own name, its
         # file too long; quick.sh::passes taken and run by its file alone; landing then runs the
         # suite's pieces
-        self.assertEqual(self.notes["three"][:2], [
-            "review", "suite ./tests/held.sh ./tests/often.sh::stays_v1 ./tests/quick.sh"])
+        self.assertEqual([sorted(r) for r in handed(self.notes["three"])],
+                         [["./tests/held.sh", "./tests/often.sh::stays_v1", "./tests/quick.sh"]])
 
 
 if __name__ == "__main__":

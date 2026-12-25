@@ -810,15 +810,17 @@ def check(checked, command, requested_at, place=None, narrow=False):
     this yields the `exit` it returned and, for a command reaped here, what it used
     (`box.reaped`, and `box_cpu_seconds` for a supervised box), and its end is written however
     the block ends.
-    `checked` is its `(run directory, round, kind, tree)`, None for a check that leaves none,
+    `checked` is its `(run directory, round, kind, tree)`, optional `split_id` last (written on insert), None for a check that leaves none,
     `place` this host unless named, and `narrow` true for a narrowed re-run that hands back to
     the whole set if it passes (so `check_passed` never reads it as a pass of the whole check).
     A run with no row keeps no checks."""
     ended, row = {}, None
     if checked is not None:
         run_dir, *rest = checked
-        values = (Path(run_dir).name, *rest, command, place or socket.gethostname(),
-                  requested_at, time.time(), int(bool(narrow)))
+        split_id = rest[3] if len(rest) > 3 else None
+        ended["split_id"] = split_id
+        values = (Path(run_dir).name, *rest[:3], command, place or socket.gethostname(),
+                  requested_at, time.time(), int(bool(narrow)), split_id)
         row = _write(lambda connection: _started(connection, values))
     try:
         yield ended
@@ -837,8 +839,8 @@ def _started(connection, values):
     # Statistics from a single run can otherwise put a table scan under the writer lock.
     cursor = connection.execute(
         "INSERT INTO checks (run_id, round, kind, tree, command, place, requested_at, started_at, "
-        "narrow, rerun) SELECT run_id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, EXISTS (SELECT 1 FROM checks "
-        "INDEXED BY checks_run_id WHERE run_id=?1 AND tree IS ?4 AND "
+        "narrow, split_id, rerun) SELECT run_id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, EXISTS ("
+        "SELECT 1 FROM checks INDEXED BY checks_run_id WHERE run_id=?1 AND tree IS ?4 AND "
         "instr(char(10) || command || char(10), char(10) || ?5 || char(10))) "
         "FROM runs WHERE run_id=?1", values)
     # an insert of no row leaves the connection's last rowid, another table's
@@ -852,7 +854,8 @@ def check_passed(run_id, kind, tree):
 
     Each `chosen` go (`roundloop.chosen_tests`) runs one command as one piece (`shard="1/1"`),
     recording the gate's exit after `gate.unnamed` (`None` on a kill) per attempt in insertion
-    order (`rowid`), so the last row by `rowid` is the last go's outcome.
+    order (`rowid`), so the last row by `rowid` is the last go's outcome; a grouped go
+    (`<token>:<k>/<N>` in `split_id`) passes only once every group `1..N` of that token ended green.
     """
     if not run_id or not isinstance(kind, str) or not kind or not isinstance(tree, str) or not tree:
         return False
@@ -864,12 +867,26 @@ def check_passed(run_id, kind, tree):
             connection = _connect(readonly=True)
             try:
                 have = {row[1] for row in connection.execute("PRAGMA table_info(checks)")}
-                cols = "exit, finished_at, narrow" if "narrow" in have else "exit, finished_at, 0"
+                narrow = "narrow" if "narrow" in have else "0"
+                split = "split_id" if "split_id" in have else "NULL"
                 row = connection.execute(
-                    f"SELECT {cols} FROM checks "
+                    f"SELECT exit, finished_at, {narrow}, {split} FROM checks "
                     "WHERE run_id=? AND kind=? AND tree=? "
                     "ORDER BY rowid DESC LIMIT 1",
                     (run, kind, tree)).fetchone()
+                sid = row and row[3]
+                if isinstance(sid, str) and ":" in sid:
+                    match = re.fullmatch(r"([^:\s/]+):([1-9][0-9]*)/([1-9][0-9]*)", sid)
+                    if not match or int(match[2]) > (total := int(match[3])):
+                        return False
+                    prefix = f"{match[1]}:"
+                    latest = {gid: out for gid, *out in connection.execute(
+                        f"SELECT split_id, exit, finished_at, {narrow} FROM checks "
+                        "WHERE run_id=? AND kind=? AND tree=? AND substr(split_id, 1, ?)=? "
+                        "ORDER BY rowid", (run, kind, tree, len(prefix), prefix))}
+                    want = {f"{prefix}{i}/{total}" for i in range(1, total + 1)}
+                    return latest.keys() == want and all(
+                        out[0] == 0 and out[1] is not None and not out[2] for out in latest.values())
             finally:
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):
@@ -890,7 +907,7 @@ def test_reds(checked, confirmed, flaky, known=()):
     tests.extend((test, 1) for test in flaky if test not in known)
     if not tests:
         return
-    run_dir, round_no, kind, tree = checked
+    run_dir, round_no, kind, tree, *_ = checked
     at = time.time()
     _write(lambda connection: connection.executemany(
         "INSERT INTO test_reds (run_id, round, kind, tree, test, flaky, at) "
