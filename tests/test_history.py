@@ -3,7 +3,6 @@
 import io
 import json
 import os
-import shutil
 import sqlite3
 import sys
 import tempfile
@@ -16,7 +15,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, history, run, status, transitions, turns, usage  # noqa: E402
-from agentkit import gitcall, hand_in, prompts, record, roundloop, seat_tokens, staffing
+from agentkit import gitcall, record, roundloop, seat_tokens, staffing
 
 
 class HistoryTests(unittest.TestCase):
@@ -853,512 +852,88 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(self.kept(earlier), {"anvil-1": 1_000_000})
         self.assertEqual(self.kept(later), {"anvil-1": 1_000_000, "easel-2": 3_000_000})
 
-    def test_review_proof_and_citation_observations(self):
-        # Legacy database from before `base_comparison` and `citation_status` existed.
-        with closing(sqlite3.connect(history.path())) as db, db:
-            db.execute(history.SCHEMA)
-            db.execute(history.REVIEWS_SCHEMA)
-            db.execute(history.FINDINGS_SCHEMA)
-            db.execute("INSERT INTO runs (run_id) VALUES ('r1')")
-            db.execute("INSERT INTO reviews (run_id, review_id) VALUES ('r1', 'legacy')")
-            db.execute("INSERT INTO findings (run_id, review_id, round, path, line, handed, kind, "
-                       "proof, commit_exit, base_exit, at) VALUES "
-                       "('r1', 'legacy', 1, 'api.py', 1, 'finding', 'finding', 'old-cmd', 1, 0, 1)")
-            columns = {row[1] for row in db.execute("PRAGMA table_info(findings)")}
-        self.assertNotIn("base_comparison", columns)
-        self.assertNotIn("citation_status", columns)
-        before = history.path().read_bytes()
-        self.assertEqual([(row["proof"], row["base_comparison"], row["citation_status"])
-                          for row in history.run_findings("r1")], [("old-cmd", None, None)])
-        self.assertEqual(history.path().read_bytes(), before)
-
-        wt = self.home / "repo"
-        wt.mkdir()
-        gitcall.git(wt, "init", "-qb", "main")
-        gitcall.git(wt, "config", "user.name", "Fixture")
-        gitcall.git(wt, "config", "user.email", "fixture@example.invalid")
-        (wt / "api.py").write_text("unchanged = 1\nchanged = 'base'\n")
-        gitcall.git(wt, "add", ".")
-        gitcall.git(wt, "commit", "-qm", "base")
-        base = gitcall.git(wt, "rev-parse", "HEAD")
-        (wt / "api.py").write_text("unchanged = 1\nchanged = 'branch'\n")
-        gitcall.git(wt, "add", ".")
-        gitcall.git(wt, "commit", "-qm", "branch")
-        head = gitcall.git(wt, "rev-parse", "HEAD")
-
-        asked = "Keep the mode as base has it."
-        missing_cite = "Not in the task."
-        unusable_cite = "Unverified line."
-        run_dir = self.home / "runs" / "r1"
-        (run_dir / "round-2").mkdir(parents=True)
-        (run_dir / "task.md").write_text(
-            f"---\nrounds: 2\n---\n# Fix API\n\n## Goal\n{asked}\n\n## Done when\n```bash\ntrue\n```\n")
-        lp = run.Loop({}, run_dir, {"run_id": "r1", "base": "main", "base_sha": base, "rounds": 2,
-                                    "executor": "opus", "reviewer": "astra", "round_summaries": []},
-                      {}, lambda _: None, wt, "", [], "")
-        lp.rnd = 2
-
-        outcomes = {
-            ("cmd-clean", head): (2, False), ("cmd-clean", base): (0, False),
-            ("cmd-same", head): (3, False), ("cmd-same", base): (3, False),
-            ("cmd-diff", head): (4, False), ("cmd-diff", base): (1, False),
-            ("cmd-killed-base", head): (5, False), ("cmd-killed-base", base): (0, True),
-            ("cmd-unusable-base", head): (6, False), ("cmd-unusable-base", base): (127, False),
-            ("cmd-note-same", head): (8, False), ("cmd-note-same", base): (8, False),
-            ("cmd-preexisting", base): (2, False),
-            ("cmd-promoted", head): (2, False), ("cmd-promoted", base): (0, False),
-        }
-
-        def fake_proof(_lp, command, _log, revision=None, _tests_from=None, **_kw):
-            code, killed = outcomes[(command, revision)]
-            return {"returncode": code, "output": "", "killed": killed}
-
-        def rec(kind, line, cmd=None, rc=None, *, quote=None, req=None, before_proof=None):
-            ev = {"quote": quote} if quote is not None else {"run": cmd, "returncode": rc, "output": ""}
-            row = {"kind": kind, "path": "api.py", "line": line, "what": "w", "why": "y", "evidence": ev}
-            if req is not None:
-                row["requirement"] = req
-            if before_proof is not None:
-                row["before"] = before_proof
-            return row
-
-        submitted_rows = [
-            rec("finding", 2, "cmd-clean", 2, req=asked),
-            rec("finding", 1, "cmd-same", 3, req=missing_cite),
-            rec("finding", 2, "cmd-diff", 4),
-            rec("finding", 1, "cmd-killed-base", 5, req=asked),
-            rec("finding", 2, "cmd-unusable-base", 6, req=unusable_cite),
-            rec("finding", 2, "cmd-note-same", 7),
-            rec("finding", 2, quote="changed = 'branch'"),
-            rec("follow-up", 1, "cmd-preexisting", 2, before_proof="unchanged = 1"),
-            rec("follow-up", 2, "cmd-promoted", 2),
-            {"kind": "done"},
-        ]
-        replayed = [
-            (rec("finding", 2, "cmd-replay-fail", 2, req=asked),
-             {"run": "cmd-replay-fail", "commit": head, "returncode": 2, "output": "", "killed": False}, True),
-            (rec("finding", 2, "cmd-replay-fixed", 2, req=asked),
-             {"run": "cmd-replay-fixed", "commit": head, "returncode": 0, "output": "", "killed": False}, False),
-        ]
-        with patch.object(prompts, "proof_on", side_effect=fake_proof):
-            weighed = prompts.weigh_review(lp, hand_in.Review(submitted_rows), head, replayed=replayed)
-            uncited = prompts.weigh_review(
-                lp, hand_in.Review([{k: v for k, v in r.items() if k != "requirement"}
-                                    for r in submitted_rows]),
-                head, replayed=[(
-                    {k: v for k, v in r.items() if k != "requirement"}, now, failing)
-                    for r, now, failing in replayed])
-
-        own = hand_in.Review([r for r in weighed.records if not r.get("replayed")])
-        uncited_own = hand_in.Review([r for r in uncited.records if not r.get("replayed")])
-        self.assertEqual(weighed.verdict, "FAIL")
-        self.assertEqual((len(own.findings), len(own.preexisting), len(own.notes)), (4, 2, 3))
-        self.assertEqual(weighed.verdict, uncited.verdict)
-        self.assertEqual((len(own.findings), len(own.preexisting), len(own.notes)),
-                         (len(uncited_own.findings), len(uncited_own.preexisting), len(uncited_own.notes)))
-        self.assertEqual([(r.get("handed", r["kind"]), r["kind"]) for r in weighed.records],
-                         [(r.get("handed", r["kind"]), r["kind"]) for r in uncited.records])
-
-        dispute = {"kind": "dispute", "path": "api.py", "line": 2, "what": "w", "why": "y",
-                   "evidence": {"run": "true", "commit": head, "returncode": 0, "output": ""},
-                   "outcome": "conceded", "conceded": "agreed"}
-        review = {"harness": "codex", "model": "crux", "effort": "medium"}
-        history.record_review("r1", "rev-2", **review, blocking=len(own.findings),
-                              followup=len(own.preexisting), note=len(own.notes), round=2,
-                              verdict=weighed.verdict, records=[*weighed.records, dispute])
-        # Repeated receipt keeps the original counts, verdict, and finding rows.
-        history.record_review("r1", "rev-2", **review, blocking=99, followup=99, note=99,
-                              round=2, verdict="PASS", records=[dispute])
-        # Interrupted, incomplete, killed, and unusable comparisons stay unknown independently.
-        edge_rows = [
-            {"kind": "finding", "path": "api.py", "line": 2, "requirement": asked, "cited": "present",
-             "evidence": {"run": "cand-killed", "returncode": 1, "killed": True,
-                          "base": {"sha": base, "returncode": 0, "killed": False}}},
-            {"kind": "finding", "path": "api.py", "line": 2,
-             "evidence": {"run": "cand-pass", "returncode": 0, "killed": False,
-                          "base": {"sha": base, "returncode": 0, "killed": False}}},
-            {"kind": "finding", "path": "api.py", "line": 2,
-             "evidence": {"run": "cand-126", "returncode": 126, "killed": False,
-                          "base": {"sha": base, "returncode": 0, "killed": False}}},
-            {"kind": "finding", "path": "api.py", "line": 2, "requirement": asked, "cited": "present",
-             "evidence": {"run": "no-base", "returncode": 1, "killed": False}},
-            {"kind": "finding", "path": "api.py", "line": 2, "requirement": asked,
-             "cited": "ak could not read the task",
-             "evidence": {"run": "base-incomplete", "returncode": 1, "killed": False,
-                          "base": {"sha": base}}},
-            {"kind": "finding", "path": "api.py", "line": 2,
-             "evidence": {"run": "base-126", "returncode": 2, "killed": False,
-                          "base": {"sha": base, "returncode": 126, "killed": False}}},
-            {"kind": "finding", "path": "api.py", "line": 2,
-             "evidence": {"run": "base-signal", "returncode": 2, "killed": False,
-                          "base": {"sha": base, "returncode": -15, "killed": False}}},
-            {"kind": "finding", "path": "api.py", "line": 2,
-             "evidence": {"run": "base-killed-fail", "returncode": 2, "killed": False,
-                          "base": {"sha": base, "returncode": 2, "killed": True}}},
-        ]
-        history.record_review("r1", "rev-3", **review, blocking=0, followup=0, note=len(edge_rows),
-                              round=3, verdict="PASS", records=edge_rows)
-        # Observations survive run cleanup without storing task text.
-        shutil.rmtree(run_dir)
-
-        saved_reviews = {row["review_id"]: row for row in history.reviews()["r1"]}
-        self.assertEqual((saved_reviews["rev-2"]["blocking"], saved_reviews["rev-2"]["followup"],
-                          saved_reviews["rev-2"]["note"], saved_reviews["rev-2"]["verdict"]),
-                         (4, 2, 3, "FAIL"))
-        rows = history.run_findings("r1")
-        self.assertEqual(
-            [(row["review_id"], row["handed"], row["kind"], row["proof"],
-              row["base_comparison"], row["citation_status"]) for row in rows],
-            [
-                ("legacy", "finding", "finding", "old-cmd", None, None),
-                ("rev-2", "finding", "finding", "cmd-clean", "base_exit_0", "present"),
-                ("rev-2", "finding", "follow-up", "cmd-same", "both_failed_same_exit", "unverified"),
-                ("rev-2", "finding", "finding", "cmd-diff", "both_failed_different_exit", "absent"),
-                ("rev-2", "finding", "note", "cmd-killed-base", None, "present"),
-                ("rev-2", "finding", "finding", "cmd-unusable-base", None, "unverified"),
-                ("rev-2", "finding", "note", "cmd-note-same", "both_failed_same_exit", "absent"),
-                ("rev-2", "finding", "note", "changed = 'branch'", None, "absent"),
-                ("rev-2", "follow-up", "follow-up", "cmd-preexisting", None, None),
-                ("rev-2", "follow-up", "finding", "cmd-promoted", None, None),
-                ("rev-2", "finding", "finding", "cmd-replay-fail", None, None),
-                ("rev-2", "finding", "note", "cmd-replay-fixed", None, None),
-                ("rev-2", "dispute", "dispute", "true", None, None),
-                ("rev-3", "finding", "finding", "cand-killed", None, "present"),
-                ("rev-3", "finding", "finding", "cand-pass", None, "absent"),
-                ("rev-3", "finding", "finding", "cand-126", None, "absent"),
-                ("rev-3", "finding", "finding", "no-base", None, "present"),
-                ("rev-3", "finding", "finding", "base-incomplete", None, "unverified"),
-                ("rev-3", "finding", "finding", "base-126", None, "absent"),
-                ("rev-3", "finding", "finding", "base-signal", None, "absent"),
-                ("rev-3", "finding", "finding", "base-killed-fail", None, "absent"),
-            ])
-        stored_text = " ".join(str(value) for row in rows for value in row.values() if value is not None)
-        for text in (asked, missing_cite, unusable_cite):
-            self.assertNotIn(text, stored_text)
-
-    def test_failing_excerpts(self):
-        # Pre-column database from after `base_comparison` and `citation_status`, before `same_failure_excerpt`.
-        with closing(sqlite3.connect(history.path())) as db, db:
-            db.execute(history.SCHEMA)
-            db.execute(history.REVIEWS_SCHEMA)
-            db.execute(history.FINDINGS_SCHEMA)
-            for name, kind in (("inside_fix", "INTEGER"), ("base_comparison", "TEXT"),
-                               ("citation_status", "TEXT")):
-                db.execute(f"ALTER TABLE findings ADD COLUMN {name} {kind}")
-            db.execute("INSERT INTO runs (run_id) VALUES ('r1')")
-            db.execute("INSERT INTO reviews (run_id, review_id) VALUES ('r1', 'pre')")
-            db.execute("INSERT INTO findings (run_id, review_id, round, path, line, handed, kind, "
-                       "proof, commit_exit, base_exit, base_comparison, citation_status, at) VALUES "
-                       "('r1', 'pre', 1, 'api.py', 1, 'finding', 'finding', 'old-both', 2, 2, "
-                       "'both_failed_same_exit', 'present', 1)")
-            columns = {row[1] for row in db.execute("PRAGMA table_info(findings)")}
-        self.assertNotIn("same_failure_excerpt", columns)
-        before = history.path().read_bytes()
-        self.assertEqual(
-            [(row["proof"], row["base_comparison"], row["citation_status"], row["same_failure_excerpt"])
-             for row in history.run_findings("r1")],
-            [("old-both", "both_failed_same_exit", "present", None)])
-        self.assertEqual(history.path().read_bytes(), before)
-
-        omit = object()
-
-        def rec(cmd, cand_rc, base_rc, cand_out, base_out, *, kind="finding", handed=None,
-                cand_killed=False, base_killed=False, replayed=None, outcome=None):
-            base = {"sha": "base123", "returncode": base_rc, "killed": base_killed}
-            if base_out is not omit:
-                base["output"] = base_out
-            ev = {"run": cmd, "returncode": cand_rc, "killed": cand_killed, "base": base}
-            if cand_out is not omit:
-                ev["output"] = cand_out
-            row = {"kind": kind, "path": "api.py", "line": 2, "evidence": ev}
-            if handed is not None:
-                row["handed"] = handed
-            if replayed is not None:
-                row["replayed"] = replayed
-            if outcome is not None:
-                row["outcome"] = outcome
-            return row
-
-        same, cand, base_text, crlf, lf = (
-            "same-marker\n", "cand-marker\n", "base-marker\n", "line-marker\r\n", "line-marker\n")
+    def test_new_findings_table_omits_dropped_observations(self):
+        dropped = {"base_comparison", "citation_status",
+                   "same_failure_excerpt", "same_submission_excerpt"}
+        history.start_run("r1")
         records = [
-            rec("same-exact", 2, 2, same, same),
-            rec("same-diff", 2, 2, cand, base_text),
-            rec("same-crlf", 2, 2, crlf, lf),
-            rec("diff-exit-same", 3, 1, same, same),
-            rec("diff-exit-diff", 3, 1, cand, base_text),
-            rec("diff-exit-blank", 3, 1, cand, " \t\n"),
-            rec("down-followup", 2, 2, same, same, kind="follow-up", handed="finding"),
-            rec("down-note", 3, 1, cand, base_text, kind="note", handed="finding"),
-            rec("blank-cand", 2, 2, "", base_text),
-            rec("blank-both", 2, 2, " \n\t", " \n\t"),
-            rec("missing-cand", 2, 2, omit, base_text),
-            rec("missing-base", 2, 2, cand, omit),
-            rec("nontext-cand", 2, 2, b"same-marker\n", same),
-            rec("nontext-base", 2, 2, same, 123),
-            rec("base-pass", 2, 0, same, same),
-            rec("base-killed", 2, 2, same, same, base_killed=True),
-            rec("cand-killed", 2, 2, same, same, cand_killed=True),
-            rec("base-127", 2, 127, same, same),
-            {"kind": "note", "handed": "finding", "path": "api.py", "line": 2,
-             "evidence": {"quote": "unchanged = 1"}},
-            rec("replay-fail", 2, 2, same, same, replayed="still failing; it blocks until its proof passes"),
-            rec("followup-handed", 2, 2, same, same, kind="follow-up"),
-            rec("followup-promoted", 2, 2, same, same, kind="finding", handed="follow-up"),
-            rec("dispute-row", 2, 2, same, same, kind="dispute", outcome="conceded"),
+            {"kind": "finding", "path": "api.py", "line": 2, "requirement": "Keep mode.",
+             "cited": "present", "inside_fix": 1,
+             "evidence": {"run": "cmd-break", "returncode": 2, "output": "boom\n",
+                          "base": {"sha": "base123", "returncode": 0, "output": "ok\n"}}},
+            {"kind": "follow-up", "path": "api.py", "line": 1, "before": "base123",
+             "inside_fix": 0,
+             "evidence": {"run": "cmd-old", "commit": "base123", "returncode": 3, "output": ""}},
+            {"kind": "note", "handed": "finding", "path": "api.py", "line": 4,
+             "outside": "the fix delta", "evidence": {"quote": "x = 1"}},
+            {"kind": "finding", "path": "api.py", "line": 2, "replayed": "still failing",
+             "evidence": {"run": "cmd-replay", "returncode": 1, "output": "err\n"}},
+            {"kind": "dispute", "path": "api.py", "line": 2, "outcome": "conceded",
+             "conceded": "agreed", "evidence": {"run": "true", "returncode": 0, "output": ""}},
+            {"kind": "concede", "path": "api.py", "line": 2, "why": "agreed"},
+            {"kind": "done"},
         ]
-        review = {"harness": "codex", "model": "crux", "effort": "medium"}
-        with patch.object(history, "_base_comparison", wraps=history._base_comparison) as checked:
-            history.record_review("r1", "rev-2", **review, blocking=6, followup=2, note=2,
-                                  round=2, verdict="FAIL", records=records)
-        # Existing eligibility check runs once per newly submitted finding, never for controls.
-        self.assertEqual(checked.call_count, 19)
-        # Duplicate receipt keeps the original counts, verdict, and finding rows.
-        history.record_review("r1", "rev-2", **review, blocking=99, followup=99, note=99,
-                              round=2, verdict="PASS",
-                              records=[rec("same-exact", 2, 2, cand, base_text)])
-
-        saved = {row["review_id"]: row for row in history.reviews()["r1"]}
-        self.assertEqual((saved["rev-2"]["blocking"], saved["rev-2"]["followup"],
-                          saved["rev-2"]["note"], saved["rev-2"]["verdict"]), (6, 2, 2, "FAIL"))
-        rows = history.run_findings("r1")
+        history.record_review("r1", "rev-1", harness="codex", model="crux", effort="medium",
+                              blocking=2, followup=1, note=1, round=2, verdict="FAIL",
+                              records=records)
+        with closing(sqlite3.connect(history.path())) as db:
+            columns = {row[1] for row in db.execute("PRAGMA table_info(findings)")}
+        self.assertTrue(dropped.isdisjoint(columns))
         self.assertEqual(
-            [(row["review_id"], row["handed"], row["kind"], row["proof"],
-              row["base_comparison"], row["same_failure_excerpt"]) for row in rows],
+            [(row["handed"], row["kind"], row["proof"], row["commit_exit"], row["base_exit"],
+              row["replayed"], row["reason"], row["outcome"], row["inside_fix"])
+             for row in history.run_findings("r1")],
             [
-                ("pre", "finding", "finding", "old-both", "both_failed_same_exit", None),
-                ("rev-2", "finding", "finding", "same-exact", "both_failed_same_exit", 1),
-                ("rev-2", "finding", "finding", "same-diff", "both_failed_same_exit", 0),
-                ("rev-2", "finding", "finding", "same-crlf", "both_failed_same_exit", 0),
-                ("rev-2", "finding", "finding", "diff-exit-same", "both_failed_different_exit", 1),
-                ("rev-2", "finding", "finding", "diff-exit-diff", "both_failed_different_exit", 0),
-                ("rev-2", "finding", "finding", "diff-exit-blank", "both_failed_different_exit", None),
-                ("rev-2", "finding", "follow-up", "down-followup", "both_failed_same_exit", 1),
-                ("rev-2", "finding", "note", "down-note", "both_failed_different_exit", 0),
-                ("rev-2", "finding", "finding", "blank-cand", "both_failed_same_exit", None),
-                ("rev-2", "finding", "finding", "blank-both", "both_failed_same_exit", None),
-                ("rev-2", "finding", "finding", "missing-cand", "both_failed_same_exit", None),
-                ("rev-2", "finding", "finding", "missing-base", "both_failed_same_exit", None),
-                ("rev-2", "finding", "finding", "nontext-cand", "both_failed_same_exit", None),
-                ("rev-2", "finding", "finding", "nontext-base", "both_failed_same_exit", None),
-                ("rev-2", "finding", "finding", "base-pass", "base_exit_0", None),
-                ("rev-2", "finding", "finding", "base-killed", None, None),
-                ("rev-2", "finding", "finding", "cand-killed", None, None),
-                ("rev-2", "finding", "finding", "base-127", None, None),
-                ("rev-2", "finding", "note", "unchanged = 1", None, None),
-                ("rev-2", "finding", "finding", "replay-fail", None, None),
-                ("rev-2", "follow-up", "follow-up", "followup-handed", None, None),
-                ("rev-2", "follow-up", "finding", "followup-promoted", None, None),
-                ("rev-2", "dispute", "dispute", "dispute-row", None, None),
+                ("finding", "finding", "cmd-break", 2, 0, None, None, None, 1),
+                ("follow-up", "follow-up", "cmd-old", None, 3, None, None, None, 0),
+                ("finding", "note", "x = 1", None, None, None, "the fix delta", None, None),
+                ("finding", "finding", "cmd-replay", 1, None, "still failing", None, None, None),
+                ("dispute", "dispute", "true", 0, None, None, "agreed", "conceded", None),
             ])
-        for row in rows:
-            if row["same_failure_excerpt"] is not None:
-                self.assertIs(type(row["same_failure_excerpt"]), int)
-        stored_text = " ".join(str(value) for row in rows for value in row.values() if value is not None)
-        for marker in ("same-marker", "cand-marker", "base-marker", "line-marker"):
-            self.assertNotIn(marker, stored_text)
 
-    def test_submission_excerpt(self):
-        # Pre-column database from after `same_failure_excerpt`, before `same_submission_excerpt`.
+    def test_earlier_db_with_dropped_finding_columns_keeps_them_and_leaves_new_rows_empty(self):
+        dropped = (("base_comparison", "TEXT"), ("citation_status", "TEXT"),
+                   ("same_failure_excerpt", "INTEGER"), ("same_submission_excerpt", "INTEGER"))
         with closing(sqlite3.connect(history.path())) as db, db:
             db.execute(history.SCHEMA)
             db.execute(history.REVIEWS_SCHEMA)
             db.execute(history.FINDINGS_SCHEMA)
-            for name, kind in (("inside_fix", "INTEGER"), ("base_comparison", "TEXT"),
-                               ("citation_status", "TEXT"), ("same_failure_excerpt", "INTEGER")):
+            for name, kind in (("inside_fix", "INTEGER"), *dropped):
                 db.execute(f"ALTER TABLE findings ADD COLUMN {name} {kind}")
             db.execute("INSERT INTO runs (run_id) VALUES ('r1')")
-            db.execute("INSERT INTO reviews (run_id, review_id) VALUES ('r1', 'pre')")
+            db.execute("INSERT INTO reviews (run_id, review_id) VALUES ('r1', 'old')")
             db.execute("INSERT INTO findings (run_id, review_id, round, path, line, handed, kind, "
-                       "proof, commit_exit, base_exit, base_comparison, same_failure_excerpt, at) "
-                       "VALUES ('r1', 'pre', 1, 'api.py', 1, 'finding', 'finding', 'old-both', 2, 2, "
-                       "'both_failed_same_exit', 1, 1)")
-            columns = {row[1] for row in db.execute("PRAGMA table_info(findings)")}
-        self.assertNotIn("same_submission_excerpt", columns)
+                       "proof, commit_exit, base_exit, inside_fix, base_comparison, "
+                       "citation_status, same_failure_excerpt, same_submission_excerpt, at) "
+                       "VALUES ('r1', 'old', 1, 'api.py', 1, 'finding', 'finding', 'old-cmd', "
+                       "2, 2, 0, 'both_failed_same_exit', 'present', 1, 0, 1)")
         before = history.path().read_bytes()
         self.assertEqual(
-            [(row["proof"], row["base_comparison"], row["same_failure_excerpt"],
-              row["same_submission_excerpt"]) for row in history.run_findings("r1")],
-            [("old-both", "both_failed_same_exit", 1, None)])
+            [(row["proof"], row["base_comparison"], row["citation_status"],
+              row["same_failure_excerpt"], row["same_submission_excerpt"])
+             for row in history.run_findings("r1")],
+            [("old-cmd", "both_failed_same_exit", "present", 1, 0)])
         self.assertEqual(history.path().read_bytes(), before)
 
-        wt = self.home / "repo"
-        wt.mkdir()
-        gitcall.git(wt, "init", "-qb", "main")
-        gitcall.git(wt, "config", "user.name", "Fixture")
-        gitcall.git(wt, "config", "user.email", "fixture@example.invalid")
-        revs = []
-        for label, text in (("base", "unchanged = 1\nolder = 'base'\nchanged = 'base'\n"),
-                            ("r1", "unchanged = 1\nolder = 'r1'\nchanged = 'base'\n"),
-                            ("r2", "unchanged = 1\nolder = 'r1'\nchanged = 'r2'\n")):
-            (wt / "api.py").write_text(text)
-            gitcall.git(wt, "add", ".")
-            gitcall.git(wt, "commit", "-qm", label)
-            revs.append(gitcall.git(wt, "rev-parse", "HEAD"))
-        base, prev, head = revs
-
-        run_dir = self.home / "runs" / "r1"
-        (run_dir / "round-2").mkdir(parents=True)
-        lp = run.Loop({}, run_dir, {"run_id": "r1", "base": "main", "base_sha": base, "rounds": 2,
-                                    "executor": "opus", "reviewer": "astra", "round_summaries": []},
-                      {}, lambda _: None, wt, "", [], "")
-        lp.rnd = 2
-        omit = object()
-        h_only, c_only, b_only, shared, ws_lf, ws_crlf, ws_pad = (
-            "handed-only-marker\n", "cand-only-marker\n", "base-only-marker\n",
-            "shared-marker\n", "ws-marker\n", "ws-marker\r\n", "  ws-marker \r\n")
-        ok = (0, "ok\n", False)
-        # (cmd, line, handed, cand, base, expected_kind, base_cmp, same_fail, same_sub)
-        finding_cases = [
-            ("base-pass-eq", 3, (2, shared, False), (2, shared, False), ok, "finding", "base_exit_0", None, 1),
-            ("base-pass-ne", 3, (2, h_only, False), (2, c_only, False), ok, "finding", "base_exit_0", None, 0),
-            ("agree-1-1", 3, (2, shared, False), (2, shared, False), (2, shared, False), "finding", "both_failed_same_exit", 1, 1),
-            ("agree-0-0", 3, (2, h_only, False), (2, c_only, False), (2, b_only, False), "finding", "both_failed_same_exit", 0, 0),
-            ("disagree-1-0", 3, (2, c_only, False), (2, c_only, False), (2, b_only, False), "finding", "both_failed_same_exit", 0, 1),
-            ("disagree-0-1", 3, (2, h_only, False), (2, shared, False), (2, shared, False), "finding", "both_failed_same_exit", 1, 0),
-            ("diff-base-exit", 3, (3, shared, False), (3, shared, False), (1, shared, False), "finding", "both_failed_different_exit", 1, 1),
-            ("base-killed-eq", 3, (2, shared, False), (2, shared, False), (2, shared, True), "finding", None, None, 1),
-            ("base-127-ne", 3, (2, h_only, False), (2, c_only, False), (127, shared, False), "finding", None, None, 0),
-            ("ws-crlf", 3, (2, ws_crlf, False), (2, ws_lf, False), ok, "finding", "base_exit_0", None, 0),
-            ("ws-trail", 3, (2, "ws-marker \n", False), (2, ws_lf, False), ok, "finding", "base_exit_0", None, 0),
-            ("ws-same-pad", 3, (2, ws_pad, False), (2, ws_pad, False), ok, "finding", "base_exit_0", None, 1),
-            ("down-followup", 1, (2, shared, False), (2, shared, False), (2, b_only, False), "follow-up", "both_failed_same_exit", 0, 1),
-            ("down-outside", 2, (2, shared, False), (2, shared, False), ok, "note", "base_exit_0", None, 1),
-            ("diff-cand-exit", 3, (2, shared, False), (3, shared, False), (3, shared, False), "note", "both_failed_same_exit", 1, None),
-            ("cand-pass", 3, (2, shared, False), (0, shared, False), (0, shared, False), "note", None, None, None),
-            ("cand-killed", 3, (2, shared, False), (2, shared, True), ok, "note", None, None, None),
-            ("cand-127", 3, (2, shared, False), (127, shared, False), ok, "note", None, None, None),
-            ("handed-killed", 3, (2, shared, True), (2, shared, False), ok, "finding", "base_exit_0", None, None),
-            ("handed-127", 3, (127, shared, False), (127, shared, False), ok, "note", None, None, None),
-            ("blank-handed", 3, (2, " \t\n", False), (2, shared, False), ok, "finding", "base_exit_0", None, None),
-            ("blank-cand", 3, (2, shared, False), (2, " \t\n", False), ok, "finding", "base_exit_0", None, None),
-            ("missing-handed", 3, (2, omit, False), (2, shared, False), ok, "finding", "base_exit_0", None, None),
-            ("missing-cand", 3, (2, shared, False), (2, omit, False), ok, "finding", "base_exit_0", None, None),
-            ("nontext-handed", 3, (2, b"shared-marker\n", False), (2, shared, False), ok, "finding", "base_exit_0", None, None),
-            ("nontext-cand", 3, (2, shared, False), (2, 123, False), ok, "finding", "base_exit_0", None, None),
-        ]
-        outcomes = {
-            ("down-outside", prev): (2, shared, False),
-            ("followup-kept", base): (2, shared, False),
-            ("followup-promoted", head): (2, shared, False), ("followup-promoted", base): ok,
-            ("scratch-eq", None): (2, shared, False), ("scratch-ne", None): (2, c_only, False),
-        }
-        for cmd, _, _, cand, on_base, *_ in finding_cases:
-            outcomes[(cmd, head)] = cand
-            outcomes[(cmd, base)] = on_base
-        proof_calls = []
-
-        def fake_proof(_lp, command, _log, revision=None, _tests_from=None, **_kw):
-            proof_calls.append((command, revision))
-            code, out, killed = outcomes[(command, revision)]
-            return {"returncode": code, "killed": killed, **({} if out is omit else {"output": out})}
-
-        def rec(kind, line, cmd=None, sample=None, *, quote=None, before_proof=None, extra=None):
-            if quote is not None:
-                ev = {"quote": quote}
-            else:
-                rc, out, killed = sample
-                ev = {"run": cmd, "returncode": rc, **({} if out is omit else {"output": out}),
-                      **({"killed": True} if killed else {})}
-            row = {"kind": kind, "path": "api.py", "line": line, "what": "w", "why": "y", "evidence": ev}
-            if before_proof is not None:
-                row["before"] = before_proof
-            return {**row, **(extra or {})}
-
-        submitted_rows = [
-            {"kind": "concede", "path": "api.py", "line": 3, "why": "agreed"},
-            *(rec("finding", line, cmd, handed,
-                  extra={"same_submission_excerpt": 1} if cmd == "blank-cand" else None)
-              for cmd, line, handed, *_ in finding_cases),
-            rec("finding", 3, quote="changed = 'r2'"),
-            rec("follow-up", 1, "followup-kept", (2, shared, False), before_proof="unchanged = 1"),
-            rec("follow-up", 3, "followup-promoted", (2, shared, False)),
-            {"kind": "done"},
-        ]
-        replayed = [
-            (rec("finding", 3, "replay-fail", (2, shared, False), extra={"same_submission_excerpt": 1}),
-             {"run": "replay-fail", "commit": head, "returncode": 2, "output": shared, "killed": False}, True),
-            (rec("finding", 3, "replay-fixed", (2, shared, False), extra={"same_submission_excerpt": 1}),
-             {"run": "replay-fixed", "commit": head, "returncode": 0, "output": "ok\n", "killed": False}, False),
-        ]
-        with patch.object(prompts, "proof_on", side_effect=fake_proof):
-            weighed = prompts.weigh_review(lp, hand_in.Review(submitted_rows), head,
-                                           since=prev, replayed=replayed)
-        # Candidate+base per command finding, plus since for down-outside and follow-up checks only.
-        self.assertEqual(len(proof_calls), len(finding_cases) * 2 + 1 + 1 + 2)
-        self.assertTrue(all("same_submission_excerpt" not in row for row in weighed.records))
-        # Direct `Review.history_records` also clears any carried value absent from `submission_excerpts`.
-        stale = rec("finding", 3, "blank-cand", (2, shared, False), extra={"same_submission_excerpt": 1})
-        self.assertIsNone(hand_in.Review([stale]).history_records[0]["same_submission_excerpt"])
-        with patch.object(prompts, "proof_on", side_effect=fake_proof):
-            same_verdict = prompts.weigh_review(
-                lp, hand_in.Review([rec("finding", 3, "base-pass-ne", (2, c_only, False)), {"kind": "done"}]), head)
-            diff_verdict = prompts.weigh_review(
-                lp, hand_in.Review([rec("finding", 3, "base-pass-ne", (2, h_only, False)), {"kind": "done"}]), head)
-        self.assertEqual((same_verdict.verdict, same_verdict.text()),
-                         (diff_verdict.verdict, diff_verdict.text()))
-        self.assertEqual(same_verdict.records, diff_verdict.records)
-        self.assertNotIn(h_only.strip(), json.dumps(weighed.records, default=str))
-        # The observation stays out of findings.json, run.json review_records, and fixer handoff.
-        review_dir, fixer_dir = run_dir / "round-2" / "reviewer", run_dir / "round-3" / "fixer"
-        fixer_dir.mkdir(parents=True)
-        prompts.record_findings(lp, review_dir, diff_verdict)
-        record.save_state(run_dir, lp.state)
-        exported = review_dir / hand_in.FINDINGS_FILE
-        fixer = hand_in.start(fixer_dir, wt, role="fixer", findings=exported)
-        for saved in (json.loads(exported.read_text())[0],
-                      record.read_state(run_dir)["review_records"][0],
-                      hand_in.read(fixer, strict=True).handed_findings[0]):
-            self.assertNotIn("same_submission_excerpt", saved)
-
-        dispute = {"kind": "dispute", "path": "api.py", "line": 3, "what": "w", "why": "y",
-                   "evidence": {"run": "dispute-cmd", "commit": head, "returncode": 0, "output": "ok\n"},
-                   "outcome": "conceded", "conceded": "agreed", "same_submission_excerpt": 1}
-        review = {"harness": "codex", "model": "crux", "effort": "medium"}
-        own = hand_in.Review([row for row in weighed.records if not row.get("replayed")])
-        history.record_review("r1", "rev-2", **review, blocking=len(own.findings),
-                              followup=len(own.preexisting), note=len(own.notes), round=2,
-                              verdict=weighed.verdict, records=[*weighed.history_records, dispute])
-        history.record_review("r1", "rev-2", **review, blocking=99, followup=99, note=99,
-                              round=2, verdict="PASS", records=[dispute])
-        lp.scratch = True
-        with patch.object(prompts, "proof_on", side_effect=fake_proof):
-            scratch_weighed = prompts.weigh_review(lp, hand_in.Review([
-                rec("finding", 3, "scratch-eq", (2, shared, False)),
-                rec("finding", 3, "scratch-ne", (2, h_only, False)),
-                {"kind": "done"},
-            ]))
-        history.record_review("r1", "rev-3", **review, blocking=2, followup=0, note=0, round=3,
-                              verdict=scratch_weighed.verdict,
-                              records=scratch_weighed.history_records)
-        shutil.rmtree(run_dir)
-
-        rows = history.run_findings("r1")
-        expected = [
-            ("pre", "finding", "finding", "old-both", "both_failed_same_exit", 1, None),
-            *(("rev-2", "finding", kind, cmd, cmp_val, same_fail, same_sub)
-              for cmd, _, _, _, _, kind, cmp_val, same_fail, same_sub in finding_cases),
-            ("rev-2", "finding", "note", "changed = 'r2'", None, None, None),
-            ("rev-2", "follow-up", "follow-up", "followup-kept", None, None, None),
-            ("rev-2", "follow-up", "finding", "followup-promoted", None, None, None),
-            ("rev-2", "finding", "finding", "replay-fail", None, None, None),
-            ("rev-2", "finding", "note", "replay-fixed", None, None, None),
-            ("rev-2", "dispute", "dispute", "dispute-cmd", None, None, None),
-            ("rev-3", "finding", "finding", "scratch-eq", None, None, 1),
-            ("rev-3", "finding", "finding", "scratch-ne", None, None, 0),
-        ]
+        history.record_review(
+            "r1", "new", harness="codex", model="crux", effort="medium",
+            blocking=1, followup=0, note=0, round=2, verdict="FAIL",
+            records=[{"kind": "finding", "path": "api.py", "line": 2, "requirement": "Keep mode.",
+                      "cited": "present", "inside_fix": 1,
+                      "evidence": {"run": "new-cmd", "returncode": 2, "output": "boom\n",
+                                   "base": {"sha": "base123", "returncode": 2, "output": "boom\n"}}}])
+        with closing(sqlite3.connect(history.path())) as db:
+            columns = {row[1] for row in db.execute("PRAGMA table_info(findings)")}
+        self.assertTrue({name for name, _ in dropped} <= columns)
         self.assertEqual(
-            [(row["review_id"], row["handed"], row["kind"], row["proof"], row["base_comparison"],
-              row["same_failure_excerpt"], row["same_submission_excerpt"]) for row in rows],
-            expected)
-        for row in rows:
-            for key in ("same_failure_excerpt", "same_submission_excerpt"):
-                if row[key] is not None:
-                    self.assertIs(type(row[key]), int)
-        stored_text = " ".join(str(value) for row in rows for value in row.values() if value is not None)
-        for marker in ("handed-only-marker", "cand-only-marker", "base-only-marker",
-                       "shared-marker", "ws-marker"):
-            self.assertNotIn(marker, stored_text)
+            [(row["review_id"], row["proof"], row["commit_exit"], row["base_exit"],
+              row["inside_fix"], row["base_comparison"], row["citation_status"],
+              row["same_failure_excerpt"], row["same_submission_excerpt"])
+             for row in history.run_findings("r1")],
+            [
+                ("old", "old-cmd", 2, 2, 0, "both_failed_same_exit", "present", 1, 0),
+                ("new", "new-cmd", 2, 2, 1, None, None, None, None),
+            ])
 
 
 if __name__ == "__main__":
