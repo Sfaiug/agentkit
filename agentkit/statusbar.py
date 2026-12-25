@@ -8,7 +8,9 @@ and orchestrator effort, muted, then its progress line, as its menu row draws it
 lets it be.  Its right end, while another seat on ak's own server needs you, says so in its yellow,
 `! 2 other seats need you`, a click away from the first of them; where it does not fit beside
 the left part the line narrows, then it folds to `! 2 need you`, and only then is the left part
-cut.  Line two is each task in flight as its squares, then who builds and who reviews -- or in
+cut.  After it, on a client as wide as the main screen gets, stand the options that screen has at
+the end of this seat's row, a click away too (`seat_options.on_bar`), and nothing said before them
+moves them.  Line two is each task in flight as its squares, then who builds and who reviews -- or in
 their place what the seat needs you for where its chat cannot: an expired login, a parked run,
 a failed move (`whys`); its question is the chat's last message or card.  At its right end is
 `Ctrl-b m  menu`, after `Ctrl-b ↑↓  sessions` where there is room: the bar is in the seat, where
@@ -32,17 +34,19 @@ What a bar shows is named on the bar: each write sets a digest of what it told (
 `TOLD_END` for the right end, which `retell` tells apart), and one that would tell the same is
 left out (`_tell`).
 
-The right end is drawn in a `range=right`, which nothing else on a bar draws and no key of
+Who else needs you is drawn in a `range=right`, which nothing else on a bar draws and no key of
 tmux's own is bound to, and the one key ak binds there is a click (CLICK): `@ak_hit` is the
-seat it leads to while the pointer is on it, and the click switches that client there.  The
-wheel and every other click over it do what they do anywhere else on the bar, which is nothing.
+seat it leads to while the pointer is on it, and the click switches that client there.  Each
+option, and line two's key, is a `range=user` of its word, and a click there does what it says
+(`_clicks`).  The wheel and every other click over them do what they do anywhere else on the bar,
+which is nothing.
 """
 
 import fcntl
 import hashlib
 import os
 
-from . import config, look, motion, orch, terminal, update
+from . import config, look, motion, orch, seat_options, terminal, update
 
 HINT = "Ctrl-b m  menu"            # line two's right end
 TOP, WHY, KEY = "@ak_top", "@ak_why", "@ak_key"   # line one, line two, and line two's key
@@ -53,13 +57,18 @@ NEED, FOLD = "@ak_need", "@ak_fold"   # line one's right end: how many other sea
                                       # and the same short, where it would cut this seat's name
 LIT = {NEED: "@ak_need_lit", FOLD: "@ak_fold_lit"}   # ... each lit, while NEWS names another
 NEWS = "@ak_news"   # the server's: the name of a seat turning `needs you`, while it lights the rest
-HIT = "@ak_hit"   # the session id the right end leads to while the pointer is on it, or nothing
+OPTIONS = "@ak_options"   # the seat's own options, after that
+HIT = "@ak_hit"   # the session id who needs you leads to while the pointer is on it, or nothing
 TOLD, TOLD_END = "@ak_told", "@ak_told_end"   # a digest of its own options, of its right end
-# Where the pointer is: its cells counted from the client's right edge, the right end's own edge.
-AT = "#{e|-:#{client_width},#{mouse_x}}"
+# The options stand on a client with the room, of a tmux that tells which one a click is on (3.4).
+_OFFERED = "#{&&:#{e|>=:#{client_width}," + str(seat_options.BAR) + "},#{>=:#{version},3.4}}"
+# Line one up to them, and where the pointer is: its cells counted back from there.
+WIDTH = "#{e|-:#{client_width},#{?" + _OFFERED + ",#{w:" + OPTIONS + "},0}}"
+AT = "#{e|-:" + WIDTH + ",#{mouse_x}}"
 CLICK = ("bind-key", "-n", "MouseDown1StatusRight", "if-shell", "-F", "#{E:" + HIT + "}",
          # a target is not a format, and the command run-shell -C runs is
          "run-shell -C \"switch-client -t '#{E:" + HIT + "}'\"")
+_ON = "#{mouse_status_range}"      # the word of the bar a click is on
 CELLS = 36                         # a working seat's progress line and its count
 BARS = (CELLS, 2 * CELLS // 3, CELLS // 3)   # ... and narrower, where line one is short of room
 TOPS = (TOP, *(f"{TOP}{n}" for n in range(1, len(BARS))))   # line one's left part at each
@@ -87,16 +96,29 @@ def _end(option):
             "#{" + LIT[option] + "},#{" + option + "}}")
 
 
+def _clicks():
+    """What a click on a seat's bar does, bound with every write of one (`_tell`): on who else
+    needs you, CLICK; on a word of the seat's own that is a mark, a job turns it (`press`); on any
+    other of them, what Ctrl-b m does, which hears the word (`orch.left_seat`).  Elsewhere it goes
+    to the window clicked, tmux's own way in a session no seat is in.  The owner, 25 Dec 2026: "do
+    it in both ways like inside of the session, be able to press the buttons"."""
+    return [CLICK, (
+        "bind-key", "-n", "MouseDown1Status", "if-shell", "-F",
+        "#{m/r:^(pause|play|first)$," + _ON + "}", orch.job("press #{q:session_name} " + _ON),
+        "if-shell -F '#{m/r:^(models|stop|close|menu)$," + _ON + "}' { " + orch.menu_key()
+        + " } { switch-client -t = }")]
+
+
 def _line_one():
     """The widest progress line beside who else needs you that fits the client, drawn whole,
     then beside its short count; else the narrowest cut a space short of that."""
-    room = "#{e|-:#{client_width},#{e|+:#{w:" + FOLD + "},2}}"
+    room = "#{e|-:" + WIDTH + ",#{e|+:#{w:" + FOLD + "},2}}"
     found = "#[align=left]" + _cut(TOPS[-1], room) + " #[align=right]" + _end(FOLD)
     for left, right in reversed([(left, right) for right in (NEED, FOLD) for left in TOPS]):
-        fits = "#{e|<=:#{e|+:#{w:" + left + "},#{e|+:#{w:" + right + "},2}},#{client_width}}"
+        fits = "#{e|<=:#{e|+:#{w:" + left + "},#{e|+:#{w:" + right + "},2}}," + WIDTH + "}"
         whole = "#[align=left]#{" + left + "} #[align=right]" + _end(right)
         found = "#{?" + fits + "," + whole + "," + found + "}"
-    return found
+    return found + "#{?" + _OFFERED + ",#{" + OPTIONS + "},}"
 
 
 def _line_two():
@@ -114,7 +136,7 @@ def _line_two():
     utf8, ascii_ = ("#{?#{e|<=:#{e|+:#{w:" + WHY + "},#{w:" + move + "}}," + room + "},"
                     "#{" + move + "},}" for move in MOVES)
     return ("#[align=left]" + found + " #[align=right]"
-            "#{?#{client_utf8}," + utf8 + "," + ascii_ + "}#{" + KEY + "}")
+            "#{?#{client_utf8}," + utf8 + "," + ascii_ + "}#[range=user|menu]#{" + KEY + "}#[norange]")
 
 
 # Each line as tmux draws it from those options, cut with one `…` where it would run off the
@@ -367,7 +389,7 @@ def _tell(only=None, own=()):
         # a seat gone since it was listed fails its own list and no other's (`orch.tmux_lists`)
         told = [*_ends(listed or [], only), *mine]
         if told:
-            orch.tmux_options(told, [CLICK], socket=orch.socket_name())
+            orch.tmux_options(told, _clicks(), socket=orch.socket_name())
     return True
 
 
@@ -423,6 +445,16 @@ def redress(session, answer, cfg=None, records=None, mine=None):
         pass
 
 
+def press(name, word):
+    """A click on the seat's own `pause`, `play` or `first` (`_clicks`): its mark is turned from what
+    that word said it was, whatever was marked elsewhere since, and its bar says so at once."""
+    from . import watch   # as in `seats`
+    said = {**config.marks(name), "paused": word == "play"}      # `first` is one word for both
+    seat_options.press({"name": name, **said}, word if word == "first" else "pause", daemon=False)
+    if session := orch.find(name):
+        watch.announce_state(session)
+
+
 def _write(name, model, word=None, lasts=None, cfg=None, versions=(), every=False):
     """Set the bar on that seat's own session, never the server's or another seat's: a seat
     whose session is gone is not written (`_tell`), and one gone mid-draw fails its `set-option`
@@ -447,5 +479,6 @@ def _write(name, model, word=None, lasts=None, cfg=None, versions=(), every=Fals
     _tell(None if every else name,
           [(f"={name}:", option, value)
            for option, value in (*layout(), *zip(TOPS, tops), *zip(WHYS, whys_drawn), (KEY, key),
+                                 (OPTIONS, seat_options.on_bar({**config.marks(name), "word": word})),
                                  *((move, _hint(text) + "  ") for move, text in MOVES.items()),
                                  ("set-titles-string", title))])

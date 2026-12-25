@@ -25,7 +25,7 @@ from fixtures.akseat import Seat
 PULSE = 0.3                             # motion.PULSE
 YELLOW, LIT = "d79200", "dcbd78"        # the warning's colour in the dark shades, and lit
 SEATS = ("acme", "beta", "gamma")
-LINE, NOTES = "@line", "@notes"         # line one's format on a client 120 wide, what it drew
+LINE, NOTES = "@line", "@notes"         # line one's format on a client 119 wide, what it drew
 # After every option set, each bar notes the flag and line one as it draws it then.
 NOTE = " ; ".join(f'set-option -aF -t ={name}: {NOTES} "#{{@ak_news}} #{{E:{LINE}}}|"'
                   for name in SEATS)
@@ -60,7 +60,7 @@ class Bars(unittest.TestCase):
         line = home.tmux("show-options", "-v", "-t", "=acme:", "status-format[0]")
         assert line.code == 0 and "@ak_need" in line.out, line
         for done in (home.tmux("set-option", "-g", LINE,
-                               line.out.rstrip("\n").replace("#{client_width}", "120")),
+                               line.out.rstrip("\n").replace("#{client_width}", "119")),
                      home.tmux("set-hook", "-g", "after-set-option", NOTE)):
             assert done.code == 0, done.err
 

@@ -73,12 +73,11 @@ Screens read single keys, no Enter.
 - **Esc:** goes back; on main, leaves.
 - **A screen's own keys:** its key line names them after the shared ones.
 - **Digits:** open that seat.
-- **Pointer:** clicks do what keys do. The pointer lights what a click acts on, never a
-  second highlight; a page whose body is the lit row's keeps one lit off its rows. A meter
-  opens its subscription.
+- **Pointer:** clicks do what keys do, and press main's options on a seat's own bar. The
+  pointer lights what a click acts on, never a second highlight; a page whose body is the lit
+  row's keeps one lit off its rows. A meter opens its subscription.
 
-An ignored key says nothing. Keys answer within 100 ms.
-From a pipe the menu reads a key, then Enter. Helpers:
+An ignored key says nothing. Keys answer within 100 ms. Helpers:
 `terminal.Keyboard`, `terminal.read_key`, `terminal.choose`, `terminal.field`,
 `terminal.under`.
 

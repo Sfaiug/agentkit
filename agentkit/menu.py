@@ -106,7 +106,8 @@ bottom, and a list of seats longer than the room between them is drawn a page at
 turn, past the options of a row the owner points at, from a pipe the one `j` and `k` turn to -- and a row keeps the number it has in the whole list on whichever page
 it is drawn, so what a number opens never depends on the page that is up.
 
-`Ctrl-b m` inside a seat comes back here, that seat's row lit (`orch.left_seat`).
+`Ctrl-b m` inside a seat comes back here, that seat's row lit (`orch.left_seat`), and a click on
+its bar's `models`, `stop` or `close` presses that here, the seat again after it.
 
 On the server the menu is this process.  On a client -- a machine where install.sh recorded the
 server's ssh alias in ~/.agentkit/state/server -- `ak` runs the same menu over `ssh -t <alias>
@@ -9342,6 +9343,7 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
         live.watch(last)                  # read once, now: the first draw has nothing else
         back = orch.MENU_ENV in os.environ    # back from a seat, or the screen that opens one
         left = None                       # the seat Ctrl-b m left, till a read has it or a key comes
+        wanted = ""                       # ... and the word clicked on its bar, till it is answered
         newborn = None                    # the seat `n` is typing the name of (`born`)
         framed = False                    # the last wait read no key: its frame is still up
         came = set()                      # the seats that arrived alone, while on the page
@@ -9351,7 +9353,12 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
             cfg = live.cfg
             if back:
                 if newborn is None and not dry_run:
-                    left = orch.left_seat()
+                    left, wanted = orch.left_seat()
+                if wanted == "models":    # its own page, then the seat again
+                    show_config(dry_run, keyboard, left)
+                    live.away()
+                    open_session(cfg, {"name": left}, dry_run, keyboard=keyboard)
+                    continue
                 live.back()               # drawn as the last read left it, read behind it
                 clock.forget()            # drawn anew: nothing it drew before fades or replays
                 back = False
@@ -9392,6 +9399,7 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
             found, groups = last          # after any notice: what changed under it is drawn as is
             if left in (info["name"] for info in (groups or [(), ()])[1]):
                 cursor, pointing, left = left, True, None    # its row, as if pointed at
+                option = "stop" if wanted in ("stop", "close") else None
             past = past_offered(found)
             actions = ("n", "c", "stop") + ("p",) * past
             drawn = {} if keyboard.take() else None
@@ -9444,6 +9452,8 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                 tidy = None
             if ahead is not None:
                 (key, shown), ahead = ahead, None
+            elif wanted and option == "stop" and left is None:     # clicked on its bar, its row lit
+                key, shown = "stop", drawn
             else:
                 key, shown = moving(clock, live.wake_fds(),
                                     timeout=0 if updates and newborn is None else TICK), drawn
@@ -9456,7 +9466,7 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                     news = True
                 look = not news
                 continue
-            look, left = True, None
+            look, left, inside, wanted = True, None, key == "stop" and wanted, ""
             if newborn is not None and isinstance(key, terminal.Key):
                 if key.name != "point":   # a key ends its row's coming up on its last frame
                     clock.settle()
@@ -9605,8 +9615,9 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                 continue
             pointing = key == "stop"      # another opens something: the menu back opens no line
             if key == "stop" and drawn is not None:
-                # the lit row's seat: a done one closes at once, any other is asked under its row
-                if shown["offers"]["word"] != "done":
+                # the lit row's seat: a done one closes at once, any other is asked under its row;
+                # which, its bar said where the word was clicked there
+                if (inside or shown["offers"]["word"]) not in ("close", "done"):
                     # its runs are counted off the draw, so the card is up at once whatever
                     # the disk; one counted within a frame is simply had, a later one drawn in,
                     # the header's rule gliding till then as every wait's does
@@ -9624,6 +9635,10 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                         return drawn["ask"]
                     ask = asking(clock, around, lambda: None if counted[0] else runs.is_alive)
                     if not ask(STOP_ASK.format(cursor), means, "Stop"):
+                        if inside:        # kept: the seat again
+                            back = True
+                            live.away()
+                            open_session(cfg, {"name": cursor}, dry_run, keyboard=keyboard)
                         continue          # kept: the menu as it was, its option lit
                 stop_behind(cursor, dry_run)
                 # on to the seat that takes its place, or the last one's neighbour

@@ -92,8 +92,8 @@ class TwoLines(Sandbox):
         # ak's own server and this seat's own options, never the server's or another's
         for args, socket in self.calls:
             self.assertEqual(socket, "agentkit-test")
-            # beside the read of the other seats it counts, and the click on their names
-            if args != statusbar.CLICK and args[0] != "list-sessions":
+            # beside the read of the other seats it counts, and the clicks on what it says
+            if args[0] not in ("bind-key", "list-sessions"):
                 self.assertEqual(args[:3], ("set-option", "-t", "=fix-api:"))
 
     def test_a1_a_theme_chosen_since_is_the_next_write_s(self):
@@ -183,7 +183,7 @@ class TwoLines(Sandbox):
         # a space between the reason and the key; each option drawn as it is, never expanded
         self.assertIn(f"…:{statusbar.WHYS[-1]}}}", bottom)
         self.assertIn("} #[align=right]", bottom)
-        self.assertTrue(bottom.endswith(f"}}#{{{statusbar.KEY}}}"))     # whatever is before it
+        self.assertIn(f"}}#[range=user|menu]#{{{statusbar.KEY}}}", bottom)    # whatever is before it
         self.assertNotIn("E:", top + bottom)
         self.assertNotIn("E;", top + bottom)
 
