@@ -3671,8 +3671,8 @@ grep -q 'n new   c config   esc leave' "$WORK/back-menu.txt" || BACK=1
 [ -z "$(ovtmux list-clients 2>/dev/null)" ] || BACK=1
 # two seats holding a sleep, with nothing asked or owed: at rest
 IDLE_GLYPH=$(LC_ALL=C.UTF-8 PYTHONPATH="$REPO" python3 -c 'from agentkit import terminal; print(terminal.glyph("idle"))')
-grep -qE "1  $OV1  $FABLE xhigh +$IDLE_GLYPH idle" "$WORK/back-menu.txt" || BACK=1
-grep -qE "2  $OV2  $ASTRA xhigh +$IDLE_GLYPH idle" "$WORK/back-menu.txt" || BACK=1
+grep -qE "1 +$OV1 +$FABLE xhigh +$IDLE_GLYPH idle" "$WORK/back-menu.txt" || BACK=1
+grep -qE "2 +$OV2 +$ASTRA xhigh +$IDLE_GLYPH idle" "$WORK/back-menu.txt" || BACK=1
 # 2 opens that seat in this terminal; its bar is the last thing drawn, so this waits for that
 ovhost send-keys -t ovhost 2 Enter
 OVWHERE=0
@@ -3924,7 +3924,7 @@ tm kill-session -t =resume-seat 2>/dev/null
 printf '\n' | akn --dry-run >"$WORK/name-ghost.log" 2>&1 || NAME=1
 RESUME_GLYPH=$(PYTHONPATH="$REPO" python3 -c 'from agentkit import terminal; print(terminal.glyph("idle"))')
 OPUS=$("${NENV[@]}" PYTHONPATH="$REPO" python3 -c 'import sys; from agentkit import config; print(config.model_at(config.load(), None, sys.argv[1], "orchestrator"))' opus)
-grep -qE "^ +[0-9]+  resume-seat +$OPUS +$RESUME_GLYPH idle" "$WORK/name-ghost.log" || NAME=1
+grep -qE "^ +[0-9]+ +resume-seat +$OPUS +$RESUME_GLYPH idle" "$WORK/name-ghost.log" || NAME=1
 akn orch resume-seat >"$WORK/name-reopen.log" 2>&1 || NAME=1
 grep -q "^orch: resuming resume-seat on opus in $NSEAT (conversation $CONV)\$" \
   "$WORK/name-reopen.log" || NAME=1
@@ -4068,7 +4068,7 @@ printf '\n' | HOME="$UH2" ak --dry-run >"$WORK/update-notice2.log" 2>&1 || UPD=1
 [ "$(grep -c '^ update: ' "$WORK/update-notice2.log")" -eq 0 ] || UPD=1
 [ -e "$UH2/.agentkit/state/update-result" ] && UPD=1
 # and the jobs server it ran on is not the menu's: no `update` row was ever drawn
-grep -qE '^ +[0-9]+  update ' "$WORK/update-notice.log" && UPD=1
+grep -qE '^ +[0-9]+ +update ' "$WORK/update-notice.log" && UPD=1
 [ "$UPD" = 0 ] && ok "20g the detached update: it runs on the jobs server, the starter comes back at once, and its one-line result shows once as a notice" \
              || { no "20g the detached update"; sed 's/^/      /' "$WORK/update-u.log" | tail -6
                   cat "$UH2/.agentkit/state/update-result" 2>/dev/null | sed 's/^/      /'; }
