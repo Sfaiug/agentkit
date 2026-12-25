@@ -4109,7 +4109,7 @@ jq -e '.session == "smoke-shape" and .kind == "needs" and .text == "Which branch
   "$NSH/.agentkit/state/notify-smoke-shape.json" >/dev/null 2>&1 || SHAPE=1
 # the first frame is the records as they stand: the line that leaves goes in once the seat's
 # look has landed and drawn its row again, who builds on the line under it, never its question
-ROW="^ *$NUM  smoke-shape +$(HOME="$NSH" PYTHONPATH="$REPO" python3 -c 'import sys; from agentkit import config; print(config.model_at(config.load(), None, sys.argv[1], "orchestrator"))' astra) +! needs you"
+ROW="^ *$NUM +smoke-shape +$(HOME="$NSH" PYTHONPATH="$REPO" python3 -c 'import sys; from agentkit import config; print(config.model_at(config.load(), None, sys.argv[1], "orchestrator"))' astra) +! needs you"
 rm -f -- "$WORK/menu-shape.log"
 { for _ in $(seq 300); do grep -qE "$ROW" "$WORK/menu-shape.log" 2>/dev/null && break
     sleep 0.1; done
