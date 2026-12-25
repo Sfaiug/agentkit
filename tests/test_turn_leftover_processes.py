@@ -8,7 +8,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from unittest.mock import patch
 
@@ -17,7 +16,7 @@ sys.path.insert(0, str(REPO))
 from agentkit import config, run, turns, worker
 
 
-ADAPTER = r'''import json, os, subprocess, sys, time
+ADAPTER = r'''import json, os, subprocess, sys
 from pathlib import Path
 if sys.argv[1] == "auth":
     print("fixture token")
@@ -31,15 +30,8 @@ with calls.open("a") as fh:
                          "prompt": Path(sys.argv[5]).read_text(),
                          "session": sys.argv[7:]}) + "\n")
 if n == 0 or os.environ.get("TURN_LEAK_EVERY") == "1":
-    pid = int(subprocess.check_output(
-        ["bash", "-c", "nohup sleep 300 </dev/null >/dev/null 2>&1 & echo $!"], text=True))
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        if Path(f"/proc/{pid}/cmdline").read_bytes() == b"sleep\x00300\x00":
-            break
-        time.sleep(.01)
-    else:
-        raise RuntimeError("fixture sleeper never started")
+    subprocess.Popen(["sleep", "300"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
 (out / "final.md").write_text("## Summary\nFinished." if n else "## Summary\nStarted.")
 (out / "session_id").write_text("fixture-session")
 (out / "stderr.log").write_text("")
@@ -107,12 +99,14 @@ class TurnLeftoverProcesses(unittest.TestCase):
             except ProcessLookupError:
                 pass
         for proc in self.children:
-            proc.wait(timeout=5)
+            proc.wait()
 
     def launch(self, role="executor"):
         out = self.root / "run" / "round-1" / role
+        # Default silence limit: a 30s wall-clock cap trips under heavy landing load,
+        # triggering box teardown (`proc.kill` -> `fixture_kill`) and a retry.
         return turns.call_retrying(self.cfg, "w", "task body", self.root, out,
-                                 role, None, self.logs.append, limit=30)
+                                 role, None, self.logs.append)
 
     def calls(self):
         return [json.loads(line) for line in (self.root / "calls.jsonl").read_text().splitlines()]
@@ -122,13 +116,9 @@ class TurnLeftoverProcesses(unittest.TestCase):
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL)
         self.children.append(proc)
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            if f"{worker.RUN_MARKER}={marker}".encode() in \
-                    Path(f"/proc/{proc.pid}/environ").read_bytes().split(b"\0"):
-                return proc
-            time.sleep(.01)
-        self.fail("fixture sleeper never started")
+        self.assertIn(f"{worker.RUN_MARKER}={marker}".encode(),
+                      Path(f"/proc/{proc.pid}/environ").read_bytes().split(b"\0"))
+        return proc
 
     def test_non_claude_nohup_is_stopped_without_another_call(self):
         code, text, session, dead = self.launch()
