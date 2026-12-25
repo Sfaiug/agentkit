@@ -191,18 +191,20 @@ class SelectionEvidence(LiveRuns):
             self.assertEqual(round_tests.chosen(self.loop()), (LINE, ["whole_edit.py"]))
         self.assertEqual(list(self.round_dir.iterdir()), [])
         inf_times = json.dumps({"whole_edit.py": float("inf")}, allow_nan=True)
-        for overrides in (patch.object(round_tests, "_now", return_value=float("nan")),
-                          patch.object(suite_times, "snapshot", return_value=("repoid123456", inf_times))):
-            with overrides, patch.object(land, "red_tests", return_value=()):
-                self.assertEqual(round_tests.chosen(self.loop()), (LINE, ["whole_edit.py"]))
-            self.assertEqual(list(self.round_dir.iterdir()), [])
-        with (patch.object(round_tests.gitcall, "declared_suite", return_value=SHARDED),
-              patch.object(suite_times, "snapshot", return_value=("repoid123456", inf_times)),
-              patch.object(history, "test_audit", return_value=({}, 5.0, 1)),
+        with (patch.object(round_tests, "_now", return_value=float("nan")),
               patch.object(land, "red_tests", return_value=())):
-            self.assertEqual(round_tests.chosen(self.loop()), (SHARDED, ["whole_edit.py"]))
-        self.assertEqual(strict_json(self.round_dir / f"selection-{self.head()}.json")["tests"],
-                         [{"name": "whole_edit.py", "reason": "edited", "estimated_seconds": None}])
+            self.assertEqual(round_tests.chosen(self.loop()), (LINE, ["whole_edit.py"]))
+        self.assertEqual(list(self.round_dir.iterdir()), [])
+        receipt = self.round_dir / f"selection-{self.head()}.json"
+        for line in (LINE, SHARDED):
+            with (patch.object(round_tests.gitcall, "declared_suite", return_value=line),
+                  patch.object(suite_times, "snapshot", return_value=("repoid123456", inf_times)),
+                  patch.object(history, "test_audit", return_value=({}, 5.0, 1)),
+                  patch.object(land, "red_tests", return_value=())):
+                self.assertEqual(round_tests.chosen(self.loop()), (line, ["whole_edit.py"]))
+            self.assertEqual(strict_json(receipt)["tests"], [
+                {"name": "whole_edit.py", "reason": "edited", "estimated_seconds": None}])
+            receipt.unlink()
         self.assertFalse((config.STATE / "history.db").exists())
 
     def _commit(self, files, msg):
