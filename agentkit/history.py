@@ -429,8 +429,11 @@ def _connect(*, readonly=False):
     if sqlite3.sqlite_version_info >= (3, 35):
         for name in set(DROPPED) & {row[1] for row in connection.execute("PRAGMA table_info(runs)")}:
             connection.execute(f"ALTER TABLE runs DROP COLUMN {name}")
-    if connection.execute("PRAGMA user_version").fetchone()[0] < 2:
+    version = connection.execute("PRAGMA user_version").fetchone()[0]
+    if version < 2:
         _apply_token_recounts(connection, _recount_tokens(connection))
+    if version < 3:
+        _drop_forked_codex_totals(connection)
     return connection
 
 
@@ -492,6 +495,23 @@ def _apply_token_recounts(connection, repairs):
     for role, amount, run_id in repairs:
         connection.execute(f"UPDATE runs SET {role}_tokens=? WHERE run_id=?", (amount, run_id))
     connection.execute("PRAGMA user_version=2")
+    connection.commit()
+
+
+# Codex 0.178 forked rollouts started on their parent's running total (`codex.seat_token_usage`),
+# filing billions of tokens on one step.  No single request reaches 2,000,000 tokens (the largest
+# context window is 1,000,000), so older Codex `seat_usage` rows above that go once.
+MAX_CODEX_STEP_TOKENS = 2_000_000
+
+
+def _drop_forked_codex_totals(connection):
+    if connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='seat_usage'").fetchone():
+        connection.execute(
+            "DELETE FROM seat_usage WHERE event GLOB 'codex:*' "
+            "AND typeof(tokens) IN ('integer', 'real') AND tokens > ?",
+            (MAX_CODEX_STEP_TOKENS,))
+    connection.execute("PRAGMA user_version=3")
     connection.commit()
 
 
