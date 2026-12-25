@@ -46,6 +46,14 @@ class ScrolledViewReadsNothing(unittest.TestCase):
         self.assertEqual((found["state"], found["authority"], found["hooked"]),
                          ("asking", "hook", "asking"))
 
+    def test_the_pill_naming_a_small_end_is_the_pill(self):
+        # 2.1.358 writes `Waiting for your answer (ctrl+end) ↓`; the pane is 2.1.326's
+        shown = pane("claude-question-waiting-scrolled-pane.txt").replace("ctrl+End", "ctrl+end")
+        self.assertIn("(ctrl+end) ↓", shown)
+        found = watch.classify("claude", shown, ASKING, None, {}, 1100.0)
+        self.assertEqual((found["state"], found["authority"], found["hooked"]),
+                         ("asking", "hook", "asking"))
+
     def test_scrolled_back_it_is_the_dialog_again(self):
         found = classify("claude-question-scrolled-back-pane.txt")
         self.assertEqual((found["state"], found["rule"]), ("asking", "Notification/permission_prompt"))

@@ -248,8 +248,8 @@ tray = '[●◯] \S.*'
 # Scrolled up from its live bottom -- a wheel notch, PgUp -- it draws this pill on the row right
 # above its bottom rule, and the rows over it are the transcript, a dialog's controls cut off:
 # such a screen reads nothing (2.1.292).  The pill has three labels (2.1.326): this one, `N new
-# messages`, and over a question `Waiting for your answer`.
-away = '(?:Jump to bottom|Waiting for your answer|\d+ new messages?) \(ctrl\+End\) ↓'
+# messages`, and over a question `Waiting for your answer`.  2.1.358 writes `end` small.
+away = '(?:Jump to bottom|Waiting for your answer|\d+ new messages?) \(ctrl\+[Ee]nd\) ↓'
 
 # Claude Code 2.1.341 offers these in order on a cross-account resume.
 [login_move]
