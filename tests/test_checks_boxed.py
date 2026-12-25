@@ -20,7 +20,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home, in_account_home
-from agentkit import box, config, gate, gitcall, hand_in, prompts, record, worker
+from agentkit import box, config, gate, gitcall, hand_in, host, prompts, record, worker
 
 
 class ChecksBoxed(unittest.TestCase):
@@ -97,6 +97,24 @@ class ChecksBoxed(unittest.TestCase):
         self.assertIn("key:\n", text + "\n")
         self.assertNotIn("fixture-key", text)
         self.assertEqual(key.read_text(), "fixture-key")
+
+    def test_temporary_files_are_in_memory_until_the_kernel_kills_a_check_for_it(self):
+        config.STATE.mkdir()
+        (config.STATE / "checks-on-disk-acme").touch()      # another repository's
+        show = "import os; print('on', *(os.stat(place).st_dev for place in ('/tmp', '/var/tmp')))"
+
+        def on_disk(killed=0):
+            with patch.object(host, "_oom_kill_count", side_effect=[3, 3 + killed]):
+                ok, text = self.check(self.command(show))
+            self.assertTrue(ok, text)
+            devices = next(line for line in text.splitlines() if line.startswith("on ")).split()[1:]
+            return {int(device) == self.root.stat().st_dev for device in devices}
+
+        self.assertEqual(on_disk(killed=1), {False})
+        self.assertEqual(on_disk(), {True})
+        note = box.spilled(self.root)
+        os.utime(note, (note.stat().st_mtime - 86400,) * 2)
+        self.assertEqual(on_disk(), {False})
 
     def alive(self):
         with (self.root / "alive.lock").open("a") as lock:

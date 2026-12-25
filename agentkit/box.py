@@ -344,11 +344,18 @@ def _copy_run(source, destination, hidden):
                                 copied.write(content)
 
 
-def _own(scratch, clean, cwd, writable, hidden):
+def spilled(cwd):
+    """The note that the kernel killed a check of this repository for memory, which its temporary
+    files may have filled: for a day its checks keep them on disk."""
+    from . import config, gitcall
+    return config.STATE / f"checks-on-disk-{gitcall.repository_id(cwd)}"
+
+
+def _own(scratch, clean, cwd, writable, hidden, check=False):
     """A copy of /run without services, and empty temporary and runtime directories: each in
-    scratch, but /dev/shm (None) in memory, as every program that writes there takes it to be.
-    On disk, test databases kept there made one host write 9 TB a day and four test files take
-    204 seconds, not 114 (25 Dec 2026). What it holds counts against the run's memory cap."""
+    scratch, but /dev/shm and a check's temporary ones (None) in memory, counted against the
+    run's cap. On disk, tests' short-lived files made one host write 9 TB a day and four files of
+    database tests take 204 seconds, not 114 (25 Dec 2026)."""
     from . import config
     own = {path.resolve() for path in TRANSIENT}
     for path in config.manifest_paths(("$XDG_RUNTIME_DIR",), clean, cwd):
@@ -361,7 +368,10 @@ def _own(scratch, clean, cwd, writable, hidden):
                 own.add(real)
     # Bubblewrap's /dev has a shm directory even where the host's links into /run.
     own.add(Path("/dev/shm"))
-    binds = {path: None if path == Path("/dev/shm") else Path(scratch, str(i))
+    memory, note = {Path("/dev/shm")}, check and spilled(cwd)
+    if check and not (note.exists() and time.time() - note.stat().st_mtime < 86400):
+        memory.update((Path("/tmp").resolve(), Path("/var/tmp").resolve()))
+    binds = {path: None if path in memory else Path(scratch, str(i))
              for i, path in enumerate(sorted(own))}
     for source in filter(None, binds.values()):
         source.mkdir(parents=True, exist_ok=True)
@@ -657,7 +667,7 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
         read, write = os.pipe()
         try:
             # Short aliases allow Unix sockets even when out has a long run id.
-            own = _own(scratch, clean, cwd, writable, targets)
+            own = _own(scratch, clean, cwd, writable, targets, home_overlay)
             mounts, overlaid, placed = _bind(own, writable, homes, tree)
             if worktree_view:
                 mounts += _shown(view, {*placed, *homes}, writable, targets, scratch)

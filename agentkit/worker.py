@@ -740,8 +740,10 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
         with box.command(cmd, env, out_dir, cwd=cwd, home_overlay=True, thrown=first is not None,
                          drain=True, offline=offline, frozen_times=frozen_times,
                          worktree_view=worktree_view) as (cmd, env, spawn):
-            began = time.monotonic()
+            began, kills = time.monotonic(), host._oom_kill_count(host.process_cgroup())
             code, text, killed = limited(cmd, limit, env=env, cwd=cwd, **spawn, **kwargs)
+            if host._oom_kill_count(host.process_cgroup()) > kills:
+                box.spilled(cwd).touch()
             if cpu is not None and (spent := box.cpu_seconds(out_dir)) is not None:
                 cpu.append((spent, time.monotonic() - began))
             if used is not None:
