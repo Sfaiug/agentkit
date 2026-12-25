@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.aklooks import ink, looks, plain
+from fixtures.akseat import Seat
 from fixtures.measured import measured_menu
 
 TESTS = Path(__file__).resolve().parent
@@ -154,6 +155,22 @@ class AHoveredMeterNamesItsAccount(unittest.TestCase):
         self.term.keys("c")
         self.term.wait(lambda screen: "› Fable 5.1" in screen and "esc back" in screen)
         self.assert_names_its_account()
+
+    def test_an_arrow_goes_to_the_meter_it_points_at(self):
+        """The owner, 25 Dec 2026, of ↓ on the top left one: "it actually gets me to the one usage
+        meter on the right, so it's not correct"."""
+        self.open()
+        Seat(self.home, "acme", model="fable")
+        self.term.wait("1  acme")
+        for opens in (("Up",), ("c", "Up"), ("a", "Up", "Up")):    # the ak screen, `c`, its Apply
+            self.term.keys(*opens)
+            for label, key in zip("IV I II V VI III II I IV".split(),
+                                  "Up Right Down Right Up Left Left Down Enter".split()):
+                self.term.wait(lambda screen: under_grid(screen).startswith(f"  Claude {label}  "))
+                self.term.keys(key)
+            self.term.wait("› Claude IV ")
+            self.term.keys("Escape")
+            self.term.wait(lambda screen: under_grid(screen).startswith("  Claude IV  "))
 
     def test_a_login_that_ends_soon_names_its_email_once_and_only_its_meter_is_amber(self):
         self.open(ends=2 * DAY)

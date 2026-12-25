@@ -328,7 +328,7 @@ class Screens(Sandbox):
     def test_leaving_a_meter_clears_its_detail_and_keeps_the_keyboards_position(self):
         first = self.matrix()[0]
         line = heads_line(texts(first)) - 1     # a meter's detail, over the page
-        screens = self.matrix(move(*at(first, "Claude")), move(1, 1), RIGHT, ESC)
+        screens = self.matrix(move(*at(first, "Claude")), move(1, 1), b"\x1b[D", ESC)    # ←: none there
         details = [texts(grid)[line].strip() for grid in screens]
         self.assertIn("Claude", details[1])
         self.assertEqual(details[2], "")
