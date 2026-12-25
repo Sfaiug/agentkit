@@ -139,7 +139,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import channels, command_help, config, gitcall, handback, history, ledger, matrix, motion, notifications_page, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
-from . import apply_panel, carried, current_roles, effort_row, live_sync, logins, look, machines, money, open_runs, parsed
+from . import apply_panel, carried, current_roles, effort_row, kept_count, live_sync, logins, look, machines, money, open_runs, parsed
 from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, size_table, standby, takers, warm
 from .harness import load as harness_plugin
 
@@ -181,9 +181,6 @@ SLOW_HALF = 300
 SLOWEST = "AK_MENU_SLOWEST"
 CLOCK = time.monotonic   # a read is owed in the time its thread takes: not `time`'s, which a
                          # test stills to draw frame by frame
-# An open `your runs` counts again as runs move, on a busy host always.  Each count rests this many
-# times its processor time: 5% at the most, however long the history (26 Dec 2026: 0.7 processors).
-COUNT_RESTS = 19
 # What the `—` says, from the error the last probe left; the first match wins.  No pattern here
 # guesses at a login: `token`, `401` and `login` turn up in lines a logged-in seat produces too,
 # and the one party that can say is the harness's `auth` verb, which the probe asks and records.
@@ -4364,36 +4361,16 @@ def your_runs_screen(cfg):
     marks.  Enter, and a click off a row's mark, do nothing;
     Esc goes back.
     The warm server's word (_HubWake) draws it again over config.toml and its marks as they
-    then read, the marks pressed kept and the highlight on its model; a run moved, history written
-    or config.toml read again counts the history again off the drawing thread, drawn as it lands,
-    what the runs did once the last count has rested (COUNT_RESTS).
+    then read, the marks pressed kept and the highlight on its model, reading any new kept count.
     Its config is held as `c` holds its own (holding), and what was held before is held again
     after."""
     global _held
     outer, _held = _held, (cfg, NOT_READ)
-    recount_r = recount_w = None
     try:
-        try:    # the pipe a recount wakes the page by, selectable as _HubWake.connect makes its own
-            recount_r, recount_w = os.pipe()
-            os.set_blocking(recount_r, False)
-            os.set_blocking(recount_w, False)
-            select.select([recount_r], [], [], 0)
-        except (OSError, ValueError):     # none, or past FD_SETSIZE: no recount then
-            _closed(recount_r, recount_w)
-            recount_r = recount_w = None
         with _HubWake() as hub:
-            _your_runs(holding(cfg), hub, recount_r, recount_w)
+            _your_runs(holding(cfg), hub)
     finally:
-        _closed(recount_r, recount_w)
         _held = outer
-
-
-def _closed(*ends):
-    """Each descriptor of `ends` but None given back, one failing to close keeping none open."""
-    for end in ends:
-        if end is not None:
-            with suppress(OSError):
-                os.close(end)
 
 
 def team_over(cfg, selected):
@@ -4406,24 +4383,8 @@ def team_over(cfg, selected):
                  for role, team in now.items()}
 
 
-def runs_mark():
-    """The stats saying the history `your runs` counts changed: a run moving, history.db and its
-    write-ahead log, which takes a finished run (history.finish_run) before any checkpoint."""
-    def mark(path):
-        try:
-            info = os.stat(path)
-        except OSError:
-            return None
-        return info.st_ino, info.st_mtime_ns, info.st_size
-    db = history.path()
-    with suppress(RuntimeError):      # a deep link cycle on 3.11 (history._connect): none to stat
-        db = os.path.realpath(db)     # SQLite keeps the log beside the file a link leads to
-    return tuple(map(mark, (config.runs_moved_path(), db, f"{db}-wal")))
-
-
-def _your_runs(cfg, hub, recount_r, recount_w):
-    """your_runs_screen's page over `cfg`, read until Esc, woken by `hub` and by a recount
-    writing to `recount_w` what `recount_r` reads (None: no recount)."""
+def _your_runs(cfg, hub):
+    """your_runs_screen's page over `cfg`, read until Esc, woken by `hub`."""
     from . import own     # here, not at the top: own imports menu
     title = "config · your runs"
     clock = motion.Clock(page=True)
@@ -4434,17 +4395,14 @@ def _your_runs(cfg, hub, recount_r, recount_w):
     now, opened = team_over(cfg, cfg["defaults"])
     marked = opened
     pressed = {}     # each mark pressed here, (role, model at its effort): whether it is on
-    # What a recount's thread hands the page, and the files and config the last count began on:
-    # a config is told by identity, as two reads can be equal and price apart (ExactFloat).
-    lock, recount = threading.Lock(), {"running": False, "rests": 0, "result": None,
-                                       "started_stamp": runs_mark(), "started_cfg": cfg}
-    # Esc can hand cfg back to c before the reader even starts.
-    snapshot = copy.deepcopy(cfg)
-    try:
-        _, _, paid, own_teams, worked = waited(
-            lambda: matrix.counted(snapshot, with_own=True), title, doing=RUNS_DID, handoff=True)
-    except Back:
-        return
+    got, stamp = kept_count.read()
+    if got is None:
+        snapshot = copy.deepcopy(cfg)   # Esc can hand cfg back to c before the reader even starts
+        try:
+            got, stamp = waited(lambda: kept_count.build(snapshot), title, doing=RUNS_DID, handoff=True)
+        except Back:
+            return
+    (plans, own_teams, worked), paid = got, money.month(cfg, got[0])
 
     def page(mine, at):
         """`mine`'s lines with row `at` highlighted, and where each row is."""
@@ -4469,48 +4427,6 @@ def _your_runs(cfg, hub, recount_r, recount_w):
         rows = list(dict.fromkeys(row for row, _ in page(tables, None)[1].values())) or [None]
         return tables, rows, next((row for row in rows
                                    if row and model(tables, row) == focused), rows[0])
-
-    def count(counting, end):
-        """The history counted over a copy of `counting`, which c may change once Esc leaves,
-        handed to the page before `end` wakes it."""
-        got, began = None, time.thread_time()
-        try:
-            got = matrix.counted(copy.deepcopy(counting), with_own=True)[2:]
-        except Exception:     # one that breaks leaves the last count drawn until a change
-            pass
-        finally:
-            with lock:
-                recount.update(running=False,
-                               rests=CLOCK() + COUNT_RESTS * (time.thread_time() - began))
-                if got is not None:
-                    recount["result"] = got
-            with suppress(OSError):
-                os.write(end, b".")
-            _closed(end)
-
-    def owed():
-        """Seconds until the history is counted again: 0 over a config.toml read since the last
-        count began, what is left of its rest where runs moved since, else None, as during one."""
-        with lock:
-            if recount_w is None or recount["running"]:
-                return None
-            if cfg is not recount["started_cfg"]:
-                return 0
-            return (None if runs_mark() == recount["started_stamp"]
-                    else max(0, recount["rests"] - CLOCK()))
-
-    def count_again():
-        """The history counted again over `cfg` off the drawing thread."""
-        with lock:
-            recount.update(running=True, started_stamp=runs_mark(), started_cfg=cfg)
-        end = None
-        try:
-            end = os.dup(recount_w)
-            threading.Thread(target=count, args=(cfg, end), daemon=True).start()
-        except (OSError, RuntimeError):     # begun again at the next wake
-            _closed(end)
-            with lock:
-                recount.update(running=False, started_stamp=None)
 
     mine, rows, here = laid(None)
     # One page: no row opens a page of its own, as marking a model in another role shows every
@@ -4557,11 +4473,8 @@ def _your_runs(cfg, hub, recount_r, recount_w):
         placed = page_places(places, top, fits)
         spots = terminal.frame(title, lines[top:top + fits], keys(marks(here, past, placed)),
                                places=placed, drawn=lambda: clock.drawn((), None))
-        wake = (hub.fd, recount_r)
-        if (left := owed()) == 0:
-            left = count_again()
-        key = (terminal.read_key(left, wake) if clock.wait() is None
-               else moving(clock, wake, timeout=TICK))
+        key = (terminal.read_key(None, hub.fd) if clock.wait() is None
+               else moving(clock, hub.fd, timeout=TICK))
         if key is None:
             fresh = hub.drain()
             if fresh:     # config.toml as it now reads
@@ -4572,14 +4485,11 @@ def _your_runs(cfg, hub, recount_r, recount_w):
                     # Selecting an orchestrator also clears its other opening marks.
                     if role == "orchestrator" or bool(marked[role].get(tuple(one))) != on:
                         marked = own.flip(marked, role, own.model_row(one))
-            if recount_r is not None:
-                with suppress(OSError):
-                    os.read(recount_r, 4096)
-            with lock:
-                got, recount["result"] = recount["result"], None
-            if got is not None:
-                paid, own_teams, worked = got
-            if fresh or got is not None:
+            updated, stamp = kept_count.read(since=stamp)
+            if updated is not None:
+                plans, own_teams, worked = updated
+            if fresh or updated is not None:
+                paid = money.month(cfg, plans)
                 mine, rows, here = laid(here)
             continue
         act, step = key.char if key.name == "char" else key.name, 0

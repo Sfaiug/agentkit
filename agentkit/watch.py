@@ -11984,8 +11984,8 @@ def local_passes(state, dry_run, log):
     Each pass re-derives placement or state from what it finds: a finding remembered from one
     tick to the next loses its race.
     """
-    from . import (alive, cores, gc, history, job as jobs, logins, machine_setup, machines,
-                   night_review, nightly, retire, run, verification_service, waiter)
+    from . import (alive, cores, gc, history, job as jobs, kept_count, logins, machine_setup,
+                   machines, night_review, nightly, retire, run, verification_service, waiter)
     providers, fetched = {}, set()
 
     def fetch_rules():
@@ -12100,6 +12100,7 @@ def local_passes(state, dry_run, log):
         ("git housekeeping", lambda: gc.git_housekeeping(log), False),
         # Expensive collection runs detached; malformed retention metadata cannot stop a tick.
         ("collection", lambda: gc.schedule_gc(log), False),
+        ("kept count", lambda: kept_count.schedule(log), False),
         ("exit clocks", orch.stamp, False),
         ("seat sweep", lambda: orch.sweep(log), False),
         ("ended logins", lambda: gc.stop_ended_logins(log), False),

@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import browser, config, gc, job as jobs, notify, orch, run, staffing, update  # noqa: E402
+from agentkit import browser, config, gc, job as jobs, kept_count, notify, orch, run, staffing, update  # noqa: E402
 from agentkit import logins, seat_tokens, usage, watch  # noqa: E402
 from fixtures.tick import only_passes  # noqa: E402
 
@@ -53,6 +53,7 @@ PASSES = (
     (watch, "revive_seats", "seat revival", False),
     (gc, "git_housekeeping", "git housekeeping", False),
     (gc, "schedule_gc", "collection", False),
+    (kept_count, "schedule", "kept count", False),
     (orch, "stamp", "exit clocks", False),
     (orch, "sweep", "seat sweep", False),
     (browser, "tidy", "browser tidy", False),

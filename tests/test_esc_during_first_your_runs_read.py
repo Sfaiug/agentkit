@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
-from agentkit import config, matrix, menu, terminal, update, warm
+from agentkit import config, kept_count, matrix, menu, terminal, update, warm
 from agentkit.terminal import Key
 
 
@@ -93,6 +93,7 @@ class FirstYourRunsRead(Sandbox):
         self.leave(click=True, fail=True)
 
     def queued(self, action):
+        kept_count.path().unlink(missing_ok=True)
         write, read = os.openpty()
         self.addCleanup(os.close, write)
         tty.setraw(read)
