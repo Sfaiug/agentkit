@@ -183,7 +183,16 @@ class AMachineHasTheNameItsOwnerGivesIt(Sandbox):
             term = Terminal(home, size=(140, 40), env={"NO_COLOR": "1", "AK_NOW": "1789000180 50180 acme-boot-1"})
             step = lambda wait, *keys: (got := term.wait(wait), keys and term.keys(*keys))[0]
             step("esc leave", "c")
-            step(lambda s: "agentkit · config " in s and "Machines" in s, *(["Down"] * 5), "Enter")
+            cfg_screen = term.wait(lambda s: "agentkit · config " in s and "Machines" in s and "esc back" in s)
+            for _ in range(12):
+                if "› Machines" in cfg_screen:
+                    break
+                cur = next(line for line in cfg_screen.splitlines() if "›" in line)
+                term.keys("Down")
+                cfg_screen = term.wait(lambda s, prev=cur: any("›" in line and line != prev
+                                                               for line in s.splitlines()))
+            self.assertIn("› Machines", cfg_screen)
+            term.keys("Enter")
             screen = step(lambda s: "config · machines" in s and "+ add a machine" in s, "Down", "Enter")
             self.assertTrue(all(n in screen for n in ("Home Studio", "Mac mini", "Backup Box")) and BOX not in screen)
             step(lambda s: "config · machines · Mac mini" in s and "builds and reviews" in s, "Space")
