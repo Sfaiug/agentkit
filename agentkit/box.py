@@ -213,7 +213,7 @@ def _devices():
     """The host's device nodes a box binds: those whose mode gives the account read or write
     access. None is opened to find out, and no link or directory is copied."""
     for device in sorted(Path("/dev").rglob("*")):
-        # The box gets disk-backed shm; do not bind the host's transient files.
+        # The box gets a shm of its own; do not bind the host's transient files.
         if device.is_relative_to("/dev/shm"):
             continue
         # ptmx needs its devpts mount; binding one inode breaks terminal allocation.
@@ -345,7 +345,10 @@ def _copy_run(source, destination, hidden):
 
 
 def _own(scratch, clean, cwd, writable, hidden):
-    """A copy of /run without services, and empty temporary and runtime directories."""
+    """A copy of /run without services, and empty temporary and runtime directories: each in
+    scratch, but /dev/shm (None) in memory, as every program that writes there takes it to be.
+    On disk, test databases kept there made one host write 9 TB a day and four test files take
+    204 seconds, not 114 (25 Dec 2026). What it holds counts against the run's memory cap."""
     from . import config
     own = {path.resolve() for path in TRANSIENT}
     for path in config.manifest_paths(("$XDG_RUNTIME_DIR",), clean, cwd):
@@ -358,8 +361,9 @@ def _own(scratch, clean, cwd, writable, hidden):
                 own.add(real)
     # Bubblewrap's /dev has a shm directory even where the host's links into /run.
     own.add(Path("/dev/shm"))
-    binds = {path: Path(scratch, str(i)) for i, path in enumerate(sorted(own))}
-    for source in binds.values():
+    binds = {path: None if path == Path("/dev/shm") else Path(scratch, str(i))
+             for i, path in enumerate(sorted(own))}
+    for source in filter(None, binds.values()):
         source.mkdir(parents=True, exist_ok=True)
     run = Path("/run").resolve()
     _copy_run(run, binds[run], hidden)
@@ -405,7 +409,10 @@ def _bind(own, writable, homes=(), thrown=()):
         parent = next((parent for parent in path.parents if parent in binds), None)
         if path in overlays:
             args.extend(["--overlay-src", str(path), "--tmp-overlay", str(path)])
+        elif binds[path] is None:
+            args.extend(["--tmpfs", str(path)])
         elif (parent is None or parent in overlays or (parent in readonly and path in writable)
+              or binds[parent] is None
               or binds[parent] / path.relative_to(parent) != binds[path]):
             args.extend(["--ro-bind" if path in readonly - writable else "--bind",
                          str(binds[path]), str(path)])
