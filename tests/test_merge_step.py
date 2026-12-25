@@ -339,6 +339,7 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         # resume must still take the FAIL to a fixer round, never put that PASS back
         _, owner, wt = make_repos(self.root)
         lp, run_dir, _ = make_loop(self.root, wt, rounds=3, spent=3)
+        lp.state["policy"] = {**config.policy(), "extra_rounds": 0}     # the one finding buys none
         lp.once = ["bash tests/smoke.sh"]
         turns = []
 
