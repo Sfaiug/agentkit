@@ -360,7 +360,7 @@ class SeatMove(Sandbox):
                                             + "\n" + json.dumps({"kind": "done"}) + "\n")
         with patch.object(done_check, "checker", return_value="opus"), \
                 patch.object(worker, "turn", side_effect=turn):
-            self.assertEqual(done_check.main([SEAT]), 0)
+            self.assertEqual(done_check.check(SEAT, self.record())[0], 0)
         self.assertEqual(read, ["Email a receipt"])
 
     def test_a_conversation_its_harness_cannot_resume_opens_fresh_with_the_handover(self):

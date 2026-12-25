@@ -2113,6 +2113,7 @@ SEAT_FILES = {
     # written by nothing since deliveries stopped waiting for verifications: named so a stop and the daily
     # collector still take those a host holds from before, as they take every other file of a gone seat
     "verified": "txt",
+    "check": "txt",      # the done check going on, which holds it locked, or its gaps nobody was given (`done_check.ask`)
     "checked": "txt",    # what its last done check finding no gap read (`done_check.keep`)
     "owed": "json",      # whether its finished plan owed that check when last asked, beside what that read (`done_check.owed`)
     "pictures": "jsonl", # each picture of a screen it kept for its done check (`done_check.look`)
