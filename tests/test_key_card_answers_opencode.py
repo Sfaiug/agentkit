@@ -62,7 +62,8 @@ def card(n, questions, answers=None):
 
 def seat(home):
     """An OpenCode seat whose session asked the three cards, beside the receipt naming it."""
-    Seat(home, "acme", model="mimo", alive=False, record={"opencode_launch": TOKEN})
+    Seat(home, "acme", model="mimo", alive=False,
+         record={"opencode_launch": TOKEN, "reviewers": ["opus"]})
     home.write(f".agentkit/state/opencode-launch-{TOKEN}/session", SESSION)
     asked = [q for q, _, _ in ANSWERED]
     rows = [("user", {"text": "Build the acme settings page."}),
@@ -89,7 +90,7 @@ class CardAnswersOpencode(unittest.TestCase):
         with Home() as home:
             fake = fakeadapter.install(home, opencode="pass", claude="pass")["claude"]
             seat(home)
-            akconfig.write(home, ["mimo", "opus"], extra='[done_check]\nmodel = "opus"')
+            akconfig.write(home, ["mimo", "opus"])
             # no gap at all unless the workspace holds each answered question, its choices and
             # its answer, and none of the questions no answer came to
             held = [text for asked, _, answer in ANSWERED for text in (

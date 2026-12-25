@@ -59,7 +59,7 @@ class OwnerAnswersKept(unittest.TestCase):
             home.write(f".claude/projects/{folder}/{CONVERSATION}.jsonl", "".join(
                 json.dumps({**entry, "timestamp": f"2026-11-05T10:0{n}:00Z"}) + "\n"
                 for n, entry in enumerate(entries)))
-            akconfig.write(home, ["opus"], extra='[done_check]\nmodel = "opus"')
+            akconfig.write(home, ["opus"])
             home.write(".agentkit/state/plan-acme.md", "- [x] Tabbed settings page · check: "
                        "`true` · acme · written 2026-11-05 10:05 · done 0123456789ab\n")
             why = home.ak("orch", "why", "acme")

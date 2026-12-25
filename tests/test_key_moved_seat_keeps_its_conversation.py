@@ -58,8 +58,7 @@ class MovedSeatKeepsItsConversation(unittest.TestCase):
         self.fakes = fakeadapter.install(home, claude="pass", grokbuild="pass")
         akconfig.write(home, ["opus", "grok"], workers=["opus"], providers={
             "anthropic": {"mode": "subscription", "accounts": ["work"]},
-            "xai": {"mode": "subscription", "accounts": ["night"]}},
-            extra='[done_check]\nmodel = "opus"')
+            "xai": {"mode": "subscription", "accounts": ["night"]}})
         self.seat = seat = Seat(home, SEAT, model="opus", record={
             "conversation": BEFORE, "account": "work", "left": CLEARED})
         self.path = home.path / ".agentkit" / "state" / f"session-{SEAT}.json"

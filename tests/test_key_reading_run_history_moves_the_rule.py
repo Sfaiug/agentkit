@@ -171,7 +171,7 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
 
     def test_limits_waits_with_gliding_rule_and_drops_keys(self):
         def open_limits(term):
-            term.keys(*["j"] * 7)
+            term.keys(*["j"] * 6)
             term.wait("› Limits")
             term.keys("Enter")
         self.verify_page(open_limits, LIMITS, lambda s: "←→ value" in s, ("Escape", "p", "Right"))

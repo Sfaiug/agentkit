@@ -30,7 +30,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, history, orch, stop, transitions, watch  # noqa: E402
+from agentkit import config, done_check, history, orch, stop, transitions, watch  # noqa: E402
 
 ADAPTER = str(REPO / "adapters/opencode.sh")
 FIXTURES = REPO / "tests/fixtures"
@@ -1251,9 +1251,10 @@ console.log(JSON.stringify(refused));
         with closing(sqlite3.connect(db)) as conn, conn:
             conn.executescript((FIXTURES / "said-opencode.sql").read_text())
         plan = state / "plan-fakesession.md"
-        # with the done check off: on, a finished plan the owner wrote for owes it first, so it
-        # is not done (tests/test_key_done_waits_for_the_check.py)
-        (self.home / ".agentkit/config.toml").write_text("[done_check]\non = false\n")
+        # its done check passed: without that receipt a finished plan owes the check first
+        (state / "checked-fakesession.txt").write_text(done_check.fingerprint([
+            (0.001, "Rename the acme report to fix-api."),
+            (0.007, "Thanks, that is all.")], ["- [x] the parser parses"]) + "\n")
         # the third: the owner wrote in the seat's session after its plan was done
         for lines, wrote, refused in (("- [x] the parser parses\n", False, [stop.DONE_ASKING, None]),
                                       ("- [ ] the parser parses\n", False, [None, None]),

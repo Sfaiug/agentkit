@@ -15,7 +15,7 @@ from fixtures.hookdrive import conversation
 class DeliveryRunContext(unittest.TestCase):
     def test_recorded_projects_and_revisions_reach_the_checker(self):
         with Home() as home:
-            akconfig.write(home, ["opus"], extra='[done_check]\nmodel = "opus"')
+            akconfig.write(home, ["opus"])
             seat = Seat(home, alive=False)
             home.write(conversation(home, seat), json.dumps(
                 {"type": "user", "timestamp": "2026-11-05T10:00:00Z",

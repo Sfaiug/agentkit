@@ -41,7 +41,7 @@ class AFieldSavedBlinksItsRow(unittest.TestCase):
             term.keys("Enter")
             term.wait("Currency")
         elif self.page == "config_machines":
-            term.keys(*["Down"] * 5)
+            term.keys(*["Down"] * 4)
             term.wait("› Machines")
             term.keys("Enter")
             term.wait("+ add a machine")

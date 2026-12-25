@@ -1,5 +1,5 @@
 """A press on a `c` page that changed something blinks where it landed while the clock stands:
-Space on Done check's `On`, highlighted or clicked with the highlight on `Model`, that row on the
+Space on Weekly audit's `On`, highlighted or clicked with the highlight on `Orchestrator`, that row on the
 accent, column 1 to the layout's last; → or ← on Limits' `Review rounds` its `▸` or `◂`; the rest
 as before; of → twice the second ends the first's blink.  Past motion.FADE and what moves after,
 the page as opened afresh (the owner, 12 and 28 Nov 2026); a press that changes nothing is held
@@ -71,8 +71,9 @@ class APressThatChangesAValueFlashes(unittest.TestCase):
     def settled(self, term=None, name=None):
         """Two identical views of the complete page with every highlight at rest."""
         self.at(self.now + 10)
-        name = name or (f"config · {self.page.removeprefix('config_').removesuffix('_page').replace('_', ' ')}"
-                        if self.page else "agentkit · config")
+        name = name or ({"config_audit": "config · weekly audit"}.get(self.page)
+                        or (f"config · {self.page.removeprefix('config_').removesuffix('_page').replace('_', ' ')}"
+                            if self.page else "agentkit · config"))
 
         def rested(rows):
             if name not in plain(rows[0]):
@@ -109,20 +110,20 @@ class APressThatChangesAValueFlashes(unittest.TestCase):
         return self.shows(lambda rows: rows == target)
 
     def test_a_flipped_mark_blinks_its_row(self):
-        first = self.opened("config_done_check")
+        first = self.opened("config_audit")
         on = next(n for n, row in enumerate(first) if plain(row).startswith("› On "))
         self.term.keys("Space")
         self.blinks(first, on, range(100))
         self.assertNotEqual(plain(self.past(on)[on]), plain(first[on]))
         self.term.keys("j")
         # the highlight moves from the moment it is drawn at: on its way while the clock stands,
-        # landed once it moves, On's and Model's ends then swapped.  Each waited for by what it
+        # landed once it moves, On's and Orchestrator's ends then swapped.  Each waited for by what it
         # shows, as a loaded host draws late and tmux is read part way through a draw: its rows,
         # the keys' line too, show it landed, then its frame writes it on its way over them,
-        # Model then On (motion.Clock.light), so On's end off the background ends the draw.
+        # Orchestrator then On (motion.Clock.light), so On's end off the background ends the draw.
         ends = lambda rows: (rows[on][-1], rows[on + 1][-1])
         landed = ends(first)[::-1]
-        self.shows(lambda rows: "› Model" in plain(rows[on + 1]) and rows[on][-1] != landed[0])
+        self.shows(lambda rows: "› Orchestrator" in plain(rows[on + 1]) and rows[on][-1] != landed[0])
         self.at(self.now + 10)
         before = self.shows(lambda rows: ends(rows) == landed)
         self.term.type(f"\x1b[<0;3;{on + 1}M\x1b[<0;3;{on + 1}m")

@@ -48,8 +48,7 @@ class CodexSeatKeepsEveryThread(unittest.TestCase):
             f'#!/bin/sh\nexec {shlex.quote(str(REPO / "adapters/codex.sh"))} "$@"\n')
         (adapters / "codex.sh").chmod(0o755)
         shutil.copy(REPO / "adapters/codex.toml", adapters)
-        akconfig.write(home, ["astra", "opus"], workers=["astra"],
-                       extra='[done_check]\nmodel = "opus"')
+        akconfig.write(home, ["astra", "opus"], workers=["astra"], reviewers=["opus"])
         home.write(".agentkit/state/plan-acme.md", "- [x] The upload page has a retry button · "
                    "check: `true` · acme · written 2026-11-09 10:05 · done 0123456789ab\n")
         self.checked = model.dir / "checked.md"

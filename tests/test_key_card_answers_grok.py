@@ -79,8 +79,8 @@ def card(n, questions, message):
 
 def seat(home, lines):
     cwd = Seat(home, "acme", model="grok", alive=False,
-               record={"conversation": CONVERSATION}).cwd
-    akconfig.write(home, ["grok", "opus"], extra='[done_check]\nmodel = "opus"')
+               record={"conversation": CONVERSATION, "reviewers": ["opus"]}).cwd
+    akconfig.write(home, ["grok", "opus"])
     return home.write(f".grok/sessions/{quote(str(cwd), safe='')}/{CONVERSATION}/updates.jsonl",
                       "".join(json.dumps(line) + "\n" for line in lines))
 

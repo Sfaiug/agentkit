@@ -21,7 +21,8 @@ STEP = "- [x] Send receipts"
 class DoneCheckSeat(Seats):
     def setUp(self):
         super().setUp()     # SEAT's record is a legacy one, with no `created`
-        (config.HOME / config.CONFIG_NAME).write_text('[done_check]\nmodel = "opus"\n')
+        self.enterContext(patch.object(done_check.staffing, "collect_usage", return_value={}))
+        self.enterContext(patch.object(config, "harness_present", return_value=True))
         owner = SimpleNamespace(name="fake", said=lambda *_a: [], answers=lambda *_a: [],
                                 read_by=lambda *_a: None,
                                 user_messages=lambda *_a, **_kw: [{"at": 20.0, "text": ASK}])

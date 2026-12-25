@@ -1,5 +1,5 @@
 """`ak orch check SEAT` on a seat saved with `reviewers: []` takes its turn on the seat's
-orchestrator model when `[done_check] model` names none, and on the named model when it does.
+orchestrator model.
 
 A seat with a reviewer marked still refuses with `none of <seat>'s reviewers can run now` when
 none of its reviewers can run.  Black-box: `AK_BIN` runs from outside through
@@ -28,12 +28,11 @@ class DoneCheckWithoutReviewer(unittest.TestCase):
         self.addCleanup(self.home.close)
         self.fakes = fakeadapter.install(self.home, claude="pass", codex="pass")
 
-    def stage(self, *, workers=(), reviewers=(), model=None):
+    def stage(self, *, workers=(), reviewers=()):
         """Write config (defaults all on astra, distinct from the seat's fable orchestrator)
         and seat `acme` with one owner message in its transcript."""
         akconfig.write(self.home, {"fable": "claude", "astra": "codex"},
-                       orchestrator="astra", workers=["astra"], reviewers=["astra"],
-                       extra=f'[done_check]\nmodel = "{model}"' if model else "")
+                       orchestrator="astra", workers=["astra"], reviewers=["astra"])
         seat = Seat(self.home, "acme", model="fable", alive=False,
                     record={"conversation": CONVERSATION,
                             "workers": list(workers), "reviewers": list(reviewers)})
@@ -50,16 +49,12 @@ class DoneCheckWithoutReviewer(unittest.TestCase):
         used = {harness for harness, fake in self.fakes.items() if fake.n > before[harness]}
         return done, used
 
-    def test_seat_with_no_reviewer_is_checked_by_its_orchestrator_unless_model_is_named(self):
+    def test_seat_with_no_reviewer_is_checked_by_its_orchestrator(self):
         for workers in ((), ("astra",)):
             with self.subTest(workers=workers):
                 self.stage(workers=workers, reviewers=())
                 _, used = self.check(code=0)
                 self.assertEqual(used, {"claude"})
-
-        self.stage(workers=(), reviewers=(), model="astra")
-        _, used = self.check(code=0)
-        self.assertEqual(used, {"codex"})
 
     def test_seat_with_unready_reviewer_still_refuses_without_falling_back(self):
         self.stage(workers=("fable",), reviewers=("astra",))

@@ -15,7 +15,7 @@ class DeliveryDoneCoverage(unittest.TestCase):
     def test_only_duplicate_owner_findings_and_bad_quotes_drop_out(self):
         with Home() as home:
             home.env.update(LC_ALL="C", PYTHONUTF8="0")
-            akconfig.write(home, ["opus"], extra='[done_check]\nmodel = "opus"')
+            akconfig.write(home, ["opus"])
             seat = Seat(home, alive=False)
             ask = "Email a receipt for café orders and archive a copy."
             repeated = "\n".join([ask] * 4)

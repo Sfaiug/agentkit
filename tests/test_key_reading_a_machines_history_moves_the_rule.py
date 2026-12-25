@@ -108,7 +108,7 @@ class ReadingAMachinesHistoryMovesTheRule(unittest.TestCase):
         if clock is not None:
             self.at(clock, 1001.0)
         term.wait(lambda s: "agentkit · config " in s and "Machines" in s)
-        term.keys(*(["Down"] * 5))
+        term.keys(*(["Down"] * 4))
         term.wait("› Machines")
         term.keys("Enter")
         if clock is not None:
