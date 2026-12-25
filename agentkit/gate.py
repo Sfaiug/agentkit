@@ -1388,7 +1388,8 @@ class _Pieces:
     def mine(self, there):
         if not there:
             return [] if self.defer and self.there else list(self.waiting)
-        return [index for index in self.waiting if there not in self.lost.get(index, ())]
+        return [index for index in self.waiting    # an early repeat runs here alone (`repeat`)
+                if index != self.early and there not in self.lost.get(index, ())]
 
     def useful(self, alias, times, preparations):
         """Estimate the same pull on a snapshot. A reservation that lost a piece skips
@@ -2461,8 +2462,9 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, c
     running one piece at a time, and once its last piece has started gives back each one a piece
     ends on, but one (`_GateHold`, `_Pieces.spare`, `run_suite`).
     Such a suite runs here on a turn free now where this host's work marks hold `tests`, and
-    asks no helper: the home first, another machine only when it has no room (the owner, 24 Nov
-    2026), as a laptop's suites took 44 minutes to the home's 25 (4 Dec 2026).  Otherwise one
+    asks a helper only for pieces that wait for another: the home first, another machine only when
+    it has no room (the owner, 24 Nov 2026), and only for a piece it ends sooner, as a laptop's
+    suites took 44 minutes to the home's 25 (4 Dec 2026; `_Pieces.useful`).  Otherwise one
     the helper has room for (`helper.start`) takes no turn here; one that waits asks it again
     each poll, and goes there once it has room.
     """
@@ -3273,8 +3275,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         silenced = set()    # the pieces whose first go silence stopped, each to go again
         starved = set()     # those whose last go here the kernel killed for memory
         asked_at = {}       # by piece, when its last go ended: its next one is owed from then
-        # Only a suite whose turn asked the machines (`gate_turn`) asks them for its waiting
-        # pieces: one with a turn free here at once runs here as on a home with no other machine.
+        # Whether its turn asked the machines (`gate_turn`). One with a turn free here at once asks
+        # them too, for the pieces still waiting for one after a poll: the home has no room for
+        # those. In the 14 days to 25 Dec 2026 it did not: 443 of 561 landing checks ran here
+        # alone, nearly all with pieces waiting, the other machine idle two thirds of the time.
         asks = away or getattr(_GATE_HELD, "here", None)
         home_reason = getattr(_GATE_HELD, "here", None) or (
             "no place is left on the suite helper" if away else
@@ -3478,7 +3482,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
             def pull(here):
                 """`here` places on this host and `away`'s VMs each take the next waiting piece
-                as they free; while one waits, the helper is asked again each GATE_POLL (`asks`),
+                as they free; while one waits, the helper is asked again each GATE_POLL (`ask`),
                 also while the suite runs VMs there, which its probe counts, and those it gives
                 take the waiting pieces.  With none here, while a piece has waited a poll for one,
                 the suite waits for a turn here too, as any suite does, a place here for each
@@ -3533,7 +3537,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 back = code
                             else:
                                 results[index], where[index] = result, there
-                                reserve = (hold and not asks and not known and not there
+                                reserve = (hold and not asks and not pieces_left.there
+                                           and not known and not there
                                            and code == 1 and not killed and bool(tests))
                         finally:
                             pieces_left.done(index, back, turn, there, reserve)
@@ -3620,8 +3625,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 futures.extend(pool.submit(place) for _ in range(here))
                 if away:
                     run_there(away)
-                if asks:
-                    futures.append(pool.submit(ask))
+                futures.append(pool.submit(ask))
                 try:
                     while not (here or hold or pieces_left.defer) and waited():
                         # Pieces there write the gate log meanwhile: the wait leaves it be.
