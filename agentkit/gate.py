@@ -3406,7 +3406,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     reason = home_reasons.get(shard) or why or (home_reason if first else
                         "command is not sent to the suite helper (piece retry)")
                     with writing:
-                        log(f"AK_SHARD={label} on {there.alias}" if there else
+                        log(f"AK_SHARD={label} on {machines.label(there.alias)}" if there else
                             f"AK_SHARD={label} runs here: {reason}")
                 stream, tests, ran = Output(), [], []
                 reported = [] if speculative and flaky is not None else flaky
@@ -3568,13 +3568,13 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         if there and not back and flaky is not None:
                             flaky.extend(helper.failed(there, shard, "flaky") or [])
                         if there and code and log is not None:
-                            home_reasons[shard] = f"helper {there.alias} {helper.failure(code)}"
+                            home_reasons[shard] = f"helper {machines.label(there.alias)} {helper.failure(code)}"
                         if back == helper.SHORT and (least := helper.short(there)) and log:
                             log(f"the suite helper's VMs of {there.memory_mb} MiB ran out of "
                                 f"memory: its next VMs get {least} MiB")
                         elif back == helper.LOST and log:
                             # Without this a suite the helper lost reads as one it ran.
-                            log(f"the suite helper {there.alias} lost AK_SHARD={shard}; " + (
+                            log(f"the suite helper {machines.label(there.alias)} lost AK_SHARD={shard}; " + (
                                 "it starts no more, the check being red" if pieces_left.stopped else
                                 "it runs again on the first machine with room, this one included"))
 
@@ -3686,7 +3686,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             named = {}    # by index, a piece red on a machine: what it printed there, its tests
             if any(where) and log is not None and not pieces_left.lost and all(
                     result and not result[0] and not result[2] for result in results):
-                log(f"every piece passed on the suite helper {next(filter(None, where)).alias}"
+                log(f"every piece passed on the suite helper {machines.label(next(filter(None, where)).alias)}"
                     f"{' and this host' if not all(where) else ''}")
             again, joined, retried = [], [None], set()
             settled = False
@@ -3808,7 +3808,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     there, only = named[index]
                     there.seek(0)
                     failed = there.read()
-                    how = f"failed on the suite helper {where[index].alias}"
+                    how = f"failed on the suite helper {machines.label(where[index].alias)}"
                 # a go killed here with no cancel was stopped for silence (`attempt`)
                 while not cancel.is_set():
                     if code == SUITE_BUSY:
@@ -4525,7 +4525,8 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
         there_command, files = pinned(script, suite_times.handed(cwd))
         away, why = helper.start(*cost, cwd, lambda line: None, there_command, files=files)
         if away:
-            say(f"done-when on the suite helper {away.alias}, as one piece")
+            who = machines.label(away.alias)
+            say(f"done-when on the suite helper {who}, as one piece")
             try:
                 run_record.stop_check(run_dir)    # a stop marked while it prepared starts none
                 with log_path.open("wb") as progress, history.check(
@@ -4546,7 +4547,7 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
             suite_times.keep(cwd, log_path)
             with log_path.open("rb") as progress:
                 out = turns.cut_file(progress, 0, run_dir or log_path.parent, log_path.stem)
-            there = (f"On the suite helper {away.alias}, as one piece: "
+            there = (f"On the suite helper {who}, as one piece: "
                      f"[{'killed at the limit' if killed else f'exit {code}'}]\n{out}").rstrip()
             # A command that needs this host (its network, a file only it holds) is only
             # slower: red in the helper's offline VM, it runs here, which decides.
@@ -4554,8 +4555,8 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
                 text = "\n\n".join([there, *(f"$ {cmd}\n[exit 0]" for cmd in cmds)])
                 log_path.write_text(text)
                 return True, text
-            why = f"helper {away.alias} " + ("stopped it at its limit" if killed else
-                                              helper.failure(code))
+            why = f"helper {who} " + ("stopped it at its limit" if killed else
+                                      helper.failure(code))
         say(f"done-when runs here: {why}")
     ok, text = run_done_when(cmds, cwd, log_path, artifacts, limit, log, silence=silence,
                              run_dir=run_dir, checked=checked)

@@ -602,7 +602,7 @@ def _keep(host, line, takes):
         folder.mkdir(parents=True, exist_ok=True)
         _stamp(folder / host, line, takes)
     except OSError as error:
-        print(f"ak standby: the record of {host} could not be written: {error.strerror}",
+        print(f"ak standby: the record of {machines.label(host, host=host)} could not be written: {error.strerror}",
               file=sys.stderr)
         return 1
     return 0
@@ -857,7 +857,7 @@ def _shown():
 def _elsewhere(alias):
     """Why a pass from `alias` is refused by the record of a server: one reason, or none where the
     record names `alias`."""
-    return [f"this machine is not a client of {alias}"] * (config.server_alias() != alias)
+    return [f"this machine is not a client of {machines.label(alias)}"] * (config.server_alias() != alias)
 
 
 def _refused(reasons):

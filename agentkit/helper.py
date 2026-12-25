@@ -316,12 +316,12 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
             if prepared is not None and not kept:
                 prepared[away.key] = elapsed
             trees[alias] = away
-            log(f"suite on {alias}: {fit[0]} pieces, {fit[1]} CPUs and {fit[2]} MiB each")
+            log(f"suite on {machines.label(alias)}: {fit[0]} pieces, {fit[1]} CPUs and {fit[2]} MiB each")
             return away, ""
         if not kept and sent is not None:
             finish(away)
         rooms[alias] = None, failure(sent) if sent else f"takes no {work}"   # its room is gone
-    return None, " · ".join(f"helper {alias} {reason}" for alias, (_, reason) in rooms.items())
+    return None, " · ".join(f"helper {machines.label(alias)} {reason}" for alias, (_, reason) in rooms.items())
 
 
 def _takers(work):

@@ -160,19 +160,36 @@ def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
     table = ({k: v.strip() for k, v in cfg[NAMES].items()
               if isinstance(k, str) and k and isinstance(v, str) and v.strip()}
              if isinstance(cfg.get(NAMES), dict) else {})
-    peers = listed if names is None and name in (listed := _listed(cfg)) else names
-    rec = (_record() if record is None else record) if table and (host is None or peers is not None) else {}
-    given = lambda item, h=None: table.get(h if h is not None else _host_of(item, cfg, rec)) if table else None
+    listed = _listed(cfg)
+    peers = [HERE, *listed] if names is None and name in listed else names
+    rec = (_record() if record is None else record) if table and (host is None or peers is not None or listed) else {}
+
+    def given(item, h=None):
+        if not table:
+            return None
+        who = h if h is not None else _host_of(item, cfg, rec)
+        custom = table.get(who)
+        if not custom:
+            return None
+        # Ignore a hand-edited or stale entry colliding with another listed machine's full address.
+        if any(a != item and (_said_host(rec, a) or a) != who and custom.casefold() == a.casefold()
+               for a in listed):
+            return None
+        return custom
+
     if (custom := given(name, host)) or name == HERE:
         return custom or HERE
     shown = _short(name)
+    fold = shown.casefold()
     seen = lambda other: given(other) or (HERE if other == HERE else _short(other))
-    return name if shown in taken or (
-        peers is not None and sum(seen(o) == shown for o in dict.fromkeys(peers)) > 1) else shown
+    return name if fold in {t.casefold() for t in taken} or (
+        peers is not None and sum(seen(o).casefold() == fold for o in dict.fromkeys(peers)) > 1
+    ) else shown
 
 
-def _check_name(host, to, cfg, record, *, stand_ins=()):
-    """Why `to` cannot name `host`, in a sentence, or ""."""
+def _check_name(host, to, cfg, record=None, *, stand_ins=()):
+    """Why `to` cannot name `host`, in a sentence, or "".  Address collisions are checked only
+    when `record` is given (`rename`), so `config.load` never depends on the mutable probe record."""
     if not isinstance(to, str) or not (cleaned := to.strip()):
         return "a machine's name must be text" if not isinstance(to, str) else "a machine's name cannot be empty"
     if not cleaned.isprintable() or len(cleaned) > MAX_NAME:
@@ -186,8 +203,9 @@ def _check_name(host, to, cfg, record, *, stand_ins=()):
     other |= {p.casefold() for s in stand_ins if s != host for p in (s, _short(s))}
     if wanted in other:
         return f'"{cleaned}" is already the name of another machine'
-    if any((_said_host(record, a) or a) != host and wanted in (a.casefold(), _short(a).casefold())
-           for a in _listed(cfg)):
+    if record is not None and any(
+            (_said_host(record, a) or a) != host and wanted in (a.casefold(), _short(a).casefold())
+            for a in _listed(cfg)):
         return f'"{cleaned}" is already an address on the list'
     return ""
 
@@ -199,10 +217,9 @@ def validate_names(cfg):
     path = config.HOME / config.CONFIG_NAME
     if not isinstance(names, dict):
         raise config.Error(f"{path}: [{NAMES}] must be a table")
-    record = _record() if names else {}
     for host, to in names.items():
         if why := ("keys must be host names" if not isinstance(host, str) or not host.strip()
-                   else _check_name(host, to, cfg, record)):
+                   else _check_name(host, to, cfg)):
             raise config.Error(f"{path}: [{NAMES}.{host}] {why}")
 
 
@@ -303,7 +320,7 @@ def add(name):
     "" for the caller to write its `[machines.<name>]`, else why not.  One ak may use already is
     not asked."""
     if name in (HERE, *_listed()):
-        return f"{name} is a machine already"
+        return f"{label(name)} is a machine already"
     now = time.time()
     # typing it answers the question ssh would ask of a host key it has not seen: that one is
     # learned, and one it knows otherwise still refused
