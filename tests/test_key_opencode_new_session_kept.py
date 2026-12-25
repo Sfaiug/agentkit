@@ -138,14 +138,15 @@ class Rig:
         fakes = fakeadapter.install(home, opencode="pass", claude="pass")
         self.fake, self.opencode = fakes["claude"], fakes["opencode"]
         self.opencode.answer("interactive", "", 3, given=["new"])   # OpenCode takes no id of ours
-        akconfig.write(home, ["mimo", "opus"], extra='[done_check]\nmodel = "opus"')
+        akconfig.write(home, ["mimo", "opus"])
         # a launch whose OpenCode has taken no prompt yet: its receipt names no session
         receipt = home.path / f".agentkit/state/opencode-launch-{TOKEN}"
         receipt.mkdir(parents=True)
         self.seat = seat = Seat(home, "acme", model="mimo", screen="opencode-prompt-pane.txt",
                                 composer="┃  Ask anything…",
                                 record={"opencode_launch": TOKEN, "conversation": None,
-                                        "id_source": None, "resumable": None})
+                                        "id_source": None, "resumable": None,
+                                        "reviewers": ["opus"]})
         # in the seat's directory too, so only its record keeps acme off its sessions
         Seat(home, "beta", model="mimo", cwd=seat.cwd, alive=False, record={
             "conversation": OWN, "left": [{"harness": "opencode", "conversation": LEFT}]})

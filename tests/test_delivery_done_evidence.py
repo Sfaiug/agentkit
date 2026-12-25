@@ -13,7 +13,7 @@ from fixtures.hookdrive import conversation
 class DeliveryDoneEvidence(unittest.TestCase):
     def test_merged_run_before_and_after_live_confirmation(self):
         with Home() as home:
-            akconfig.write(home, ["opus"], extra='[done_check]\nmodel = "opus"')
+            akconfig.write(home, ["opus"])
             seat = Seat(home, alive=False)
             asks = ("Go live with daily upload reports.", "Make the reports weekly instead.")
             home.write(conversation(home, seat), "".join(

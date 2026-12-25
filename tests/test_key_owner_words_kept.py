@@ -54,7 +54,7 @@ class OwnerWordsKept(unittest.TestCase):
         self.home = home = Home()
         self.addCleanup(home.close)
         self.fake = fakeadapter.install(home, claude="pass")["claude"]
-        akconfig.write(home, ["opus"], extra='[done_check]\nmodel = "opus"')
+        akconfig.write(home, ["opus"])
         self.seat = Seat(home, "acme", record={"conversation": BEFORE})
         self.folder = re.sub(r"[^A-Za-z0-9]", "-", str(self.seat.cwd))
         turns = []

@@ -39,7 +39,7 @@ class EachMachinesMarks(unittest.TestCase):
         term.wait("esc leave")
         term.keys("c")
         term.wait("Machines")
-        term.keys(*(["Down"] * 6), "Enter")
+        term.keys(*(["Down"] * 5), "Enter")
         term.wait("config · machines")
         term.keys("Down", "Enter")
         term.wait("builds and reviews")

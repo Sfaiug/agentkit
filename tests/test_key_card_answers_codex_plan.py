@@ -47,7 +47,7 @@ class CardAnswersCodexPlan(unittest.TestCase):
         with Home() as home:
             fake = fakeadapter.install(home, codex="pass", claude="pass")["claude"]
             cwd = str(Seat(home, "acme", model="astra", alive=False,
-                           record={"codex_launch": TOKEN}).cwd)
+                           record={"codex_launch": TOKEN, "reviewers": ["opus"]}).cwd)
             items = [card("call_616e", "acme_banner_colour", QUESTION),
                      {"type": "function_call_output", "call_id": "call_616e",
                       "output": json.dumps({"answers": {"acme_banner_colour": {
@@ -61,7 +61,7 @@ class CardAnswersCodexPlan(unittest.TestCase):
                 "launch": TOKEN, "cwd": cwd, "event": {
                     "session_id": "thread-acme", "transcript_path": str(rollout),
                     "hook_event_name": "SessionStart", "source": "startup", "cwd": cwd}})
-            akconfig.write(home, ["astra", "opus"], extra='[done_check]\nmodel = "opus"')
+            akconfig.write(home, ["astra", "opus"])
             # no gap at all unless the workspace holds the question, both choices with their
             # descriptions, the pick and the note each on a line of its own, and nothing of the card
             # whose call has no output

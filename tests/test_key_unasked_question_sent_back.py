@@ -5,9 +5,9 @@ last message ends in a question mark, past any closing emphasis, quote or bracke
 asked through the question card or `ak notify needs`, has its Stop sent back once with ak's
 reason, as Claude's block decision on stdout; the next Stop of that turn stands.  It stands at
 once where the mark is only inside the message, where `ak notify needs` recorded the question,
-where an AskUserQuestion card is left unanswered, and where the seat's plan is done with nothing
-from the owner since, so a question would hold only the owner, the done check a finished plan
-owes (tests/test_key_done_waits_for_the_check.py) being off.  A sub-agent's Stop decides
+where an AskUserQuestion card is left unanswered, and where the seat's plan is done (its done
+check passed) with nothing from the owner since, so a question would hold only the owner.  A
+sub-agent's Stop decides
 nothing.  Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py,
 before seats of tests/fixtures/akseat.py whose hooks fire as Claude fires them
 (tests/fixtures/hookdrive.py).
@@ -20,7 +20,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures import hookdrive
+from fixtures import fakeadapter, hookdrive
 
 STOP = {"background_tasks": [], "stop_hook_active": False}
 QUESTION = "Merge it?"
@@ -45,8 +45,7 @@ class UnaskedQuestion(unittest.TestCase):
     def setUpClass(cls):
         cls.home = Home()
         cls.addClassCleanup(cls.home.close)
-        config = cls.home.path / ".agentkit" / "config.toml"
-        config.write_text(config.read_text() + "\n[done_check]\non = false\n")
+        fakeadapter.install(cls.home, claude="pass")
         cls.hooks = hookdrive.Hooks(cls.home)
 
     def seat(self, name, asked=None):
@@ -91,8 +90,10 @@ class UnaskedQuestion(unittest.TestCase):
 
     def test_a_done_plan_with_nothing_from_the_owner_since_stands(self):
         seat = self.seat("finished")
-        # every line ticked after the owner's prompt
+        # every line ticked after the owner's prompt, its done check passed
         self.home.write(".agentkit/state/plan-finished.md", "- [x] Merge the parser\n")
+        done = self.home.ak("orch", "check", "finished")
+        self.assertEqual(done.code, 0, done.out + done.err)
         self.assertEqual(self.sent_back(seat, CLOSINGS["bold"]), [])
 
     def test_a_sub_agents_stop_decides_nothing(self):

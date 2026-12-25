@@ -129,8 +129,9 @@ class CodexOwnerSnapshot(Seats):
             hand_in.write(out / hand_in.FILE, [{"kind": "turn", "role": "reviewer-scratch"},
                                                {"kind": "done"}])
 
-        self.cfg["done_check"] = {"model": "opus"}
-        with patch.object(notify, "owner_messages", closing), patch.object(worker, "turn", check):
+        with patch.object(notify, "owner_messages", closing), patch.object(worker, "turn", check), \
+                patch.object(done_check.staffing, "collect_usage", return_value={}), \
+                patch.object(config, "harness_present", return_value=True):
             _, checker, _ = done_check.gaps(self.cfg, SEAT, self.record)
         self.assertIsNotNone(checker)
 

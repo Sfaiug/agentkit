@@ -16,7 +16,7 @@ GAP = ["owner/1.md:1", "No receipt", "Needed for expenses"]
 class OwnerProof(unittest.TestCase):
     def setUp(self):
         self.home = home = self.enterContext(Home())
-        akconfig.write(home, ["opus"], extra='[done_check]\nmodel = "opus"')
+        akconfig.write(home, ["opus"])
         self.fake = fakeadapter.install(home, claude="pass")["claude"]
         seat = Seat(home, alive=False)
         home.write(conversation(home, seat), json.dumps(

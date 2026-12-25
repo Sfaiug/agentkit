@@ -8,7 +8,7 @@ first check names the email, quoting the owner; once the owner drops it, the nex
 A check that could not be made counts for nothing, nor does one passed before another that ended
 later on a gap, under whichever name the seat went by meanwhile; and a record ak cannot read,
 whichever harness keeps it, even one ak no longer knows once the seat's model left the config,
-is no owner who said nothing.  `[done_check] on = false` leaves done as it was.  Black-box: the
+is no owner who said nothing.  A `[done_check]` table left in config.toml is ignored.  Black-box: the
 program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, on a Claude seat of
 tests/fixtures/akseat.py whose transcript the test writes, with a fake harness of fakeadapter.py
 for the model, and the hooks beside that program fired as tests/test_key_live_work_plan_line.py
@@ -72,9 +72,8 @@ class DoneWaitsForTheCheck(unittest.TestCase):
                                   f"- [x] {PLANNED} · check: `true` · acme · "
                                   "written 2026-11-05 10:05 · done 0123456789ab\n")
 
-    def configure(self, on=True):
-        akconfig.write(self.home, ["opus"], extra='[done_check]\nmodel = "opus"'
-                                                  + ("" if on else "\non = false"))
+    def configure(self):
+        akconfig.write(self.home, ["opus"])
 
     def converse(self, *asked):
         """The seat's conversation: each of the owner's messages in `asked`, a minute apart,
@@ -176,7 +175,7 @@ class DoneWaitsForTheCheck(unittest.TestCase):
     def test_a_seat_whose_model_left_the_config_is_no_owner_who_said_nothing(self):
         self.configure()
         self.plan(GAP)
-        akconfig.write(self.home, ["fable"], extra='[done_check]\nmodel = "fable"')
+        akconfig.write(self.home, ["fable"])
         self.assertEqual(self.home.ak("orch", "check", "acme").code, 2)
         self.assertNotEqual(self.why(), DONE)
         with Home() as home:    # its thread named by its launch receipt alone, beside one it left
@@ -186,7 +185,7 @@ class DoneWaitsForTheCheck(unittest.TestCase):
                 "left": [{"harness": "claude", "conversation": CONVERSATION}]})
             codex_seat(home)
             home.write(".agentkit/state/plan-acme.md", f"- [x] {PLANNED}\n")
-            akconfig.write(home, ["opus"], extra='[done_check]\nmodel = "opus"')
+            akconfig.write(home, ["opus"])
             self.assertEqual(home.ak("orch", "check", "acme").code, 2)
 
     @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -216,10 +215,11 @@ class DoneWaitsForTheCheck(unittest.TestCase):
     def test_a_check_failing_as_it_looks_for_the_conversation_counts_for_nothing(self):
         with Home() as home:
             fake = fakeadapter.install(home, codex="pass", claude="pass")["claude"]
-            Seat(home, "acme", model="astra", alive=False, record={"codex_launch": TOKEN})
+            Seat(home, "acme", model="astra", alive=False,
+                 record={"codex_launch": TOKEN, "reviewers": ["opus"]})
             transcript = codex_seat(home)[1]
             home.write(".agentkit/state/plan-acme.md", f"- [x] {PLANNED}\n")
-            akconfig.write(home, ["astra", "opus"], extra='[done_check]\nmodel = "opus"')
+            akconfig.write(home, ["astra", "opus"])
             self.assertEqual(home.ak("orch", "check", "acme").code, 0)
             kept = transcript.read_text()
             transcript.unlink()
@@ -263,18 +263,25 @@ class DoneWaitsForTheCheck(unittest.TestCase):
             with self.subTest(kind), Home() as home:
                 fakeadapter.install(home, **{harness: "pass", "claude": "pass"})
                 Seat(home, "acme", model=model, screen=f"{harness}-prompt-pane.txt",
-                     record={"opencode_launch": TOKEN, "codex_launch": TOKEN})
+                     record={"opencode_launch": TOKEN, "codex_launch": TOKEN,
+                             "reviewers": ["opus"]})
                 home.write(opencode, "ses_acme")
                 unreadable(home)
                 home.write(".agentkit/state/plan-acme.md", f"- [x] {PLANNED}\n")
-                akconfig.write(home, [model, "opus"], extra='[done_check]\nmodel = "opus"')
+                akconfig.write(home, [model, "opus"])
                 self.assertNotEqual(self.why(home=home), DONE)
 
-    def test_with_the_check_off_a_finished_plan_reads_done_and_ak_plan_takes_no_turn(self):
-        self.configure(on=False)
+    def test_a_left_over_done_check_table_still_owes_the_check_on_the_seats_reviewer(self):
+        codex = fakeadapter.install(self.home, codex="pass")["codex"]
+        akconfig.write(self.home, ["opus", "astra"],
+                       extra='[done_check]\non = false\nmodel = "astra"')
+        self.assertNotEqual(self.why(), DONE)
+        self.assertNotEqual(self.stop(), "")
+        self.plan(NONE)
+        self.assertEqual((self.fake.n, codex.n), (1, 0))
         self.assertEqual(self.why(), DONE)
-        self.plan()
-        self.assertEqual(self.fake.n, 0)
+        self.assertEqual(akconfig.read(self.home)["done_check"],
+                         {"on": False, "model": "astra"})
 
     def test_a_seat_nobody_is_in_owing_only_its_check_rests(self):
         """Only the seat's own `ak plan` makes its check: it is not the owner's, and no reboot

@@ -35,7 +35,7 @@ class TheMachinesPagesKeysDoWhatTheGuideSays(unittest.TestCase):
 
             term = Terminal(home, size=(160, 40), env={"NO_COLOR": "1", "AK_NOW": LATER})
             for want, pressed in (("esc leave", ("c",)),
-                                  (lambda s: "Machines" in s and "esc back" in s, ("Down",) * 5),
+                                  (lambda s: "Machines" in s and "esc back" in s, ("Down",) * 4),
                                   ("› Machines", ("Enter",))):
                 term.wait(want)
                 term.keys(*pressed)

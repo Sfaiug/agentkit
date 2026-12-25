@@ -147,7 +147,7 @@ class AntigravityClearFollowed(unittest.TestCase):
             python=shlex.quote(sys.executable), log=shlex.quote(str(self.adapter_log)),
             adapter=shlex.quote(str(ROOT / "adapters/antigravity.sh"))))
         adapter.chmod(0o755)
-        akconfig.write(home, ["gemini", "opus"], extra='[done_check]\nmodel = "opus"')
+        akconfig.write(home, ["gemini", "opus"], reviewers=["opus"])
         home.write(".gemini/antigravity-cli/antigravity-oauth-token",
                    {"token": {"refresh_token": "acme"}})
         home.fake("agy", f"#!{sys.executable}\nROOT, FIXTURES, STEPS = {str(root)!r}, "

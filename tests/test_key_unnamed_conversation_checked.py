@@ -36,9 +36,9 @@ class UnnamedConversationChecked(unittest.TestCase):
     def test_the_check_finds_the_gap_in_the_conversation_it_left(self):
         with Home() as home:
             fake = fakeadapter.install(home, opencode="pass", claude="pass")["claude"]
-            akconfig.write(home, ["mimo", "opus"], extra='[done_check]\nmodel = "opus"')
+            akconfig.write(home, ["mimo", "opus"])
             seat = Seat(home, "acme", model="mimo", alive=False, record={
-                "conversation": None, "opencode_launch": "a" * 32,
+                "conversation": None, "opencode_launch": "a" * 32, "reviewers": ["opus"],
                 "left": [{"harness": "claude", "conversation": LEFT}]})
             folder = re.sub(r"[^A-Za-z0-9]", "-", str(seat.cwd))
             home.write(f".claude/projects/{folder}/{LEFT}.jsonl", "".join(

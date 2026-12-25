@@ -106,7 +106,7 @@ def opened(case, home, row, size=(100, 40)):
     term.wait("esc leave")
     term.keys("c")
     term.wait("Your runs")
-    term.keys(*["j"] * 7)     # Limits is the eighth row, the two models first.
+    term.keys(*["j"] * 6)     # Limits is the seventh row, the two models first.
     term.wait("› Limits")
     term.keys("Enter")
     term.wait("› Review rounds")

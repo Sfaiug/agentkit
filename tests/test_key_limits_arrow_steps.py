@@ -69,7 +69,7 @@ class ArrowSteps(unittest.TestCase):
         term.wait("esc leave")
         term.keys("c")
         term.wait("Your runs")
-        term.keys(*["j"] * 7)     # Limits is the eighth row, the two models first.
+        term.keys(*["j"] * 6)     # Limits is the seventh row, the two models first.
         term.wait("› Limits")
         term.keys("Enter")
         # the page's own key line: the wait while it reads your runs is titled `config · limits`

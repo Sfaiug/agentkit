@@ -11,14 +11,17 @@ from agentkit import config, done_check, gitcall, hand_in, history, worker
 
 
 class CombinedEvidence(unittest.TestCase):
-    setUp = fixture.OwnerWords.setUp
     record = fixture.OwnerWords.record
     append = fixture.OwnerWords.append
+
+    def setUp(self):
+        fixture.OwnerWords.setUp(self)
+        self.stack.enter_context(patch.object(done_check.staffing, "collect_usage", return_value={}))
+        self.stack.enter_context(patch.object(config, "harness_present", return_value=True))
 
     def test_one_turn_sees_only_shared_build_paths_from_distinct_merges(self):
         self.append(fixture.prompt(20, "Send daily reports and archive them."),
                     fixture.prompt(30, "Make them weekly instead."))
-        self.cfg["done_check"] = {"model": "astra"}
         shared = ["reports.py", "a\nb", r"a\nb", "caf\udce9", r"caf\udce9"]
         with closing(history._connect()) as db, db:
             def run(name, number, sha, paths=shared, repo="acme/reports", **fields):
@@ -83,7 +86,6 @@ class CombinedEvidence(unittest.TestCase):
 
     def test_only_the_verified_merge_has_live_proof(self):
         self.append(fixture.prompt(20, "Send daily reports."))
-        self.cfg["done_check"] = {"model": "astra"}
         with closing(history._connect()) as db, db:
             def add(name, number, sha, *, hist_sha=None, probe_tree=None, probe_end=60,
                     paths=None, in_history=True, **fields):
@@ -218,7 +220,6 @@ class CombinedEvidence(unittest.TestCase):
 
     def test_damaged_row_keeps_healthy_overlap_and_live_proof(self):
         self.append(fixture.prompt(20, "Keep daily reports and add a weekly digest."))
-        self.cfg["done_check"] = {"model": "astra"}
         database = history.path()
         with closing(sqlite3.connect(database)) as db:
             db.execute("PRAGMA page_size=512")

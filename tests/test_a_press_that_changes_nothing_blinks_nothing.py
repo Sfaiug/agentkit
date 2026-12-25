@@ -142,9 +142,9 @@ class APressThatChangesNothingBlinksNothing(Screens):
 
     def test_picking_the_model_already_picked_blinks_nothing(self):
         with patch.object(menu, "blink") as blinked, no_frame_passes():
-            run(lambda: menu.config_done_check(self.cfg), b"", DOWN, b"\r", b"\r", ESC)
+            run(lambda: menu.config_audit(self.cfg), b"", DOWN, b"\r", b"\r", ESC)
             self.assertEqual(blinked.call_args_list, [])
-            screens = run(lambda: menu.config_done_check(self.cfg),
+            screens = run(lambda: menu.config_audit(self.cfg),
                           b"", DOWN, b"\r", DOWN, b"\r", ESC)[1]
         self.assertEqual(blinked.call_count, 1)
         (cells,), _ = blinked.call_args

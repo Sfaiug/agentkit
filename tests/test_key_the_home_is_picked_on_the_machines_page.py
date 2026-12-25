@@ -40,7 +40,7 @@ def machine_page(term, downs, held=False):
     term.keys("c")
     term.wait(lambda screen: (held or "agentkit · config " in screen)
               and "Machines" in screen and "esc back" in screen)
-    term.keys(*(["Down"] * 5))       # one model, then the fifth config row
+    term.keys(*(["Down"] * 4))       # one model, then the fourth config row
     term.wait("› Machines")
     term.keys("Enter")
     term.wait(lambda screen: (held or "config · machines" in screen)
