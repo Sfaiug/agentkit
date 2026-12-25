@@ -174,8 +174,8 @@ class Row(unittest.TestCase):
                              terminal.styled("build: astra   review:…", "muted"))
             dim, mut = lambda s: terminal.styled(s, "dim"), lambda s: terminal.styled(s, "muted")
             self.assertEqual(menu.crew_lines(info, {"names": 7, "name": 5, "orch": 4}, 40),
-                             [f"{' ' * 14}{dim('build')}   {mut('astra')}",
-                              f"       {mut('opus')}   {dim('review')}  {mut('fable')}"])
+                             [f"{' ' * 9}{dim('build')}   {mut('astra')}",
+                              f"  {mut('opus')}   {dim('review')}  {mut('fable')}"])
 
     def test_a_seat_left_unnamed_is_named_off_the_names_taken_now(self):
         born = {"cfg": {}, "typed": "", "taken": set(), "name": "new",

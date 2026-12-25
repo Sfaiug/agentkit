@@ -6,6 +6,9 @@ ENV = {"NO_COLOR": "1", "TZ": "UTC", **{name: "http://127.0.0.1:9" for name in (
     "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY")}}
 
 
+METER = re.compile(r"[━╸─]+  +\d+% left")        # a usage meter as its cell draws it
+
+
 def lines(screen):
     return [line.rstrip() for line in screen.split("\n")]
 
@@ -19,6 +22,17 @@ def seat_line(rows):
     """The last line of what a row opens above the keys of a full-height menu, or ""."""
     return next((rows[n - 2].strip() for n, line in enumerate(rows) if n >= 2 and
                  ("esc leave" in line or "tab models" in line)), "")
+
+
+def under_grid(screen):
+    """What the meter lit says, as `c` writes it in the line under its grid, `  LABEL  NOTE · NOTE`:
+    that line, or the ak screen's two at the top as one."""
+    shown = lines(screen)
+    at = max(number for number, line in enumerate(shown) if METER.search(line)) + 1
+    if shown[at]:
+        return shown[at]
+    label, *said = re.split("  +", shown[at + 1].strip(), maxsplit=1)
+    return f"  {label}  " + " · ".join(filter(None, [*said, shown[at + 2].strip()])) if label else ""
 
 
 def seat_models(rows):

@@ -102,9 +102,10 @@ class RowOpens(Sandbox):
             for name, (main, builds, reviews) in crews.items():
                 with self.subTest(width=width, name=name):
                     lines = self.screen(name, width=width)
-                    self.assertEqual(lines[top:top + 2], [
-                        f"       {who:<14}  {role}  {terminal.cut(models, min(width, 120) - 31)}"
-                        if models else f"       {who}" for who, role, models in (
+                    at = 2 if width < 60 else 7
+                    self.assertEqual(lines[top:top + 2], [" " * at + (
+                        f"{who:<14}  {role}  {terminal.cut(models, min(width, 120) - at - 24)}"
+                        if models else who) for who, role, models in (
                             (name, "build ", ", ".join(map(says.get, builds))),
                             (says[main], "review", ", ".join(map(says.get, reviews))))])
                     # but for them, the lit row and the header's clock, all is as it was at rest

@@ -4,7 +4,7 @@ The owner's words (14 Oct 2026): "usage always seen, also menu at the bottom alw
 page has the usage under the header and, with the keyboard, the key line on the bottom row but
 the two every draw keeps.  A screen too short for the block and a few rows under it folds it to
 each subscription's reading, whole -- a label gives way, never its share -- and only one too
-short for a seat under its heading even then cuts them, saying so.  The line the pointer opens
+short for a seat under its heading even then cuts them, saying so.  What the pointer opens
 under the grid fits the screen and says what the grid was drawn from.  Offline: a temporary HOME,
 fake seats, no tmux.
 """
@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -155,6 +156,39 @@ class UsageStaysOnTop(Sandbox):
                                               ending=[(None, None, None)] * 2))
             self.assertEqual(*drawn, width)
             self.assertIn("3% left", terminal.plain(drawn[0][-1]))
+
+    def test_a_lit_meter_speaks_in_the_two_lines_a_row_does(self):
+        email, later = "docs-team@acme.example", int(time.time()) + 86400
+        (config.STATE / "logins.json").write_text(json.dumps(
+            {"anthropic": {"default": {"email": email}}}))
+        for provider in ("anthropic", "openai"):
+            self.meters[provider]["meters"][0]["resets_at"] = later
+        self.meters["anthropic"]["resets"] = 1
+        week = time.strftime("resets %a %H:%M", time.localtime(later))
+        said = {"Claude": (email, f"{week} · 1 reset in hand"), "ChatGPT": (week, "")}
+        for width, note in ((width, note) for width in range(40, 131)
+                            for note in ("", "  worker login ends in 2 days")):
+            def screen(cursor=None):
+                return [line.rstrip() for line in self.draw(width, 40, 1, cursor)[0]][1:]
+            with self.subTest(width=width, note=note), patch(
+                    "agentkit.watch.token_standing", return_value=note.strip()):
+                with patch.object(terminal, "away", return_value=True):
+                    rest = screen()
+                row, top = screen("acme-00"), rest.index("acme") - 3
+                self.assertEqual(rest[top - 1:top + 3], [note, "", "", ""])
+                for meter in menu.usage_rows(self.cfg)[:2]:
+                    one, two = said[label := terminal.plain(meter[1])]
+                    lines = screen(("usage", menu.subscription(meter)))
+                    at = lines[top].index(one)
+                    if width >= 80:             # where the lit row says who builds
+                        self.assertEqual(at, row[top].index("build"))
+                    self.assertEqual(lines[top][:at].split(), [label])
+                    self.assertEqual(lines[top][at:], one)
+                    whole = at + len(two) <= terminal.layout_width(width)
+                    self.assertEqual(lines[top + 1], (" " * at + (
+                        two if whole else two.split(" · ")[0])).rstrip())
+                    lines[top:top + 2] = "", ""
+                    self.assertEqual(lines, rest)       # nothing else says it, and nothing moves
 
     def test_every_page_has_the_usage_on_top_and_the_keys_on_the_bottom_row(self):
         _, drawn = self.draw(100, 24)
