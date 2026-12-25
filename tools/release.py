@@ -2,22 +2,23 @@
 """ak's release kit: put the newest commit ak tested live on this host, and the live release
 back by itself when the new one fails its health check.
 
-A project copies this file to deploy/release.py and runs it every minute or two from a
-systemd timer, as the project's own user, never root:
+A project copies this file to deploy/release.py and runs it from a systemd timer ten seconds
+after its last look (OnUnitInactiveSec=10s, AccuracySec=1s), as the project's user, never root:
 
     release.py ROOT          one tick for the project installed at ROOT
     release.py ROOT --adopt  make ROOT/repo's checked-out commit the first release
 
 One tick fetches the branch ak lands on (what the clone's origin/HEAD names) and takes the
 newest first-parent commit that descends from the live
-release, carries ak's `Suite-Passed-Tree:` stamp for its own tree, and is no ancestor of a
+release, carries ak's stamp for its own tree (`STAMPS`), and is no ancestor of a
 commit that failed after its switch here. It builds that commit in its own release directory
 with a fresh virtualenv, runs its install and migrate commands, switches the `current` link,
 runs its restart command, then its health command until that passes within its time. A
 failure before the switch changes nothing live, and the next tick tries again. A failure
 after it switches the link back, runs the live release's restart and health again, and
-remembers the commit as failed: it waits for a newer one. Either way the tick exits 1, so
-the timer's OnFailure= alert fires. A restore that fails, or a tick cut off mid-release, is
+remembers the commit as failed: it waits for a newer one. Either way the tick exits 1, two
+minutes later, so that no look builds and alerts more often, and the timer's OnFailure= alert
+fires. A restore that fails, or a tick cut off mid-release, is
 finished by the next tick, and every tick first prunes old release directories. Main must
 keep containing the live release: a rewritten one is refused until someone releases by hand.
 
@@ -57,11 +58,12 @@ import tempfile
 import time
 import tomllib
 
-STAMP = "Suite-Passed-Tree"
+STAMPS = "Suite-Passed-Tree", "Suite-Follows-Tree"      # before the merge, or right behind it
 CONFIG = "deploy/release.toml"
 GIT_SECONDS = 300
 COMMAND_SECONDS = 1800
 HEALTH_PAUSE_SECONDS = 0.5
+RED_PAUSE_SECONDS = 120
 FAILED = "refs/release/failed/"     # a ref per failed commit keeps it, and its history, from gc
 
 
@@ -93,7 +95,8 @@ def git_ok(repo, *args):
 def stamped(repo, sha):
     """Whether `sha` carries ak's one stamp naming its own tree."""
     tree = git(repo, "rev-parse", f"{sha}^{{tree}}")
-    values = git(repo, "show", "-s", f"--format=%(trailers:key={STAMP},valueonly)", sha).split()
+    keys = ",".join(f"key={stamp}" for stamp in STAMPS)
+    values = git(repo, "show", "-s", f"--format=%(trailers:{keys},valueonly)", sha).split()
     return len(values) == 1 and values[0].lower() == tree
 
 
@@ -342,6 +345,8 @@ def main(argv):
             return adopt(root) if len(argv) == 3 else tick(root)
         except Failed as exc:
             say(str(exc))
+            if len(argv) == 2 and not (root / "attempt").exists():    # nothing left to put back
+                time.sleep(RED_PAUSE_SECONDS)
             return 1
 
 

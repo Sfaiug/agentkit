@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 REPO = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("release", REPO / "tools" / "release.py")
@@ -31,6 +31,9 @@ keep = {keep}
 
 class ReleaseKit(unittest.TestCase):
     def setUp(self):
+        pause = patch.object(release, "RED_PAUSE_SECONDS", 0)
+        pause.start()
+        self.addCleanup(pause.stop)
         tmp = tempfile.TemporaryDirectory(prefix=".ak-test-release-kit-", dir=REPO)
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name)
@@ -56,7 +59,7 @@ class ReleaseKit(unittest.TestCase):
         return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True,
                               text=True, env=GIT_ENV).stdout.strip()
 
-    def commit(self, healthy=True, stamp=True, migrate="true", keep=5, files=None, extra="",
+    def commit(self, healthy=True, stamp="Suite-Passed-Tree", migrate="true", keep=5, files=None, extra="",
                health="test -f healthy", merge=None, health_seconds=1):
         work = self.work
         restart = (f"n=${{PWD##*/}}; if [ -f {self.failing}/$n ]; then rm {self.failing}/$n; "
@@ -75,7 +78,7 @@ class ReleaseKit(unittest.TestCase):
             (work / name).write_text(text)
         self.git(work, "add", "-A")
         tree = self.git(work, "write-tree")
-        message = f"acme change\n\n{release.STAMP}: {tree}\n" if stamp else "acme change\n"
+        message = f"acme change\n\n{stamp}: {tree}\n" if stamp else "acme change\n"
         has_head = subprocess.run(["git", "-C", str(work), "rev-parse", "-q", "--verify", "HEAD"],
                                   capture_output=True, env=GIT_ENV).returncode == 0
         parents = (["-p", "HEAD"] if has_head else []) + (["-p", merge] if merge else [])
@@ -122,6 +125,22 @@ class ReleaseKit(unittest.TestCase):
         self.assertEqual(self.current(), f"releases/{stamped}")
         self.assertEqual(self.restarted(), [stamped])
         self.assertEqual(self.tick(), (0, ""))        # nothing newer: a quiet tick
+
+    def test_a_commit_whose_suite_follows_the_merge_is_released(self):
+        self.tick("--adopt")
+        ahead = self.commit(stamp="Suite-Follows-Tree")
+        self.assertEqual(self.tick()[0], 0)
+        self.assertEqual(self.live(), ahead)
+
+    def test_a_red_tick_pauses_unless_the_live_release_is_still_to_be_put_back(self):
+        self.tick("--adopt")
+        self.commit(healthy=False)
+        (self.failing / self.first).touch()          # restarting the live release fails once
+        for pauses in (False, True):
+            with (patch.object(release, "RED_PAUSE_SECONDS", 9),
+                  patch.object(release.time, "sleep") as sleep):
+                self.assertEqual(self.tick()[0], 1)
+            self.assertEqual(call(9) in sleep.mock_calls, pauses)
 
     def test_a_failing_health_puts_the_live_release_back(self):
         self.tick("--adopt")
