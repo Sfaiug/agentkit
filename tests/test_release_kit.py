@@ -336,20 +336,20 @@ class ReleaseKit(unittest.TestCase):
         code, out = self.tick()
         self.assertIn(f"{broken[:12]} failed and {self.first[:12]} is back live", out)
 
-    def test_each_release_installs_its_own_fresh_virtualenv(self):
+    def test_each_release_has_its_own_virtualenv_the_live_one_s_copied_while_its_file_stays(self):
         self.tick("--adopt")
-        name = "production requirements.txt"
-        one = self.commit(extra=f'requirements = "{name}"', files={name: "acme==1\n"})
-        self.assertEqual(self.tick()[0], 0)
-        # a virtualenv committed by mistake is never reused
-        two = self.commit(extra=f'requirements = "{name}"',
-                          files={name: "acme==1\n", ".venv/stale.py": "stale\n"})
-        self.assertEqual(self.tick()[0], 0)
-        for sha in (one, two):
-            venv = self.root / "releases" / sha / ".venv"
-            self.assertTrue(venv.is_dir() and not venv.is_symlink())
-            self.assertEqual((venv / "installs").read_text(), f"{name}\n")
-        self.assertFalse((self.root / "releases" / two / ".venv" / "stale.py").exists())
+        name, venvs = "production requirements.txt", []
+        # one committed by mistake is never reused; what a path holds can change under its name
+        for text, extra in (("acme==1\n", ""), ("acme==1\n", ""), ("acme==2\n", ""),
+                            ("acme==2\n", "keep_failed = 1"), ("./acme\n", ""), ("./acme\n", "")):
+            sha = self.commit(extra=f'requirements = "{name}"\n{extra}',
+                              files={name: text, ".venv/stale.py": "stale\n"})
+            self.assertEqual(self.tick()[0], 0)
+            venvs.append(self.root / "releases" / sha / ".venv")
+            self.assertFalse((venvs[-1] / "stale.py").exists() or venvs[-1].is_symlink())
+        # pip names the virtualenv it lies in: over a copy it adds its line there, not live
+        self.assertEqual([(venv / "installs").read_text().count(name) for venv in venvs],
+                         [1, 2, 1, 1, 1, 1])
 
     def test_a_command_s_leftover_children_end_with_it(self):
         self.tick("--adopt")

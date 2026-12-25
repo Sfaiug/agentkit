@@ -12,7 +12,8 @@ One tick fetches the branch ak lands on (what the clone's origin/HEAD names) and
 newest first-parent commit that descends from the live
 release, carries ak's `Suite-Passed-Tree:` stamp for its own tree, and is no ancestor of a
 commit that failed after its switch here. It builds that commit in its own release directory
-with a fresh virtualenv, runs its install and migrate commands, switches the `current` link,
+with its own virtualenv, the live one's copied while the requirements stay the same (so an
+unpinned package stays as it is live), runs its install and migrate, switches the `current` link,
 runs its restart command, then its health command until that passes within its time. A
 failure before the switch changes nothing live, and the next tick tries again. A failure
 after it switches the link back, runs the live release's restart and health again, and
@@ -49,6 +50,7 @@ ends with it. Python 3.11 standard library.
 import fcntl
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -177,9 +179,29 @@ def remove(root, path):
     git(root / "repo", "worktree", "prune")
 
 
+def inherited(root, sha, name):
+    """Whether the release got a copy of the live one's virtualenv: the requirements `name` and
+    the kit's settings are as they were, and name packages alone, no path or address whose
+    content can change. A fresh one took 38 of a release's 40 seconds, for the packages that
+    were live already (26 Dec 2026)."""
+    repo, old = root / "repo", live(root)
+    if (not old or not git_ok(repo, "diff", "--quiet", old, sha, "--", name, CONFIG)
+            or re.search(r"(?m)^\s*-(?!-hash)|^[^#\n]*/", git(repo, "show", f"{sha}:{name}"))):
+        return False
+    there, here = (root / "releases" / release / ".venv" for release in (old, sha))
+    try:
+        shutil.copytree(there, here, symlinks=True)
+        for path in (here / "pyvenv.cfg", *(here / "bin").iterdir()):    # these name their place
+            if path.is_file() and not path.is_symlink():
+                path.write_bytes(path.read_bytes().replace(bytes(there), bytes(here)))
+    except OSError:     # the live release changed under the copy
+        return False
+    return True
+
+
 def prepare(root, sha, migrate=True):
     """Everything a release needs before anything live changes: releases/<sha> checked out
-    fresh, its own virtualenv installed from its requirements, its install and migrate."""
+    fresh, its own virtualenv with its requirements in it, its install and migrate."""
     config = load(root / "repo", sha)
     release = root / "releases" / sha
     remove(root, release)
@@ -188,9 +210,11 @@ def prepare(root, sha, migrate=True):
     requirements = config.get("requirements", "requirements.txt")
     if (release / requirements).is_file():
         remove(root, release / ".venv")             # a committed one is never reused
-        python = config.get("python", "python3")
-        must(release, "virtualenv", [python, "-m", "venv", ".venv"])
-        must(release, "pip install", [".venv/bin/pip", "install", "-q", "-r", requirements])
+        pip = [".venv/bin/pip", "install", "-q", "-r", requirements]
+        if not inherited(root, sha, requirements) or run(release, pip)[0]:
+            remove(root, release / ".venv")
+            must(release, "virtualenv", [config.get("python", "python3"), "-m", "venv", ".venv"])
+            must(release, "pip install", pip)
     if config.get("install"):
         must(release, "install", ["bash", "-c", config["install"]])
     if migrate and config.get("migrate"):
