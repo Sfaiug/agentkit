@@ -136,7 +136,7 @@ class Lights(Screens):
 
     def test_a_line_gliding_has_the_rainbow_at_its_head(self):
         def check(rainbow):
-            self.words, self.tasks = {"fix-api": "working"}, {"fix-api": (4, 12)}
+            self.words, self.tasks = {"fix-api": "working"}, {"fix-api": (6, 12)}
             frames, moved = self.frames([None, self.news(
                 lambda: self.tasks.update({"fix-api": (10, 12)}))], after=2.2)
             since, line = moved[0][0], self.cells(frames[-1][2], " fix-api ")
@@ -145,11 +145,12 @@ class Lights(Screens):
                 if when < since + motion.GLIDE:     # the six to its head the light, the rest still
                     self.assertEqual(done, [rainbow[4]] * (len(done) - 6) + [*rainbow[::-1]],
                                      when)
-            half = self.at(moved, since + motion.GLIDE / 2)[1]
-            self.assertEqual(sum(half[cell][0] == "━" for cell in line),
-                             round(len(line) * 7 / 12))     # half way from 4 of 12 to 10
             # at rest, as its tip breathes nearest its colour, its done part all the accent
             rest = self.at(moved, 1002.0)[1]
+            began, half, done = (sum(screen[cell][0] in "━╸" for cell in line) for screen in (
+                moved[0][1], self.at(moved, since + motion.GLIDE / 2)[1], rest))
+            self.assertEqual(began, round(len(line) * 6 / 12))
+            self.assertEqual(half, (began + done) // 2)     # whatever the line's length
             self.assertEqual({rest[cell][1] for cell in line if rest[cell][0] in "━╸"},
                              {rainbow[4]})
         self.terminals(check)
