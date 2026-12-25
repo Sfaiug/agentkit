@@ -20,7 +20,7 @@ from unittest.mock import patch
 import warnings
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, gc, orch, owner, proc_snapshot, retention, run
+from agentkit import config, gc, history, orch, owner, proc_snapshot, retention, run
 from agentkit.harness import claude
 
 DAY = 86400
@@ -124,7 +124,9 @@ class GcTmp(Sandbox):
         for path in (old_dir, old_file):
             self.assertIn(f"gc: would remove tmp-entry {path}: untouched for 3 days", dry)
             self.assertTrue(path.exists())
-        removed = gc.gc(lambda _: None, automatic=True)
+        with patch.object(history, "forget") as forget:
+            removed = gc.gc(lambda _: None, automatic=True)
+        forget.assert_called_once_with()
         logged = (config.STATE / "gc.log").read_text()
         for path in (old_dir, old_file):
             self.assertIn(str(path), removed)

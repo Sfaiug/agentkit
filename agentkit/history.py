@@ -322,6 +322,11 @@ CREATE TABLE IF NOT EXISTS meter_readings (
 """
 METER_READING_MIGRATIONS = (("plan", "TEXT"), ("scope", "TEXT"))
 READINGS_KEPT_FOR = 35 * 86400     # five weeks, of meters and of machines (readings.py) alike
+# A quarter, three times a run's folder and the longest look back (`ledger.WINDOW`): kept for good,
+# these rows made 1.6 of the file's 1.7 GB in eight weeks (25 Dec 2026).  Runs, reviews and tests'
+# reds stay: small, and what tests are chosen by.
+ROWS_KEPT_FOR = 90 * 86400
+AGING_ROWS = (("checks", "started_at"), ("findings", "at"), ("phases", "ended_at"), ("seat_usage", "at"))
 
 
 # One row per model a worker turn's harness reported its tokens by (`Harness.turn_usage`),
@@ -565,6 +570,25 @@ def keep_readings(rows):
             connection.execute("DELETE FROM meter_readings WHERE at < ?",
                                (time.time() - READINGS_KEPT_FOR,))
     _write(keep)
+
+
+def forget(portion=2000):
+    """Drop the rows of `AGING_ROWS` older than `ROWS_KEPT_FOR`, a portion a write, so no other
+    writer waits for all of them.  Rows go in as time goes on: the old ones are those before the
+    first of the time kept."""
+    now = time.time()
+
+    def drop(connection, table, at):
+        # `seat_tokens` makes its table at its first read
+        return connection.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone() and (
+            connection.execute(
+                f"DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE rowid < (SELECT "
+                f"rowid FROM {table} NOT INDEXED WHERE {at} BETWEEN ? AND ? ORDER BY rowid LIMIT 1) "
+                "LIMIT ?)", (now - ROWS_KEPT_FOR, now, portion)).rowcount)
+
+    for table, at in AGING_ROWS:
+        while _write(lambda connection: drop(connection, table, at)):
+            pass
 
 
 def sandbox(repo):

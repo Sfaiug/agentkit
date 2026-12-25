@@ -695,6 +695,23 @@ class HistoryTests(unittest.TestCase):
             self.assertNotIn(f": {role}:", rendered)
         self.assertNotIn("% over", rendered)
 
+    def test_a_quarter_old_rows_leave_a_portion_a_write_and_nothing_else(self):
+        now = time.time()
+        history.start_run("r1", started_at=now - 400 * 86400)
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("CREATE TABLE seat_usage (at REAL)")
+            for table, at in history.AGING_ROWS:    # days old, one written while the clock ran ahead
+                db.executemany(f"INSERT INTO {table} ({at}) VALUES (?)",
+                               [(now - age * 86400,) for age in (400, -30, 91, 89, 91, 1)])
+        with patch.object(history, "_write", wraps=history._write) as writes:
+            history.forget(portion=2)
+        self.assertEqual(writes.call_count, 4 * 3)      # each table's two rows, one row, none
+        with closing(sqlite3.connect(history.path())) as db:
+            for table, at in history.AGING_ROWS:
+                self.assertEqual([round((now - when) / 86400) for when, in db.execute(
+                    f"SELECT {at} FROM {table} ORDER BY rowid")], [89, 91, 1], table)
+        self.assertIsNotNone(self.row())
+
     def test_run_status_json_carries_history_fields(self):
         runs = self.home / "runs"
         runs.mkdir()

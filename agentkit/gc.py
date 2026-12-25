@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 
-from . import (config, deliver, gitcall, handback, host, job as jobs, land, look, macbridge,
+from . import (config, deliver, gitcall, handback, history, host, job as jobs, land, look, macbridge,
                notify, orch, owner, pack_index, proc_snapshot, record, retention, run, stop,
                transitions, turns, watch, worktrees)
 from .harness import (conversation_stores, end_conversation, idle_conversations,
@@ -1375,6 +1375,7 @@ def gc(report, automatic=False):
                 config._write_json(stamp, {"started_at": time.time()})
                 forget_failed_units(report)
                 stop_test_units(report)
+                history.forget()
             jobs.forget_owner_words(report)
             tmp_inventory = None
             for item in gc_candidates():
