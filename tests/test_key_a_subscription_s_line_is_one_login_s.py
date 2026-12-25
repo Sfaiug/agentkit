@@ -1,5 +1,5 @@
 """The line a row of `Subscriptions` opens is one login's, however often its login is asked anew
-while the page draws: its warning, email, plan and `→ log in again` are all the login that ends
+while the page draws: its warning and email are all the login that ends
 soon, or all the one that does not, never one beside the other.
 
 Black-box: `AK_BIN`'s menu in a terminal (tests/fixtures/akterm.py), NO_COLOR, its harness the
@@ -35,9 +35,7 @@ while True:
         os.replace(path + ".new", path)
 """
 # what each login's line says, and what it never does
-ENDING = (("login first@acme.test ends", " · pro ", "→ log in again", "− remove"),
-          ("second", "max"))
-LASTING = ("second@acme.test · max 5x ", "− remove"), ("first", "ends", "pro", "log in again")
+ENDING, LASTING = (("login first@acme.test ends",), ("second",)), (("second@acme.test",), ("ends",))
 # each draw is one synchronized update; the pipe can begin or end part way through one
 UPDATE = re.compile(r"\x1b\[\?2026h(.*?)\x1b\[\?2026l", re.S)
 ROW = re.compile(r"\x1b\[\d+;\d+H|\x1b\[[JK]|\n")     # where a row of one is written

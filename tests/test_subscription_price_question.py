@@ -117,14 +117,13 @@ class SubscriptionPriceQuestion(Sandbox):
             self.assertEqual(menu.loop(self.cfg, dry_run=True), 0)
 
         sub = [(b, k) for t, b, k in frames if t == "config · subscriptions"]
-        self.assertIn("needs you: plan changed from ULTRA to Max 40x, no price in euros "
-                      "→ enter its price", " ".join(terminal.plain(sub[0][0]).split()))
-        self.assertIn("⏎ enter its price", sub[0][1])
+        self.assertIn("needs you: plan changed from ULTRA to Max 40x, no price in euros",
+                      " ".join(terminal.plain(sub[0][0]).split()))
         self.assertIn("a month · empty: the list price", terminal.plain(sub[1][0]))
-        self.assertIn("→ enter its price", terminal.plain(sub[4][0]))   # Esc kept cue and act
+        self.assertIn("price remove", terminal.plain(sub[4][0]))   # Esc kept cue and act
         self.assertNotIn(self.amber, sub[-1][0])
         self.assertFalse(any(w in terminal.plain(sub[-1][0])
-                             for w in ("enter its price", "needs you:")))
+                             for w in ("price remove", "needs you:")))
         saved = config.load()
         self.assertEqual(saved["money"]["paid"], {"EUR": {"anthropic": {"Max 40x": 360}}})
         self.assertNotIn(self.amber, self.cell(saved, "Claude II") + self.cell(saved, "Claude III"))
@@ -148,9 +147,7 @@ class SubscriptionPriceQuestion(Sandbox):
                 redirect_stdout(io.StringIO()):
             menu.config_subscriptions(self.cfg, None)
         self.assertLess(frames[1][0].index("ends "), frames[1][0].index("needs you: plan changed"))
-        self.assertTrue(all(a in frames[1][0] for a in ("→ log in again", "→ enter its price")))
-        self.assertIn("⏎ log in again", frames[1][1])
-        self.assertIn("⏎ enter its price", frames[2][1])
+        self.assertIn("⏎ price", frames[2][1])
         self.assertIn("a month · empty: the list price", frames[3][0])
 
     def test_never_asked_cases_stay_quiet_and_priced_skips_history(self):

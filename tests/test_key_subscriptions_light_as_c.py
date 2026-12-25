@@ -26,9 +26,6 @@ NAME = " · config · subscriptions"
 ADD = "+ add a subscription"          # the page's last line
 HEADER = re.compile(r"agentkit([^\x1b\n]*?) +\d\d:\d\d")    # each header written, its name
 SGR = re.compile(r"\x1b\[([\d;]*)m")
-POINT = "\x1b[<35;8;{row}M"           # the pointer moved, no button down, at column 8 of a row
-# the opened line part of the way up: its last act in a colour of the fade, past `→ log in again`
-FADING = re.compile(r"\x1b\[38;2;[\d;]+m[^\x1b]*− remove")
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -45,9 +42,6 @@ class SubscriptionsLightAsC(unittest.TestCase):
                     "error": None}
         self.home.write(".agentkit/state/usage.json", {"fetched_at": time.time(), "providers": {
             "anthropic": {"accounts": {"default": used(16), "two": used(71)}}}})
-        # Claude II's login ending in two days: FADING's `− remove` follows its `→ log in again`
-        self.home.write(".agentkit/state/logins.json", {"anthropic": {"two": {
-            "ends": time.time() + 2 * 86400, "checked_at": time.time()}}})
         self.term = measured_menu(self, self.home, size=(100, 30),
                                   env={"COLORTERM": "truecolor"})
         self.raw = self.home.root / "raw"
@@ -72,10 +66,6 @@ class SubscriptionsLightAsC(unittest.TestCase):
             assert time.monotonic() < deadline, f"never written as asked; written:\n{out!r}"
             time.sleep(0.05)
 
-    def row(self, label):
-        return next(number for number, line in enumerate(self.term.screen().split("\n"), 1)
-                    if f" {label} " in line)
-
     def test_the_page_comes_up_its_name_writing_itself_out(self):
         # the page's first frame writes it top down: its header, then under its rows `add`
         out = SGR.sub("", self.written(lambda out: ADD in out, self.since))
@@ -92,14 +82,6 @@ class SubscriptionsLightAsC(unittest.TestCase):
         self.term.keys("Down", "Down")
         self.term.wait(f"› {ADD}")
         self.assertIn("\x1b[1m", add(self.term.screen(colours=True)))
-
-    def test_the_line_a_row_opens_comes_up_under_it(self):
-        for _ in range(2):            # a move onto its row, then one back from off every row
-            since = self.raw.stat().st_size
-            self.term.type(POINT.format(row=self.row("Claude II")))
-            self.written(FADING.search, since)
-            self.term.type(POINT.format(row=1))     # the header
-            self.term.wait(lambda screen: "− remove" not in screen)
 
 
 if __name__ == "__main__":

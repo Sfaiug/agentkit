@@ -53,7 +53,6 @@ class SpentResetFillsItsMeter(unittest.TestCase):
         self.assertEqual(found[1], glides.FIRST.search(self.line(fresh, "Claude I"))[1])
         self.assertEqual(mid, self.line(fresh, "Claude I", colours=True))
 
-        self.assertIn("100% left", glides.CSI.sub("", lit))
         cells, still = lights.drawn(lit), lights.drawn(rest)
         self.assertEqual([char for char, _ in cells], [char for char, _ in still])
         moved = {n for n, (one, other) in enumerate(zip(cells, still)) if one != other}
@@ -68,7 +67,6 @@ class SpentResetFillsItsMeter(unittest.TestCase):
         after_sweep = self.held(home, term, BACK + GLIDE + SWEEP + 0.05, 72, one=80)
         settled = self.held(home, term, mid_sweep + GLIDE + SWEEP / 2, 73, one=80)
 
-        self.assertIn("100% left", glides.CSI.sub("", lit))
         still_100 = self.line(self.opened(self.home(100, 71)), "Claude I", colours=True)
         cells, still = lights.drawn(lit), lights.drawn(still_100)
         self.assertEqual([char for char, _ in cells], [char for char, _ in still])

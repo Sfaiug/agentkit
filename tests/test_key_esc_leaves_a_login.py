@@ -50,13 +50,13 @@ class EscLeavesALogin(unittest.TestCase):
         self.term.wait(waits)
         return lambda: self.term.wait(shown)
 
-    def subscriptions(self, *keys, shown=lambda s: s.startswith(PAGE) and "[→ log in again]" in s, **more):
+    def subscriptions(self, *keys, shown=lambda s: s.startswith(PAGE) and "[sign in]" in s, **more):
         """Claude's `→ log in again` on `c`'s Subscriptions, or what `keys` then pick, its login waiting."""
         now = time.time()
         self.home.write(".agentkit/state/logins.json", {"anthropic": {"default": {
             "email": "owner@acme.test", "ends": now + 86400, "checked_at": now}}})
         return self.open({"fable": "claude", "astra": "codex"}, "c", "› Fable 5.1", "Down Down Down",
-                         "› Subscriptions", "Enter", lambda s: s.startswith(PAGE) and "[→ log in again]" in s,
+                         "› Subscriptions", "Enter", lambda s: s.startswith(PAGE) and "[sign in]" in s,
                          *keys, shown=shown, **more)
 
     def checking(self):

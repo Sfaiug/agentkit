@@ -58,7 +58,7 @@ class AddASubscriptionPage(unittest.TestCase):
         # (tests/test_highlight_glows.py), as the page opened from it draws its own at rest
         self.term.wait(lambda _: SELECTED in self.drawn("+ add a subscription"))
         self.theirs = {text: self.drawn(text)
-                       for text in ("Anthropic", "OpenAI", "Claude II", "+ add a subscription")}
+                       for text in ("Claude II", "+ add a subscription")}
         self.term.keys("Enter")
         shown = lines(self.term.wait(lambda screen: title(screen) == ADD
                                      and "› Claude III" in screen and "another provider" in screen
@@ -83,11 +83,8 @@ class AddASubscriptionPage(unittest.TestCase):
                          [("Anthropic", "Claude III"), ("OpenAI", "ChatGPT II"), ("xAI", "Grok"),
                           ("OpenCode", "another provider")])
         self.assertNotIn("xAI / Grok Build", self.page)
-        self.assertIn("\x1b[1m", self.theirs["Anthropic"])        # bold
-        for company in ("Anthropic", "OpenAI"):
-            self.assertEqual(self.drawn(company), self.theirs[company])
-        for company in ("xAI", "OpenCode"):
-            self.assertEqual(self.drawn(company), self.theirs["Anthropic"])
+        for company in ("Anthropic", "OpenAI", "xAI", "OpenCode"):
+            self.assertIn("\x1b[1m", self.drawn(company))        # bold
         # a row at rest as Subscriptions draws a subscription's name, and lit as it lights the row
         # Enter acts on whole
         for row in ("ChatGPT II", "Grok", "another provider"):

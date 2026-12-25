@@ -307,7 +307,7 @@ class ProviderScreen(unittest.TestCase):
             return b"\x1b[<0;%d;%dM\x1b[<0;%d;%dm" % (col, row, col, row)
         lines = screen.press(click("Claude"),
                              lambda lines: highlighted(lines).startswith("› Claude"))
-        screen.press(click("− remove"),
+        screen.press(click(" remove"),
                      lambda lines: "  Remove Claude and its models?" in lines)
         lines = screen.press(DOWN + ENTER, lambda lines: title(lines) == PAGE)
         self.assertNotIn("Claude", subscriptions(lines))

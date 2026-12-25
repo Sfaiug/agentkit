@@ -331,6 +331,26 @@ def _readings(db, meters, since, until):
     return logins
 
 
+def weeks_before(cfg, now):
+    """{(provider, account): how far its meter got, None unread, in each of the four whole weeks
+    before `now`'s, oldest first}.  One ends where the meter falls back or its window moves on."""
+    since, found = now - history.READINGS_KEPT_FOR, {}
+    meters = shared_weeks(cfg, since, now)
+    for provider, account, meter, used, ends in usage._select(
+            "SELECT provider, account, meter, used, ifnull(resets_at, at + window_secs) "
+            "FROM meter_readings WHERE source = 'probe' AND window_secs = ? AND at BETWEEN ? AND ? "
+            "AND {added[meter_readings.scope]} IS NULL ORDER BY at, rowid", WEEK, since, now):
+        if of_week(meters.get((provider, account)), meter, WEEK):
+            weeks = found.setdefault((provider, account), [(used, ends)])
+            later = int((ends - weeks[-1][1]) / WEEK + .1)      # its end moves by a little too
+            if later > 0 or weeks[-1][0] - used > 5:     # less is a wobble
+                weeks += [(None, ends)] * (later - 1) + [(used, ends)]
+            weeks[-1] = max(used, weeks[-1][0]), ends
+    return {login: ([None] * 4 + [most for most, _ in weeks]
+                    + [None] * int((now - weeks[-1][1]) // WEEK + 1))[-5:-1]
+            for login, weeks in found.items()}
+
+
 def _seat(ours, event, tokens, counts):
     """(provider, tokens) of a `seat_usage` row whose `tokens` is a whole number above zero, None
     for any other: the provider of its event's harness (`_tokens`), with any tokens its four kinds
