@@ -5,7 +5,7 @@ review, a new one or the same again: one failing with the exit code it was prove
 whatever the reviewer hands in, one fixed, failing otherwise or unable to run or finish is a
 note; disputed ones are left to the reviewer, and a
 quote, a note in every round, is no earlier finding at all. The reviewer is given the diff since the commit the last review judged, and a new finding that
-would block outside that delta is kept as a note, unless its proof passes on that commit or on
+would block outside that delta is a follow-up, unless its proof passes on that commit or on
 base: the fix or the change broke it.  A review of the same commit again (a fixer turn that left no commit) judges the
 whole change.  A replayed proof still failing blocks where the fix left its line, even on one
 put back as base has it.  Offline: a real git repository, a reviewer scripted to hand in.
@@ -195,10 +195,10 @@ out = pathlib.Path(sys.argv[6])
         self.assertEqual(self.review(finding("api.py:1", "the fix is half of it", both),
                                      finding("api.py:2", "flag is wrong", self.flag_fixed)), "FAIL")
         self.assertEqual(self.records("finding"), [("api.py", 1, "")])
-        self.assertEqual(self.records("note"), [
+        self.assertEqual(self.records("note"), [("api.py", 1, "fixed; its proof passes now")])
+        self.assertEqual(self.records("follow-up"), [
             ("api.py", 2, f"the fix delta since {self.lp.state['round_summaries'][0]['head_sha'][:12]}; "
-                          "judged in an earlier round"),
-            ("api.py", 1, "fixed; its proof passes now")])
+                          "judged in an earlier round")])
         self.assertIn("Outside the fix delta", self.lp.findings)
         prompt = self.prompt()
         self.assertIn(f"## Diff ({self.lp.base_sha}...HEAD", prompt)
@@ -228,6 +228,17 @@ out = pathlib.Path(sys.argv[6])
                                              probe('api.flag == "base"'))), "FAIL")
         self.assertEqual(self.records("finding"), [("api.py", 2, "")])
 
+    def test_what_is_proven_too_late_to_block_gets_a_fix_run_of_its_own(self):
+        self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
+        self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode")
+        # round one judged the flag's line and missed this: it fails on every commit there is
+        self.assertEqual(self.review(finding("api.py:2", "flag is wrong", self.flag_fixed)), "PASS")
+        [text] = self.lp.state["followups"]     # what the merge starts a run for each of
+        self.assertTrue(text.startswith("api.py:2 - flag is wrong"), text)
+        self.assertNotIn("Before the task", text)
+        self.assertEqual(self.lp.state["followup_checks"], {text: self.flag_fixed})
+        self.assertEqual(self.lp.state["round_summaries"][-1]["finding_count"], 0)
+
     def test_a_proof_that_cannot_run_on_the_commit_the_last_review_judged_shows_no_break(self):
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
         judged = self.head
@@ -237,9 +248,8 @@ out = pathlib.Path(sys.argv[6])
         self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode and add a probe")
         self.assertEqual(self.review(finding("api.py:2", "flag is wrong", "bash probe.sh")), "PASS")
         self.assertEqual(self.records("finding"), [])
-        self.assertEqual(self.records("note"), [
-            ("api.py", 2, f"the fix delta since {judged[:12]}; judged in an earlier round"),
-            ("api.py", 1, "fixed; its proof passes now")])
+        self.assertEqual(self.records("follow-up"), [
+            ("api.py", 2, f"the fix delta since {judged[:12]}; judged in an earlier round")])
         self.assertTrue((self.directory / "round-2/proof-1-since.log").read_text().endswith("[exit 127]\n"))
 
     def test_a_reviewer_asked_once_more_that_cannot_resume_starts_on_the_whole_change(self):

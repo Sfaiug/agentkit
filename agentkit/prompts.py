@@ -751,7 +751,8 @@ def replay_section(replayed, left, since):
             + "\nA finding still failing blocks whatever you hand in; one you hand in again at its "
               "site with its proof is weighed as ak's replay is; one fixed needs no word. "
             + (f"A new finding blocks only inside the fix delta since {since[:12]}, or with a "
-               "proof that passes on that commit or on base: the change broke it." if since else
+               "proof that passes on that commit or on base: the change broke it. Any other is "
+               "a follow-up." if since else
                "A new finding blocks wherever it is in the change."))
 
 
@@ -759,12 +760,12 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
     """The reviewer's editable copy cannot decide what blocks the reviewed commit.
 
     In a later round (`since` names the commit the last review judged) a new finding blocks
-    only inside the fix delta, or with a proof that passes on `since` or on base; one handed in
-    again at an earlier finding's site upholds it (a dispute the reviewer rejects) and is weighed
-    as ever.  ak's own replay of the earlier findings (`replayed`) is weighed with the
-    reviewer's, each where the fix left its line (`placed`): one still failing as proven blocks
-    whether or not the reviewer handed it in again; one fixed, failing otherwise or unable to
-    run is a note.
+    only inside the fix delta, or with a proof that passes on `since` or on base, and is a
+    follow-up elsewhere; one handed in again at an earlier finding's site upholds it (a dispute
+    the reviewer rejects) and is weighed as ever.  ak's own replay of the earlier findings
+    (`replayed`) is weighed with the reviewer's, each where the fix left its line (`placed`): one
+    still failing as proven blocks whether or not the reviewer handed it in again; one fixed,
+    failing otherwise or unable to run is a note.
     A finding handed in with a quote is a note, in every round and at every line.  A record
     whose kind this changes keeps the one handed in as `handed`.  Each record citing the task
     is marked as its own words stand there (`cite`)."""
@@ -827,10 +828,14 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             on_since = proof_on(lp, evidence["run"], lp.round_dir / f"proof-{index}-since.log",
                                 since, head)
             outside = on_since["returncode"] != 0 or on_since["killed"]
-        row = {**row, "kind": "note" if outside else kind, "evidence": evidence}
+        if outside:
+            # too late to hold the change up, yet proven: a fix run of its own mends it once merged
+            # (`handback.start_followups`).  As a note it was lost, 5 times in 6,055 runs (Dec 2026)
+            kind, deferred, failing = "follow-up", True, True
+        row = {**row, "kind": kind, "evidence": evidence}
         if outside:
             row["outside"] = f"the fix delta since {since[:12]}; judged in an earlier round"
-            lp.log(f"Kept as a note {row['path']}:{row['line']}: outside the fix delta")
+            lp.log(f"Kept as a follow-up {row['path']}:{row['line']}: outside the fix delta")
         if kind == "follow-up":
             if "before" not in row and not deferred:
                 row["before"] = f"base {lp.base_sha}: the proof fails there too"
