@@ -15,10 +15,10 @@ class LandingNamesAHandedCheckOnceItEnded(unittest.TestCase):
             (root / "tests" / f"{name}.py").write_text(({STATIC_CHECKS[0]: COPY, "gate_contract": COPY} | (bodies or {})).get(name, ""))
         (root / "tests/smoke.sh").write_text('[ -f "$AK_RAN" ] && cp "$AK_RAN" seen-smoke.sh || : >seen-smoke.sh\n' + smoke)
         (root / "only").write_text("\n".join(only) + "\n")
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("AGENTKIT_", "AK_"))} | dict(AK_ONLY="only", AK_RAN="ran", AK_FAILED="failed")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("AGENTKIT_", "AK_"))} | dict(AK_ONLY="only", AK_RAN="ran", AK_FAILED="failed", AK_NOT_THERE="gone")
         proc = subprocess.run([sys.executable, str(REPO / "tests/landing.py")], cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.PIPE, text=True, timeout=60)
         lines = lambda p: p.read_text().splitlines() if p.exists() else []
-        ran = lines(root / "ran")
+        ran, self.gone = lines(root / "ran"), lines(root / "gone")
         return proc, {c: (root / f"seen-{Path(c).name}").read_text().splitlines() for c in ran}, ran, lines(root / "failed")
 
     def test_handed_checks_are_named_only_after_ending(self):
@@ -33,5 +33,16 @@ class LandingNamesAHandedCheckOnceItEnded(unittest.TestCase):
             self.assertEqual((bool(proc.returncode), ran, failed, CONTRACT in seen[CONTRACT]), (True, [CONTRACT], [CONTRACT], False), proc.stderr)
             proc, _, ran, failed = self.landing({"every_file": 'print("p")\n'}, [HANDED[2]], closed, "exit 3\n")
         self.assertEqual((bool(proc.returncode), ran, failed), (True, [HANDED[2]], [HANDED[2]]), proc.stderr)
+
+    def test_a_listed_file_that_is_none_of_the_suite_s_is_named_as_not_there(self):
+        # A change made a helper of tests/test_cart.py: its rounds were red for good, as the suite
+        # said neither that it ran nor that it has no such test.
+        helper, lost = "tests/fixtures/cart.py", "tests/test_gone.py"
+        own = [*HANDED, "tests/every_file.py", "tests/smoke.sh#31a"]
+        proc, _, ran, _ = self.landing(only=[helper, *own, lost])
+        self.assertEqual((proc.returncode, sorted(self.gone)), (0, [helper, lost]), proc.stderr)
+        self.assertFalse(set(ran) & {helper, lost})
+        self.landing(only=own)
+        self.assertEqual(self.gone, [])
 
 if __name__ == "__main__": unittest.main()
