@@ -18,7 +18,7 @@ class FeatureHeadingWidth(unittest.TestCase):
             with self.subTest(width=width), patch.object(terminal, "utf8", return_value=True):
                 self.assertEqual(terminal.plain(menu.v5o_header(project, width)), expected)
 
-    def test_highlighted_headings_fit_and_keep_counts_whole_and_separate(self):
+    def test_a_lit_heading_moves_nothing_and_its_count_ends_whole_on_the_edge(self):
         for depth in (0, 24):
             with patch.object(terminal, "colour_depth", return_value=depth):
                 for name in ("acme", "acme-long-project-name", "界面", "acme\u0301"):
@@ -28,11 +28,15 @@ class FeatureHeadingWidth(unittest.TestCase):
                         for width in (*range(2, 41), 100, 170):
                             with self.subTest(depth=depth, name=name, hidden=hidden, width=width), \
                                     patch.object(terminal, "width", return_value=width):
-                                heading = menu.v5o_header(project, width)
-                                line = terminal.highlight("  " + heading)
+                                rest, lit = (menu.v5o_header(project, width, at) for at in (False, True))
+                                line = terminal.highlight(lit, mark=False)
                                 self.assertLessEqual(terminal.cells(line), terminal.layout_width(width))
-                                plain = terminal.plain(heading, spaced=True)
+                                plain = terminal.plain(rest, spaced=True)
+                                # its mark stands after its name, and nothing moves for it
+                                self.assertEqual(terminal.plain(lit, spaced=True).replace(
+                                    f" {terminal.plain(terminal.here())}", "  ").rstrip(), plain)
                                 if "hidden" in plain:
+                                    self.assertEqual(terminal.cells(plain), terminal.layout_width(width))
                                     self.assertTrue(plain.endswith("  " + count), plain)
                                     self.assertTrue(plain[:-len(count)].strip(), plain)
 
