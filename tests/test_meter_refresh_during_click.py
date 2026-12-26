@@ -168,7 +168,7 @@ class MainMenu(unittest.TestCase):
             screen = test_menu_keys.Menu(self, ["fix-api", "ship-docs"], cols=110)
         self.assertIn("Example", screen.frame()[2])
         screen.send(PRESS + MOVE)
-        screen.frame(lambda lines: lines[3].strip().startswith("Example"))
+        screen.frame(lambda lines: lines[4].strip().startswith("Example"))
         mark = len(screen.text())
         screen.send(test_menu_keys.DOWN)
         selected = screen.frame(lambda lines: any(line.startswith("›") for line in lines),

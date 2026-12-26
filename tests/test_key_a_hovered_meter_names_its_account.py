@@ -1,8 +1,9 @@
-"""The line under the usage grid names the account of the meter the pointer is on.
+"""What a screen says under its usage names the account of the meter the pointer is on.
 
 The owner (24 Nov 2026), of the meters on the ak screen: "when I hover above a meter here, I
-would like to see which account it is."  On the ak screen and `c` the line reads the label,
-then the login's email as ak keeps it, dim as a note is, then the notes it gave before, bytes
+would like to see which account it is."  In the ak screen's two lines at the top (25 Dec 2026)
+and in `c`'s one it reads the label, then the login's email as ak keeps it, dim as a note is,
+then, on the second line there, the notes it gave before, bytes
 kept as read with surrogateescape written back as they came; a login with no email kept, or one
 kept as a number, only spaces or what the menu's stream cannot write, reads as before, and one
 kept as a number opens on Subscriptions, its meter clicked, with no email to say.  A login
@@ -27,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.aklooks import ink, looks, plain
+from fixtures.akscreen import METER, under_grid
 from fixtures.akseat import Seat
 from fixtures.measured import measured_menu
 
@@ -34,7 +36,6 @@ TESTS = Path(__file__).resolve().parent
 DAY = 86400
 LOGINS = ["default", "second", "third", "fourth", "fifth", "sixth"]   # Claude I to VI
 EMAIL = "reef@acme.test"
-METER = re.compile(r"[━╸─]+  +\d+% left")
 # `c`'s meters, the highlight on the first, the logins changed to sys.argv[2] by another
 # process the moment after each read of them.
 RACE = """import sys
@@ -53,12 +54,6 @@ print(menu.config_meters(config.load(), ("usage", ("anthropic", "default")))[0][
 
 def lines(screen):
     return [line.rstrip() for line in screen.split("\n")]
-
-
-def under_grid(screen):
-    """The line under the usage grid: what the meter the pointer is on says."""
-    shown = lines(screen)
-    return shown[max(number for number, line in enumerate(shown) if METER.search(line)) + 1]
 
 
 def login(email, ends=60 * DAY):
@@ -130,13 +125,9 @@ class AHoveredMeterNamesItsAccount(unittest.TestCase):
         self.hovered("Claude I")
 
         def dim(rows):           # the email in the look of the notes after it
-            line = next((line for line in rows
-                         if plain(line).startswith(f"  Claude I  {EMAIL} · resets ")), None)
-            if line is None:
-                return False
-            text = plain(line)
-            email = {frozenset(ink(shown)) for _, shown in line[text.index(EMAIL):][:len(EMAIL)]}
-            note = {frozenset(ink(shown)) for _, shown in line[text.index("resets "):][:6]}
+            email, note = ({frozenset(ink(shown)) for line in rows if words in plain(line)
+                            for _, shown in line[plain(line).index(words):][:len(words)]}
+                           for words in (EMAIL, "resets"))
             return len(email) == 1 and email == note
         self.settled(dim)
 
@@ -185,8 +176,7 @@ class AHoveredMeterNamesItsAccount(unittest.TestCase):
                 text = plain(line)
                 for found in re.finditer(r"(Claude [IV]+) +(━)[━╸─]*  +\d+% left", text):
                     drawn[found[1]] = ink(line[found.start(2)][1])
-            note = next((line for line in rows if plain(line).startswith("  Claude I  login")),
-                        None)
+            note = next((line for line in rows if f"login {EMAIL}" in plain(line)), None)
             amber = note and ink(note[plain(note).index(EMAIL)][1])
             return len(drawn) == 6 and drawn["Claude I"] == amber and all(
                 shown != amber for label, shown in drawn.items() if label != "Claude I")
@@ -208,8 +198,13 @@ class AHoveredMeterNamesItsAccount(unittest.TestCase):
 
     def test_too_narrow_for_every_note_the_email_is_the_last_to_go(self):
         self.open(size=(40, 40))
-        # Claude IV has room for its reset still, Claude I for its email alone
-        self.assertRegex(self.hovered("Claude IV"), r"\A  Claude IV  resets \w{3} \d\d:\d\d\Z")
+        # each has room for its reset still, the email whole over it, and on `c` for that alone
+        reset = r"resets \w{3} \d\d:\d\d\Z"
+        self.assertRegex(self.hovered("Claude IV"), r"\A  Claude IV  " + reset)
+        self.assertRegex(self.hovered("Claude I"), rf"\A  Claude I  {EMAIL} · " + reset)
+        self.term.keys("c")
+        self.term.wait("esc back")
+        self.assertRegex(self.hovered("Claude IV"), r"\A  Claude IV  " + reset)
         self.assertEqual(self.hovered("Claude I"), f"  Claude I  {EMAIL}")
 
     def test_the_logins_changed_after_the_grids_read_leave_the_line_one_logins(self):

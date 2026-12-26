@@ -8,6 +8,7 @@ seat.
 """
 
 from contextlib import redirect_stdout
+from functools import partial
 import io
 import json
 import os
@@ -379,17 +380,18 @@ class Tick(Fixture):
         run.json held once `between` ran.
         """
         record.save_state(self.run_dir, {**self.base, **state})
-        path, real, logs, self.between = self.run_dir / "run.json", record.read_state, [], None
+        path, logs, self.between = self.run_dir / "run.json", [], None
 
-        def read(run_dir, **kw):
+        def read(real, run_dir, *args, **kw):
             if self.between is None:
-                first = real(run_dir, **kw)
+                first = real(run_dir, *args, **kw)
                 between()
                 self.between = path.read_bytes()
                 return first
             locked = str(run_dir) in getattr(record._RECOVERY_HELD, "paths", ())
-            return None if fail and locked else real(run_dir, **kw)
-        with patch.object(record, "read_state", side_effect=read):
+            return None if fail and locked else real(run_dir, *args, **kw)
+        with patch.object(record, "read_state", partial(read, record.read_state)), \
+                patch.object(record, "read_matching", partial(read, record.read_matching)):
             run_pass(logs.append)
         return logs
 

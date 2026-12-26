@@ -456,6 +456,35 @@ class HandBack(Sandbox):
         self.assertEqual(len(self.typed), 1)
         self.assertTrue(record.read_state(other)["handback_pending"])
 
+    def test_endings_read_a_swept_and_delivered_run_once_and_still_count_it(self):
+        stamp = [901, {"boot": "host", "ticks": 5}]
+
+        def post(name, **changes):
+            return self.ended(name, **{"pid": stamp[0], "process_identity": stamp[1],
+                                       "tree_stopped": stamp, "reported": True, **changes})
+
+        done = {post(kind, state=kind) for kind in record.ENDED}
+        changed = post("changed", process_identity={"boot": "host", "ticks": 6})
+        waiting = post("waiting", reported=False, handed_back=9000)
+        recovery = post("recovery", state="error", recovery_pending=True)
+        question = post("question", pending_inbox={"question": "merge?", "url": "pr", "sha": "abc"})
+        with patch.object(record, "read_state", wraps=record.read_state) as read, \
+                patch.object(record, "recovery_lock", wraps=record.recovery_lock) as lock, \
+                patch.object(record, "process_active", return_value=False), \
+                patch.object(handback.turns, "stop_run_tree") as stop, \
+                patch.object(handback, "notify_recovery") as recover, \
+                patch.object(handback, "announce") as announce, \
+                patch.object(watch, "ask_inbox", return_value=1) as ask:
+            watch.offer_endings(self.logs.append)
+        self.assertCountEqual([c.args[0] for c in read.call_args_list if c.args[0] in done], done)
+        self.assertFalse(any(c.args[0] in done for c in lock.call_args_list))
+        self.assertEqual(stop.call_args.args[0]["run_id"], changed.name)
+        self.assertEqual(recover.call_args.args[0], recovery)
+        self.assertEqual(announce.call_args.args[1], waiting)
+        self.assertEqual(set(dict(announce.call_args.kwargs["records"])),
+                         done | {changed, waiting, recovery, question})
+        ask.assert_called_once()
+
     def test_an_ending_that_needs_a_decision_first_is_handed_back_before_merged_ones(self):
         """A seat takes one line at a quiet prompt: the failed run's ending, the newest here,
         goes first, before two merged runs' endings waiting for the same seat, which owes work

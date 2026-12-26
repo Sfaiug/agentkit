@@ -13,7 +13,6 @@ over usage and logins in a temporary HOME (TZ=UTC), harnesses faked
 """
 
 import itertools
-import re
 import sys
 from pathlib import Path
 import time
@@ -22,23 +21,17 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
+from fixtures.akscreen import METER, under_grid
 from fixtures.measured import measured_menu
 
 DAY = 86400
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
 UNLIT, LIT = "  ↑↓←→ move   esc back", "  ↑↓←→ move   ⏎ {}   esc back"
 PAGE = "agentkit · config · subscriptions"
-METER = re.compile(r"[━╸─]+  +\d+% left")
 
 
 def lines(screen):
     return [line.rstrip() for line in screen.split("\n")]
-
-
-def under_grid(screen):
-    """The ak screen's line under the usage grid: what the meter under the pointer says."""
-    shown = lines(screen)
-    return shown[max(number for number, line in enumerate(shown) if METER.search(line)) + 1]
 
 
 def acts(screen, label):

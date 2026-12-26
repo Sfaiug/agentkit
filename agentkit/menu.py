@@ -1583,15 +1583,22 @@ def crew(info, tmux=False, room=None):
     return _paint(text if room is None else terminal.cut(text, room, spaced=True), "muted", tmux)
 
 
+def top_names(widths, layout):
+    """Where the two lines at the top start and the cells they keep there for a name: the rows'
+    names' column, on a phone two cells in, and as wide as the longest name or model that leaves
+    a list nine, so what they say of any row or meter starts in one column."""
+    at = 2 if layout < 60 else widths["names"]
+    return at, min(max(widths["name"], widths["orch"]), max(0, layout - at - 19))
+
+
 def crew_lines(info, widths, layout):
     """The lit row's two lines under the usage (two blank lines for none): name bold, `build`
     dim, builders muted; own model (`_orchestrator`) muted, `review` dim, reviewers muted, cut at
     `layout`.  A framed menu always keeps them free, so nothing jumps (the owner, 25 Dec 2026)."""
     if not info:
         return ["", ""]
-    indent = " " * widths["names"]
-    rest = layout - widths["names"] - 10    # beside `  review  `: nine cells of a list at least
-    left = min(max(widths["name"], widths["orch"]), max(0, rest - 9))
+    at, left = top_names(widths, layout)
+    indent, rest = " " * at, layout - at - 10       # beside `  review  `
     builds, reviews = info.get("crew") or ((), ())
     rows = [(_styled_cell("" if "born" in info else info["name"], left, "bold"), "build", builds),
             (_styled_cell(_orchestrator(info, left), left, "muted"), "review", reviews)]
@@ -2311,8 +2318,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     A seat's state word and any other project's heading only explain (`terminal.Spot`),
     and nothing says what any of them is on the key line; the meter the pointer or the
     highlight is on is lit over its whole cell (`usage_lines`), Enter or a click anywhere on it
-    opening its row on `Subscriptions` (`config_subscriptions`), and the blank line under the
-    grid says the rest of it (`usage_detail`).  The highlighted seat's models and unsent text show
+    opening its row on `Subscriptions` (`config_subscriptions`), and the two lines at the top
+    say the rest of it (`meter_lines`).  The highlighted seat's models and unsent text show
     only while the owner points at it (`pointing`: the pointer on it, or ↑/↓ moved there since
     the pointer last was).  They close once the pointer is on no row (`terminal.away`) or the
     row moves from under it (`terminal.pointer`), and stay closed
@@ -2323,8 +2330,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     `p past` is on the key line while a seat the owner stopped is
     offered (`closed` on its row, `orch.ghost`), the past screen's.  `ask` is the seat `stop` is
     asking about and the card it
-    asks on (`terminal.confirm`): the card is drawn under its row, the rows below moving down,
-    and `drawn["ask"]` is the screen row of its first line.
+    asks on (`terminal.confirm`), `keys` its key line: the card is drawn under its row, the rows
+    below moving down or off the page, and `drawn["ask"]` is the screen row of its first line.
 
     `look` is whether the seats are looked at for this draw or drawn as recorded, and
     `records` the run records it is drawn from, read here when they are not handed in;
@@ -2358,6 +2365,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     order = [name for project in ordered for name in
              ([project["checkout"]] if "switches" in project else [])
              + [info["name"] for info in project["seats"]]]
+    if ask:       # the page is laid out by the keys it had, and the question's drawn in their place
+        ask_keys, keys = keys, terminal.keys(KEYS, enter="open")
     if past_offered(found):
         keys = keys.replace("c config", "p past   c config", 1)
     # one reading of the wall clock, cached meters and logins for the whole draw, so the grid
@@ -2380,7 +2389,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     said_room = max(1, widths["room"] - widths["names"])
     indent = " " * widths["names"]     # under the name
     # why Enter on the new row makes nothing, or made nothing last (`start_born`): amber, its
-    # card, budgeted with the keys as `stop`'s question is, so no row's lines push it off
+    # card, on the lines under it as `stop`'s question is, so no row's lines push it off
     warned = newrow and (born_refusal(newrow) or newrow.get("said"))
     refusal = warned if isinstance(warned, orch.RoleRefusal) else None
     if refusal is not None:
@@ -2399,11 +2408,10 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     # line starts with where the owner is (`page_mark`). Allow two digits to choose the
     # usage layout, then check the actual page count when packing the rows.
     paged_keys = key_text + ("" if owned else "   " + PAGE_KEYS)
-    # A question under a row is budgeted with the key line, so it never pushes a row off.
-    k_single = len(terminal.key_line(key_text, width)) + len(asked)
+    k_single = len(terminal.key_line(key_text, width))
     # the new row's keys turn no pages (`born_key`), so its key line has no page mark
     k_paged = k_single if newrow else len(terminal.key_line(
-        paged_keys, width, page_mark(98, 99, owned))) + len(asked)
+        paged_keys, width, page_mark(98, 99, owned)))
 
     def _flat(blocks):
         flat = []
@@ -2444,9 +2452,9 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     # Each page reserves the most lines any seat on it can show, up to half the screen.
     # Moving the highlight never changes which rows fit (`project_pages`).
     opens = (min(max(map(len, said.values()), default=0), max(1, height // 2))
-             if owned and not asked else 0)
+             if owned else 0)
     # a worker login that ends soon, or has, stands under the usage on every screen, grid or
-    # folded, keyboard or not, while no pointer is there; a compact screen gives it a row
+    # folded, keyboard or not; a compact screen gives it a row
     from . import watch    # here, not at the top: the menu draws without the tick
     token = watch.token_standing()
     standing = ("  " + terminal.styled(terminal.cut(token, layout - 2),
@@ -2474,9 +2482,9 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     least = LEAST * (2 if width < 60 else 1)
     summary = usage_summary(cfg, layout, rows=rows, cells=cells)
     block = meters_full or summary     # a width with no grid says the readings
-    # under a question nothing opens; the blank under a release's news is one of OPENS; a pipe has
-    # no lines at the top, and keeps the room of those two as well
-    kept = OPENS + 2 if not owned else 0 if asked else OPENS - bool(notice)
+    # the blank under a release's news is one of OPENS; a pipe has no lines at the top, and keeps
+    # the room of those two as well
+    kept = OPENS - bool(notice) if owned else OPENS + 2
     meters, compact = next((meters, compact) for meters, compact
                            in ((block, False), (summary, False), (summary, True))
                            if compact or _room(meters, True, compact, kept) >= least)
@@ -2514,7 +2522,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                          if any(name == cursor for _, name in lines)), page)
         page = min(max(page, 0), len(pages) - 1)
         key_lines = terminal.key_line(key_text, width)
-        if len(pages) > 1 and not ask and not newrow:   # a question's, the new row's: no page turns
+        if len(pages) > 1 and not newrow:   # the new row's turn no page
             needing = [any(words.get(name) == "needs you" for _, name in lines) for lines in pages]
             key_lines = terminal.key_line(paged_keys, width, page_mark(
                 page, len(pages), owned, (any(needing[:page]), any(needing[page + 1:])), fixed=owned))
@@ -2522,6 +2530,24 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         if not owned or len(key_lines) <= k_paged:
             break
         k_paged = len(key_lines)
+    if ask:
+        key_lines = terminal.key_line(ask_keys, width)
+        k_single = k_paged = len(key_lines)
+        # the usage folds for a question only where its row and its card have no room without
+        lacks = lambda meters, compact: (len(asked) + sum(name == asking for _, name in pages[page])
+                                         - _room(meters, paged, compact, 0))
+        meters, compact = next(form for form in ((meters, compact), (summary, False), (summary, True))
+                               if form[1] or lacks(*form) <= 0)
+        if 1 + len(asked) > _room(meters, paged, compact, 0):
+            # too short even for its row's name alone: the lines under the usage go and the line
+            # to spare is taken, then the usage is cut, its last line after the blank above the keys.
+            # Under 12 lines the card stays whole and may be longer than the screen.
+            notice, standing = [], ""
+            kept = height - 2 - len(key_lines) - len(asked)
+            if kept < 1 and height >= 12:
+                asked.pop()
+                kept = max(0, kept + 1)
+            meters = usage_summary(cfg, layout, max(1, kept), rows, cells=cells)[:kept]
     # The layout is min(terminal width, 120); beyond that the margin grows, never the text.
     out = []
     # what may move: (key, the word it shows, its first cell, highlighted)
@@ -2531,7 +2557,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         out += [terminal.header_line("updating" if updating is not None else "",
                                      time.strftime("%H:%M"), width),
                 terminal.rule_line(width, updating or 0)]
-    grid = len(out) + 1 if reach else None     # its first row
+    grid = len(out) + 1 if reach and meters is meters_full else None     # its first row
     out += meters
     if (meters and not compact) or standing:
         out.append(standing)
@@ -2543,6 +2569,24 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         out += ["", "", ""]            # they and one blank above the projects
     body = pages[page] if ordered else flat
     top, above = len(out), None
+    at = max((number for number, (_, name) in enumerate(body, 1) if name == asking), default=0)
+    if asked and at:
+        # The page stays as it was, what a question has no room above hidden while it asks, and
+        # its row moves up only by what the page lacks for it.  A screen too short for all of the
+        # new row's warning keeps the lines it has room for, never pushing the row off it.
+        lines = _room(meters, paged, compact, 0)
+        fits = len(asked) if ask else min(len(asked), max(0, lines - 1))
+        if refusal is not None and 0 < fits < len(asked):
+            asked = [indent + terminal.styled(line, "amber")
+                     for line in terminal.wrap(refusal.fit(said_room, fits), said_room)]
+        left = max(1, lines - len(asked[:fits]))
+        gone = max(0, at - left)
+        if gone and body[gone][1]:      # a row that loses a line keeps the one with its name
+            body[gone] = next(pair for pair in body if pair[1] == body[gone][1])
+        body = (body[gone:at] + [(line, None) for line in asked[:fits]] + body[at:gone + left])
+        at -= gone
+    else:
+        at = 0
     own_rows = [row for row, (_, name) in enumerate(body, top + 1) if name == cursor]
     seats = {info["name"]: info for info in infos}
     selected = seats.get(cursor)
@@ -2550,17 +2594,6 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     pointer = terminal.pointer()
     if pointer and not newborn and pointer.row not in own_rows:
         pointing, option = False, None    # a redraw moved the row from under the pointer
-    at = max((number for number, (_, name) in enumerate(body, 1) if name == asking), default=0)
-    if asked and at:
-        # a screen too short for all of the new row's warning keeps the lines it has room for,
-        # never pushing the row off it
-        fits = len(asked) + (0 if ask else min(0, _room(meters, paged, compact)))
-        if refusal is not None and 0 < fits < len(asked):
-            asked = [indent + terminal.styled(line, "amber")
-                     for line in terminal.wrap(refusal.fit(said_room, fits), said_room)]
-        body = body[:at] + [(line, None) for line in asked[:max(0, fits)]] + body[at:]
-    else:
-        at = 0
     # the meter the pointer, else the highlight, is on
     usage_spots = meter_spots(layout, rows, grid) if grid else {}
     on = None if terminal.away() else terminal.pointer_spot(usage_spots).what or cursor
@@ -2649,12 +2682,11 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     if shown_models:
         leaving[cursor].extend(n for n in range(strip, strip + 2) if out[n - 1])
     if grid and pointed:
-        # the one the pointer or the highlight is on lit, and under the grid what its cell has
-        # no room for
+        # the one the pointer or the highlight is on lit, and in the two lines at the top what
+        # its cell has no room for
         out[grid - 1:grid - 1 + len(meters)] = usage_lines(cfg, layout, lit=pointed, rows=rows,
                                                            ending=ending, cells=cells)
-        out[grid + len(meters) - 1] = "  " + usage_detail(cfg, pointed, layout, now=now, rows=rows,
-                                                          ending=ending)
+        out[strip - 1:strip + 1] = meter_lines(cfg, pointed, widths, layout, now, rows, ending)
     out = terminal.lit(out, spots)
     moved, rising = "", False
     if clock is not None:
@@ -3814,7 +3846,7 @@ def usage_lines(cfg, width, lit=None, rows=None, ending=None, columns=None, cell
     One whose login ends soon (`login_notes`) or needs a price fills amber, and `lit`, from 1, the
     one the pointer or the highlight is on, is on the selection over its whole cell, as any cell
     is lit (terminal.selected), every colour in it kept.  The rest is said under the grid
-    (`usage_detail`).  What each cell says is whole: the labels give way to it, and a width
+    (`usage_notes`).  What each cell says is whole: the labels give way to it, and a width
     with no room for a label beside it has no grid (`[]`), the screen saying the readings
     (`usage_summary`).  `ending`, `login_notes` of `rows` where the caller has read them already;
     `columns`, as many to a line as `Subscriptions` draws, one, its bar METER long and its share
@@ -3931,8 +3963,8 @@ def limit_notes(cfg, name, prov, now):
     cap config.toml claims that differs (`scoped_notes`), its 5-hour window (`session_note`), why
     a probe beside its week failed (`fault`) and how old the reading is (`usage.as_of`); for one
     with no week or credits, why (`unread`), what each cap its provider names has left and its
-    5-hour window, read apart from any week.  The line under the usage grid says them
-    (usage_detail), and so does the one under Subscriptions' lit row."""
+    5-hour window, read apart from any week.  A lit meter's lines say them (`usage_notes`), and
+    so does the one under Subscriptions' lit row."""
     week, why, readable, age, credits, _ = reading(cfg, name, prov, now)
     named, claimed = scoped_notes(cfg, name, readable, week)
     # a cap its provider names is one note with the reset time, or with why there is no week to
@@ -3948,22 +3980,17 @@ def limit_notes(cfg, name, prov, now):
     return [(worth, shown) for worth, note in notes if (shown := terminal.plain(note))]
 
 
-def usage_detail(cfg, number, width=None, now=None, rows=None, ending=None):
-    """What the line under the usage grid says of subscription `number`, from 1, while the
-    pointer is on it: its label, then -- joined with ` · ` -- in amber a login that ends soon and
-    a price it needs, else its email (`login_notes`), and limit_notes, the resets in hand in `info`.
-    In `width` cells the notes give way one by one, the least worth keeping first (`fitting`),
-    the login's last, and the label too, past the notes but before a login that ends soon;
-    `rows` as `usage_cells`', and `ending` as `usage_lines`'."""
-    now = time.time() if now is None else now
-    rows = usage_rows(cfg) if rows is None else rows
-    if not 0 < number <= len(rows):
-        return ""
+def usage_notes(cfg, number, room, now, rows, ending=None):
+    """What a screen says of subscription `number`, from 1, while the pointer is on its meter: its
+    label; what its login says, in amber that it ends soon and a price it needs, else its email
+    (`login_notes`); and `limit_notes`, the resets in hand in `info`; (worth, note) each, for
+    `joined`.  In a line of `room` cells the label gives way past the notes but before a login that
+    ends soon; `rows` as `usage_cells`', and `ending` as `usage_lines`'."""
     name, label, prov, account = rows[number - 1]
     hand = in_hand(prov)
     when, email, plan = (login_notes(rows[number - 1:number], now) if ending is None
                          else ending[number - 1:number])[0]
-    # this line is written as kept, and what the screen's stream cannot write would end the menu
+    # these are written as kept, and what the screen's stream cannot write would end the menu
     email = email if email and _writes(email) else None
     login = when and ending_note(email, when)
     before = money.plan_before(cfg, name, account, plan, prov)
@@ -3975,15 +4002,46 @@ def usage_detail(cfg, number, width=None, now=None, rows=None, ending=None):
         (-2, login, "amber"), (-2, login and "click to log in again", "dim"),
         (-2, asked, "amber"), (-1, why, "dim"),
         (-2, not (login or asked) and email, "dim")) if note]
-    notes = [*told, *((worth, terminal.styled(part, "info") if part == hand else
-                       _note_styled(part)) for worth, part in limit_notes(cfg, name, prov, now))]
-    room = 10 ** 6 if width is None else width - 4
+    limits = [(worth, terminal.styled(part, "info") if part == hand else _note_styled(part))
+              for worth, part in limit_notes(cfg, name, prov, now)]
     # a login ending is kept before the label, which the lit cell above already shows; a label
     # too long for the line gives way, as in its cell
     held = terminal.cells(login or asked or "")
-    label = terminal.cut(label, room - (held if held <= room else 0))
-    room -= terminal.cells(label)
-    return label + "  " + terminal.styled(" · ", "dim").join(fitting(notes, room))
+    return terminal.cut(label, room - (held if held <= room else 0)), told, limits
+
+
+def joined(notes, room):
+    """`notes` (`usage_notes`) on one line of `room` cells, giving way one by one, the least worth
+    keeping first (`fitting`)."""
+    return terminal.styled(" · ", "dim").join(fitting(notes, room))
+
+
+def usage_detail(cfg, number, width=None, now=None, rows=None, ending=None):
+    """What `c`'s one line under its meters, `width` wide, says of subscription `number` while the
+    pointer is on it: its `usage_notes`, the label first, the login's the last to give way."""
+    now = time.time() if now is None else now
+    rows = usage_rows(cfg) if rows is None else rows
+    if not 0 < number <= len(rows):
+        return ""
+    room = 10 ** 6 if width is None else width - 4
+    label, told, limits = usage_notes(cfg, number, room, now, rows, ending)
+    return label + "  " + joined(told + limits, room - terminal.cells(label))
+
+
+def meter_lines(cfg, number, widths, layout, now, rows, ending):
+    """The main screen's two lines at the top while the pointer or the highlight is on a meter,
+    each thing where `crew_lines` has a row's: its label, bold, and what its login says, then its
+    limits, in line one where the login says nothing.  Where line one would not be whole there,
+    both are as `c`'s one line: two cells in, the notes two after the label."""
+    label, told, limits = usage_notes(cfg, number, layout - 4, now, rows, ending)
+    first, second = (told, limits) if told else (limits, [])
+    at, left = top_names(widths, layout)
+    if (terminal.cells(label) > left
+            or len(fitting(first, layout - at - left - 2)) < len(first)):
+        at, left = 2, terminal.cells(label)
+    return [(" " * at + _styled_cell(head, left, "bold") + "  "
+             + joined(notes, layout - at - left - 2)).rstrip()
+            for head, notes in ((label, first), ("", second))]
 
 
 def run_state_word(state):

@@ -3758,7 +3758,7 @@ def unsent(name, harness, found, session, cfg=None):
 def session_state(name, now=None, session=None, cfg=None, records=None, number=None,
                   run_numbers=None, index=None, silent=None, live=None, harness=None,
                   previous=None, auth_out=None, gh_out=None, token_out=None, card=False,
-                  stalls=None, mine=None, paused=None):
+                  stalls=None, mine=None, paused=None, for_bar=None):
     """`working`, `needs you`, `done`, `idle`, `out of usage` or `paused`, and why.  The one
     decision.
 
@@ -3853,7 +3853,7 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
             harness = None
     answer = _session_state(name, at, session, cfg, records, number, run_numbers, index,
                             silent, live, harness, auth_out, gh_out, token_out,
-                            menu_mod, run_mod, terminal_mod, stalls, mine, card, paused)
+                            menu_mod, run_mod, terminal_mod, stalls, mine, card, paused, for_bar)
     # `since` is the beginning of this run of this word, the way the classifier carries
     # `began`: unchanged, it keeps counting from where it started; changed, it starts now,
     # because a fact older than the change is not when the word began.  Only the first
@@ -3922,7 +3922,7 @@ def announce_state(session, cfg=None, look=False, **facts):
         # since (a typing preflight's), or an answer or skip, is a reading nobody has published yet
         # (`unseen`)
         decided = word_from(facts["live"], _first_asks(name, previous))
-        answer = session_state(name, session=session, cfg=cfg, previous=previous, **facts)
+        answer = session_state(name, session=session, cfg=cfg, previous=previous, for_bar=facts, **facts)
         if (previous.get("word") != answer["word"] or previous.get("reason") != answer["reason"]
                 or (previous.get("unsent") or "") != answer.get("unsent", "")
                 or previous.get("word_since") != answer["since"]
@@ -4430,7 +4430,7 @@ def owed_login(run_dir, state):
 
 def _session_state(name, at, session, cfg, records, number, run_numbers, index, silent_map,
                    found, harness, auth_out, gh_out, token_out, menu_mod, run_mod,
-                   terminal_mod, stalls, mine, card=False, paused=False):
+                   terminal_mod, stalls, mine, card=False, paused=False, for_bar=None):
     """The ladder itself, top rung first, from the facts its caller gathered.
 
     The seat's own runs are gathered before the first rung, because a login the top rung
@@ -4444,12 +4444,16 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     if records is None and (mine is None or index is None):
         for _ in range(2):      # a scan that failed may read on a second try
             try:
-                records, unread = menu_mod.run_records(), False
+                records = menu_mod.run_records() if for_bar is None else menu_mod.seat_records(name)
+                unread = False
                 break
             except (config.Error, OSError, ValueError):
                 records = []
     if mine is None:
         mine = own_runs(name, records)
+        if for_bar is not None and not unread:
+            # The task squares belong to the same reading as the word beside them.
+            for_bar["mine"] = mine
     # 1. a login expired: the seat cannot move and only he can move it.  What decides it for
     # this seat is its harness's own `auth seat` verb, as the last tick asked it -- never the
     # pane, which a queued input redraws between ticks, and which is how `needs login` and
@@ -9480,10 +9484,9 @@ def resume_dead_loops(cfg=None, dry_run=False, log=print, now=None):
     this pass resumes, so no per-run card is sent for them.
     """
     now = time.time() if now is None else now
-    for run_dir in run_record.run_dirs():
+    for run_dir, state in run_record.matching(run_record.not_ended):
         try:
-            state = run_record.read_state(run_dir)
-            plan = state and dead_loop(state, run_dir, now)
+            plan = dead_loop(state, run_dir, now)
             if not plan:
                 continue
             if dry_run:
@@ -9603,11 +9606,8 @@ def recover_runs(cfg=None, dry_run=False, log=print, now=None):
     from . import run as run_mod
     now = time.time() if now is None else now
     cfg = config.load() if cfg is None else cfg
-    for run_dir in run_record.run_dirs():
+    for run_dir, state in run_record.matching(run_record.not_ended):
         try:
-            state = run_record.read_state(run_dir)
-            if not state:
-                continue
             if state.get("state") == "queued" and state.get("slot_waiting"):
                 # A waiter the dead-loop pass holds for its backoff -- on the record, or about
                 # to be this tick, which a dry run never writes -- waits the quiet minutes out.
@@ -9767,10 +9767,9 @@ def resume_waiting_login(dry_run=False, log=print, now=None):
     from . import run as run_mod
     now = time.time() if now is None else now
     answers = {}
-    for run_dir in run_record.run_dirs():
+    for run_dir, state in run_record.matching(run_record.not_ended):
         try:
-            state = run_record.read_state(run_dir)
-            if not state or state.get("state") != "waiting_login":
+            if state.get("state") != "waiting_login":
                 continue
             harness = state.get("waiting_for")
             if harness not in answers:
@@ -11922,6 +11921,9 @@ def offer_endings(log):
         try:
             receipt = run_record.read_state(run_dir)
             if receipt:
+                if handback.settled_ending(receipt):
+                    records.append((run_dir, receipt))
+                    continue
                 receipt = handback.reap(run_dir, receipt)
                 records.append((run_dir, receipt))
                 if receipt.get("state") in run_record.ENDED:

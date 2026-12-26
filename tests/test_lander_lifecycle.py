@@ -60,6 +60,33 @@ class LanderLifecycle(unittest.TestCase):
             "waiting_on": {"line": (turn or self.turn).name, "joined": 1}, **extra})
         return directory
 
+    def test_a_checker_started_by_older_code_sheds_its_excess_weight(self):
+        self.member()
+        argv, name, *_ = self.starts[0]
+        member, group = self.root / "cgroup", self.root / "runs.slice"
+        old = host.KERNEL_WEIGHT_MAX
+        with patch.dict(os.environ, AK_CGROUP_ROOT=str(self.root), AK_CGROUP_FILE=str(member)), \
+                patch.object(orch, "run_slice_cgroup", return_value=group), \
+                patch.object(land, "_clear_left"), patch.object(land, "line", return_value=[]), \
+                patch.object(run, "set_property", return_value=False) as setting:
+            for parent, key, weight, expected in (
+                    (group, name + ".scope", old, True), (group, name + ".service", old, True),
+                    (group, name + ".scope", host.CPU_WEIGHT_MAX, False),
+                    (group, name + ".scope", run.RUN_CPU_WEIGHT, False),
+                    (group, name + ".scope", old + 1, False), (group, name + ".scope", "+91", False),
+                    (group, name + ".scope", "?", False), (self.root, name + ".scope", old, False),
+                    (group, name.replace("acme", "other") + ".scope", old, False)):
+                unit = parent / key
+                unit.mkdir(parents=True, exist_ok=True)
+                member.write_text(f"0::/{unit.relative_to(self.root)}\n")
+                (unit / "cpu.weight").write_text(f"{weight}\n")
+                setting.reset_mock()
+                self.assertEqual(run.main(argv[3:]), 0)
+                if expected:
+                    setting.assert_called_once_with(key, "CPUWeight", host.CPU_WEIGHT_MAX, run.say)
+                else:
+                    setting.assert_not_called()
+
     def test_join_starts_an_independent_pass_with_the_landing_allowance(self):
         self.member()
         self.assertEqual(len(self.starts), 1)
