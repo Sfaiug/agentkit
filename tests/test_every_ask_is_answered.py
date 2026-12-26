@@ -132,18 +132,19 @@ class EveryAskIsAnswered(unittest.TestCase):
         self.assertEqual(done.code, 2, done.out + done.err)
         self.assertEqual(len(self.tokens()), 1)
 
-        # turn 2 can reference a gap turn 1 already handed in and closed
+        # peer turns referencing each other's accepted findings can both close without deadlock
         done = self.shared(f"""
             if [ $2 = 1 ]; then
-              for n in $(seq 2 $3); do echo "$n | ran it" >> "$holds"; done
-              {HAND_IN} finding asks.md:1 'no thing 1' 'asked for' && {HAND_IN} done && touch {self.dir}/t1
+              for n in $(seq 3 $3); do echo "$n | ran it" >> "$holds"; done
+              echo '2 | gap at line 41' >> "$holds"
+              {HAND_IN} finding asks.md:1 'no thing 1' 'asked for' && touch {self.dir}/f1
             else
               for n in $(seq $2 39); do echo "$n | ran it" >> "$holds"; done
               echo '40 | gap at line 1' >> "$holds"
-              {HAND_IN} finding asks.md:41 'no thing 41' 'asked for'
-              for _ in $(seq 100); do [ -f {self.dir}/t1 ] && break; sleep 0.1; done
-              {HAND_IN} done
-            fi""")
+              {HAND_IN} finding asks.md:41 'no thing 41' 'asked for' && touch {self.dir}/f2
+            fi
+            for _ in $(seq 100); do [ -f {self.dir}/f1 ] && [ -f {self.dir}/f2 ] && break; sleep 0.1; done
+            {HAND_IN} done""")
         self.assertEqual(done.code, 1, done.out + done.err)
         self.assertIn('- no thing 1\n  the owner: "Ask 1."\n', done.out)
         self.assertIn('- no thing 41\n  the owner: "Ask 41."\n', done.out)

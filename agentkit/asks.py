@@ -111,7 +111,7 @@ def words(lines, number):
 
 
 def note_found(asked, records):
-    """Share this finished turn's `asks.md` finding lines with peer turns of the same check."""
+    """Share this turn's accepted `asks.md` finding lines with peer turns of the same check."""
     if not (folder := asked.get("found")):
         return
     lines = sorted({row["line"] for row in records if row["kind"] == "finding" and row["path"] == FILE})
