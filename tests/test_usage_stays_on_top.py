@@ -11,6 +11,7 @@ fake seats, no tmux.
 
 from contextlib import redirect_stdout
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -35,6 +36,8 @@ class UsageStaysOnTop(Sandbox):
         self.stack.enter_context(patch.dict(os.environ, {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}))
         self.stack.enter_context(patch("agentkit.watch.live_state", side_effect=lambda seat, *a, **kw:
                                       {"state": "at_prompt", "since": 9100, "began": 9100}))
+        # two draws compared are of one minute
+        self.stack.enter_context(patch.object(menu.time, "strftime", return_value="12:34"))
         acme = config.CODE / "acme"
         acme.mkdir(parents=True)
         subprocess.run(["git", "init", "-q", "-b", "main", str(acme)], check=True)
@@ -47,7 +50,7 @@ class UsageStaysOnTop(Sandbox):
                        "anthropic": {"meters": [{"name": "weekly_all", "used": 79}]},
                        "openai": {"meters": [{"name": "weekly", "used": 31, "window_secs": WEEK}]}}
 
-    def draw(self, width, height, seats=14, cursor=None, keys=None, piped=False):
+    def draw(self, width, height, seats=14, cursor=None, keys=None, piped=False, ask=None):
         (config.STATE / "usage.json").write_text(json.dumps({"fetched_at": 10000,
                                                              "providers": self.meters}))
         drawn = {}
@@ -55,7 +58,7 @@ class UsageStaysOnTop(Sandbox):
                 patch.object(terminal, "height", return_value=height), \
                 redirect_stdout(io.StringIO()) as out:
             menu.draw(self.cfg, self.seats[:seats], keys or terminal.keys(menu.KEYS, enter="open"),
-                      0, cursor, None if piped else drawn, look=False)
+                      0, cursor, None if piped else drawn, ask, look=False)
         return terminal.ANSI.sub("", out.getvalue().replace("\033[K", "")).split("\n")[:-1], drawn
 
     def point(self, width, height, label, rows=None):
@@ -163,6 +166,68 @@ class UsageStaysOnTop(Sandbox):
             self.assertIn("esc leave", lines[-1])
         lines, _ = self.draw(80, 24, seats=1)      # one seat: the keys still on the bottom row
         self.assertEqual((len(lines), "esc leave" in lines[-1]), (22, True), lines)
+
+    def test_a_question_takes_the_lines_under_its_row_and_only_what_lacks_from_above(self):
+        card = ["", "  Stop it?", "", "  ✓ Keep", "  × Stop", ""]
+        for height, number in itertools.product((20, 24, 43), range(1, 15)):
+            seat = f"acme-{number - 1:02d}"
+            before, after = (self.draw(100, height, cursor=seat, ask=ask)[0]
+                             for ask in (None, (seat, card)))
+            top, at = before.index("acme"), after.index(card[1])
+            row = next(n for n, line in enumerate(before) if re.search(rf" {number} +{seat}", line))
+            up = row + 2 - at
+            with self.subTest(height=height, number=number, screen="\n".join(after)):
+                self.assertEqual(after[:at], before[:top] + before[top + up:row + 1] + [""])
+                self.assertTrue(up == 0 or up > 0 and after[at + 4:] == ["", "", after[-1]])
+
+    def test_a_question_never_turns_the_page_nor_scrolls_the_screen(self):
+        """As `stop` asks, its own shorter key line in the page's place and its card wrapped, also
+        with rows of two lines, a name as long as a phone is wide and news under the usage."""
+        long = self.seats[12]["name"] = "acme-12-a-rather-long-name-for-the-phone"
+        config.save_session(self.cfg, long, "fable", ["opus"], {"repo": self.seats[12]["repo"]})
+        for seat in ("acme-00", "acme-01", "acme-02", long):
+            watch.seat_write(seat, word="working")
+        shown = lambda screen: [m[0] for line in screen if "Stop" not in line
+                                for m in [re.search(r"acme-\d\d", line)] if m]
+        for width, height, past, news in (
+                (40, 12, False, ""), (40, 13, False, ""), (40, 14, False, "Opus 5.5  newer: Opus 5.6"),
+                (40, 15, False, ""), (60, 11, False, ""), (40, 22, False, ""), (40, 23, False, ""),
+                (46, 22, False, ""), (50, 20, False, ""), (60, 28, True, ""), (70, 24, False, ""),
+                (70, 24, True, "")):
+            wrap = lambda said: [f"  {line}" for line in terminal.wrap(said, width - 2)]
+            for seat in ("acme-01", "acme-02", "acme-04", "acme-10", "acme-11", long):
+                card = ["", *wrap(menu.STOP_ASK.format(seat)), *wrap(menu.stop_means(2)),
+                        "  ✓ Keep", "  × Stop", ""]
+                keys = terminal.keys("esc back", enter="keep")
+                with patch.object(menu, "past_offered", return_value=past), \
+                        patch.object(menu, "release_notice", return_value=news):
+                    before, menus = self.draw(width, height, cursor=seat)
+                    after, asks = self.draw(width, height, cursor=seat, keys=keys, ask=(seat, card))
+                was, at = (next(n for n, line in enumerate(screen)
+                                if re.search(rf"\d +{seat[:7]}", line))
+                           for screen in (before, after))
+                foot = terminal.ANSI.sub("", "\n".join(terminal.key_line(keys, width))).split("\n")
+                with self.subTest(width=width, height=height, past=past, seat=seat,
+                                  screen="\n".join(after)):
+                    self.assertEqual(asks["turns"], menus["turns"])      # the pages as they were
+                    self.assertLessEqual(set(shown(after)), set(shown(before)))
+                    self.assertLessEqual(at, was)
+                    # the keys stay where they were, a line lower only where the row, its card and
+                    # both lines of readings have no room without; one more would scroll
+                    least = 1 + len(card) + len(foot)
+                    self.assertEqual(len(after), height - 2 + (least + 2 > height - 2))
+                    if height > 12:
+                        self.assertIn("Claude 21%", re.sub(r" +[━╸─]+ +", " ", "\n".join(after)))
+                    for above, line in zip([""] + after, after):    # no progress without its name
+                        if "no plan yet" in line:
+                            self.assertRegex(above, r"acme-\d\d")
+                    self.assertEqual(after[-len(foot):], foot)
+                    # the blank above the keys goes only where the usage's last line would
+                    self.assertIn("\n".join(card if least + 1 < height else card[:-1]),
+                                  "\n".join(after))
+                    if at < was and after[0].startswith("agentkit") and height > 20:
+                        end = after.index("  × Stop") + 1
+                        self.assertLessEqual(len(after) - len(foot) - end, 2)   # no line stands free
 
     def test_a_short_screen_keeps_every_reading_whole(self):
         labels = [terminal.plain(label) for _, label, _, _ in menu.usage_rows(self.cfg)]
