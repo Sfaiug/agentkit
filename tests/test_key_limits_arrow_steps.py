@@ -66,12 +66,7 @@ class ArrowSteps(unittest.TestCase):
         term = Terminal(self.home, size=size, env={"NO_COLOR": "1"})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
-        term.wait("Your runs")
-        term.keys(*["j"] * 6)     # Limits is the seventh row, the two models first.
-        term.wait("› Limits")
-        term.keys("Enter")
+        term.open("Limits")
         # the page's own key line: the wait while it reads your runs is titled `config · limits`
         # too, and the keys sent during it are dropped
         term.wait(KEY_LINE)

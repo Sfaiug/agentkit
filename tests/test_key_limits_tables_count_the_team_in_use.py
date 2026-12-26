@@ -46,7 +46,8 @@ class LimitsTablesCountTheTeamInUse(unittest.TestCase):
                         HEADING))
         term.keys("Escape")
         term.wait(lambda screen: "› Limits" in screen and "esc back" in screen)
-        term.keys(*["Down"] * 20, "Enter")
+        term.keys("Escape")
+        term.open("Your runs")
         shown = term.wait(lambda screen: "Your team now:" in screen and "esc back" in screen)
         self.assertIn("Your team now: 2 tasks", [line.strip() for line in shown.split("\n")])
 

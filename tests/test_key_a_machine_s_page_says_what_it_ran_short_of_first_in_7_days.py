@@ -39,10 +39,7 @@ class AMachinesPageSaysWhatItRanShortOfFirstIn7Days(unittest.TestCase):
             add({"machine": "acme-empty"}, [(170 * H + 1800, 8.0)])
 
             term = Terminal(home, size=(120, 40), env={"NO_COLOR": "1"})
-            for wait, keys in (("esc leave", ("c",)), (lambda s: "Machines" in s and "esc back" in s, ("Down",) * 4),
-                               ("› Machines", ("Enter",))):
-                term.wait(wait)
-                term.keys(*keys)
+            term.open("Machines")
             on_list = lambda s: "config · machines" in s and "+ add a machine" in s
 
             def check(title, want, leave=True):

@@ -53,12 +53,7 @@ class RescopeFindings(unittest.TestCase):
         term = Terminal(self.home, size=(100, 40), env={"NO_COLOR": "1"})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
-        term.wait("Your runs")
-        term.keys(*["j"] * 6)     # Limits is the seventh row, the two models first.
-        term.wait("› Limits")
-        term.keys("Enter")
+        term.open("Limits")
         term.wait("←→ value")
         term.keys(*["j"] * 4)
         term.wait(f"› {NAME}")

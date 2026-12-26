@@ -74,9 +74,8 @@ class LimitsPage(unittest.TestCase):
 
     def limits(self, term):
         """`config · limits` opened from `c`."""
-        term.keys(*["j"] * 6)     # Limits is the seventh row, the two models first.
-        term.wait("› Limits")
-        term.keys("Enter")
+        term.keys("Escape")
+        term.open("Limits")
         # the page's own key line, drawn after its rows: the header can read `config · limits`
         # over `c`'s rows while the page reads what it shows
         return term.wait("←→ value")
