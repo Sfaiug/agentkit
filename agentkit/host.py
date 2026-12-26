@@ -1327,7 +1327,8 @@ def cpu_room():
     """The host's cores less the threads that want one now, or None where it shows no such count.
 
     The threads on a CPU or ready for one on the whole host (`/proc/stat`'s `procs_running`),
-    less those yielding on both sides of each look (`_yielding_now`), the mean of five looks
+    less those yielding on both sides of each look (`_yielding_now`) and those outweighed
+    (`_outweighed`), the mean of five looks
     over a second: work waiting for a core costs more CPU, and fails more, the more threads
     wait, while CPU used never passes the cores.  None below the top CPU weight, where this
     process yields itself, or where the cgroups cannot be read, but where every thread counts
@@ -1354,8 +1355,26 @@ def cpu_room():
         # A thread can appear in two siblings during migration. Either can still yield.
         steady = before.items() & after.items()
         ready = set().union(*(threads[scope] for scope, _ in steady))
-        wanted.append(max(0, running - len(ready)))
+        wanted.append(max(0, running - len(ready) - _outweighed()))
     return (cpu_count() * len(wanted) - sum(wanted)) / len(wanted)
+
+
+def _outweighed():
+    """How many ready threads wait behind this process's parent group, whatever starts in it: those
+    in each group beside the parent that weighs less, beyond the cores that weight still gets it.
+    install.sh weighs the sessions' slice under the runs' slice, a line's check in the latter, yet
+    a session's own tests, 15 threads on 4 cores, held 13 pieces of a check for 5 minutes on 18
+    cores, 2 of them taken by checks (26 Dec 2026)."""
+    own = _usable_cgroup(process_cgroup())
+    parent = cgroup_path(own).parent if own else None
+    if not parent or not (weight := _cpu_weight(parent)):
+        return 0
+    try:
+        beside = [group for group in parent.parent.iterdir() if group != parent and group.is_dir()]
+    except OSError:
+        return 0
+    return sum(max(0, len(_ready(group)) - cpu_count() * less / (less + weight))
+               for group in beside if (less := _cpu_weight(group)) is not None and less < weight)
 
 
 def _yielding_now():

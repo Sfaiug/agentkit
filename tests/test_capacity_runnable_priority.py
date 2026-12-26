@@ -88,6 +88,18 @@ class RunnablePriority(unittest.TestCase):
             self.assertEqual(self.room(setup=lambda acme: self.group(acme / "spare.scope", 100),
                                        ready=migrate), 1)
 
+    def test_a_group_the_parent_outweighs_counts_only_the_cores_its_weight_gets_it(self):
+        def beside(acme, weight):
+            (acme / "cpu.weight").write_text("40\n")
+            self.group(acme.parent / "seats.slice", weight)
+            for thread in range(5001, 5006):
+                self.group(acme.parent / f"seats.slice/{thread}.scope", 100, thread)
+
+        # 8 threads want a core: one yields, five are the seats', whose weight gets them 1.6 of 8
+        for weight, room in ((10, 4.4), (0, 6), (40, 1), (100, 1)):
+            with self.subTest(weight=weight):
+                self.assertAlmostEqual(self.room(setup=lambda acme: beside(acme, weight)), room)
+
     def test_a_sibling_replaced_in_a_look_gives_back_no_thread_in_that_look(self):
         for at in ("count", "ready"):
             for weight, room in ((10000, 0), (100, 0.8)):
