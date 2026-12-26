@@ -1,5 +1,5 @@
 """A Codex main conversation its provider's safety check stopped starts again through its own
-server: its unfinished goal is set active, a chat without one queues the line, else left."""
+server: its unfinished goal is set active, a chat without one or with one at rest queues the line."""
 import contextlib
 import json
 import unittest
@@ -47,14 +47,15 @@ class OverTheServer(wire.MainResult):
         self.offer("unsent", goal)
         self.allow.assert_called_once_with()
 
-    def test_without_an_unfinished_goal_the_line_is_queued(self):
+    def test_without_an_unfinished_goal_or_beside_a_paused_one_the_line_is_queued(self):
         reply = {"queuedSubmission": wire.SUBMISSION}
-        for goal in ({"goal": None}, {"goal": {"status": "complete"}}, refusal("goals feature is disabled")):
+        for goal in ({"goal": None}, {"goal": {"status": "complete"}}, {"goal": {"status": "paused"}},
+                     refusal("goals feature is disabled")):
             self.assertEqual(self.offer("accepted", goal, RECHECK, ADD, again=goal, reply=reply), [wire.MESSAGE])
             self.allow.assert_called_once_with()
 
-    def test_a_goal_its_owner_stopped_or_none_can_read_is_left(self):
-        for goal in ({"goal": {"status": "paused"}}, {"goal": {}}, {}, refusal("thread not found: main")):
+    def test_a_goal_none_can_read_is_left(self):
+        for goal in ({"goal": {}}, {}, refusal("thread not found: main")):
             self.assertEqual(self.offer("unsent", goal), [])
             self.allow.assert_not_called()
 
@@ -64,7 +65,7 @@ class OverTheServer(wire.MainResult):
         blocked, paused, none = {"goal": {"status": "blocked"}}, {"goal": {"status": "paused"}}, {"goal": None}
         for first, changed in (
                 *((blocked, c) for c in (paused, {"goal": {"status": "complete"}}, none, {}, None)),
-                (none, paused), (none, blocked)):
+                (none, blocked), (paused, blocked)):
             self.assertEqual(self.offer("unsent", first, RECHECK, again=changed), [])
             self.allow.assert_called_once_with()
         receive = codex.Client.receive

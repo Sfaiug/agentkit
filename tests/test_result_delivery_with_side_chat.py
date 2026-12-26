@@ -169,7 +169,7 @@ class SideChat(MainResult):
     def test_a_line_after_a_refused_turn_asks_for_that_turn_too(self):
         said = lambda: self.turns[-1]["items"][0]["content"][0]["text"]
         for kind, on, self.goal, tail in (("cyber_policy", True, "blocked", watch.REFUSED_TOO),
-                                          ("cyber_policy", True, "paused", ""),     # by its owner
+                                          ("cyber_policy", True, "paused", watch.REFUSED_TOO),
                                           ("cyber_policy", False, "blocked", ""),
                                           ("cyber_policy", "yes", "blocked", ""),
                                           ("server_overloaded", True, "blocked", "")):
