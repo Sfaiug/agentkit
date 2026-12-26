@@ -1,8 +1,8 @@
 """`config · your runs` opens at once on the count ak keeps hourly (`agentkit/kept_count.py`)."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from fractions import Fraction
-import fcntl, json, os, subprocess, sys, unittest
+import fcntl, json, os, sqlite3, subprocess, sys, unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -79,7 +79,18 @@ class KeptCountAndOpen(Sandbox):
         (sub := self.root / "sub").mkdir()
         ran = subprocess.run([sys.executable, "-c", "import os, runpy; runpy.run_module('agentkit.kept_count', run_name='__main__'); print(os.nice(0))"],
                              cwd=REPO, capture_output=True, text=True, timeout=60, env={**os.environ, "HOME": str(sub)})
-        self.assertEqual((ran.returncode, int(ran.stdout.strip()) > 0, json.loads((sub / ".agentkit/state" / kept_count.FILE).read_text())["version"]), (0, True, kept_count.VERSION), ran.stderr)
+        self.assertEqual((ran.returncode, int(ran.stdout.strip()) > 0, json.loads((sub / ".agentkit/state" / kept_count.FILE).read_text())["version"],
+                          (sub / ".agentkit/history.db").exists()), (0, True, kept_count.VERSION, False), ran.stderr)
+        with closing(sqlite3.connect(db_path := sub / ".agentkit/history.db")) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA wal_autocheckpoint=0")
+            db.execute("CREATE TABLE notes (body TEXT)")
+            db.commit()
+            before_db = db_path.read_bytes()
+            (sub / ".agentkit/state" / kept_count.FILE).unlink()
+            ran = subprocess.run([sys.executable, "-m", "agentkit.kept_count"],
+                                 cwd=REPO, capture_output=True, text=True, timeout=60, env={**os.environ, "HOME": str(sub)})
+            self.assertEqual((ran.returncode, db_path.read_bytes() == before_db), (0, True), ran.stderr)
 
 
 if __name__ == "__main__":
