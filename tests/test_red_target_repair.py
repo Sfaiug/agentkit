@@ -118,6 +118,12 @@ class RedTargetRepair(unittest.TestCase):
         self.assertTrue(repair["first"])
         task = (config.RUNS / name / "task.md").read_text()
         for said in (f"`{FAILS}`", tip, "FAIL 49 harness names 306 > 305", "target: main",
+                     "Once a review has failed your fix, put back what worked",
+                     "find the commit that broke the target and replace your fix with "
+                     "`git revert --no-edit -m 1` of it, unless it changed a database schema",
+                     "only when you have seen the failure above on the target as it stands, "
+                     "and seen it gone with that one revert and every check kept",
+                     "Run whatever shows you that, the whole suite too",
                      f"## Done when\n```bash\n{FAILS}  # once\n```"):
             self.assertIn(said, task)
         # another seat's run on the same red parks on the repair already open
