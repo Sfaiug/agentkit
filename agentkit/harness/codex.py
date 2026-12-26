@@ -1885,9 +1885,8 @@ def goal_stopped(record):
 
 def goal_goes_on(path, thread, log):
     """Sets the goal Codex stopped when its login's usage ran out active again, before the seat's
-    screen opens: left so, Codex 0.179.0 asks `Resume paused goal?` over the composer, and the line
-    that goes on with the cut turn lands nowhere.  Rehearsed 22 Dec 2026 on a spent week come back:
-    three tries, then the seat stood still.  A goal its owner paused stays paused, and asks."""
+    screen opens: left so, it stays stopped after the one turn of the line that goes on with the cut
+    one (Codex 0.179.0, 26 Dec 2026).  A goal its owner paused stays paused."""
     try:
         with contextlib.closing(Client(path)) as client:
             goal = client.call("thread/goal/get", {"threadId": thread}).get("goal") or {}
