@@ -79,6 +79,7 @@ class PauseSign(unittest.TestCase):
             re.sub(r"#\[.*?\]", "", statusbar.lines("acme-api", "opus", word)[0]), *listed)]
 
     @patch.object(terminal, "utf8", lambda: True)
+    @patch.object(orch.time, "time", lambda: 1000)
     def test_it_takes_one_cell_like_every_sign_and_pausing_moves_no_word(self):
         # alone, its own word sizes the state's column; beside a longer one, at 40, its state goes
         # under it and, in the two lines a short screen gives it, its progress beside that
