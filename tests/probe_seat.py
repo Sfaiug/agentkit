@@ -8,7 +8,6 @@ and wait for the turn to end. Exit 1 naming the first unmet step and the pane's 
 """
 
 import argparse
-from contextlib import contextmanager
 from pathlib import Path
 import re
 import sys
@@ -141,34 +140,44 @@ def probe(name, wait):
         shown = draft[:60] + "..." if isinstance(draft, str) and len(draft) > 60 else draft
         return fail(step, f"did not read {label} (state={state!r}, rule={rule!r}, draft={shown!r})", pane)
 
-    def send_step(step, heads=None, *, line=None, patience=0, turn=False):
-        logs = []
+    def send_step(step, heads=None, *, line=None, patience=0, ready=lambda pane: True):
+        logs, sent, pane_text = [], None, watch.pane_text
+
+        def composer_read(seat):
+            # type_checked types on this one read of its own, so `ready` judges it too: a read
+            # holding no composer puts the line off.
+            watch.pane_text = pane_text
+            pane = pane_text(seat)
+            return pane if ready(pane) else ""
+
+        def tried(pane):
+            # None is a line put off before any of it went in, so it is safe to try again.
+            nonlocal sent
+            if ready(pane):
+                watch.pane_text = composer_read
+                sent = watch.type_checked(session, line, logs.append, harness=harness)
+            return sent is not None
+
         try:
             if heads:
                 line = probe_line(watch.longest(), heads)
-            deadline = time.monotonic() + patience
-            # None is a line put off before any of it went in, so it is safe to try again, in a
-            # `turn` until a read shows it ended.
-            while ((sent := watch.type_checked(session, line, logs.append, harness=harness,
-                                               prepare=in_turn() if turn else None)) is None
-                   and time.monotonic() < deadline):
-                time.sleep(POLL)
-                if turn and watch.screen_state(harness, fresh_pane())[0] == "at_prompt":
-                    break
+            wait_for(patience, tried, read_pane)
         except ERRORS as exc:
             return fail(step, str(exc), fresh_pane(), logs)
-        return None if sent is True else fail(step, f"type_checked returned {sent!r}", fresh_pane(), logs)
+        return None if sent is True else fail(
+            step, "the line was put off to the end" if sent is None else f"type_checked returned {sent!r}",
+            fresh_pane(), logs)
 
     def working(pane):
         return watch.screen_state(harness, pane)[0] == "working"
 
-    @contextmanager
-    def in_turn():
-        """Refuse a line, right before its first key, unless a read shows the turn running: one
-        landing after it would hide that a working seat takes none."""
-        if not working(read_pane() or ""):
-            raise ValueError("did not read working as the line was to go in")
-        yield lambda: None
+    def in_turn(pane):
+        """Whether that one read shows the turn running over an empty composer.  One showing it
+        ended ends the step: a line landing after it would hide that a working seat takes none."""
+        state = watch.screen_state(harness, pane)[0]
+        if state == "at_prompt":
+            raise ValueError("the turn ended before the line went in")
+        return state == "working" and watch.composer_draft(harness, pane) == ""
 
     def asking(pane, found):
         # A hook can precede the card, and a permission dialog also reads asking.
@@ -187,7 +196,7 @@ def probe(name, wait):
              lambda: wait_step(3, working, "working"),
              # Unjudged whether the turn still runs once the text is in: a composer holding text
              # hides Claude's working hint, and a turn may end before the Enter, which fails nothing.
-             lambda: send_step(4, WORD, patience=wait, turn=True),
+             lambda: send_step(4, WORD, patience=wait, ready=in_turn),
              lambda: wait_step(5, at_empty, "at_prompt with an empty composer again", live=claude))
     if claude:
         steps += (lambda: send_step(6, line=QUESTION),

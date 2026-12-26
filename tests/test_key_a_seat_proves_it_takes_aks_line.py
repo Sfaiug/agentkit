@@ -102,11 +102,12 @@ class ASeatProvesItTakesAksLine(unittest.TestCase):
 
         prompt, working = frame("prompt"), frame("working")
         bare, ended = working.replace("❯", " "), prompt.replace("❯", " ")      # no composer drawn
+        torn = working.replace("interrupt)", "interrupt")       # a redraw no rule reads
         for case, frames, taken in (
-                ("its composer is drawn", [working], 2),
-                ("it ends", [prompt], 1),
-                ("it ends as the line is to go in", [working, prompt], 1),
-                ("it ends with no composer drawn", [ended, ended, working], 1)):
+                ("its composer is drawn", [working, torn, working], 2),
+                ("it ends as the line is to go in", [working, prompt, working], 1),
+                ("and with no composer drawn", [working, ended, working], 1),
+                ("no one read shows it and its composer", [torn, torn, bare, prompt], 1)):
             with self.subTest(case), Home() as home:
                 fakeadapter.install(home, muse="pass")
                 seat = Seat(home, "acme", model="spark", screen=prompt)
