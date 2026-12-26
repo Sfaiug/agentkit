@@ -194,7 +194,8 @@ def require_project_contract(repo):
     missing = [f"{key}: {meaning}" for key, meaning in (
         ("tests", "the command that runs the whole suite at landing, or none where the project has no suite"),
         ("health", "the command that checks the live product works, or none where nothing is live; "
-         f"to go live on a Linux host, copy {config.REPO}/tools/release.py: it releases what lands "
+         f"to go live on a Linux host, copy {config.REPO}/tools/release.py: it releases "
+         "only commits whose tests: suite passed at landing, so none under tests: none, "
          "and puts a broken release back"))
         if gitcall.front_value(text, key) is None]
     if missing:

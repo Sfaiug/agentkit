@@ -4,7 +4,6 @@ from contextlib import chdir, nullcontext, redirect_stdout
 import io
 import os
 from pathlib import Path
-import re
 import shutil
 import sys
 import unittest
@@ -371,8 +370,9 @@ class DeliveryProjectMatch(ProjectMatchFixture):
         with self.assertRaisesRegex(run.Refused, missing) as refused:
             run.require_project_contract(self.beta)
         # a new project's session hears here of ak's release kit, by a path that is there
-        kit, = re.findall(r"copy (\S+): ", str(refused.exception))
-        self.assertIn("ak's release kit", Path(kit).read_text())
+        kit = config.REPO / "tools" / "release.py"
+        self.assertIn(f"copy {kit}: ", str(refused.exception))
+        self.assertIn("ak's release kit", kit.read_text())
         set_rules(tip)
         # A refusal before the launch saved its limits still applies at rejudgment and at startup.
         self.clear()
