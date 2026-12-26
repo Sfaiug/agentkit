@@ -212,7 +212,9 @@ def tokens(out):
     harness's counts it (`turn_usage`): a run kept a twentieth of what it spent (461 builds, Dec 2026)."""
     from .. import history
     total, used = history.event_tokens(Path(out) / "events.jsonl"), turn_usage(out)
-    return total and total + sum(cached for _, _, cached, _ in used[2].values()) if used else total
+    if total is None or used is None:
+        return total
+    return total + sum(cached for _, _, cached, _ in used[2].values())
 
 
 def seat_token_sources(record, conversation=None):
