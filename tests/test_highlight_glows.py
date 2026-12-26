@@ -34,6 +34,13 @@ def backs(text):
             for ground in terminal._grounds(text) if ground}
 
 
+def xterm(text):
+    """`text` painted as it leaves for the terminal, as xterm.js reads it: the first 32
+    parameters of each code alone."""
+    return terminal._SGR.sub(lambda code: f"\x1b[{';'.join(code[1].split(';')[:32])}m",
+                             terminal._painted(text))
+
+
 def writes(waits, since):
     """Each cell written from wait `since` on, in order: (when, (row, column), text), a whole
     draw's lines each at its row's first column."""
@@ -217,13 +224,18 @@ class Fades(Menu):
         self.assertEqual({(len(cells), len({*cells})) for cells in frames if any(cells)}, {(60, 1)})
 
     def test_a_press_on_an_option_shows_it_off_the_accent_for_a_moment(self):
-        with patch.object(seat_options, "press", lambda *_: {"first": True}):
-            waits, (*_, press, _) = self.typed([None, RIGHT, RIGHT, RIGHT, b" "], dry_run=False)
-        row, _ = self.cell(waits[press][2], "■ first", "■")
-        flash = next(text for _, at, text in writes(waits, press) if at == (row, 1))
-        after = lines(waits[press][2])[row - 1]
-        self.assertEqual([(terminal.plain(text).count("□ first"), backs(text)) for text in (
-            flash, after)], [(1, {SELECTION}), (0, {SELECTION, ACCENT})])
+        at = self.cell(self.typed([None, RIGHT])[0][2][2], "□ first", "□")
+        click = "".join(f"\x1b[<0;{at[1]};{at[0]}{end}" for end in "Mm").encode()
+        for on, press in (([RIGHT] * 3, b" "), ([POINT.format(*at[::-1]).encode()], click)):
+            with self.subTest(press=press), patch.object(
+                    seat_options, "press", lambda *_: {"first": True}):
+                waits, (*_, pressed, _) = self.typed([None, *on, None, press], dry_run=False)
+                flash = next(text for _, cell, text in writes(waits, pressed)
+                             if cell == (at[0], 1))
+                after = lines(waits[pressed][2])[at[0] - 1]
+                self.assertEqual([(terminal.plain(text).count("□ first"), backs(xterm(text)))
+                                  for text in (flash, after)],
+                                 [(1, {SELECTION}), (0, {SELECTION, ACCENT})])
 
     def test_the_ak_screen_is_first_drawn_with_its_highlight_alone_at_rest(self):
         waits, _ = self.typed([None] * 6)
