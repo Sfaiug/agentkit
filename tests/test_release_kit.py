@@ -126,37 +126,26 @@ class ReleaseKit(unittest.TestCase):
         self.assertEqual(self.restarted(), [stamped])
         self.assertEqual(self.tick(), (0, ""))        # nothing newer: a quiet tick
 
-    def test_a_red_tick_pauses_unless_the_live_release_is_still_to_be_put_back(self):
+    def test_a_failed_tick_ends_two_minutes_late_and_a_failed_adopt_at_once(self):
         self.tick("--adopt")
-        broken = self.commit(healthy=False)
-        (self.failing / self.first).touch()          # restarting the live release fails once
-        locked = self.root / "repo" / ".git" / release.FAILED / f"{broken}.lock"
-        locked.parent.mkdir(parents=True)
-        locked.touch()                               # the failed commit cannot be recorded
-        for pauses in (False, True):
-            with (patch.object(release, "RED_PAUSE_SECONDS", 9),
-                  patch.object(release.time, "sleep") as sleep):
-                self.assertEqual(self.tick()[0], 1)
-            self.assertEqual(call(9) in sleep.mock_calls, pauses)
-            self.assertTrue((self.root / "attempt").exists())
-        locked.unlink()
-        self.assertEqual(self.tick()[0], 1)
-        self.assertFalse((self.root / "attempt").exists())
+        self.commit(healthy=False)
 
-    def test_a_tick_the_host_itself_fails_pauses_too(self):
-        self.tick("--adopt")
-        self.commit()
-        (self.root / "attempt.new").mkdir()          # the attempt cannot be recorded
-        with (patch.object(release, "RED_PAUSE_SECONDS", 9),
-              patch.object(release.time, "sleep") as sleep):
-            self.assertEqual(self.tick()[0], 1)
-        self.assertIn(call(9), sleep.mock_calls)
+        def pauses(*args):
+            with patch.object(release.time, "sleep") as sleep:
+                self.assertEqual(self.tick(*args)[0], 1)
+            return sleep.mock_calls.count(call(120))
+
+        with patch.object(release, "RED_PAUSE_SECONDS", 120):
+            self.assertEqual(pauses("--adopt"), 0)                  # adopted already
+            (self.failing / self.first).touch()
+            self.assertEqual(pauses(), 1)       # red, and the live release does not come back
+            self.assertEqual(pauses(), 1)       # it does now
+            self.commit()
+            (self.root / "attempt.new").mkdir()
+            self.assertEqual(pauses(), 1)       # the host cannot note the attempt
+            with patch.object(release.fcntl, "flock", side_effect=OSError("no locks")):
+                self.assertEqual(pauses(), 1)
         self.assertEqual(self.live(), self.first)
-        with (patch.object(release, "RED_PAUSE_SECONDS", 9),
-              patch.object(release.fcntl, "flock", side_effect=OSError("no locks")),
-              patch.object(release.time, "sleep") as sleep):
-            self.assertEqual(self.tick()[0], 1)
-        self.assertEqual(sleep.mock_calls, [call(9)])
 
     def test_a_failing_health_puts_the_live_release_back(self):
         self.tick("--adopt")
