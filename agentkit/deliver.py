@@ -1296,7 +1296,7 @@ class _Reintegrate(Exception):
 
 def join_line(lp, upstream, deliver):
     """Integrate, then deliver in this process or park for the lander."""
-    tip = None
+    tip, target, again = None, None, 0
     while True:
         if not (lp.state.get("waiting_on") or {}).get("line") and not _join(lp, upstream, tip):
             return False
@@ -1308,6 +1308,14 @@ def join_line(lp, upstream, deliver):
             # Our own merge may have moved the target. Retry the green delivery with
             # its behind mark intact so land_from_line records the suite it owes.
             if tip is None and landing.green_delivery(lp.state["waiting_on"]):
+                # GitHub can go on calling a head BEHIND that holds the target's tip. It is asked
+                # ever later, then left to the line, as all projects share the calls it grants.
+                again = again + 1 if target == lp.state["target_sha"] else 0
+                target = lp.state["target_sha"]
+                if again > GITHUB_RETRIES:
+                    return roundloop.park_waiting(lp, str(why), upstream)
+                if again:
+                    time.sleep(turns.transient_delay(again))
                 continue
             lp.state.pop("waiting_on")
             lp.write()

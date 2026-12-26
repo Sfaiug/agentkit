@@ -74,6 +74,25 @@ class Join(unittest.TestCase):
         self.assertEqual(lp.state["state"], "waiting")
         self.assertTrue(land.unchecked(lp.state["waiting_on"]))
 
+    def merge(self, lp):
+        return deliver.push(lp) and deliver.do_merge(lp, step.URL, lp.upstream)
+
+    def test_github_is_asked_ever_later_while_it_calls_an_up_to_date_head_behind(self):
+        lp, asked = self.passed(), []
+
+        def gh(cwd, *args, **_kw):
+            asked.append(args[:2])
+            answers = {("pr", "merge"): (1, "Pull Request is not mergeable"), ("pr", "view"): (0, "BEHIND")}
+            return answers.get(args[:2], (0, json.dumps("Work")))
+
+        with patch.object(gitcall, "gh", side_effect=gh), patch.object(deliver.time, "sleep") as sleep:
+            self.assertFalse(deliver.join_line(lp, lp.upstream, lambda: self.merge(lp)))
+        waits = [seconds for (seconds,), _ in sleep.call_args_list if seconds >= 1]
+        self.assertEqual(waits, [60, 300, 900])
+        self.assertEqual(asked.count(("pr", "merge")), 5)
+        self.assertEqual((lp.state["state"], lp.state["error"]), ("waiting", "the PR is BEHIND"))
+        self.assertTrue(land.green_delivery(lp.state["waiting_on"]))
+
     def test_own_once_still_needs_the_line(self):
         self.parked(self.passed(once="test -f work.txt"))
 
@@ -105,11 +124,8 @@ class Join(unittest.TestCase):
             self.advance()
             return 0, step.on_github(self.root / "origin.git")
 
-        def merge():
-            return deliver.push(lp) and deliver.do_merge(lp, step.URL, lp.upstream)
-
         with patch.object(gitcall, "gh", side_effect=gh), patch.object(deliver.time, "sleep"):
-            deliver.join_line(lp, lp.upstream, merge)
+            deliver.join_line(lp, lp.upstream, lambda: self.merge(lp))
         self.assertEqual(len(merges), 1)
         self.assertTrue(lp.state["on_target"])
         owed = behind.owed(deliver.turn_path(lp, lp.upstream))
