@@ -1,6 +1,7 @@
 """A seat's event heard and looked at by a process already warm: who runs hooks/seat-state.sh's
-and watch.start_look's look, hears every event but a Stop, which its hook writes itself, and
-judges the turn's end hooks/orchestrator-stop.sh hands over (`turn_end.judge`).
+and watch.start_look's look, hears every event but a Stop, which its hook writes itself, judges
+the turn's end hooks/orchestrator-stop.sh hands over (`turn_end.judge`) and shows a run's step on
+its seat's bar (`handback.publish_seat`).
 
 A fresh Python spends seconds on its imports and on reading every run before it writes, looks or
 judges (`watch.hook_look`).  `serve`, forked by the warm server's reader and leaving with it,
@@ -80,13 +81,19 @@ def take(seat, owner, event, said, fact, say, go, records=None):
     """That event as hooks/seat-state.sh hears it: one handed over with its `fact` is heard first
     -- a prompt by `prompted`, which `say`s the hook's output, any other by `record` --, the
     owner's word answering at that moment, and `go()` lets the hook go on; then the look.
-    hooks/orchestrator-stop.sh's `judge` is judged instead, and its answer `say`d."""
+    hooks/orchestrator-stop.sh's `judge` is judged instead, and its answer `say`d, and the
+    `publish` of a run's step (`handback.redress_seat`) shown on the seat's bar, with no look."""
     if event == "judge":
         # on every run read again, as cold, never on `records`: a run at rest the looker has not
         # read since it changed can end a turn or hold it, and what the looker parsed makes the
         # read a stat a run (`record.runs`)
         from . import turn_end
         say(turn_end.judge(seat, *fact).encode())
+        return
+    if event == "publish":
+        from . import handback, menu
+        handback.publish_seat(seat, **({} if records is None else {
+            "read": lambda: menu.run_records(cache=False, rest_may_lag=True)}))
         return
     answered = ""
     if fact:

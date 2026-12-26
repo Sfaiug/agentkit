@@ -1,8 +1,8 @@
 """A seat's event is looked at by a process already warm (`agentkit/looker.py`).
 
 With the warm server up, the hook's look is its looker's fork, on the runs it read: the word is
-published with no run.json of a run at rest opened, nor the runs listed again.  With none up, the
-same event is looked at cold, reading every run.  A looker older than the install takes no event:
+published with no run.json of a run at rest opened, nor the runs listed again.  A run's step
+reaches its seat's bar the same way.  With none up, the same event is looked at cold, reading every run.  A looker older than the install takes no event:
 it goes cold, or to the looker of the server the install's starts.
 
 Black-box: Claude's hooks as ak's adapter registers them, fired as Claude fires them
@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.hookdrive import Hooks
+from fixtures.hookdrive import ROOT, Hooks
 from test_key_a_turn_s_end_is_looked_at_warm import AUDIT, WarmAudit
 
 NAME = "acme"
@@ -94,6 +94,22 @@ class Warm(WarmAudit, unittest.TestCase):
         self.assertEqual({what for event, what in forked if event == "open"} & self.resting, set())
         self.assertNotIn(("os.scandir", str(self.runs)), forked, "the runs are listed once")
         self.assertEqual(self.cold(), set(), "nothing looked cold")
+
+    def test_a_run_s_step_is_shown_on_the_bar_by_the_looker_too(self):
+        looker = self.warm()
+        self.home.write(".agentkit/runs/20261113-1400-parser/run.json", {
+            "run_id": "20261113-1400-parser", "title": "Fix the parser", "launched_session": NAME,
+            "state": "running", "step": "reviewer", "started_at": time.time()})
+        # as a run's step has the seats' tmux server run it, outside every pane
+        done = self.home.run("python3", str(ROOT / "agentkit/looker.py"), NAME, "", "publish",
+                             env={"LOOK_READS": str(self.reads)})
+        self.assertEqual(done.code, 0, done.err)
+        self.assertIn("working", self.home.tmux("show-options", "-qv", "-t", f"={NAME}:",
+                                                "set-titles-string").out)
+        forks, forked = self.forks(looker)
+        self.assertTrue(forks, "the looker's fork showed it")
+        self.assertEqual({what for event, what in forked if event == "open"} & self.resting, set())
+        self.assertEqual(self.cold(), set(), "no other process read the runs")
 
     def test_with_no_looker_up_the_event_is_looked_at_cold(self):
         self.prompt()

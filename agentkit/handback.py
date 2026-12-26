@@ -570,20 +570,21 @@ def redress_seat(session):
         config.runs_moved_path().touch()
     except OSError:
         pass   # the next draw's own read, or the menu's timer, catches up
-    publish = shlex.join([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
-                          "from agentkit import handback; handback.publish_seat(sys.argv[2])",
-                          str(config.REPO), session])
+    publish = shlex.join([sys.executable, str(config.REPO / "agentkit/looker.py"), session, "",
+                          "publish"])
     try:
         # silent and always 0: tmux shows a job's output, or its failure, in the seat's pane
         orch.tmux_out("run-shell", "-b", "-t", f"={session}:",
-                      orch.tmux_text(f"{publish} >/dev/null 2>&1; true"),
+                      orch.tmux_text(f"{publish} </dev/null >/dev/null 2>&1; true"),
                       socket=orch.socket_name(), timeout=1)
     except Exception:  # noqa: BLE001 - the bar is dressing; the run beneath it is what matters
         pass
 
 
-def publish_seat(session):
+def publish_seat(session, read=lambda: None):
     """`redress_seat`'s job: that seat's bar, if tmux still holds it on agentkit's own server.
+    The warm looker hands over how it `read`s the runs (`looker.take`): a fresh Python takes
+    seconds and half a gigabyte to read them all, and every step of every run sends one here.
     Under the lock of that very name, which a rename of the seat takes: a rename between finding
     the seat and announcing it would write its seat file back under the name it retired.
 
@@ -625,7 +626,7 @@ def publish_seat(session):
         # that seat alone: `find` falls back to the name's slug, another seat's lock
         if (seat is not None and config.normalize_session(seat["name"]) == session
                 and orch.on_own_server(seat)):
-            watch.announce_state(seat)
+            watch.announce_state(seat, records=read())     # in its turn: with every move before it
 
 
 def seat_tallies(records, now=None):
