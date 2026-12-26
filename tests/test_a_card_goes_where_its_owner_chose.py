@@ -17,13 +17,14 @@ BOT = (200, {}, {"ok": True, "result": {"username": "acme_bot"}})
 REFUSED = (200, {}, {"ok": False, "error_code": 403, "description": TOKEN})
 
 
-class Chosen(Sandbox):
+class Cards(Sandbox):
     def setUp(self):
         super().setUp()
         self.env = os.environ
         self.api = Sink(self, "")
         self.addCleanup(self.api.close)
         self.stack.enter_context(patch.object(channels, "TELEGRAM_API", self.api.url))
+        self.stack.enter_context(patch.object(channels, "NTFY_API", self.api.url))
         self.stack.enter_context(patch.object(notify, "terminal_notice"))
         self.log = self.root / "diverted"
         self.env.update(AK_NOTIFY_SINK="", AK_NOTIFY_SINK_LOG=str(self.log),
@@ -31,15 +32,13 @@ class Chosen(Sandbox):
         self.out = self.stack.enter_context(redirect_stdout(io.StringIO()))
         self.err = self.stack.enter_context(redirect_stderr(io.StringIO()))
         self.path = config.SECRETS / "notify.json"
-        self.choose()
 
-    def tearDown(self):
+    def assert_private(self, secret):
         for path in notify.outbox().glob("*.json"):
-            self.assertNotIn(TOKEN, path.read_text())
-        self.assertNotIn(TOKEN, self.out.getvalue() + self.err.getvalue())
-
-    def choose(self, chat=77, token=TOKEN):
-        self.path.write_text(json.dumps({"on": "telegram", "telegram": {"chat": chat, "token": token}}))
+            self.assertNotIn(secret, path.read_text())
+        self.assertNotIn(secret, self.out.getvalue() + self.err.getvalue())
+        if self.log.exists():
+            self.assertNotIn(secret, self.log.read_text())
 
     def send(self, kind="done"):
         return notify._send_card("acme-api", kind, {"episode": kind}, {"reason": "Which branch?"})
@@ -47,6 +46,30 @@ class Chosen(Sandbox):
     def event(self):
         path, = notify.outbox().glob("*.json")
         return json.loads(path.read_text())
+
+
+class Chosen(Cards):
+    def setUp(self):
+        super().setUp()
+        self.choose()
+
+    def tearDown(self):
+        self.assert_private(TOKEN)
+
+    def choose(self, chat=77, token=TOKEN):
+        self.path.write_text(json.dumps({"on": "telegram", "telegram": {"chat": chat, "token": token}}))
+
+    def test_changing_only_on_keeps_both_the_bot_and_the_subscription(self):
+        def switch(on):
+            data = json.loads(self.path.read_text())
+            self.path.write_text(json.dumps({**data, "on": on}))
+            return channels.configured()
+
+        bot = channels.configured()
+        phone = switch("push")
+        self.assertEqual(switch("discord"), self.api.url + "/hook")
+        self.assertEqual(switch("telegram"), bot)
+        self.assertEqual(switch("push"), phone)
 
     def test_only_the_line_goes_to_the_bot_even_with_a_broken_config(self):
         (config.HOME / "config.toml").write_text("[")
@@ -122,7 +145,6 @@ class Chosen(Sandbox):
         self.send()
         self.assertIn("Telegram", self.log.read_text())
         self.assertIn(self.log.read_text(), self.err.getvalue())
-        self.assertNotIn(TOKEN, self.log.read_text())
         self.assertEqual(notify.main(["--check"]), 1)
         self.assertIn("notify: fail (AK_NOTIFY_SINK", self.err.getvalue())
         self.assertEqual([r.path for r in self.api.requests], ["/sink"])
