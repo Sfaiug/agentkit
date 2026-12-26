@@ -3038,16 +3038,17 @@ def unfinished(given, activity, failed, start=0):
 def passes_what_it_holds(code, only, ran, failed, absent):
     """Whether a run of just the tests `only` lists, exiting `code`, passed each one its tree
     holds: it named each as run (`AK_RAN`) or as not there (`AK_NOT_THERE`), as a test file names
-    a part only a later change adds, and failing, it named one at least as not there and, but for
-    what its tree lacks, none of them nor a part of one as failed (`AK_FAILED`), and its runner
-    ended it (`ran_to_end`): one the shell or a signal ended names what it reached, not what the
-    tree lacks.  One named as run, or a part of it, was there, whatever else the run named it.
-    A narrowing step counts that stack as passing them (land._check_tests, land._probe); to a
-    person and every other check the run exited as it did."""
+    a part only a later change adds, and failing, it named one at least as not there, and as
+    failed (`AK_FAILED`) none that is there nor a part of one, but a part itself not there, and
+    its runner ended it (`ran_to_end`): one the shell or a signal ended names what it reached,
+    not what the tree lacks.  One it named as run, or a part of it, was there, whatever else it
+    named it.  A narrowing step counts that stack as passing them (land._check_tests,
+    land._probe); to a person and every other check the run exited as it did."""
     lost = [test for test in absent if not any(_in_tests(name, [test]) for name in ran)]
+    there = [test for test in only if test not in lost]
     return all(test in ran or test in absent for test in only) and (
         code == 0 or ran_to_end(code) and any(test in absent for test in only)
-        and not any(_in_tests(test, only) and not _in_tests(test, lost) for test in failed))
+        and not any(_in_tests(test, there) and test not in lost for test in failed))
 
 
 def _landing_clean_eligible(checked, blamed, chosen, shard, only, known):

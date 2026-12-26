@@ -257,18 +257,16 @@ class AProbePassesOnlyOnWhatItsHelperHandsBack(test_lander.LanderFixture, unitte
         self.assertEqual(land._check_tests(self.directory, self.state, self.scratch, "tree", red,
                                            "1/1", tests, lambda _: None), {})
 
-    def test_a_part_named_not_there_and_failed_is_a_failure_only_where_it_or_a_part_of_it_ran(self):
+    def test_a_failure_in_a_test_that_is_there_counts_unless_its_part_is_not(self):
         for part in ("t_tax::rate", "t_tax#rate"):
-            gone = (f'echo t_tax >> "$AK_RAN"; echo "{part}" | tee -a "$AK_NOT_THERE" '
-                    '>> "$AK_FAILED"; ')
-            for named, tests, probed in (
-                    ("", ("t_tax", part), True),
-                    (f'echo "{part}::eu" >> "$AK_FAILED"; ', ("t_tax", part), True),
-                    (f'echo "{part}" >> "$AK_RAN"; ', ("t_tax", part), False),
-                    (f'echo "{part}::eu" >> "$AK_RAN"; ', ("t_tax", part), None),
-                    (f'echo "{part}::eu" >> "$AK_RAN"; ', (part,), None)):
-                with self.subTest(named=named, tests=tests):
-                    self.assertIs(self.probe(gone + named + "exit 1", tests), probed)
+            leaf, both = f"{part}::eu", ("t_tax", part)
+            for ran, failed, tests, probed in (
+                    ("", part, both, True), (part, part, both, False), (leaf, part, both, None),
+                    (leaf, part, (part,), None), ("", leaf, both, None), ("", leaf, (part,), True)):
+                with self.subTest(ran=ran, failed=failed, tests=tests):
+                    self.assertIs(self.probe(
+                        f'printf "%s\\n" t_tax "{ran}" >> "$AK_RAN"; echo "{failed}" >> "$AK_FAILED"; '
+                        f'echo "{part}" >> "$AK_NOT_THERE"; exit 1', tests), probed)
 
     def test_names_the_helper_does_not_hand_back_prove_nothing(self):
         red = 'echo t_tax >> "$AK_RAN"; echo t_tax >> "$AK_FAILED"; ' + GONE + "exit 1"
