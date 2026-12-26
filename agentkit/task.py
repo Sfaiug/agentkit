@@ -30,11 +30,11 @@ OLD_FIX_THE_COMMAND = (
 # and never how to look for it: every search written here missed or misnamed it in some history.
 # `-m 1` reverts a merge and an ordinary commit alike.
 TAKE_IT_OUT = (
-    "Once a review has failed your fix, run the command below on the target's untouched tip, even "
-    "if it is the whole suite. If it fails there, find the commit that broke what it checks. If "
-    "`git revert --no-edit -m 1` of that commit alone, on that tip, makes the command pass with "
-    "every check kept, replace your fix with that revert, unless the commit changed a database "
-    "schema. Otherwise keep mending.")
+    "Once a review has failed your fix, run what fails above on the target's untouched tip: the "
+    "same command, with its AK_SHARD where one is named, even if it is the whole suite. If it "
+    "fails there, find the commit that broke what it checks. If `git revert --no-edit -m 1` of "
+    "that commit alone, on that tip, makes the same run pass with every check kept, replace your "
+    "fix with that revert, unless the commit changed a database schema. Otherwise keep mending.")
 # One behaviour a reviewer holds in one read; past it, split the task.
 MAX_CHECKS = 3
 # A command or comment may hold ```, so only a line of backticks closes the block, at any
