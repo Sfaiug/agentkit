@@ -2554,15 +2554,17 @@ def pinned(command, times, only=None):
     No land._check looks at the checkout the piece runs in, a clone there or a probed stack's
     here: it checks that checkout itself and fails, as land._check does, if it changed, however
     the command exited, dropping the tests it named as not there, which say nothing of the tree
-    it was given.
+    it was given; nor do those a run of just `only` named as failed, which nothing runs again.
     """
     files = {"AK_TIMES": times}
     if only is not None:
         files["AK_ONLY"] = "".join(f"{test}\n" for test in only)
+    dropped = ' : >"${AK_NOT_THERE:-/dev/null}";' + (
+        ' : >"${AK_FAILED:-/dev/null}";' if only is not None else "")
     return (f"head=$(git rev-parse HEAD) || exit\nbash -c {shlex.quote(command)}\ncode=$?\n"
             '[ "$(git rev-parse HEAD)" = "$head" ] && git diff --quiet HEAD ||'
             ' { echo "the piece changed the checkout it tests" >&2;'
-            ' : >"${AK_NOT_THERE:-/dev/null}"; [ "$code" != 0 ] || code=1; }\n'
+            f'{dropped} [ "$code" != 0 ] || code=1; }}\n'
             'exit "$code"'), files
 
 

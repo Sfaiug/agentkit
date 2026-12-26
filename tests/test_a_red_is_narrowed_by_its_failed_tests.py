@@ -225,6 +225,9 @@ class AProbePassesOnlyOnWhatItsHelperHandsBack(test_lander.LanderFixture, unitte
             path.unlink(missing_ok=True)
         files = " ".join(f"AK_{name.upper().replace('-', '_')}={shlex.quote(str(path))}"
                          for name, path in names.items())
+        only = self.root / "only"
+        only.write_text("".join(f"{test}\n" for test in tests))
+        files += f" AK_ONLY={shlex.quote(str(only))}"
 
         def remote(_alias, _verb, _key, _vm, named, **_kw):
             text = names[named].read_text() if names[named].exists() else ""
@@ -251,14 +254,20 @@ class AProbePassesOnlyOnWhatItsHelperHandsBack(test_lander.LanderFixture, unitte
 
     def test_a_file_the_tree_holds_that_failed_unrun_is_red(self):
         # one that does not load is never named as run; a name the tree lacks may only be missing,
-        # whatever the disk has there (another checkout's file, one the run left) or can name
+        # whatever the disk has there (another checkout's file, one the run left) or can name,
+        # and a link may lead to none
+        (self.scratch / "test_link.sh").symlink_to("test_later.sh")
+        run.git(self.scratch, "add", "test_link.sh")
+        run.git(self.scratch, "commit", "-qm", "link")
         (self.repo / "test_later.sh").write_text("exit 1\n")
         for test, red in (("test_new.sh", True), ("./test_new.sh", True), ("test_new.sh::part", False),
-                          (f"test_new.sh::part[{'x' * 300}]", False), ("test_new.sh/", False),
+                          (f"test_new.sh::part[{'x' * 140000}]", False), ("test_new.sh::part[\0]", False),
+                          ("test_new.sh::askpass", False),     # as git's refused prompt reads
+                          ("test_link.sh", False), ("test_new.sh/", False),
                           ("test_new.sh/.", False), (str(self.repo / "test_later.sh"), False),
                           (f"../{self.repo.name}/test_later.sh", False), ("test_gone.sh", False)):
-            command = f'echo "{test}" >> "$AK_FAILED"; touch test_gone.sh; exit 2'
-            with self.subTest(test=test):
+            command = 'cat "$AK_ONLY" >> "$AK_FAILED"; touch test_gone.sh; exit 2'
+            with self.subTest(test=test[:40]):
                 for here in (False, True):
                     self.assertIs(self.probe(command, (test,), here=here), False if red else None)
                 answer = land._check_tests(self.directory, self.state, self.scratch, "tree",
@@ -293,7 +302,12 @@ class AProbePassesOnlyOnWhatItsHelperHandsBack(test_lander.LanderFixture, unitte
                 self.assertIs(self.probe("exec sleep 60", here=here), False)
 
     def test_a_test_not_there_on_a_clone_its_piece_moved_proves_nothing(self):
-        self.assertIsNone(self.probe(f"git checkout -q --detach {self.base}; {GONE}exit 1"))
+        for failed in ("", 'echo test_new.sh >> "$AK_FAILED"; '):
+            for here in (False, True):
+                with self.subTest(failed=failed, here=here):
+                    self.assertIsNone(self.probe(
+                        f"git checkout -q --detach {self.base}; {failed}{GONE}exit 1", here=here))
+                run.git(self.scratch, "checkout", "-q", "--detach", self.state["review"]["head_sha"])
 
     def test_a_probe_here_that_moved_its_checkout_proves_nothing_and_puts_it_back(self):
         head = run.git(self.scratch, "rev-parse", "HEAD")
