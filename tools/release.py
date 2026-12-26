@@ -2,8 +2,8 @@
 """ak's release kit: put the newest commit ak tested live on this host, and the live release
 back by itself when the new one fails its health check.
 
-A project copies this file to deploy/release.py and runs it every minute or two from a
-systemd timer, as the project's own user, never root:
+A project copies this file to deploy/release.py and runs it from a systemd timer ten seconds
+after its last look (OnUnitInactiveSec=10s, AccuracySec=1s), as the project's user, never root:
 
     release.py ROOT          one tick for the project installed at ROOT
     release.py ROOT --adopt  make ROOT/repo's checked-out commit the first release
@@ -16,8 +16,9 @@ with a fresh virtualenv, runs its install and migrate commands, switches the `cu
 runs its restart command, then its health command until that passes within its time. A
 failure before the switch changes nothing live, and the next tick tries again. A failure
 after it switches the link back, runs the live release's restart and health again, and
-remembers the commit as failed: it waits for a newer one. Either way the tick exits 1, so
-the timer's OnFailure= alert fires. A restore that fails, or a tick cut off mid-release, is
+remembers the commit as failed: it waits for a newer one. Either way the tick exits 1, two
+minutes later, so that no look builds and alerts more often, and the timer's OnFailure= alert
+fires. A restore that fails, or a tick cut off mid-release, is
 finished by the next tick, and every tick first prunes old release directories. Main must
 keep containing the live release: a rewritten one is refused until someone releases by hand.
 
@@ -62,6 +63,7 @@ CONFIG = "deploy/release.toml"
 GIT_SECONDS = 300
 COMMAND_SECONDS = 1800
 HEALTH_PAUSE_SECONDS = 0.5
+RED_PAUSE_SECONDS = 120
 FAILED = "refs/release/failed/"     # a ref per failed commit keeps it, and its history, from gc
 
 
@@ -340,8 +342,10 @@ def main(argv):
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             return adopt(root) if len(argv) == 3 else tick(root)
-        except Failed as exc:
-            say(str(exc))
+        except Exception as exc:  # noqa: BLE001 - a full disk pauses as a red build does
+            say(why(exc))
+            if len(argv) == 2 and not (root / "attempt").exists():    # nothing left to put back
+                time.sleep(RED_PAUSE_SECONDS)
             return 1
 
 

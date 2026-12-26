@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 REPO = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("release", REPO / "tools" / "release.py")
@@ -31,6 +31,9 @@ keep = {keep}
 
 class ReleaseKit(unittest.TestCase):
     def setUp(self):
+        pause = patch.object(release, "RED_PAUSE_SECONDS", 0)
+        pause.start()
+        self.addCleanup(pause.stop)
         tmp = tempfile.TemporaryDirectory(prefix=".ak-test-release-kit-", dir=REPO)
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name)
@@ -122,6 +125,26 @@ class ReleaseKit(unittest.TestCase):
         self.assertEqual(self.current(), f"releases/{stamped}")
         self.assertEqual(self.restarted(), [stamped])
         self.assertEqual(self.tick(), (0, ""))        # nothing newer: a quiet tick
+
+    def test_a_red_tick_pauses_unless_the_live_release_is_still_to_be_put_back(self):
+        self.tick("--adopt")
+        self.commit(healthy=False)
+        (self.failing / self.first).touch()          # restarting the live release fails once
+        for pauses in (False, True):
+            with (patch.object(release, "RED_PAUSE_SECONDS", 9),
+                  patch.object(release.time, "sleep") as sleep):
+                self.assertEqual(self.tick()[0], 1)
+            self.assertEqual(call(9) in sleep.mock_calls, pauses)
+
+    def test_a_tick_the_host_itself_fails_pauses_too(self):
+        self.tick("--adopt")
+        self.commit()
+        (self.root / "attempt.new").mkdir()          # the attempt cannot be recorded
+        with (patch.object(release, "RED_PAUSE_SECONDS", 9),
+              patch.object(release.time, "sleep") as sleep):
+            self.assertEqual(self.tick()[0], 1)
+        self.assertIn(call(9), sleep.mock_calls)
+        self.assertEqual(self.live(), self.first)
 
     def test_a_failing_health_puts_the_live_release_back(self):
         self.tick("--adopt")
@@ -263,8 +286,7 @@ class ReleaseKit(unittest.TestCase):
         self.assertEqual(self.tick(), (0, ""))
         self.assertFalse((self.root / "attempt").exists())
         with patch.object(release, "remove", side_effect=OSError("cut off while pruning")):
-            with self.assertRaises(OSError):
-                self.tick()
+            self.assertEqual(self.tick()[0], 1)
         self.assertEqual(self.tick(), (0, ""))
         self.assertEqual(self.releases(), {newer, previous})
 
