@@ -13,6 +13,7 @@ terminal a person started it from.
         menu.keys("q")
 """
 
+import re
 import shlex
 import sys
 import tempfile
@@ -78,6 +79,25 @@ class Terminal:
     def type(self, text):
         """Type text as it is, a character at a time."""
         self._ask("send-keys", "-t", self.pane, "-l", text)
+
+    def open(self, page):
+        """Open `page` from the main screen by its row on `c`: the wheel to the list's last row,
+        then ↑ to the page of that name.  The terminal has room for a row under the lit one."""
+        def last(screen):        # no row under it, nor a count of those out of sight
+            if "esc back" in screen:
+                row, under = lit(screen), r"^  (?!Version )([A-Z]|. \d+ more)"
+                if row and not re.search(under, screen[row.end():], re.M):
+                    return row
+                self.type("\033[<65;4;5M" * 50)
+
+        lit = lambda screen: re.search(r"^[›>] (.+?)(?:  .*)?$", screen, re.M)
+        self.wait("esc leave")
+        self.keys("c")
+        name = lit(self.wait(last))[1]
+        while name != page:
+            self.keys("Up")
+            name = lit(self.wait(lambda screen: (now := lit(screen)) and now[1] != name))[1]
+        self.keys("Enter")
 
     def press(self, seat, option):
         """Click `option` of the row of `seat` on the main screen: a row pointed at shows its."""

@@ -67,13 +67,7 @@ class MachinesPageShowsTwoMarks(unittest.TestCase):
         sep = " - " if env and env.get("LC_ALL") == "C" else " · "
         self.term = Terminal(self.home, size=(120, 40),
                              env={"AK_NOW": LATER, **(env or {"NO_COLOR": "1"})})
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        self.term.wait(lambda screen: f"agentkit{sep}config " in screen
-                       and "Machines" in screen and "esc back" in screen)
-        self.term.keys(*(["Down"] * 4))       # one model, then the fourth config row
-        self.term.wait(lambda screen: "› Machines" in screen or "> Machines" in screen)
-        self.term.keys("Enter")
+        self.term.open("Machines")
         return self.term.wait(lambda screen: f"config{sep}machines" in screen
                               and "+ add a machine" in screen and "esc back" in screen
                               and "acme-idle" in screen)
@@ -168,12 +162,7 @@ class MachinesPageShowsTwoMarks(unittest.TestCase):
         host = "acme-mini-long-example"
         akconfig.write(self.home, ["fable"], extra=f'[machines."{host}"]\nwork = ["tests"]\n')
         self.term = Terminal(self.home, size=(40, 40), env={"NO_COLOR": "1", "AK_NOW": LATER})
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        self.term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen)
-        self.term.keys(*(["Down"] * 4))
-        self.term.wait("› Machines")
-        self.term.keys("Enter")
+        self.term.open("Machines")
         screen = self.term.wait(lambda s: "config · machines" in s and host in s
                                 and "+ add a machine" in s and "esc back" in s)
         self.assertTrue(all(len(line) <= 40 for line in screen.splitlines()), screen)
