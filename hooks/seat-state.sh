@@ -205,14 +205,17 @@ main() {
                      | first // ""' <<<"$payload" 2>/dev/null) || said=''
   # The owner's answer to the harness's own question tool is their word as a prompt is, and
   # answers only the questions it names: by their words, or by an id its call gives the words
-  # of, each beside the choices the card showed with it (`notify.replied`).  A card cancelled
-  # or left empty, any other event, and a sub-agent's tool say nothing of theirs.
-  elif [[ $event != PostToolUse || $sub = true ]] ||
-    ! said=$("$jq" -ec '. as $call | (.tool_input.answers // .tool_response.answers)
+  # of, each beside the choices the card showed with it (`notify.replied`).  Codex 0.180.0 hands
+  # its tool's response over as JSON in a string.  A card cancelled or left empty, any other
+  # event, and a sub-agent's tool say nothing of theirs.
+  elif [[ $event != PostToolUse && $event != PostToolBatch || $sub = true ]] ||
+    ! said=$("$jq" -ec '. as $call
+                        | (.tool_response | if type == "string" then fromjson? // {} else . end) as $given
+                        | (.tool_input.answers // $given.answers)
                         | objects | [to_entries[] | select([.value | .. | strings
                                                            | select(test("\\S"))] != [])
                           | .key as $id
-                          | (first($call.tool_input.questions[]?, $call.tool_response.questions[]?
+                          | (first($call.tool_input.questions[]?, $given.questions[]?
                                    | objects | select(.id == $id or .question == $id)) // {})
                           | [(.question | strings) // $id, (.options[]? | .label? // . | strings)]]
                         | select(. != [])' <<<"$payload" 2>/dev/null); then
