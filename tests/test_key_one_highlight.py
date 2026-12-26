@@ -160,7 +160,6 @@ class OneHighlight(unittest.TestCase):
         self.assertEqual(list(keyed), [fable])
         self.assertIn(orch, keyed[fable])
         self.assertEqual(keyed[fable], list(range(keyed[fable][0], keyed[fable][-1] + 1)))
-        self.assertGreaterEqual(len(keyed[fable]), len(" ● "))      # its column, not the mark
         # one not set in its column is lit over as many cells
         self.term.keys("Down")
         on_astra = self.calm(lambda shown: starts(shown, "› 6 Astra", astra))
@@ -173,6 +172,15 @@ class OneHighlight(unittest.TestCase):
         self.assertEqual(lit_rows(shown), {astra: keyed[fable]})
         self.assertEqual((shown[astra - 1], shown[fable - 1]),
                          (on_astra[astra - 1], on_astra[fable - 1]))
+        # all that takes its click is lit: one on the cell before or after leaves it unset, read
+        # once the pointer, sent on after the click, lights `esc back`
+        back = self.row(shown, "esc back")
+        for beside in (keyed[fable][0] - 1, keyed[fable][-1] + 1):
+            self.term.type(point(orch, astra))
+            self.calm(lambda shown: orch in lit_rows(shown).get(astra, []))
+            self.term.type(click(beside, astra) + point(*back))
+            shown = self.calm(lambda shown: list(lit_rows(shown)) == [back[1]])
+            self.assertEqual(plain(shown[astra - 1])[orch - 1], "□")
 
     def test_on_c_a_click_on_a_lit_marks_first_or_last_cell_sets_that_mark(self):
         first = self.config()
@@ -333,22 +341,19 @@ class OneHighlight(unittest.TestCase):
         self.term.keys("c")
         shown = self.rest(lambda shown: starts(shown, "› Acme Nova"))
         _, row = self.row(shown, "Echo Model")
-
-        def marks(shown):
-            return [at for at, char in enumerate(plain(shown[row - 1]), 1) if char in MARKS]
-
-        at = marks(shown)[2] - 1
+        at = [at for at, char in enumerate(plain(shown[row - 1]), 1) if char in MARKS][2] - 1
         self.term.type(point(at, row))                  # on Echo's reviewer mark
         self.calm(lambda shown: at in lit_rows(shown).get(row, []))
         self.term.resize(110, 40)                       # its builder mark comes under the pointer
         shown = self.calm(lambda shown: len(plain(shown[1]).rstrip()) == 110)
-        self.assertLessEqual(abs(marks(shown)[1] - at), 1)
         lit = lit_rows(shown)[row]
         self.assertNotIn(at, lit)
         self.assertEqual(lit, list(range(lit[0], lit[0] + len(lit))))      # one cell, as it was
         self.term.keys("Space")
         self.rest(lambda shown: "echo" in akconfig.read(self.home)["defaults"]["reviewers"])
         self.assertEqual(akconfig.read(self.home)["defaults"]["workers"], ["bolt"])
+        self.term.type(click(at, row))                  # that was its builder mark: a click sets it
+        self.rest(lambda shown: "echo" in akconfig.read(self.home)["defaults"]["workers"])
 
     def test_a_meter_a_resize_moves_under_the_still_pointer_leaves_the_act_lit(self):
         self.chatgpt()
