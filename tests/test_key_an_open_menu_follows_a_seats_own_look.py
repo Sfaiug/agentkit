@@ -17,7 +17,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
 from fixtures.hookdrive import Hooks
-from test_key_idle_screen_reads_only_what_changed import row
+from fixtures.openscreen import row
 
 BOUND = 120       # seconds: a loaded host's look, and the screen's draw after it
 

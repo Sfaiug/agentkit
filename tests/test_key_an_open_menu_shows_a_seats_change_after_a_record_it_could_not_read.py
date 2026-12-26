@@ -21,7 +21,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
 from test_key_an_open_menu_draws_a_word_a_seat_held_half_a_second import SPENT
-from test_key_idle_screen_reads_only_what_changed import row
+from fixtures.openscreen import row
 
 STIR = 1.0        # seconds: the longest an open screen goes between looks at its seats' records
 OUT = {**SPENT, "word": "out of usage"}     # as ak records it: the word beside the wait it is from

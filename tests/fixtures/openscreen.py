@@ -1,43 +1,42 @@
-"""An idle ak screen reads only what changed: over a minute with nothing changing it reads less
-than its seats' and runs' files hold, and a seat or run file changed under it shows at its next
-refresh.
+"""Shared open-screen harnesses and kernel watches for black-box screen answer keys."""
 
-Each refresh used to parse every seat's record again for every seat and for every run, and
-read every plan once for each of the four places that look at it, some forty megabytes a minute
-over thirty seats and 2,000 runs, a quarter of a core for as long as a screen stayed open.  A
-seat's row parsed every run's record again for each of its runs waiting in a landing line, which
-it places there, and for each of its merges whose ending it was still owed, which asks whether
-its turn may end: a host's screen read up to 74 megabytes a second.
-What the screen reads is its own `rchar` (/proc/<pid>/io), its tmux calls' included, so tmux
-runs unlogged.  Black-box: the program `AK_BIN` names runs in a person's terminal
-(tests/fixtures/akterm.py) beside tests/fixtures/akseat.py's seats.
-"""
-
+import ctypes
 import os
 from pathlib import Path
 import re
-import sys
+import select
+import struct
 import time
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures import akconfig
-from fixtures.akbin import AK, REAL_TMUX, Home
-from fixtures.akseat import PLAN_LINE, Seat
-from fixtures.akterm import SERVER, Terminal
+from . import akconfig
+from .akbin import AK, REAL_TMUX, Home
+from .akseat import PLAN_LINE, Seat
+from .akterm import SERVER, Terminal
 
 SEATS = [f"acme-{n:02}" for n in range(30)]
+GONE = [f"acme-past-{n:02}" for n in range(60)]
 RUNS = 2000
+REST_RUNS = 6000
+OWN = 100         # runs naming each listed seat, the rest a hundred past seats with no record:
+                  # on a host's screen one owns about 55, and half of all runs belong to none
+WEEK = 7 * 86400
 MINUTE = 60
 QUIET = 10        # seconds read at the pace of less than the budget a minute, each for a minute:
                   # its opening is done, whose upkeep a loaded host keeps going in bursts half a
                   # minute apart
 BOUND = 600       # its opening upkeep reaps every run, which a loaded host makes slow
+LATE = 300        # five times what a full read may lag, for a loaded host
 SAID = " ".join(["The review found nothing left to fix in this round."] * 25)
 # a plan as one lies about after a week: what its seat got done, then the line still open
 PLAN = "".join(f"- [x] Fix {n} of acme is in · check: `python3 tests/test_acme_{n}.py` · acme · "
                f"written 2026-10-20 09:00 on 0123456789ab · done 89abcdef0123 Fix {n} (#{n})\n"
                for n in range(100)) + PLAN_LINE + "\n"
+
+# A listing opens the directory and closes it: inotify merges an event with the same one before it,
+# so the opens of a queue left unread for a minute count only with the closes between them.
+IN_OPEN, IN_CLOSE_NOWRITE = 0x20, 0x10
+EVENT = struct.Struct("iIII")
 
 
 def ended(n, seat, now):
@@ -50,9 +49,36 @@ def ended(n, seat, now):
             "reported": True, "tree_stopped": [None, None], "round_summaries": [SAID] * 6}
 
 
+def going(record):
+    """That record of a run going."""
+    return {**record, "state": "running", "verdict": None, "merged": False, "step": "executor",
+            "started_at": time.time(), "finished_at": None}
+
+
 def row(name, word=""):
     """A test of a screen: that seat has a row, reading `word`."""
     return lambda screen: re.search(rf"^[› ] +\d+ +{re.escape(name)} .*{word}", screen, re.M)
+
+
+def listings(directory, seconds):
+    """How often `directory` itself is listed, over that many seconds from its next listing."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    queue = libc.inotify_init1(os.O_CLOEXEC)
+    assert queue >= 0, os.strerror(ctypes.get_errno())
+    try:
+        watch = libc.inotify_add_watch(queue, os.fsencode(directory), IN_OPEN | IN_CLOSE_NOWRITE)
+        assert watch >= 0, os.strerror(ctypes.get_errno())
+        assert select.select([queue], [], [], BOUND)[0], "nothing ever listed it"
+        time.sleep(seconds)
+        events = os.read(queue, 1 << 20)
+    finally:
+        os.close(queue)
+    count, at = 0, 0
+    while at < len(events):
+        _, mask, _, name = EVENT.unpack_from(events, at)     # a name: what it holds, not itself
+        count += bool(mask & IN_OPEN and not name)
+        at += EVENT.size + name
+    return count
 
 
 @unittest.skipUnless(REAL_TMUX and Path("/proc/self/io").exists(), "no tmux, or no /proc io")
@@ -146,15 +172,40 @@ class OpenScreen(unittest.TestCase):
         self.menu.wait(row(SEATS[-1], "● working"), bound=BOUND)
 
 
-class IdleScreenReadsOnlyWhatChanged(OpenScreen):
-    def test_3_runs_waiting_to_land_and_endings_owed_read_less_than_they_hold(self):
-        self.line_up()
-        budget = self.held()
-        self.quiet(budget)
-        start = self.read()
-        time.sleep(MINUTE)
-        self.assertLess(self.read() - start, budget)
+class RestScreen(OpenScreen):
+    """A screen over three seats and 6,000 runs at rest."""
 
+    @classmethod
+    def setUpClass(cls):
+        cls.open()
+        cls.fill()
 
-if __name__ == "__main__":
-    unittest.main()
+    @classmethod
+    def open(cls):
+        cls.home = home = Home()
+        cls.addClassCleanup(home.close)
+        akconfig.write(home, ["opus"])
+        repo, now = home.path / "code" / "acme", int(time.time())
+        for n, name in enumerate(SEATS[:3]):      # the first gone from tmux
+            Seat(home, name, cwd=repo, alive=n != 0, record={"created": now - 7200 + n})
+        cls.menu = Terminal(home, "--client", size=(100, 60))
+        cls.menu.wait(row(SEATS[2]), bound=BOUND)
+        cls.pid = cls.screen_pid()
+
+    @classmethod
+    def fill(cls):
+        home, now = cls.home, int(time.time())
+        repo = home.path / "code" / "acme"
+        cls.runs, cls.files = {}, []
+        for n in range(REST_RUNS):                # as a home keeps them
+            seat = SEATS[n // OWN] if n < 3 * OWN else f"past-{n % 100:02}"
+            record = ended(n, seat, now)
+            task = home.write(f".agentkit/runs/{record['run_id']}/task.md", "Fix it.\n", ago=WEEK)
+            kept = home.write(task.with_name("run.json"),
+                              {**record, "task": str(task), "repo": str(repo)}, ago=WEEK)
+            cls.runs[seat] = kept
+            cls.files.append((kept, task, repo))
+        cls.quiet(cls.held())
+
+    def not_working(self, screen):
+        return row(SEATS[2])(screen) and not row(SEATS[2], "● working")(screen)

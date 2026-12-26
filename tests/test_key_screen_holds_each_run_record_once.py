@@ -4,7 +4,7 @@ The screen's run list kept a parsed copy of every run's record of its own, and a
 run waiting in a landing line, or a merge whose ending it was still owed, read every run through
 the parses every reader shares, which kept a second: 132 MB more on a host with 74 MB of runs.
 What the screen holds is its own resident memory (`VmRSS`, /proc/<pid>/status).  Black-box, on
-tests/test_key_idle_screen_reads_only_what_changed.py's open screen.
+tests/fixtures/openscreen.py's open screen.
 """
 
 from pathlib import Path
@@ -13,7 +13,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_key_idle_screen_reads_only_what_changed import OpenScreen
+from fixtures.openscreen import OpenScreen
 
 
 class ScreenHoldsEachRunRecordOnce(OpenScreen):

@@ -4,7 +4,7 @@ import json
 import time
 import unittest
 
-from test_key_idle_screen_reads_only_what_changed import RUNS, OpenScreen, ended, row
+from fixtures.openscreen import RUNS, OpenScreen, ended, row
 
 
 class IdleScreenReadsOnlyWhatChanged(OpenScreen):

@@ -167,7 +167,7 @@ LOOK_EVERY = 0.25        # ... the wait between two looks after the first: a wor
                          # quicker host as all the screen's work is.  A wait of a hundred times what
                          # the last look cost spent a hundredth of a thread on any host, a third of
                          # what a screen over sixty gone seats may spend on a quiet one
-                         # (tests/test_key_gone_seats_cost_an_open_screen_little.py)
+                         # (tests/test_key_an_open_screen_at_rest_costs_little.py)
 FIRST_LOOK = 0.05        # ... and before the first: the first frame has the interpreter that long
 HUB_WAIT = 0.05          # the longest a key waits on the warm server before it goes cold
 # A menu starts over once a read it asked for is owed STUCK times the slowest a read lately took
