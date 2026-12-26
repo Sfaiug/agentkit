@@ -111,6 +111,13 @@ class ReleaseKit(unittest.TestCase):
         if switched:
             release.switch(self.root, sha)
 
+    def test_a_suite_that_follows_also_stamps_only_its_own_tree(self):
+        tree = self.git(self.work, "rev-parse", "HEAD^{tree}")
+        for value in (tree, "0" * 40, f"{tree}\nSuite-Passed-Tree: {tree}"):
+            sha = self.git(self.work, "commit-tree", tree, "-m",
+                           f"Change\n\nSuite-Follows-Tree: {value}")
+            self.assertEqual(release.stamped(self.work, sha), value == tree)
+
     def test_adopt_then_release_the_newest_stamped_commit_only(self):
         self.assertEqual(self.tick("--adopt")[0], 0)
         self.assertEqual(self.live(), self.first)

@@ -18,7 +18,7 @@ from fixtures.akseat import Seat
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 
-RULES = "---\ntests: test -f contrib.txt\nusers: none\n---\n# widgets\n"
+RULES = "---\ntests: test -f contrib.txt\nusers: real\n---\n# widgets\n"
 DESCRIPTION = "Adds contrib.txt, which the widgets docs link to."
 
 
