@@ -8451,10 +8451,10 @@ def safety_held(cfg, session, harness, state, dry_run, log):
 
 
 def safety_continued(cfg, session, harness, dry_run, log):
-    """Whether that seat, stopped by its provider's safety check, goes on through its own server
-    (`Harness.continue_main`), so nothing is typed into it: what that server did not take is
-    tried there again.  False where its launch takes only keys, None where no check stopped it or
-    it is to stay so.  The owner, 21 Dec 2026: "I want an automatic system inside of AK, which always
+    """Whether that seat, stopped by its provider's safety check, goes on from here: through its own
+    server (`Harness.continue_main`), so nothing is typed into it, or by keys, its screen left
+    `STALL_WAIT` first, where its launch takes only those.  What did not go in is tried again, as
+    often either way.  The owner, 21 Dec 2026: "I want an automatic system inside of AK, which always
     when when this happens, the sessions get continued"; and of how long: "every hour or so just
     send again".  A question the seat asked them never stopped that turn, so it holds back no try.
 
@@ -8464,10 +8464,10 @@ def safety_continued(cfg, session, harness, dry_run, log):
     """
     try:
         if session.get("legacy") or session.get("exited") or not config.continue_safety_pause(cfg):
-            return None
+            return False
     except config.Error as exc:     # a mistyped switch stops no other recovery
         log(f"WARN {exc}")
-        return None
+        return False
     plugin = orch.harness_plugin(harness)
 
     def refusal(name, queues=True):
@@ -8478,18 +8478,29 @@ def safety_continued(cfg, session, harness, dry_run, log):
         return None
 
     name, now = session["name"], time.time()
-    found = refusal(name)
+    served = refusal(name)
+    found = served or refusal(name, queues=False)       # an older launch takes only keys
     if not found:
-        return False if refusal(name, queues=False) else None      # an older launch
-    since = now
+        return False
+    since, due = now, 0 if served else (found[1] or 0) + STALL_WAIT
     if pause := seat_read(name).get("safety_pause"):
-        due = pause["tried"] + min(GIVE_UP, max(NUDGE_EVERY, (pause["tried"] - pause["since"]) / 10))
-        if found[1] is None or found[1] <= due:
-            if now < due:
-                return True
-            since = pause["since"]
+        again = pause["tried"] + min(GIVE_UP, max(NUDGE_EVERY, (pause["tried"] - pause["since"]) / 10))
+        if found[1] is None or found[1] <= again:
+            since, due = pause["since"], max(due, again)
+    if now < due:
+        return True
+    if not served and not dry_run:
+        key = keystroke(harness, pane_tail(pane_text(session)))
+        line = lambda held: safety_line(held) if key == CONTINUE_LINE else key
+        said = line(name)
+        with look.aside():  # asked again as it goes in: its owner may have stopped it since, or been asked
+            if type_into(session, said, log, lambda held: line(held) != said
+                         or not refused_goes_on(plugin, held), asked=True):
+                seat_write(name, safety_pause={"since": since, "tried": now})
+                log(f"{name}: a safety check stopped it; typed {said!r}")
+        return True
     if dry_run:
-        log(f"would continue {name} through its own server: a safety check stopped it")
+        log(f"would continue {name}: a safety check stopped it")
         return True
     with notify.session_lock(name) as held:
         sent = plugin.continue_main(held, found[0], safety_line(held), str(uuid.uuid4()),
@@ -8722,7 +8733,7 @@ def health(cfg, state, dry_run, log, names=None):
             if session.get("legacy") or session.get("exited"):
                 continue        # auth is read-only on these seats; no catch-all or capacity recovery
             notice = notify.last(name)
-            if owner_question(notice) and continued is None:
+            if owner_question(notice) and not continued:
                 stop_nudge(session, harness, pane, notice, records, dry_run, log)   # its words
                 continue        # an unanswered owner decision is never a reason to type a resume
             if entry.get("told"):
@@ -8800,8 +8811,6 @@ def health(cfg, state, dry_run, log, names=None):
                     f"for {STALL_WAIT // 60} minutes")
                 continue
             keys = keystroke(harness, tail)
-            if continued is False and keys == CONTINUE_LINE:
-                keys = safety_line(name)
             ends = entry.get("resets_at")
             throttled = (now - entry.get("nudged_at", 0) < NUDGE_EVERY or
                          bool(entry.get("reset_nudged_at")))
@@ -8825,7 +8834,7 @@ def health(cfg, state, dry_run, log, names=None):
                         or stalls.get(name, {}).get("told")):
                     continue
                 notice = notify.last(name)
-                if owner_question(notice) and continued is None:
+                if owner_question(notice) and not continued:
                     continue    # a question may have arrived during slow meter I/O
                 current = pane_text(session)
                 if content_lines(harness, current) != content_lines(harness, pane):
@@ -8854,11 +8863,7 @@ def health(cfg, state, dry_run, log, names=None):
                 if dry_run:
                     note = f" once the {provider} window has passed" if quota else ""
                     log(f"would resume {name}, stalled on {mark}, with {keys!r}{note}")
-                # asked again as it goes in: its owner may have stopped it since, or been asked
-                elif type_into(session, keys, log, lambda held: continued is False and not (
-                        refused_goes_on(orch.harness_plugin(harness), held)
-                        and keys in (keystroke(harness, tail), safety_line(held))),
-                        asked=continued is False):
+                elif type_into(session, keys, log):
                     entry["nudged_at"] = time.time()
                     if after_reset:
                         entry.update(since=now, reset_nudged_at=ends)

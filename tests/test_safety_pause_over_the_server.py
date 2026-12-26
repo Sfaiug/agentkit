@@ -42,10 +42,10 @@ class Health(seats.SeatErrorRecord):
             out.writelines(json.dumps(entry) + "\n" for entry in self.refused())
 
     def look(self, after=0, cfg={"continue_safety_pause": True}, dry=False):
-        """How many tries one look makes, `after` seconds on."""
-        self.now, before = self.now + after, len(self.tries)
+        """How many tries one look makes, either way, `after` seconds on."""
+        self.now, before = self.now + after, len(self.tries + self.typed)
         watch.health(cfg, self.state, dry, self.lines.append)
-        return len(self.tries) - before
+        return len(self.tries + self.typed) - before
 
     def test_it_goes_on_through_its_server_and_nothing_is_typed(self):
         self.seat_refused()
@@ -86,17 +86,23 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual([self.look(239), self.look(1)], [0, 1])
         self.assertEqual(self.typed, [])
 
-    def test_a_pause_that_stands_all_night_costs_a_try_an_hour(self):
+    def test_a_pause_that_stands_all_night_costs_a_try_an_hour(self, first=0):
         self.seat_refused()
+        if first:
+            config.update_session(self.name, codex_queues=None)     # an older launch
         minutes = []
         for minute in range(0, 24 * 60, 3):
             if self.look(180 if minute else 0):
                 minutes.append(minute)
                 self.refuse_again()     # at once in each turn: still the same pause
-        self.assertEqual((minutes[:7], minutes[-1] - minutes[-2]), ([0, 3, 6, 9, 12, 15, 18], 60))
+        self.assertEqual((minutes[:7], minutes[-1] - minutes[-2]), ([*range(first, first + 21, 3)], 60))
         self.now += 2 * watch.GIVE_UP   # it worked past that wait: a new pause
         self.refuse_again()
-        self.assertEqual([self.look(), self.look(180)], [1, 1])
+        self.assertEqual([self.look(first * 60), self.look(180)], [1, 1])
+
+    def test_an_older_launch_is_typed_into_all_night_too(self):
+        self.test_a_pause_that_stands_all_night_costs_a_try_an_hour(first=3)
+        self.assertEqual((self.tries, {*self.typed}), ([], {watch.SAFETY_LINE}))
 
     def test_a_blank_or_asking_screen_holds_up_no_try(self):
         for pane in ("", "Would you like to run the following command?\n› 1. Yes, proceed (y)"):
@@ -111,7 +117,7 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual(self.typed, [])
         self.seat_refused()
         config.update_session(self.name, codex_queues=None)     # an older launch
-        self.assertEqual([self.look(), self.look(watch.STALL_WAIT)], [0, 0])
+        self.assertEqual([self.look(), self.look(watch.STALL_WAIT)], [0, 1])
         self.assertEqual(self.typed, [watch.SAFETY_LINE])
 
     def test_an_open_question_holds_back_no_try_and_is_not_answered(self, type_into=watch.type_into):
@@ -126,7 +132,7 @@ class Health(seats.SeatErrorRecord):
             watch.notify.record(self.name, "needs", "Which port?")
             self.assertEqual((self.look(watch.STALL_WAIT), self.tries[1:]), (tries, self.tries[:1]))
             config.update_session(self.name, codex_queues=None)     # an older launch
-            self.assertEqual((self.look(), self.typed), (0, typed))
+            self.assertEqual((self.look(watch.STALL_WAIT), self.typed), (tries, typed))
             self.assertEqual(watch.notify.last(self.name)["text"], "Which port?")
             self.tries.clear()
 
