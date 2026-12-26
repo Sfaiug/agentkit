@@ -240,9 +240,9 @@ def settled_gate(lp):
         return None
     ok = (passed == len(cmds)) if cmds else passed == total
     refused = "\n\n".join(filter(None, (files_scope(lp), rules_check(lp))))
-    noted = any(map(prompts.LOOP_NOTE.match, text.splitlines()))
-    if refused not in text or ok and noted and not refused:
-        return None     # the answer moved since (`at_ceiling`): the review reads a log that says why
+    noted = filter(prompts.LOOP_NOTE.match, text.splitlines())
+    if refused not in text or any(note not in refused for note in noted):
+        return None     # the answer moved since (`at_ceiling`): the review reads only what holds now
     return ok and not refused, text
 
 

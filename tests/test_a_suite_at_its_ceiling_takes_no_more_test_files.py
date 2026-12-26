@@ -144,12 +144,13 @@ class ASuiteAtItsCeiling(unittest.TestCase):
         self.assertEqual(self.rules(base), "")
 
     def test_an_automatic_revert_restores_a_folded_file_and_adds_no_other(self):
-        for release in ({RECEIPT: None}, {RECEIPT: None, "tests/test_till.py": CASES}):
+        for release, grows in (({RECEIPT: None}, True), ({RECEIPT: None, "tests/test_till.py": CASES}, False)):
             with self.subTest(release):
                 self.times[CART] = 4800
                 self.git("checkout", "-q", "-B", "fix-api", self.base)
                 broken = self.commit(release)
                 self.git("revert", "--no-edit", broken)
+                self.assertEqual(bool(self.rules(broken, repair={"target": "main"})), grows)    # no revert
                 repair = {"target": "main", "revert": broken}
                 self.assertEqual(self.rules(broken, repair=repair), "")
                 channel, rows = self.turn(broken, repair=repair)
@@ -165,13 +166,17 @@ class ASuiteAtItsCeiling(unittest.TestCase):
         note = self.check(self.base, {NEW: CASES})
         lp = SimpleNamespace(wt=self.repo, base_sha=self.base, scratch=False, state={"step": "reviewer"},
                              run_dir=self.root, round_dir=self.root, every=["true"])
-        passed = f"Commit: {self.git('rev-parse', 'HEAD')}\nTree: {self.base}\n\n$ true\n[exit 0]\n"
-        refused = f"{passed}\n\n{note}"
-        for seconds, log, settled in ((4800, passed, None), (4800, refused, (False, refused)),
-                                      (4700, refused, None), (4700, passed, (True, passed))):
-            self.times[CART] = seconds
+        passed = f"Commit: {self.git('rev-parse', 'HEAD')}\nTree: {self.base}\n\n$ true\n[exit 0]"
+        failed, outside = passed.replace("exit 0", "exit 1"), f"{passed}\n\noutside files: {NEW}"
+        for seconds, files, log, ok in ((4800, [], passed, None), (4800, [], f"{passed}\n\n{note}", False),
+                                        (4800, [CART], f"{outside}\n\n{note}", False),
+                                        (4700, [], passed, True), (4700, [], f"{passed}\n\n{note}", None),
+                                        (4700, [], failed, False), (4700, [], f"{failed}\n\n{note}", None),
+                                        (4700, [CART], outside, False),
+                                        (4700, [CART], f"{outside}\n\n{note}", None)):
+            self.times[CART], lp.files = seconds, files
             (self.root / "donewhen.log").write_text(log)
-            self.assertEqual(roundloop.settled_gate(lp), settled, (seconds, log))
+            self.assertEqual(roundloop.settled_gate(lp), None if ok is None else (ok, log), (seconds, log))
 
     def test_a_change_from_outside_ak_is_refused_nothing(self):
         self.check(self.base, {NEW: CASES})
