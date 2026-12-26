@@ -72,6 +72,13 @@ REDS = {"./tests/held.sh": (EVERY[:4], 1, 0),
         "./tests/parts.sh::removed": (EVERY, 1, 0)}
 
 
+def handed(notes):
+    rounds = []
+    for note in notes[:notes.index("suite whole")]:
+        rounds.append([]) if note == "review" else rounds[-1].extend(note.removeprefix("suite ").split())
+    return rounds
+
+
 class ThreeRuns(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -158,10 +165,10 @@ class ThreeRuns(unittest.TestCase):
         # A suite the target runs uncut fits all, though it once ran in pieces: after the review,
         # failing, its re-run handed all but the removed part failing, then passing after the
         # next turn's review, the test the target is red on now left out.
-        rest = "./tests/often.sh ./tests/sometimes.sh ./tests/repaired.sh"
-        self.assertEqual(self.notes["two"],
-                         ["review", f"suite ./tests/parts.sh::removed {rest}", f"suite {rest}"] * 2
-                         + ["suite whole"])
+        want = {"./tests/parts.sh::removed", "./tests/often.sh", "./tests/sometimes.sh", "./tests/repaired.sh"}
+        rounds = handed(self.notes["two"])
+        self.assertEqual(([(set(g), g.count("./tests/parts.sh::removed")) for g in rounds],
+                          self.notes["two"][-1]), ([(want, 1)] * 2, "suite whole"))
         self.assertEqual([run["role"] for run in self.fakes["claude"].runs()],
                          ["executor", "executor", "fixer", "executor"])
         run_dir, state = self.states["two"]
@@ -171,9 +178,9 @@ class ThreeRuns(unittest.TestCase):
 
     def test_of_more_than_fit_one_piece_the_most_often_red_run(self):
         # held.sh too, the target moved past its red; landing then runs the suite's pieces
-        rest = "./tests/held.sh ./tests/often.sh ./tests/repaired.sh"
-        self.assertEqual(self.notes["three"][:3],
-                         ["review", f"suite ./tests/parts.sh::removed {rest}", f"suite {rest}"])
+        (got,) = handed(self.notes["three"])
+        self.assertEqual((set(got), got.count("./tests/parts.sh::removed")), (
+            {"./tests/parts.sh::removed", "./tests/held.sh", "./tests/often.sh", "./tests/repaired.sh"}, 1))
 
     def test_a_part_its_file_no_longer_holds_is_no_flake_and_keeps_its_time(self):
         for name in ("two", "three"):

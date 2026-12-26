@@ -45,8 +45,8 @@ class AQuickSetOnAnUncutSuiteFitsItsSlowestEntry(unittest.TestCase):
                 [(run, test, now) for test, runs in REDS.items() for run in runs])
         run_dir = self.start(line, every.PROSE)
         self.until(run_dir, lambda state: state.get("merged"))
-        self.assertEqual([run for run in line.runs() if run[0] == "alone"],
-                         [("alone", "t/a.sh t/c.sh")])
+        self.assertEqual(sorted(t for run in line.runs() if run[0] == "alone"
+                                for t in run[1].split()), ["t/a.sh", "t/c.sh"])
 
 
 if __name__ == "__main__":

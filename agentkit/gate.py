@@ -4084,6 +4084,31 @@ def _has_git_checkout(cwd):
     return False
 
 
+def _before_artifacts(cwd, artifacts):
+    # Only a complete checkout diff may mark paths as gate artifacts; None or a plain directory skips both reads.
+    return set(gitcall.dirty_paths(cwd, check=True)) if artifacts is not None and _has_git_checkout(cwd) else None
+
+
+def _update_artifacts(cwd, artifacts, before):
+    if before is None:
+        return
+    after = set(gitcall.dirty_paths(cwd, check=True))
+    # A nested repository over a draft the before read named is the executor's, however
+    # new its listing or old its label; a path an earlier gate generated is no draft.
+    drafts = before - artifacts
+    artifacts.difference_update([p for p in artifacts if gitcall.nested_holds(p, drafts)])
+    artifacts.update(p for p in after - before if not gitcall.nested_holds(p, drafts))
+
+
+@contextmanager
+def checkout_artifacts(cwd, artifacts):
+    """Record what a gate newly dirties in `cwd` once around concurrent `run_done_when` calls
+    (each passing `artifacts=None`), skipping both reads outside a Git checkout or on abort."""
+    before = _before_artifacts(cwd, artifacts)
+    yield
+    _update_artifacts(cwd, artifacts, before)
+
+
 def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=None,
                   run_dir=None, heavy=False, marks=None, shard=None, pieces=None, only=None,
                   confirmed=None, flaky=None, checked=None, exits=None, timings=None,
@@ -4180,8 +4205,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
         clean_timings.clear()
     limit = 3600 * run_record.CEILING_HOURS if limit is None else limit
     silence = 60 * run_record.SILENCE_MINUTES if silence is None else silence
-    # Only a complete checkout diff may mark paths as gate artifacts; a plain directory skips both reads.
-    before = set(gitcall.dirty_paths(cwd, check=True)) if _has_git_checkout(cwd) else None
+    before = _before_artifacts(cwd, artifacts)
     chunks, ok, held_none = [], True, False  # whether a chosen go's tree held none of its tests
     spent, killed, kept = None, False, ""   # the command the limit ran out on, whether it had
                                             # begun, and the output it had produced by then
@@ -4431,13 +4455,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     # The gate is over and its children are not the round's: a command that exited 0 may
     # still have left processes behind, and they die with the gate, however detached.
     worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=log)
-    if before is not None:
-        after = set(gitcall.dirty_paths(cwd, check=True))
-        # A nested repository over a draft the before read named is the executor's, however
-        # new its listing or old its label; a path an earlier gate generated is no draft.
-        drafts = before - artifacts
-        artifacts.difference_update([p for p in artifacts if gitcall.nested_holds(p, drafts)])
-        artifacts.update(p for p in after - before if not gitcall.nested_holds(p, drafts))
+    _update_artifacts(cwd, artifacts, before)
     if clean_timings is not None and clean and ok and not held_none:
         clean_timings.update(clean)
     return (None if held_none and ok else ok), text
