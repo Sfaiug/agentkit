@@ -147,28 +147,6 @@ class Join(unittest.TestCase):
         self.assertIn(lp.state["waiting_on"]["line"], lp.state["merge_note"])
         self.assertNotEqual(gitcall.git_out(lp.wt, "cat-file", "-e", tip)[0], 0)
 
-    def next_pass(self, lp):
-        """Whether the pass after `lp` parked and users went has it (join anew, checked)."""
-        self.parked(lp)
-        (self.owner / "AGENTS.md").write_text("---\nusers: none\ntests: true\n---\n" + str(lp.state))
-        self.advance()
-        with patch.object(watch, "launch_resume") as woken, \
-                patch.object(land, "_check_members", return_value={}) as checked:
-            land.check_line(config.RUNS / lp.state["waiting_on"]["line"])
-        lp.state = record.read_state(lp.run_dir)
-        return woken.called, checked.called
-
-    def test_a_waiting_one_goes_at_once_as_soon_as_its_project_does(self):
-        lp = self.passed(users="real")
-        self.assertEqual(self.next_pass(lp), (True, False))
-        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
-        self.assertEqual(lp.state["final_check"], {"where": "behind"})
-
-    def test_a_waiting_one_with_its_own_check_is_asked_once(self):
-        lp = self.passed(users="real", once="test -f work.txt")
-        self.assertEqual(self.next_pass(lp), (True, False))
-        self.assertEqual(self.next_pass(lp), (False, True))
-
     def test_own_once_still_needs_the_line(self):
         self.parked(self.passed(once="test -f work.txt"))
 
@@ -235,6 +213,51 @@ class Join(unittest.TestCase):
         self.assertTrue(roundloop.current_review(lp))
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
         self.assertNotIn("waiting_on", lp.state)
+
+
+class Waiting(unittest.TestCase):
+    """A change that waits in the line goes the way its project has now."""
+    setUp, review_call = Join.setUp, Join.review_call
+    passed, advance, parked = Join.passed, Join.advance, Join.parked
+
+    def next_pass(self, lp, suite="true"):
+        """Whether the pass after `lp` parked and users went has it (join anew, checked)."""
+        self.parked(lp)
+        (self.owner / "AGENTS.md").write_text(
+            f"---\nusers: none\ntests: {suite}\n---\n{lp.state}")
+        self.advance()
+        with patch.object(watch, "launch_resume") as woken, \
+                patch.object(land, "_check_members", return_value={}) as checked:
+            land.check_line(config.RUNS / lp.state["waiting_on"]["line"])
+        lp.state = record.read_state(lp.run_dir)
+        return woken.called, checked.called
+
+    def goes_at_once(self, lp, suite="true"):
+        self.assertEqual(self.next_pass(lp, suite), (True, False))
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+
+    def test_one_goes_at_once_as_soon_as_its_project_does(self):
+        lp = self.passed(users="real")
+        # Neither a tag of the branch's name nor a clone that skips the branch hides the change.
+        run.git(lp.wt, "tag", "origin/main", "refs/remotes/origin/main")
+        run.git(lp.wt, "config", "remote.origin.fetch", "+refs/heads/ak/*:refs/remotes/origin/ak/*")
+        real = land._fetch_target
+
+        def elsewhere(state, **kw):     # the pass reads the first member's clone, not this one
+            return real({**state, "repo": str(self.owner)}, **kw)
+
+        with patch.object(land, "_fetch_target", elsewhere):
+            self.goes_at_once(lp)
+
+    def test_one_whose_task_names_the_suite_before_goes_at_once_too(self):
+        self.goes_at_once(self.passed(users="real"), suite="echo new")
+
+    def test_one_with_its_own_check_is_asked_once_until_that_is_the_suite(self):
+        lp = self.passed(users="real", once="test -f work.txt")
+        self.assertEqual(self.next_pass(lp), (True, False))
+        self.assertEqual(self.next_pass(lp), (False, True))
+        self.goes_at_once(lp, suite="test -f work.txt")
 
 
 if __name__ == "__main__":

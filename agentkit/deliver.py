@@ -1358,7 +1358,8 @@ def _join(lp, upstream, tip):
         if all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip)):
             wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
         else:
-            wait["own"] = True      # not asked again (`land._join_anew`)
+            # not asked again while that is the suite (`land._join_anew`)
+            wait["own"] = gitcall.declared_at(lp.wt, tip, "tests")
     lp.state["waiting_on"] = wait
     if not wait.get("behind"):
         lp.state.update(state="waiting", error="waiting for the lander", finished_at=None)
@@ -1612,7 +1613,11 @@ def land_from_line(lp, upstream, deliver):
         return rejoin_line(lp, upstream, "waiting for the lander")
     failure = wait["fix"]
     if failure.get("anew"):
-        raise _Reintegrate(failure["line"])
+        # The branch as origin has it: this clone's own ref can be stale, or a tag take its name.
+        tip = _fetch_target_tip(lp, upstream, saved_turn_path(wait["line"]))
+        if tip is None:
+            return False
+        raise _Reintegrate(failure["line"], tip)
     if lp.state.get("review_pr"):
         # a head the seat pushed past its review is new work, reviewed as a round: no landing red
         return fail_pr_landing(lp, failure, landing=not failure.get("moved"))

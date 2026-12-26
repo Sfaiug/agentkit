@@ -1067,14 +1067,17 @@ def check_line(turn, log=lambda _: None):
 def _join_anew(members):
     """Once their project merges changes ahead of its suite, have `members` waiting for it join
     anew: each one's run then decides on its own checkout, as for a new change (`deliver._join`,
-    which leaves `own` on one held by checks of its own)."""
+    which leaves on one held by checks of its own the suite they were told from, `own`)."""
     from . import deliver
     waiting = [(directory, state) for directory, state in members
                if state.get("state") == "waiting" and unchecked(state["waiting_on"])
-               and "own" not in state["waiting_on"] and not record.process_active(state)]
+               and not record.process_active(state)]
     target = _fetch_target(waiting[0][1], merged=True) if waiting else None
     if target and deliver._suite_follows(target[0], target[2]):
+        suite = gitcall.declared_at(target[0], target[2], "tests")
         for directory, state in waiting:
+            if state["waiting_on"].get("own", False) == suite:
+                continue
             with record.recovery_lock(directory):
                 if record.read_state(directory) == state and not record.process_active(state):
                     with record.record(directory) as current:
@@ -1457,7 +1460,7 @@ def once_commands(directory, state, scratch, tip):
     # suite of the tip it repairs (`_probe_tip`, `_flaked`): started as the target's line
     # changed, or rebased onto the change since, its base declares the new line already.
     earlier = [(gitcall.declared_at(scratch, state[commit], "tests"), True)
-               for commit in ("base_sha", "repair_tip") if state.get(commit)]
+               for commit in ("started_sha", "base_sha", "repair_tip") if state.get(commit)]
     cmds = [cmd for cmd in cmds if task.split_once(cmd) not in earlier]
     return task.group_commands(gitcall.with_suite(cmds, scratch, ref=tip))[1]
 

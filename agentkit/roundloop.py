@@ -950,6 +950,8 @@ def rebase_for_review(lp):
 def set_base(lp, tip):
     """Keep the integrated tip for the diff and suite, even if another fetch moves the ref."""
     tip = gitcall.git(lp.wt, "rev-parse", f"{tip}^{{commit}}")
+    # The task spells the suite as the base it started from does (`land.once_commands`).
+    lp.state.setdefault("started_sha", lp.state.get("base_sha"))
     lp.state.update(base_sha=tip, target_sha=tip)
     lp.write()
     pin_checkout(lp)
