@@ -5582,7 +5582,9 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
             here = choice if here[0] == "effort" else here
             rows.insert(rows.index(("model", opened[0])) + 1, choice)    # one row to ↑/↓
         elif opened:       # its model unmarked since, here or by another screen
-            here, opened = ("model", opened[0]) if here[0] == "effort" else here, None
+            if here[0] == "effort":     # onto the mark emptied: `▒` still shows an effort beside it
+                here, column = ("model", opened[0]), opened[1] % 3
+            opened = None
         # the highlight is the row itself; Apply's panel knows its own (lay)
         here = here if here in rows or sheet and here[0] not in GRID else models[0]
         columns = shows[here[1]] if here[0] == "model" else ()

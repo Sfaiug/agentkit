@@ -53,6 +53,18 @@ class LastEffort(Sessions):
         self.closed("■")
         self.assertEqual(self.builders(), ["opus"])
 
+    def test_one_builds_continue_with_too_is_left_on_its_mark(self):
+        self.start('[defaults.continue_with]\nworkers = ["opus"]')
+        models = akconfig.read(self.home)["models"]
+        self.term.keys("Down", "Right", "Right", "Enter")
+        self.term.wait("[■]high")
+        self.term.keys("Space")
+        self.closed("▒")
+        self.assertEqual(self.builders(), [])
+        self.term.keys("Space")
+        self.closed("■")
+        self.assertEqual((self.builders(), akconfig.read(self.home)["models"]), (["opus"], models))
+
     def test_by_a_click_at_40_columns(self):
         self.start(size=(40, 50))
         self.click("Opus 5.5", "high")

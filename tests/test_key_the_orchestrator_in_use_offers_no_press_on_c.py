@@ -133,7 +133,7 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
         self.calm(term, lambda s: orch_col in lit_rows(s).get(astra_row, []))
         term.type(point(orch_col, fable_row))
         if says:
-            self.calm(term, lambda s: orch_col in lit_rows(s).get(fable_row, [])
+            self.calm(term, lambda s: lit_rows(s) == lit_rows(first)      # and nothing else
                       and last_line(s) == no_press)
         else:
             hovered = self.calm(term, lambda s: not starts(s, "›") and not lit_rows(s))
@@ -143,6 +143,7 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
         term.type(click(orch_col, fable_row))
         if says:
             clicked = self.calm(term, lambda s: any(says in plain(line) for line in s)
+                                and lit_rows(s) == lit_rows(first)
                                 and plain(s[fable_row - 1])[orch_col - 1] == on)    # shaken, back
             self.assertEqual(last_line(clicked), no_press)
             term.keys("Down")       # off it, as a click that lights nothing leaves the keys
