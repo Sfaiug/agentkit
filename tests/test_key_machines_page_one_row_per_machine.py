@@ -146,6 +146,15 @@ class MachinesPageShowsTwoMarks(unittest.TestCase):
         self.assertEqual(list_styles["○"], off_style)
         self.leave(4)
 
+        # Without UTF-8, `c` has its title, and ↓ goes from the model it opens on to Machines.
+        self.term = Terminal(self.home, size=(120, 40), env=ASCII)
+        self.term.wait("esc leave")
+        self.term.keys("c")
+        self.term.wait(lambda s: "agentkit - config " in s and "> Fable 5.1" in s)
+        self.term.keys(*["Down"] * 20)
+        self.term.wait(lambda s: re.search(r"^(> Machines|  Machines.*\n(.*\n)*> )", s, re.M))
+        self.leave(2)
+
         # Without UTF-8, the glyphs match the machine page's `*` and `.`.
         ascii_screen = self.open_page(env=ASCII)
         self.assertIn("* runs  * tests  home · 18 cores · 47 GB · 31% busy · 12 of 47 GB used",
@@ -156,14 +165,7 @@ class MachinesPageShowsTwoMarks(unittest.TestCase):
                       self.row_of(ascii_screen, "acme-mac"))
         self.assertIn(". runs  . tests  new · never answered",
                       self.row_of(ascii_screen, "acme-idle"))
-        # Nor does `c` need UTF-8: its title, and ↓ from the model it opens on as far as Machines.
-        self.term.keys("Escape", "Escape")
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        self.term.wait(lambda s: "agentkit - config " in s and "> Fable 5.1" in s)
-        self.term.keys(*["Down"] * 20)
-        self.term.wait(lambda s: re.search(r"^(> Machines|  Machines.*\n(.*\n)*> )", s, re.M))
-        self.leave(2)
+        self.leave()
 
     def test_narrow_screen_with_long_name_keeps_both_marks_in_two_aligned_columns(self):
         host = "acme-mini-long-example"
