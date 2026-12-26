@@ -438,7 +438,7 @@ exec "$dir/muse-bin-$(cat "$dir/.muse-version")" "$@"
         self.assertIn('2 passed, 0 failed, 0 skipped', result.stdout)
 
     def test_renderer_checks_new_menu_and_has_no_pager(self):
-        block = between(SMOKE, '# --- 35:', '# --- result')
+        block = between(SMOKE, '# --- 35:', '\n# --- ')
         self.assertIn('35a menu renderer', block)
         self.assertNotIn('35b', block)
         self.assertNotIn('runshost', block)

@@ -4,8 +4,7 @@ Offline and deterministic: the captured panes under tests/fixtures/ and hook fac
 hand, with the real adapters/<harness>.toml deciding what each one means.  No harness, no
 network and no tmux is involved -- `ak orch`'s tmux calls are answered by the fixture itself.
 The shell half of the same behaviour -- a hook writing nothing for a worker, and every
-adapter's `hooks` verb being idempotent -- is `seat_state_check` in tests/smoke.sh, which runs
-this file for everything Python can hold.
+adapter's `hooks` verb being idempotent -- is `seat_state_check` in tests/smoke.sh.
 """
 
 from contextlib import ExitStack, redirect_stdout
