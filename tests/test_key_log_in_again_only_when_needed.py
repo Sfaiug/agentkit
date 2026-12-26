@@ -28,7 +28,7 @@ DAY = 86400
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
 UNLIT, LIT = "  ↑↓←→ move   esc back", "  ↑↓←→ move   ⏎ {}   esc back"
 PAGE = "agentkit · config · subscriptions"
-METER = re.compile(r"[━╸─]+  \d+% left")
+METER = re.compile(r"[━╸─]+  +\d+% left")
 
 
 def lines(screen):

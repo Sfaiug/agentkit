@@ -3,7 +3,7 @@ the moment it is pressed, and from a pipe it is a line.
 
     agentkit                                                              14:02
     ────────────────────────────────────────────────────────────────────────
-      Acme I    ━━────────  21% left   Zeta     ━━━━━━━───  69% left
+      Acme I  ━━━────────────   21% left  Zeta    ━━━━━━━━━━╸────   69% left
 
          atoll-speed-check   build   opus
          fable               review  astra
@@ -3781,8 +3781,8 @@ def meter_lit(shown, moved, suffix="", fresh=False):
     return start
 
 
-METER = 10        # cells of a subscription's meter on the ak screen
-COLUMN = 33       # ... and of its whole cell, its label, meter and share or `empty until` date
+METER = 10        # cells of a subscription's meter on `Subscriptions`
+COLUMN = 33       # ... and of its label, meter and share: the least a cell sharing a line has
 
 
 def usage_columns(width):
@@ -3792,9 +3792,12 @@ def usage_columns(width):
 
 def usage_cell(width, n):
     """(first, last), the columns from 1 of the `n`th cell, from 0, of a line of the grid
-    `usage_lines` draws `width` wide: all of it a meter's, its padding too."""
-    room = min(COLUMN, width - 2)
-    return 3 + n * (room + 2), 2 + n * (room + 2) + room
+    `usage_lines` draws `width` wide: all of it a meter's, its padding too.  The cells are
+    equally wide, the last ending at `width`, what does not divide evenly between them."""
+    columns = usage_columns(width)
+    each = width // columns         # a cell and the two blanks before it
+    first = 3 + n * (width - each) // max(1, columns - 1)
+    return first, first + each - 3
 
 
 def barred(left, said):
@@ -3810,46 +3813,57 @@ def usage_lines(cfg, width, lit=None, rows=None, ending=None, columns=None, cell
     One whose login ends soon (`login_notes`) or needs a price fills amber, and `lit`, from 1, the
     one the pointer or the highlight is on, is on the selection over its whole cell, as any cell
     is lit (terminal.selected), every colour in it kept.  The rest is said under the grid
-    (`usage_detail`).  What each cell says is whole: the labels give way to the longest, and a
-    width with no room for a label beside it has no grid (`[]`), the screen saying the readings
+    (`usage_detail`).  What each cell says is whole: the labels give way to it, and a width
+    with no room for a label beside it has no grid (`[]`), the screen saying the readings
     (`usage_summary`).  `ending`, `login_notes` of `rows` where the caller has read them already;
-    `columns`, as many to a line as `Subscriptions` draws, one; `cells`, `usage_cells`' answer
-    already in hand, or with gliding meters at their frame's reading (`gliding`)."""
+    `columns`, as many to a line as `Subscriptions` draws, one, its bar METER long and its share
+    right after it, where the grid's bars fill their cells (`usage_cell`) and its shares end
+    with them; `cells`, `usage_cells`' answer already in hand, or with gliding meters at their
+    frame's reading (`gliding`)."""
     rows = usage_rows(cfg) if rows is None else rows
     found = [(*cell[:3], terminal.plain(cell[3]))
              for cell in (usage_cells(cfg, rows=rows) if cells is None else cells)]
     if not found:
         return []
-    columns, room = columns or usage_columns(width), min(COLUMN, width - 2)
+    grid = columns is None
+    columns = columns or usage_columns(width)
+    room = usage_cell(width, 0)[1] - 2 if grid else min(COLUMN, width - 2)
 
-    # what a cell says beside its label: its meter at the least, four cells, then its share
-    said_room = max(terminal.cells(said) + (6 if barred(left, said) else 0)
-                    for _, _, left, said in found)
+    # what a cell says beside its label: its meter at the least, four cells, then its share.  On
+    # the grid no reading moves a column: where meters share a line `empty until Sat 22:59` always
+    # has its room, and what says more in place of a bar, as a balance does, cuts its own label
+    needs = [terminal.cells(said) + (6 if barred(left, said) else 0) for _, _, left, said in found]
+    said_room = max([21 if columns > 1 else 1] + [
+        need for need, (_, _, left, said) in zip(needs, found) if barred(left, said) or not grid])
     label_room = min(12, room - 2 - said_room,
                      max(terminal.cells(terminal.plain(label)) for _, label, _, _ in found))
-    if label_room < 1:
+    labels = [min(label_room, room - 2 - need) for need in needs]
+    if min(labels) < 1:
         return []
-    # a phone's one column is its width: the meter gives way first, down to four cells
-    meter = max(4, min(METER, room - label_room - 13))
+    # what the label, two blanks on each side and `100% left` leave, but four cells at the least
+    meter = max(4, min(room if grid else METER, room - label_room - 13))
+    share = room - label_room - meter - 4 if grid else 0        # it ends with its cell
     ending = login_notes(rows) if ending is None else ending
     lines = []
     for start in range(0, len(found), columns):
-        cells = []
+        line = ""
         for number, (_, label, left, said) in enumerate(found[start:start + columns], start + 1):
             ends, _, plan = ending[number - 1]
             warn = ends or (plan and number <= len(rows) and money.plan_before(
                 cfg, rows[number - 1][0], rows[number - 1][3], plan, rows[number - 1][2]))
-            shown = terminal.cut(terminal.plain(label), label_room)
-            text = shown + " " * (label_room - terminal.cells(shown) + 2)
+            shown = terminal.cut(terminal.plain(label), labels[number - 1])
+            text = shown + " " * (labels[number - 1] - terminal.cells(shown) + 2)
             if not barred(left, said):  # no meter: `empty until`, or why there is none, or credits
                 text += (terminal.styled(said, "amber") if warn
                          else terminal.styled(said, "dim") if left is None else said)
             else:
                 full, rest = terminal.share_parts(left / 100, meter)
                 text += ((terminal.styled(full, "amber") if warn else full)
-                         + terminal.styled(rest, "border") + "  " + said)
-            cells.append(text + " " * max(0, room - terminal.cells(text)))
-        line = ("  " + "  ".join(cells)).rstrip()
+                         + terminal.styled(rest, "border") + "  " + said.rjust(share))
+            first, _ = usage_cell(width, number - 1 - start)
+            line += " " * (first - 1 - terminal.cells(line)) + text
+        if grid and start + columns <= len(found):  # a full line ends at the edge, whatever it says
+            line += " " * (width - terminal.cells(line))
         if lit and start < lit <= start + columns:
             line = terminal.selected(line, *usage_cell(width, lit - 1 - start))
         lines.append(line)
