@@ -23,11 +23,11 @@ ROOTS = ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "XDG_CONFIG_HOME", "XDG
 HARNESS = '''
 import json, os, sys
 sys.path.insert(0, sys.argv[1])
-from agentkit import config, notify
+from agentkit import channels, config, notify
 notify.record(os.environ[config.SESSION_ENV], "needs", "Probe complete?")
 print(json.dumps({"home": str(config.HOME), "destination": notify.webhook(),
                   "sink_log": os.environ.get(notify.SINK_LOG_ENV, ""),
-                  "mention": notify._secret(notify.USER_ID_ENV, "discord_user_id") or "",
+                  "mention": channels._secret(channels.USER_ID_ENV, "discord_user_id") or "",
                   "state_roots": {key: os.environ.get(key) for key in sys.argv[2:]},
                   "session": config.current_session(),
                   "socket": os.environ.get("AGENTKIT_TMUX_SOCKET")}))

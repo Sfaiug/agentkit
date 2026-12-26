@@ -1,0 +1,242 @@
+"""Notification channels: each hides a service's address, login, message shape and answers.
+
+Today that is Discord's webhook, its mentioned user id, the POST receipt that names who it
+pinged, the GET that proves the hook is live, and what `c` shows of it. Telegram, a phone push
+and email can stand beside it here without changing `notify.py` or `menu.py`.
+"""
+
+import hashlib
+import json
+import math
+import os
+import sys
+import time
+import urllib.error
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from . import config
+
+UA = "agentkit/1 (+https://github.com)"
+WEBHOOK_ENV = "AGENTKIT_DISCORD_WEBHOOK"
+USER_ID_ENV = "AGENTKIT_DISCORD_USER_ID"
+ENV_NAMES = (WEBHOOK_ENV, USER_ID_ENV)
+
+
+def _secret(env_var, filename):
+    """$env_var, else the one-line secrets file, else None."""
+    value = os.environ.get(env_var)
+    if value:
+        return value.strip()
+    path = config.SECRETS / filename
+    try:
+        if not path.exists():
+            return None
+        return path.read_text().strip() or None
+    except (OSError, UnicodeError) as exc:
+        if filename == "discord_webhook":
+            raise config.Error("notify: cannot read the configured webhook") from None
+        print(f"notify: cannot read {path} ({exc})", file=sys.stderr)
+        return None
+
+
+def saved_secret(name):
+    """What ~/.agentkit/secrets/<name> holds, or "": the file install.sh and `Discord` write."""
+    try:
+        return (config.SECRETS / name).read_text().strip()
+    except OSError:
+        return ""
+
+
+def configured_webhook():
+    """The owner's configured Discord webhook URL, or None."""
+    return _secret(WEBHOOK_ENV, "discord_webhook")
+
+
+def _scrub(exc, url):
+    """The URL is the secret; scrub it in case the exception quotes it back."""
+    return str(exc).replace(url, "<webhook>")
+
+
+def card_payload(text, mention=True):
+    """What a page posts: `text`, then, if `mention`, the owner's mention, the only one it may
+    ping.  No embed: what was asked or done stays in the seat.  Once out it is never edited:
+    the owner has read it by the time it is answered (owner, 19 Oct 2026)."""
+    user_id = _secret(USER_ID_ENV, "discord_user_id") if mention else None
+    return {"username": "agentkit",
+            "content": text + (f" <@{user_id}>" if user_id else ""),
+            "allowed_mentions": {"users": [user_id]} if user_id else {"parse": []}}
+
+
+def webhook_url(url, message_id=None):
+    """Keep webhook query options (e.g. thread_id), replacing wait for POST receipts."""
+    parts = urlsplit(url)
+    query = [(k, v) for k, v in parse_qsl(parts.query) if k != "wait"]
+    path = parts.path.rstrip("/")
+    if message_id:
+        path += f"/messages/{message_id}"
+    else:
+        query.append(("wait", "true"))
+    return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), ""))
+
+
+def _check_url(url):
+    """Reject a missing host or malformed port before loading the HTTP client."""
+    parts = urlsplit(url)
+    if not parts.hostname:
+        raise ValueError("webhook has no host")
+    parts.port   # reject malformed port numbers before treating them as an outage
+
+
+def post(url, payload, message, receipt=None):
+    """POST; optionally collect a message id without putting the webhook secret in state."""
+    result = receipt if receipt is not None else {}
+    if not url or url.lower() == "off":
+        result["status"] = "disabled"
+        print(f"notify: no webhook configured; message: {message}", file=sys.stderr)
+        return 0
+    if not url.startswith(("https://", "http://")):
+        result.update(status="blocked", error="webhook is not an http(s) URL")
+        print("notify: the configured webhook is not an http(s) URL", file=sys.stderr)
+        return 1
+    try:
+        _check_url(url)
+        target = webhook_url(url) if receipt is not None else url
+    except ValueError as exc:
+        result.update(status="blocked", error=type(exc).__name__)
+        print(f"notify: webhook POST failed ({type(exc).__name__})", file=sys.stderr)
+        return 1
+    # Load the HTTP client only when a post goes out; short-lived commands pay none.
+    from http.client import HTTPException
+    import urllib.request
+    body, ctype = json.dumps(payload).encode(), "application/json"
+    try:
+        req = urllib.request.Request(target, data=body,
+                                     headers={"Content-Type": ctype, "User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            reply = resp.read()
+        result["status"] = "delivered"
+        if receipt is not None:
+            try:
+                data = json.loads(reply)
+            except ValueError:
+                data = None
+            if isinstance(data, dict) and str(data.get("id", "")).isdigit():
+                receipt.update(message_id=str(data["id"]),
+                               webhook=hashlib.sha256(url.encode()).hexdigest())
+            if isinstance(data, dict) and isinstance(data.get("mentions"), list):
+                _learn(data["mentions"])
+    except urllib.error.HTTPError as exc:
+        result.update(status="pending" if exc.code in (408, 429) or exc.code >= 500 else "blocked",
+                      error=f"HTTP {exc.code}")
+        if exc.code == 429:
+            result["retry_after"] = retry_after(exc)
+        print(f"notify: webhook POST failed (HTTP {exc.code})", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, OSError, ValueError, HTTPException) as exc:
+        # Exception text can contain tokens or query parameters even without the full URL.
+        result.update(status="blocked" if isinstance(exc, ValueError) else "pending",
+                      error=type(exc).__name__)
+        print(f"notify: webhook POST failed ({type(exc).__name__})", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _learn(mentions):
+    """Keep the name Discord gave the user a delivered card pinged, for the `c` screen's row.
+
+    No bot may ask Discord who an id is, and a webhook's own GET names nobody; the message a
+    card created does, in its `mentions`. Best effort: the card was delivered either way.
+    """
+    for user in mentions:
+        if isinstance(user, dict) and user.get("id") and isinstance(user.get("username"), str):
+            path = config.STATE / "discord-user.json"
+            tmp = path.with_suffix(".tmp")
+            try:
+                tmp.write_text(json.dumps({"id": str(user["id"]), "name": user["username"]}) + "\n")
+                tmp.replace(path)
+            except OSError:
+                pass
+
+
+def pinged(user_id):
+    """The Discord name a delivered card's receipt gave `user_id`, or None until one has."""
+    try:
+        data = json.loads((config.STATE / "discord-user.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return data.get("name") if isinstance(data, dict) and data.get("id") == user_id else None
+
+
+def retry_after(exc):
+    """Discord's seconds, or HTTP's seconds/date header, bounded like our own backoff."""
+    from email.utils import parsedate_to_datetime
+    from http.client import HTTPException
+    from . import notify
+    delay = 0
+    value = exc.headers.get("Retry-After", "") if exc.headers else ""
+    try:
+        delay = float(value)
+    except ValueError:
+        try:
+            delay = parsedate_to_datetime(value).timestamp() - time.time()
+        except (ValueError, TypeError, OverflowError):
+            pass
+    try:
+        body = json.loads(exc.read())
+        if isinstance(body, dict):
+            delay = max(delay, float(body.get("retry_after", 0)))
+    except (OSError, ValueError, TypeError, HTTPException):
+        pass
+    bounds = notify.RETRY_BACKOFF
+    return min(bounds[-1], max(bounds[0], delay)) if math.isfinite(delay) else bounds[-1]
+
+
+def check():
+    """Prove the webhook is live without posting: Discord answers a GET with the hook object.
+
+    0 on 200, 1 on anything else, and 2 -- via config.Error -- only when none is configured.
+    """
+    url = configured_webhook()
+    if not url:
+        raise config.Error("--check: no webhook configured; put one in "
+                           f"{config.SECRETS / 'discord_webhook'} or ${WEBHOOK_ENV}")
+    if not url.startswith(("https://", "http://")):
+        # exit 2 means "nothing configured"; a webhook that is configured but unusable is a
+        # failed check like any other, and the caller has to tell those two apart
+        print("notify: fail (the configured webhook is not an http(s) URL)", file=sys.stderr)
+        return 1
+    try:
+        _check_url(url)
+    except ValueError as exc:
+        # Exception text can quote a malformed port or host slice that _scrub() does not match.
+        print(f"notify: fail (no response: {type(exc).__name__})", file=sys.stderr)
+        return 1
+    from http.client import HTTPException
+    import urllib.request
+    try:
+        # inside the try: Request() itself rejects a URL urlopen would never reach, and that is
+        # a failed check like any other, not a traceback
+        req = urllib.request.Request(url, method="GET", headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            code = resp.status
+            resp.read()
+    except urllib.error.HTTPError as exc:
+        code = exc.code           # a 401/404 is the webhook answering: report the code, not a crash
+    except (urllib.error.URLError, OSError, ValueError, HTTPException) as exc:
+        # HTTPException/ValueError text can carry raw status bytes (with CRLF) or URL slices.
+        detail = (type(exc).__name__ if isinstance(exc, (ValueError, HTTPException))
+                  else _scrub(exc, url))
+        print(f"notify: fail (no response: {detail})", file=sys.stderr)
+        return 1
+    print(f"notify: {'ok' if code == 200 else 'fail'} ({code})")
+    return 0 if code == 200 else 1
+
+
+def discord_shown():
+    """Who a card pings and where it goes, as `Discord` shows them: `@acme-owner` -- the name a
+    delivered card's receipt gave this user id (pinged), the id's last 4 digits until
+    one has -- and `…a1B2c3`, the only part of the webhook ever shown; "" for one not set."""
+    hook, user = saved_secret("discord_webhook"), saved_secret("discord_user_id")
+    name = pinged(user) if user else None
+    return (f"@{name}" if name else f"id …{user[-4:]}" if user else "",
+            f"…{hook[-6:]}" if hook else "")

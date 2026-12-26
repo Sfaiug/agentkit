@@ -29,6 +29,7 @@ class DoneCheckSeat(Seats):
         self.enterContext(patch.object(notify, "conversation_of",
                                        lambda *_a, **_kw: (owner, {}, None, "conv")))
         self.enterContext(patch.object(worker, "turn", self.turn))
+        self.enterContext(patch.object(done_check.asks, "listed", return_value=[]))
         self.enterContext(redirect_stdout(io.StringIO()))
         self.enterContext(redirect_stderr(io.StringIO()))
         self.pool = self.enterContext(ThreadPoolExecutor(3))

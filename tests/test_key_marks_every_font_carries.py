@@ -27,7 +27,8 @@ from fixtures.measured import measured_menu
 GONE = "◌✗↻⇄✎"     # the marks most terminal fonts do not carry
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
 NOW = time.time()
-BACK = r"(\w{3} )?\d\d:\d\d"     # when it comes back, its day where that is not today
+TZ = f"AKT{time.gmtime().tm_hour - 12:+d}"      # past noon, so back today: a day has no room
+BACK = r"\d\d:\d\d"     # when it comes back
 
 
 def lines(screen):
@@ -61,7 +62,7 @@ class MarksEveryFontCarries(unittest.TestCase):
 
     def terminal(self, *args, **env):
         return measured_menu(self, self.home, *args, size=(100, 40),
-                             env={"NO_COLOR": "1", **env}, ready=None)
+                             env={"NO_COLOR": "1", "TZ": TZ, **env}, ready=None)
 
     def none_gone(self, screen):
         self.assertEqual([mark for mark in GONE if mark in screen], [], screen)
