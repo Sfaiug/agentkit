@@ -42,10 +42,12 @@ class Health(seats.SeatErrorRecord):
             out.writelines(json.dumps(entry) + "\n" for entry in self.refused())
 
     def look(self, after=0, cfg={"continue_safety_pause": True}, dry=False):
-        """How many tries one look makes the way that launch takes them, `after` seconds on."""
-        went = self.tries if config.session_record(self.name).get("codex_queues") else self.typed
-        self.now, before = self.now + after, len(went)
+        """How many tries one look makes, `after` seconds on: all the way that launch takes them."""
+        ways = [self.tries, self.typed]
+        went, other = ways if config.session_record(self.name).get("codex_queues") else ways[::-1]
+        self.now, before, others = self.now + after, len(went), [*other]
         watch.health(cfg, self.state, dry, self.lines.append)
+        self.assertEqual(other, others)
         return len(went) - before
 
     def test_it_goes_on_through_its_server_and_nothing_is_typed(self):
@@ -80,6 +82,29 @@ class Health(seats.SeatErrorRecord):
                 self.assertEqual(self.look(1), tries, (status, at))
         self.assertEqual((self.look(watch.GIVE_UP), self.typed), (0, []))   # its server cannot say
 
+    def test_a_blocked_goal_gets_no_plain_line_while_its_route_is_held(self, type_into=watch.type_into):
+        refused, client, read, queued = self.now, Mock(), codex.read, []
+        client.call.return_value = {"goal": {"status": "blocked", "updatedAt": refused}}
+        turns = self.refused()
+        self.now += .7
+        turns += [{**entry, "timestamp": self.refused()[0]["timestamp"]}
+                  for entry in seats.failed("codex", "server_overloaded", None, "At capacity.")]
+        self.name = self.record("codex", turns, "■ At capacity.\n› Ask Codex")
+        held = lambda record, *, blocking=True, **kw: (
+            {} if not blocking and next(reads, False) else read(record, blocking=blocking, **kw))
+        offer = lambda _plugin, _name, _thread, line, _id, allow, **_kw: (
+            allow() and queued.append(line), "unsent")[1]
+        self.enterContext(patch.object(codex, "_asked", lambda record, ask: ask(client, "main")))
+        self.enterContext(patch.object(harness.Harness, "queue_result", offer))
+        self.enterContext(patch.multiple(watch, type_into=type_into, sync_title=lambda *_a, **_kw: None))
+        self.look()
+        for reads in ([0, 1, 1], [1], [1, 1], [1, 1, 1]):       # which of a look's reads find it held
+            reads = iter(reads)
+            with patch.object(codex, "read", held):
+                self.look(watch.STALL_WAIT)
+            self.assertEqual(queued, [])
+        self.assertEqual(self.look(watch.STALL_WAIT), 1)
+
     def test_after_forty_minutes_the_next_try_waits_four(self):
         self.seat_refused()
         self.assertEqual([self.look(), self.look(40 * 60)], [1, 1])
@@ -106,6 +131,22 @@ class Health(seats.SeatErrorRecord):
     def test_an_older_launch_is_typed_into_all_night_too(self):
         self.test_a_pause_that_stands_all_night_costs_a_try_an_hour(first=3)
         self.assertEqual((self.tries, {*self.typed}), ([], {watch.SAFETY_LINE}))
+
+    def test_the_owner_is_told_after_an_hour_though_each_try_redraws_the_screen(self):
+        self.seat_refused()
+        config.update_session(self.name, codex_queues=None)     # an older launch
+        refused = "■ Declined.\nGoal stalled\n› Ask Codex"
+
+        def typing(_session, text, *_a, **_kw):
+            self.pane = refused.replace("Goal stalled", "• Working (esc to interrupt)")
+            return not self.typed.append(text)
+
+        self.enterContext(patch.multiple(watch, type_into=typing, sync_title=lambda *_a, **_kw: None))
+        for minute in range(0, 63, 3):
+            self.pane = refused
+            if self.look(180 if minute else 0):
+                self.refuse_again()
+            self.assertEqual(bool(self.state["stalls"][self.name].get("told")), minute >= 60, minute)
 
     def test_a_blank_or_asking_screen_holds_up_no_try(self):
         for pane in ("", "Would you like to run the following command?\n› 1. Yes, proceed (y)"):
@@ -166,14 +207,16 @@ class Health(seats.SeatErrorRecord):
             self.meanwhile()
             return found(*args, **kwargs)
         self.enterContext(patch.object(watch, "safety_refusal", opened))
-        out = lambda: self.state.update(auth_out={"codex": {"ok": False, "at": self.now, "why": "Expired"}})
-        for change in (lambda: panes.append("%9"), lambda: watch.forget(self.name, opening=True), out):
+        for change in (lambda: panes.append("%9"), lambda: watch.forget(self.name, opening=True), None):
             self.meanwhile = bool
             self.seat_refused()
             self.seat["pane"] = panes[-1]
             config.update_session(self.name, codex_queues=None)     # an older launch
             self.look()
-            self.meanwhile = lambda: (setattr(self, "meanwhile", bool), change())
+            if change:
+                self.meanwhile = lambda: (setattr(self, "meanwhile", bool), change())
+            else:
+                self.state["auth_out"] = {"codex": {"ok": False, "at": self.now, "why": "Expired"}}
             self.assertEqual((self.look(watch.STALL_WAIT), self.typed), (0, []))
         self.assertEqual(self.state["stalls"][self.name]["kind"], "auth")
 

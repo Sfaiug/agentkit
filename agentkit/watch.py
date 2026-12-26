@@ -8370,16 +8370,16 @@ def _announce_health(session, cfg, state, records, harness=None, *, look=False):
                    token_out=state.get("worker_tokens"), stalls=state["stalls"], records=records)
 
 
-def safety_refusal(plugin, name, queues=False):
+def safety_refusal(plugin, name, thread=None):
     """(conversation, when) of the safety refusal that seat's record ends on, or None; OSError where
-    it cannot be read.  With `queues`, of the one its server takes a line on (`queues_on`), and of
-    one its goal still stands on after the turn of a line, ak's or its owner's (`goal_refused`)."""
+    it cannot be read.  With `thread`, the one its server takes a line on (`queues_on`), of that one,
+    and of one its goal still stands on after the turn of a line, ak's or its owner's (`goal_refused`)."""
     record = config.session_record(name) or {}
     cwd = record.get("cwd")
-    main = plugin.queues_on(record) if queues else plugin.conversation(record, cwd)
+    main = thread or plugin.conversation(record, cwd)
     if main and plugin.safety_paused(record, cwd, main):
         return main, plugin.error_at(record, cwd, main)[1]
-    at = plugin.goal_refused(record, cwd, main) if main and queues else None
+    at = plugin.goal_refused(record, cwd, main) if thread else None
     return (main, at) if at else None
 
 
@@ -8454,7 +8454,7 @@ def safety_continued(cfg, session, harness, state, dry_run, log, pane=None):
     """Whether that seat, stopped by its provider's safety check, goes on from here: through its own
     server (`Harness.continue_main`), so nothing is typed into it, or by keys where its launch takes
     only those, `STALL_WAIT` after a pause's first refusal.  Keys wait on the seat's login and
-    screen: False until the pass is past both and hands its `pane`.  What did not go in is tried
+    screen: None until the pass is past both and hands its `pane`.  What did not go in is tried
     again, as often either way.  The owner, 21 Dec 2026: "I want an automatic system inside of AK,
     which always when when this happens, the sessions get continued"; and of how long: "every hour
     or so just send again".  A question the seat asked them never stopped that turn, so it holds
@@ -8472,20 +8472,22 @@ def safety_continued(cfg, session, harness, state, dry_run, log, pane=None):
         return False
     plugin = orch.harness_plugin(harness)
 
-    def refusal(name, queues=True):
+    def refusal(name, thread):
         """`safety_refusal`, or None where its owner closed the seat."""
         with suppress(OSError):
             if not seat_closed_by_owner(name):
-                return safety_refusal(plugin, name, queues=queues)
+                return safety_refusal(plugin, name, thread)
         return None
 
     name, now = session["name"], time.time()
     thread = _main_route(name, cfg)[1]
-    found = refusal(name, queues=bool(thread))
-    if not found or thread is False and pane is None:
-        return False
-    if thread is None or thread and pane is not None:
-        return True         # its server's to go on with, once it can say: the next pass asks
+    if not thread and pane is None:
+        return None
+    found = refusal(name, thread)
+    if thread is None:      # nor can it say whether its goal was refused: no line goes in before it can
+        return bool(found) or not owner_question(notify.last(name))
+    if not found or thread and pane is not None:
+        return bool(found)      # its server could not say earlier in this pass: the next one asks it
     since, due = now, 0 if thread else (found[1] or 0) + STALL_WAIT
     if pause := seat_read(name).get("safety_pause"):
         again = pause["tried"] + min(GIVE_UP, max(NUDGE_EVERY, (pause["tried"] - pause["since"]) / 10))
@@ -8502,7 +8504,8 @@ def safety_continued(cfg, session, harness, state, dry_run, log, pane=None):
         said = line(name)
         # Asked again as it goes in: its owner may have opened or stopped it since, or been asked.
         with state_lock(), look.aside():
-            if (name not in sync_seen(state, load_state()) and _same_pane(session)
+            seen = {"seen_at": state["seen_at"], "stalls": {}}      # what is new stays so to this pass
+            if (name not in sync_seen(seen, load_state()) and _same_pane(session)
                     and content_lines(harness, pane_text(session)) == content_lines(harness, pane)
                     and type_into(session, said, log, lambda held: line(held) != said
                                   or _main_route(held, None)[1] is not False
@@ -8514,7 +8517,8 @@ def safety_continued(cfg, session, harness, state, dry_run, log, pane=None):
         sent = plugin.continue_main(held, found[0], safety_line(held), str(uuid.uuid4()),
                                     # the switch as it stands now: this pass read it earlier
                                     lambda: config.continue_safety_pause(config.load())
-                                    and refusal(held) == found,
+                                    and _main_route(held, None)[1] == thread
+                                    and refusal(held, thread) == found,
                                     deadline=time.monotonic() + SENT_WAIT)
         if sent == "unsent":
             return True
@@ -8729,7 +8733,8 @@ def health(cfg, state, dry_run, log, names=None):
                 continue
             if blank:
                 continue        # no screen: nothing below this can be decided on one
-            continued = continued or safety_continued(cfg, session, harness, state, dry_run, log, pane)
+            if continued is None:
+                continued = safety_continued(cfg, session, harness, state, dry_run, log, pane)
             if entry.get("kind") == "quiet" and (entry.get("pane") != pane or
                     session.get("legacy") or session.get("exited")
                     or not stuck_on(harness, tail, name)):
@@ -8846,7 +8851,8 @@ def health(cfg, state, dry_run, log, names=None):
                 if owner_question(notice) and not continued:
                     continue    # a question may have arrived during slow meter I/O
                 current = pane_text(session)
-                if content_lines(harness, current) != content_lines(harness, pane):
+                # not where its record says it stands refused: a try just made redraws the screen
+                if not continued and content_lines(harness, current) != content_lines(harness, pane):
                     observe(entry, current, harness, time.time())
                     continue
                 now = time.time()
