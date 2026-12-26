@@ -469,6 +469,9 @@ try:
         self.assertEqual(key, str(self.origin))                   # agentkit's own repository
         self.assertIn(new[:12], line)
         self.assertIn(f"Output: {config.tilde(self.checks()[-1][1] / 'output')}.", line)
+        fix = dict(started_at=time.time(), launched_session="acme", run_id="fix",
+                   repo=str(self.clone), state="running")
+        self.assertTrue(update.first_place(fix))
         self.assertEqual(self.tick(now=ended + 3), [])            # once
         self.assertEqual(len(self.handed), 2)
         for tries, wait in enumerate(watch.RETRY_BACKOFF[1:] + (3600,), start=2):
@@ -484,6 +487,7 @@ try:
         third = self.merge("third")                               # a new commit is tried at once
         self.assertEqual(self.tick(now=ended + 1), [
             f"agentkit is live at {third[:12]}", f"checking agentkit at {third[:12]} with tests/live.sh"])
+        self.assertFalse(update.first_place(fix))
         self.finish(third)
         self.assertEqual(self.tick(), [])
 

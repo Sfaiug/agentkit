@@ -767,7 +767,7 @@ def update_agentkit(progress=None, pull=True):
                     target = pull if _holds(hold, pull) else ""
                 if not target:
                     say(f"update: agentkit: held since {hold['commit'][:12]} was put back: moves "
-                        f"once {hold['seat']}'s fix has merged"
+                        f"once {hold.get('seat', 'the seat')}'s fix has merged"
                         if hold else
                         "update: agentkit: no new version to move to")
                     return 0
@@ -821,8 +821,8 @@ def follow(alias, progress=None):
     """Move ~/agentkit, on a client of `alias`, to the commit ~/agentkit is at on that home, as
     every move of ak goes (`update_agentkit`), once the home's move there is final
     (`versions.final`), its install.sh run again while it is owed: (exit code, "") once ~/agentkit
-    is that commit, its install.sh passed, else (exit code, why not).  The home ran the commit's
-    live checks already, so every move of a client goes here, a standby's pass included."""
+    is that commit, its install.sh passed, else (exit code, why not).  Clients, including
+    standbys, follow the home's final moves even while its live checks are running."""
     # The home's own paths, which its shell resolves under its HOME: a Mac's under /Users follows
     # a Linux home's under /home.  The home is no client, so its keep link is where
     # `versions.keep_link` names it there.  A move links before it swaps, and a put-back swaps
@@ -1163,9 +1163,16 @@ def _live_target(failed, hold, pushes=None):
     if (tip and not _git("cat-file", "-e", f"{tip}:tests/live.sh")[0]
             and not (may_push() if pushes is None else pushes)):
         tip = _published()
-        if not any(commit == tip and not _alive(check, started, time.time())
-                   and _live_passed(check, started) for started, commit, check in live_checks()):
+        # A follower must still advance if live moves during every check.
+        passed = {commit for started, commit, check in live_checks() if commit not in failed
+                  and not _alive(check, started, time.time()) and _live_passed(check, started)
+                  and _holds(hold, commit)}
+        if tip in passed:
+            return tip
+        if not tip or not passed:
             return ""
+        newer = _git("rev-list", "--topo-order", f"HEAD..{tip}")[1].split()
+        return next((commit for commit in newer if commit in passed), "")
     return tip if tip not in failed and _holds(hold, tip) else ""
 
 
@@ -1224,15 +1231,15 @@ def _failed(*, strict=False):
 
 
 def _hold():
-    """The last put-back's record while it names a seat told (`put_back_hand_back`), its `fix`
-    the merge of that seat's earliest run on agentkit's repository launched since the put-back
-    (`back_at`), of those that merged, or "" until one has; None while nothing is held, a record
-    or seat that cannot be read included.  Dated from the put-back so it is never late:
-    a run launched for something else before the seat read the line lets the hold go early."""
+    """A confirmed regression holds moves even while the seat is busy. Other put-backs
+    hold only once delivered. The fix is the earliest merged run on agentkit launched
+    by the seat since the put-back, including one launched before it read the line."""
     record = _handed(config.TMP / PUT_BACK)
     try:
         seat, since = config.resolve_session(record["seat"]), record["back_at"]
     except (config.Error, OSError, TypeError, KeyError):
+        if isinstance(record, dict) and record.get("regression"):
+            return {**record, "fix": ""}
         return None
     fixes, resolved = [], {}
     for _, state in run_record.runs():
@@ -1508,8 +1515,8 @@ def live_hand_back(commit, check, code, log, hand=True, *, standing=False, rollb
 
     Its record is `handed` in the check's directory, the tick's own file: the line, the
     composer's mark while its Enter has not landed, so it is entered and never typed twice,
-    and `told` once it has.  A red that holds the install also records the seat told and
-    when, which its first place is read from (`first_place`).
+    and `told` once it has. A regression gives the seat first place until the install
+    moves (`first_place`). A rollback uses the put-back's own record instead.
     """
     record = _handed(check)
     if rollback or record is None or (standing and not record.get("standing")
@@ -1558,6 +1565,8 @@ def live_hand_back(commit, check, code, log, hand=True, *, standing=False, rollb
                               "the install moves, so make it the fix."),
                       typed=None, told=False, standing=standing)
         _put(check / "handed", json.dumps(record))
+    if hand and not record["told"] and not record.get("standing"):
+        record["install"] = _git("rev-parse", "HEAD")[1]
     if hand and _gate_hand_back(check, record, log, first=not record.get("standing")):
         log(f"handed agentkit's failed tests/live.sh at {commit[:12]} back to fix")
 
@@ -1565,7 +1574,7 @@ def live_hand_back(commit, check, code, log, hand=True, *, standing=False, rollb
 def put_back_hand_back(commit, said, titles=(), output=""):
     """Hand back the put-back of `commit`, `said` as `ak back` said it: its record, written over
     the last one's, which each tick delivers (`go_live`), its fix's place is read from
-    (`first_place`), and once delivered holds every move until that fix (`_hold`).  Its caller
+    (`first_place`), and which holds moves until that fix (`_hold`).  Its caller
     holds `MOVING`, as the delivery does.  A record that cannot be written costs its hand-back,
     never the put-back."""
     try:
@@ -1574,7 +1583,8 @@ def put_back_hand_back(commit, said, titles=(), output=""):
         line = _fitted(f"ak {said}", titles, f"{where}Fix main: your next agentkit run goes "
                        "first in line, so make it the fix.")
         _put(config.TMP / PUT_BACK / "handed", json.dumps(dict(
-            commit=commit, back_at=time.time(), typed=None, told=False, line=line)))
+            commit=commit, back_at=time.time(), regression=bool(output),
+            typed=None, told=False, line=line)))
     except OSError:
         pass
 
@@ -1600,23 +1610,20 @@ def _gate_hand_back(check, record, log, first=False):
 
 
 def first_place(state):
-    """Whether that run goes first as the fix of a red that holds the install (`live_hand_back`)
-    or of a put-back (`put_back_hand_back`).
+    """Whether that run goes first to fix a live check or a put-back.
 
-    While the install lacks a held commit, and while a put-back's record stands whatever the
-    install moves to, the seat told of it owns one place: its earliest
+    Until the install moves after a live check's notice, or while a put-back's record
+    stands, the seat told of it owns one place: its earliest
     agentkit run of any kind launched since it was told that has not ended.  Read from the
     runs as they stand, never written at a launch, so no refusal or stop can
     lose it; a record or session that cannot be read gives no place.
     """
     try:
         seat = transitions.launched_session(state)
-        told = [at for _, commit, check in live_checks()
-                if seat and (at := _told(check, seat)) is not None
-                and _git("merge-base", "--is-ancestor", commit, "HEAD")[0] == 1]
-        if seat and (at := _told(config.TMP / PUT_BACK, seat)) is not None:
-            told.append(at)
-        since = min(told, default=None)
+        if not seat:
+            return False
+        checks = [check for _, _, check in live_checks()] + [config.TMP / PUT_BACK]
+        since = min((at for check in checks if (at := _told(check, seat)) is not None), default=None)
         if since is None or not _contender(state, seat, since):
             return False
         mine, resolved = (state.get("started_at") or 0, state.get("run_id") or ""), {}
@@ -1640,6 +1647,8 @@ def _told(check, seat):
         if (isinstance(record, dict) and isinstance(record.get("seat"), str)
                 and isinstance(record.get("at"), (int, float))
                 and config.resolve_session(record["seat"]) == seat):
+            if "install" in record and record["install"] != _git("rev-parse", "HEAD")[1]:
+                return None
             return record["at"]
     except (config.Error, OSError):
         pass

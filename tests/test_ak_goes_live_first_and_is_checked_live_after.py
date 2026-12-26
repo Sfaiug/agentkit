@@ -16,6 +16,19 @@ class LiveFirst(LiveInstall, unittest.TestCase):
     def published(self):
         return git(self.origin, "rev-parse", "refs/heads/live")
 
+    @patch.object(update, "may_push", return_value=False)
+    def test_a_follower_installs_each_pass_even_when_live_has_moved_on(self, _push):
+        previous = self.first
+        for n in range(3):
+            published = self.merge(f"release {n}")
+            git(self.origin, "update-ref", "refs/heads/live", published)
+            self.tick(now=time.time() + 180 * n)
+            self.assertEqual(self.head(), previous)
+            self.finish(published)
+            previous = published
+        self.tick()
+        self.assertEqual(self.head(), previous)
+
     def test_one_check_runs_at_a_time_and_a_newer_tip_follows_at_once(self):
         new = self.merge("second", live=HOLD)
         self.tick()
@@ -42,19 +55,35 @@ class LiveFirst(LiveInstall, unittest.TestCase):
             self.assertEqual(self.head(), bad)
             self.finish(bad)
             self.assertEqual(self.handed, [])
+        self.merge("third")
+        self.seat = None
         self.tick()
         self.assertEqual((self.head(), self.published()), (self.first, self.first))
-        self.assertEqual(self.count("installs"), 3)
+        self.assertEqual(self.count("installs"), 4)
         self.assertIsNone(versions.kept())
         self.assertIn(bad, update._failed())
         page.assert_called_once()
         (_, line, _), = self.handed
-        for word in (bad[:12], self.first[:12], "FAIL  4: broken"):
+        for word in (f"failed at {bad[:12]}", f"went back to {self.first[:12]}", "FAIL  4: broken"):
             self.assertIn(word, line)
+        self.tick()
+        self.assertEqual(self.head(), self.first)
         self.merge("unrelated")
         self.tick()
         self.assertEqual(self.head(), self.first)
-        self.assertEqual(len(self.handed), 1)
+        self.seat = True
+        self.tick()
+        self.tick()
+        self.assertEqual(self.head(), self.first)
+        self.assertEqual([attempt for _, attempt, _ in self.handed], [line] * 4)
+        (self.root / "red").unlink()
+        fix = self.merge("fix")
+        run = dict(launched_session="acme", started_at=time.time(), repo=str(self.clone),
+                   merged=True, merge_sha=fix)
+        with patch.object(update.run_record, "runs", return_value=[(None, run)]):
+            self.tick()
+        self.assertEqual(self.head(), fix)
+        self.finish(fix)
 
 
 if __name__ == "__main__":

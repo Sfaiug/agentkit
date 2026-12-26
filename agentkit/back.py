@@ -75,7 +75,7 @@ def put_back(why, wait=0):
             print(f"ak back: {kept} could not be swapped in for {live}: {exc}", file=sys.stderr)
             return 1
         link.unlink()
-    return _restored(live, moved, back, why, kept=kept)
+    return _restored(live, moved, f"went back from {moved[:12]} to {back[:12]}{why}", kept=kept)
 
 
 def regression(commit, target, titles, output, log):
@@ -93,18 +93,18 @@ def regression(commit, target, titles, output, log):
         if why := update.switch(live, target, rollback=True):
             log(f"WARN ak back: {why}")
             return
-        _restored(live, commit, target, ": tests/live.sh failed", titles, output)
+        said = f"went back to {target[:12]} after tests/live.sh failed at {commit[:12]}"
+        _restored(live, commit, said, titles, output)
         return True
 
 
-def _restored(live, moved, back, why, titles=(), output="", kept=None):
+def _restored(live, moved, said, titles=(), output="", kept=None):
     # its version is at ~/agentkit now: the adapters every child's environment is made from
     config.REPO = live
     pending = config.STATE / update.PENDING     # each tick runs install.sh until it passes
     pending.touch()
     if kept:
         versions.repair(live, kept)
-    said = f"went back from {moved[:12]} to {back[:12]}{why}"
     print(f"ak back: {said}")
     notify.page(f"back:{moved}", "ak", f"🔴 ak {said}", line=f"🔴 ak {said}", happened=True)
     if not config.server_alias():   # a client has no seat to fix it, nor a tick to tell one
