@@ -20,6 +20,8 @@
 #                                  signs in afresh over a login that still stands
 #                     logout       -> `opencode auth logout` of each login saved for the
 #                                  provider named, and of no other provider
+#                     login-end    -> {"email","ends","plan"}: whose the login is, by the end of
+#                                  its key, and null twice; 1 for a sign-in, which holds none
 #                     forget       -> remove a named account's opencode-<account>.db (-wal, -shm);
 #                                  refuses the usual login
 #                     lend <home> [own] -> a copy of the config, with the keys OpenCode saved in
@@ -39,7 +41,7 @@
 #                                  mode, then the rest with none, each taking `sign-in` or `key`
 #                     $AGENTKIT_PROVIDER names the providers a call is about, by OpenCode's own
 #                     ids (config.provider_env); none named is any provider with a login
-#                     $AGENTKIT_ACCOUNT names one of the provider's `accounts`: `login`, `logout`,
+#                     $AGENTKIT_ACCOUNT names one of the provider's `accounts`: `login`, `login-end`, `logout`,
 #                     `auth`, `forget`, `usage`, `models`, `run`, `interactive` and `lend <home> own`
 #                     act in its own `opencode-<account>.db` (`--standalone`), and every other verb
 #                     refuses it
@@ -127,11 +129,11 @@ if [ -n "$ACCOUNT" ]; then
   no_legacy_auth() { [ ! -e "$DATADIR/auth.json" ] || refuse "${1:-}" "opencode: account $ACCOUNT refused while auth.json is in OpenCode's data folder; OpenCode would copy its login into the account's database; move auth.json out of the data folder"; }
   case "${1:-}" in
     run) export OPENCODE_DB="opencode-$ACCOUNT.db" ;;
-    login|logout|auth|forget|usage|models|interactive) no_legacy_auth "${1:-}"; export OPENCODE_DB="opencode-$ACCOUNT.db" ;;
+    login|login-end|logout|auth|forget|usage|models|interactive) no_legacy_auth "${1:-}"; export OPENCODE_DB="opencode-$ACCOUNT.db" ;;
     lend) no_legacy_auth "${1:-}"
       [ $# -eq 3 ] && [ "$3" = own ] || refuse "${1:-}" "opencode: account $ACCOUNT refused; lend takes an account only with own"
       export OPENCODE_DB="opencode-$ACCOUNT.db" ;;
-    *) no_legacy_auth "${1:-}"; refuse "${1:-}" "opencode: account $ACCOUNT refused; only login, logout, auth, forget, usage, models, run, interactive and lend <home> own take an account" ;;
+    *) no_legacy_auth "${1:-}"; refuse "${1:-}" "opencode: account $ACCOUNT refused; only login, login-end, logout, auth, forget, usage, models, run, interactive and lend <home> own take an account" ;;
   esac
 else
   # A seat on a named account runs with OPENCODE_DB in its environment, and every command it
@@ -919,6 +921,14 @@ logout)
   ids=$(jq -r --arg p "$p" '.[] | select(.id == $p) | .connections[]
           | select(.type == "credential") | .id' <<<"$listed") || exit 1
   for id in $ids; do opencode auth logout --standalone "$p" "$id" || exit 1; done ;;
+login-end)
+  # The same key is the same account, so ak tells by this that one is added twice
+  # (`logins.duplicate_of`).  The owner, 8 Dec 2026: "Make sure every account can always only be
+  # added once and never twice".  The stored key is the one OpenCode sends where the config has another.
+  p=${PROVIDERS%% *}
+  key=$(stored_key "$p") || key=$([ -z "$ACCOUNT" ] && config_key "$p")
+  [ ${#key} -gt 4 ] || { echo "opencode: no key${p:+ for $p} says whose the login is" >&2; exit 1; }
+  printf '{"email":%s,"ends":null,"plan":null}\n' "$(json_str "key …${key: -4}")" ;;
 forget)
   [ -n "$ACCOUNT" ] || { echo "opencode.sh forget: the usual login is never forgotten" >&2; exit 2; }
   rm -f -- "$DATADIR/$OPENCODE_DB" "$DATADIR/$OPENCODE_DB-wal" "$DATADIR/$OPENCODE_DB-shm" ;;
@@ -1105,6 +1115,6 @@ providers)
     echo "opencode: OpenCode did not list its providers" >&2; exit 1
   fi ;;
 *)
-  echo "usage: opencode.sh run <model> <effort> <workspace> <prompt-file> <out-dir> [session-id] | opencode.sh usage | opencode.sh interactive <model> <effort> [session-id [new]] | opencode.sh variants <model> | opencode.sh install | opencode.sh login [again] | opencode.sh logout | opencode.sh forget | opencode.sh lend <home> [own] | opencode.sh auth [seat] | opencode.sh hooks | opencode.sh models | opencode.sh providers" >&2
+  echo "usage: opencode.sh run <model> <effort> <workspace> <prompt-file> <out-dir> [session-id] | opencode.sh usage | opencode.sh interactive <model> <effort> [session-id [new]] | opencode.sh variants <model> | opencode.sh install | opencode.sh login [again] | opencode.sh logout | opencode.sh login-end | opencode.sh forget | opencode.sh lend <home> [own] | opencode.sh auth [seat] | opencode.sh hooks | opencode.sh models | opencode.sh providers" >&2
   exit 2 ;;
 esac
