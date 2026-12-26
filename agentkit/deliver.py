@@ -1286,6 +1286,17 @@ def _suite_follows(wt, tip):
     return grep("Suite-Follows-Tree") == 0 or grep("Suite-Passed-Tree") == 1
 
 
+def merges_ahead(run_dir, state, wt, tip):
+    """Whether the approved change in `wt` merges at once, its whole suite behind it.
+
+    Owner, 25 Dec 2026: every new project gets the fastest deployment automatically.  With
+    users: none, merge after approval and chosen tests.  Only the line runs a task's own # once
+    checks, and both suites where a change rewrites the target's (`landing._landing_checks`)."""
+    suite = gitcall.declared_at(wt, tip, "tests")
+    return (_suite_follows(wt, tip) and gitcall.declared(wt, "tests") == suite
+            and all(cmd == suite for cmd in landing.once_commands(run_dir, state, wt, tip)))
+
+
 class _Reintegrate(Exception):
     """Leave the merge lock before running any conflict rounds."""
 
@@ -1331,14 +1342,10 @@ def _join(lp, upstream, tip):
     if digest is not None:
         lp.state["delivery_origin_digest"] = digest
         lp.state["delivery_fetch_digest"] = fetch_digest
-    # Owner, 25 Dec 2026: every new project gets the fastest deployment automatically.
-    # With users: none, merge after approval and chosen tests. Only the line runs task # once checks.
     tip = lp.state.get("target_sha") or upstream
     wait = {"line": line, "joined": time.time()}
-    if _suite_follows(lp.wt, tip):
-        suite = gitcall.declared_suite(lp.wt, ref=tip)
-        if all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip)):
-            wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
+    if merges_ahead(lp.run_dir, lp.state, lp.wt, tip):
+        wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
     lp.state["waiting_on"] = wait
     if not wait.get("behind"):
         lp.state.update(state="waiting", error="waiting for the lander", finished_at=None)

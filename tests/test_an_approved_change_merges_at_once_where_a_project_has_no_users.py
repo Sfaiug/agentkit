@@ -77,6 +77,12 @@ class Join(unittest.TestCase):
     def test_own_once_still_needs_the_line(self):
         self.parked(self.passed(once="test -f work.txt"))
 
+    def test_a_suite_the_change_rewrites_runs_before_it_merges(self):
+        self.parked(self.passed(**{"AGENTS.md": RULES.replace("tests:", "tests: false ||")}))
+
+    def test_a_change_that_drops_the_suite_passes_it_first(self):
+        self.parked(self.passed(**{"AGENTS.md": "---\nusers: none\ntests: none\n---\n"}))
+
     def test_a_branch_cannot_switch_off_real_users(self):
         self.parked(self.passed(users="real", **{"AGENTS.md": RULES}))
 
