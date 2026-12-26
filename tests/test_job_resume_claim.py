@@ -165,16 +165,15 @@ class ResumeClaim(unittest.TestCase):
 
     def test_a_stop_between_the_ticks_read_and_its_claim_stands(self):
         job_dir = self.job("20261215-1500-stopped")
-        admission = jobs.job_admission
+        spawn = jobs.spawn_job_bg
 
-        def stopped_meanwhile(*args, **kwargs):
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(run.main(["stop", job_dir.name]), 0)
-            return admission(*args, **kwargs)
+        def stop_before_claim(*args, **kwargs):
+            self.assertEqual(run.main(["stop", job_dir.name]), 0)
+            return spawn(*args, **kwargs)
 
         started, placement = self.placements()
         said = []
-        with placement, patch.object(jobs, "job_admission", side_effect=stopped_meanwhile):
+        with placement, patch.object(jobs, "spawn_job_bg", side_effect=stop_before_claim):
             watch.resume_dead_jobs(log=said.append)
         self.assertEqual(started, [])
         self.assertEqual(said, [f"WARN cannot relaunch job {job_dir.name}: "
