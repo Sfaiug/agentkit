@@ -1300,9 +1300,9 @@ class _Reintegrate(Exception):
 
 def join_line(lp, upstream, deliver):
     """Integrate, then deliver in this process or park for the lander."""
-    tip, target, again = None, None, 0
+    tip, joined, target, again = None, None, None, 0
     while True:
-        if not (lp.state.get("waiting_on") or {}).get("line") and not _join(lp, upstream, tip):
+        if not (lp.state.get("waiting_on") or {}).get("line") and not _join(lp, upstream, tip, joined):
             return False
         try:
             return land_from_line(lp, upstream, deliver)
@@ -1327,11 +1327,11 @@ def join_line(lp, upstream, deliver):
                 if again:
                     _wait_out(lp, turns.transient_delay(again))
                 continue
-            lp.state.pop("waiting_on")
+            joined = lp.state.pop("waiting_on")["joined"]   # the place it keeps if it still waits
             lp.write()
 
 
-def _join(lp, upstream, tip):
+def _join(lp, upstream, tip, joined=None):
     require_review_pass(lp)
     if not _origin_ready(lp, fetch_only=True):
         return False
@@ -1352,7 +1352,7 @@ def _join(lp, upstream, tip):
     # Owner, 25 Dec 2026: every new project gets the fastest deployment automatically.
     # With users: none, merge after approval and chosen tests. Only the line runs task # once checks.
     tip = lp.state.get("target_sha") or upstream
-    wait = {"line": line, "joined": time.time()}
+    wait = {"line": line, "joined": joined or time.time()}
     if _suite_follows(lp.wt, tip):
         suite = gitcall.declared_suite(lp.wt, ref=tip)
         if all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip)):
@@ -1433,7 +1433,8 @@ def rejoin_line(lp, upstream, reason, *, checked_turn=None):
     lp.log(f"rejoins the line{' at the back' if back else ''}: {reason}")
     lp.state.update(state="waiting", error=reason, merge_failed=False, merge_note=reason,
                     waiting_on={"line": turn.name,
-                                "joined": time.time() if back else wait["joined"]})
+                                "joined": time.time() if back else wait["joined"],
+                                **{key: wait[key] for key in ("own",) if key in wait}})
     lp.state.pop("recovery_pending", None)
     lp.write()
     return False

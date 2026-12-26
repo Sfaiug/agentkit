@@ -263,7 +263,12 @@ class Waiting(unittest.TestCase):
     def test_one_with_its_own_check_is_asked_once_until_that_is_the_suite(self):
         lp = self.passed(users="real", once="test -f work.txt")
         self.assertEqual(self.next_pass(lp), (True, False))
+        joined = lp.state["waiting_on"]["joined"]
         self.assertEqual(self.next_pass(lp), (False, True))
+        wait = lp.state["waiting_on"]
+        self.assertEqual(wait["joined"], joined)
+        deliver.rejoin_line(lp, lp.upstream, "landing fixes passed review")
+        self.assertEqual(lp.state["waiting_on"], wait)
         self.goes_at_once(lp, suite="test -f work.txt")
 
 
