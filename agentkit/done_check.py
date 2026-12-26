@@ -135,11 +135,11 @@ Nobody looks again before the owner is told that all of it is done, so find ever
 What is missing or wrong and stands on no line is a gap too. Try the work as its owner uses
 it, with what really reaches it.""")
 AGAIN = ("""\
-A check of this work went through asks.md before you, in the finished code as it was at
+A check went through asks.md before you. Look for changes since these commits:
 {code}
-Yours are the lines it left open: it found gaps on them, or they came or were reworded since. Its gaps:
+Answer the lines left open, new or reworded. Gaps were found at those commits unless marked otherwise:
 {gaps}
-conversation.md holds what the seat did and said about each since. One that it or the owner showed
+Read in conversation.md what the seat did and said about each since. One that it or the owner showed
 to be none is answered with `N | no gap: what shows it`.
 
 """, """\
@@ -612,7 +612,8 @@ def gaps(cfg, name, launch):
 
             ask_lines = asks.listed(name, launch, owner, workspace, pictures_text,
                                     partial(run_turn, Path(tmp, "asks")))
-            before, ask_lines, todo = asks.again(name, ask_lines, said)
+            before, ask_lines, left = asks.again(name, ask_lines, said)
+            todo = left or list(range(1, len(ask_lines) + 1))
             quotes = [asks.quote(line, said) for line in ask_lines]
             write({asks.FILE: "".join(line + "\n" for line in ask_lines),
                    **{k: v for k, v in files.items() if k not in list_keys}})
@@ -625,11 +626,16 @@ def gaps(cfg, name, launch):
                 asked = {"lines": quotes, "mine": mine, "holds": str(holds)}
                 if shared:
                     asked["found"] = str(shared)
-                opening, beyond = AGAIN if before else FIRST
-                if before:
-                    left = [f"- {asks.FILE}:{at}: {what}\n  {why}" for at in mine
-                            for what, why in before["gaps"].get(ask_lines[at - 1], ())]
-                    opening = opening.format(gaps="\n".join(left) or "- none", code="\n".join(
+                opening, beyond = AGAIN if left else FIRST
+                if left:
+                    missing = []
+                    for number in mine:
+                        for what, why, at in before["gaps"].get(ask_lines[number - 1], ()):
+                            gap = f"- {asks.FILE}:{number}: {what}\n  {why}"
+                            if at != before["code"]:
+                                gap += "\n  Found at " + (", ".join(at) or "no merged project")
+                            missing.append(gap)
+                    opening = opening.format(gaps="\n".join(missing) or "- none", code="\n".join(
                         f"- {at}" for at in before["code"]) or "- none merged")
                 turns.append(partial(
                     check_lines, Path(tmp, f"out-{n + 1}"),
@@ -656,9 +662,10 @@ def gaps(cfg, name, launch):
         if failed and not found:
             raise failed[0]
         # what a turn that came to nothing did not look at, the next looks at since the older commits
-        keep(name, json.dumps({"code": before["code"] if before and failed else commits, **asks.answered(
-            ask_lines, [reply for _, replies in completed for reply in replies], found, said, before)}),
-             launch, "answers")
+        answers = asks.answered(ask_lines, [reply for _, replies in completed for reply in replies],
+                                found, said, before, commits)
+        answers["code"] = before["code"] if before and failed else commits
+        keep(name, json.dumps(answers), launch, "answers")
         for exc in failed:
             print(f"ak orch check: {exc}", file=sys.stderr)
         digest = fingerprint(owner, planned)

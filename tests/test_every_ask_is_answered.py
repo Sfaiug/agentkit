@@ -162,6 +162,20 @@ class EveryAskIsAnswered(unittest.TestCase):
         self.assertEqual([turn["hand_ins"][0]["code"] for turn in self.fake.runs()], [0, 0, 0])
         self.assertEqual(self.tokens(), [(0, 90, 120)])
 
+        # A full look again: the first turn fails, the second finds a gap on a later commit.
+        later = rig.commit({"app.txt": "changed\n"})
+        done, _ = self.again(f"""
+            [ "$2" = 1 ] && exit
+            for n in $(seq "$2" 40); do echo "$n | changed" >> "$holds"; done
+            {HAND_IN} finding asks.md:41 'no thing 41' 'asked for'""")
+        self.assertEqual(done.code, 1, done.out + done.err)
+        rig.commit({"app.txt": "fixed\n"})
+        done, told = self.again('echo "41 | ran it" > "$holds"')
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertIn("line by line, 41,", told)
+        self.assertIn(f"{rig.path} at {sha[:12]}", told)
+        self.assertIn(f"{rig.path} at {later[:12]}", told)
+
     def test_a_turn_without_its_done_leaves_the_others_gap(self):
         # the first turn ends with neither a done nor a count of its tokens
         given = f"""[ $2 = 1 ] && exit

@@ -188,21 +188,25 @@ def listed(name, launch, owner, workspace, pictures, run_turn):
     return [line for line in lines if quote(line, said) != NOTHING]
 
 
-def answered(lines, replies, found, owner, before):
+def answered(lines, replies, found, owner, before, commits):
     """What a check leaves the next of `lines` (`again`): {"held": {line: what was run or seen},
-    "gaps": {line: [[what, why], …]}}, each line in one of them.  A gap outweighs an answer, one
+    "gaps": {line: [[what, why, commits], …]}}, each line in one of them.  A gap outweighs an answer, one
     that stood on no line gets a line of its own, and a line nobody came to an answer on stays
     as `before`, the check before, left it."""
     lines, on, was = [*lines], {}, before or {"held": {}, "gaps": {}}
     for row in found:
         n = row["line"]
         if row["path"] != FILE:
-            words = max(map(str.strip, row["evidence"]["quote"].splitlines()), key=len)
-            path = next(p for p in (row["path"], *owner) if words in owner.get(p, ""))
+            cited = row["evidence"]["quote"]
+            path = next(p for p in (row["path"], *owner) if cited in owner.get(p, ""))
+            words = max(map(str.strip, cited.splitlines()), key=len)
             line = f"{path} | {words}{MENDED}{' '.join(row['what'].split())}"
-            lines += [line] * (line not in lines)
+            if words != cited:     # two quotes can share even their longest line
+                line += f" ({json.dumps(cited)})"
+            if line not in lines:
+                lines.append(line)
             n = lines.index(line) + 1
-        on.setdefault(n, []).append([row["what"], row["why"]])
+        on.setdefault(n, []).append([row["what"], row["why"], commits])
     held, gaps = {}, {}
     for n, line in enumerate(lines, 1):
         own = [reply for m, reply in replies if m == n]
@@ -215,18 +219,30 @@ def answered(lines, replies, found, owner, before):
     return {"held": held, "gaps": gaps}
 
 
+def _commits(entries):
+    if not isinstance(entries, list) or not all(entry.strip() for entry in entries):
+        raise ValueError
+    return entries
+
+
 def again(name, lines, owner):
     """`(before, lines, numbers)`: what the last check of seat `name` left (`answered`), `lines` with
-    those made for its gaps on none, and the numbers of those it did not leave held, which are all
-    the next one answers.  Where that is none, or nothing ak can read, `before` is None and the
-    numbers are all: looking at everything is never wrong."""
+    those made for its gaps on none, and the numbers of those it did not leave held.  No numbers
+    means look at everything, keeping even then what a failed turn cannot replace."""
     before, made = None, ()
     with suppress(OSError, ValueError, LookupError, TypeError, AttributeError):
         kept = json.loads(config.seat_file("answers", name).read_text(encoding="utf-8"))
-        before = {"code": [*kept["code"]],
+        code = _commits(kept["code"])
+
+        def gap(what, why, at=code):
+            if not what.strip() or not why.strip():
+                raise ValueError
+            return [what, why, _commits(at)]
+
+        before = {"code": code,
                   "held": {line: saw for line, saw in kept["held"].items() if saw.strip()},
-                  "gaps": {line: [[what, why] for what, why in rows] for line, rows in kept["gaps"].items()}}
+                  "gaps": {line: [gap(*row) for row in rows] for line, rows in kept["gaps"].items()}}
         made = [line for line in (*before["held"], *before["gaps"]) if MENDED in line and quote(line, owner)]
     lines = [*dict.fromkeys([*lines, *made])]
     left = before and [n for n, line in enumerate(lines, 1) if line not in before["held"]]
-    return (before, lines, left) if left else (None, lines, [*range(1, len(lines) + 1)])
+    return before, lines, left

@@ -175,25 +175,36 @@ class ManualSeat(Seats):
         config.session_path("acme").write_text("null")
         self.assertEqual(stop.recorded_ending(SEAT), (False, []))
 
+    def test_unreadable_answers_leave_no_lines_to_skip(self):
+        path = config.seat_file("answers", SEAT)
+        lines = ["a", "b"]
+        for damaged in (None, {"code": [], "held": {"a": None}, "gaps": {}},
+                        {"code": [], "held": {"a": "ran it"}, "gaps": {"b": [["no b", "asked for", [None]]]}}):
+            path.write_text(json.dumps(damaged))
+            self.assertEqual(done_check.asks.again(SEAT, lines, {}), (None, lines, None))
+
     def test_a_line_nobody_came_to_an_answer_on_stays_open(self):
         asks = done_check.asks
-        owner = {"owner/1.md": "Also:\nEmail the buyer.\nAlso:\nEmail the seller."}
+        owner = {"owner/1.md": "Email the following:\nBuyer\nEmail the following:\nSeller"}
 
         def gap(line, what, quote="", path="owner/1.md"):
             return {"path": path, "line": line, "what": what, "why": "asked for", "evidence": {"quote": quote}}
-        # two gaps on no line get one each, though their quotes begin alike
+        # Two gaps on no line get one each, though their quotes share their longest line.
+        old, new = ["acme at abc"], ["acme at def"]
         left = asks.answered(["a", "b", "c"], [(1, "ran it"), (2, "gap at line 9")], [
-            gap(3, "no c", path=asks.FILE), gap(2, "no email", "Also:\nEmail the buyer."),
-            gap(4, "no email", "Also:\nEmail the seller.")], owner, None)
-        buyer, seller = (f"owner/1.md | Email the {who}. | mended: no email" for who in ("buyer", "seller"))
+            gap(3, "no c", path=asks.FILE), gap(2, "no email", "Email the following:\nBuyer"),
+            gap(4, "no email", "Email the following:\nSeller")], owner, None, old)
+        buyer, seller = [line for line in left["gaps"] if line.startswith("owner/")]
+        self.assertIn("Buyer", buyer)
+        self.assertIn("Seller", seller)
         self.assertEqual(left, {"held": {"a": "ran it"}, "gaps": {
-            "b": [], "c": [["no c", "asked for"]], buyer: [["no email", "asked for"]],
-            seller: [["no email", "asked for"]]}})
+            "b": [], "c": [["no c", "asked for", old]], buyer: [["no email", "asked for", old]],
+            seller: [["no email", "asked for", old]]}})
         # the turn that had the last three came to nothing: they stay as they were
         self.assertEqual(asks.answered(["a", "b", "c", buyer, seller], [(2, "gap at line 1")],
-                                       [gap(1, "a broke", path=asks.FILE)], owner, left),
-                         {"held": {}, "gaps": {**left["gaps"], "a": [["a broke", "asked for"]],
-                                               "b": [["a broke", "asked for"]]}})
+                                       [gap(1, "a broke", path=asks.FILE)], owner, left, new),
+                         {"held": {}, "gaps": {**left["gaps"], "a": [["a broke", "asked for", new]],
+                                               "b": [["a broke", "asked for", new]]}})
 
 
 if __name__ == "__main__":
