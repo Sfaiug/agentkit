@@ -72,15 +72,15 @@ class ApplyDraftGrid(Sessions):
         self.click("↓ Choose sessions", "Choose") if mouse else self.term.keys("Up")
         self.assertIn("high + xhigh", self.term.wait("Already up to date"))
         self.click("high + xhigh", "■") if mouse else self.term.keys("Left", "Space")
-        self.term.wait("3 sessions  − Opus 5.5 high + xhigh")
+        self.term.wait("\n  3 sessions  − Opus 5.5 high + xhigh")
         self.apply(mouse, 3)
         self.term.wait("3 sessions updated")
         for n, rec in self.roles().items():
             self.assertNotIn("opus", rec["reviewers"], n)
         self.click("Astra", "−")            # only acme-docs builds with it: given to all, then to none
-        self.term.wait("3 sessions  + 6 Astra high")
+        self.term.wait("\n  3 sessions  + 6 Astra high")
         self.click("Astra", "■")
-        self.term.wait("1 of 3 sessions  − 6 Astra low")
+        self.term.wait("\n  1 of 3 sessions  − 6 Astra low")
         self.apply(mouse, 1)
         self.term.wait("1 session updated")
         self.assertEqual(self.roles()["acme-docs"]["workers"], [])
@@ -100,7 +100,6 @@ class ApplyDraftGrid(Sessions):
 
     def test_an_effort_some_sessions_keep_is_partly_on_and_taken_out_of_them_all(self):
         self.up(SEATS)                                  # acme-api builds with fable at max
-        self.term.keys("Right", "Right")                # Apply then starts on builds
         self.asked()
         self.click("Fable 5.1 ", "xhigh", 1)
         self.term.wait("− max")

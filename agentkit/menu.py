@@ -8407,7 +8407,8 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
                 cfg, included, seats, selection.checked, len(moving), expanded=opened,
                 labels=labels, what=what, at=None if terminal.away() else here)
             width = terminal.layout_width() - 2
-            n = len(apply_panel._status(included, len(selection.checked), len(moving), what, width))
+            n = len(terminal.wrap(apply_panel._status(
+                included, len(selection.checked), len(moving), what, width), width))
             panel, status = panel[:-n], panel[-n:]
             sheet.targets, listed_here = targets, here[0] not in GRID
             if listed_here and here not in targets:

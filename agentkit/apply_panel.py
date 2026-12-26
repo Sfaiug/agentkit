@@ -150,37 +150,35 @@ def _selection(checked, total, groups, labels, room):
 
 def change(proposed, labels):
     """The one change all of `proposed` (current_roles.SessionChanges) make, in the roster's words;
-    "" where two differ or one does more than its marks say."""
+    "" where two differ, one does more than its marks say or what goes reads as what comes."""
     moves = [(role == "orchestrator", *marks) for one in proposed for role, marks in one.marks.items()]
     if not moves or any(one.continues or one.drop_back_to for one in proposed):
         return ""
     _, gone, new = moves[0]
     words = lambda marks: session_rosters._display(session_rosters._format_role(labels, marks))
     arrow, minus = ("→", "−") if terminal.utf8() else ("->", "-")
+    same = all(one == moves[0] for one in moves)
+    if same and gone and words(gone) == words(new):
+        return ""
     if all(one[0] for one in moves):       # each to the same pool, from whatever it runs
-        runs = f"{words(gone)} " if gone and all(one == moves[0] for one in moves) else ""
-        return f"{runs}{arrow} {words(new)}"
-    if any(one != moves[0] for one in moves):
+        return f"{words(gone)} {arrow} {words(new)}" if same and gone else f"{arrow} {words(new)}"
+    if not same:
         return ""
     return "  ".join(f"{sign} {words(marks)}" for sign, marks in (("+", new), (minus, gone)) if marks)
 
 
 def _status(included, count, changes, what, room):
-    """The lines under the controls: how many of `count` sessions change, and `what` in them (change)."""
+    """What stands under the controls: how many of `count` sessions change, and `what` in them
+    (change) where one line of `room` holds both."""
     if not count:
-        text = "Choose sessions"
-    elif not included:
-        text = "Select a role"
-    elif not changes:
-        text = "Already up to date"
-    else:
-        who = f"{changes} of {count} sessions"
-        if count == 1:
-            who = "1 session"
-        elif what and changes == count:
-            who = f"{count} sessions"
-        text = f"{who}  {what}" if what else f"{who} will change"
-    return [part.strip() for part in terminal.wrap(text, room, spaced=True)]
+        return "Choose sessions"
+    if not included:
+        return "Select a role"
+    if not changes:
+        return "Already up to date"
+    who = "1 session" if count == 1 else f"{changes} of {count} sessions"
+    named = f"{f'{count} sessions' if 1 < count == changes else who}  {what}"
+    return named if what and terminal.cells(named) <= room else f"{who} will change"
 
 
 def render(cfg, included, records, checked, changes=None, expanded=False, *, labels, what="", at=None,
@@ -228,12 +226,18 @@ def render(cfg, included, records, checked, changes=None, expanded=False, *, lab
 
     arrow = terminal.styled(opened if expanded else closed, "accent")
     row([(("choose",), f"{arrow} Choose sessions")])
+
+    def under(text):        # the lines `text` takes under the disclosure, none where it fits beside it
+        return ([] if terminal.cells(lines[-1]) + 2 + terminal.cells(text) <= room
+                else terminal.wrap(text, room - 4, spaced=True))
     summary = _selection(checked, len(records), groups, labels, room - 4)
-    if terminal.cells(lines[-1]) + 2 + terminal.cells(summary) <= room:
-        lines[-1] += "  " + terminal.styled(summary, "muted")
+    if len(checked) == 1:       # its name alone where its model would take another line
+        summary = min(summary, _selection(checked, len(records), {}, labels, room - 4),
+                      key=lambda text: len(under(text)))
+    if parts := under(summary):
+        lines.extend("    " + terminal.styled(part, "muted") for part in parts)
     else:
-        lines.extend("    " + terminal.styled(part, "muted")
-                     for part in terminal.wrap(summary, room - 4, spaced=True))
+        lines[-1] += "  " + terminal.styled(summary, "muted")
 
     if expanded:
         roster, spans, buttons = session_rosters.render(
@@ -243,6 +247,7 @@ def render(cfg, included, records, checked, changes=None, expanded=False, *, lab
         targets.extend(buttons)
 
     if included is not None:
+        status = _status(included, len(checked), changes, what, room - 2)
         lines.extend("  " + terminal.styled(part, "muted")
-                     for part in _status(included, len(checked), changes, what, room - 2))
+                     for part in terminal.wrap(status, room - 2, spaced=True))
     return lines, places, targets

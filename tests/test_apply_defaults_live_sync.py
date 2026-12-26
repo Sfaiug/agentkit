@@ -408,8 +408,8 @@ class ApplyLive(Sandbox):
                 redirect_stdout(io.StringIO()):
             menu.apply_defaults(self.cfg, GRID, roles=("orchestrator",))
         self.assertEqual(len(counted), 2)
-        self.assertIn(f"3 sessions {config.model_name(self.cfg, self.old)} xhigh → ", counted[0])
-        self.assertIn(f"3 sessions {config.model_name(self.cfg, self.old)} xhigh → ", counted[1])
+        self.assertRegex(counted[0], rf"(?m)^ ?3 sessions {config.model_name(self.cfg, self.old)} xhigh → ")
+        self.assertRegex(counted[1], rf"(?m)^ ?3 sessions {config.model_name(self.cfg, self.old)} xhigh → ")
         self.assertNotIn("signed out", counted[1])
 
 

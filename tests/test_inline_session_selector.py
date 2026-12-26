@@ -108,7 +108,7 @@ class InlineSessionSelector(Sessions):
         self.term.wait("› ▸ Choose sessions")
         self.term.keys("Space")
         self.term.wait("› ↓ Choose sessions")
-        self.term.resize(40, 17)
+        self.term.resize(40, 16)
         self.term.wait(lambda s: "  − All (3)" in s and "Claude" in s)
         self.click("Choose sessions", "Choose")
         self.term.wait("› ▸ Choose sessions")

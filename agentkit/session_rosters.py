@@ -46,7 +46,7 @@ def _display(text):
     return text if terminal.utf8() else text.encode("ascii", "backslashreplace").decode()
 
 
-def _headings(groups, ticked, labels, room):
+def _headings(groups, labels, room):
     # Compare both buttons as escaped and wrapped, keeping the raw key for selection.
     def captions(label, tail):
         return [normalize("NFC", " ".join(terminal.wrap(text, room)))
@@ -57,9 +57,7 @@ def _headings(groups, ticked, labels, room):
         label = _display(_model_label(labels, key[1])) if key[0] == "model" else "Unreadable record"
         efforts = {effort for _, effort, *_ in members}
         shared = next(iter(efforts)) if len(efforts) == 1 else ""
-        tail = (f" {_display(shared)}" if shared and shared != "none" else "") + (
-            f" ({on} of {len(members)})" if 0 < (on := sum(name in ticked for name, *_ in members)) < len(members)
-            else f" ({len(members)})")
+        tail = (f" {_display(shared)}" if shared and shared != "none" else "") + f" ({len(members)})"
         headings[key] = label, tail, len(efforts) > 1
         used.update(captions(label, tail))
     for key, (label, tail, varies) in sorted(headings.items()):
@@ -151,15 +149,21 @@ def render(cfg, sessions, checked, *, labels=None, at=None, width=None):
 
     sep, inner = (" · " if terminal.utf8() else "  "), max(1, room - 4)
     canon = lambda ch: tuple(sorted((m, tuple(es)) for m, es in ch.items()))
-    headings = _headings(groups, ticked, labels, inner)
+    headings = _headings(groups, labels, inner)
     for gkey, members in groups.items():
         is_model, gnames, gtarget, otarget = gkey[0] == "model", [n for n, *_ in members], ("group", gkey), ("only", gkey)
         targets.extend((gtarget, otarget))
         label, tail, varies = headings[gkey]
-        head_mark = _mark(sum(n in ticked for n in gnames), len(gnames))
-        head = f"{head_mark} {terminal.styled(label, 'bold')}{terminal.styled(tail, 'muted')}"
+        on, total = sum(n in ticked for n in gnames), len(gnames)
+        head_mark = _mark(on, total)
         only_plain, only = f"Only {label}", terminal.styled(f"Only {label}", "muted")
-        gw, ow = terminal.cells(head), terminal.cells(only)
+        ow = terminal.cells(only)
+        some = f"{tail.removesuffix(f'({total})')}({on} of {total})" if 0 < on < total else tail
+        # how many are ticked, where saying so takes no more lines
+        tail = min(tail, some, key=lambda t: (
+            terminal.cells(label + t) + 2 + ow > inner, len(terminal.wrap(label + t, inner)), t != some))
+        head = f"{head_mark} {terminal.styled(label, 'bold')}{terminal.styled(tail, 'muted')}"
+        gw = terminal.cells(head)
         if 2 + gw + 2 + ow <= room:
             add(_lit(head, at == gtarget) + _lit(only, at == otarget),
                 [(3, 2 + gw, 0, gtarget), (5 + gw, 4 + gw + ow, 0, otarget)])

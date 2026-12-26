@@ -11,9 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agentkit import apply_panel, terminal
 from agentkit.current_roles import SessionChanges
+from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
 from test_key_apply_to_all_lists_its_sessions import Sessions
-from test_key_defaults_apply_to_all import CALM, lines
+from test_key_defaults_apply_to_all import CALM, MODELS, key_line, lines
 
 NAMES = ("acme-a", "acme-b", "acme-c")
 BOTH = {**CALM, "workers": ["opus", "fable"]}
@@ -83,12 +84,22 @@ class ApplySaysWhatItWillChange(Sessions):
                       lines(self.says("1 session  Opus 5.5 xhigh → Fable 5.1 xhigh")))
 
     def test_no_line_is_wider_than_a_narrow_screen(self):
-        self.up({**{name: seat("astra", "low") for name in NAMES}}, size=(40, 40))
+        self.up({name: seat("astra", "medium") for name in NAMES}, size=(40, 40))
         shown = self.asked()
         self.assertIn("› ■ All (3)  Current orchestrator", shown)
-        at = shown.index("  3 sessions  6 Astra low → Fable 5.1")
-        self.assertEqual(shown[at + 1], "  xhigh")
-        self.assertLessEqual(max(map(terminal.cells, shown)), 40)
+        self.assertIn("  3 of 3 sessions will change", shown)      # its name would not fit beside it
+        self.click("■ acme-c", "acme-c")
+        fewer = lines(self.says("2 of 2 sessions will change"))
+        self.assertIn("  − 6 Astra medium (3)  Only 6 Astra", fewer)       # nor would `2 of 3`
+        self.assertEqual(fewer.index(key_line("\n".join(fewer))), shown.index(key_line("\n".join(shown))))
+        self.assertLessEqual(max(map(terminal.cells, shown + fewer)), 40)
+
+    def test_two_releases_with_one_name_are_counted(self):
+        akconfig.write(self.home, {**MODELS, "opus": {"harness": "claude", "label": "Fable 5.1"}},
+                       workers=["fable"], reviewers=["astra"])
+        self.up({name: seat("opus") for name in NAMES[:2]})
+        self.asked()
+        self.says("2 of 2 sessions will change")
 
     def test_a_starts_on_the_role_last_worked_in(self):
         self.up({"acme-a": {"model": "fable", "record": CALM}})
@@ -114,6 +125,7 @@ class TheWords(unittest.TestCase):
                         (builds + reviews, f"+ 4 Neon high + xhigh  {minus} Opus 5.5 high"),
                         ([SessionChanges(marks={"orchestrator": swap})],
                          f"Opus 5.5 high {arrow} 4 Neon high + xhigh"),
+                        (builds + [SessionChanges(marks={"executor": swap[::-1]})], ""),
                         ([SessionChanges(marks={"orchestrator": swap, "executor": swap})], ""),
                         ([SessionChanges(continues={"workers": ["opus"]})], ""),
                         ([*builds, SessionChanges(continues={"workers": ["opus"]})], "")):

@@ -5,6 +5,7 @@ from contextlib import redirect_stdout
 import io
 import os
 from pathlib import Path
+import re
 import sys
 import unittest
 from unittest.mock import Mock, patch
@@ -92,7 +93,8 @@ class ApplyRestartText(Sandbox):
         with patch.object(orch, "tmux_out", tmux), patch.object(orch, "switch_lines", LINES), \
                 patch.object(orch, "listing", return_value=[{"name": name} for name in names]):
             frame, _ = self.apply(UTF8, 80, (None, "esc"), (None, "esc"))
-        self.assertIn(f"→ {LABEL} {EFFORT} seat-4 restarts on {LABEL} at {EFFORT}.", frame)
+        self.assertIn(f"■ seat-8 9 sessions Opus 5.5 xhigh → {LABEL} {EFFORT} "
+                      f"seat-4 restarts on {LABEL} at {EFFORT}.", frame)
         self.assertEqual((asked.count("list-panes"), set(asked)), (2, {"list-sessions", "list-panes"}))
 
     def moved(self):
@@ -110,7 +112,7 @@ class ApplyRestartText(Sandbox):
                 self.assertEqual(self.moved(), ("fable", LABEL, EFFORT))
 
     def test_a_stale_enter_never_approves_an_effort_that_looks_the_same(self):
-        # the last two restart notices read the same though the label and the effort both changed
+        # the last two notices read the same though the label and the effort both changed
         for was, now in (((LABEL, EFFORT), (LABEL, r"\xe9lev\xe9")),
                          ((r"Fable \xc9dition", "preview at high"), (f"{LABEL} at preview", "high")),
                          (("Fable", "preview at high"), ("Fable at preview", "high"))):
@@ -121,7 +123,9 @@ class ApplyRestartText(Sandbox):
                 first, second, *_ = self.apply(ASCII, 80, (lambda: self.default(*now), "enter"),
                                                (self.switch.assert_not_called, "enter"),
                                                (None, "esc"), (None, "esc"))
-                self.assertEqual(*(frame.partition("fix-api restarts")[2] for frame in (first, second)))
+                # but for the change named above the notice
+                self.assertEqual(*(re.sub("1 session .*(?= fix-api restarts)", "", frame)
+                                   for frame in (first, second)))
                 self.assertEqual(self.moved(), ("fable", *now))
 
     def test_a_stale_enter_never_approves_a_model_that_looks_the_same(self):

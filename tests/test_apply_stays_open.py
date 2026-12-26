@@ -43,7 +43,7 @@ class ApplyStaysOpen(Sessions):
         self.assertNotIn("✓ 2 sessions updated", self.term.wait("Already up to date"))
 
         self.click("□ reviews", "reviews")
-        self.term.wait(lambda s: "■ reviews" in s and "2 sessions  + 6 Astra medium" in s
+        self.term.wait(lambda s: "■ reviews" in s and "\n  2 sessions  + 6 Astra medium" in s
                        and "⏎ apply to 2" in key_line(s))
         self.term.keys("Enter")
         again = lines(self.term.wait("✓ 2 sessions updated"))
@@ -74,7 +74,7 @@ class ApplyStaysOpen(Sessions):
                           self.records()["acme-bad"]), (["/effort xhigh"], 1, self.before["acme-bad"]))
 
         self.term.keys("Down")
-        next_screen = self.term.wait("1 of 2 sessions  6 Astra high → Fable 5.1 xhigh")
+        next_screen = self.term.wait("\n  1 of 2 sessions  6 Astra high → Fable 5.1 xhigh")
         self.assertNotIn("✓ 1 session updated", next_screen)
         self.assertNotIn("signed out", next_screen)
         self.assertIn("⏎ apply to 1", key_line(next_screen))
