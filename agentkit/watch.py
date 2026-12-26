@@ -2524,7 +2524,11 @@ def _turn_failure(harness, name, pane, failed_fact=None, *, recorded=...):
             line = error_said(harness, lines[:-1] + [line])
         return line, failed_on(harness, [line])[0] if mark else None, line
     # What starts it again is still the screen's to say: no record holds a goal's trailer.
-    return line, orch.harness_plugin(harness).failure(line)[0], error_said(harness, lines)
+    outcome = orch.harness_plugin(harness).failure(line)[0]
+    if outcome in (SPENT, LIMITED):
+        with suppress(OSError):     # a safety check's words may name a limit: no word of the account
+            outcome = None if safety_refusal(orch.harness_plugin(harness), name) else outcome
+    return line, outcome, error_said(harness, lines)
 
 
 def stuck_on(harness, tail, name=None):
@@ -8388,13 +8392,16 @@ def safety_refusal(plugin, name, queues=False):
     """(conversation, when) of the safety refusal that seat's record ends on, or None; OSError where
     it cannot be read.  With `queues`, of the one its server takes a line on (`queues_on`), and of
     one its goal still stands on after the turn of a line, ak's or its owner's (`goal_refused`)."""
+    from .harness import strictly
     record = config.session_record(name) or {}
     cwd = record.get("cwd")
-    main = plugin.queues_on(record) if queues else plugin.conversation(record, cwd)
-    if main and plugin.safety_paused(record, cwd, main):
-        return main, plugin.error_at(record, cwd, main)[1]
-    at = plugin.goal_refused(record, cwd, main) if main and queues else None
-    return (main, at) if at else None
+    with suppress(ValueError), strictly(check_lines=False):     # no conversation, not an unread one
+        main = plugin.queues_on(record) if queues else plugin.conversation(record, cwd)
+        if main and plugin.safety_paused(record, cwd, main):
+            return main, plugin.error_at(record, cwd, main)[1]
+        at = plugin.goal_refused(record, cwd, main) if main and queues else None
+        return (main, at) if at else None
+    return None
 
 
 def refused_goes_on(plugin, name, cfg=None):
@@ -8426,18 +8433,20 @@ def safety_line(name):
     return SAFETY_LINE + (STILL_ASKED if asked else "")
 
 
-def _config_saved():
-    """What tells one saving of config.toml from another."""
-    with suppress(OSError):
-        return (config.HOME / config.CONFIG_NAME).stat().st_mtime_ns
-    return None
+def safety_anew(names):
+    """The hour `safety_held` gives ak's tries begins anew for those seats: played, or the switch
+    turned on, whether or not a look saw them stopped before."""
+    for name in names:
+        if seat_read(name).get("safety_silent"):
+            seat_write(name, safety_silent=None)
 
 
-def safety_held(cfg, session, harness, state, dry_run, log):
-    """Whether that seat, stopped by its provider's safety check, is left to its owner, told on a
-    latch of kind `safety`, as `continue_safety_pause` is off.  The owner, 21 Dec 2026, asked
-    whether off should also stop the resume ak types after such a pause: "Off stops both".
-    On, they are told once nothing has come of `safety_continued`'s tries, which go on, for an hour."""
+def safety_held(cfg, session, state, found, trying, dry_run, log):
+    """Whether that seat, stopped by its provider's safety check (`found`), is left to its owner,
+    told on a latch of kind `safety`, as `continue_safety_pause` is off.  The owner, 21 Dec 2026,
+    asked whether off should also stop the resume ak types after such a pause: "Off stops both".
+    On, they are told once nothing has come of `safety_continued`'s tries (`trying`), which go on,
+    for an hour."""
     if session.get("legacy") or session.get("exited"):
         return False
     name, on = session["name"], False
@@ -8445,19 +8454,9 @@ def safety_held(cfg, session, harness, state, dry_run, log):
     told = entry.get("kind") == "safety"
     with suppress(config.Error):    # mistyped is off
         on = config.continue_safety_pause(cfg)
-    try:
-        found = safety_refusal(orch.harness_plugin(harness), name)
-    except OSError:
-        return told         # says nothing of a safety check, nor that one is over
     if on and found:
-        mark, saved = seat_read(name).get("safety_silent") or {}, _config_saved()
-        if mark and mark["config"] != saved and not told:
-            # perhaps switched off and on between two looks: the hour begins anew
-            mark = {"since": time.time(), "config": saved}
-            if not dry_run:
-                seat_write(name, safety_silent=mark)
-        silent = max(mark.get("since", math.inf), state["seen_at"].get(name, 0))
-        if (found[1] or 0) > silent or time.time() - silent < GIVE_UP:
+        silent = max(seat_read(name).get("safety_silent") or math.inf, state["seen_at"].get(name, 0))
+        if not trying or (found[1] or 0) > silent or time.time() - silent < GIVE_UP:
             found = None    # something came of them, or may yet
     if not found:
         if told and not dry_run:
@@ -8498,8 +8497,7 @@ def safety_continued(cfg, session, harness, dry_run, log):
     Its record and its server decide, never its screen.  The seat's `safety_pause` says when ak's
     tries at this pause began and when the last one went.  A refusal later than the wait after
     that try begins a new pause, so a seat refused seconds into every turn stays in one.  Its
-    `safety_silent` says when the first try went that nothing has come of, and under which saving
-    of config.toml (`safety_held`).
+    `safety_silent` says when the first try went that nothing has come of (`safety_held`).
     """
     name, now, on = session["name"], time.time(), False
     try:
@@ -8532,8 +8530,8 @@ def safety_continued(cfg, session, harness, dry_run, log):
     if dry_run:
         log(f"would continue {name} through its own server: a safety check stopped it")
         return True
-    if (found[1] or 0) > (seat_read(name).get("safety_silent") or {}).get("since", -1):
-        seat_write(name, safety_silent={"since": now, "config": _config_saved()})
+    if (found[1] or 0) > (seat_read(name).get("safety_silent") or -1):
+        seat_write(name, safety_silent=now)
     with notify.session_lock(name) as held, look.aside():
         sent = plugin.continue_main(held, found[0], safety_line(held), str(uuid.uuid4()),
                                     # the switch and seat as they stand now: this pass read them earlier
@@ -8664,7 +8662,15 @@ def health(cfg, state, dry_run, log, names=None):
             if config.paused(name):
                 clear_stall(name, stalls.get(name, {}))
                 continue
-            if safety_held(cfg, session, harness, state, dry_run, log):
+            refused = None
+            try:
+                if not (session.get("legacy") or session.get("exited")):
+                    refused = safety_refusal(orch.harness_plugin(harness), name)
+            except OSError:     # says nothing of a safety check, nor that one is over
+                if stalls.get(name, {}).get("kind") == "safety":
+                    continue
+            trying = bool(continued and refused)    # not where only its goal still stands on one
+            if not trying and safety_held(cfg, session, state, refused, trying, dry_run, log):
                 continue
             at_prompt = (live or seat_read(name)).get("state") == "at_prompt"
             # Whether a login is expired is the `auth` verb's answer and never the pane's: a
@@ -8748,19 +8754,24 @@ def health(cfg, state, dry_run, log, names=None):
                 log(f"{name}: {entry.get('harness') or harness} can authenticate again; "
                     "cleared needs login")
                 entry = {}
-            refused = continued     # its record ends on the refusal: no word of its account
-            if continued:
-                with suppress(OSError):     # only its goal stands on it, after a later line's turn
-                    refused = safety_refusal(orch.harness_plugin(harness), name)
-            if not refused:
-                # Account recovery, like other capacity recovery, leaves closed seats alone.
-                account = seat_account(cfg, session, harness, provider, pane, dry_run, log)
-                if account == "paused":
-                    clear_stall(name, entry)
-                if account:
-                    continue
-            if continued:       # only `safety_held` tells its owner of it, whatever its screen says
+            seen = {}
+            if trying and entry.get("kind") != "safety":
+                # A stall from before the refusal goes, but not how long its screen has stood: a
+                # launch that takes only keys next is typed into by that.
+                if not entry.get("kind"):
+                    seen = {key: entry[key] for key in ("pane", "changed_at", "stall_line", "stall_at")
+                            if key in entry}
                 clear_stall(name, entry)
+                entry = {}
+            # Account recovery, like other capacity recovery, leaves closed seats alone.
+            account = seat_account(cfg, session, harness, provider, pane, dry_run, log)
+            if account == "paused":
+                clear_stall(name, entry)
+            if trying and not (account or safety_held(cfg, session, state, refused, trying, dry_run, log)
+                               or blank):
+                observe(seen, pane, harness, now)
+                stalls[name] = {**seen, "since": now}   # only `safety_held` tells its owner of it
+            if account or trying:
                 continue
             if blank:
                 continue        # no screen: nothing below this can be decided on one
@@ -8787,7 +8798,7 @@ def health(cfg, state, dry_run, log, names=None):
             if signature and logged_in(harness, state.get("auth_out")):
                 if entry.get("kind") != "login":
                     entry = stalls[name] = {"kind": "login", "signature": signature, "since": now}
-                if entry.get("nudged_at") or now - entry["since"] < STALL_WAIT:
+                if continued or entry.get("nudged_at") or now - entry["since"] < STALL_WAIT:
                     continue
                 with nullcontext() if dry_run else state_lock():
                     if (name in sync_seen(state, load_state()) or not _same_pane(session) or
@@ -8809,7 +8820,8 @@ def health(cfg, state, dry_run, log, names=None):
                     log(f"{name}: moving again")
                 if not stuck_on(harness, tail, name):
                     stalls.pop(name, None)
-                    stop_nudge(session, harness, pane, notice, records, dry_run, log)
+                    if not continued:
+                        stop_nudge(session, harness, pane, notice, records, dry_run, log)
                     continue
                 if entry.get("pane") != pane:
                     entry = stalls[name] = {"kind": "quiet", "pane": pane, "since": now}
@@ -8901,7 +8913,7 @@ def health(cfg, state, dry_run, log, names=None):
                         entry["told"], entry["notice"] = now, text
                     log(f"{name}: stalled on {mark} for {orch.span(stood)}; asked the user")
                     continue
-                if ((entry.get("reset_nudged_at") and not after_reset) or
+                if (continued or (entry.get("reset_nudged_at") and not after_reset) or
                         now - entry.get("nudged_at", 0) < NUDGE_EVERY):
                     continue
                 if dry_run:

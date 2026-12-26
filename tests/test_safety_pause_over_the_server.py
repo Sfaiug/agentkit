@@ -2,6 +2,7 @@
 server regardless of the screen. Only a launch whose server takes no line is typed into."""
 from datetime import datetime, timezone
 import json
+from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
@@ -81,15 +82,16 @@ class Health(seats.SeatErrorRecord):
     def test_the_hour_begins_anew_though_no_look_saw_it_paused_or_off(self):
         self.enterContext(patch.object(watch, "start_tick"))
         pause = lambda on: seat_options.press({"name": self.name, "paused": not on}, "pause")
-        switch = lambda off: self.switch.write_text(f"continue_safety_pause = {str(not off).lower()}\n")
-        for turn in (pause, switch):
+        switch = lambda off: off or watch.safety_anew(config.session_records())     # as the menu does
+        other = lambda _off: config.save(config.load() | {"remote_control": True})
+        for turn, asked in ((pause, None), (switch, None), (other, "safety")):
             self.seat_refused()
             self.look()
             self.look(59 * 60)
             turn(True)
             turn(False)
             self.look(120)
-            self.assertNotIn(self.name, self.state["stalls"])
+            self.assertEqual(self.state["stalls"][self.name].get("kind"), asked)
             self.look(watch.GIVE_UP)
             self.look(watch.GIVE_UP)
             self.assertTrue(self.state["stalls"][self.name]["told"])
@@ -100,7 +102,12 @@ class Health(seats.SeatErrorRecord):
         self.look()
         self.look(watch.GIVE_UP)
         told = self.state["stalls"][self.name]
-        with patch.object(harness.Harness, "safety_paused", side_effect=[True, OSError("unreadable")]):
+        whole = Path.open
+        def unreadable(path, *args, **kwargs):
+            if path == self.rollout:
+                raise OSError("unreadable")
+            return whole(path, *args, **kwargs)
+        with patch.object(Path, "open", unreadable):
             self.look(60)
         self.look(60)
         self.assertEqual(self.state["stalls"][self.name], told)
@@ -142,6 +149,36 @@ class Health(seats.SeatErrorRecord):
         with patch.object(codex, "_asked", lambda record, read: read(client, "main")):
             self.assertEqual(self.look(cfg=self.cfg | {"continue_safety_pause": True}), 1)
         self.assertEqual([provider for provider, _ in self.marked], ["openai"])
+
+    def test_a_goal_left_blocked_asks_its_owner_once_a_later_line_failed_for_an_hour(self):
+        self.seat_refused()
+        client, self.answer = Mock(), "unsent"
+        client.call.return_value = {"goal": {"status": "blocked", "updatedAt": self.now}}
+        self.now += 60
+        stamp = self.refused()[0]["timestamp"]
+        with self.rollout.open("a") as out:
+            out.writelines(json.dumps({**entry, "timestamp": stamp}) + "\n"
+                           for entry in seats.failed("codex", "server_overloaded", None, "Busy."))
+        with patch.object(codex, "_asked", lambda record, read: read(client, "main")):
+            self.assertEqual([self.look(), self.look(1800), self.look(1800)], [1, 1, 1])
+        self.assertTrue(self.state["stalls"][self.name]["told"])
+        self.assertEqual(self.typed, [])
+
+    def test_a_refused_seats_account_is_still_looked_after(self):
+        spent = {"openai": {"provider": "openai", "meters": [], "resets": 0,
+                            "exhausted_until": self.now + 7200}}
+        cfg, self.answer = self.cfg | {"continue_safety_pause": True}, "unsent"
+        self.words = "Not shown under the cybersecurity rate limit."     # no word of the account
+        self.seat_refused()
+        with patch.object(seats.usage, "collect", return_value={"openai": {}}):
+            watch.seat_write(self.name, usage_refusal={"line": "429", "at": self.now - 3600})
+            self.look(cfg=cfg)
+            self.assertIsNone(watch.seat_read(self.name).get("usage_refusal"))
+        self.pane = "›"
+        with patch.object(seats.usage, "collect", return_value=spent):
+            self.look(180, cfg)
+        self.assertEqual(watch.seat_read(self.name)["usage_wait"]["until"], self.now - 180 + 7200)
+        self.assertEqual((self.typed, self.marked), ([], []))
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()
@@ -207,7 +244,7 @@ class Health(seats.SeatErrorRecord):
             watch.notify.record(self.name, "needs", "Which port?")
             self.assertEqual((self.look(watch.STALL_WAIT), self.tries[1:]), (tries, self.tries[:1]))
             config.update_session(self.name, codex_queues=None)     # an older launch
-            self.assertEqual((self.look() + self.look(watch.STALL_WAIT), self.typed), (0, typed))
+            self.assertEqual((self.look(), self.typed), (0, typed))
             self.assertEqual(watch.notify.last(self.name)["text"], "Which port?")
             self.tries.clear()
 

@@ -5773,6 +5773,9 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                     before = copy.deepcopy(cfg)
                     cfg["continue_safety_pause"] = not config.continue_safety_pause(cfg)
                     if not (note := _saved(cfg, cfg, before)):
+                        if config.continue_safety_pause(cfg):
+                            from . import watch     # here, not at the top: watch imports this module
+                            watch.safety_anew(config.session_records())
                         blink(held_cells(places, here))
                     # its label back on a page turned to the lines under it: the state it holds
                     top = min(top, min(line for line, (row, _) in places.items() if row == here))
