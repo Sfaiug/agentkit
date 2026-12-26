@@ -21,6 +21,7 @@ import sys
 import tempfile
 import termios
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -77,6 +78,7 @@ class Check(unittest.TestCase):
         def look(wait=True):
             made.append(wait)
             watch.hook_look("herdr")
+            return True
         with patch.object(idle_compact.threading.Thread, "start"):
             looks = idle_compact.Looks("herdr", harness, "/fake/agentkit-test", "%7", look=look)
         looks.read = lambda: self.seat.pane.return_value
@@ -200,6 +202,7 @@ class Check(unittest.TestCase):
             with patch.object(watch, "word_from", now):
                 made.append(True)
                 watch.hook_look("herdr")
+            return True
         looks.look = look
 
         def redraws(name):
@@ -213,6 +216,36 @@ class Check(unittest.TestCase):
         clock[0] += idle_compact.AGAIN
         self.assertEqual(redraws("claude-working-pane.txt"), 3)
         self.assertGreater(redraws("claude-question-pane.txt"), 3)
+        self.assertEqual(watch.seat_read("herdr")["word"], "needs you")
+
+    def test_the_same_news_after_its_screen_settled_is_looked_at_at_once(self):
+        looks, made = self.looks()
+        self.show("claude-working-pane.txt")
+        looks.check()
+        question = (FIXTURES / "claude-question-pane.txt").read_text(encoding="utf-8")
+        # a look that read the screen before the question came back leaves its news as it was
+        with patch.object(looks, "read", lambda: question):
+            looks.check()
+        self.assertEqual(watch.seat_read("herdr")["word"], "working")
+        looks.check()                      # the turn runs on: settled
+        self.show("claude-question-pane.txt")
+        looks.check()
+        self.assertEqual(made, [True] * 3)
+        self.assertEqual(watch.seat_read("herdr")["word"], "needs you")
+
+    def test_a_look_that_failed_is_made_again_at_the_next_edge(self):
+        looks, _ = self.looks()
+        looks.look = looks.start
+        self.show("claude-question-pane.txt")
+
+        def looked():
+            watch.hook_look("herdr")
+            return 0
+        failed, ran = (SimpleNamespace(wait=wait) for wait in (lambda: 1, looked))
+        with patch.object(watch, "start_look", side_effect=[None, failed, ran]) as launch:
+            for _ in range(4):
+                looks.check()
+        self.assertEqual(launch.call_count, 3)
         self.assertEqual(watch.seat_read("herdr")["word"], "needs you")
 
     def test_a_pane_that_cannot_be_read_is_not_a_change(self):

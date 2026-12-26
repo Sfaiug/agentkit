@@ -38,7 +38,7 @@ class MovingSeatQuestion(unittest.TestCase):
             if looks.wake.is_set():
                 looks.wake.clear()
                 looks.check()
-                looks.read.assert_called_once_with()
+                looks.read.assert_called()      # and again after a look
                 looks.read.reset_mock()
                 word = watch.seat_read("herdr")["word"]
                 self.assertIn(word, drawn(fixture.seat.options[statusbar.TOP]))

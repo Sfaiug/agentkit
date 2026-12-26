@@ -89,10 +89,10 @@ class Looks:
         threading.Thread(target=self.follow, daemon=True).start()
 
     def start(self, wait=True):
-        """A look, waited for; or, as this wrapper ends, one that waits for that end instead."""
+        """A look, waited for, and whether it ran to its end; or, as this wrapper ends, one that
+        waits for that end instead."""
         process = watch.start_look(self.seat, ending=not wait)
-        if process and wait:
-            process.wait()
+        return bool(process and wait and process.wait() == 0)
 
     def read(self, timeout=5):
         """What the seat's own pane shows, as `watch.pane_text` captures it."""
@@ -112,16 +112,22 @@ class Looks:
             self.wake.clear()
             self.check()
 
+    def unseen(self):
+        pane = self.read()
+        return None if pane is None else watch.unseen(self.seat, self.harness, pane)
+
     def check(self):
         """Read the pane, and look at the seat where its reading differs from the published or
-        looked one (`watch.unseen`), once for the same news and then `AGAIN` seconds apart."""
+        looked one (`watch.unseen`); news a look left as it was, only `AGAIN` seconds apart."""
         if self.move and not self.move.advance():
             self.move = None
-        pane = self.read()
-        news = None if pane is None else watch.unseen(self.seat, self.harness, pane)
-        if news and (news != self.news or time.monotonic() >= self.again):
-            self.news, self.again = news, time.monotonic() + AGAIN
-            self.look()
+        news = self.unseen()
+        if news is None:
+            self.news = None        # settled: the same news later is another turn's
+        elif news != self.news or time.monotonic() >= self.again:
+            # a look that failed, or whose screen moved on under it, settled nothing yet
+            self.news = news if self.look() and self.unseen() == news else None
+            self.again = time.monotonic() + AGAIN
 
 
 def seat_looks(harness):
