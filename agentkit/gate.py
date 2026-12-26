@@ -2767,12 +2767,13 @@ def check_suite_pieces(_argv=()):
     the target's fallback, as pieces 1/3, 2/3 and 3/3 at once, each naming what it ran in a file
     of its own (`AK_RAN`), then as one piece (1/1), passing and naming its tests in another: each
     test once there and once among the pieces (`unlike`), so a split proves itself against its
-    own whole run.  Then as one piece given just a test they named (`AK_ONLY`), which must pass
-    and name just that test as run (`AK_RAN`) with none failed (`AK_FAILED`) or not there
-    (`AK_NOT_THERE`), and given that test beside one none of them named, ended by its runner
-    (`ran_to_end`), naming just the first as run, just the second as not there, and nothing else
-    as failed: ak retries a red piece's tests so, and narrows a red line by them
-    (`passes_what_it_holds`)."""
+    own whole run.  Then as one piece with `AK_ONLY` listing named tests (one, and two where the
+    suite holds them), which must pass and name just those as run (`AK_RAN`) with none failed
+    (`AK_FAILED`) or not there (`AK_NOT_THERE`); listing just a test none of them named, ended by
+    its runner (`ran_to_end`) and naming just it as not there; and listing both together, exiting
+    0 or as the missing test alone did, naming just the first as run, just the second as not
+    there, and nothing else as failed: ak retries a red piece's tests so, and narrows a red line
+    by them (`passes_what_it_holds`)."""
     command = gitcall.declared(Path.cwd(), "tests")
     if not command or not names_shard(command):
         raise SystemExit("The branch's tests: line must name AK_SHARD")
@@ -2820,17 +2821,25 @@ def check_suite_pieces(_argv=()):
 
         asked, lacked = named[0], max(named, key=len) + "-not-there"   # longer than any named
         # which tests, not how often: a suite of parts may name an absent test once in each
-        code, got = only("one", [asked])
-        if code or got["AK_RAN"] != {asked} or got["AK_FAILED"] or got["AK_NOT_THERE"]:
-            raise SystemExit(f"Given AK_ONLY listing {asked!r}, the line must pass, running just "
-                             f"{asked!r} and naming it in AK_RAN (none in AK_FAILED or "
-                             "AK_NOT_THERE)")
+        for label, tests in (("one", [asked]), *(("two", named[:2]),) * (len(named) >= 2)):
+            code, got = only(label, tests)
+            if code or got["AK_RAN"] != set(tests) or got["AK_FAILED"] or got["AK_NOT_THERE"]:
+                raise SystemExit(f"Given AK_ONLY listing {tests!r}, the line must pass, running "
+                                 "just those and naming them in AK_RAN (none in AK_FAILED or "
+                                 "AK_NOT_THERE)")
+        missing_code, got = only("missing", [lacked])
+        if (not ran_to_end(missing_code) or got["AK_RAN"]
+                or got["AK_NOT_THERE"] != {lacked} or got["AK_FAILED"] - {lacked}):
+            raise SystemExit(f"Given AK_ONLY listing {lacked!r}, the line must end by its runner, "
+                             f"running nothing and naming just {lacked!r} in AK_NOT_THERE "
+                             "(nothing else in AK_FAILED)")
         code, got = only("both", [asked, lacked])
-        if (not ran_to_end(code) or got["AK_RAN"] != {asked}
+        if (code not in (0, missing_code) or got["AK_RAN"] != {asked}
                 or got["AK_NOT_THERE"] != {lacked} or got["AK_FAILED"] - {lacked}):
             raise SystemExit(f"Given AK_ONLY listing {asked!r} and {lacked!r}, the line must run "
                              f"just {asked!r}, naming it in AK_RAN, and name just {lacked!r} in "
-                             "AK_NOT_THERE (ending by its runner, with nothing else in AK_FAILED)")
+                             "AK_NOT_THERE (exiting 0 or as the missing test alone did, with "
+                             "nothing else in AK_FAILED)")
     return 0
 
 
@@ -2872,8 +2881,8 @@ def split_suite_run(lp, command):
             "Keep the check below: it reads this branch's own `tests:` line and runs pieces "
             "1/3, 2/3 and 3/3 at the same time, then the whole line as one piece, "
             "`AK_SHARD=1/1`, which must pass and name each of its tests once: the pieces "
-            "together must name just those, each once. Last, the line as one piece given just a "
-            "test they named, which must pass, and given it beside one none of them did.\n")
+            "together must name just those, each once. Last, the line as one piece with `AK_ONLY` "
+            "listing named tests (which must pass), one none of them named, and both together.\n")
     try:
         handback.start_followups(lp.state, lp.run_dir, lp.log, lp.cfg,
                             split={"command": command, "text": text, "check": check,

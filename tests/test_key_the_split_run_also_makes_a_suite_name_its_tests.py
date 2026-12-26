@@ -94,21 +94,35 @@ class TheSplitRunAlsoMakesASuiteNameItsTests(unittest.TestCase):
 
     def test_a_selected_test_must_pass_and_report_no_failure(self):
         # An absent test may make the runner exit non-zero and name it in AK_FAILED, as long as
-        # the present test alone passes and the combined run ends by its runner.
+        # present tests pass and the combined run exits 0 or as the absent test alone did.
         absent_red = NAMING.replace(
             '*) echo "$t" >>"${AK_NOT_THERE:-/dev/null}" ;;',
             '*) echo "$t" >>"${AK_NOT_THERE:-/dev/null}"; '
             'echo "$t" >>"${AK_FAILED:-/dev/null}"; code=1 ;;') + 'exit "${code:-0}"\n'
-        done = self.check(absent_red)
-        self.assertEqual(done.code, 0, done.err)
+        # A runner like pytest exiting 5 when nothing is collected and 0 when a present test passes.
+        pytest_like = (NAMING + '[ -z "${AK_ONLY:-}" ] || [ -s "${AK_RAN:-/dev/null}" ] || exit 5\n')
+        for good in (absent_red, pytest_like):
+            with self.subTest(good=good):
+                done = self.check(good)
+                self.assertEqual(done.code, 0, done.err)
         for bad in (
                 # Fails under AK_ONLY without naming AK_FAILED (e.g. broken import setup).
                 NAMING + '[ -z "${AK_ONLY:-}" ] || exit 1\n',
+                # Single present test and single missing test each exit 0, but batch exits 1.
+                NAMING + '[ -z "${AK_ONLY:-}" ] || [ "$(wc -l <"$AK_ONLY")" -lt 2 ] || exit 1\n',
+                # Missing test exits 1, single test exits 0, multi-test present batch exits 1.
+                absent_red.replace(
+                    'exit "${code:-0}"',
+                    '[ -z "${AK_ONLY:-}" ] || [ "$(wc -l <"$AK_ONLY")" -lt 2 ] || '
+                    '[ -s "${AK_NOT_THERE:-/dev/null}" ] || code=1\nexit "${code:-0}"'),
+                # Missing test exits 5, combined run exits 1 (unreported failure of present test).
+                pytest_like + '[ ! -s "${AK_NOT_THERE:-/dev/null}" ] || '
+                              '[ ! -s "${AK_RAN:-/dev/null}" ] || exit 1\n',
                 # Names the selected test in AK_FAILED, alone or beside an absent one.
                 NAMING + '[ -z "${AK_ONLY:-}" ] || echo a >>"${AK_FAILED:-/dev/null}"\n',
                 NAMING + '[ ! -s "${AK_NOT_THERE:-/dev/null}" ] || '
                          'echo a >>"${AK_FAILED:-/dev/null}"\n',
-                # Shell/signal ending on the combined AK_ONLY run.
+                # Shell/signal ending on the absent or combined AK_ONLY run.
                 NAMING + '[ ! -s "${AK_NOT_THERE:-/dev/null}" ] || exit 127\n'):
             with self.subTest(bad=bad):
                 self.assertNotEqual(self.check(bad).code, 0)
