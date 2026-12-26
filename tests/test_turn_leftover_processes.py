@@ -16,7 +16,10 @@ sys.path.insert(0, str(REPO))
 from agentkit import config, run, turns, worker
 
 
-ADAPTER = r'''import json, os, subprocess, sys
+# Popen can return before the kernel shows the child's own environment and command line in
+# /proc; the line it prints comes from the program itself, so by then both are its own.
+SLEEPER = [sys.executable, "-c", "import time; print(flush=True); time.sleep(300)"]
+ADAPTER = f"#!{sys.executable}\nSLEEPER = {SLEEPER!r}\n" + r'''import json, os, subprocess, sys
 from pathlib import Path
 if sys.argv[1] == "auth":
     print("fixture token")
@@ -30,8 +33,8 @@ with calls.open("a") as fh:
                          "prompt": Path(sys.argv[5]).read_text(),
                          "session": sys.argv[7:]}) + "\n")
 if n == 0 or os.environ.get("TURN_LEAK_EVERY") == "1":
-    subprocess.Popen(["sleep", "300"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, start_new_session=True)
+    subprocess.Popen(SLEEPER, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                     stderr=subprocess.DEVNULL, start_new_session=True).stdout.readline()
 (out / "final.md").write_text("## Summary\nFinished." if n else "## Summary\nStarted.")
 (out / "session_id").write_text("fixture-session")
 (out / "stderr.log").write_text("")
@@ -61,7 +64,7 @@ class TurnLeftoverProcesses(unittest.TestCase):
         self.stack.enter_context(patch.object(turns, "note_turn_meters"))
         self.stack.enter_context(patch.object(run.usage, "account", return_value=(None, True)))
         adapter = self.root / "adapter.sh"
-        adapter.write_text(f"#!{sys.executable}\n{ADAPTER}")
+        adapter.write_text(ADAPTER)
         adapter.chmod(0o755)
         self.stack.enter_context(patch.object(config, "adapter", return_value=adapter))
         self.cfg = {"models": {"w": {"harness": "codex", "model": "fixture", "effort": "low",
@@ -112,10 +115,12 @@ class TurnLeftoverProcesses(unittest.TestCase):
         return [json.loads(line) for line in (self.root / "calls.jsonl").read_text().splitlines()]
 
     def spawn(self, marker):
-        proc = subprocess.Popen(["sleep", "300"], env={**os.environ, worker.RUN_MARKER: marker},
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        proc = subprocess.Popen(SLEEPER, env={**os.environ, worker.RUN_MARKER: marker},
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL)
         self.children.append(proc)
+        with proc.stdout as started:
+            started.readline()
         self.assertIn(f"{worker.RUN_MARKER}={marker}".encode(),
                       Path(f"/proc/{proc.pid}/environ").read_bytes().split(b"\0"))
         return proc
@@ -123,7 +128,7 @@ class TurnLeftoverProcesses(unittest.TestCase):
     def test_non_claude_nohup_is_stopped_without_another_call(self):
         code, text, session, dead = self.launch()
         self.assertEqual(worker.marked_pids(self.marker), [], "turn left its nohup child running")
-        self.assertTrue(any("sleep 300" in line for line in self.logs), self.logs)
+        self.assertTrue(any("sleep(300)" in line for line in self.logs), self.logs)
         calls = self.calls()
         self.assertEqual(len(calls), 1, calls)
         self.assertEqual((code, text, session, dead),
@@ -158,7 +163,7 @@ class TurnLeftoverProcesses(unittest.TestCase):
             self.launch()
         self.assertEqual(len(self.calls()), 1)
         self.assertEqual(worker.marked_pids(self.marker), [])
-        self.assertEqual(sum("sleep 300" in line for line in self.logs), 1)
+        self.assertEqual(sum("sleep(300)" in line for line in self.logs), 1)
 
     def test_failed_auth_turn_still_ends_its_processes(self):
         helper = self.spawn(self.marker)
@@ -171,7 +176,7 @@ class TurnLeftoverProcesses(unittest.TestCase):
                 self.assertRaises(worker.LoginExpired):
             self.launch()
         self.assertEqual(worker.marked_pids(self.marker), [helper.pid])
-        self.assertTrue(any("sleep 300" in line for line in self.logs))
+        self.assertTrue(any("sleep(300)" in line for line in self.logs))
 
 
 if __name__ == "__main__":
