@@ -343,8 +343,8 @@ def main(argv):
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             return adopt(root) if len(argv) == 3 else tick(root)
-        except Failed as exc:
-            say(str(exc))
+        except Exception as exc:  # noqa: BLE001 - a full disk pauses as a red build does
+            say(why(exc))
             if len(argv) == 2 and not (root / "attempt").exists():    # nothing left to put back
                 time.sleep(RED_PAUSE_SECONDS)
             return 1

@@ -91,8 +91,7 @@ def push(lp):
         # Rebase merges preserve the branch's messages, ignoring a merge commit body.
         # Change only the message: staged or untracked files cannot become checked code.
         old = gitcall.git(lp.wt, "show", "-s", "--format=%B", head)
-        # a merge an older ak made, still on targets, may end in its lane of looks alone's trailer
-        message = re.sub(r"(?m)^(Suite-Passed-Tree|Looks-Alone-Tree):.*\n?", "", old).rstrip()
+        message = unstamped(old)
         body = merge_body(lp, head)
         if body:
             message = add_suite_trailer(lp, message, body[-1])
@@ -548,6 +547,14 @@ def fork_and_pr(lp, target_branch, upstream_repo, permission):
     return roundloop.note(lp, "waiting for the maintainer")
 
 
+def unstamped(message):
+    """`message` without the stamps of earlier landings: a cherry-picked commit brings its own, and
+    only this landing says what its tree passed. Git reads a trailer's key in any case."""
+    # an older ak's merges, still on targets, may end in its lane of looks alone's trailer
+    return re.sub(r"(?im)^(Suite-Passed|Suite-Follows|Looks-Alone)-Tree[ \t]*:.*\n?", "",
+                  message).rstrip()
+
+
 def add_suite_trailer(lp, message, trailer):
     # Keep existing attribution in the trailer block Git and GitHub recognize.
     path = lp.run_dir / "merge-body.txt"
@@ -557,43 +564,47 @@ def add_suite_trailer(lp, message, trailer):
 
 
 def merge_body(lp, head, url=None):
-    """`gh pr merge`'s body for `head`, ending in a trailer naming its tree the suite passed, or
-    [] for none."""
+    """`gh pr merge`'s body for `head`, ending in a trailer naming its tree the suite passed and
+    free of earlier landings' stamps, or [] where GitHub's own body is that already."""
     checked = lp.state.get("final_check") or {}
     tree = checked.get("tree_sha")
     suite = gitcall.declared_suite(lp.wt, lp.target, ref=lp.state.get("target_sha"))
+    if not suite:
+        return []       # ak stamps nothing here
     # A tree landed over the target's own red tests (`land.red_part`) passed no whole suite.
-    if (suite and checked.get("suite") == suite and not checked.get("over")
-            and checked.get("tested", tree) == tree and checked.get("outcome") == "passed"
-            and checked.get("sha") == head and tree
-            and tree == gitcall.git(lp.wt, "rev-parse", f"{head}^{{tree}}")):
-        body = f"Suite-Passed-Tree: {tree}"
-        if url:
-            # An explicit body replaces GitHub's defaults, including co-author credit.
-            parts = pr_parts(url)
-            if parts is None:
-                lp.log(f"WARN cannot read the merge commit body for {url}; merging without suite trailer")
-                return []
-            api, owner, name, number = parts
-            try:
-                default, why = gh_json(
-                    lp.run_dir, *api, "graphql", "-f",
-                    "query=query($owner:String!,$name:String!,$number:Int!,$method:PullRequestMergeMethod!){"
-                    "repository(owner:$owner,name:$name){pullRequest(number:$number){"
-                    "viewerMergeBodyText(mergeType:$method)}}}",
-                    "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}",
-                    "-f", f"method={(lp.state.get('merge_method') or 'squash').upper()}",
-                    "-q", ".data.repository.pullRequest.viewerMergeBodyText | tojson")
-            except gitcall.Stopped as exc:
-                # Only the CI shortcut needs this read; the reviewed head stays pinned.
-                default, why = None, str(exc)
-            if not isinstance(default, str):
-                lp.log(f"WARN could not read the merge commit body for {url}: "
-                       f"{why or 'GitHub returned no body text'}; merging without suite trailer")
-                return []
-            body = add_suite_trailer(lp, default, body)
-        return ["--body", body]
-    return []
+    passed = (checked.get("suite") == suite and not checked.get("over")
+              and checked.get("tested", tree) == tree and checked.get("outcome") == "passed"
+              and checked.get("sha") == head and tree
+              and tree == gitcall.git(lp.wt, "rev-parse", f"{head}^{{tree}}"))
+    trailer = f"Suite-Passed-Tree: {tree}"
+    if not url:
+        return ["--body", trailer] if passed else []
+    # An explicit body replaces GitHub's defaults, including co-author credit.
+    parts = pr_parts(url)
+    if parts is None:
+        lp.log(f"WARN cannot read the merge commit body for {url}; merging without suite trailer")
+        return []
+    api, owner, name, number = parts
+    try:
+        default, why = gh_json(
+            lp.run_dir, *api, "graphql", "-f",
+            "query=query($owner:String!,$name:String!,$number:Int!,$method:PullRequestMergeMethod!){"
+            "repository(owner:$owner,name:$name){pullRequest(number:$number){"
+            "viewerMergeBodyText(mergeType:$method)}}}",
+            "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}",
+            "-f", f"method={(lp.state.get('merge_method') or 'squash').upper()}",
+            "-q", ".data.repository.pullRequest.viewerMergeBodyText | tojson")
+    except gitcall.Stopped as exc:
+        # The merge does not wait for this read; the reviewed head stays pinned.
+        default, why = None, str(exc)
+    if not isinstance(default, str):
+        lp.log(f"WARN could not read the merge commit body for {url}: "
+               f"{why or 'GitHub returned no body text'}; merging without suite trailer")
+        return []
+    body = unstamped(default)
+    if passed:
+        return ["--body", add_suite_trailer(lp, body, trailer)]
+    return ["--body", body] if body != default.rstrip() else []
 
 
 def require_review_pass(lp):

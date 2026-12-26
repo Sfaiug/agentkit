@@ -193,21 +193,27 @@ class MergeTrailer(unittest.TestCase):
                 self.assertEqual(self.git("log", "-1", "--format=%(trailers:key=Co-authored-by)"),
                                  "Co-authored-by: Acme <acme@localhost>")
 
-    def test_a_rebase_loses_the_trailers_an_older_landing_wrote(self):
+    def test_a_landing_drops_the_stamps_earlier_landings_wrote(self):
         # an older ak's lane of looks alone wrote one of its own, and its merges are on targets
-        self.git("checkout", "-q", "ak/fix-api")
-        lp = self.loop(method="rebase")
-        old = self.git("log", "-1", "--format=%B")
-        self.git("commit", "-q", "--amend", "-m",
-                 f"{old}\nLooks-Alone-Tree: {'1' * 40}\nSuite-Passed-Tree: {'2' * 40}")
-        lp.state["review"].update(run.commit_identity(self.repo))
-        lp.state["delivery_sha"] = self.git("rev-parse", "HEAD")
-        tree = self.git("rev-parse", "HEAD^{tree}")
-        self.assertTrue(run.final_check(lp, "origin/main"))
-        message = self.land(lp)
-        self.assertNotIn("1" * 40, message)
-        self.assertNotIn("2" * 40, message)
-        self.assertTrue(message.endswith(f"\nSuite-Passed-Tree: {tree}"), message)
+        for method, over in (("rebase", []), ("squash", []),
+                             ("rebase", ["widget.sh"]), ("squash", ["widget.sh"])):
+            with self.subTest(method=method, over=over):
+                self.git("checkout", "-q", "ak/fix-api")
+                lp = self.loop(method=method)
+                old = self.git("log", "-1", "--format=%B")
+                tree = self.git("rev-parse", "HEAD^{tree}")
+                self.git("commit", "-q", "--amend", "-m",
+                         f"{old}\nLooks-Alone-Tree: {'1' * 40}\nSuite-Passed-Tree: {'2' * 40}\n"
+                         f"suite-follows-tree: {tree}")
+                lp.state["review"].update(run.commit_identity(self.repo))
+                lp.state["delivery_sha"] = self.git("rev-parse", "HEAD")
+                self.assertTrue(run.final_check(lp, "origin/main"))
+                lp.state["final_check"]["over"] = over      # the target's own red tests
+                message = self.land(lp)
+                stamps = [line for line in message.splitlines() if "-tree:" in line.lower()]
+                self.assertEqual(stamps, [] if over else [f"Suite-Passed-Tree: {tree}"])
+                self.assertIn("Keep this explanation.", message)
+                self.assertIn("Co-authored-by: Acme <acme@localhost>", message)
 
     def test_enterprise_merges_read_the_default_body_on_the_pr_host(self):
         url = URL.replace("github.com", "ghe.acme.test")
