@@ -942,8 +942,9 @@ login)
     | jq -er --arg p "$p" '[.[] | select(.id == $p) | .method][0] // ""') || {
     echo "opencode: OpenCode did not list how $p signs in; no login started" >&2; exit 1; }
   if [ -n "$p" ] && [ -n "${AGENTKIT_FORBID_EMAILS:-}" ]; then
-    # Made in a database of its own and checked there, so one refused never replaces the login
-    # that stands.  An import leaves the active login active (2.6.6), hence the switch.
+    # Made in a database of its own, then imported, which leaves the active login active (2.6.6).
+    # Only the switch replaces it, checked under the lock every login of the provider takes; one
+    # refused is taken out again.
     REPO=$(repo_dir) && REPO=${REPO%$'\n'x} || exit 1
     stage=$(mktemp -d "${TMPDIR:-/tmp}/opencode-login.XXXXXX") || exit 1
     trap 'rm -rf -- "$stage"' EXIT
@@ -952,10 +953,12 @@ login)
       | jq -ce --arg p "$p" 'map(select(.integrationID == $p and .active == true)) | select(length == 1)') \
       || { echo "opencode: no login for $p was made" >&2; exit 1; }
     key=$(jq -r '.[0].value | select(.type == "key") | .key' <<<"$made") || exit 1
-    [ -z "$key" ] || { name=$(key_name "$key") && python3 -I "$REPO/tools/stage_login.py" check opencode "$name"; } || exit 1
-    opencode auth import ${ACCOUNT:+--standalone} <<<"$made" \
-      && opencode auth switch ${ACCOUNT:+--standalone} "$p" "$(jq -r '.[0].id' <<<"$made")" >/dev/null
-    exit $?
+    id=$(jq -r '.[0].id' <<<"$made") || exit 1
+    set -- opencode auth switch ${ACCOUNT:+--standalone} "$p" "$id"
+    [ -z "$key" ] || { name=$(key_name "$key") && set -- python3 -I "$REPO/tools/stage_login.py" run-checked opencode "$name" -- "$@"; } || exit 1
+    opencode auth import ${ACCOUNT:+--standalone} <<<"$made" || exit 1
+    "$@" >/dev/null || { opencode auth logout ${ACCOUNT:+--standalone} "$p" "$id" >/dev/null; exit 1; }
+    exit 0
   fi
   opencode auth login ${ACCOUNT:+--standalone} ${method:+--method "$method"} ${p:+"$p"} ;;
 logout)

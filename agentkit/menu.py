@@ -6036,7 +6036,12 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
                 loaded = config.load()
                 if provider in (loaded.get("providers") or {}):
                     fresh = loaded
-        if guarded and (duplicate := logins.duplicate_of(fresh, provider, account, asker=harness)):
+        duplicate = None
+        if guarded:
+            # the adapter checked before it committed: one that cannot be asked now undoes nothing
+            with suppress(config.Error):
+                duplicate = logins.duplicate_of(fresh, provider, account, asker=harness)
+        if duplicate:
             email = logins._clean_email(duplicate[0]) or "This email"
             other = logins._clean_text(duplicate[1])
             where = f"as {other}" if other else "on another subscription"

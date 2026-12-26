@@ -2,7 +2,7 @@
 
 import base64, ctypes, fcntl, hashlib, json, math, os, re, shutil, signal, stat, subprocess, sys, tempfile, threading, tomllib, unicodedata
 from collections import Counter
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 from pathlib import Path
 
 if hasattr(sys, "set_int_max_str_digits"): sys.set_int_max_str_digits(0)
@@ -115,28 +115,27 @@ def _guard_read(path, parse, *keys):
         return data if isinstance(data, dict) else None
     except (OSError, ValueError, RecursionError, KeyError, TypeError): return None
 
-def _fresh_forbid() -> dict[str, str]:
+def _fresh_forbid() -> dict[str, str] | None:
+    """{whose login: its label} of the provider's other subscriptions now, None where no config
+    lists them.  One that does not answer is a ValueError: it could be the login being made."""
     provider, adapter = os.getenv("AGENTKIT_PROVIDER"), os.getenv("AGENTKIT_GUARD_ADAPTER")
-    cfg, state = os.getenv("AGENTKIT_GUARD_CONFIG"), os.getenv("AGENTKIT_GUARD_STATE")
-    if not (provider and adapter and cfg): return {}
+    cfg = os.getenv("AGENTKIT_GUARD_CONFIG")
+    if not (provider and adapter and cfg): return None
     prov = _guard_read(cfg, lambda raw: tomllib.loads(raw.decode("utf-8")), "providers", provider)
-    if prov is None: return {}
+    if prov is None: return None
     accounts = prov.get("accounts")
     listed = [a for a in (accounts if isinstance(accounts, list) else ()) if isinstance(a, str) and a] or ["default"]
     raw_name = os.getenv("AGENTKIT_GUARD_NAME") or (prov.get("name") if isinstance(prov.get("name"), str) else "") or provider
     name = " ".join(line.strip() for line in raw_name.splitlines() if line.strip()) or provider
     seen = {os.getenv("AGENTKIT_ACCOUNT") or "default"}
-    env, cache, taken = _probe_env(), None, {}
+    env, taken = _probe_env(), {}
     for idx, acc in enumerate(listed, 1):
         if acc in seen: continue
         seen.add(acc)
         ok, email = _probe(adapter, provider, acc, env) if env is not None else (False, None)
-        if not ok and state:
-            if cache is None: cache = _guard_read(os.path.join(state, "logins.json"), load_json, provider) or {}
-            entry = cache.get(acc)
-            email = _clean_email(entry.get("email")) if isinstance(entry, dict) else None
-        if email is not None:
-            taken.setdefault(email.casefold(), name if len(listed) < 2 else f"{name} {_roman(idx)}")
+        label = name if len(listed) < 2 else f"{name} {_roman(idx)}"
+        if not ok: raise ValueError(f"cannot tell whose login {label} is; try again")
+        if email is not None: taken.setdefault(email.casefold(), label)
     return taken
 
 def check(prefix, email, fresh=True):
@@ -147,12 +146,23 @@ def check(prefix, email, fresh=True):
     def duplicate(label):
         where = f"as {label}" if label else "on another subscription"
         return fail(prefix, f"{email} is already added {where}")
+    try: taken = _fresh_forbid() if fresh else None
+    except ValueError as exc: return fail(prefix, str(exc))
+    # What the others say now outranks the list made before the sign-in opened.
+    if taken is not None: return duplicate(taken[needle]) if needle in taken else 0
     # Split only on LF so Unicode line separators cannot smuggle extra entries.
     for line in os.environ.get("AGENTKIT_FORBID_EMAILS", "").split("\n"):
         other, _, label = line.partition("\t")
         if other.strip().casefold() == needle: return duplicate(label.strip())
-    if fresh and (label := _fresh_forbid().get(needle)): return duplicate(label)
     return 0
+
+def run_checked(prefix, email, cmd):
+    """Runs cmd, which makes email's login the one in use, only while no other subscription has it."""
+    guard = _provider_guard()
+    try:
+        with _kc_lock(*guard) if guard else nullcontext():
+            return check(prefix, email) or subprocess.run(cmd).returncode
+    except OSError as exc: return fail(prefix, str(exc))
 
 def _check_data(prefix, data, extract, fresh=True):
     try:
@@ -656,6 +666,7 @@ def main(argv):
 def _dispatch(argv):
     cmd, a = (argv[1], argv[2:]) if len(argv) > 1 else ("", [])
     if cmd == "check" and len(a) == 2: return check(*a)
+    if cmd == "run-checked" and a[2:3] == ["--"] and a[3:]: return run_checked(*a[:2], a[3:])
     if cmd == "check-jwt" and len(a) == 4: return check_file(a[0], a[1], lambda d: jwt_claim(d, a[2], a[3]))
     if cmd == "check-json" and len(a) == 3: return check_file(a[0], a[1], lambda d: follow(d, a[2]))
     if cmd == "check-entry" and len(a) == 3: return check_file(a[0], a[1], lambda d: entry_email(d, a[2]))
@@ -674,7 +685,7 @@ def _dispatch(argv):
         return commit_pair(*a[:6], *a[7::2])
     if cmd == "commit-keychain" and (len(a) == 8 or (len(a) == 10 and a[8] == "--clear-file" and a[9])):
         return commit_keychain(*a[:8], *a[9:])
-    return fail("stage_login", "usage: check[-jwt|-json|-entry]|has-json[-stdin]|keychain-read|kc-exec-locked|kc-delete|commit[-pair|-keychain] ...") + 1
+    return fail("stage_login", "usage: check[-jwt|-json|-entry]|run-checked|has-json[-stdin]|keychain-read|kc-exec-locked|kc-delete|commit[-pair|-keychain] ...") + 1
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))

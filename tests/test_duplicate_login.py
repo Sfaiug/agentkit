@@ -44,15 +44,16 @@ class DuplicateLogin(Sandbox):
         self.printed = self.enterContext(patch("builtins.print"))
         self.run_adapter = self.enterContext(patch.object(subprocess, "run", wraps=subprocess.run))
 
-    def test_only_a_missing_answer_uses_the_cache(self):
+    def test_a_missing_answer_is_never_guessed(self):
         self.assertEqual(logins.other_emails(self.cfg, "acme"), {EMAIL: "Acme"})
         self.assertIsNone(logins.duplicate_of({}, "acme", others={}))
         self.assertEqual(logins.duplicate_of(self.cfg, "acme", others={" OWNER@ACME.TEST ": "A"}),
                          (EMAIL, "A"))
         accounts = self.cfg["providers"]["acme"]["accounts"] = ["default", "two", "three"]
         logins.path().write_text(json.dumps({"acme": dict.fromkeys(accounts, {"email": EMAIL})}))
-        with patch.object(logins, "_ask", side_effect=[{"email": None}, None, {"email": EMAIL}, None]):
-            self.assertEqual(logins.other_emails(self.cfg, "acme"), {EMAIL: "Acme II"})
+        with patch.object(logins, "_ask", side_effect=[{"email": None}, None, None]):
+            with self.assertRaisesRegex(config.Error, "whose login Acme II is"):
+                logins.other_emails(self.cfg, "acme")
             self.assertIsNone(logins.duplicate_of(self.cfg, "acme", others={EMAIL: "Acme II"}))
         self.assertEqual(logins.forbid_env({"a": "A\t I", "b": "B\x1b", "c\n": "C", 1: ""}),
                          {logins.FORBID_EMAILS_ENV: "a\tA I\nb"})

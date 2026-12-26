@@ -11,7 +11,7 @@ CLI = [sys.executable, "-I", str(base.STAGE)]
 class FreshGuard(unittest.TestCase):
     def setUp(self):
         base.StageLoginGuardLockBase.setUp(self)
-        self.adapter, self.cache = self.root / "adapter", self.root / "logins.json"
+        self.adapter = self.root / "adapter"
         self.src, self.dst = self.root / "src", self.root / "dst"
         self.src.write_text(json.dumps({"email": MAIL, "acct": {"emailAddress": MAIL}}))
         self.commit = ["commit", str(self.src), str(self.dst), "--json", "email"]
@@ -90,14 +90,12 @@ print('{"email":" OWNER@acme.test "}')""")
         self.assertEqual((self.root / "calls").read_text(), "\n")
         self.cfg.write_text("[providers.acme]")
         self.assertEqual(self.g["main"](["", "check-json", "test", str(self.src), "email"]), 1)
-        self.cache.write_text(json.dumps({"acme": {"default": {"email": MAIL}}}))
         for invalid in ([], {"bad\0": 1}, {"ok": 1, "bad": "x\0"}):
             os.environ["AGENTKIT_LOGIN_HOMES"] = json.dumps(invalid)
-            self.assertEqual(self.g["_fresh_forbid"](), {MAIL: "New Team"})
+            self.assertRaisesRegex(ValueError, "whose login New Team is", self.g["_fresh_forbid"])
         self.assertEqual((self.root / "calls").read_text(), "\n\n")
 
-    def test_cache_only_on_failure(self):
-        self.cache.write_text(json.dumps({"acme": {"b": {"email": MAIL}}}))
+    def test_no_answer_refuses(self):
         check = lambda: self.g["check"]("test", MAIL)
         for body, want in (('print(\'{"email":null}\')', 0), ('print(\'{"email":" "}\')', 1), ("sys.exit(1)", 1)):
             self.script(body)
@@ -133,15 +131,14 @@ print('{"email":" OWNER@acme.test "}')""")
         self.g["_kc_lock_root"]()
         lock.write_bytes(b"keep")
         lock.chmod(0o600)
-        self.cache.symlink_to(lock)
         read = mock.Mock(wraps=self.g["read_reg_mode"])
         with mock.patch.dict(self.g, read_reg_mode=read):
             with mock.patch.dict(os.environ, AGENTKIT_GUARD_CONFIG=str(lock)):
-                self.assertEqual(self.g["_fresh_forbid"](), {})
-            self.assertEqual(self.g["_fresh_forbid"](), {})
-        read.assert_called_once_with(str(self.cfg))
+                self.assertIsNone(self.g["_fresh_forbid"]())
+        read.assert_not_called()
         self.dst.symlink_to(self.root / "old")
-        self.script('os.replace(root / "logins.json", root / "dst")\nprint("{}")')
+        (self.root / "to-lock").symlink_to(lock)
+        self.script('os.replace(root / "to-lock", root / "dst")\nprint("{}")')
         self.assertEqual(self.g["main"](["", *self.commit]), 1)
         self.assertTrue(self.dst.samefile(lock))
         self.assertEqual(lock.read_bytes(), b"keep")

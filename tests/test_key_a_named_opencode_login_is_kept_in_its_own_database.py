@@ -122,12 +122,18 @@ class NamedOpencodeLoginDatabase(unittest.TestCase):
 
     def whose(self, **env):
         proc = self.run_adapter("login-end", env={"AGENTKIT_PROVIDER": "acme", **env})
-        return json.loads(proc.stdout)["email"] if proc.returncode == 0 else proc.returncode
+        if proc.returncode: return proc.returncode
+        said = json.loads(proc.stdout)
+        self.assertEqual(said, {"email": said["email"], "ends": None, "plan": None})   # a key has neither
+        return said["email"]
 
-    def test_a_login_is_known_by_its_key(self):
+    def test_a_login_is_known_by_the_end_of_its_key(self):
         self.data.mkdir(parents=True); self.cfg.parent.mkdir(parents=True)
         def named(key, end=""): return f"key{end} ({hashlib.sha256(key.encode()).hexdigest()[:12]})"
         rows = lambda value: {"AGENTKIT_ACCOUNT": "second", "FAKE_EXPORT_ROWS": json.dumps([{"integrationID": "acme", "active": True, "value": value}])}
+        for account in ("second", "third"):    # each its own database's
+            (self.data / f"opencode-{account}.db").write_text(json.dumps({"acme": [f"stored-{account}"]}), encoding="utf-8")
+            self.assertEqual(self.whose(AGENTKIT_ACCOUNT=account), named(f"key_stored-{account}", f" …{account[-4:]}"))
         # two keys can end alike or differ in case alone, and a short one is not shown
         for key, end in (("primary-key-1234", " …1234"), ("secondary-key-1234", " …1234"), ("issued-key-AbCd", " …AbCd"),
                          ("issued-key-abcd", " …abcd"), ("test", "")):
@@ -161,6 +167,14 @@ class NamedOpencodeLoginDatabase(unittest.TestCase):
         self.assertEqual((proc.returncode, proc.stderr.strip(), db.read_text(encoding="utf-8")), (1, f"opencode: {taken} is already added as Mimo I", stands))
         self.assertEqual(self.run_adapter("login", "again", env={**env, "AGENTKIT_FORBID_EMAILS": "\n"}, tty=True).returncode, 0)
         self.assertEqual(self.whose(AGENTKIT_PROVIDER="mimo", AGENTKIT_ACCOUNT="second"), taken)
+        # the others are asked again as it is made: what they hold now counts, not the list from before
+        config = self.root / "config.toml"; config.write_text('[providers.mimo]\naccounts = ["default", "second"]\n', encoding="utf-8")
+        guard = {**env, "AGENTKIT_FORBID_EMAILS": f"{taken}\tMimo I", "AGENTKIT_GUARD_CONFIG": str(config), "AGENTKIT_GUARD_ADAPTER": ADAPTER}
+        for usual, said in (("cred_other", ""), ("cred_mimo", f"opencode: {taken} is already added as mimo I")):
+            db.write_text(stands, encoding="utf-8"); (self.data / "opencode.db").write_text(json.dumps({"mimo": [usual]}), encoding="utf-8")
+            proc = self.run_adapter("login", "again", env=guard, tty=True)
+            self.assertEqual((proc.returncode, proc.stderr.strip()), (int(bool(said)), said))
+            self.assertEqual(json.loads(db.read_text(encoding="utf-8"))["mimo"], ["cred_old"] if said else ["cred_mimo", "cred_old"])
         self.assertEqual(list(self.root.glob("opencode-login.*")), [])
         self.assert_no_shared_account_call()
 
