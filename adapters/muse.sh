@@ -468,9 +468,10 @@ hooks)
 hook)
   # One event of a seat's muse, handed to hooks/seat-state.sh in the shape it reads.  A tool
   # batch names its tools inside it, so it goes on named for its first, as a tool's own hook
-  # is.  A question's notice names only the folder, so it goes on saying the question: the
-  # first row under the dialog's running `Request user input` line on the seat's own pane,
-  # where its launch named the pane; python3, which every host has, bounds the read.
+  # is, with the owner's answers by their questions' ids.  A question's notice names only the
+  # folder, so it goes on saying the question: the first row under the dialog's running
+  # `Request user input` line on the seat's own pane, where its launch named the pane; python3,
+  # which every host has, bounds the read.
   payload=$(cat)
   event=$(jq -r '.hook_event_name // empty' <<<"$payload" 2>/dev/null)
   # The session this launch opened goes into its receipt (agentkit/harness/muse.py `started`).
@@ -534,7 +535,9 @@ print(json.dumps(muse.background(event["session_id"]) if event["hook_event_name"
                  else None))' "$REPO" "${AGENTKIT_SESSION:-}" "$PPID" <<<"$payload" 2>/dev/null) ||
       held=null ;;
   esac
-  jq -c --arg asked "$asked" --argjson held "$held" '(if .tool_calls then .tool_name //= .tool_calls[0].tool_name else . end)
+  jq -c --arg asked "$asked" --argjson held "$held" '(if .tool_calls then .tool_calls[0] as $call | .tool_name //= $call.tool_name
+      | (try ($call.tool_response | fromjson.answers | map({(.id): del(.id)}) | add) catch null) as $answers
+      | if $answers then .tool_input = $call.tool_input | .tool_response = {$answers} else . end else . end)
     | if $asked == "" then . else .message = $asked end
     | if $held == null then . else .background_tasks = $held end' <<<"$payload" |
     bash "$REPO/hooks/seat-state.sh" ;;

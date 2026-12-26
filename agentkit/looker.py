@@ -199,7 +199,7 @@ def look(seat, answered, event, said, records=None):
     answer is the owner's word only where they gave one."""
     import json
     from . import watch
-    card = event == "PostToolUse" and bool(said)
+    card = event in ("PostToolUse", "PostToolBatch") and bool(said)
     watch.hook_look(seat, float(answered) if answered else None, "" if card else said,
                     prompt=event == "UserPromptSubmit", card=json.loads(said) if card else None,
                     records=records)
