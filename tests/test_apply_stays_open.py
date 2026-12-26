@@ -11,7 +11,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from test_key_an_apply_says_a_reason_once import NO_LOGIN
-from test_key_apply_to_all_lists_its_sessions import Sessions
+from test_key_apply_to_all_lists_its_sessions import BUILDS, Sessions
 from test_key_defaults_apply_to_all import CALM, key_line, lines
 
 
@@ -19,7 +19,7 @@ from test_key_defaults_apply_to_all import CALM, key_line, lines
 class ApplyStaysOpen(Sessions):
     def test_builds_to_two_of_four_stays_open_then_reviews_to_the_same_two(self):
         self.up({n: {"model": "fable", "record": CALM} for n in ("acme-a", "acme-b", "acme-c", "acme-d")})
-        self.term.keys("Right", "Right")
+        self.term.keys(*BUILDS)
         before_c = self.term.wait("xhigh   [■]")
         self.asked()
         self.click("■ acme-c", "acme-c"); self.term.wait("□ acme-c")
@@ -43,7 +43,7 @@ class ApplyStaysOpen(Sessions):
         self.assertNotIn("✓ 2 sessions updated", self.term.wait("Already up to date"))
 
         self.click("□ reviews", "reviews")
-        self.term.wait(lambda s: "■ reviews" in s and "2 of 2 sessions will change" in s
+        self.term.wait(lambda s: "■ reviews" in s and "\n  2 sessions  + 6 Astra medium" in s
                        and "⏎ apply to 2" in key_line(s))
         self.term.keys("Enter")
         again = lines(self.term.wait("✓ 2 sessions updated"))
@@ -74,7 +74,7 @@ class ApplyStaysOpen(Sessions):
                           self.records()["acme-bad"]), (["/effort xhigh"], 1, self.before["acme-bad"]))
 
         self.term.keys("Down")
-        next_screen = self.term.wait("1 of 2 sessions will change")
+        next_screen = self.term.wait("\n  1 of 2 sessions  6 Astra high → Fable 5.1 xhigh")
         self.assertNotIn("✓ 1 session updated", next_screen)
         self.assertNotIn("signed out", next_screen)
         self.assertIn("⏎ apply to 1", key_line(next_screen))

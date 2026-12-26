@@ -133,6 +133,9 @@ def render(cfg, sessions, checked, *, labels=None, at=None, width=None):
     targets.append(("all",))
     emit("  ", "    ", f"{all_mark} {terminal.styled('All', 'bold')} {terminal.styled(f'({len(items)})', 'muted')}",
          f"All ({len(items)})", "bold", ("all",), all_mark)
+    head = "  Current orchestrator"         # what the headings under it are
+    if items and terminal.cells(lines[-1] + head) <= room:
+        lines[-1] += terminal.styled(head, "muted")
 
     groups = {}
     for name in items:
@@ -151,10 +154,16 @@ def render(cfg, sessions, checked, *, labels=None, at=None, width=None):
         is_model, gnames, gtarget, otarget = gkey[0] == "model", [n for n, *_ in members], ("group", gkey), ("only", gkey)
         targets.extend((gtarget, otarget))
         label, tail, varies = headings[gkey]
-        head_mark = _mark(sum(n in ticked for n in gnames), len(gnames))
-        head = f"{head_mark} {terminal.styled(label, 'bold')}{terminal.styled(tail, 'muted')}"
+        on, total = sum(n in ticked for n in gnames), len(gnames)
+        head_mark = _mark(on, total)
         only_plain, only = f"Only {label}", terminal.styled(f"Only {label}", "muted")
-        gw, ow = terminal.cells(head), terminal.cells(only)
+        ow = terminal.cells(only)
+        some = f"{tail.removesuffix(f'({total})')}({on} of {total})" if 0 < on < total else tail
+        # how many are ticked, where saying so takes no more lines
+        tail = min(tail, some, key=lambda t: (
+            terminal.cells(label + t) + 2 + ow > inner, len(terminal.wrap(label + t, inner)), t != some))
+        head = f"{head_mark} {terminal.styled(label, 'bold')}{terminal.styled(tail, 'muted')}"
+        gw = terminal.cells(head)
         if 2 + gw + 2 + ow <= room:
             add(_lit(head, at == gtarget) + _lit(only, at == otarget),
                 [(3, 2 + gw, 0, gtarget), (5 + gw, 4 + gw + ow, 0, otarget)])

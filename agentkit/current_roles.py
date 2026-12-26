@@ -1,4 +1,4 @@
-"""Compare a draft with current sessions for both the inline count and the writer."""
+"""Compare a draft with current sessions for the inline count, its words and the writer."""
 
 from dataclasses import dataclass, field
 
@@ -15,6 +15,10 @@ class SessionChanges:
     preserve_reviewers: dict[str, list[str]] | None = None
     continues: dict[str, list[str]] = field(default_factory=dict)
     drop_back_to: bool = False
+    # What it takes out of each role and what it adds, for the panel's words; an orchestrator's, the
+    # pair it runs and the pool it moves to.  Words alone: no Enter is asked again over them.
+    marks: dict[str, tuple[dict[str, list[str]], dict[str, list[str]]]] = field(
+        default_factory=dict, compare=False)
 
     def __bool__(self):
         return bool(self.roles or self.switch_orchestrator or self.continues or self.drop_back_to)
@@ -157,7 +161,7 @@ def changes(cfg, session, original, draft, selected):
 
 
 def _changes(cfg, session, original, draft, targets):
-    roles, switch_orchestrator, drop_back_to, continues = {}, False, False, {}
+    roles, switch_orchestrator, drop_back_to, continues, marks = {}, False, False, {}, {}
     for role, target in targets.items():
         # A marked model may stay in this list: readers let the mark win, and a seat moved off its
         # main returns there only while the model it runs is in it (watch.continue_marks).
@@ -170,6 +174,8 @@ def _changes(cfg, session, original, draft, targets):
             if (_running_orchestrator(cfg, session, "back_to") if has_back else running) not in target_set:
                 drop_back_to = has_back and running in target_set
                 switch_orchestrator = not drop_back_to
+                if switch_orchestrator:
+                    marks[role] = _grouped([running] if running else []), _grouped(target)
             continue
         current = _pairs(role_choices.marked(cfg, session, role))
         was = role_choices.marked(cfg, original, role)
@@ -177,12 +183,14 @@ def _changes(cfg, session, original, draft, targets):
         merged = _merged([(m, e) for m, e in current if m not in gone], _pairs(was), target)
         if set(merged) != set(current):
             roles[role] = _grouped(merged)
+            marks[role] = (_grouped(one for one in current if one not in merged),
+                           _grouped(one for one in merged if one not in current))
     preserve = (role_choices.marked(cfg, session, "reviewer")
                 if "executor" in roles and "reviewer" not in roles
                 and role_choices.implicit_reviewers(session) else None)
     return SessionChanges(roles=roles, switch_orchestrator=switch_orchestrator,
                           preserve_reviewers=preserve, continues=continues,
-                          drop_back_to=drop_back_to)
+                          drop_back_to=drop_back_to, marks=marks)
 
 
 def batch(cfg, records, checked, original, draft, selected):

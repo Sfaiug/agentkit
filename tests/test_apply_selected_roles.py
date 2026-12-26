@@ -8,7 +8,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
-from test_key_apply_to_all_lists_its_sessions import SEATS, Sessions
+from test_key_apply_to_all_lists_its_sessions import BUILDS, SEATS, Sessions
 from test_key_defaults_apply_to_all import MODELS, key_line
 
 BACK = lambda s: "a apply to current sessions" in key_line(s)
@@ -32,9 +32,9 @@ class ApplySelectedRoles(Sessions):
         self.up({n: {**s, "record": {**s["record"], "note": "keep", "continue_with": {"reviewers": ["opus"]}}}
                  for n, s in SEATS.items()})
         before = {n: json.loads(b) for n, b in self.raw().items()}
-        shown = self.asked("Right", "Right")
+        shown = self.asked(*BUILDS)
         self.assertLessEqual({"  Apply to current sessions    □ orch   ■ builds   □ reviews",
-                              "  3 of 3 sessions will change"}, set(shown))
+                              "  3 sessions  + Fable 5.1 xhigh"}, set(shown))
         self.assertNotIn("restart", "\n".join(shown))
         after = self.enter()
         skip = ("workers", "efforts", "role_choices")
@@ -49,9 +49,9 @@ class ApplySelectedRoles(Sessions):
         self.assertNotIn("⏎ apply to", key_line(self.term.wait("Already up to date")))
         self.term.keys("Escape")
         self.term.wait(BACK)
-        snap, _ = self.raw(), self.asked("Left", "Left")
+        snap, _ = self.raw(), self.asked("Left", "Left", "Enter", "Escape")
         self.term.keys("Down", "Right", "Space")
-        self.term.wait(lambda s: "1 of 2 sessions will change" in s and "⏎ apply to 1" in key_line(s))
+        self.term.wait(lambda s: "1 of 2 sessions  Fable 5.1 max → Fable 5.1 xhigh" in s and "⏎ apply to 1" in key_line(s))
         mw, now = self.enter()["acme-web"], self.raw()
         ks = ("workers", "reviewers", "continue_with")
         self.assertEqual((self.seats["acme-web"].wait_lines(1), now["acme-api"], now["acme-docs"],
@@ -88,7 +88,7 @@ class ApplySelectedRoles(Sessions):
         self.up({"acme-imp": {"model": "fable", "record": {"workers": ["opus"], "efforts": FABLE["efforts"]}},
                  "acme-cw": {"model": "fable", "record": {"workers": ["fable"], "reviewers": ["astra"],
                                                           "efforts": eff}}}, size=(40, 20))
-        self.term.keys("Down", "Down", "Down", "a")
+        self.term.keys("Down", "Down", "Down", "a", "Space")
         self.assertNotIn("⏎ apply to", key_line(self.term.wait("Select a role")))
         self.term.keys("Enter")
         self.click("□ reviews", "reviews")
@@ -100,7 +100,7 @@ class ApplySelectedRoles(Sessions):
         mid = self.enter()
         self.assertEqual((mid["acme-imp"]["workers"], mid["acme-imp"]["reviewers"], mid["acme-cw"]["continue_with"]),
                          (["opus"], ["opus", "astra"], {"reviewers": ["opus"]}))
-        self.asked("Up", "Up", "Up", "Right", "Right")
+        self.asked("Up", "Up", "Up", "Right", "Right", "Enter", "Escape")
         self.assertEqual(self.enter()["acme-cw"]["continue_with"], {"reviewers": ["opus"], "workers": ["opus"]})
 
 

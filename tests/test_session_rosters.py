@@ -88,7 +88,7 @@ class SessionRostersTest(unittest.TestCase):
                 self.assertEqual(seen, set(targets))
         self.assertEqual((toml_stats, by_width[100][2]), ([], by_width[40][2]))
         plain100 = [terminal.plain(line, spaced=True) for line in by_width[100][0]]
-        for want in ("  − All (16)", "  − Fable high (10)  Only Fable", "  ■ Astra (3)  Only Astra",
+        for want in ("  − All (16)  Current orchestrator", "  − Fable high (6 of 10)  Only Fable", "  ■ Astra (3)  Only Astra",
                      "    builds: Astra high + xhigh, Bolt medium · reviews: Astra low, Bolt medium", "    builds: Astra high + xhigh, Bolt medium · reviews: none",
                      "    effort: high · builds: Fable high · reviews: Crux xhigh", "    effort: xhigh · builds: Fable high · reviews: Crux xhigh",
                      "    effort: xhigh · builds: Fable medium + high · reviews: Crux xhigh", "  ■ Unreadable low (1)  Only Unreadable",
@@ -133,7 +133,7 @@ class SessionRostersTest(unittest.TestCase):
             ls2, _, targets2 = session_rosters.render(cfg, iter([("a", {"orchestrator": "fable", "workers": [], "reviewers": []}),
                                                                  ("b", {"orchestrator": "fable", "workers": [], "reviewers": []})]), ["a"], labels=labels, width=40)
             self.assertEqual([terminal.plain(ln, spaced=True) for ln in ls2],
-                             ["  - All (2)", "  - Fable high (2)  Only Fable", "    builds: none  reviews: none", "    # a  . b"])
+                             ["  - All (2)  Current orchestrator", "  - Fable high (1 of 2)  Only Fable", "    builds: none  reviews: none", "    # a  . b"])
             self.assertEqual(targets2, [("all",), ("group", ("model", "fable")), ("only", ("model", "fable")), ("session", "a"), ("session", "b")])
         with patch.object(terminal, "colour_depth", return_value=24):
             lit_lines, lit_places, _ = session_rosters.render(

@@ -5,6 +5,7 @@ from contextlib import redirect_stdout
 import io
 import os
 from pathlib import Path
+import re
 import sys
 import unittest
 from unittest.mock import Mock, patch
@@ -59,7 +60,7 @@ class ApplyRestartText(Sandbox):
             self.assertEqual(menu.apply_defaults(self.cfg, GRID, roles=("orchestrator",)), {})
         self.assertEqual(list(keys), [])
         printed = out.buffer.getvalue()
-        frames = [printed[a:b].decode(encoding) for a, b in zip(ends, ends[1:])]
+        self.frames = frames = [printed[a:b].decode(encoding) for a, b in zip(ends, ends[1:])]
         for line in "".join(frames).splitlines():
             self.assertLessEqual(terminal.cells(line), width, line)
         return [" ".join(frame.split()) for frame in frames]
@@ -92,7 +93,8 @@ class ApplyRestartText(Sandbox):
         with patch.object(orch, "tmux_out", tmux), patch.object(orch, "switch_lines", LINES), \
                 patch.object(orch, "listing", return_value=[{"name": name} for name in names]):
             frame, _ = self.apply(UTF8, 80, (None, "esc"), (None, "esc"))
-        self.assertIn(f"9 of 9 sessions will change seat-4 restarts on {LABEL} at {EFFORT}.", frame)
+        self.assertIn(f"■ seat-8 9 sessions Opus 5.5 xhigh → {LABEL} {EFFORT} "
+                      f"seat-4 restarts on {LABEL} at {EFFORT}.", frame)
         self.assertEqual((asked.count("list-panes"), set(asked)), (2, {"list-sessions", "list-panes"}))
 
     def moved(self):
@@ -118,10 +120,11 @@ class ApplyRestartText(Sandbox):
                     config, "model_label", lambda _harness, model, said="": said or model):
                 self.switch.reset_mock()
                 self.default(*was)
-                first, second, *_ = self.apply(ASCII, 80, (lambda: self.default(*now), "enter"),
-                                               (self.switch.assert_not_called, "enter"),
-                                               (None, "esc"), (None, "esc"))
-                self.assertEqual(first, second)
+                self.apply(ASCII, 80, (lambda: self.default(*now), "enter"),
+                           (self.switch.assert_not_called, "enter"), (None, "esc"), (None, "esc"))
+                # but for the change named on the status line
+                self.assertEqual(*(re.sub("(?m)^(  1 session  ).* -> .*$", r"\1", frame)
+                                   for frame in self.frames[:2]))
                 self.assertEqual(self.moved(), ("fable", *now))
 
     def test_a_stale_enter_never_approves_a_model_that_looks_the_same(self):
