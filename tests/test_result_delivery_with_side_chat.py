@@ -264,6 +264,23 @@ class SideChat(MainResult):
         self.reopened("main", self.root / "elsewhere")
         self.told_once(*self.run_ending(), self.goes_on_in("next", self.root / "elsewhere"))
 
+    def test_a_seat_reopened_on_a_refused_goal_goes_on_whatever_covers_its_composer(self):
+        cfg, self.goal = self.cfg | {"continue_safety_pause": True}, "blocked"
+        with self.path.open("a") as out:
+            out.writelines(json.dumps(entry) + "\n" for entry in failed("codex", "cyber_policy", None, "Declined."))
+        codex.prepare("acme", self.root, "main")
+        watch.relaunched("acme", "codex", watch.MIDTURN_LINE, 9000, launched=False)
+        asked, answer = [], self.answer
+        self.answer = lambda method, **request: (asked.append(method), answer(method, **request))[1]
+        look = lambda: (watch.health(cfg, {"stalls": {}}, False, QUIET), asked.count("thread/goal/set"))[1]
+        with patch.object(config, "load", return_value=cfg), \
+             patch.multiple(watch, sync_title=QUIET, _announce_health=QUIET, seat_account=QUIET):
+            self.assertEqual(look(), 0)     # the server up is still the launch's before it
+            self.reopened("main", self.root)
+            self.assertEqual(look(), 0)     # the line it was reopened with goes in first
+            watch.seat_write("acme", midturn=None)
+            self.assertEqual((look(), self.queued), (1, []))
+
     def test_a_line_goes_back_to_a_conversation_its_owner_edited(self):
         self.goes_on_in("next")
         first = self.paths["next"]

@@ -29,7 +29,7 @@ class MainActivity(LocalPeer, FreshStart):
     def test_fresh_start(self):
         with patch.object(codex.Client, "main_target", wraps=codex.Client.main_target) as observe:
             self.assertEqual(self.answer("main"), "idle")
-        self.assertEqual(observe.call_args_list, [call("acme", "main", deadline=112)] * 3)
+        self.assertEqual(observe.call_args_list, [call("acme", "main", deadline=112, reopened=False)] * 3)
 
     def test_side_reply(self):
         self.assertIsNone(self.answer("side"))

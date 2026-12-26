@@ -1277,12 +1277,13 @@ class Harness:
         hook = self._hook("read_thread_status")
         return hook(name, expected, deadline=deadline) if hook else None
 
-    def queues_on(self, record):
+    def queues_on(self, record, reopened=False):
         """The main conversation that seat's launch takes a result on (`queue_result`'s
         `expected`), None while its launch cannot say yet, or False where it takes none that
-        way. Only the route: `queue_result` proves the conversation before anything goes."""
+        way. Only the route: `queue_result` proves the conversation before anything goes. With
+        `reopened`, before its first prompt the one it was reopened on, where `continue_main` goes."""
         hook = self._hook("result_thread")
-        return hook(record) if hook else False
+        return hook(record, reopened) if hook else False
 
     def queue_result(self, name, expected, line, message_id, allow, deadline=None):
         """Offer one result to the idle main conversation. 'accepted' confirms queueing only.

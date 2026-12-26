@@ -113,6 +113,10 @@ class Health(seats.SeatErrorRecord):
         config.update_session(self.name, codex_queues=None)     # an older launch
         self.assertEqual([self.look(), self.look(watch.STALL_WAIT)], [0, 0])
         self.assertEqual(self.typed, [watch.SAFETY_LINE])
+        self.seat_refused()     # reopened, not prompted since: its server first
+        codex.prepare(self.name, self.work, codex.conversation(config.session_record(self.name)))
+        self.assertEqual([self.look(), self.look(watch.STALL_WAIT)], [1, 1])
+        self.assertEqual(self.typed, [watch.SAFETY_LINE])
 
     def test_an_open_question_holds_back_no_try_and_is_not_answered(self, type_into=watch.type_into):
         typing = lambda _seat, text, *_a, veto, **_kw: not (veto(self.name) or self.typed.append(text))

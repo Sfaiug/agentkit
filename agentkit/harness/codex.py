@@ -1352,10 +1352,11 @@ def _main_target(name, expected, deadline, confirm, *, reopened=False):
 class Client:
     """The Unix transport is WebSocket, including its HTTP upgrade and masking."""
     @staticmethod
-    def main_target(name, expected, deadline=None, *, confirm=None):
-        """Local evidence for the thread the current launch has open, without connecting."""
+    def main_target(name, expected, deadline=None, *, confirm=None, reopened=False):
+        """Local evidence for the thread the current launch has open, without connecting; `reopened`,
+        of the one it was reopened on too, until its first prompt."""
         try:
-            return _main_target(name, expected, deadline, confirm)
+            return _main_target(name, expected, deadline, confirm, reopened=reopened)
         except (OSError, ValueError, TypeError, KeyError, RuntimeError, MemoryError, config.Error):
             return None
 
@@ -1724,8 +1725,7 @@ def plain_stop(script, caller):
 def _with_main(name, expected, deadline, on_idle=None, on_known=None, *, reopened=False):
     """Use the main thread's own server while the seat still owns that rollout."""
     def observe():
-        return (Client.main_target(name, expected, deadline=deadline)
-                or (reopened and _main_target(name, expected, deadline, None, reopened=True) or None))
+        return Client.main_target(name, expected, deadline=deadline, reopened=reopened)
 
     try:
         target = observe()
@@ -1775,10 +1775,11 @@ def _bounded_receipt(fh):
     return json.loads(_bounded_read(fh), **STRICT_JSON)
 
 
-def result_thread(record):
+def result_thread(record, reopened=False):
     """The thread a result queues on (`Harness.queues_on`): the one its launch has open
     (`_open_thread`), None while the receipt is missing, held or doubtful, or False for a
-    launch from before `prepare` marked it or not prompted yet.  Never its rollout, which a FIFO would hold up."""
+    launch from before `prepare` marked it or not prompted yet: with `reopened`, then the thread it was
+    reopened on, if any.  Never its rollout, which a FIFO would hold up."""
     if not record.get("codex_queues"):
         return False
 
@@ -1787,7 +1788,8 @@ def result_thread(record):
     except (OSError, ValueError, RecursionError):
         return None
     if receipt and not receipt.keys() & {"event", "ambiguous"}:
-        return False    # 0.179 reports no start before the first prompt, fresh or resumed
+        # 0.179 reports no start before the first prompt, fresh or resumed
+        return reopened and receipt.get("expected") or False
     return found[0] if found else None
 
 
@@ -1827,7 +1829,8 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
                 retract = cleanup.enter_context(
                     contextlib.nullcontext(lambda: None) if instead else receipt())
                 try:
-                    verified = Client.main_target(name, expected, deadline=client.deadline, confirm=confirm)
+                    verified = Client.main_target(name, expected, deadline=client.deadline,
+                                                  confirm=confirm, reopened=bool(goal))
                     if verified is None or peer.poll(0):
                         raise config.Error("Codex queue offer withdrawn")
                     with client._exchange():
@@ -1852,7 +1855,7 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
             _remaining(deadline)
             outcome = "accepted"
 
-    _with_main(name, expected, deadline, offer)
+    _with_main(name, expected, deadline, offer, reopened=bool(goal))
     return outcome
 
 

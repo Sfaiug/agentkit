@@ -8386,7 +8386,7 @@ def safety_refusal(plugin, name, queues=False):
     one its goal still stands on after the turn of a line, ak's or its owner's (`goal_refused`)."""
     record = config.session_record(name) or {}
     cwd = record.get("cwd")
-    main = plugin.queues_on(record) if queues else plugin.conversation(record, cwd)
+    main = plugin.queues_on(record, reopened=True) if queues else plugin.conversation(record, cwd)
     if main and plugin.safety_paused(record, cwd, main):
         return main, plugin.error_at(record, cwd, main)[1]
     at = plugin.goal_refused(record, cwd, main) if main and queues else None
@@ -8507,10 +8507,10 @@ def safety_continued(cfg, session, harness, dry_run, log):
         sent = plugin.continue_main(held, found[0], safety_line(held), str(uuid.uuid4()),
                                     # the switch and seat as they stand now: this pass read them earlier
                                     lambda: config.continue_safety_pause(config.load())
-                                    and refusal(held) == found,
+                                    and refusal(held) == found and not marked_line(held),
                                     deadline=time.monotonic() + SENT_WAIT)
-        if sent == "unsent":
-            return True
+        if sent == "unsent":    # one not prompted yet still takes keys
+            return plugin.queues_on(config.session_record(held) or {}) is not False
         seat_write(held, safety_pause={"since": since, "tried": now})
     log(f"{held}: a safety check stopped it; continued it through its own server"
         + (", which did not confirm it" if sent == "uncertain" else ""))
