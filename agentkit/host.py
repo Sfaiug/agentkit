@@ -1852,7 +1852,7 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
             same_layout = layout == final
             if final is not None and not same_layout:
                 # Only a confirmed promotion cancels a deduction, even across a rename.
-                top = {identity for weight, identity in final[-1].values() if weight == CPU_WEIGHT_MAX}
+                top = {identity for weight, identity in final[-1].values() if weight >= CPU_WEIGHT_MAX}
                 lower = [scope for scope in lower if identities[scope] not in top]
         cpu_used = (_kept_from_rates(rates, cpu_dir, lower)
                     if lower is not None else rates.get(cpu_dir))

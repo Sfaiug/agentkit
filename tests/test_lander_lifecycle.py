@@ -73,7 +73,7 @@ class LanderLifecycle(unittest.TestCase):
         # Every passed run waits behind this check: it outweighs every run for the CPU.
         self.assertIn(f"CPUWeight={host.CPU_WEIGHT_MAX}", kw["properties"])
         self.assertFalse(kw.get("nice"))
-        self.assertNotIn("CPUWeight=40", kw["properties"])
+        self.assertNotIn(f"CPUWeight={run.RUN_CPU_WEIGHT}", kw["properties"])
         self.assertEqual(output, self.turn.with_suffix(".log"))
         self.assertEqual(env["AK_RUN_DEPTH"], "0")
         for key in ("AGENTKIT_RUN", "AK_PARENT_RUN", "AK_RUN_LOG", "AK_RUN_SCOPE",

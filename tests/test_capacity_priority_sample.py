@@ -88,11 +88,11 @@ class PrioritySample(unittest.TestCase):
         other = self.cg / "another.slice"
         busy = other / "busy.scope"
         self.weigh(other / "check.scope", MAX)
-        self.weigh(busy, 50)
+        self.weigh(busy, RUN_CPU_WEIGHT)
         self.rates[busy] = 2
         (self.runs / busy.name).symlink_to(busy)
         linked = self.runs / "linked.scope"
-        self.weigh(linked, 50)
+        self.weigh(linked, RUN_CPU_WEIGHT)
         (linked / "cpu.stat").symlink_to(busy / "cpu.stat")
         for snapshot in ("", '{"slice_cpu_used":6}'):
             os.environ["AK_HOST_READINGS"] = snapshot
@@ -237,6 +237,7 @@ class PrioritySample(unittest.TestCase):
 
         self.enterContext(patch.object(host, "_sample_cpu", after_counters))
         for weight, rename, expected in ((MAX, False, (1.5, 1)), (MAX, True, (1.5, 1)),
+                                         (100, False, (1.5, 1)),    # back to the kernel default
                                          (1, True, (0.5, 3)), (RUN_CPU_WEIGHT + 1, False, (0.5, 3))):
             with self.subTest(weight=weight, rename=rename):
                 self.tree()

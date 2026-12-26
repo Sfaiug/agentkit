@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, orch, record, watch
+from agentkit import config, host, orch, record, watch
 
 T0, SEAT, WINDOW = 2000000, "fix-api", watch.AFTER_MERGE_WINDOW
 TAKES = {("slow", "health"): 30, ("live", "deployed"): 5}     # what a run's probe takes
@@ -47,13 +47,17 @@ class LiveFollower(Sandbox):
         super().setUp()
         self.clock, self.began = Clock(), {}
         for module, name, fake in (
-                # the follower started is this process, with the lock it is handed on its stdin
-                (orch, "start_in_slice", lambda *_a, stdin, **_kw: os.dup2(stdin, 0)),
+                (orch, "start_in_slice", self.start),
                 (orch, "find", lambda _name: {"name": SEAT, "created": 100, "exited": False}),
                 (watch, "type_at_prompt", lambda *_a, **_kw: False),        # never at its prompt
                 (watch, "health_command", self.probe),
                 (watch, "time", self.clock)):
             self.stack.enter_context(patch.object(module, name, fake))
+
+    def start(self, *_a, stdin, target_slice, properties, **_kw):
+        self.assertEqual(target_slice, orch.run_slice_name())
+        self.assertIn(f"CPUWeight={host.CPU_WEIGHT_MAX}", properties)
+        os.dup2(stdin, 0)    # this process follows with the lock it is handed on stdin
 
     def probe(self, _repo, _sha, _command, checked, **_kw):
         """A run's `health:` or `deployed:` probe, taking `TAKES` and passing from `UP`."""

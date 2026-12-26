@@ -1147,7 +1147,7 @@ def yield_cpu(unit, log):
     delivery leave, and a thread of theirs that wakes takes its core at once.
 
     A weight shares CPU over time; it does not decide who runs next.  A check's tests wake
-    thousands of times a second, and beside runs at RUN_CPU_WEIGHT each wake stood behind a run
+    thousands of times a second, and beside runs at weight 40 each wake stood behind a run
     thread until its time slice ended: a check took 84 minutes beside busy runs, 43 beside none
     (13 Nov 2026).  Idle is read against the unit's siblings: runs share alike, and the runs'
     slice keeps its weight beside the seats'.  A slice has that weight on each core by what its

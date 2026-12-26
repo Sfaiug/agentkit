@@ -321,7 +321,7 @@ class MemoryCap(unittest.TestCase):
                 ["sleep", "1"], "agentkit-run-demo",
                 target_slice=orch.run_slice_name(), properties=props)
         self.assertIn("--slice=agentkit-seats.slice", seat_argv)
-        self.assertNotIn("CPUWeight=40", seat_argv)
+        self.assertNotIn(f"CPUWeight={run.RUN_CPU_WEIGHT}", seat_argv)
         self.assertNotIn("IOWeight=40", seat_argv)
         self.assertIn("--slice=agentkit-runs.slice", run_argv)
         joined = " ".join(run_argv)
