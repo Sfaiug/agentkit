@@ -88,6 +88,23 @@ class DeliveryIntentLink(Sandbox):
         self.done(60)
         self.assertEqual(self.receipts(), ([("claude:b", 60, None)], []))
 
+    def moved(self, owner, at, ak):
+        """What a done at 40 keeps: the owner wrote in `owner` at `at`, ak alone in `ak` at 20."""
+        self.said(owner, at)
+        receipt = harness.load("claude").receipt(self.said(ak), ak, "continue")
+        config.seat_file("input", "fix-api").write_text(json.dumps(receipt) + "\n")
+        self.said(ak, 20)
+        config.update_session("fix-api", conversation="b", left=[self.said("a")])
+        self.ended("run", owner="fix-api", started_at=35, merged=True)
+        self.done(40)
+        return self.receipts()
+
+    def test_a_conversation_a_move_opened_since_the_start_hides_none(self):
+        self.assertEqual(self.moved("a", 10, ak="b"), ([("claude:b", 40, 10)], [("claude:b", 40, "run")]))
+
+    def test_one_ak_alone_wrote_in_before_the_first_message_may_hide_an_earlier(self):
+        self.assertEqual(self.moved("b", 30, ak="a"), ([("claude:b", 40, None)], []))
+
     def done_during_change(self, at, **fields):
         read = notify.conversation_of
 

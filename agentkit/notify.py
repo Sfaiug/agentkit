@@ -2220,12 +2220,20 @@ def owner_messages(name, seat=None):
 def _intent(name, done_at):
     """Record the done on the finishing conversation. Across the conversations the done
     checker reads, the first owner message after the latest done starts this delivery.
-    Each conversation must have an owner message by now or we may miss an earlier start.
+    One without any by now may hide an earlier start in what ak cannot read, unless all typed there
+    since that done came later, as where a move opened it: 5 of 8 dones lost theirs, 24 Dec 2026.
     Even a done with an unknown start or unchanged work bounds the next delivery."""
     from . import menu, plan
 
     def key(seat):
         return f"{seat[0].name}:{seat[3]}"
+
+    def may_hide(seat, last, began):
+        with suppress(OSError, ValueError):
+            typed = [message["at"] for message in seat[0].user_messages(*seat[1:])      # ak's lines too
+                     if message["at"] <= done_at]
+            return not typed or any((last is None or at > last) and at < began for at in typed)
+        return True
 
     current = conversation_of(name)
     if current is None or not current[3]:
@@ -2233,8 +2241,8 @@ def _intent(name, done_at):
     # The sample can change even under the seat lock. Losing the finishing conversation
     # costs us the start, but the done still belongs to it.
     receipt = key(current)
-    asked = {key(seat): [at for at in owner_said(name, seat) if at <= done_at]
-             for seat in conversations_of(name)}
+    seats = {key(seat): seat for seat in conversations_of(name)}
+    asked = {one: [at for at in owner_said(name, seat) if at <= done_at] for one, seat in seats.items()}
     records = menu.run_records()
     merged = sorted(directory.name for directory, state in records
                     if state.get("merged") and transitions.launched_session(state) == name)
@@ -2242,14 +2250,15 @@ def _intent(name, done_at):
     ticked = plan.outcomes(name, runs=False)
     work = hashlib.sha256(json.dumps([ticked, merged]).encode()).hexdigest()
     began = None
-    if receipt in asked and all(asked.values()):
+    if receipt in asked and any(asked.values()):
         known = [history.last_done(conversation) for conversation in asked]
         if None in known:
             return
         last, since, then = max(known, key=lambda row: (row[0] is not None, row[0]))
         times = itertools.chain.from_iterable(asked.values())
         began = min((at for at in times if last is None or at > last), default=None)
-        if work == then or (last is None and began < since):
+        if began is not None and (work == then or (last is None and began < since) or any(
+                may_hide(seats[one], last, began) for one, times in asked.items() if not times)):
             began = None
     # the runs the seat started for it, whose going live is the intent's
     runs = [] if began is None else [
