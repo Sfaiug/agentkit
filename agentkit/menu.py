@@ -2500,8 +2500,10 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                                opens={name: min(len(lines), opens) for name, lines in said.items()})
                  if paged else [flat])
         if owned and cursor is not None:
-            page = next((number for number, lines in enumerate(pages)
-                         if any(name == cursor for _, name in lines)), page)
+            on = [number for number, lines in enumerate(pages)
+                  if any(name == cursor for _, name in lines)]
+            # a heading is over every page its project's seats go on to: the one up stays up
+            page = page if page in on and isinstance(cursor, Path) else next(iter(on), page)
         page = min(max(page, 0), len(pages) - 1)
         key_lines = terminal.key_line(key_text, width)
         if len(pages) > 1 and not newrow:   # the new row's turn no page
@@ -2810,9 +2812,12 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     # each page's first seat or heading drawn on no page before it, so the highlight resting
     # there has that page up: a heading over its project's next page, or a tall seat's rest, is not
     turns, before = [], set()
-    for lines in pages:
+    for number, lines in enumerate(pages):
         turns.append(next((name for _, name in lines
                            if isinstance(name, (str, Path)) and name not in before), None))
+        if number == page and isinstance(cursor, Path) and cursor in before and turns[-1]:
+            order.remove(cursor)      # from that heading, pointed at, ↑ and ↓ go on where it is
+            order.insert(order.index(turns[-1]), cursor)
         before.update(name for _, name in lines)
     drawn.update(order=order, cursor=cursor, pointing=pointing,
                  ask=top + at + 1 if at else None, spots=spots, turns=turns, titled=not compact,
@@ -9511,8 +9516,9 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                     elif (key.name != "click" and shown["offers"] and (pointing or pages == 1)
                             and 0 <= at < len(seat_options.ALONG)):
                         option, pointing = seat_options.ALONG[at], True
-                    elif (there := turned(shown.get("turns") or [], page, cursor, turn)) != cursor:
-                        cursor, option, pointing = there, None, False
+                    elif there := turned(shown.get("turns") or [], page, None, turn):
+                        page, cursor = shown["turns"].index(there), there
+                        option, pointing = None, False
                     continue
                 typed, key = key, pressed(key, shown, found)
                 if key in seat_options.OPTIONS:

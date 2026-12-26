@@ -21,10 +21,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from test_menu_keys import Menu  # noqa: E402
+import test_menu_keys  # noqa: E402
+from test_menu_keys import DOWN, Menu  # noqa: E402
 from agentkit import config, menu, terminal  # noqa: E402
 
-RIGHT, LEFT = b"\x1b[C", b"\x1b[D"
+RIGHT, LEFT, UP = b"\x1b[C", b"\x1b[D", b"\x1b[A"
 
 
 def page_of(lines):
@@ -58,6 +59,37 @@ class TurnInTheLoop(unittest.TestCase):
         child.frame(lambda lines: page_of(lines).startswith("1 / "))
         child.leave()
         self.assertNotIn("<opened", child.text())
+
+    def test_a_project_s_name_pointed_at_keeps_its_page_and_every_arrow_goes_on_from_there(self):
+        # a project naming its feature switches: its name, over each of its pages, is a row
+        headed = test_menu_keys.CHILD.replace("cfg = config.load()", """
+filed = menu.by_project
+def by_project(*args):
+    groups = filed(*args)
+    for project in groups.values():
+        project.update(name="acme", checkout=config.CODE / "acme", switches=[])
+    return groups
+menu.by_project = by_project
+cfg = config.load()""")
+        seats = [f"seat-{n:02d}" for n in range(1, 17)]
+        with patch.object(test_menu_keys, "CHILD", headed):
+            child = Menu(self, seats, rows=12, cols=60)
+
+        def lit(keys, page, name):
+            child.send(keys)
+            return child.frame(lambda lines: page_of(lines).startswith(f"{page} / ")
+                               and any("›" in line and name in line for line in lines))
+
+        lines = lit(RIGHT, 2, "seat-")
+        shown = [n for n, name in enumerate(seats) if any(name in line for line in lines)]
+        before, first, after = (seats[n] for n in (shown[0] - 1, shown[0], shown[-1] + 1))
+        point = b"\x1b[<35;30;12M\x1b[<35;2;1M"        # off the list, then onto the name
+        for keys, page, name in ((point, 2, "acme"), (DOWN, 2, first), (point, 2, "acme"),
+                                 (RIGHT, 3, after), (LEFT, 2, first), (point, 2, "acme"),
+                                 (LEFT, 1, "acme"), (RIGHT, 2, first), (point, 2, "acme"),
+                                 (UP, 1, before)):
+            lit(keys, page, name)
+        child.leave()
 
 
 class KeyLine(Sandbox):
