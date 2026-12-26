@@ -1089,8 +1089,8 @@ RUNS_DID = "reading what your runs did"              # what run history reads ar
 @contextmanager
 def _uninterruptible():
     """Hold off Ctrl+C, Ctrl+\\ and Ctrl+Z -- both as terminal control signals on the process
-    group (`terminal.no_control`) and as signals to this process -- while a non-leavable wait
-    runs, restoring them once it finishes."""
+    group (`terminal.no_control`) and as signals to this process -- while a job runs, restoring
+    them once it finishes."""
     saved = {}
     try:
         for name in ("SIGINT", "SIGQUIT", "SIGTSTP"):
@@ -4978,11 +4978,15 @@ def _held_steps(cfg, held):
     return [(model, key, now) for (model, key), (_, now) in held.items() if model in cfg["models"]]
 
 
-def _wait_job(work, job, doing, after=None):
-    """Run `work` under `waited` with no key leaving it, the screen's name (terminal.named) and
-    `job` in the header and `doing` beside the spinner."""
-    return waited(work, " · ".join(filter(None, (terminal.named(), job))),
-                  doing=doing, back=False, after=after)
+def _wait_job(work, job, doing, after=None, back=False):
+    """Run `work` under `waited`, no key leaving it unless `back`, the screen's name
+    (terminal.named) and `job` in the header and `doing` beside the spinner.  No key typed at it
+    goes on to what follows its answer, such as a login's own prompt."""
+    title = " · ".join(filter(None, (terminal.named(), job)))
+    if not back:
+        return waited(work, title, doing=doing, back=False, after=after)
+    with _uninterruptible(), terminal.esc_wait():
+        return waited(work, title, doing=doing, after=after, handoff=True)
 
 
 def _saving(work, doing):
@@ -6054,8 +6058,12 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
         slot, others = account or config.DEFAULT_ACCOUNT, {}
         if provider and provider in (providers or {}) and any(
                 acc != slot for acc in config.accounts(cfg, provider) or [config.DEFAULT_ACCOUNT]):
-            others = _wait_job(lambda: logins.other_emails(cfg, provider, exclude=slot, asker=harness),
-                               "signing in", f"checking {picked}'s subscriptions")
+            try:
+                others = _wait_job(
+                    lambda: logins.other_emails(cfg, provider, exclude=slot, asker=harness),
+                    "signing in", f"checking {picked}'s subscriptions", back=True)
+            except Back:
+                return _CANCELLED       # before the login as at it: nothing has run yet
         forbid = logins.forbid_env(others)
         if guarded:
             # A first login must stage too: a second can arrive while it is open.
