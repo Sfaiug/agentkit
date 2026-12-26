@@ -1,4 +1,4 @@
-"""A red tip is compared with the running install exactly when the comparison can decide.
+"""A red tip is compared with the last pass exactly when the comparison can decide.
 
 Offline: origin is a throwaway bare repository, ~/agentkit its clone under a temporary HOME,
 behind it.  Only the suite body is fake -- it writes `exit`, `output` and `failed` the way
@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, orch, update, watch
+from agentkit import config, orch, update, versions, watch
 
 
 def git(where, *args):
@@ -59,8 +59,8 @@ class LiveCompareOnlyWhenItDecides(unittest.TestCase):
         self.first = self.merge("first")
         subprocess.run(["git", "clone", "-q", str(self.origin), str(self.clone)],
                        check=True, capture_output=True, timeout=60)
-        # a host that may not push: the tick's push of `live` goes nowhere
-        git(self.clone, "remote", "set-url", "--push", "origin", str(self.root / "gone.git"))
+        git(self.origin, "update-ref", "refs/heads/live", self.first)
+        stack.enter_context(patch("agentkit.notify.page"))
         self.now, self.suites, self.started, self.handed = int(time.time()), {}, [], []
 
     def merge(self, text):
@@ -92,6 +92,8 @@ class LiveCompareOnlyWhenItDecides(unittest.TestCase):
     def tick(self, after=1):
         self.now += after
         update.go_live(lambda _: None, now=self.now)
+        with patch.object(config, "BEGAN", os.stat(self.clone)):
+            versions.final(time.time())
 
     def head(self):
         return git(self.clone, "rev-parse", "HEAD")
@@ -105,13 +107,14 @@ class LiveCompareOnlyWhenItDecides(unittest.TestCase):
         self.tick()
         self.assertEqual((self.started, self.handed), ([older, tip], []))
         self.origin.rename(self.root / "away.git")
-        self.tick()     # the second red waits for HEAD's check, which waits for a fetch
-        self.assertEqual((self.started, self.handed, self.head()), ([older, tip], [], self.first))
+        self.tick()     # the second red waits for the last pass's check, which waits for a fetch
+        self.assertEqual((self.started, self.handed, self.head()), ([older, tip], [], tip))
         (self.root / "away.git").rename(self.origin)
         self.tick()
         self.assertEqual(self.started, [older, tip, self.first])
         self.tick()
         self.assertEqual(self.head(), tip)
+        self.assertEqual(git(self.origin, "rev-parse", "live"), tip)
         self.assertEqual(len(self.handed), 1)
         self.assertIn("standing faults", self.handed[0])
 

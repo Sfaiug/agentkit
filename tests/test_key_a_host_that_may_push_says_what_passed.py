@@ -1,10 +1,6 @@
-"""A tick that logs a commit live pushes it to origin's `live`, and origin says whether it may.
+"""Only a passing check pushes its commit to origin's `live`, unforced.
 
-The model turns that test new agentkit code are paid once, on a host that may push to
-agentkit's repository, and every other host takes only what passed there.  So a tick that logs
-`agentkit is live at <commit>` pushes that commit, unforced, to origin's branch `live`, and
-says `origin's live is at <commit>` once origin took it; a refusal is said nowhere and not
-tried again, and a `live` the commit is not ahead of stays.  Black-box: tests/fixtures/
+Black-box: tests/fixtures/
 akinstall.py's Home, as tests/test_key_update_ff.py builds it, first under the
 fixture's `ssh`, which refuses git's push, then under one that serves it (`PUSH`) beside the
 fetch; origin's `live` is read from its bare repository.  Each case pins every line the tick
@@ -15,6 +11,7 @@ from collections import namedtuple
 import re
 import shlex
 import sys
+import time
 from pathlib import Path
 import unittest
 
@@ -45,26 +42,30 @@ class AHostThatMayPushSaysWhatPassed(unittest.TestCase):
         cls.addClassCleanup(home.close)
         akconfig.write(home, ["opus"])
         cls.install = install = Install(home)
+        home.write(".agentkit/state/agentkit-may-push", "true\n")
         cls.start = install.head()
         cls.tick()      # the checkout's daily git gc runs at the first tick, no case's story
+        (install.seed / "tests").mkdir()
+        (install.seed / "tests/live.sh").write_text("exit 0\n")
         cls.unpushed = install.advance()
-        cls.refused = cls.tick()
+        cls.refused = cls.tick(cls.unpushed)
         cls.tick()      # a tick of the version live completes: only then may the next move start
         home.fake("ssh", SSH.format(bare=shlex.quote(str(install.bare))))
         cls.tip = install.advance()
-        cls.pushed = cls.tick()
-        install.set_ref("refs/heads/live", cls.start)
+        cls.pushed = cls.tick(cls.tip)
         cls.idle = cls.tick()
         cls.beside = install._git(install.bare, "commit-tree", "-p", cls.start,
                                   "-m", "beside main", f"{cls.start}^{{tree}}")
         install.set_ref("refs/heads/live", cls.beside)
         cls.next = install.advance()
-        cls.kept = cls.tick()
+        cls.kept = cls.tick(cls.next)
 
     @classmethod
-    def tick(cls):
+    def tick(cls, passed=None):
         """One `ak watch` of the live copy: each line it printed but its timings, where the
         checkout stands then, and the commit origin's `live` names, "" for none."""
+        if passed:
+            cls.home.write(f".agentkit/state/live-checks/{passed}-{int(time.time())}/exit", "0\n")
         done = cls.home.run(cls.install.ak, "watch")
         said = [line for line in [*done.out.splitlines(), *done.err.splitlines()]
                 if not TIMED.search(line)]
@@ -84,11 +85,11 @@ class AHostThatMayPushSaysWhatPassed(unittest.TestCase):
                                             f"origin's live is at {self.tip[:12]}", DOWN])
         self.assertEqual(self.pushed.live, self.tip)
 
-    def test_a_tick_that_logs_none_leaves_live_where_it_was_set_back(self):
+    def test_an_idle_tick_leaves_live_alone(self):
         self.assertEqual(self.idle.code, 0, self.idle.err)
         self.assertEqual(self.idle.head, self.tip)
         self.assertEqual(self.idle.said, [DOWN])
-        self.assertEqual(self.idle.live, self.start)
+        self.assertEqual(self.idle.live, self.tip)
 
     def test_a_live_beside_main_stays_after_the_next_commit_is_logged_live(self):
         self.assertEqual(self.kept.code, 0, self.kept.err)

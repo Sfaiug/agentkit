@@ -118,7 +118,7 @@ class LiveCheckInSlice(Sandbox):
 
     def tick(self):
         def git(*args, **_kw):
-            return (1, "") if args[0] == "merge-base" else (0, TIP)
+            return (1, "") if args[-1].startswith("refs/remotes/") else (0, TIP)
 
         with patch.object(update, "_git", side_effect=git), \
                 patch.object(update, "may_push", return_value=True):

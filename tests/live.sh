@@ -5,7 +5,7 @@
 # They are smoke.sh's live mode, so the sandbox HOME, the borrowed logins and the accounting
 # are smoke.sh's own, and it runs only them (LIVE_CHECKS in tests/suite_shares.py): every
 # other check ran at landing on the same commit.  The landing suite never runs them; ak runs
-# this file before a host takes new agentkit code and when a harness upgrades, with
+# this file after installing main, before following `live`, and on harness upgrades, with
 # AGENTKIT_ACCEPTANCE_REQUIRED=1, so a skipped check fails it too.
 # AK_LIVE_NO_MODEL_CALLS=1 leaves out every check that makes a model call (MODEL_CALLS beside
 # LIVE_CHECKS), so the host's logins pay no turn for it; a check left out is no skip.
