@@ -1,7 +1,11 @@
 """`Subscriptions` is one table: a row lit changes no other line, at any width from 40 up."""
 
+import io
 import json
+import os
+import sys
 import unittest
+from contextlib import redirect_stdout
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
@@ -43,6 +47,65 @@ class RowsKeepTheirSize(Sandbox):
                           terminal.plain(" ".join(lit[1])))
             self.assertIn("96% this month", rest[1])
         self.assertTrue(table.laid(("", "x"), (), [(1, ("a", "b"))], 40, 1)[0][1].startswith("› a"))
+
+    def test_pointing_at_a_standing_word_keeps_the_words_in_place(self):
+        words = [("reset weekly", "w"), ("reset Fable", "f"), ("remove", "r")]
+        rows = [(1, ("Claude", "max", "60%", "Sun"))]
+        draw = lambda width, on, was=None: table.laid(
+            ("", "plan", "left this week", "new week"), (3, 1), rows, width, 1, words, on, was)
+        with patch.object(terminal, "colour_depth", return_value=0):
+            _, places = draw(40, None)
+            self.assertEqual([cell[4] for cell in places[1][1][:-1]], ["w", "f"])
+            _, at_remove = draw(40, 2, places)
+            self.assertEqual([cell[4] for cell in at_remove[1][1][:-1]], ["f", "r"])
+            # lighting an already-standing word keeps both words in the same columns
+            lines, hovered = draw(40, 1, at_remove)
+            self.assertEqual(hovered[1], at_remove[1])
+            self.assertIn("[reset Fable] remove", lines[1])
+            # moving left brings the hidden word back; widening restores them all
+            _, left = draw(40, 0, hovered)
+            self.assertEqual([cell[4] for cell in left[1][1][:-1]], ["w", "f"])
+            _, wide = draw(80, 1, hovered)
+            self.assertEqual([cell[4] for cell in wide[1][1][:-1]], ["w", "f", "r"])
+        # hovering the left of `reset Fable` after moving to `remove`, then clicking, spends Fable
+        (config.STATE / "usage.json").write_text(json.dumps({"providers": {"anthropic": {
+            "resets": 4, "reset_kinds": [{"kind": "weekly", "left": 1, "usable": True},
+                                         {"kind": "Fable", "left": 3, "usable": True}]}}}))
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, writer)
+        stdin = self.stack.enter_context(os.fdopen(reader, "rb", buffering=0))
+        spent, read_key = [], terminal.read_key
+
+        def send(data):
+            os.write(writer, data)
+            return read_key(0)
+
+        def screen_row():
+            return next((n, plain) for n, drawn in enumerate(terminal.on_screen(), 1)
+                        if (plain := terminal.plain(drawn, spaced=True)).startswith("› Claude"))
+
+        def keys():
+            for _ in range(3):
+                yield send(b"\x1b[C")
+            row, line = screen_row()
+            self.assertIn("reset Fable [remove]", line)
+            col = line.index("reset Fable") + 2
+            yield send(f"\x1b[<35;{col};{row}M".encode())
+            self.assertIn("[reset Fable] remove", screen_row()[1])
+            yield send(f"\x1b[<0;{col};{row}M".encode())
+            yield send(f"\x1b[<0;{col};{row}m".encode())
+            yield send(b"\x1b")
+
+        with patch.object(sys, "stdin", stdin), redirect_stdout(io.StringIO()), \
+                patch.multiple(terminal, width=lambda: 40, utf8=lambda: True,
+                               colour_depth=lambda: 0, _KEYED=b"", _PRESSED=False, _POINTER=None,
+                               _SPOTS={}, _POINTED=terminal.Spot(), _MOVED=0.0, _NEXT=None,
+                               _HELD=None), \
+                patch.object(terminal, "read_key", side_effect=keys()), \
+                patch.object(menu, "config_spend_reset",
+                             side_effect=lambda cfg, picked, kind, on: spent.append(kind)):
+            menu.config_subscriptions(self.cfg, None, ("anthropic", "default"))
+        self.assertEqual(spent, ["Fable"])
 
 
 if __name__ == "__main__":

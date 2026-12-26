@@ -6458,7 +6458,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
     """config_subscriptions' page over `cfg`, read until Esc."""
     hub = hub or _HubWake()           # none handed: one never subscribed, no word wakes it
     here = ("sub", metered(whose, usage_rows(cfg)) or 1)
-    opened, on, top, said, seen = None, None, 0, "", None
+    opened, on, top, said, seen, places = None, None, 0, "", None, None
     clock = motion.Clock(page=True)
     while True:
         was, cfg = cfg, _reread(cfg)
@@ -6526,17 +6526,17 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 opened = whose
                 on = next((c for c in (("login", key), ("price", raw_plan)) if c in acts), None)
             on = on if on in acts else None
-        choices, tall, lights, coming = list(acts), max(map(len, told), default=0), {}, set()
-        def drawn(cells):
+        choices, tall, lights, coming = list(acts), max([1, *map(len, told)]), {}, set()
+        def drawn(cells, was=None):
             return tables.laid(
                 ("", "plan", "left this week", "new week"), (3, 1),
                 [(row, (label, plan, week_cell(*cell[2:], warn, month), when)) for row, cell, (
                     label, plan, warn, month, when) in zip(ids, cells, beside)], width, at,
                 [(act_word(act), (whose, act)) for act in choices],
-                choices.index(on) if on in acts else None)
-        body, places = drawn(cells)
+                choices.index(on) if on in acts else None, was)
+        body, places = drawn(cells, places)
         moves = meter_moves(subs, cells, range(1, len(subs) + 1),
-                            lambda shown: dict(enumerate(drawn(shown)[0])))
+                            lambda shown, kept=places: dict(enumerate(drawn(shown, kept)[0])))
         # lit by a reset spent on it, after its meter's moves so a running glide goes first
         for spot, (sub, cell) in enumerate(zip(subs, cells), 1):
             if barred(*cell[2:]):
@@ -6571,7 +6571,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             return start
         moves += [(spot, key := ("added", subscription(sub)), True, came(key, body[spot]))
                   for spot, sub in enumerate(subs, 1)]
-        body += ["", *(told[lit - 1] if lit else []), *[""] * tall][:tall + 1] if tall else []
+        body += ["", *(told[lit - 1] if lit else []), *[""] * tall][:tall + 1] if subs else []
         body.append("")
         places[len(body)] = (("row", "add"), [(1, width, None, ("row", "add"), ("row", "add"))])
         add = "  + add a subscription"
