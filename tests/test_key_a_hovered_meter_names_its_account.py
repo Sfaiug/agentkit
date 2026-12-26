@@ -34,7 +34,7 @@ TESTS = Path(__file__).resolve().parent
 DAY = 86400
 LOGINS = ["default", "second", "third", "fourth", "fifth", "sixth"]   # Claude I to VI
 EMAIL = "reef@acme.test"
-METER = re.compile(r"[━╸─]+  \d+% left")
+METER = re.compile(r"[━╸─]+  +\d+% left")
 # `c`'s meters, the highlight on the first, the logins changed to sys.argv[2] by another
 # process the moment after each read of them.
 RACE = """import sys
@@ -183,7 +183,7 @@ class AHoveredMeterNamesItsAccount(unittest.TestCase):
             drawn = {}
             for line in rows:
                 text = plain(line)
-                for found in re.finditer(r"(Claude [IV]+) +(━)[━╸─]*  \d+% left", text):
+                for found in re.finditer(r"(Claude [IV]+) +(━)[━╸─]*  +\d+% left", text):
                     drawn[found[1]] = ink(line[found.start(2)][1])
             note = next((line for line in rows if plain(line).startswith("  Claude I  login")),
                         None)
