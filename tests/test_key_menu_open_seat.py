@@ -54,9 +54,13 @@ def row(screen, name):
 
 
 def highlighted(number, name, line_open):
-    """The menu with that seat highlighted and its line open or closed."""
+    """The menu with that seat highlighted and its models at the top or not, and nothing above the
+    keys, as none of these seats holds unsent text."""
     def test(screen):
-        return f"›  {number}   {name}  " in screen and line_open == any(row(screen, name)[1])
+        if f"›  {number}   {name}  " not in screen:
+            return False
+        *models, under = row(screen, name)[1]
+        return [bool(line) for line in models] == [line_open] * 2 and not under
     return test
 
 
