@@ -6,13 +6,14 @@ to each task's reviewer, they would breed false findings and carry pasted keys."
 
 Job receipts once saved everything the owner had typed into the seat since its last job, for a
 delivery check that was never built: nothing read them back, and one held a key the owner had
-pasted.  A launch now saves none, and each collection pass (before every run and once a day)
-takes the words and their cursor out of any receipt or seat record that still holds them, an
-older install's included.
+pasted.  A launch now saves none, and every run's start and every collection takes the
+words and their cursor out of any receipt or seat record that still holds them, an older
+install's included.
 
 Offline: the temporary HOME and seat of test_owner_words; no systemd unit is touched.
 """
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -73,16 +74,32 @@ class OwnerWordsForgotten(unittest.TestCase):
         self.assertNotIn("owner_words_cursor", self.record())
         self.assertIn(f"gc: removed the owner's saved words from job {held.name}", said)
 
-    def test_a_run_takes_them_out_before_it_starts_on_a_disk_with_room(self):
+    def test_a_run_takes_them_out_before_it_starts_and_waits_for_no_busy_job(self):
+        busy, _ = self.saved("20261011-acme-busy", owner_words=WORDS)
         held, _ = self.saved("20261012-acme-held", owner_words=WORDS)
+        lock = (busy / record.RECOVERY_LOCK).open("a")      # as a collection judging it holds it
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        flock = fcntl.flock
+
+        def no_wait(fd, flags):
+            if getattr(fd, "name", None) == str(lock.name) and not flags & fcntl.LOCK_NB:
+                self.fail("the start waits for a busy job")
+            return flock(fd, flags)
+
         directory = config.RUNS / "20261018-fix-api"
         directory.mkdir(parents=True)
-        with patch.object(gc, "disk_pressure", return_value=None), \
+        with patch.object(fcntl, "flock", no_wait), \
                 patch.object(run, "history_start"), \
                 patch.object(run, "task_repo", side_effect=StopIteration("work starts")):
             with self.assertRaisesRegex(StopIteration, "work starts"):
                 run.loop(self.cfg, directory, self.task(), {}, lambda _: None)
         self.assertNotIn(KEY, job.receipt_path(held).read_text())
+        self.assertIn(KEY, job.receipt_path(busy).read_text())
+        lock.close()
+        with patch.object(gc, "gc_candidates", return_value=[]):
+            gc.gc(lambda _: None)
+        self.assertNotIn(KEY, job.receipt_path(busy).read_text())
 
     def test_what_collection_cannot_prove_its_own_stays_and_the_rest_goes_on(self):
         victim = self.root / "owner-notes.txt"
