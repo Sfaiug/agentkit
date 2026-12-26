@@ -15,7 +15,7 @@ from unittest.mock import patch
 from test_news_motion import CELL, Keyboard, Menu
 from agentkit import menu, motion, seat_options, terminal
 
-ESC, DOWN, RIGHT = b"\x1b", b"\x1b[B", b"\x1b[C"
+ESC, DOWN, RIGHT, LEFT = b"\x1b", b"\x1b[B", b"\x1b[C", b"\x1b[D"
 # the black theme's background, its selection, and where the highlight comes
 BLACK, SELECTION, COMES, ACCENT = "000000", "08305d", "2764a6", "4da3ff"
 POINT = "\x1b[<35;{};{}M"             # the pointer moved, as modes 1003 and 1006 report it
@@ -222,6 +222,21 @@ class Fades(Menu):
         self.assertEqual(backs(terminal.columns(lines(waits[on][2])[row - 1], 60, 60)), {"4da3ff"})
         frames = [terminal._grounds(text) for _, at, text in writes(waits, off) if at == (row, 1)]
         self.assertEqual({(len(cells), len({*cells})) for cells in frames if any(cells)}, {(60, 1)})
+
+    def test_an_option_the_arrow_left_fades_from_the_accent_onto_its_row_s_light(self):
+        screen = self.typed([None, RIGHT])[0][2][2]
+        row, first = self.cell(screen, "║ pause", "║")
+        to = [POINT.format(self.cell(screen, "║ pause", at)[1], row).encode()
+              for at in ("║", "models")]
+        for first_on, then, again in ((RIGHT, RIGHT, LEFT), (*to, to[0])):
+            with self.subTest(then=then):
+                waits, (_, on, back, *_) = self.typed(
+                    [None, first_on, None, then, *[None] * 8, again])
+                left = [(when, at, xterm(text)) for when, at, text in writes(waits[:back], on)]
+                self.moves(left, (row, first - 1), ACCENT, motion.LEAVES, SELECTION)
+                # the one it comes to is on the accent at once
+                self.assertEqual(backs(lines(waits[on][2])[row - 1]), {SELECTION, ACCENT})
+                self.assertNotIn((row, first - 1), [at for _, at, _ in writes(waits, back)])
 
     def test_a_press_on_an_option_shows_it_off_the_accent_for_a_moment(self):
         at = self.cell(self.typed([None, RIGHT])[0][2][2], "□ first", "□")
