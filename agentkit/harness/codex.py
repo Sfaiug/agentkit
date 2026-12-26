@@ -1273,11 +1273,11 @@ def _main_target(name, expected, deadline, confirm, *, reopened=False):
 
     def start(receipt, fh):
         found = _open_thread(record, receipt) or (
-            claimed(record, receipt) if reopened and not receipt.keys() & {"event", "ambiguous"}
-            and receipt.get("expected") == expected else None)
+            claimed(record, receipt) if reopened and not receipt.keys() & {"event_launch", "ambiguous"}
+            and receipt.get("expected") in (None, expected) else None)
         if not found or found[0] != expected:
             return None
-        return receipt, found, _launch_socket(receipt, fh, read=local)
+        return receipt, found, _launch_socket(receipt, fh, reopened, read=local)
 
     _remaining(deadline)
     launch = _with_receipt(record, start, blocking=False, load=lambda fh: decode(bounded(fh.buffer)))
@@ -1352,10 +1352,11 @@ def _main_target(name, expected, deadline, confirm, *, reopened=False):
 class Client:
     """The Unix transport is WebSocket, including its HTTP upgrade and masking."""
     @staticmethod
-    def main_target(name, expected, deadline=None, *, confirm=None):
-        """Local evidence for the thread the current launch has open, without connecting."""
+    def main_target(name, expected, deadline=None, *, confirm=None, reopened=False):
+        """Local evidence for the thread the current launch has open, without connecting; `reopened`,
+        of one that told of no start of its own too: not prompted yet, or from before `event_launch`."""
         try:
-            return _main_target(name, expected, deadline, confirm)
+            return _main_target(name, expected, deadline, confirm, reopened=reopened)
         except (OSError, ValueError, TypeError, KeyError, RuntimeError, MemoryError, config.Error):
             return None
 
@@ -1724,8 +1725,7 @@ def plain_stop(script, caller):
 def _with_main(name, expected, deadline, on_idle=None, on_known=None, *, reopened=False):
     """Use the main thread's own server while the seat still owns that rollout."""
     def observe():
-        return (Client.main_target(name, expected, deadline=deadline)
-                or (reopened and _main_target(name, expected, deadline, None, reopened=True) or None))
+        return Client.main_target(name, expected, deadline=deadline, reopened=reopened)
 
     try:
         target = observe()
@@ -1827,7 +1827,8 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
                 retract = cleanup.enter_context(
                     contextlib.nullcontext(lambda: None) if instead else receipt())
                 try:
-                    verified = Client.main_target(name, expected, deadline=client.deadline, confirm=confirm)
+                    verified = Client.main_target(name, expected, deadline=client.deadline,
+                                                  confirm=confirm, reopened=bool(goal))
                     if verified is None or peer.poll(0):
                         raise config.Error("Codex queue offer withdrawn")
                     with client._exchange():
@@ -1852,7 +1853,7 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
             _remaining(deadline)
             outcome = "accepted"
 
-    _with_main(name, expected, deadline, offer)
+    _with_main(name, expected, deadline, offer, reopened=bool(goal))
     return outcome
 
 

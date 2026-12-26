@@ -8380,16 +8380,16 @@ def _announce_health(session, cfg, state, records, harness=None, *, look=False):
                    token_out=state.get("worker_tokens"), stalls=state["stalls"], records=records)
 
 
-def safety_refusal(plugin, name, queues=False):
+def safety_refusal(plugin, name, goal=False):
     """(conversation, when) of the safety refusal that seat's record ends on, or None; OSError where
-    it cannot be read.  With `queues`, of the one its server takes a line on (`queues_on`), and of
-    one its goal still stands on after the turn of a line, ak's or its owner's (`goal_refused`)."""
+    it cannot be read.  With `goal`, also of one its goal still stands on after the turn of a line,
+    ak's or its owner's (`goal_refused`)."""
     record = config.session_record(name) or {}
     cwd = record.get("cwd")
-    main = plugin.queues_on(record) if queues else plugin.conversation(record, cwd)
+    main = plugin.conversation(record, cwd)
     if main and plugin.safety_paused(record, cwd, main):
         return main, plugin.error_at(record, cwd, main)[1]
-    at = plugin.goal_refused(record, cwd, main) if main and queues else None
+    at = plugin.goal_refused(record, cwd, main) if main and goal else None
     return (main, at) if at else None
 
 
@@ -8410,7 +8410,7 @@ def refused_too(plugin, name, line, cfg):
     provider's safety check refused that one and it is to go on.  Nothing else does once the line's
     own turn has ended: its record ends on the refusal no more.  Not on a line that itself starts
     the seat again: a command or a relaunch's own."""
-    if (line not in (keystroke(plugin.name, line), marked_line(name), safety_line(name))
+    if (line not in (keystroke(plugin.name, line), marked_line(name))
             and refused_goes_on(plugin, name, cfg)):
         return line + REFUSED_TOO
     return line
@@ -8465,7 +8465,7 @@ def safety_held(cfg, session, harness, state, dry_run, log):
 def safety_continued(cfg, session, harness, dry_run, log):
     """Whether that seat, stopped by its provider's safety check, goes on through its own server
     (`Harness.continue_main`), so nothing is typed into it: what that server did not take is
-    tried there again.  False where its launch takes only keys, None where no check stopped it or
+    tried there again, however long ago it was launched.  None where no check stopped it or
     it is to stay so.  The owner, 21 Dec 2026: "I want an automatic system inside of AK, which always
     when when this happens, the sessions get continued"; and of how long: "every hour or so just
     send again".  A question the seat asked them never stopped that turn, so it holds back no try.
@@ -8482,17 +8482,19 @@ def safety_continued(cfg, session, harness, dry_run, log):
         return None
     plugin = orch.harness_plugin(harness)
 
-    def refusal(name, queues=True):
+    def refusal(name):
         """`safety_refusal`, or None where its owner paused or closed the seat."""
         with suppress(OSError):
             if not (config.paused(name) or seat_closed_by_owner(name)):
-                return safety_refusal(plugin, name, queues=queues)
+                return safety_refusal(plugin, name, goal=True)
         return None
 
     name, now = session["name"], time.time()
     found = refusal(name)
     if not found:
-        return False if refusal(name, queues=False) else None      # an older launch
+        return None
+    if (seat_read(name).get("midturn") or {}).get("launched"):
+        return True     # what its relaunch opens on is still going in (`continue_turns`)
     since = now
     if pause := seat_read(name).get("safety_pause"):
         due = pause["tried"] + min(GIVE_UP, max(NUDGE_EVERY, (pause["tried"] - pause["since"]) / 10))
@@ -8815,8 +8817,6 @@ def health(cfg, state, dry_run, log, names=None):
                     f"for {STALL_WAIT // 60} minutes")
                 continue
             keys = keystroke(harness, tail)
-            if continued is False and keys == CONTINUE_LINE:
-                keys = safety_line(name)
             ends = entry.get("resets_at")
             throttled = (now - entry.get("nudged_at", 0) < NUDGE_EVERY or
                          bool(entry.get("reset_nudged_at")))
@@ -8869,11 +8869,7 @@ def health(cfg, state, dry_run, log, names=None):
                 if dry_run:
                     note = f" once the {provider} window has passed" if quota else ""
                     log(f"would resume {name}, stalled on {mark}, with {keys!r}{note}")
-                # asked again as it goes in: its owner may have stopped it since, or been asked
-                elif type_into(session, keys, log, lambda held: continued is False and not (
-                        refused_goes_on(orch.harness_plugin(harness), held)
-                        and keys in (keystroke(harness, tail), safety_line(held))),
-                        asked=continued is False):
+                elif type_into(session, keys, log):
                     entry["nudged_at"] = time.time()
                     if after_reset:
                         entry.update(since=now, reset_nudged_at=ends)

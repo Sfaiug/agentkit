@@ -63,7 +63,7 @@ class MainReceipt(LocalPeer, FreshStart):
     def test_positive_active_and_idle(self):
         with patch.object(codex.Client, "main_target", wraps=codex.Client.main_target) as observe:
             self.check(True, turns([TURN]), status="active")
-        self.assertEqual(observe.call_args_list, [call("acme", "main", deadline=112)] * 4)
+        self.assertEqual(observe.call_args_list, [call("acme", "main", deadline=112, reopened=True)] * 4)
         idle_turn = {"id": "turn-1", "status": "completed", "items": [
             USER | {"content": [ITEM | {"text_elements": []}]},
             {"id": "item-2", "type": "agentMessage", "text": "Handled."}]}

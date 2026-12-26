@@ -75,6 +75,17 @@ class OverTheServer(wire.MainResult):
                 config.update_session("acme", conversation=None)
                 self.assertEqual(self.offer("unsent", goal, RECHECK, again=goal), [])
 
+    def test_a_launch_that_told_of_no_start_of_its_own_takes_a_try_but_no_result(self):
+        config.update_session("acme", conversation="main", id_source=codex.SOURCE, transcript=str(self.path))
+        receipt, goal = codex.prepare("acme", self.root, "main"), {"goal": {"status": "blocked"}}
+        launch = json.loads(receipt.read_text())
+        # not prompted yet; and as before 17 Dec 2026, with an event of any launch's and a bare socket
+        for event, tag in ({}, {"launch": launch["launch"]}), ({"event": self.event}, {}):
+            receipt.write_text(json.dumps(launch | event))
+            self.connection.write_text(json.dumps({"socket": self.sock, **tag}))
+            self.offer("accepted", goal, RECHECK, SET, again=goal, reply=goal)
+            self.assertEqual(self.queue("acme", "main", wire.LINE, wire.MESSAGE, self.allow), "unsent")
+
     def test_nested_call_after_write_leaves_outer_reply(self):
         self.serve(self.listener)
         client = self.enterContext(contextlib.closing(codex.Client(self.sock, deadline=112)))
