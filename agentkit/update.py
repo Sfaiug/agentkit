@@ -19,7 +19,8 @@ at once.  Agentkit itself moves after the harnesses either way, and the three-mi
 it on its own, to main where this host may push and to origin's checked `live` elsewhere
 (`live_target`), on a client only to its home's (`follow`), and never while a harness
 upgrade runs: its gates test one agentkit commit from start to end.  The tick starts a check
-only once the logins it lends will outlast it (`_waits_for_login`), `ak update` at once.
+that makes model calls only once the logins it lends will outlast it (`_waits_for_login`),
+`ak update` at once.
 """
 
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout, suppress
@@ -988,6 +989,7 @@ def go_live(log, now=None):
 
 
 def _live_passes(lock, log, now=None, previous=None):
+    config.migrate_policy()     # `ak watch --go-live` comes here without bin/ak's or the tick's
     versions.finish(agentkit_dir())
     pushes = may_push()
     _tell_put_back(log)
@@ -1072,9 +1074,10 @@ def _waits_for_login(key, what, seconds, log, now):
     """Whether `what` waits for a later tick: a login lent to it lapses within `seconds` of when
     it would start, failing all that needs it for no fault of the code, until it is renewed (by its
     harness on use, the tick's usage probes or `auth seat`) or lapsed and lends none.  The log hears
-    it once: `key` names the record of what it heard, gone when `what` starts."""
+    it once: `key` names the record of what it heard, gone when `what` starts.  `seconds` is
+    None where it uses no login, and none is asked for: `auth seat` may renew one with a turn."""
     said = config.STATE / f"{key}-check-held"
-    first = lend.first_lapse()
+    first = None if seconds is None else lend.first_lapse()
     # it starts once all asking ends, never before the tick's `now`: a release's lookup, `auth
     # seat` and lending can each take minutes of a login's life
     now = max(now, time.time())
@@ -1177,6 +1180,13 @@ def _live_passed(check, started):
 def _live_ended(check, code):
     return (float((check / "stopped").read_text()) if code is None
             else (check / "exit").stat().st_mtime)
+
+
+def _note_live(check, started):
+    """Keep that check's pass for `margin`, unless it ran without model calls (`local`): the
+    margin is for those that make them, which take longer."""
+    if not (check / "local").exists():
+        _note_pass("live", started, _live_ended(check, _exit(check, started)))
 
 
 def live_target(log=None, *, fetched=True, pushes=None):
@@ -1413,7 +1423,7 @@ def live_tick(log, now, fetched, pushes=None):
             worker.kill_marked(str(check), grace=2 * worker.MARK_KILL_GRACE)
             alive = _alive(check, started, now)
         if not alive and _live_passed(check, started):
-            _note_pass("live", started, _live_ended(check, _exit(check, started)))
+            _note_live(check, started)
         if alive:
             running = True
         elif (had[commit] and not (baseline or notice)) or (pushes and (check / "local").exists()):
@@ -1449,7 +1459,7 @@ def live_tick(log, now, fetched, pushes=None):
                 same = False
             if same and failed <= _live_failed(other):
                 _put(check / "baseline", other.name + "\n")
-                _note_pass("live", started, _live_ended(check, code))
+                _note_live(check, started)
     passed = None
     episode = None      # a pass ends what was red before it; one typed or told stands until then
     reds = 0            # red checks in a row since the last pass, whichever commits they checked
@@ -1499,7 +1509,7 @@ def live_tick(log, now, fetched, pushes=None):
     if measured and (failed := _failed(strict=True)) is not None and tip not in failed:
         can_wait = release_batch.wait_budget(agentkit_dir(), "origin/main", tip, measured[1],
                                              config.WATCH_INTERVAL, now)
-    need_margin = margin("live")
+    need_margin = margin("live") if pushes else None    # without model calls it uses no login
     if _waits_for_login("live", "tests/live.sh", need_margin, log, now):
         return
     if can_wait and can_wait(time.monotonic() - began):
@@ -1523,7 +1533,8 @@ def live_tick(log, now, fetched, pushes=None):
          str(int(now) + LIVE_CAP), str(worker.MARK_KILL_GRACE), str(config.HOME / versions.VERSIONS)],
         f"agentkit-live-{check.name}",
         {**config.child_env(), **PINS, "AGENTKIT_ACCEPTANCE_REQUIRED": "1",
-         **({} if pushes else {"AK_LIVE_NO_MODEL_CALLS": "1"}),
+         # set either way: a caller's export must leave no check out of a pass origin's `live` gets
+         "AK_LIVE_NO_MODEL_CALLS": "" if pushes else "1",
          worker.RUN_MARKER: str(check)}, os.devnull, log, target_slice=orch.slice_name())
 
 
