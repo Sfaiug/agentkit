@@ -617,7 +617,7 @@ def matching_or_snapshot(want):
     return matching(want)
 
 
-def _unended(state):
+def not_ended(state):
     return state.get("state") not in ENDED
 
 
@@ -630,7 +630,7 @@ def prewarm_unended():
         return
     scope = _prime_named()
     for directory in directories:
-        read_matching(directory, _unended)
+        read_matching(directory, not_ended)
     if skipped or (pending := _PENDING_NAMED.pop(scope, None)) is None:
         return
     target, root, previous = pending
@@ -661,7 +661,7 @@ def prewarm_unended():
 
 def unended():
     """Every readable run outside ENDED, as it stands now even in a pass, in run_dirs order."""
-    return list(matching(_unended))
+    return list(matching(not_ended))
 
 
 def unended_or_snapshot():
