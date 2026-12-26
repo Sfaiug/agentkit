@@ -43,7 +43,7 @@ class Breathes(Sandbox):
                         run("g2", "acme-api", state="queued"),
                         run("g3", "acme-docs", state="running", step="executor")]
 
-    def drawn(self, cursor, width=100):
+    def drawn(self, cursor, width=101):      # where the working line ends on a half cell
         clock = motion.Clock()
         clock.grows = {}            # opened long ago: no line grows in
         with patch.object(terminal, "width", return_value=width), \
