@@ -371,6 +371,25 @@ def deliver_next(turn, log=lambda _: None, launched=None, members=None):
         return False
 
 
+def _lander_name(turn):
+    return f"agentkit-lander-{turn.stem.removeprefix('.merge-')}-"
+
+
+def _lander_weight(turn, log):
+    """An older caller can start today's checker at yesterday's much higher CPU weight."""
+    from . import host, orch, run
+    if not (relative := host._usable_cgroup(host.process_cgroup())):
+        return
+    unit = host.cgroup_path(relative)
+    if (re.fullmatch(re.escape(_lander_name(turn)) + r"[0-9]+\.(scope|service)", unit.name)
+            and unit.parent == orch.run_slice_cgroup()
+            and (host._direct_weight(host._read_counter(unit / "cpu.weight")) or 0) > host.CPU_WEIGHT_MAX):
+        try:
+            run.set_property(unit.name, "CPUWeight", host.CPU_WEIGHT_MAX, log)
+        except OSError as exc:
+            log(f"WARN could not set CPU weight on {unit.name}: {exc}")
+
+
 def start_line(turn, log=lambda _: None):
     """Start a fresh checker when no pass is running; the tick and every follower of a
     member (`job.job_await`) retry a missed start."""
@@ -412,7 +431,7 @@ def start_line(turn, log=lambda _: None):
         env["AK_RUN_DEPTH"] = "0"
         return orch.start_in_slice(
             [sys.executable, str(versions.installed_ak()), "run", "--lander", turn.name],
-            f"agentkit-lander-{turn.stem.removeprefix('.merge-')}-{time.time_ns()}",
+            f"{_lander_name(turn)}{time.time_ns()}",
             env, turn.with_suffix(".log"), log, target_slice=orch.run_slice_name(),
             properties=properties)
     except (OSError, config.Error) as exc:
@@ -863,6 +882,7 @@ def check_line(turn, log=lambda _: None):
     with _pass(turn) as held, ExitStack() as waking:
         if not held:
             return
+        _lander_weight(turn, log)
         _clear_left()
         # Checks may return after their first group; no saved red waits for that walk to reach it.
         wake = waking.enter_context(_waking(turn, log))
