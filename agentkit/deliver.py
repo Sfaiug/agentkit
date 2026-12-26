@@ -568,7 +568,8 @@ def merge_body(lp, head, url=None):
     free of earlier landings' stamps, or [] where GitHub's own body is that already."""
     checked = lp.state.get("final_check") or {}
     tree = checked.get("tree_sha")
-    suite = gitcall.declared_suite(lp.wt, lp.target, ref=lp.state.get("target_sha"))
+    target = lp.state.get("target_sha")
+    suite = gitcall.declared_suite(lp.wt, lp.target, ref=target)
     # A tree landed over the target's own red tests (`land.red_part`) passed no whole suite.
     passed = (suite and checked.get("suite") == suite and not checked.get("over")
               and checked.get("tested", tree) == tree and checked.get("outcome") == "passed"
@@ -577,11 +578,6 @@ def merge_body(lp, head, url=None):
     trailer = f"Suite-Passed-Tree: {tree}"
     if not url:
         return ["--body", trailer] if passed else []
-    target = f"refs/remotes/origin/{lp.target.removeprefix('origin/')}"
-    commits = gitcall.git(lp.wt, "log", "--reverse", "--format=%B", f"{target}..{head}")
-    inherited = unstamped(commits) != commits.rstrip()
-    if not suite and not inherited:
-        return []
     # An explicit body replaces GitHub's defaults, including co-author credit.
     default, why = None, "not a pull request's address"
     parts = pr_parts(url)
@@ -601,11 +597,12 @@ def merge_body(lp, head, url=None):
             why = str(exc)
     if not isinstance(default, str):
         lp.log(f"WARN could not read the merge commit body for {url}: "
-               f"{why or 'GitHub returned no body text'}; merging with "
-               + ("the commits' own messages" if inherited else "GitHub's, without suite trailer"))
-        if not inherited:
-            return []
-        default = commits       # GitHub's own would bring the inherited stamp along
+               f"{why or 'GitHub returned no body text'}; merging with the commits' messages, "
+               "without suite trailer")
+        # GitHub's own, unread, may hold an earlier landing's stamp, from the PR's description too
+        target = target or f"refs/remotes/origin/{lp.target.removeprefix('origin/')}"
+        return ["--body", unstamped(gitcall.git(lp.wt, "log", "--reverse", "--format=* %B",
+                                                f"{target}..{head}", check=False))]
     body = unstamped(default)
     if passed:
         return ["--body", add_suite_trailer(lp, body, trailer)]

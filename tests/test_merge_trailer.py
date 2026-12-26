@@ -222,13 +222,34 @@ class MergeTrailer(unittest.TestCase):
                 with patch.object(gitcall, "gh", side_effect=gh):
                     message = self.land(lp)
                 stamps = [line for line in message.splitlines() if "-tree:" in line.lower()]
-                stamp = f"Suite-Passed-Tree: {tree}" if suite and not over else ""
+                stamp = f"Suite-Passed-Tree: {tree}" if suite and not over and not answer else ""
                 self.assertEqual(stamps, [stamp] if stamp else [])
                 # a stamp outside the trailer block is prose to git, and to whoever reads it there
                 self.assertEqual(
                     self.git("log", "-1", "--format=%(trailers:key=Suite-Passed-Tree)"), stamp)
                 self.assertIn("Keep this explanation.", message)
                 self.assertIn("Co-authored-by: Acme <acme@localhost>", message)
+
+    def test_a_landing_drops_a_stamp_in_the_pull_requests_description(self):
+        for suite, answer in ((None, None), (None, (1, "HTTP 502")),
+                              (SUITE, None), (SUITE, (1, "HTTP 502"))):
+            with self.subTest(suite=suite, answer=answer):
+                self.git("checkout", "-q", "ak/fix-api")
+                lp = self.loop(suite=suite, method="merge")
+                tree = self.git("rev-parse", "HEAD^{tree}")
+                # a fetch elsewhere may drop the tracking branch; the pinned target stays
+                lp.state["target_sha"] = self.base
+                self.git("update-ref", "-d", "refs/remotes/origin/main")
+
+                def gh(cwd, *args, **_kw):
+                    return answer if answer and "graphql" in args else self.gh(cwd, *args, **_kw)
+
+                described = f"The PR's explanation.\n\nSuite-Follows-Tree: {tree}"
+                with patch.object(gitcall, "gh", side_effect=gh), \
+                        patch.object(self, "default_body", return_value=described):
+                    message = self.land(lp)
+                self.assertNotIn("Suite-Follows-Tree:", message)
+                self.assertIn("Keep this explanation." if answer else "The PR's explanation.", message)
 
     def test_enterprise_merges_read_the_default_body_on_the_pr_host(self):
         url = URL.replace("github.com", "ghe.acme.test")
@@ -252,7 +273,7 @@ class MergeTrailer(unittest.TestCase):
                 self.assertIn("Suite-Passed-Tree:", message)
                 self.assertIn(self.default_body(method), message)
 
-    def test_unavailable_default_body_merges_with_the_default_message(self):
+    def test_unavailable_default_body_merges_with_the_commits_messages(self):
         for method, own in (("squash", False), ("merge", False), ("squash", True)):
             for answer in ((1, "HTTP 502"), (0, "not JSON"), (None, "timed out")):
                 with self.subTest(method=method, own=own, answer=answer):
@@ -272,9 +293,8 @@ class MergeTrailer(unittest.TestCase):
                     self.assertEqual(len(reads), 1)
                     self.assertTrue(lp.state["merged"])
                     self.assertFalse(lp.state.get("merge_failed"))
-                    self.assertNotIn("--body", self.calls[-1])
                     self.assertNotIn("Suite-Passed-Tree:", message)
-                    self.assertIn(self.default_body(method), message)
+                    self.assertIn("* " + self.git("log", "-1", "--format=%B", "ak/fix-api"), message)
 
     def test_without_declared_suite_has_no_trailer_even_with_once_check(self):
         for method, once in (("squash", None), ("squash", "true"), ("rebase", "true")):

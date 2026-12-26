@@ -153,6 +153,8 @@ class MergeStep(unittest.TestCase):
             "unit_memory_current_mb": 100, "unit_memory_high_mb": 1000}))
         config.ensure_dirs()
         self.stack.enter_context(patch.object(land, "start_line"))
+        # the tests below count GitHub's calls; test_merge_trailer.py holds the body's
+        self.stack.enter_context(patch.object(delivery, "merge_body", return_value=[]))
         self.stack.enter_context(patch.object(watch, "start_live_probe"))
         def checks(cmds, wt, out, *args, **kwargs):
             out.parent.mkdir(parents=True, exist_ok=True)

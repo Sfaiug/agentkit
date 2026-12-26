@@ -142,6 +142,8 @@ class OwnPr(unittest.TestCase):
         return 0, ""
 
     def gh_json(self, _cwd, *args, **_kw):
+        if "graphql" in args:
+            return self.pr["body"], ""      # what the merge would say
         if args[:4] == ("api", "--hostname", "github.com", "repos/acme/widget/pulls/7"):
             return {"state": self.pr["state"].lower(), "merged": self.pr["state"] == "MERGED",
                     "body": self.pr["body"],
