@@ -48,9 +48,10 @@ elif verb == "run":
 
 
 class PiecesGoToWhoeverIsFree(unittest.TestCase):
-    def land(self, cue, drop=False, gone=False):
+    def land(self, cue, drop=False, gone=False, free=False):
         """(the shares run here, those sent to the helper, what the lander said) once the line
-        landed, the pieces here released once the helper was sent `cue` of them."""
+        landed, the pieces here released once the helper was sent `cue` of them.  With `free` one
+        turn here is free at once and the other never."""
         line = Line({**{f"t/{name}.sh": HELD for name in "abcd"},
                      "tools/helper/Containerfile": "FROM docker.io/library/alpine:3.20\n"})
         self.addCleanup(line.close)
@@ -64,7 +65,7 @@ class PiecesGoToWhoeverIsFree(unittest.TestCase):
             (home.root / "gone").touch()
         line.member({"api.txt": "x\n"})
         with (runs / ".heavy-0.lock").open("a") as turn, (runs / ".heavy-1.lock").open("a") as more:
-            for held in (turn, more):
+            for held in (more,) if free else (turn, more):
                 fcntl.flock(held, fcntl.LOCK_EX)
             lander = home.spawn("run", "--lander", line.line, env={"AK_HOST_READINGS": READINGS})
             deadline = time.monotonic() + 300
@@ -76,7 +77,8 @@ class PiecesGoToWhoeverIsFree(unittest.TestCase):
                     time.sleep(0.2)
 
             until(probed.exists, "the helper was never asked")
-            more.close()
+            if not free:
+                more.close()
             until(lambda: len(sent.read_text().split() if sent.exists() else []) >= cue,
                   f"the helper was never sent {cue} pieces")
             (storage / "release").touch()
@@ -91,6 +93,10 @@ class PiecesGoToWhoeverIsFree(unittest.TestCase):
         self.assertEqual(len(here), 1)
         self.assertEqual(sorted(here + there), [f"{k}/4" for k in range(1, 5)])
         self.assertIn("suite on acme-mac: 1 pieces, 2 CPUs and 820 MiB each", said)
+
+    def test_a_suite_with_one_turn_free_here_at_once_sends_the_pieces_that_wait_for_another(self):
+        here, there, _ = self.land(3, free=True)
+        self.assertEqual((len(here), sorted(here + there)), (1, [f"{k}/4" for k in range(1, 5)]))
 
     def test_what_a_helper_that_drops_left_runs_here(self):
         here, (passed, lost), said = self.land(2, drop=True)

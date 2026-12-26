@@ -74,7 +74,7 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
         self.assertEqual(sorted(self.started()), ["1/4", "2/4"])
         text = Path(fix["log"]).read_text()
         self.assertIn("--- AK_SHARD=2/4 ---\n[exit 0]", text)
-        self.assertIn("not started, AK_SHARD=1/4's failed tests having failed again alone: "
+        self.assertIn("not finished, AK_SHARD=1/4's failed tests having failed again alone: "
                       "AK_SHARD=3/4 AK_SHARD=4/4", text)
         self.assertNotIn("--- AK_SHARD=3/4", text)
 

@@ -1,5 +1,6 @@
 """A suite the helper has room for, while this host has no turn free, runs there and takes no turn
-here, until something comes back; one this host has a turn free for at once asks it nothing.
+here, until something comes back; one this host has a turn free for at once asks it only for the
+pieces that wait for another.
 Offline: fake ssh, gate turns and piece exits, with a barrier proving each place's first piece
 starts together.
 """
@@ -121,8 +122,8 @@ class SuiteOnAHelper(unittest.TestCase):
             self.assertIn(f"AK_SHARD={shard} on acme-mac", self.logs)
         self.assertIn("every piece passed on the suite helper acme-mac", self.logs)
 
-    def test_a_turn_free_here_at_once_runs_every_piece_here_and_asks_no_machine(self):
-        # This host fits one piece: the second waits a hundred polls for its turn.
+    def test_a_turn_free_here_at_once_asks_a_machine_for_the_piece_that_waits_for_another(self):
+        # This host fits one piece: the second waits for its turn until the machine was asked.
         asked, here = threading.Event(), []
 
         def run(*_args, env, **_kw):
@@ -143,7 +144,7 @@ class SuiteOnAHelper(unittest.TestCase):
             code, text, killed = gate.run_suite(fixture.SUITE, 30, cwd=self.repo, activity=log,
                                                 output=io.BytesIO())
         self.assertEqual((code, killed), (0, False), text)
-        self.assertEqual((sorted(here), start.called), (["1/2", "2/2"], False))
+        self.assertEqual((sorted(here), start.called), (["1/2", "2/2"], True))
 
     def test_helper_failures_and_losses_rerun_here_on_a_turn_taken_then(self):
         for failed in (1, helper.LOST):
