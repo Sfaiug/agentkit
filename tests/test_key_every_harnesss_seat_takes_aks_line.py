@@ -46,8 +46,52 @@ def show(screen, name):
     swap.replace(screen)
 
 
+class SeatCheck:
+    """Block 6h run on fake adapters, for each test case that inherits it."""
+
+    def adapters(self, home, seats=SEATS):
+        """The fake adapters: a seat on akpane.py for each of `seats`, and for every other
+        harness of SEATS and ABSENT a manifest whose program is a path nothing is at."""
+        adapters, panes = home.root / "adapters", home.root / "panes"
+        adapters.mkdir()
+        panes.mkdir()
+        for name, screen in seats.items():
+            command = shlex.join(["sh", "-c", 'cp "$1" "$3" && exec "$0" "$2" "$3" "$4"',
+                                  sys.executable, str(FIXTURES / screen),
+                                  str(FIXTURES / "akpane.py"), str(panes / f"{name}.txt"),
+                                  str(panes / f"{name}.typed")])
+            adapter = adapters / f"{name}.sh"
+            adapter.write_text("#!/bin/sh\ncase $1 in\n  auth) echo 'a fake login'; exit 0 ;;\n"
+                               f"  interactive) echo {shlex.quote(command)}; exit 0 ;;\n"
+                               "esac\nexit 2\n")
+            adapter.chmod(0o755)
+        for harness in [*ABSENT, *SEATS.keys() - seats.keys()]:
+            (adapters / f"{harness}.toml").write_text(
+                f'[update]\nversion = ["{home.root / "absent" / harness}"]\n')
+        return adapters
+
+    def turn(self, home, stop, frames):
+        """Show Claude's seat the next of `frames` at each line entered."""
+        screen, entered = home.root / "panes/claude.txt", home.root / "panes/claude.typed.lines"
+        for count, frame in enumerate(frames, 1):
+            while not entered.exists() or len(entered.read_text().splitlines()) < count:
+                if stop.wait(0.05):
+                    return
+            show(screen, frame)
+
+    def check(self, home, frames=TURN, **env):
+        """Run block 6h in `home`, the labels it fails written to `home.root / "failed"`."""
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+        threading.Thread(target=self.turn, args=(home, stop, frames)).start()
+        return home.run("/bin/bash", "-c", SCRIPT, timeout=600, env={
+            "REPO": str(REPO), "WORK": str(home.root / "work"),
+            "SMOKE_CALLER_HOME": str(home.path), "AK_LIVE_FAILED": str(home.root / "failed"),
+            "PATH": f"{Path(AK).parent}:{home.env['PATH']}", **env})
+
+
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class EveryHarnesssSeatTakesAksLine(unittest.TestCase):
+class EveryHarnesssSeatTakesAksLine(SeatCheck, unittest.TestCase):
     def test_each_harness_passes_fails_or_skips_alone_and_leaves_no_seat(self):
         with Home() as home:
             done = self.check(home, AGENTKIT_ADAPTER_DIR=str(self.adapters(home)))
@@ -123,46 +167,6 @@ class EveryHarnesssSeatTakesAksLine(unittest.TestCase):
         (work / "usage-real.json").write_text(json.dumps({"providers": {"anthropic": {"accounts": {
             "acme": {"meters": [{**meter, "resets_at": day, "window_secs": 7 * 86400}
                                 for meter in meters]}}}}}))
-
-    def adapters(self, home, seats=SEATS):
-        """The fake adapters: a seat on akpane.py for each of `seats`, and for every other
-        harness of SEATS and ABSENT a manifest whose program is a path nothing is at."""
-        adapters, panes = home.root / "adapters", home.root / "panes"
-        adapters.mkdir()
-        panes.mkdir()
-        for name, screen in seats.items():
-            command = shlex.join(["sh", "-c", 'cp "$1" "$3" && exec "$0" "$2" "$3" "$4"',
-                                  sys.executable, str(FIXTURES / screen),
-                                  str(FIXTURES / "akpane.py"), str(panes / f"{name}.txt"),
-                                  str(panes / f"{name}.typed")])
-            adapter = adapters / f"{name}.sh"
-            adapter.write_text("#!/bin/sh\ncase $1 in\n  auth) echo 'a fake login'; exit 0 ;;\n"
-                               f"  interactive) echo {shlex.quote(command)}; exit 0 ;;\n"
-                               "esac\nexit 2\n")
-            adapter.chmod(0o755)
-        for harness in [*ABSENT, *SEATS.keys() - seats.keys()]:
-            (adapters / f"{harness}.toml").write_text(
-                f'[update]\nversion = ["{home.root / "absent" / harness}"]\n')
-        return adapters
-
-    def turn(self, home, stop, frames):
-        """Show Claude's seat the next of `frames` at each line entered."""
-        screen, entered = home.root / "panes/claude.txt", home.root / "panes/claude.typed.lines"
-        for count, frame in enumerate(frames, 1):
-            while not entered.exists() or len(entered.read_text().splitlines()) < count:
-                if stop.wait(0.05):
-                    return
-            show(screen, frame)
-
-    def check(self, home, frames=TURN, **env):
-        """Run block 6h in `home`, the labels it fails written to `home.root / "failed"`."""
-        stop = threading.Event()
-        self.addCleanup(stop.set)
-        threading.Thread(target=self.turn, args=(home, stop, frames)).start()
-        return home.run("/bin/bash", "-c", SCRIPT, timeout=600, env={
-            "REPO": str(REPO), "WORK": str(home.root / "work"),
-            "SMOKE_CALLER_HOME": str(home.path), "AK_LIVE_FAILED": str(home.root / "failed"),
-            "PATH": f"{Path(AK).parent}:{home.env['PATH']}", **env})
 
     def test_6h_is_a_live_check_that_makes_a_model_call(self):
         self.assertIn("6h", suite_shares.LIVE_CHECKS & suite_shares.MODEL_CALLS)
