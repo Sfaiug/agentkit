@@ -198,9 +198,9 @@ class Review:
     @property
     def followup_checks(self):
         """Each follow-up's failing command by its text, without its reviewer's bound
-        (`unbounded`): its fix run's done-when.  A finding ak made a follow-up, its
-        defect older than the task, may carry a proof that cannot be one (`plan_check`): its fix
-        run writes a regression test of its own instead."""
+        (`unbounded`): its fix run's done-when.  A finding ak made a follow-up may carry a
+        proof that cannot be one (`plan_check`): its fix run writes a regression test of its own
+        instead."""
         return {item_text(row): unbounded(row["evidence"]) for row in self.records
                 if row["kind"] == "follow-up" and "run" in row["evidence"]
                 and plan_check(row["evidence"]["run"])}

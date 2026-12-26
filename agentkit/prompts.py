@@ -283,8 +283,8 @@ def saved_findings(run_dir, state):
 def without_followups(text):
     """The reviewer's answer as its fixer gets it, without follow-ups or unproven notes.
 
-    Follow-ups predate the task and start runs of their own once this one merges; handed to
-    a fixer told to address every finding below, they become out-of-scope work. Each section
+    Follow-ups do not hold this change up and start runs of their own once it merges; handed
+    to a fixer told to address every finding below, they become out-of-scope work. Each section
     ends at the next heading of the same level or higher.
     """
     for pattern in (FOLLOWUPS, NOTES):
