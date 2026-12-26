@@ -103,6 +103,13 @@ class DuplicateLogin(Sandbox):
         self.assertNotIn(logins.FORBID_EMAILS_ENV, forget.kwargs["env"])
         self.assertEqual(config.accounts(self.cfg, "acme"), [])
 
+    def test_a_login_is_not_opened_beside_one_nobody_can_name(self):
+        self.adapter.write_text("#!/bin/sh\nexit 1\n")
+        add = lambda: menu._add_subscription(self.cfg, self.keys, "acme", ["default", "two"], "Acme II")
+        self.assertEqual(add(), "cannot tell whose login Acme is; try again")
+        self.run_adapter.assert_not_called()
+        self.assertEqual(config.accounts(self.cfg, "acme"), [])
+
     def test_duplicate_cannot_start_a_session(self):
         self.path.write_text(BOTH)
         born = dict(cfg=self.cfg, typed="", name="fix-api", selected={"orchestrator": "rocket"})

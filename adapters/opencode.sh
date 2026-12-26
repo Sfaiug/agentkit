@@ -20,8 +20,9 @@
 #                                  signs in afresh over a login that still stands
 #                     logout       -> `opencode auth logout` of each login saved for the
 #                                  provider named, and of no other provider
-#                     login-end    -> {"email","ends","plan"}: whose the login is, by the end of
-#                                  its key, and null twice; 1 for a sign-in, which holds none
+#                     login-end    -> {"email","ends","plan"}: whose the login is, by its key
+#                                  (key_name), null for a sign-in, which holds none, and null
+#                                  twice; 1 when OpenCode cannot be read
 #                     forget       -> remove a named account's opencode-<account>.db (-wal, -shm);
 #                                  refuses the usual login
 #                     lend <home> [own] -> a copy of the config, with the keys OpenCode saved in
@@ -256,6 +257,35 @@ stored_key() {
           and .value.type == "key" and (.value.key | type == "string") and (.value.key | test("[^[:space:]\ufeff]"))) | .value.key][0] // ""
       | if test("[\u0000\r\n]") then error("bad key") else . end' 2>/dev/null) || return 2
   [ -n "$key" ] || return 1; printf '%s' "$key"
+}
+
+# The key OpenCode sends for provider $1 (2.6.6, read off its requests): the stored one, then its
+# env var's, then the last config document's that sets one, `config.get` listing them as merged,
+# each parsed and substituted.  A named account sends only a stored one, and a stored sign-in goes
+# before every key.  1 if none, 2 on error.
+sent_key() {
+  local rc found docs
+  stored_key "$1"; rc=$?
+  [ $rc -eq 1 ] && [ -z "$ACCOUNT" ] || return $rc
+  found=$(opencode auth list --standalone --format json 2>/dev/null | jq -ers --arg p "$1" '
+      [.[0][] | select(.id == $p) | .connections[]] as $has
+      | if any($has[]; .type == "credential") then "sign-in"
+        else "key " + ([$has[] | select(.type == "env") | env[.name] | strings
+                        | select(test("[^[:space:]]"))][0] // "") end' 2>/dev/null) || return 2
+  [ "$found" != sign-in ] || return 1
+  [ "$found" = "key " ] || { printf '%s' "${found#key }"; return; }
+  docs=$(opencode api --standalone config.get 2>/dev/null | jq -ces '
+      .[0] | arrays | reverse | map(.info? | objects)' 2>/dev/null) || return 2
+  jq -c '.[]' <<<"$docs" | config_key "$1" /dev/stdin || return 1
+}
+
+# What ak calls the login of key $1, and tells two apart by: a digest, since two keys can end
+# alike or differ in case alone, after the key's end where that gives little of it away.
+key_name() {
+  local sum end=""
+  sum=$(printf '%s' "$1" | if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi) || return 1
+  [[ $1 =~ ^.{8,}([A-Za-z0-9_-]{4})$ ]] && end=" …${BASH_REMATCH[1]}"
+  printf 'key%s (%s)' "$end" "${sum:0:12}"
 }
 
 # The providers OpenCode runs with no login at all -- its own free models, `opencode`'s
@@ -911,6 +941,22 @@ login)
   [ -z "$p" ] || method=$(ask integration.list "{id, method: $SIGN_IN}" \
     | jq -er --arg p "$p" '[.[] | select(.id == $p) | .method][0] // ""') || {
     echo "opencode: OpenCode did not list how $p signs in; no login started" >&2; exit 1; }
+  if [ -n "$p" ] && [ -n "${AGENTKIT_FORBID_EMAILS:-}" ]; then
+    # Made in a database of its own and checked there, so one refused never replaces the login
+    # that stands.  An import leaves the active login active (2.6.6), hence the switch.
+    REPO=$(repo_dir) && REPO=${REPO%$'\n'x} || exit 1
+    stage=$(mktemp -d "${TMPDIR:-/tmp}/opencode-login.XXXXXX") || exit 1
+    trap 'rm -rf -- "$stage"' EXIT
+    OPENCODE_DB="$stage/opencode.db" opencode auth login --standalone ${method:+--method "$method"} "$p" || exit $?
+    made=$(OPENCODE_DB="$stage/opencode.db" opencode auth export --standalone 2>/dev/null \
+      | jq -ce --arg p "$p" 'map(select(.integrationID == $p and .active == true)) | select(length == 1)') \
+      || { echo "opencode: no login for $p was made" >&2; exit 1; }
+    key=$(jq -r '.[0].value | select(.type == "key") | .key' <<<"$made") || exit 1
+    [ -z "$key" ] || { name=$(key_name "$key") && python3 -I "$REPO/tools/stage_login.py" check opencode "$name"; } || exit 1
+    opencode auth import ${ACCOUNT:+--standalone} <<<"$made" \
+      && opencode auth switch ${ACCOUNT:+--standalone} "$p" "$(jq -r '.[0].id' <<<"$made")" >/dev/null
+    exit $?
+  fi
   opencode auth login ${ACCOUNT:+--standalone} ${method:+--method "$method"} ${p:+"$p"} ;;
 logout)
   # 2.0.24 asks which credential, on a terminal, where none is named
@@ -924,11 +970,12 @@ logout)
 login-end)
   # The same key is the same account, so ak tells by this that one is added twice
   # (`logins.duplicate_of`).  The owner, 8 Dec 2026: "Make sure every account can always only be
-  # added once and never twice".  The stored key is the one OpenCode sends where the config has another.
-  p=${PROVIDERS%% *}
-  key=$(stored_key "$p") || key=$([ -z "$ACCOUNT" ] && config_key "$p")
-  [ ${#key} -gt 4 ] || { echo "opencode: no key${p:+ for $p} says whose the login is" >&2; exit 1; }
-  printf '{"email":%s,"ends":null,"plan":null}\n' "$(json_str "key …${key: -4}")" ;;
+  # added once and never twice".
+  p=${PROVIDERS%% *}; name=null
+  key=$(sent_key "$p"); rc=$?
+  [ $rc -ne 2 ] || { echo "opencode: could not read the login${p:+ for $p}" >&2; exit 1; }
+  [ $rc -ne 0 ] || { name=$(key_name "$key") && name=$(json_str "$name"); } || exit 1
+  printf '{"email":%s,"ends":null,"plan":null}\n' "$name" ;;
 forget)
   [ -n "$ACCOUNT" ] || { echo "opencode.sh forget: the usual login is never forgotten" >&2; exit 2; }
   rm -f -- "$DATADIR/$OPENCODE_DB" "$DATADIR/$OPENCODE_DB-wal" "$DATADIR/$OPENCODE_DB-shm" ;;

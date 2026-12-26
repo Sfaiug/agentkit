@@ -135,6 +135,8 @@ def _clean_text(raw):
 
 
 def other_emails(cfg, provider, exclude=None, *, asker=None) -> dict[str, str]:
+    """{whose login it is: its label} of `provider`'s subscriptions but `exclude`.  One that
+    cannot be asked and never was is a `config.Error`: it could be the login being added."""
     if not isinstance(cfg, dict) or not provider or provider not in (cfg.get("providers") or {}):
         return {}
     who = asker or harness(cfg, provider)
@@ -147,6 +149,9 @@ def other_emails(cfg, provider, exclude=None, *, asker=None) -> dict[str, str]:
             if cached is None:
                 cached = read()
             live = _kept(cached, provider, acc)
+            if "email" not in live:
+                raise config.Error(f"cannot tell whose login {config.account_label(cfg, provider, acc)}"
+                                   " is; try again")
         if isinstance(live, dict) and (email := _clean_email(live.get("email"))):
             taken.setdefault(email.casefold(), config.account_label(cfg, provider, acc))
     return taken

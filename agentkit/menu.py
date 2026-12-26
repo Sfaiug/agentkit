@@ -6014,8 +6014,11 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
         slot, others = account or config.DEFAULT_ACCOUNT, {}
         if provider and provider in (providers or {}) and any(
                 acc != slot for acc in config.accounts(cfg, provider) or [config.DEFAULT_ACCOUNT]):
-            others = _wait_job(lambda: logins.other_emails(cfg, provider, exclude=slot, asker=harness),
-                               "signing in", f"checking {picked}'s subscriptions")
+            try:
+                others = _wait_job(lambda: logins.other_emails(cfg, provider, exclude=slot, asker=harness),
+                                   "signing in", f"checking {picked}'s subscriptions")
+            except config.Error as exc:
+                return str(exc)
         forbid = logins.forbid_env(others)
         if guarded:
             # A first login must stage too: a second can arrive while it is open.

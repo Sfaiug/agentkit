@@ -5,14 +5,14 @@ credentials apart (`OPENCODE_DB`), lists an env key as `env`, copies legacy `aut
 fresh DBs as 2.4.3 does, and records calls made without `--standalone` with their database.
 """
 
-import json, os, shutil, subprocess, tempfile, unittest
+import hashlib, json, os, shutil, subprocess, tempfile, unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 ADAPTER = str(REPO / "adapters/opencode.sh")
 
 FAKE_OPENCODE = """#!/usr/bin/env python3
-import json, os, sys
+import json, os, re, sys
 from pathlib import Path
 args, db_name = sys.argv[1:], os.environ.get("OPENCODE_DB", "opencode.db")
 data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "opencode"
@@ -47,7 +47,7 @@ elif pos[:2] == ["auth", "export"]:
     if "FAKE_EXPORT_OUT" in os.environ: sys.stdout.buffer.write(os.environ["FAKE_EXPORT_OUT"].encode("latin1") + b"\\n"); sys.exit(0)
     if os.environ.get("FAKE_EXPORT_NUL"): sys.stdout.buffer.write(b"[\\x00]"); sys.exit(0)
     if "FAKE_EXPORT_ROWS" in os.environ: print(os.environ["FAKE_EXPORT_ROWS"]); sys.exit(0)
-    print(json.dumps([{"id": c, "integrationID": p, "label": p.title(), "active": True, "value": {"type": "key", "key": f"key_{c}"}} for p, cs in creds.items() for c in cs]))
+    print(json.dumps([{"id": c, "integrationID": p, "label": p.title(), "active": c == cs[0], "value": {"type": "key", "key": f"key_{c}"}} for p, cs in creds.items() for c in cs]))
 elif pos[:2] == ["auth", "login"]:
     t = pos[2] if len(pos) > 2 else "mimo"; creds[t] = list(dict.fromkeys([*creds.get(t, []), f"cred_{t}"]))
     data.mkdir(parents=True, exist_ok=True); db.write_text(json.dumps(creds), encoding="utf-8")
@@ -55,9 +55,18 @@ elif pos[:2] == ["auth", "logout"] and len(pos) >= 4:
     creds[pos[2]] = [c for c in creds.get(pos[2], []) if c != pos[3]]
     if not creds[pos[2]]: del creds[pos[2]]
     db.write_text(json.dumps(creds), encoding="utf-8")
+elif pos[:2] == ["auth", "import"]:     # behind a login that stands, until switched to
+    for r in json.load(sys.stdin): creds[r["integrationID"]] = [*creds.get(r["integrationID"], []), r["id"]]
+    data.mkdir(parents=True, exist_ok=True); db.write_text(json.dumps(creds), encoding="utf-8")
+elif pos[:2] == ["auth", "switch"]:
+    creds[pos[2]] = [pos[3], *(c for c in creds[pos[2]] if c != pos[3])]; db.write_text(json.dumps(creds), encoding="utf-8")
 elif pos[:2] == ["api", "integration.list"]: print(json.dumps({"data": [{"id": p, "name": p.title(), "methods": [{"type": "key"}]} for p in ("mimo", "opencode")]}))
 elif pos[:2] == ["api", "provider.list"]: print(json.dumps({"data": [{"id": "opencode", "activation": "enabled"}]}))
-elif pos[:2] == ["api", "config.get"]: print("[]")
+elif pos[:2] == ["api", "config.get"]:     # each document as merged, the last one winning
+    cfg = Path.home() / ".config/opencode"
+    docs = [Path(p) for p in (cfg / "opencode.json", cfg / "opencode.jsonc", os.environ.get("OPENCODE_CONFIG")) if p and Path(p).exists()]
+    read = lambda p: re.sub(r"\\{env:(\\w+)\\}", lambda m: os.environ.get(m[1], ""), re.sub(r"(?m)^//.*", "", p.read_text(encoding="utf-8")))
+    print(json.dumps([{"type": "document", "path": str(p), "info": json.loads(read(p))} for p in docs]))
 else: sys.stderr.write(f"fake opencode: {args}\\n"); sys.exit(2)
 """
 
@@ -111,20 +120,48 @@ class NamedOpencodeLoginDatabase(unittest.TestCase):
                           self.run_adapter("auth", env={"AGENTKIT_ACCOUNT": "second"}).returncode, self.run_adapter("auth").returncode), (0, 1, 0))
         self.assert_no_shared_account_call()
 
-    def test_a_login_is_known_by_the_end_of_its_key(self):
+    def whose(self, **env):
+        proc = self.run_adapter("login-end", env={"AGENTKIT_PROVIDER": "acme", **env})
+        return json.loads(proc.stdout)["email"] if proc.returncode == 0 else proc.returncode
+
+    def test_a_login_is_known_by_its_key(self):
         self.data.mkdir(parents=True); self.cfg.parent.mkdir(parents=True)
-        for db, cred in (("opencode.db", "mine"), ("opencode-second.db", "mine"), ("opencode-third.db", "other")):
-            (self.data / db).write_text(json.dumps({"mimo": [cred]}), encoding="utf-8")
-        whose = lambda **env: self.run_adapter("login-end", env={f"AGENTKIT_{k}": v for k, v in env.items()})
-        said = [json.loads(whose(ACCOUNT=account).stdout) for account in ("", "second", "third")]
-        self.assertEqual(said, [{"email": f"key …{end}", "ends": None, "plan": None} for end in ("mine", "mine", "ther")])
-        self.cfg.write_text(json.dumps({"provider": {"acme": {"options": {"apiKey": "key_conf"}}}}), encoding="utf-8")
-        self.assertEqual(json.loads(whose(PROVIDER="acme").stdout)["email"], "key …conf")
-        # a named account sends no key of the config's, and a sign-in names nobody
-        self.assertEqual(whose(PROVIDER="acme", ACCOUNT="second").returncode, 1)
-        signed_in = [{"integrationID": "acme", "active": True, "value": {"type": "oauth", "methodID": "browser"}}]
-        self.assertEqual(self.run_adapter("login-end", env={"AGENTKIT_PROVIDER": "acme", "AGENTKIT_ACCOUNT": "second",
-                                                            "FAKE_EXPORT_ROWS": json.dumps(signed_in)}).returncode, 1)
+        def named(key, end=""): return f"key{end} ({hashlib.sha256(key.encode()).hexdigest()[:12]})"
+        rows = lambda value: {"AGENTKIT_ACCOUNT": "second", "FAKE_EXPORT_ROWS": json.dumps([{"integrationID": "acme", "active": True, "value": value}])}
+        # two keys can end alike or differ in case alone, and a short one is not shown
+        for key, end in (("primary-key-1234", " …1234"), ("secondary-key-1234", " …1234"), ("issued-key-AbCd", " …AbCd"),
+                         ("issued-key-abcd", " …abcd"), ("test", "")):
+            self.assertEqual(self.whose(**rows({"type": "key", "key": key})), named(key, end))
+        self.assertIsNone(self.whose(**rows({"type": "oauth", "methodID": "browser"})))
+        # the usual login's key is the one OpenCode sends: stored, its env var's, the last config document's
+        doc = lambda key: json.dumps({"provider": {p: {"options": {"apiKey": key}} for p in ("acme", "mimo")}})
+        over = self.root / "over.json"; over.write_text(doc("key-over-four"), encoding="utf-8")
+        self.assertIsNone(self.whose())
+        self.cfg.write_text(doc("{env:MINE}"), encoding="utf-8")
+        self.assertEqual(self.whose(MINE="key-mine-one"), named("key-mine-one", " …-one"))
+        self.cfg.with_name("opencode.jsonc").write_text("// mine\n" + doc("key-jsonc-two"), encoding="utf-8")
+        self.assertEqual(self.whose(), named("key-jsonc-two", " …-two"))
+        self.assertEqual(self.whose(OPENCODE_CONFIG=str(over)), named("key-over-four", " …four"))
+        env = {"AGENTKIT_PROVIDER": "mimo", "MIMO_API_KEY": "key-env-three"}
+        self.assertEqual(self.whose(**env), named("key-env-three", " …hree"))
+        self.assertIsNone(self.whose(**env, AGENTKIT_ACCOUNT="second"))   # a named account sends neither
+        (self.data / "opencode.db").write_text(json.dumps({"mimo": ["stored-one"]}), encoding="utf-8")
+        self.assertEqual(self.whose(**env), named("key_stored-one", " …-one"))
+        # unreadable is no answer, never a login that holds no key
+        self.assertEqual((self.whose(FAKE_EXPORT_RC="2"), self.whose(FAKE_LIST_RC="2")), (1, 1))
+        self.assert_no_shared_account_call()
+
+    def test_a_guarded_login_replaces_the_one_that_stands_only_once_checked(self):
+        self.data.mkdir(parents=True); db = self.data / "opencode-second.db"
+        stands = json.dumps({"mimo": ["cred_old"]}); db.write_text(stands, encoding="utf-8")
+        taken = self.whose(AGENTKIT_PROVIDER="mimo", AGENTKIT_ACCOUNT="third",
+                           FAKE_EXPORT_ROWS=json.dumps([{"integrationID": "mimo", "active": True, "value": {"type": "key", "key": "key_cred_mimo"}}]))
+        env = {"AGENTKIT_ACCOUNT": "second", "TMPDIR": str(self.root)}
+        proc = self.run_adapter("login", "again", env={**env, "AGENTKIT_FORBID_EMAILS": f"{taken}\tMimo I"}, tty=True)
+        self.assertEqual((proc.returncode, proc.stderr.strip(), db.read_text(encoding="utf-8")), (1, f"opencode: {taken} is already added as Mimo I", stands))
+        self.assertEqual(self.run_adapter("login", "again", env={**env, "AGENTKIT_FORBID_EMAILS": "\n"}, tty=True).returncode, 0)
+        self.assertEqual(self.whose(AGENTKIT_PROVIDER="mimo", AGENTKIT_ACCOUNT="second"), taken)
+        self.assertEqual(list(self.root.glob("opencode-login.*")), [])
         self.assert_no_shared_account_call()
 
     def test_empty_blank_or_inactive_stored_credentials_are_not_logged_in(self):
