@@ -156,12 +156,15 @@ class AMachinesRedIsConfirmedHereAtOnce(unittest.TestCase):
                 self.assertIn(f"not finished, AK_SHARD={self.first}'s failed tests having failed "
                               "again alone: " + " ".join(unrun), text)
 
-    def test_a_repeat_that_ran_another_test_stops_no_waiting_piece(self):
-        code, text = self.check(turn=False, waits=False, then=helper.FULL, runs=("b",))
-        self.assertEqual(code, 1, text)
-        self.assertEqual(sorted(shard for place, shard in self.calls
-                                if place == "here" and shard != "alone"),
-                         [shard for shard in SHARDS if shard != self.first])
+    def test_an_inconclusive_repeat_is_due_again_only_once_no_piece_waits(self):
+        for options in ({"runs": ("b",)}, {"repeat": 143}):    # another test ran, or it was stopped
+            with self.subTest(**options):
+                code, text = self.check(turn=False, waits=False, then=helper.FULL, **options)
+                self.assertNotEqual(code, 0, text)
+                here = [shard for place, shard in self.calls if place == "here"]
+                self.assertEqual((here[0], here[-1]), ("alone", "alone"))
+                self.assertEqual(sorted(here[1:-1]),
+                                 [shard for shard in SHARDS if shard != self.first])
 
     def test_a_machine_that_lost_it_or_had_no_room_or_memory_gave_no_red(self):
         for red in (*helper.GONE, helper.FULL):

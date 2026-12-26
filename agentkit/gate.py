@@ -3684,6 +3684,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     if pieces_left.waiting:
                         early = pool.submit(repeat, f"{pieces_left.early + 1}/{count}",
                                             results[pieces_left.early][3], True)
+                        early.result()    # no piece starts before it decided
                     else:
                         pieces_left.early = None
 
@@ -3707,6 +3708,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     f"{' and this host' if not all(where) else ''}")
             again, joined, retried = [], [None], set()
             settled = False
+            turned = False    # a wait for a turn here is over, none taken where turns are off
 
             def elsewhere():    # asked while waiting for a turn here
                 said = []
@@ -3746,12 +3748,14 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
             # What a machine failed or stopped runs again here, a stopped piece alone, below; what
             # it lost or had no room for, on the first machine with room, this one included. The
-            # tests a red piece named go first, at once, one piece at a time, taking no turn: they
-            # cost what a model's own test does, which takes none, where a turn was over an hour
-            # away (30 Oct 2026). One repeat failure settles the suite; later named reds keep
-            # their helper output. Whatever then runs whole here waits for this host's turns.
+            # tests a red piece named go first, but for one early repeat (`pull`) once no piece
+            # waits, one piece at a time, taking no turn: they cost what a model's own test does,
+            # which takes none, where a turn was over an hour away (30 Oct 2026). One repeat failure
+            # settles the suite; later named reds keep their helper output. Whatever then runs
+            # whole here waits for this host's turns.
             while not cancel.is_set():
-                fresh = []
+                if pieces_left.waiting and (hold or turned):
+                    pull(len(pieces_left.waiting))
                 for index, there in enumerate(where):
                     if index in again or not there or not results[index][0] or results[index][2]:
                         continue
@@ -3767,9 +3771,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             f"what it printed there: {kept}")
                     if ran_to_end(results[index][0]) and results[index][3]:
                         named[index] = results[index][1], results[index][3]
-                        fresh.append(index)
-                for index in sorted(fresh, key=lambda index: index != pieces_left.early):
-                    if settled:
+                for index in sorted(set(named) - retried,
+                                    key=lambda index: (index != pieces_left.early, index)):
+                    if settled or pieces_left.waiting:
                         break
                     retried.add(index)
                     shard, result = f"{index + 1}/{count}", None
@@ -3784,19 +3788,16 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         wait_busy()
                     if code and ran_to_end(code) and not killed and set(tests) - set(known):
                         settled = True
-                if hold is not None or not (
+                if hold or turned or not (
                         set(again) - set(named) or pieces_left.waiting) or over():
                     break
                 turn_here()
-                if not joined[0]:
-                    break
-                away = joined[0]
-                pull(len(pieces_left.waiting) if hold else 0)
-            if not cancel.is_set():
-                if pieces_left.waiting:
-                    pull(len(pieces_left.waiting))
-                if whole := [index for index in again if index not in named]:
-                    attempts(whole)
+                turned = not joined[0]
+                if joined[0]:
+                    away = joined[0]
+                    pull(len(pieces_left.waiting) if hold else 0)
+            if not cancel.is_set() and (whole := [index for index in again if index not in named]):
+                attempts(whole)
             for index in pieces_left.waiting:    # stopped before it ran
                 if results[index] is None:
                     results[index] = attempt(f"{index + 1}/{count}")
