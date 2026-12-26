@@ -2115,6 +2115,12 @@ def upgrade(plan, before):
     upgraded, failed, missing = [], [], []
     with output as fh, retention.artifact(log_path, "update"), ExitStack() as stack:
         snapshot, attempted = None, False
+        # npm keeps every release it ever downloaded, 66 of one harness by 25 Dec 2026: an
+        # upgrade's downloads go with the upgrade
+        cache = stack.enter_context(tempfile.TemporaryDirectory(prefix="update-npm-",
+                                                                dir=config.TMP))
+        plan = [{**harness, "env": {"npm_config_cache": cache, **harness["env"]}}
+                for harness in plan]
         snapshots = stack.enter_context(ExitStack())    # renewed once a restore uses it up
         # the harness whose rollback is a local snapshot rather than a versioned reinstall
         snapshotted = next((h for h in plan if harness_plugin(h["name"]).snapshots()), None)

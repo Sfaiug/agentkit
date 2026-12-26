@@ -36,6 +36,7 @@ CLAUDE = """#!/bin/sh
 case "$1 $2" in
   "--version "*) cat {installed} ;;
   "install latest") [ -f {flags}/latest-fails ] && exit 1
+                    echo "$npm_config_cache" >{flags}/cache; touch "$npm_config_cache/release" || exit 1
                     echo "{new} (Claude Code)" >{installed} ;;
   "install "*) [ -f {flags}/reinstall-fails ] && exit 1; echo "$2 (Claude Code)" >{installed} ;;
   *) echo "claude: not scripted in this test" >&2; exit 1 ;;
@@ -95,6 +96,9 @@ class HarnessUpgrade(unittest.TestCase):
         self.assertEqual(self.release(), NEW)
         self.assertEqual(self.gates.calls(), [(gate, "1") for gate in GATES])
         self.assertRegex(said, rf"(?m)^update: claude: upgraded\b.*{re.escape(NEW)}")
+        cache = Path((self.home.root / "cache").read_text().strip())
+        self.assertTrue(cache.is_absolute())
+        self.assertFalse(cache.exists(), "the upgrade left its npm downloads behind")
 
     def test_each_red_gate_puts_the_old_release_back_and_says_so(self):
         for at, gate in enumerate(GATES):
