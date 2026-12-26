@@ -820,21 +820,71 @@ def owe_suite(state, repo):
         behind.owe(turn, tip, state["run_id"])
 
 
-def _reverted_commits(out):
-    """Commits named by reverts in `git log -z --topo-order --format=%H%n%B` that stay undone."""
+def _reverted_commits(git_dir, bases, out):
+    """Target commits named by reverts in `git log -z --topo-order --format=%H%n%B` that stay undone.
+
+    A rebase rewrites branch commit IDs without rewriting `This reverts commit <old id>` in a
+    later reapply commit, so a target outside `bases` is followed through its own commit message
+    (or matched by `Reapply "..."` subject if the old object is gone) to cancel its revert.
+    """
     commits = [(oid.strip(), msg) for entry in out.split("\0")
-               if "\n" in entry for oid, _, msg in (entry.partition("\n"),) if _COMMIT_OID.fullmatch(oid.strip())]
-    in_range = {oid for oid, _ in commits}
-    cancelled, reverted = set(), []
-    for oid, msg in commits:
-        if oid in cancelled:
-            continue
+               if "\n" in entry for oid, _, msg in (entry.partition("\n"),)
+               if _COMMIT_OID.fullmatch(oid.strip())]
+    messages = dict(commits)
+    positions = {oid: i for i, (oid, _) in enumerate(commits)}
+    ancestor_cache, body_cache = {}, {}
+
+    def on_target(oid):
+        if oid not in ancestor_cache:
+            ancestor_cache[oid] = any(
+                gitcall.git_out(git_dir, "merge-base", "--is-ancestor", oid, base,
+                                timeout=10, env=_LOCAL_OBJECT_ENV)[0] == 0
+                for base in bases)
+        return ancestor_cache[oid]
+
+    def commit_msg(oid):
+        if oid in messages:
+            return messages[oid]
+        if oid not in body_cache:
+            rc, text = gitcall.git_out(git_dir, "show", "-s", "--format=%B", f"{oid}^{{commit}}",
+                                       timeout=10, env=_LOCAL_OBJECT_ENV)
+            body_cache[oid] = text if rc == 0 else None
+        return body_cache[oid]
+
+    def reapply_match(msg, after_index):
+        first = msg.splitlines()[0].strip() if msg else ""
+        if first.startswith('Reapply "') and first.endswith('"'):
+            wanted = f'Revert "{first[9:-1]}"'
+        elif first.startswith('Revert "') and first.endswith('"'):
+            wanted = first[8:-1].replace('\\"', '"')
+        else:
+            return None
+        return next(((i, oid) for i, (oid, earlier) in enumerate(commits[after_index + 1:], after_index + 1)
+                     if earlier and earlier.splitlines()[0].strip() == wanted), None)
+
+    net = {}
+
+    def apply(target, sign, seen, src_msg=None, index=-1):
+        if not target.strip("0") or target in seen:
+            return
+        if target not in messages and on_target(target):
+            net[target] = net.get(target, 0) + sign
+            return
+        body = commit_msg(target)
+        if body is None and index >= 0 and (matched := reapply_match(src_msg, index)):
+            apply(matched[1], sign, seen | {target}, messages[matched[1]], matched[0])
+            return
+        nested = REVERT_COMMIT.findall(body) if body else []
+        if nested:
+            for inner in nested:
+                apply(inner, -sign, seen | {target}, body, positions.get(target, -1))
+        elif target not in messages:
+            net[target] = net.get(target, 0) + sign
+
+    for idx, (oid, msg) in enumerate(commits):
         for target in REVERT_COMMIT.findall(msg):
-            if target in in_range:
-                cancelled.add(target)
-            elif target.strip("0"):
-                reverted.append(target)
-    return list(dict.fromkeys(reverted))
+            apply(target, -1, {oid}, msg, idx)
+    return [commit for commit, count in net.items() if count < 0]
 
 
 def _mark_reverted(state, repo, sha, target, log=None):
@@ -864,11 +914,11 @@ def _mark_reverted(state, repo, sha, target, log=None):
     try:
         rc, out = gitcall.git_out(git_dir, "log", "-z", "--topo-order", "--format=%H%n%B",
                                   sha, "--not", *bases, "--", timeout=10, env=_LOCAL_OBJECT_ENV)
+        if rc != 0:
+            return warn(f"cannot read commits for {label}: {out[-200:]}")
+        reverted = _reverted_commits(git_dir, bases, out)
     except (config.Error, OSError) as exc:
         return warn(f"cannot read commits for {label}: {exc}")
-    if rc != 0:
-        return warn(f"cannot read commits for {label}: {out[-200:]}")
-    reverted = _reverted_commits(out)
     if not reverted or not isinstance(run_id, str) or not run_id:
         return
     by_title = " ".join((state.get("title") or "").split())

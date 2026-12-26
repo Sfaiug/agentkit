@@ -137,6 +137,7 @@ class UndoneChangeAuthorReadsWhy(Sandbox):
     def test_revert_reapplied_in_same_delivery_tells_nobody_unless_reverted_again(self):
         sha = self.commit("sums.py", "one\n", "Fix the sums")
         fix_b = self.merged_run("fix-b", "Fix the sums", sha, pr_num=10)
+        self.git("checkout", "-qb", "mend")
         self.git("revert", "--no-edit", sha)
         self.git("revert", "--no-edit", "HEAD")
         head = self.commit("other.py", "mend\n", "Mend the test")
@@ -145,9 +146,20 @@ class UndoneChangeAuthorReadsWhy(Sandbox):
         self.assertEqual(self.typed, [])
         self.assertIsNone(record.read_state(fix_b).get("undone"))
 
-        # Reverting the reapply in the same range takes fix-b back out again.
+        # Rebased onto a moved target: commit IDs changed, yet the reapply still cancels the revert.
+        self.git("checkout", "-q", "main")
+        tip = self.commit("else.py", "x\n", "Another change lands first")
+        self.git("checkout", "-q", "mend")
+        self.git("rebase", tip)
+        rebased_head = self.git("rev-parse", "HEAD")
+        self.mark("mend-rebased", "Make main pass", tip, rebased_head)
+        self.tick(NOW)
+        self.assertEqual(self.typed, [])
+        self.assertIsNone(record.read_state(fix_b).get("undone"))
+
+        # Reverting the reapply in the same (rebased) range takes fix-b back out again.
         self.git("revert", "--no-edit", "HEAD~1")
-        self.mark("mend-again", "Undo after reapply", sha, self.git("rev-parse", "HEAD"))
+        self.mark("mend-again", "Undo after reapply", tip, self.git("rev-parse", "HEAD"))
         self.tick(NOW)
         self.assertEqual(len(self.typed), 1)
         self.assertIn("run mend-again", self.typed[0][1])
