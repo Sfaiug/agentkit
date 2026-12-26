@@ -156,13 +156,18 @@ class Connected(Sandbox):
     def test_a_phone_s_first_topic_writes_nothing_once_another_process_was_first(self):
         self.api.waiting = [message(1, "/start c0de")]
         save = channels._save
-        for first in (lambda: channels.telegram_chat(TOKEN, "c0de"), channels.configured):
+
+        def connected():
+            channels.telegram_chat(TOKEN, "c0de")
+            self.assertEqual(channels.configured(), channels.Telegram(TOKEN, 5))
+            return channels.configured()
+
+        for first in (connected, channels.configured):
             self.path.write_text('{"on":"push"}')
 
             def after_another(change):
                 with patch.object(channels, "_save", save):
-                    first()
-                    self.chosen = channels.configured()
+                    self.chosen = first()
                 with patch("os.replace", side_effect=OSError(28, "No space left on device")):
                     save(change)
 
