@@ -101,21 +101,30 @@ class ASeatProvesItTakesAksLine(unittest.TestCase):
             return "\n" * 20 + (TESTS / f"fixtures/muse-{kind}-pane.txt").read_text("utf-8")
 
         prompt, working = frame("prompt"), frame("working")
-        bare = "".join(working.rsplit("❯", 1))      # a frame read before its composer is drawn
-        for case, then, taken in (("its composer is drawn", working, 2), ("it ends", prompt, 1)):
+        bare, ended = working.replace("❯", " "), prompt.replace("❯", " ")      # no composer drawn
+        for case, frames, taken in (
+                ("its composer is drawn", [working], 2),
+                ("it ends", [prompt], 1),
+                ("it ends as the line is to go in", [working, prompt], 1),
+                ("it ends with no composer drawn", [ended, ended, working], 1)):
             with self.subTest(case), Home() as home:
                 fakeadapter.install(home, muse="pass")
                 seat = Seat(home, "acme", model="spark", screen=prompt)
 
                 def drive(thread):
                     seat.wait_lines(1, bound=30)
-                    seat.show(bare)
-                    home.tmux("set-hook", "-g", "after-capture-pane", "set-option -ga @reads .")
-                    # Read by step 3, by step 4 and by its later tries, or by a probe that ended.
-                    while thread.is_alive() and len(
-                            home.tmux("show-options", "-gqv", "@reads").out) < 8:
-                        time.sleep(0.05)
-                    seat.show(then)
+                    # Each read waits until the next frame is drawn: one read a frame, and the last stays.
+                    home.tmux("set-hook", "-g", "after-capture-pane",
+                              "set-option -ga @reads . ; wait-for drawn")
+                    # Enough bare ones for steps 2 and 3 and for step 4 to put its line off.
+                    for read, shown in enumerate([bare] * 8 + frames):
+                        while thread.is_alive() and len(
+                                home.tmux("show-options", "-gqv", "@reads").out.strip()) <= read:
+                            time.sleep(0.02)
+                        seat.show(shown)
+                        if read == 7 + len(frames):
+                            home.tmux("set-hook", "-gu", "after-capture-pane")
+                        home.tmux("wait-for", "-S", "drawn")
                     if taken == 2:
                         seat.wait_lines(2, bound=30)
                         seat.show(prompt)
@@ -123,7 +132,8 @@ class ASeatProvesItTakesAksLine(unittest.TestCase):
                 done, _ = self.drive_probe(home, "acme", 60, drive)
                 self.assertEqual((done.code, len(seat.lines())), (2 - taken, taken),
                                  done.out + done.err)
-                self.assertEqual("step 4: type_checked returned None" in done.err, taken == 1)
+                self.assertEqual(seat.typed(), "".join(line + "\r" for line in seat.lines()))
+                self.assertEqual("step 4:" in done.err, taken == 1, done.err)
 
     def test_composer_never_reads_as_line_fails_step_2_without_enter(self):
         with Home() as home:

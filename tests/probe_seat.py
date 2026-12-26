@@ -8,6 +8,7 @@ and wait for the turn to end. Exit 1 naming the first unmet step and the pane's 
 """
 
 import argparse
+from contextlib import contextmanager
 from pathlib import Path
 import re
 import sys
@@ -146,13 +147,13 @@ def probe(name, wait):
             if heads:
                 line = probe_line(watch.longest(), heads)
             deadline = time.monotonic() + patience
-            # None is a line put off before any of it went in, so it is safe to try again: in a
-            # `turn`, only once a read shows it still running, as a try landing after it would
-            # hide that a working seat takes none.
-            while ((sent := watch.type_checked(session, line, logs.append, harness=harness)) is None
+            # None is a line put off before any of it went in, so it is safe to try again, in a
+            # `turn` until a read shows it ended.
+            while ((sent := watch.type_checked(session, line, logs.append, harness=harness,
+                                               prepare=in_turn() if turn else None)) is None
                    and time.monotonic() < deadline):
                 time.sleep(POLL)
-                if turn and not takes_in_turn(deadline - time.monotonic()):
+                if turn and watch.screen_state(harness, fresh_pane())[0] == "at_prompt":
                     break
         except ERRORS as exc:
             return fail(step, str(exc), fresh_pane(), logs)
@@ -161,12 +162,13 @@ def probe(name, wait):
     def working(pane):
         return watch.screen_state(harness, pane)[0] == "working"
 
-    def takes_in_turn(seconds):
-        """Whether one read shows the turn running over an empty composer before it ends."""
-        ok, pane = wait_for(seconds, lambda pane: watch.composer_draft(harness, pane) == ""
-                            and watch.screen_state(harness, pane)[0] in ("working", "at_prompt"),
-                            read_pane)
-        return ok and working(pane)
+    @contextmanager
+    def in_turn():
+        """Refuse a line, right before its first key, unless a read shows the turn running: one
+        landing after it would hide that a working seat takes none."""
+        if not working(read_pane() or ""):
+            raise ValueError("did not read working as the line was to go in")
+        yield lambda: None
 
     def asking(pane, found):
         # A hook can precede the card, and a permission dialog also reads asking.
@@ -183,9 +185,8 @@ def probe(name, wait):
              # ak puts a line off in a start's first moments, and its own passes try it again.
              lambda: send_step(2, HEADS, patience=wait),
              lambda: wait_step(3, working, "working"),
-             # Unjudged whether the turn still runs as this goes in: the first line's `sleep 20`
-             # keeps a real seat's running, while a composer holding text hides Claude's working
-             # hint and a turn may end between the text and its Enter, which fails nothing.
+             # Unjudged whether the turn still runs once the text is in: a composer holding text
+             # hides Claude's working hint, and a turn may end before the Enter, which fails nothing.
              lambda: send_step(4, WORD, patience=wait, turn=True),
              lambda: wait_step(5, at_empty, "at_prompt with an empty composer again", live=claude))
     if claude:
