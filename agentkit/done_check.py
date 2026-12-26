@@ -32,13 +32,14 @@ import json
 import locale
 import os
 import re
+import shutil
 import struct
 import sys
 import tempfile
 import threading
 import time
 import traceback
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 from . import (asks, command_help, config, hand_in, harness, history, macbridge, notify, owner,
@@ -452,14 +453,19 @@ def gaps(cfg, name, launch):
               ExitStack() as checkouts):
             workspace, out = Path(tmp, "workspace"), Path(tmp, "out")
             files, said = {"conversation.md": conversation}, {}
-            for n, (_, words, text, *_) in enumerate(owner, 1):
+            (workspace / hand_in.OWNER_DIR).mkdir(parents=True)
+            for n, (at, words, text, *_) in enumerate(owner, 1):
                 path = f"{hand_in.OWNER_DIR}/{n}.md"
-                files[path], said[path] = text, words
-                for k, (sent, copy) in enumerate(macbridge.held(words), 1):
+                for k, (sent, copy) in enumerate(macbridge.held(words, at), 1):
                     if copy:
                         beside = f"{hand_in.OWNER_DIR}/{n}-{k}{copy.suffix}"
-                        files[beside] = copy.read_bytes()
-                        files[path] += SENT.format(path=sent, beside=beside)
+                        with suppress(FileNotFoundError):       # collected since it was found
+                            # never read whole: a screen recording can outgrow the memory here
+                            shutil.copyfile(copy, workspace / beside)
+                            text += SENT.format(path=sent, beside=beside)
+                files[path], said[path] = text, words
+                # a list of asks made before a file came is stale once it is here (`asks.listed`)
+                owner[n - 1] = at, words, text
             shown = []
             for n, picture in enumerate(pictures, 1):
                 # numbered, never named: a name the filesystem took leaves no room for more;

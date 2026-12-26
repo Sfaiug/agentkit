@@ -5372,7 +5372,7 @@ def handover(name, record, old_model, plugin, owned, said, calls, resumes=None):
     # holds a card's question too, and a path in that is its model's, not theirs.
     def theirs(text, shown, at, note=""):
         try:
-            files = "\n".join(f"ak: {line}" for line in macbridge.copies(text))
+            files = "\n".join(f"ak: {line}" for line in macbridge.copies(text, at))
         except Exception:   # whatever the look raises, their words go on without it
             files = ""
         return dated(f"{shown}\n\n{files}" if files else shown, at, note)

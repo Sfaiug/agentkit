@@ -1,6 +1,6 @@
 """Files requested on the VM, delivered over a connection initiated by the Mac."""
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 import fcntl
 import hashlib
@@ -25,6 +25,7 @@ from . import command_help, config
 
 POLL = 0.1
 READ_TIMEOUT = 10
+PASTED_WAIT = 10        # a prompt waits this long for the files pasted in it
 READ_ERROR = ("macOS lets only the app the file was dropped on read it: open a new terminal tab "
               "on the Mac (or run ak macbridge --reader there) and fetch again")
 HEARTBEAT = b"heartbeat\n"
@@ -212,8 +213,8 @@ def fetch_command(path):
 
 
 def pasted_context(said):
-    """Fetch the owner's pasted shell words, sharing one ten-second wait on the Mac."""
-    deadline = time.monotonic() + 10
+    """Fetch the owner's pasted shell words, sharing one wait on the Mac (`PASTED_WAIT`)."""
+    deadline = time.monotonic() + PASTED_WAIT
     lines = []
     for path in pasted(said):
         try:
@@ -226,24 +227,31 @@ def pasted_context(said):
     return "\n".join(lines)
 
 
-def held(said):
-    """Each Mac file pasted in `said` with the copy fetched here last, None without one.  None for a
-    file ak can read at its own path, as where it runs on that Mac, nor for a word no fetch takes,
-    as where an apostrophe in prose ran it on over the next line."""
+def held(said, at):
+    """Each Mac file pasted in `said`, words written at `at`, with the first copy fetched here since,
+    None without one: the file as it was then, whatever a later message sent under its name.  None
+    for a file ak can read at its own path, as where it runs on that Mac, nor for a word no fetch
+    takes, as where an apostrophe in prose ran it on over the next line."""
+    since = at - PASTED_WAIT    # a harness may date a message only once its fetch is over
     for path in pasted(said):
         if os.path.exists(path) or any(c in path for c in "\0\r\n\t"):
             continue
-        # An empty .missing is the Mac's word that it has no such file, left by an answer too late.
-        yield path, max((copy for copy in (home() / "inbox").glob(f"{mark(path)}*{extension(path)}")
-                         if copy.suffix != ".missing" or copy.stat().st_size),
-                        key=lambda copy: copy.stat().st_mtime, default=None)
+        found = []
+        for copy in (home() / "inbox").glob(f"{mark(path)}*{extension(path)}"):
+            with suppress(FileNotFoundError):       # collected since it was listed
+                info = copy.stat()
+                # An empty .missing is the Mac's word that it has no such file, left by an answer
+                # too late.
+                if info.st_mtime >= since and (copy.suffix != ".missing" or info.st_size):
+                    found.append((info.st_mtime, copy))
+        yield path, min(found)[1] if found else None
 
 
-def copies(said):
+def copies(said, at):
     """Where each Mac file pasted in `said` is (`held`), a line each, for a model that was not told
     with its prompt: its copy, else the command that fetches one."""
     return [f"{path} is at {copy}" if copy else f"{path} is on the Mac: {fetch_command(path)}"
-            for path, copy in held(said)]
+            for path, copy in held(said, at)]
 
 
 def serve():

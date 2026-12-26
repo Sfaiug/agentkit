@@ -64,7 +64,7 @@ class PastedMacPaths(unittest.TestCase):
                     self.assertEqual(macbridge.fetch_main(argv[2:]), 0)
                 self.assertEqual(fetch.call_args.args[0], path)
 
-    def test_a_later_reader_is_told_of_the_copy_fetched_last(self):
+    def test_a_later_reader_is_told_of_the_first_copy_fetched_since_the_words(self):
         path, copies = "/Users/acme/plan.pdf", []
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(macbridge, "home", return_value=Path(folder)):
@@ -77,9 +77,13 @@ class PastedMacPaths(unittest.TestCase):
             with macbridge.ask(macbridge.directories(), "/Users/acme/other.pdf", 0) as answer:
                 answer.dest.touch()
                 answer.delivered = True
-            self.assertEqual(macbridge.copies(f"Read {path} and {path}"), [f"{path} is at {copies[0]}"])
-            self.assertEqual(macbridge.copies(f"Read {folder} and /etc/hosts"), [])
-            self.assertEqual(macbridge.copies(f"{path}'s title\nand it's wrong"), [])
+            # a harness may date the words after their fetch, which the prompt waited for
+            for at, copy in ((50, 1), (150, 2), (205, 2), (250, 0)):
+                self.assertEqual(macbridge.copies(f"Read {path} and {path}", at),
+                                 [f"{path} is at {copies[copy]}"])
+            self.assertEqual(macbridge.copies(path, 350), [f"{path} is on the Mac: ak fetch {path}"])
+            self.assertEqual(macbridge.copies(f"Read {folder} and /etc/hosts", 50), [])
+            self.assertEqual(macbridge.copies(f"{path}'s title\nand it's wrong", 50), [])
 
     def test_a_late_word_that_the_mac_has_no_such_file_is_no_copy(self):
         with tempfile.TemporaryDirectory() as folder, \
@@ -89,10 +93,10 @@ class PastedMacPaths(unittest.TestCase):
                 with self.subTest(path=path):
                     late = inbox / f"{macbridge.mark(path)}89abcdef.missing"
                     late.touch()
-                    self.assertEqual(macbridge.copies(path),
+                    self.assertEqual(macbridge.copies(path, 0),
                                      [f"{path} is on the Mac: ak fetch {path}"])
             late.write_text("kept")     # a file of that very name
-            self.assertEqual(macbridge.copies(path), [f"{path} is at {late}"])
+            self.assertEqual(macbridge.copies(path, 0), [f"{path} is at {late}"])
 
     def test_a_path_is_read_wherever_its_owner_dropped_it(self):
         plan, shot = "/Users/acme/plan.pdf", "/var/folders/ab/T/shot.png"

@@ -1,7 +1,7 @@
 """Nothing in ak's home outlives its use.
 
 At its top, anything not ak's own goes a week after its last change; a task file, and a file
-fetched from the Mac, 30 days after theirs.  Offline: HOME, the Mac bridge's folder and /proc
+fetched from the Mac, 30 days after theirs, the one its owner sent a seat with that seat.  Offline: HOME, the Mac bridge's folder and /proc
 are the fixture's.  The clock moves forward to age files, since utime cannot backdate an
 inode's change time.
 """
@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, gc, job as jobs, macbridge, orch, retention
+from agentkit import config, done_check, gc, job as jobs, macbridge, orch, retention
 
 DAY = 86400
 REPO = Path(__file__).resolve().parent.parent
@@ -110,6 +110,22 @@ class GcHome(Sandbox):
         gc.gc(lambda _: None)
         self.assertFalse(fetched.exists())
         self.assertTrue(inbox.is_dir())
+
+    def test_a_file_the_owner_sent_a_seat_stays_as_long_as_the_seat(self):
+        shot, at = "/Users/acme/shot.png", self.now
+        inbox = macbridge.home() / "inbox"
+        sent = self.made(inbox / f"{macbridge.mark(shot)}00000001.png")
+        self.now += DAY
+        again = self.made(inbox / f"{macbridge.mark(shot)}00000002.png")
+        seat = self.made(config.STATE / "session-acme.json", "{}")
+        self.now += 31 * DAY
+        words = [(at, f"Like {shot}", f"Like {shot}", None)]
+        with patch.object(done_check, "owner_words", return_value=words):
+            self.assertEqual(self.planned(), {str(again)})
+            with patch.object(done_check, "owner_words", side_effect=OSError("unreadable")):
+                self.assertEqual(self.planned(), set())
+            seat.unlink()
+            self.assertEqual(self.planned(), {str(sent), str(again)})
 
     def test_what_a_process_holds_stays_and_its_untouched_neighbours_go(self):
         held = self.made(config.HOME / "scripts" / "watch.sh")

@@ -8,7 +8,8 @@ the gap until the seat keeps the chart, and none after, the file itself deleted.
 the seat's, as its plan is: it stays through a rename, a later one of the same file stands beside
 it, one named as long as the filesystem allows is seen, a look cut off partway loses none kept
 after it, and a seat renamed into a gone seat's name sees none of that seat's.  A screenshot the
-owner sent from their Mac is there too, beside the message it came with.  Black-box: the
+owner sent from their Mac is there too, beside the message it came with, as it was then, however
+large, and one that comes late is read for what it asks.  Black-box: the
 program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, on a Claude seat of
 tests/fixtures/akseat.py whose transcript the test writes, with a fake harness of fakeadapter.py
 for the model.
@@ -16,6 +17,7 @@ for the model.
 
 import hashlib
 import json
+import os
 import re
 import resource
 import shlex
@@ -66,6 +68,15 @@ class DoneCheckSeesPictures(unittest.TestCase):
         self.assertEqual(done.code, 0, done.out + done.err)
         chart.unlink()
 
+    def sent(self, path, data, n=0, at=None):
+        """The copy of the Mac's `path` holding `data`, fetched at `at`, else now."""
+        name = f"{hashlib.sha256(path.encode()).hexdigest()[:8]}{n:08x}{Path(path).suffix}"
+        copy = self.home.write(f".agentkit/macbridge/inbox/{name}", "")
+        copy.write_bytes(data)
+        if at:
+            os.utime(copy, (at, at))
+        return copy
+
     def test_the_check_finds_the_screen_until_the_seat_keeps_a_picture_of_it(self):
         done = self.home.ak("plan", env={"AGENTKIT_SESSION": "acme"})
         self.assertEqual(done.code, 0, done.out + done.err)
@@ -76,15 +87,42 @@ class DoneCheckSeesPictures(unittest.TestCase):
         self.assertEqual(done.code, 0, done.out + done.err)
 
     def test_a_screenshot_the_owner_sent_is_there_beside_their_message(self):
-        shot, seen = "/Users/acme/shot.png", self.fake.dir / "seen.png"
-        self.said.write_text(self.said.read_text().replace(ASKED, f"{ASKED} Like here: {shot}"))
-        copy = hashlib.sha256(shot.encode()).hexdigest()[:8] + "89abcdef.png"
-        self.home.write(f".agentkit/macbridge/inbox/{copy}", "").write_bytes(CHART)
-        self.fake.behave({"sh": f"cp \"$(sed -n 's|^ak: {shot} is \\(.*\\): open .*|\\1|p' owner/1.md)\" "
-                                f"{shlex.quote(str(seen))}", "hand_in": [["done"]]})
+        shot, seen = "/Users/acme/shot.png", self.fake.dir / "seen"
+        first = self.said.read_text().replace(ASKED, f"{ASKED} Like here: {shot}")
+        self.said.write_text(first + first.replace("T10:00", "T11:00"))
+        for n, (at, data) in enumerate(((1793872802, CHART), (1793876402, b"redrawn"))):
+            self.sent(shot, data, n, at)       # two seconds after each message
+        self.fake.behave({"sh": "for n in 1 2; do cat \"$(sed -n 's|^ak: .* is \\(.*\\): open .*|\\1|p' "
+                                f"owner/$n.md)\"; done > {shlex.quote(str(seen))}",
+                          "hand_in": [["done"]]})
         done = self.home.ak("orch", "check", "acme")
         self.assertEqual(done.code, 0, done.out + done.err)
-        self.assertEqual(seen.read_bytes(), CHART)
+        self.assertEqual(seen.read_bytes(), CHART + b"redrawn")
+
+    def test_a_recording_larger_than_the_check_s_memory_stops_no_check(self):
+        recording = "/Users/acme/screen.mov"
+        self.said.write_text(self.said.read_text().replace(ASKED, f"{ASKED} See {recording}"))
+        with self.sent(recording, b"").open("wb") as file:
+            file.truncate(160 << 20)
+        self.fake.behave({"sh": "test -s owner/1-1.mov", "hand_in": [["done"]]})
+        done = subprocess.run([AK, "orch", "check", "acme"], cwd=self.home.path, env=self.home.env,
+                              capture_output=True, text=True, timeout=120, preexec_fn=lambda:
+                              resource.setrlimit(resource.RLIMIT_AS, (128 << 20, 128 << 20)))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_a_screenshot_that_comes_after_a_check_is_read_for_what_it_asks(self):
+        shot = "/Users/acme/shot.png"
+        self.said.write_text(self.said.read_text().replace(ASKED, f"{ASKED} Like here: {shot}"))
+        listed = shlex.quote(str(self.fake.dir / "listed"))
+        self.fake.behave({"sh": "if grep -q '^# What did the owner' \"$1\"; then "
+                                f"echo \"owner/1.md | {ASKED} | $(ls owner | wc -l)\" > asks.md; "
+                                f"else cp asks.md {listed}; fi", "hand_in": [["done"]]}, asks=True)
+        for files in (1, 2):
+            done = self.home.ak("orch", "check", "acme")
+            self.assertEqual(done.code, 0, done.out + done.err)
+            self.assertEqual((self.fake.dir / "listed").read_text(),
+                             f"owner/1.md | {ASKED} | {files}\n")
+            self.sent(shot, CHART)
 
     def test_a_picture_named_as_long_as_the_filesystem_allows_is_seen(self):
         self.look(CHART, name="s" * 250 + ".png")      # 254 bytes: no room for a prefix

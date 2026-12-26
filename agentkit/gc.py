@@ -17,11 +17,11 @@ import subprocess
 import sys
 import time
 
-from . import (config, deliver, gitcall, handback, host, job as jobs, land, look, macbridge,
+from . import (config, deliver, done_check, gitcall, handback, host, job as jobs, land, look, macbridge,
                notify, orch, owner, pack_index, proc_snapshot, record, retention, run, stop,
                transitions, turns, watch, worktrees)
 from .harness import (conversation_stores, end_conversation, idle_conversations,
-                      load as harness_plugin, recorded_conversations)
+                      load as harness_plugin, recorded_conversations, strictly)
 
 GC_INTERVAL = 86400             # background retention inspects old state at most once a day
 HOUSEKEEPING_INTERVAL = 3600    # the tick's git housekeeping runs at most once an hour
@@ -391,12 +391,12 @@ def stale_repo_tmp_entries(now):
 
 
 def home_folders():
-    """Each folder of ak's home that keeps nothing forever, and how long an entry stays there
-    unchanged: at its top, anything not ak's own (`config.OWN`) a week, as the notes, backups
-    and scripts seats once left there; a task file, and a file fetched from the Mac, as long as
-    a run directory."""
-    return ((config.HOME, GC_AGE), (config.HOME / "tasks", RUN_DIR_AGE),
-            (macbridge.home() / "inbox", RUN_DIR_AGE))
+    """Each folder of ak's home that keeps nothing forever, how long an entry stays there
+    unchanged, and what reads the paths still named there, which stay: at its top, anything not
+    ak's own (`config.OWN`) a week, as the notes, backups and scripts seats once left there; a
+    task file, and a file fetched from the Mac, as long as a run directory."""
+    return ((config.HOME, GC_AGE, set), (config.HOME / "tasks", RUN_DIR_AGE, job_task_files),
+            (macbridge.home() / "inbox", RUN_DIR_AGE, owner_files))
 
 
 def job_task_files():
@@ -410,18 +410,35 @@ def job_task_files():
     return named
 
 
+def owner_files():
+    """The copy of each Mac file the owner sent a seat that its done check opens beside their words
+    (`macbridge.held`): those stay as long as the seat, so it does too.  None where a seat's words
+    cannot be read."""
+    named = set()
+    try:
+        for name in config.every_session_record():
+            with strictly(check_lines=False):
+                for at, words, *_ in done_check.owner_words(name, notify.conversations_of(name)):
+                    named.update(str(copy) for _, copy in macbridge.held(words, at) if copy)
+    except (config.Error, OSError, ValueError):
+        return None
+    return named
+
+
 def stale_home_entries(now):
     """The largest parts of each home folder nothing changed for its age, whole.
 
     An entry with something newer inside is looked into, so a project's old task files go
-    while its new ones stay.  What a process holds, and a task file a job still names, stay.
+    while its new ones stay.  What a process holds, and what is still named, stay.
     """
     paths = tmp_processes()[0]
     if paths is None:
         return
-    paths |= job_task_files()
-    for folder, age in home_folders():
-        yield from home_entries(folder, age, now, paths)
+    for folder, age, still_named in home_folders():
+        # read only once something would go: every word said to every seat can take minutes
+        if any(home_entries(folder, age, now, paths)):
+            named = still_named()
+            yield from home_entries(folder, age, now, None if named is None else paths | named)
 
 
 def home_entries(folder, age, now, paths):
