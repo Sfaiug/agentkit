@@ -8851,9 +8851,10 @@ def health(cfg, state, dry_run, log, names=None):
                 if owner_question(notice) and not continued:
                     continue    # a question may have arrived during slow meter I/O
                 current = pane_text(session)
-                # not where its record says it stands refused: a try just made redraws the screen
-                if not continued and content_lines(harness, current) != content_lines(harness, pane):
-                    observe(entry, current, harness, time.time())
+                if content_lines(harness, current) != content_lines(harness, pane):
+                    # a try just made redraws it too: the next pass sees whether that moved it
+                    if not continued:
+                        observe(entry, current, harness, time.time())
                     continue
                 now = time.time()
                 stood = now - entry["since"]

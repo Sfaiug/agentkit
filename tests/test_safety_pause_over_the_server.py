@@ -142,11 +142,35 @@ class Health(seats.SeatErrorRecord):
             return not self.typed.append(text)
 
         self.enterContext(patch.multiple(watch, type_into=typing, sync_title=lambda *_a, **_kw: None))
-        for minute in range(0, 63, 3):
+        for minute in range(0, 66, 3):
             self.pane = refused
             if self.look(180 if minute else 0):
                 self.refuse_again()
-            self.assertEqual(bool(self.state["stalls"][self.name].get("told")), minute >= 60, minute)
+            self.assertEqual(bool(self.state["stalls"][self.name].get("told")),
+                             minute >= 63, minute)      # at 60 one goes in: the next look sees it moved nothing
+
+    def test_no_owner_who_resumed_during_the_look_is_told_it_stalled(self):
+        observe = watch.observe
+
+        def resumed(*args):
+            observe(*args)
+            self.pane = "• Working (esc to interrupt)\n› Ask Codex"
+
+        for kind, queues in (("cyber_policy", True), ("cyber_policy", None), ("server_overloaded", True)):
+            self.seat_refused(kind=kind)
+            config.update_session(self.name, codex_queues=queues)
+            self.pane = "■ Declined.\nGoal stalled\n› Ask Codex"
+            route = {"return_value": None} if kind == "server_overloaded" else {
+                "side_effect": harness.Harness.queues_on, "autospec": True}
+            with patch.object(harness.Harness, "queues_on", **route), \
+                    patch.object(watch, "sync_title", lambda *_a, **_kw: None):
+                self.look()
+                self.now += watch.GIVE_UP
+                watch.seat_write(self.name, safety_pause={"since": self.now - 18 * 3600, "tried": self.now})
+                with patch.object(watch, "observe", resumed):
+                    self.assertEqual(self.look(watch.STALL_WAIT), 0)
+            self.assertIn("Working", self.pane)
+            self.assertFalse(self.state["stalls"][self.name].get("told"), (kind, queues))
 
     def test_a_blank_or_asking_screen_holds_up_no_try(self):
         for pane in ("", "Would you like to run the following command?\n› 1. Yes, proceed (y)"):
