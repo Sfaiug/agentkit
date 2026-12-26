@@ -90,6 +90,8 @@ class CodexRevokedLogin(unittest.TestCase):
             (home.path / ".codex-second/sessions").mkdir(parents=True)
             for env, wrote, kind in (({}, refused, "cyber_policy"), ({}, event % ("started", "null"), ""),
                                      ({"SUFFIX": "_b"}, continued, "cyber_policy"),
+                                     ({"SUFFIX": "_b", "CODEX_HOME": f"{home.path}/original-archived"},
+                                      continued, "cyber_policy"),
                                      ({"AGENTKIT_ACCOUNT": "second"}, refused, "cyber_policy"),
                                      ({"CODEX_HOME": f"{home.path}/own"}, refused, "cyber_policy")):
                 home.run(str(ROOT / "adapters/codex.sh"), "run", "m-1", "high", str(home.path),
