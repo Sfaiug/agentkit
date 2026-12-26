@@ -3,14 +3,13 @@
 from pathlib import Path
 import time
 
-from . import config, gitcall, handback, history, orch, record, run, watch
+from . import config, gitcall, handback, history, orch, record, run, task as taskfile, watch
 
 DAY = 86400
 WEEK = 7 * DAY
 TASK = """---
 repo: {repo}
 base: {main}
-target: {branch}
 ---
 # Review {repo.name}'s merged changes for {day}
 
@@ -90,8 +89,13 @@ def tick(log):
 
 def _start(checkout, merged, seat, day, task):
     env = orch.fetch_project(checkout)
-    main = gitcall.git(checkout, "symbolic-ref", config.RULES_REF, env=env)
+    # every byte of the name: trimmed, it could be another branch's
+    main = gitcall.git_bytes(checkout, "symbolic-ref", config.RULES_REF, env=env).removesuffix("\n")
     branch = main.removeprefix("refs/remotes/origin/")
+    # git allows names a task file cannot hold: `#` starts a comment there, and it is UTF-8
+    if (gitcall.shown(main) != main
+            or taskfile.front_matter(task, f"---\nbase: {main}\n---\n")[0] != [("base", main)]):
+        raise config.Error(gitcall.shown(f"a task cannot name the default branch {branch!r}"))
     wanted = {row.get("merge_sha") for row in merged}
     commits = [sha for sha in gitcall.git(checkout, "rev-list", "--first-parent", "--reverse",
                                         main, env=env).splitlines() if sha in wanted]

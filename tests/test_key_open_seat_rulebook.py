@@ -14,6 +14,8 @@ it is told, for projects of tests/fixtures/gitrig.py; this test fails against `/
 import hashlib
 import json
 import os
+import re
+import shlex
 import shutil
 import sys
 import time
@@ -227,6 +229,24 @@ class HostRules(Opening, unittest.TestCase):
         self.assertNotEqual(self.home.tmux("has-session", "-t", "=refused").code, 0)
         self.assertFalse(self.state("session-refused.json").exists())
         self.assertFalse(self.state("rulebook-refused.md").exists())
+
+
+class OwnWork(unittest.TestCase):
+    def test_a_session_s_own_branch_starts_on_the_branch_origin_calls_default_now(self):
+        command = re.search(r"Your own work: `([^`]+)`", ORCHESTRATOR)[1]
+        with Home() as home:
+            rig = Rig(home, "acme", files={"README.md": "acme\n"})
+            stale = rig.head()
+            tip = rig.branch("trunk", {"api.py": "value = 1\n"})
+            # the clone still has the old default, follows only it, and has a branch of git's name
+            rig.origin("symbolic-ref", "HEAD", "refs/heads/trunk")
+            rig.git("config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+            rig.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+            rig.git("branch", "origin/HEAD", stale)
+            _, *args = shlex.split(command.replace("<branch>", "fix-api"))
+            rig.git(*args)
+            rig.git("worktree", "add", "-q", str(home.path / ".agentkit/wt/fix-api"), "fix-api")
+            self.assertEqual(rig.head("fix-api", remote=False), tip)
 
 
 if __name__ == "__main__":
