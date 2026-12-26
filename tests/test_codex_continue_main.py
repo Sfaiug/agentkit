@@ -11,7 +11,7 @@ from agentkit import config, harness
 from agentkit.harness import codex
 
 GET = {"id": 3, "method": "thread/goal/get", "params": {"threadId": "main"}}
-RECHECK, ADD = {**GET, "id": 5}, {**wire.ADD, "id": 4}
+RECHECK, ADD, START = {**GET, "id": 5}, {**wire.ADD, "id": 4}, {**wire.START, "id": 6}
 SET = {"id": 4, "method": "thread/goal/set",
        "params": {"threadId": "main", "status": "active", "origin": "automatic"}}
 
@@ -50,7 +50,8 @@ class OverTheServer(wire.MainResult):
     def test_without_an_unfinished_goal_the_line_is_queued(self):
         reply = {"queuedSubmission": wire.SUBMISSION}
         for goal in ({"goal": None}, {"goal": {"status": "complete"}}, refusal("goals feature is disabled")):
-            self.assertEqual(self.offer("accepted", goal, RECHECK, ADD, again=goal, reply=reply), [wire.MESSAGE])
+            self.assertEqual(self.offer("accepted", goal, RECHECK, ADD, START, again=goal, reply=reply),
+                             [wire.MESSAGE])
             self.allow.assert_called_once_with()
 
     def test_a_goal_its_owner_stopped_or_none_can_read_is_left(self):
