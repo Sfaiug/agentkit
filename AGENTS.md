@@ -21,7 +21,7 @@ This section changes only with the owner's yes. Every other line has one home, a
 ## Working here
 
 - Python 3.11 standard library and bash. Python takes no dependency, ever.
-- One test file per behaviour: `python3 tests/test_<name>.py`, no runner.
+- Cases join existing test files: `python3 tests/test_<name>.py`, no runner.
 - `tests/landing.py` refuses what Python 3.11 cannot parse, f-strings aside: `python3.11 -m py_compile` what you touch holding one like `f"{data["key"]}"`. `AGENTKIT_ACCEPTANCE_REQUIRED=1` makes skips fail.
 - Match the file's style.
 - `README.md` holds only what ak is, installation and starting.

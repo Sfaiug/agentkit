@@ -1491,8 +1491,10 @@ def start_followups(state, run_dir, log, cfg=None, repair=None, split=None):
             try:
                 directory.mkdir(parents=True)
                 check = shlex.quote(str(directory / turns.REGRESSION))
+                # raw review or flake evidence may hold headings, fences or comments of its own
+                body = item if request else taskfile.fenced(item)
                 task = (f"---\nrepo: {repo}\nbase: origin/{target}\ntarget: {target}\n---\n"
-                        f"# {title}\n\n{item}\n\n")
+                        f"# {title}\n\n{body}\n\n")
                 if split or repair and (repair.get("flaky") or repair.get("revert")):
                     task += f"## Done when\n```bash\n{request['check']}\n```\n"
                 elif repair or item in checks:

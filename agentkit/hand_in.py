@@ -198,9 +198,9 @@ class Review:
     @property
     def followup_checks(self):
         """Each follow-up's failing command by its text, without its reviewer's bound
-        (`unbounded`): its fix run's done-when.  A finding ak made a follow-up, its
-        defect older than the task, may carry a proof that cannot be one (`plan_check`): its fix
-        run writes a regression test of its own instead."""
+        (`unbounded`): its fix run's done-when.  A finding ak made a follow-up may carry a
+        proof that cannot be one (`plan_check`): its fix run writes a regression test of its own
+        instead."""
         return {item_text(row): unbounded(row["evidence"]) for row in self.records
                 if row["kind"] == "follow-up" and "run" in row["evidence"]
                 and plan_check(row["evidence"]["run"])}
@@ -667,7 +667,8 @@ def check_workspace(channel, rows):
     base = gitcall.integrated_base(wt, base, checks.get("upstream"))
     with gitcall.leftover_tree(wt, checks.get("artifacts", ()), channel.parent) as (head, index):
         scope = change_rules.files_scope(wt, base, checks.get("files", ()), head=head)
-        rules = change_rules.rules_check(wt, base, head=head, env=index)
+        rules = change_rules.rules_check(wt, base, head=head, env=index, at_ceiling=checks.get("at_ceiling"),
+                                         reverts=checks.get("reverts"))
         size, over = oversize(wt, base, head, checks.get("lines", "no limit"))
     if over is not None and turn.get("role") == "executor":
         turn["size_refusals"] = turn.get("size_refusals", 0) + 1

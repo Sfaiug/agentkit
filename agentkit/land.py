@@ -30,8 +30,8 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import (behind, config, gitcall, landing_history, look, prompts, record, suite_maintenance,
-               suite_times, transitions, turns, update, versions)
+from . import (behind, change_rules, config, gitcall, landing_history, look, prompts, record,
+               suite_maintenance, suite_times, transitions, turns, update, versions)
 
 KEEP = 24 * 3600    # a recorded tree older than a day lands through its own suite again
 CHECKED = 60        # a pass shorter than a minute checked nothing: it says nothing of the pace
@@ -1708,7 +1708,7 @@ def _idle_mean(held):
 
 def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, prefix=(),
                    tip_green=None, over=None):
-    from . import gate, roundloop, run
+    from . import gate, run
     if prefix:
         wait = prefix[-1][1]["waiting_on"]
         # A cut-short batch must finish delivering before its target can be probed.
@@ -1772,7 +1772,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         continue
                 # AGENTS.md is measured on the tree that lands, before any evidence answers it: a
                 # tree green on a target with larger rules says nothing about the ceiling.
-                failure = roundloop.rules_check(SimpleNamespace(wt=scratch, base_sha=tip, scratch=False))
+                failure = change_rules.rules_check(scratch, tip)
                 if failure:
                     # Changes ahead of it can lengthen or shorten the file: it waits for their
                     # verdicts, and only with none ahead is the size its own to fix.
