@@ -3788,7 +3788,7 @@ def meter_lit(shown, moved, fresh=False):
             clear = text.endswith("\033[K")
             body = text.removesuffix("\033[K")
             plain = terminal.ANSI.sub("", body)
-            found = re.search(r"([━╸─]+|[=-]+) +\d+%", plain)     # the bar, before its share
+            found = re.search(r"([━╸─]{4,}|[=-]{4,}) +\d+%", plain)     # the bar, before its share
             if not found:
                 return text
             written = terminal.cell_texts(body)
@@ -6488,9 +6488,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             # its acts, email and plan from the one read of the logins its meter was drawn by
             ends, email, raw_plan = ending[number - 1]
             was_plan = money.plan_before(cfg, name, sub[3], raw_plan, prov)
-            beside.append((terminal.cut(label, 12), terminal.plain(
-                               plan_name(cfg, name, raw_plan) or none), ends or was_plan,
-                           week and week.get("window_secs", 0) > week_meters.WEEK,
+            plan = terminal.plain(plan_name(cfg, name, raw_plan) if raw_plan else none)
+            month = bool(week and (usage._number(week.get("window_secs")) or 0) > week_meters.WEEK)
+            beside.append((terminal.cut(label, 12), plan, ends or was_plan, month,
                            usage.reset_when(week, now) or none))
             notes = [note.removeprefix(terminal.plain(why or resets_note(week, now)))
                      .removeprefix(" · ") for _, note in limit_notes(cfg, name, prov, now)]
@@ -6509,13 +6509,12 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 if (was := (seen or {}).get(("usage", login))) is not None:
                     clock.seen = {("usage", login): (was[0], None, None)}
 
-            def enter_price(provider=name, plan=raw_plan):
+            def enter_price(provider=name, plan=raw_plan, end=len(subs) + 2 + len(told[-1])):
                 _, _, write = setting(cfg, "money", "money", money.currency)
                 keys = terminal.keys("esc back", enter="save", move=False)
 
                 def draw(lines):
-                    end = len(subs) + 2       # where what is said of the login stands
-                    shown = [*body[:end], *lines, *body[end + len(lines):]]
+                    shown = [*body[:end], *lines, *body[end:]]
                     first, room = matrix_page(shown, {end: ("lines", [])}, "lines", top, (), keys)
                     terminal.frame("config · subscriptions", shown[first:first + room], keys)
                     return 3 + end - first
@@ -6527,8 +6526,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 opened = whose
                 on = next((c for c in (("login", key), ("price", raw_plan)) if c in acts), None)
             on = on if on in acts else None
-        choices, tall, lights, coming = list(acts), max([1, *map(len, told)]), {}, set()
-
+        choices, tall, lights, coming = list(acts), max(map(len, told), default=0), {}, set()
         def drawn(cells):
             return tables.laid(
                 ("", "plan", "left this week", "new week"), (3, 1),
@@ -6573,8 +6571,8 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             return start
         moves += [(spot, key := ("added", subscription(sub)), True, came(key, body[spot]))
                   for spot, sub in enumerate(subs, 1)]
-        # as many lines whichever is lit, the lit row's own
-        body += ["", *(told[lit - 1] if lit else []), *[""] * tall][:tall + 1] + [""]
+        body += ["", *(told[lit - 1] if lit else []), *[""] * tall][:tall + 1] if tall else []
+        body.append("")
         places[len(body)] = (("row", "add"), [(1, width, None, ("row", "add"), ("row", "add"))])
         add = "  + add a subscription"
         body.append(terminal.highlight(add) if at == ("row", "add") else add)
@@ -6634,14 +6632,15 @@ def week_cell(left, said, warn, month):
         return ((terminal.styled(full, "amber") if warn else full)
                 + terminal.styled(rest, "border") + f"{left}%".rjust(5))
     said = (f"{left}% this month" if barred(left, said) else terminal.plain(said)
-            if left is not None or said[0] == "—" else "used up").ljust(19)
-    return terminal.styled(said, "amber" if warn else "dim") if warn or left is None else said
+            if left is not None or said[:1] == "—" else "used up")
+    shown = terminal.styled(said, "amber" if warn else "dim") if warn or left is None else said
+    return shown + " " * max(0, 19 - terminal.cells(said))
 
 
 def told_lines(told, room):
     """`told`'s parts, (text, kind) each, ` · ` apart in dim, wrapped in `room` cells, never cut."""
     said = []
-    for text, ink in told:
+    for text, ink in ((text and terminal.plain(text), ink) for text, ink in told):
         said += [(" · ", "dim")] * bool(said and text) + [(text, ink)] * bool(text)
     # wrapping keeps every other character in order: each in its part's colour, a space in the
     # colour before it

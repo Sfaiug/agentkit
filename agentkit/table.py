@@ -25,17 +25,18 @@ def laid(columns, going, rows, width, lit=None, words=(), on=None):
         room = (start := width - sum(map(terminal.cells, faces))) - bool(shown)
         line = "  " + terminal.pad(cells[0], min(wide[0], room - 2))
         for n in kept[1:]:
-            if terminal.cells(line + cells[n]) + 2 > room:
+            if terminal.cells(line + cells[n].rstrip()) + 2 > room:
                 break
             line += "  " + cells[n] + " " * (wide[n] - terminal.cells(cells[n]))
         line, places[at] = line.rstrip(), (row, [(1, width, None)])
-        if shown:
-            line = terminal.highlight(line, band=False) + " " * (start - terminal.cells(line))
+        if row == lit is not None:
+            line = terminal.highlight(line, band=not shown)
+            line += " " * (start - terminal.cells(line)) * bool(shown)
         for n, face in zip(shown, faces):
             size = terminal.cells(face)
             line += terminal.selected(face, 1, size) if n == on else face
             places[at][1].insert(-1, (start + 1, start + size, n, row, words[n][1]))
             start += size
-        lines.append(line)
+        lines.append(line if at else terminal.styled(line, "dim"))
     del places[0]
     return lines if places else [], places
