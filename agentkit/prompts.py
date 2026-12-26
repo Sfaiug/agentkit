@@ -34,6 +34,7 @@ NOTES = re.compile(r"^(#+)[ \t]*Notes\b[^\n]*$", re.M | re.I)
 # their say: none is a command's output, and reading one as such would make a failure that
 # never moved look new every round.  See `run_done_when`, `verify_work` and `final_check`.
 LOOP_NOTE = re.compile(r"^(?:Checkout changed during |done-when: stopped after |outside files: "
+                       r"|The suite is at its ceiling\."
                        r"|AGENTS\.md (?:is|could not be read|must not|front matter has) )")
 
 
