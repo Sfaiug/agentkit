@@ -24,6 +24,7 @@ REAL_TMUX = shutil.which("tmux")
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import scripted
+from fixtures.sandbox import private_sweep
 from fixtures.tick import only_passes
 from agentkit import config, gate, gc, gitcall, host, menu, notify, orch, retention, run, status, update, watch
 from agentkit import record as run_record
@@ -74,10 +75,7 @@ sys.exit(1)
             "unit_memory_current_mb": 100, "unit_memory_high_mb": 1000}))
         self.stack.enter_context(patch.object(gate, "SLOT_POLL", .01))
         config.ensure_dirs()
-        system_tmp = self.root / "system-tmp"
-        system_tmp.mkdir(exist_ok=True)
-        self.stack.enter_context(patch.object(gc, "TMP_BASE", system_tmp))
-        self.stack.enter_context(patch.object(gc, "VAR_TMP_BASE", system_tmp))
+        private_sweep(self)
         self.cfg = config.load()
         workers = self.cfg["defaults"]["workers"]
         self.executor = workers[0]

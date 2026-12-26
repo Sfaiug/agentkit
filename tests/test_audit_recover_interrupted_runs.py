@@ -18,6 +18,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import scripted, stateful
+from fixtures.sandbox import private_sweep
 from fixtures.tick import only_passes
 from agentkit import config, gate, gc, gitcall, handback, job as jobs, menu, notify, orch, run, status, terminal, transitions, watch
 from agentkit import host, record as run_record
@@ -75,10 +76,7 @@ sys.exit(1)
             patch.object(watch, "type_at_prompt", return_value=True))
         self.stack.enter_context(patch.object(terminal, "width", return_value=40))
         config.ensure_dirs()
-        system_tmp = self.root / "system-tmp"
-        system_tmp.mkdir(exist_ok=True)
-        self.stack.enter_context(patch.object(gc, "TMP_BASE", system_tmp))
-        self.stack.enter_context(patch.object(gc, "VAR_TMP_BASE", system_tmp))
+        private_sweep(self)
         self.cfg = config.load()
         workers = self.cfg["defaults"]["workers"]
         self.executor = workers[0]
