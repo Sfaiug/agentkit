@@ -1,4 +1,4 @@
-"""The log names a quick set's go by what it was handed: its whole go, first and last, its chosen
+"""The log names a quick set's go by what it was handed: its first, the whole set, its chosen
 tests, and only the go handed just the tests the first named failed those failed tests alone; one
 handed too those the first never ran, its failed and unrun tests.
 
@@ -61,24 +61,20 @@ class TheLogNamesAQuickSetsGoByWhatItWasHanded(Sandbox):
                 ["exec bash suite.sh"], self.root, gate_log, set(), limit=30,
                 run_dir=self.run_dir, shard="1/1", only=only, log=said.append,
                 checked=(self.run_dir, 1, "chosen", "a" * 40), chosen=True)
-        self.assertFalse(ok, text)
+        self.assertTrue(ok, text)
         heads = [line for line in seen[-1].splitlines() if line.startswith("--- AK_SHARD=")]
         return text, heads, [line for line in said if " runs here: " in line]
 
     def test_only_the_go_handed_its_failed_tests_is_headed_so(self):
         text, heads, here = self.run_quick(".*", ["a", "b"])
-        self.assertEqual(heads, [CHOSEN, f"--- AK_SHARD=1/1, {ALONE} ---", CHOSEN])
-        self.assertEqual([ALONE in line for line in here], [False, True, False], here)
-        self.assertIn(f"[exit 1]\n{gate.NEEDS_BEFORE}\n{CHOSEN}\n", text)
-        self.assertNotIn(ALONE, text)
+        self.assertEqual(heads, [CHOSEN, f"--- AK_SHARD=1/1, {ALONE} ---"])
+        self.assertEqual([ALONE in line for line in here], [False, True], here)
 
     def test_a_go_handed_too_the_tests_the_first_never_ran_says_so(self):
         # the first go stops at `b`, never reaching `c`: the second is handed `b` and `c`
         text, heads, here = self.run_quick("[ab]", ["a", "b", "c"])
-        self.assertEqual(heads, [CHOSEN, f"--- AK_SHARD=1/1, {UNRUN} ---", CHOSEN])
-        self.assertEqual([UNRUN in line for line in here], [False, True, False], here)
-        self.assertIn(f"[exit 1]\n{gate.PASSED_WITH_UNRUN}\n{CHOSEN}\n", text)
-        self.assertNotIn(gate.NEEDS_BEFORE, text)
+        self.assertEqual(heads, [CHOSEN, f"--- AK_SHARD=1/1, {UNRUN} ---"])
+        self.assertEqual([UNRUN in line for line in here], [False, True], here)
         self.assertNotIn(ALONE, "\n".join(here))
 
 

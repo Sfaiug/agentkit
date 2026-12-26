@@ -37,7 +37,7 @@ class RoundsTestsSideBySide(Sandbox):
     def run_chosen(self, tests, *, places=4, fits=True, fake=None):
         lp = SimpleNamespace(wt=self.repo, run_dir=self.run_dir, round_dir=self.run_dir,
                              done_when_limit=60, turn_limit=30, rnd=1, state=self.state,
-                             artifacts=set(), log=lambda _: None)
+                             artifacts=set(), log=lambda _: None, base_sha=self.head)
         fit = patch.object(gate, "_piece_fits", **({"side_effect": fits} if callable(fits) else {"return_value": fits}))
         with patch.object(gate, "places", return_value=places), fit, \
                 (patch.object(gate, "run_done_when", side_effect=fake) if fake else nullcontext()):
@@ -99,6 +99,21 @@ class RoundsTestsSideBySide(Sandbox):
             it = iter(outcomes)
             self.assertIs(self.run_chosen(["fast", "slow"], fake=lambda *a, **k: (next(it), "$ s\n[exit 0]"))[0], want)
 
+    def test_a_test_the_change_adds_is_red_though_it_passed_run_alone(self):
+        # `b` fails in `a`'s company and passes alone: flaky, and its author's once it is new.
+        (self.repo / "suite.sh").write_text(
+            'cp "$AK_ONLY" "$AK_RAN"; grep -qx a "$AK_ONLY" || exit 0\n'
+            'echo b >"$AK_FAILED"; echo "FAIL  b needs a"; exit 1\n')
+        for new, passes in (("a", True), ("b", False)):
+            (self.repo / new).touch()
+            gitcall.git(self.repo, "add", new)
+            gitcall.git(self.repo, "-c", "user.name=A", "-c", "user.email=a@b", "commit", "-qm", new)
+            ok, text = self.run_chosen(["a", "b"], places=1)
+            self.assertEqual((ok, text.count("\nflaky: ")), (passes, 1), text)
+            self.assertIs(history.check_passed(self.run_id, "chosen", self.head), passes)
+            self.assertIn("FAIL  b needs a", text)      # what its author reads
+        self.assertIn(f"b: {gate.NEW_ONES}", prompts.first_failure(text))
+
     def test_check_passed_requires_every_group_green(self):
         with closing(sqlite3.connect(history.path())) as db:
             for rows, want in (([("t1:1/2", 0, 2.0, 0)], False),
@@ -132,7 +147,7 @@ class RoundsTestsSideBySide(Sandbox):
         head, real = gitcall.git(self.repo, "rev-parse", "HEAD"), gate.run_done_when
         lp = SimpleNamespace(wt=self.repo, run_dir=self.run_dir, round_dir=self.run_dir,
                              done_when_limit=60, turn_limit=30, rnd=1, state=self.state,
-                             artifacts=set(), log=lambda _: None)
+                             artifacts=set(), log=lambda _: None, base_sha=self.head)
         def watch(*args, **kwargs):
             res = real(*args, **kwargs)
             if kwargs.get("only") == ["b"]:
