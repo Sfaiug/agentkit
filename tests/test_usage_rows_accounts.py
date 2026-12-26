@@ -121,6 +121,15 @@ class UsageRowsAccounts(Sandbox):
         self.assertEqual(terminal.plain(menu.usage_detail(self.cfg, 2, 34)),
                          "Claude II 5h spent until 04:46")
 
+    def test_a_note_terminals_may_draw_wider_or_narrower_never_fills_its_line(self):
+        """Wider, it ran onto the next row; narrower, the line before showed at its end."""
+        for email in ("cloud+\u2630@acme.test", "\u200bzoe@acme.test",
+                      "zoë@acme.test".encode().decode("ascii", "surrogateescape")):
+            with self.subTest(email=ascii(email)):
+                self.assertEqual(menu.fitting([(0, email)], terminal.cells(email)), [])
+                self.assertEqual(menu.fitting([(0, email)], terminal.cells(email) + 2), [email])
+        self.assertEqual(menu.fitting([(0, "zoë@acme.test")], 13), ["zoë@acme.test"])
+
     def test_the_grid_fits_at_40_100_and_170(self):
         for width in (40, 100, 170):
             lines = menu.usage_lines(self.cfg, width)

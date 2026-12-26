@@ -7,6 +7,9 @@ ENV = {"NO_COLOR": "1", "TZ": "UTC", **{name: "http://127.0.0.1:9" for name in (
 
 
 METER = re.compile(r"[━╸─]+  +\d+% left")        # a usage meter as its cell draws it
+# ... or, in a cell with no bar, why there is none (`menu.usage_cells`), but for credits, which
+# the line under the grid says in the same words
+CELL = re.compile(METER.pattern + r"|  empty( until |  |$)|  —  ")
 
 
 def lines(screen):
@@ -30,9 +33,7 @@ def under_grid(screen):
     shown = lines(screen)
     # the ak screen's header names no page, only what ak is doing (`menu.draw`, `terminal.doing`)
     if not re.match(r"agentkit( · (updating|starting))? +\d", shown[0]):
-        # the grid's rows, one of them maybe with no bar, then it, blank while no meter is lit
-        end = next(number for number, line in enumerate(shown[2:], 2) if not re.match(r"  \S", line))
-        return shown[end - 1] if shown[end] else ""
+        return next((line for line in shown[2:] if not CELL.search(line)), "")
     one, two = map(str.strip, seat_models(shown))
     label, *said = re.split("  +", one, maxsplit=1)
     return f"  {label}  " + " · ".join(filter(None, [*said, two])) if label else ""

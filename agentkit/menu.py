@@ -3512,6 +3512,15 @@ def fault(prov):
     return ("? " + reason).strip() if prov.get("error") else ""
 
 
+def note_room(note):
+    """The cells to keep for `note`, any text: its own, and one more for each character terminals
+    may draw wider or narrower than `terminal.cells` counts, as a symbol new to Unicode, an
+    invisible one or a byte read with surrogateescape.  So a line holding one neither runs over
+    its end nor is taken to reach it, which would leave its tail uncleared (terminal.cleared)."""
+    return terminal.cells(note) + sum(
+        not c.isascii() and unicodedata.category(c) not in ("Lu", "Ll", "Po") for c in note)
+
+
 def fitting(notes, room):
     """Which of these notes fit in `room` cells, drawn in the order the row reads them.
 
@@ -3524,7 +3533,7 @@ def fitting(notes, room):
     """
     kept, used = set(), 0
     for index in sorted(range(len(notes)), key=lambda i: notes[i][0]):
-        needs = terminal.cells(notes[index][1]) + (3 if kept else 0)
+        needs = note_room(notes[index][1]) + (3 if kept else 0)
         if used + needs <= room:
             kept.add(index)
             used += needs
@@ -4004,7 +4013,7 @@ def usage_notes(cfg, number, room, now, rows, ending=None):
               for worth, part in limit_notes(cfg, name, prov, now)]
     # a login ending is kept before the label, which the lit cell above already shows; a label
     # too long for the line gives way, as in its cell
-    held = terminal.cells(login or asked or "")
+    held = note_room(login or asked or "")
     return terminal.cut(label, room - (held if held <= room else 0)), told, limits
 
 
