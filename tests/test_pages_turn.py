@@ -31,7 +31,7 @@ RIGHT, LEFT, UP = b"\x1b[C", b"\x1b[D", b"\x1b[A"
 def page_of(lines):
     """The page up as the key line's mark says it, `2 / 3`."""
     return next((m.group(1) for line in lines
-                 for m in [re.search(r"← {2,}(\d+ / \d+)  →", line)] if m), None)
+                 for m in [re.search(r"←  (\d+ / \d+)  →", line)] if m), None)
 
 
 # a project naming its feature switches: its name, over each of its pages, is a row
@@ -188,9 +188,9 @@ class KeyLine(Sandbox):
         groups[0].append({"name": "beta", "checkout": config.CODE / "beta", "seats": beta})
         rows.extend(beta)
         with patch.object(menu, "v5o_groups", return_value=groups):
-            up = page_of(self.screen(67, 7, "acme-02")[0])
-            self.assertRegex(up, r"^2 / \d{3}$")
-            self.assertEqual(page_of(self.screen(67, 7, acme["checkout"], 1)[0]), up)
+            for cursor in ("acme-02", acme["checkout"]):
+                lines, _ = self.screen(67, 7, cursor, 1)
+                self.assertRegex("\n".join(lines), r"←    2 / \d{3}  →")   # as wide as page 100's
 
     def test_up_and_down_go_on_from_a_heading_alone_on_its_page(self):
         groups = menu.v5o_groups(self.cfg, self.seats[:4], look=False)
