@@ -145,13 +145,14 @@ class Join(unittest.TestCase):
         self.assertFalse(deliver.join_line(lp, lp.upstream, refused))
         self.assertTrue(lp.state["merge_failed"])
         self.assertIn(lp.state["waiting_on"]["line"], lp.state["merge_note"])
+        lp.state["waiting_on"]["fix"] = {"line": "the target moved", "anew": lp.base_sha}
+        self.assertFalse(deliver.join_line(lp, lp.upstream, lambda: self.fail("delivered")))
         self.assertNotEqual(gitcall.git_out(lp.wt, "cat-file", "-e", tip)[0], 0)
 
     def test_own_once_still_needs_the_line(self):
         self.parked(self.checked(once="test -f work.txt"))
 
     def checked(self, **project):
-        """A change that passed its line's check, whose target then moved, now without users."""
         lp = self.passed(**project)
         self.parked(lp)
         lp.state["waiting_on"]["land"] = lp.state["review"]["tree_sha"]

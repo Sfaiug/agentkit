@@ -1543,11 +1543,8 @@ def land_from_line(lp, upstream, deliver):
                     # Approvals move this target: another whole check would end as this one did.
                     # Its own checks need room this attempt was not weighed for, as a fixer below.
                     reason = f"{upstream} moved past what the lander checked"
-                    lp.log(f"leaves the line at the lander's next wake: {reason}")
-                    lp.state.update(state="waiting", error=reason,
-                                    waiting_on={**wait, "fix": {"line": reason, "anew": tip}})
-                    lp.write()
-                    return False
+                    lp.state["waiting_on"] = {**wait, "fix": {"line": reason, "anew": tip}}
+                    return roundloop.park_waiting(lp, reason, upstream)
                 how = roundloop.how_to_integrate(lp)
                 saved = dict(lp.state["review"])
                 try:
@@ -1626,6 +1623,8 @@ def land_from_line(lp, upstream, deliver):
         return rejoin_line(lp, upstream, "waiting for the lander")
     failure = wait["fix"]
     if "anew" in failure:
+        if not on_checked_line(lp, upstream, saved_turn_path(wait["line"])):
+            return False
         raise _Reintegrate(failure["line"], failure["anew"])
     if lp.state.get("review_pr"):
         # a head the seat pushed past its review is new work, reviewed as a round: no landing red
