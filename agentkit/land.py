@@ -277,7 +277,7 @@ def green_delivery(wait):
 
 def joins_anew(wait):
     """Whether a pass told `wait`'s member to join anew (`_join_anew`)."""
-    return "anew" in (wait.get("fix") or {})
+    return "fix" in wait and "anew" in wait["fix"]
 
 
 def red_stack(wait):

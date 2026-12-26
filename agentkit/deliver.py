@@ -1434,7 +1434,7 @@ def rejoin_line(lp, upstream, reason, *, checked_turn=None):
     lp.state.update(state="waiting", error=reason, merge_failed=False, merge_note=reason,
                     waiting_on={"line": turn.name,
                                 "joined": time.time() if back else wait["joined"],
-                                **{key: wait[key] for key in ("own",) if key in wait}})
+                                **({"own": wait["own"]} if "own" in wait else {})})
     lp.state.pop("recovery_pending", None)
     lp.write()
     return False
