@@ -1079,9 +1079,10 @@ def _join_anew(members):
                and not record.process_active(state)]
     target = _fetch_target(waiting[0][1], merged=True) if waiting else None
     if target and deliver._suite_follows(target[0], target[2]):
-        suite = gitcall.declared_at(target[0], target[2], "tests")
+        suite, heads = gitcall.declared_at(target[0], target[2], "tests"), {}
         for directory, state in waiting:
-            if state["waiting_on"].get("own", False) == suite:
+            # A PR pushed to since its review goes back to be reviewed (`_check_members`).
+            if state["waiting_on"].get("own", False) == suite or _pr_moved(directory, state, heads):
                 continue
             with record.recovery_lock(directory):
                 if record.read_state(directory) == state and not record.process_active(state):

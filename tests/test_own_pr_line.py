@@ -442,6 +442,18 @@ class OwnPrLine(OwnPrLineFixture, unittest.TestCase):
         self.assertTrue(self.review(directory, url)["merged"])
         self.assertEqual(len(self.checks), checks + 1)
 
+    def test_a_head_pushed_as_its_project_goes_ahead_of_its_suite_is_reviewed_too(self):
+        directory, url = self.own_pr("first", 1)
+        self.review(directory, url)
+        self.push_fix(url)
+        # The target holds the reviewed work by now, and no change waits for its suite any more.
+        self.advance(**{"first.txt": "first\n", "AGENTS.md": "---\nusers: none\ntests: true\n---\n"})
+        land.check_line(self.turn)
+        with patch.object(deliver, "do_merge", return_value=True) as merged:
+            state = self.review(directory, url)
+        self.assertEqual(len(self.reviews), 2)
+        self.assertTrue(merged.called and (Path(state["worktree"]) / "fix.txt").is_file())
+
     def test_a_pr_rejoining_after_a_target_move_is_not_a_moved_head(self):
         # its delivery rebased it locally; GitHub still holds the head it was reviewed at
         directory, url = self.own_pr("README", 1)
