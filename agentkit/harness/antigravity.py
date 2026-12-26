@@ -207,6 +207,16 @@ def turn_usage(out):
     return None, False, {launched_model(out): (fresh, 0, cached, output)}
 
 
+def tokens(out):
+    """What the turn's stream totals, and the cached input `total_tokens` leaves out where every other
+    harness's counts it (`turn_usage`): a run kept a twentieth of what it spent (461 builds, Dec 2026)."""
+    from .. import history
+    total, used = history.event_tokens(Path(out) / "events.jsonl"), turn_usage(out)
+    if total is None or used is None:
+        return total
+    return total + sum(cached for _, _, cached, _ in used[2].values())
+
+
 def seat_token_sources(record, conversation=None):
     """The store of the conversation the seat owns (`owned`), or of `conversation` where the
     seat left it: every model call keeps its usage in a step of its own there

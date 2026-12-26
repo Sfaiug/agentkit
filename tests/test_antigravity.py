@@ -816,11 +816,19 @@ class Antigravity(unittest.TestCase):
         retry.mkdir()
         (retry / "events.jsonl").write_text(EVENTS_CONTINUED)
         self.assertEqual(history.event_tokens(retry / "events.jsonl"), 12198)
+        # Another retry only read its cache: agy's own total says 0, and what it read counts.
+        cached = self.root / "executor-retry2"
+        cached.mkdir()
+        (cached / "events.jsonl").write_text(json.dumps({"step_update": {"usage": {
+            "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 16384,
+            "total_tokens": 0}}}) + "\n")
         with patch.object(config, "HOME", self.home):
             history.start_run("r1")
-            transitions.history_role_tokens("r1", "executor", out)
+            transitions.history_role_tokens(
+                "r1", "executor", out, model="gemini",
+                cfg=tomllib.loads((REPO / "config.default.toml").read_text()))
             row = history.get("r1")
-        self.assertEqual(row["executor_tokens"], 36090)
+        self.assertEqual(row["executor_tokens"], 36090 + 16384)
 
     def test_config_offers_gemini_as_both_roles_and_names_it(self):
         with open(REPO / "config.default.toml", "rb") as fh:
