@@ -140,12 +140,15 @@ class TransientHandover(unittest.TestCase):
 
     def test_a_turn_a_safety_check_refused_keeps_its_model(self):
         self.cfg["models"]["alpha"]["harness"] = "codex"
-        for kind, who in (("cyber_policy", "alpha"), ("server_overloaded", "bravo")):
+        refused, busy = "cyber_policy", "server_overloaded"
+        for kinds, who in (((refused, refused), "alpha"), ((refused, busy), "alpha"),
+                           ((busy, refused), "alpha"), ((busy, busy), "bravo")):
             lp = self.loop(executor="charlie", reviewer="alpha", reviewers=["alpha", "bravo"])
             calls, fake = self.worker([(1, "", "sess-r"), (1, "", "sess-r"),
                                        (0, "VERDICT: PASS\n\n## Findings\n- none\n", "sess-r")])
-            left = lambda *a, **kw: (fake(*a, **kw), Path(a[4], "error_kind").write_text(kind))[0]
-            with self.subTest(kind=kind), patch.object(run.time, "sleep"), \
+            left = lambda *a, **kw: (fake(*a, **kw), Path(a[4], "error_kind").write_text(
+                (*kinds, "")[len(calls) - 1]))[0]
+            with self.subTest(kinds=kinds), patch.object(run.time, "sleep"), \
                     patch.object(run.worker, "call", side_effect=submitting(left)), \
                     patch.object(staffing, "collect_usage", return_value=self.providers):
                 self.assertEqual(run.review(lp, "Work done.", True, "$ true\n[exit 0]"), "PASS")

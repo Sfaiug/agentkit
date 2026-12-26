@@ -311,10 +311,12 @@ run)
       printf '%s\n' "$failed" >>"$out/stderr.log"
     fi
     # Neither names the error's kind: the conversation's record does, in the home this turn ran on.
-    tail -q -n 20 "$LOGIN"/sessions/*/*/*/rollout-*-"$sid".jsonl 2>/dev/null | jq -nrR '
-        last(inputs | fromjson? | objects | .payload | objects
-             | select(.type == "task_started" or .type == "task_complete"))
-        | .error | objects | .codex_error_info | strings' >"$out/error_kind" 2>/dev/null
+    for saved in "$LOGIN"/sessions/*/*/*/rollout-*-"$sid".jsonl; do :; done     # the last one
+    # -I keeps the workspace's agentkit package from overriding this installation.
+    python3 -IB -c 'import sys; sys.path.insert(0, sys.argv[1])
+from agentkit.harness import codex
+print(codex.error_kind({"transcript": sys.argv[2]}, None, sys.argv[3]) or "")' \
+      "$(dirname -- "${BASH_SOURCE[0]}")/.." "$saved" "$sid" >"$out/error_kind" 2>/dev/null
   fi
   exit $rc ;;
 interactive)

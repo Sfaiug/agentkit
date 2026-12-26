@@ -1124,8 +1124,8 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
     loop restarts the role fresh; None waits out the growing waits on the same session, as
     without it, and tries only once -- the waits after that are the run's own.  A turn its
     provider's safety check refused (`Harness.turn_refused`) waits them out so too, with no other
-    worker asked.  The owner, 21 Dec 2026: "no should not have to swtich to antoehr model, keep same
-    one"; and of how long: "keep going until it works".
+    worker asked from then on, whatever fails next.  The owner, 21 Dec 2026: "no should not have
+    to swtich to antoehr model, keep same one"; and of how long: "keep going until it works".
 
     An executor or fixer of a fix run may also write the run's regression folder.  `base` is
     the target ref the reviewer's `users:` line is read at (`worker.users_declared`).
@@ -1291,7 +1291,7 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         if abandoned(target, code, text, killed, asked):
             continue
         session = sid or session
-        if attempt == 2 and harness_plugin(entry["harness"]).turn_refused(target):
+        if harness_plugin(entry["harness"]).turn_refused(target):
             handover = None
         # A harness that never ran the turn says so on stderr, and that outranks the refusal
         # words below: a 404 for a model it does not have reads `API Error` like a 500, and
