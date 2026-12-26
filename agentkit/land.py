@@ -628,6 +628,9 @@ def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log):
             return
         sha = commits[high]
         name = history.blame_merge(sha, "tip", log=log)
+        if name:
+            # A round's choice learns from what a merge broke as from what a landing stopped.
+            history.test_reds((name, None, "landing", sha), {suite: tests}, ())
         log(f"{sha[:12]} first turned the target red: {name}" if name else
             f"{sha[:12]} merged outside ak: no history row to blame")
     except (OSError, config.Error) as exc:

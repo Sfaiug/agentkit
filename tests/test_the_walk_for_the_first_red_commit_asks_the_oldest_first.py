@@ -1,6 +1,6 @@
 """The walk for a red target's first red commit checks the oldest commit of its window first:
 red there, the red is older than the window and one check ends the walk; green there, halving
-names the first red commit as before.
+names the first red commit as before, and what it broke counts as a landing its test stopped.
 
 Offline: a local Git history, with each check faked by the commit it runs on.
 """
@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import history, land
+from agentkit import config, history, land
 
 TESTS = ["t/bad.sh"]
 
@@ -28,6 +28,7 @@ class TheWalkAsksTheOldestFirst(unittest.TestCase):
         environ = patch.dict(os.environ, {"HOME": str(self.root), "GIT_CONFIG_NOSYSTEM": "1"})
         environ.start()
         self.addCleanup(environ.stop)
+        self.enterContext(patch.object(config, "HOME", self.root))
         self.git("init", "-q", str(self.scratch))
         for n in range(6):
             self.git("-C", str(self.scratch), "-c", "user.name=acme", "-c",
@@ -70,6 +71,13 @@ class TheWalkAsksTheOldestFirst(unittest.TestCase):
         blame.assert_called_once_with(self.commits[3], "tip", log=self.said.append)
         self.assertEqual(self.said, [f"{self.commits[3][:12]} first turned the target red: "
                                      "acme-run"])
+
+    def test_the_tests_that_found_the_merge_count_against_it_like_a_stopped_landing(self):
+        for run in ("acme-run", "acme-next"):
+            history.start_run(run, repo="acme", task_files='["api.py"]')
+        self.walk(3)
+        self.assertEqual(history.round_audit("acme", 0)[::2],
+                         ({"t/bad.sh": {"acme-run"}}, [("acme-run", "t/bad.sh", {"api.py"}, 1)]))
 
     def test_an_interruption_then_one_named_failure_ends_the_walk_without_blame(self):
         blame = self.walk(2, first_exit=143)

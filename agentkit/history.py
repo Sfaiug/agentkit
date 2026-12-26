@@ -927,7 +927,8 @@ def _whole_split(db, source, value):
     # Reject ineligible rows before SQLite hands Python any of their text.
     for rowid, run, tree, command, started, finished in db.execute(
             f"SELECT rowid, run_id, tree, command, started_at, finished_at FROM {source} "
-            "AND kind='landing' AND rerun=0 AND CASE WHEN typeof(exit) IN ('integer','real') "
+            "AND kind IN ('landing','tip') AND rerun=0 "
+            "AND CASE WHEN typeof(exit) IN ('integer','real') "
             f"THEN ran_to_end(exit) END AND {_TIMED_SHARDS} ORDER BY rowid", (value,)):
         share, _, suite = command.partition(" ")
         key = run, tree, suite, share.partition("/")[2]
@@ -1098,7 +1099,7 @@ def suite_pace(project, suite, pieces):
                     "SELECT split_id, command, place, finished_at-started_at, prepare_seconds "
                     f"FROM {by_run} WHERE repository_id=?1 AND split_id IS NOT NULL AND run_id IN "
                     f"(SELECT run_id FROM recent CROSS JOIN {runs} USING (run_id) WHERE {REAL_WORK}) "
-                    "AND kind IN ('landing','done-when') AND exit=0 AND rerun=0 AND narrow=0 "
+                    "AND kind IN ('landing','tip','done-when') AND exit=0 AND rerun=0 AND narrow=0 "
                     "AND typeof(started_at) IN ('integer','real') AND finished_at>started_at "
                     "AND typeof(finished_at) IN ('integer','real') AND command GLOB 'AK_SHARD=*' "
                     "AND substr(command, instr(command, ' ')+1)=?2 ORDER BY rowid", (project, suite)):
@@ -1126,12 +1127,12 @@ def suite_pace(project, suite, pieces):
 
 def _landings(db):
     by_run, _, _ = _check_tables(db)
-    return (f"FROM {by_run} WHERE kind='landing' AND run_id IN "
+    return (f"FROM {by_run} WHERE kind IN ('landing','tip') AND run_id IN "
             "(SELECT run_id FROM runs WHERE repo=? AND finished_at IS NOT NULL)")
 
 
 def has_landing_check(repo):
-    """Whether a finished run of `repo` has even one landing check."""
+    """Whether a finished run of `repo` has even one landing check, before its merge or behind it."""
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
             return bool(db.execute(f"SELECT 1 {_landings(db)} LIMIT 1", (repo,)).fetchone())
