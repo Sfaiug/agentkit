@@ -4390,7 +4390,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     clean = bool(code and not killed and ran_to_end(code))
                     go_failed = [test for test in failures if test not in missing] if clean else []
                     unrun = [test for test in handed if test not in seen and test not in lacked]
-                    last_go = (go_failed, bool(clean and go_failed and not unrun and not clashed))
+                    last_go = (go_failed, unrun, bool(clean and go_failed and not clashed))
                 if code == 0 and whole is not None:
                     # passing narrowed, they failed, then passed, whatever the whole set does next;
                     # write now so a stop or kill during the whole go still keeps the flaky row
@@ -4473,8 +4473,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             else:
                 ok &= code == 0
                 if deciding is not None and chosen and code != 0:
-                    go_failed, explained = last_go or ([], False)
-                    deciding["failed"], deciding["explained"] = go_failed, explained
+                    deciding["failed"], deciding["unrun"], deciding["explained"] = (
+                        last_go or ([], [], False))
             if timings is not None and code == 0 and not killed:
                 timings[cmd] = suite_times.measured(log_path, offset), max(1, len(raw))
             if took is not None and code == 0 and not killed:

@@ -112,7 +112,6 @@ class TargetRedQuickTests(Sandbox):
         added = self.commit({"t/test_new": "exit 1\n"}, "add-red")
         self.assertFalse(chosen(["test_new"], added))
         for label, body in (("skipped", 'echo test_sums >"$AK_FAILED"; exit 1\n'),
-                            ("exit0", 'echo test_sums >"$AK_RAN"; echo test_sums >"$AK_FAILED"; exit 0\n'),
                             ("signal", 'echo test_sums >"$AK_RAN"; echo test_sums >"$AK_FAILED"; kill -TERM $$\n')):
             with self.subTest(case=label):
                 flag = f"on_head_{label}"
@@ -142,6 +141,29 @@ class TargetRedQuickTests(Sandbox):
             roundloop.chosen_tests(lp, ("bash suite.sh", ["test_sums"]), head)
         t.join(timeout=5)
         self.assertEqual((seen_base, worker.run_pids(worker.run_marker(self.run_id))), ([True], []))
+
+    def test_exit_zero_and_fail_fast_runners_honor_target_reds(self):
+        # Runner exiting 0 while naming test_sums in AK_RAN and AK_FAILED still counts as target red.
+        suite = runner(self.said.address).replace("exit $code", "exit 0")
+        self.base = self.commit({"suite.sh": suite, "t/test_sums": "exit 1\n", "t/test_rows": "exit 0\n"}, "b-exit0")
+        self.commit({"feature.txt": "exit0\n"}, "h-exit0")
+        lp = self.make_lp()
+        self.assertEqual(self.review_with(lp, ["test_sums", "test_rows"]), "PASS")
+        self.assertEqual(lp.state["review"]["target_red"], {"commit": self.base, "tests": ["test_sums"]})
+        # Fail-fast runner stopping at test_sums runs unreached test_rows without test_sums: PASS when green.
+        ff = runner(self.said.address).replace("code=1; }\n", "exit 1; }\n")
+        self.base = self.commit({"suite.sh": ff, "t/test_sums": "exit 1\n", "t/test_rows": "exit 0\n"}, "b-ff")
+        self.commit({"feature.txt": "ff-pass\n"}, "h-ff-pass")
+        lp = self.make_lp()
+        self.assertEqual(self.review_with(lp, ["test_sums", "test_rows"]), "PASS")
+        self.assertEqual(lp.state["review"]["target_red"], {"commit": self.base, "tests": ["test_sums"]})
+        # Fail-fast runner where unreached test_rows is broken by the change fails and excuses test_sums.
+        self.commit({"t/test_rows": "exit 1\n"}, "h-ff-fail")
+        lp = self.make_lp()
+        self.assertEqual(self.review_with(lp, ["test_sums", "test_rows"]), "FAIL")
+        self.assertEqual(lp.state["review"]["target_red"], {"commit": self.base, "tests": ["test_sums"]})
+        dw = (lp.round_dir / "donewhen.log").read_text()
+        self.assertTrue("FAIL  test_rows broke" in dw and "test_sums" in dw)
 
 
 if __name__ == "__main__":
