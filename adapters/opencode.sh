@@ -922,11 +922,10 @@ logout)
           | select(.type == "credential") | .id' <<<"$listed") || exit 1
   for id in $ids; do opencode auth logout --standalone "$p" "$id" || exit 1; done ;;
 login-end)
-  # The same key is the same account, so ak tells by this that one is added twice
-  # (`logins.duplicate_of`).  The owner, 8 Dec 2026: "Make sure every account can always only be
-  # added once and never twice".  The stored key is the one OpenCode sends where the config has another.
   p=${PROVIDERS%% *}
   key=$(stored_key "$p") || key=$([ -z "$ACCOUNT" ] && config_key "$p")
+  # OpenCode 2.6.6 saves trailing spaces but drops them from the Authorization header.
+  key=${key%"${key##*[![:space:]]}"}
   [ ${#key} -gt 4 ] || { echo "opencode: no key${p:+ for $p} says whose the login is" >&2; exit 1; }
   printf '{"email":%s,"ends":null,"plan":null}\n' "$(json_str "key …${key: -4}")" ;;
 forget)
