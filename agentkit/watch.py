@@ -6482,7 +6482,7 @@ def offer_arrived(name, mark, cfg=None, deadline=None):
         return None
     if arrived is None:
         with suppress(OSError, config.Error):   # a record gone or unread says nothing either way
-            # a seat reopened on that conversation names it before its launch does (`queues_on`)
+            # a seat on that conversation still may show it, whatever its launch takes (`queues_on`)
             kept = (config.resolved_record(name) or mark).get("conversation")
             if there != kept and _main_route(name, cfg)[1] not in (None, there):
                 return False
