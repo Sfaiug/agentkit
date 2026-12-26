@@ -1549,7 +1549,8 @@ class _GateHold:
                     return None
             slot = None
             try:
-                fits = running_at_check = busy = since = None
+                fits = running_at_check = busy = core_by = waited = None
+                last_look = math.inf
                 while not stopped():
                     if busy:    # waited for out of `self.lock`, then all is looked at afresh
                         busy()
@@ -1589,7 +1590,8 @@ class _GateHold:
                             self.shown = False
                             # A sibling finishing during the look already sent its wakeup.
                             if running == running_at_check:
-                                self.lock.wait(GATE_POLL)
+                                self.lock.wait(GATE_POLL if waited else max(
+                                    0, min(GATE_POLL, last_look - time.monotonic())))
                             continue
                         if not idle:
                             if self.queued and not self.shown:
@@ -1597,9 +1599,12 @@ class _GateHold:
                                 self.shown = True
                     if idle:
                         running_at_check = running
-                        since = since or time.monotonic()
-                        fits = _piece_fits(*cost, self.landing_since,
-                                           waited=time.monotonic() - since >= CORE_WAIT)
+                        begun = time.monotonic()
+                        core_by, waited = core_by or begun + CORE_WAIT, begun >= last_look
+                        fits = _piece_fits(*cost, self.landing_since, waited)
+                        # A look takes a while itself: one begun just before this still leaves
+                        # time for another, which needs no free core, to end by `core_by`.
+                        last_look = core_by - 2 * (time.monotonic() - begun)
                         continue
                     if cost:
                         freed = self.more(self.slots, len(self.idle), cost)[0]
