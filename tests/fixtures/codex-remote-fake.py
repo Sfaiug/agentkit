@@ -196,6 +196,8 @@ if args[:1] == ['app-server']:
                         goal.update(status=params['status'], open=loaded.is_set())
                         held.write_text(json.dumps(goal))
                     result = {'goal': goal}
+                elif method == 'model/list' and (listed := home / 'models.json').exists():
+                    result = {'data': json.loads(listed.read_text()), 'nextCursor': None}
                 elif method in ('thread/start', 'thread/resume') and loaded.is_set():
                     sid = params.get('threadId') or str(uuid.uuid4())
                     rollout(sid)
