@@ -3,9 +3,11 @@ subscription has left -- says in words what it waits on, a spinner turning besid
 
 The owner's pick of 18 Oct 2026, "a spinner for ak's own short waits".  In-process: the frame
 drawn and the clock it waits on are read, the fetch is a thread held until the test lets it go,
-and nothing reaches a harness or a terminal.
+and nothing reaches a harness or a terminal but a pty of the test's own.
 """
 
+from contextlib import redirect_stdout
+from io import StringIO
 import os
 from pathlib import Path
 import pty
@@ -17,7 +19,7 @@ import threading
 import tty
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agentkit import menu, motion, terminal  # noqa: E402
@@ -236,6 +238,70 @@ class Spins(unittest.TestCase):
             self.assertEqual(menu._wait_job(done, "saving", "saving", after=0), "ok")
         self.assertEqual(joins, [60.0, 60.0, 0])
         self.assertEqual(drawn, [])
+
+
+class AKeyLandingWithTheOtherLogins(unittest.TestCase):
+    CFG = {"providers": {"anthropic": {"mode": "subscription", "accounts": ["default", "work"]}}}
+
+    def login_after(self, sent, drawn):
+        """Whether the login opens, and what is typed into it, once `sent` lands with the answer:
+        after the drawn wait's last look at the keyboard, or before any wait is drawn."""
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        tty.setraw(slave)
+        release, asked, typed, read_key = threading.Event(), [], [], terminal.read_key
+
+        def send():
+            keys = sent
+            if sent == "click":
+                screen = terminal.on_screen()
+                at = f"{terminal.plain(screen[-1], spaced=True).index('esc back') + 1};{len(screen)}"
+                keys = f"\x1b[<0;{at}M\x1b[<0;{at}m".encode()
+            os.write(master, keys)
+            self.assertTrue(select.select([slave], [], [], 5)[0])
+
+        def answer(*_args, **_kw):
+            asked.append(threading.current_thread())
+            if drawn:
+                release.wait(20)
+            else:
+                send()
+            return {}
+
+        def look(*_args, **_kw):
+            if not drawn or release.is_set():
+                return read_key(0)
+            send()
+            release.set()
+            asked[0].join(20)
+            return None
+
+        def login(*_args, **_kw):
+            if select.select([slave], [], [], 0)[0]:
+                typed.append(os.read(slave, 128))
+            return 130, True
+
+        with os.fdopen(slave) as keyboard, redirect_stdout(StringIO()), \
+                patch.object(sys, "stdin", keyboard), \
+                patch.object(terminal, "height", return_value=40), \
+                patch.object(terminal, "layout_width", return_value=100), \
+                patch.object(terminal, "_TAKEN", SimpleNamespace(fd=slave, again=(None,))), \
+                patch.object(terminal, "read_key", look), \
+                patch.object(motion, "FRAME", motion.FRAME if drawn else 20), \
+                patch.object(menu.logins, "other_emails", answer), \
+                patch.object(menu.logins, "harness", return_value="claude"), \
+                patch.object(menu, "key_harness", return_value=None), \
+                patch.object(menu, "_tty_fd", side_effect=[0, 1]), \
+                patch.object(menu.config, "adapter", return_value="fake-claude"), \
+                patch.object(menu.pty_relay, "run_cancellable", side_effect=login) as opened:
+            menu.sign_in(self.CFG, Mock(), ("anthropic", "default", "Claude I"))
+        return opened.called, typed
+
+    def test_esc_is_back_and_any_other_key_is_let_go(self):
+        for sent, drawn, opens in ((b"\x1b", True, False), ("click", True, False), (b"\r", True, True),
+                                   (b"\x1b", False, False), (b"\r", False, True)):
+            with self.subTest(sent=sent, drawn=drawn):
+                self.assertEqual(self.login_after(sent, drawn), (opens, []))
 
 
 if __name__ == "__main__":
