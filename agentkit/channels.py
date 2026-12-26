@@ -316,14 +316,29 @@ def _check_url(url):
     parts.port   # reject malformed port numbers before treating them as an outage
 
 
+def _timestamps(text):
+    """Render Discord `<t:SECONDS:t>` markup as a readable local time for plain-text channels."""
+    def clock(match):
+        try:
+            return time.strftime("%H:%M %Z", time.localtime(int(match.group(1)))).strip()
+        except (OSError, OverflowError, ValueError):
+            return match.group(0)
+    return re.sub(r"<t:(-?\d+):t>", clock, text)
+
+
+def _plain(payload):
+    """Drop Discord-only mentions and timestamp markup for plain-text channels."""
+    line = payload["content"]
+    for user in payload.get("allowed_mentions", {}).get("users", []):
+        line = line.removesuffix(f" <@{user}>")
+    return _timestamps(line)
+
+
 def post(url, payload, message, receipt=None):
     """POST; optionally collect a message id without putting the webhook secret in state."""
     result = receipt if receipt is not None else {}
     if isinstance(url, (Telegram, Push)):
-        line = payload["content"]
-        for user in payload.get("allowed_mentions", {}).get("users", []):
-            line = line.removesuffix(f" <@{user}>")
-        answer = url.send(line)
+        answer = url.send(_plain(payload))
         if "error" in answer:
             result.update(answer)
             report(f"{type(url).__name__} failed ({answer['error']})")
@@ -332,7 +347,7 @@ def post(url, payload, message, receipt=None):
         return 0
     if not url or url.lower() == "off":
         result["status"] = "disabled"
-        report(f"no webhook configured; message: {message}")
+        report(f"no webhook configured; message: {_timestamps(message)}")
         return 0
     if not url.startswith(("https://", "http://")):
         result.update(status="blocked", error="webhook is not an http(s) URL")
