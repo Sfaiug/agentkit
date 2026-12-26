@@ -16,6 +16,7 @@ harnesses fakes, the pointer typed as a terminal sends it, each cell judged once
 (aklooks.py); the pointer away on a blank cell puts out the keys' highlight as a subscription does.
 """
 
+import re
 import sys
 from pathlib import Path
 import time
@@ -45,7 +46,7 @@ SEATS = ("acme", "beta")
 LIT = "48;2;8;48;93"                    # the black theme's selection
 POINT = "\x1b[<35;{column};{row}M"      # the pointer moved, no button down, to a cell from 1
 METER = "━╸─"                           # a meter's cells (terminal.share_parts)
-SAID = ("  Gemini  resets ", "  ChatGPT  resets ")     # the line under the grid, of one pointed
+SAID = r" +{} +resets "                  # what a screen says under the grid of one pointed
 SHORT = (120, 12)                       # too short for c to keep its usage over its page
 PAGE = ("Gemini", "ChatGPT")            # on Subscriptions, the one the keys are on and another
 CLICK = "\x1b[<0;{0};{1}M\x1b[<0;{0};{1}m"     # pressed and let go at a column and line from 1
@@ -165,16 +166,16 @@ class Screens(unittest.TestCase):
     @classmethod
     def point(cls, lines, label, said=None):
         """The screen with the pointer on `label`'s meter, once it says `said`, by default the
-        line under the grid saying the rest of it."""
+        rest of it under the grid."""
         column, at = meter(lines, label)
         cls.term.type(POINT.format(column=column, row=at))
-        return cls.rest(lambda text: (said or f"  {label}  resets ") in text)
+        return cls.rest(lambda text: said in text if said else re.search(SAID.format(label), text))
 
 
 class NoNameHasAColour(Screens):
     def assert_lit_alone(self, before, on):
         """Gemini's label and meter lit on `on`, each cell in what it is drawn in `before`, and
-        every other cell too: only the line under the grid says the rest of it, and the keys what
+        every other cell too: only a line under the grid says the rest of it, and the keys what
         they do there.  A cell lit is lit to its end, blanks too."""
         at, columns = cells(before, "Gemini")
         self.assertEqual(plain(on[at]).rstrip(), plain(before[at]).rstrip())
@@ -182,7 +183,7 @@ class NoNameHasAColour(Screens):
             self.assertEqual(ink(on[at][column][1]), ink(before[at][column][1]), column)
             self.assertIn(LIT, on[at][column][1], column)
         for was, now in zip(before, on):
-            if not plain(now).startswith((*SAID, "  ↑↓←→ move ")):
+            if not re.match(SAID.format("(Gemini|ChatGPT)") + "|  ↑↓←→ move ", plain(now)):
                 self.assertEqual([ink(shown) for (_, shown), _ in zip(now, was)],
                                  [ink(shown) for _, (_, shown) in zip(now, was)], plain(now))
 

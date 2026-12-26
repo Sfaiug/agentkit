@@ -29,14 +29,9 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
+from fixtures.akscreen import METER, under_grid
 from fixtures.measured import measured_menu
-from test_key_log_in_again_only_when_needed import DAY, LIT, MAIN_KEYS, METER, PAGE, UNLIT, lines
-
-
-def under_grid(screen):
-    """The line under the usage grid, on the ak screen and `c`: what the meter lit says."""
-    shown = lines(screen)
-    return shown[max(number for number, line in enumerate(shown) if METER.search(line)) + 1]
+from test_key_log_in_again_only_when_needed import DAY, LIT, MAIN_KEYS, PAGE, UNLIT, lines
 
 
 def lit(screen):

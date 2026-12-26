@@ -1,9 +1,9 @@
-"""The line under the usage grid says what a model's own cap has left, as its provider names it.
+"""A pointed usage meter says what a model's own cap has left, as its provider names it.
 
 The owner (10 Nov 2026), the pointer on a Claude subscription: "it only shows the normal reset
 time, but not the fable usage I have remaining."  Anthropic's usage endpoint says whose cap a
-limit is; `adapters/claude.sh usage` keeps that name as the meter's `scope`, the line under the
-grid says `<scope> NN% left` right after the reset time, or after why no shared week can be
+limit is; `adapters/claude.sh usage` keeps that name as the meter's `scope`, the line at the top
+says `<scope> NN% left` right after the reset time, or after why no shared week can be
 read, and a scoped meter is never the subscription's own figure in its cell -- all with no model
 in config.toml claiming the meter.
 A reading whose meters name no scope draws the line it drew before.
@@ -25,6 +25,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import AK, REAL_TMUX, Home
+from fixtures.akscreen import seat_models
 from fixtures.measured import measured_menu
 
 ADAPTERS = Path(os.environ.get("AK_ROOT") or Path(AK).resolve().parents[1]) / "adapters"
@@ -88,13 +89,13 @@ class LineUnderTheGrid(unittest.TestCase):
         return main, time.strftime("%a %H:%M", time.gmtime(resets))
 
     def pointed(self, main):
-        """The line under the grid once the pointer is on Claude's cell, the grid's one line,
+        """The first line at the top once the pointer is on Claude's cell, the grid's one line,
         and the cell."""
         row = next(number for number, line in enumerate(main) if line.startswith("  Claude  "))
         self.term.type(f"\x1b[<35;5;{row + 1}M")
         screen = self.term.wait(lambda screen: MAIN_KEYS in lines(screen)
-                                and lines(screen)[row + 1].startswith("  Claude  "))
-        return lines(screen)[row + 1], main[row]
+                                and "  Claude  " in seat_models(screen.split("\n"))[0])
+        return seat_models(screen.split("\n"))[0], main[row]
 
     def test_the_line_says_what_the_cap_has_left_after_the_reset_time(self):
         main, when = self.open((22, None), (0, "Fable"))
