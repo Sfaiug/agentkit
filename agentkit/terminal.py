@@ -1980,7 +1980,8 @@ def _on(line, back, first, last):
     of reverse (`7`), every style in them kept and any past its end blank, and the cells after
     them on what they were: the pointer's cell inside the keys' lights none of it off."""
     after = _grounds(line)[last:last + 1]
-    off = after[0] if after and after[0] else "27" if back == "7" else "49"
+    off = ("39;" if "38;" in back else "") + (
+        after[0] if after and after[0] else "27" if back == "7" else "49")
     out, at, on = "", 0, None      # on: None before the cell, True in it, False past it
     for token in re.findall(f"{ANSI.pattern}|.", line, re.S):
         if on is None and at + 1 >= first:

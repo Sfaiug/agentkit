@@ -162,6 +162,9 @@ class Drawn(Sandbox):
         lit, at = self.row(80, "acme-api", utf8=False)
         self.assertIn("  | pause  models  - first  stop  ", lit[at])
         self.assertTrue("".join(self.row(40, "acme-api", utf8=False)[0]).isascii())   # a cut name's too
+        with patch.object(terminal, "colour_depth", return_value=24):
+            self.assertRegex(terminal.selected(terminal.highlight("  hello world"), 3, 7),
+                             r"hello\x1b\[39;48;2;[\d;]+m world")
 
     def test_a_press_is_none_once_a_draw_moved_its_option_or_made_stop_close(self):
         both = "acme-api", "acme-billing-export-2026"
