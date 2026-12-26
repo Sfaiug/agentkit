@@ -82,26 +82,24 @@ class Terminal:
         self._ask("send-keys", "-t", self.pane, "-l", text)
 
     def open(self, page):
-        """Open `page` from the main screen by its row on `c`: ↓ until it is the lit one, on a
-        terminal with room for every row whole."""
-        def below(screen):
-            """How many lines under the lit row the page's is: the last of its name, as a model,
-            above the pages, may have it too."""
-            lines = screen.splitlines()
-            lit = [at for at, line in enumerate(lines) if line[:1] in ("›", ">")]
-            named = [at for at, line in enumerate(lines) if line[2:].split("  ")[0] == page]
-            return named[-1] - lit[0] if "esc back" in screen and lit and named else None
+        """Open `page` from the main screen by its row on `c`: down as many rows as a terminal with room
+        for every row whole shows it below the lit one, then Enter.  By the wheel, whose notches
+        ak takes in one draw, where a long list takes seconds to draw for each ↓."""
+        def downs(screen):
+            """How many rows below: to the last of its name, as a model, above, may have it too."""
+            _, *lit = re.split(r"^[›>]", screen, maxsplit=1, flags=re.M)
+            names = re.findall(r"^ {1,2}(\S.*?)(?:  |$)", *lit, re.M) if lit else []
+            named = [at for at, name in enumerate(names) if name == page]
+            return named[-1] if "esc back" in screen and named else None
 
         self.wait("esc leave")
         width, height = map(int, self._ask("display-message", "-p", "-t", self.pane,
                                            "#{pane_width} #{pane_height}").split())
         self.resize(200, 1000)
         self.keys("c")
-        left = below(self.wait(lambda screen: below(screen) is not None))
-        while left:
-            self.keys("Down")
-            left = below(self.wait(lambda screen: below(screen) not in (None, left)))
+        down = downs(self.wait(lambda screen: downs(screen) is not None))
         self.resize(width, height)
+        self.type("\033[<65;1;1M" * down)
         self.keys("Enter")
 
     def press(self, seat, option):
