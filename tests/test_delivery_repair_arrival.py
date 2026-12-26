@@ -20,6 +20,7 @@ TARGET_TEST = ('s=$(git rev-parse --git-common-dir)\n'
                '[ ! -f branch8 ] || [ -f fixed ]\n')
 HUNG_TEST = ('s=$(git rev-parse --git-common-dir)\n'
              'if [ -f branch8 ] && [ ! -e "$s/hung" ]; then : >"$s/hung"; trap \': >"$s/stopped"; exit 1\' TERM; sleep 40; fi\n')
+RED = [1, 0] * gate.WHOLE_AGAIN + [1]     # the exits of a piece red each time by a test that passes alone
 
 
 class RepairArrivalLine(unittest.TestCase):
@@ -108,26 +109,26 @@ class RepairArrivalLine(unittest.TestCase):
 class RepairArrivalRules(Sandbox):
     def hint(self, **kw):
         return land._flaky_hint(**{"checks": [SUITE], "suite": SUITE, "marks": [1], "red": {"command": SUITE, "piece": "1/2"},
-                                   "parts": [], "exits": [[1, 0, 1], [0]], "flaky": ["t/target.sh::case_1"], "over": (), **kw})
+                                   "parts": [], "exits": [RED, [0]], "flaky": ["t/target.sh::case_1"], "over": (), **kw})
 
     def test_flaky_hint_and_check_tree_require_exact_split_exit_pattern(self):
         red = lambda **kw: {"command": SUITE, "piece": "1/2", **kw}
-        self.assertEqual((self.hint(), self.hint(flaky=["t/target.sh#blk"]), self.hint(red=red(piece="1/1"), exits=[[1, 0, 1]]),
-                          self.hint(red=red(piece="2/2"), exits=[[0], [1, 0, 1]])), ("t/target.sh",) * 4)
+        self.assertEqual((self.hint(), self.hint(flaky=["t/target.sh#blk"]), self.hint(red=red(piece="1/1"), exits=[RED]),
+                          self.hint(red=red(piece="2/2"), exits=[[0], RED])), ("t/target.sh",) * 4)
         for label, case in (("over", dict(over=("t/x.sh",))), ("extra", dict(checks=["true", SUITE])), ("unsharded", dict(checks=["sh s.sh"], suite="sh s.sh", red={"command": "sh s.sh", "piece": "1/1"})),
                             ("mark_0", dict(marks=[0])), ("mark_2", dict(marks=[2])), ("mark_sig", dict(marks=[143])), ("mark_bool", dict(marks=[True])),
                             ("short", dict(red=red(short=True))), ("cut", dict(red=red(interrupted=True))), ("confirmed", dict(red=red(tests=["t/target.sh"]))), ("excused", dict(red=red(excused=["t/x.sh"]))),
                             ("parts", dict(parts=[{"command": SUITE, "piece": "1/2", "tests": ["t/target.sh"]}])), ("bad_piece", dict(red=red(piece="0/2"))), ("lead_zero", dict(red=red(piece="01/2"))),
-                            ("moved", dict(exits=[])), ("no_alone", dict(exits=[[1, 1], [0]])), ("other_retry", dict(exits=[[1, 0, 1], [1, 0]])), ("silence", dict(exits=[[1, 0, 1], [None, 0]])),
-                            ("two_red", dict(exits=[[1, 0, 1], [1, 0, 1]])), ("exit_2", dict(exits=[[2, 0, 1], [0]])), ("few", dict(exits=[[1, 0, 1]])), ("many", dict(exits=[[1, 0, 1], [0], [0]])),
-                            ("bool_exits", dict(exits=[[True, False, True], [False]])), ("no_flake", dict(flaky=[])), ("two_flakes", dict(flaky=["t/target.sh", "t/other.sh"])), ("empty_file", dict(flaky=["::case"]))):
+                            ("moved", dict(exits=[])), ("no_alone", dict(exits=[[1, 1], [0]])), ("other_retry", dict(exits=[RED, [1, 0]])), ("silence", dict(exits=[RED, [None, 0]])),
+                            ("two_red", dict(exits=[RED, RED])), ("exit_2", dict(exits=[[2, *RED[1:]], [0]])), ("few", dict(exits=[RED])), ("many", dict(exits=[RED, [0], [0]])),
+                            ("bool_exits", dict(exits=[[*map(bool, RED)], [False]])), ("no_flake", dict(flaky=[])), ("two_flakes", dict(flaky=["t/target.sh", "t/other.sh"])), ("empty_file", dict(flaky=["::case"]))):
             with self.subTest(label):
                 self.assertIsNone(self.hint(**case))
 
         def check_tree(moved):
             def fake_dw(*_a, marks, pieces, flaky, exits, **_kw):
                 marks.append(1)
-                pieces[SUITE], _ = {"1/2": 1, "2/2": 0}, (flaky.append("t/target.sh::case_1"), exits.extend([[1, 0, 1], [0]]))
+                pieces[SUITE], _ = {"1/2": 1, "2/2": 0}, (flaky.append("t/target.sh::case_1"), exits.extend([RED, [0]]))
                 return False, "FAIL t/target.sh"
             with (patch.object(gitcall, "commit_identity", return_value={"head_sha": "a" * 40, "tree_sha": "b" * 40}), patch.object(land, "_flaked"),
                   patch.object(gate, "gate_turn"), patch.object(gate, "run_done_when", side_effect=fake_dw), patch("agentkit.run.git_out", side_effect=[(0, ""), (int(moved), "")])):
