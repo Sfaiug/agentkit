@@ -147,15 +147,38 @@ refused() {
 # and it answers only while its input is open.
 renew() {
   [ -z "$ACCOUNT" ] || set -- -c "$STORE"
-  python3 -I -c 'import json, subprocess, sys
-with subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as codex:
+  python3 -I -c 'import json, os, select, subprocess, sys, time
+end = time.monotonic() + 10
+codex = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+try:
     codex.stdin.write(b"""{"id":"hello","method":"initialize","params":{"clientInfo":{"name":"agentkit","version":"1"}}}
 {"method":"initialized"}
 {"id":"renewed","method":"getAuthStatus","params":{"includeToken":true,"refreshToken":true}}
 """)
     codex.stdin.flush()
-    print(next(said["result"]["authToken"] or "" for said in map(json.loads, codex.stdout)
-               if said.get("id") == "renewed"))
+    buf = b""
+    while (left := end - time.monotonic()) > 0 and select.select([codex.stdout], [], [], left)[0]:
+        chunk = os.read(codex.stdout.fileno(), 65536)
+        if not chunk:
+            break
+        buf += chunk
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            said = json.loads(line)
+            if said.get("id") == "renewed":
+                print(said["result"]["authToken"] or "")
+                raise SystemExit(0)
+finally:
+    for pipe in (codex.stdin, codex.stdout):
+        try:
+            pipe.close()
+        except OSError:
+            pass
+    try:
+        codex.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        codex.kill()
+        codex.wait()
 ' codex "$@" app-server 2>/dev/null
 }
 
@@ -338,6 +361,7 @@ usage)
     case $rc in 1) err "cannot create header file in $TMPD" ;;
                 2) err "$AUTH has no tokens.access_token/account_id" ;; esac
     at=$(auth_time || true)
+    acct=$(who || true)
     body=$(get "$API/usage")
     rc=$?
     rm -f -- "$HF"
@@ -352,13 +376,18 @@ usage)
   # Unless ChatGPT says `token_revoked`, also record how long this login lasted from `auth_time`.
   case "$code" in 401|403)
     if ! refused "$TOK" && program codex; then
-      old=$TOK rev=; ! revoked "$body" || rev=1
+      old=$TOK old_at=$at old_who=$acct rev=
+      if revoked "$body"; then
+        rev=1
+        if mkdir -p -- "${REFUSED%/*}"; then printf '%s' "$old" | digest >"$REFUSED"; fi
+      fi
       new=$(renew) || :
       over=$rev; [ "$new" = "$old" ] || over=1
       [ -r "$AUTH" ] || err "no $AUTH after codex renewal; run 'codex login' once"
       ask
       case "$code" in 401|403)
-        if { revoked "$body" || { [ -n "$over" ] && [ "$TOK" = "${new:-$old}" ]; }; } &&
+        if { revoked "$body" || { [ -n "$over" ] && [ "$TOK" = "${new:-$old}" ] &&
+            [ "$at" = "$old_at" ] && [ "$acct" = "$old_who" ]; }; } &&
             mkdir -p -- "${REFUSED%/*}"; then
           printf '%s' "$TOK" | digest >"$REFUSED"
           if [ "$rc" -eq 0 ] && [ -n "$at" ] && [ -z "$rev" ] && ! revoked "$body"; then

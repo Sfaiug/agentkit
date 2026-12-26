@@ -10,8 +10,9 @@ OK = {"rate_limit": {"secondary_window": {"used_percent": 25, "reset_at": 410244
                                           "limit_window_seconds": 604800}}}
 
 # Fake codex: logs args/CODEX_HOME; `app-server` renews as `renew` says: a login document lands in
-# auth.json, `down` leaves the old token, `lands` refuses as another sign-in lands, `silent` exits,
-# `error` answers with a JSON-RPC error, and no file refuses.
+# auth.json, `down` leaves the old token, `lands` refuses as another sign-in lands, `early` lands a
+# sign-in before an unavailable renewal, `silent` exits, `stall` ignores getAuthStatus, `error`
+# answers with a JSON-RPC error, and no file refuses.
 # `login` drops auth.json first (as codex 0.163) and writes `login` unless FAKE_CUT_SHORT is set.
 FAKE_CODEX = r'''#!/usr/bin/env python3
 import json, os, sys
@@ -24,11 +25,15 @@ if args[-1:] == ["app-server"]:
         sys.exit(1)
     if renew.startswith("{"):
         (home / "auth.json").write_text(renew)
-    held = json.loads((home / "auth.json").read_text())["tokens"]["access_token"] if renew[:1] in ("{", "d") else None
+    if renew == "early":
+        (home / "auth.json").write_bytes((fake / "login").read_bytes())
+    held = json.loads((home / "auth.json").read_text())["tokens"]["access_token"] if renew.startswith("{") or renew in ("down", "early") else None
     if renew == "lands":
         (home / "auth.json").write_bytes((fake / "login").read_bytes())
     for asked in map(json.loads, sys.stdin):
-        if asked["method"] == "getAuthStatus" and asked["params"] == {"includeToken": True, "refreshToken": True}:
+        if asked["method"] == "initialize" and renew == "stall":
+            print(json.dumps({"id": asked["id"], "result": {}}), flush=True)
+        elif asked["method"] == "getAuthStatus" and asked["params"] == {"includeToken": True, "refreshToken": True} and renew != "stall":
             reply = {"error": {"code": -32601}} if renew == "error" else {"result": {"authMethod": "chatgpt", "authToken": held}}
             print(json.dumps({"id": asked["id"], **reply}), flush=True)
 elif args[-2:] == ["login", "status"]:
@@ -164,18 +169,24 @@ class CodexRefusedLogin(CodexAdapterCase):
 
     def test_only_a_renewal_that_was_made_or_refused_ends_a_login(self):
         lapsed, revoked = ({"code": 401, "body": {"error": {"code": c}}} for c in ("token_expired", "token_revoked"))
-        (self.fake / "login").write_text(auth_doc("tok-other"))
+        (self.fake / "login").write_text(auth_doc("tok-other", auth_time=1_700_000_000))
         for renew, answers, ended in (("", [lapsed] * 2, True), (auth_doc("tok-new"), [lapsed] * 2, True),
                                       ("silent", [lapsed] * 2, True), ("error", [lapsed] * 2, True),
+                                      ("stall", [lapsed] * 2, True),
                                       ("down", [lapsed] * 2, False), ("lands", [lapsed] * 2, False),
-                                      ("down", [revoked, lapsed], True), ("down", [lapsed, revoked], True)):
+                                      ("early", [lapsed] * 2, False),
+                                      ("down", [revoked, lapsed], True), ("down", [lapsed, revoked], True),
+                                      ("down", [revoked, {"code": 503}], True)):
             with self.subTest(renew=renew[:6], answers=answers):
                 (self.state / "codex-refused").unlink(missing_ok=True)
+                (self.state / "codex-lasted").unlink(missing_ok=True)
                 self.write_login(self.usual, "tok-usual"); (self.fake / "renew").write_text(renew)
                 (self.fake / "queue").write_text(json.dumps(answers))
                 proc, curls, codex = self.run_adapter("usage")
                 self.assertEqual((bool(json.loads(proc.stdout)["error"]), len(curls), len(codex)), (True, 2, 1))
                 self.assertEqual([self.run_adapter(*v)[0].returncode for v in (("auth",), ("auth", "seat"))], [ended] * 2)
+                if renew == "early":
+                    self.assertFalse((self.state / "codex-lasted").exists())
 
     def test_login_signs_in_afresh_over_an_expired_token(self):
         # A padded expiry is no octal number, and a caller's errexit does not end the check.
