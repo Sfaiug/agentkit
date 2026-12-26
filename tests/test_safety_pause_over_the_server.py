@@ -17,7 +17,7 @@ def load_tests(loader, tests, pattern):
 class Health(seats.SeatErrorRecord):
     def setUp(self):
         super().setUp()
-        self.answer, self.tries = "accepted", []
+        self.answer, self.tries, self.words = "accepted", [], "Declined."
         self.enterContext(patch.object(harness.Harness, "continue_main", self.continue_main))
         self.state = watch.load_state()
         self.switch, self.meanwhile = config.HOME / config.CONFIG_NAME, bool
@@ -31,7 +31,8 @@ class Health(seats.SeatErrorRecord):
     def refused(self, kind="cyber_policy"):
         """The entries of a turn refused now."""
         stamp = datetime.fromtimestamp(self.now, timezone.utc).isoformat()
-        return [{**entry, "timestamp": stamp} for entry in seats.failed("codex", kind, None, "Declined.")]
+        words = self.words if kind == "cyber_policy" else "Declined."
+        return [{**entry, "timestamp": stamp} for entry in seats.failed("codex", kind, None, words)]
 
     def seat_refused(self, **kind):
         self.name = self.record("codex", self.refused(**kind), "› half a line")
@@ -61,6 +62,21 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual(self.typed, [])
         self.assertEqual(sum(self.name in line and "through its own server" in line
                              for line in self.lines), len(self.tries))
+
+    def test_its_owner_is_asked_only_once_a_try_brings_nothing(self, shaped=watch.notify.shaped):
+        self.enterContext(patch.object(watch.notify, "shaped", shaped))
+        again, off = lambda: (self.look(4), self.refuse_again()), lambda: self.look(cfg={})
+        opened = lambda: (watch.forget(self.name, opening=True), self.look())
+        paused = lambda: [(config.set_seat_paused(self.name, on), self.look()) for on in (True, False)]
+        for self.answer, self.words in ("accepted", "403: rate limit reached."), ("unsent", ""):
+            self.seat_refused(kind="server_overloaded")     # a stall of its own, before the refusal
+            for minutes, asked, then in [(0, 0, bool), (60, 1, again)] + [(60, 0, again)] * 9 + [
+                    (60, 0, bool), (59, 0, paused), (59, 0, off), (59, 0, bool), (59, 0, bool),
+                    (2, 1, opened), (59, 0, bool), (2, 1, again), (1, 0, bool)]:
+                self.look(minutes * 60)
+                row = watch.session_state(self.name, stalls=self.state["stalls"])
+                self.assertEqual((row["word"] == "needs you", "for an hour" in row["reason"]), (asked, asked))
+                then()
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()
@@ -126,7 +142,7 @@ class Health(seats.SeatErrorRecord):
             watch.notify.record(self.name, "needs", "Which port?")
             self.assertEqual((self.look(watch.STALL_WAIT), self.tries[1:]), (tries, self.tries[:1]))
             config.update_session(self.name, codex_queues=None)     # an older launch
-            self.assertEqual((self.look(), self.typed), (0, typed))
+            self.assertEqual((self.look() + self.look(watch.STALL_WAIT), self.typed), (0, typed))
             self.assertEqual(watch.notify.last(self.name)["text"], "Which port?")
             self.tries.clear()
 

@@ -44,7 +44,7 @@ class SafetyPauseSetting(unittest.TestCase):
             self.assertEqual((self.taken.called, self.typed), (True, []))
             self.assertIn("for an hour", self.look(watch.GIVE_UP, on=True)["text"])
             watch.save_state(self.state)
-            self.assertIn("safety check", self.look(60)["text"])
+            self.assertIn("pause is off", self.look(60)["text"])
             self.assertEqual(watch.load_state()["stalls"][self.name].get("kind"), "safety")
 
     def test_told_anew_where_its_notice_is_gone(self):

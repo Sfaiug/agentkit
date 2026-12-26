@@ -815,7 +815,7 @@ def error_at(record, cwd, conversation, field="message", ended=None):
     failed = payload.get("error") if payload and payload.get("type") == "task_complete" else None
     message = failed.get(field) if isinstance(failed, dict) else None
     text = message.strip() if isinstance(message, str) else ""
-    return text, moment(entry.get("timestamp")) if text else None
+    return text, moment(entry.get("timestamp")) if failed else None
 
 
 def error_kind(record, cwd, conversation):
