@@ -46,7 +46,7 @@ esac
 FILES = {"adapters/acme.toml": MANIFEST, "adapters/acme.sh": ADAPTER,
          "agentkit/tests/live.sh": "exit 0\n", "bin/acme": "#!/bin/sh\necho 1.0.0\n",
          "bin/acme-latest": '#!/bin/sh\necho asked >>"{root}/asks"\necho 2.0.0\n'}
-CHECKING = f"checking agentkit at {TIP[:12]} with tests/live.sh before it goes live"
+CHECKING = f"checking agentkit at {TIP[:12]} with tests/live.sh"
 UPGRADING = "acme 1.0.0 is behind 2.0.0: upgrading it in the background"
 
 
@@ -83,7 +83,7 @@ class WaitsForLastingLogins(unittest.TestCase):
             stack.enter_context(patch.object(module, name, return_value=value))
         # of the commits named here, only OLD is in HEAD
         stack.enter_context(patch.object(update, "_git", side_effect=lambda *args, **_kw: (
-            (int(OLD not in args), "") if args[0] == "merge-base"
+            (int(OLD not in args and args[-2] != args[-1]), "") if args[0] == "merge-base"
             else (0, HEAD if args[-1] == "HEAD" else TIP))))
         stack.enter_context(patch.object(update.gitcall, "no_auto_gc"))
         self.now = T

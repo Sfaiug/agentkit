@@ -1,12 +1,5 @@
-"""The host moves to a new agentkit commit only once its tests/live.sh passed on exactly it.
-
-The tick starts each check detached, in a directory of its own under the state directory, in a
-throwaway worktree of the commit with the acceptance gate's environment and a marker naming the
-check; one runs while anything carries that marker, one at a time, and one past its cap is ended
-by its own runner and by that marker, and counted red.  A red check keeps the host where it is, is handed back once with its failures
-and closing lines, however far main moved since, and is tried again on watch.RETRY_BACKOFF from its end, or
-from its cap; a newer origin/main is tried as soon as nothing runs.  Every caller of update_agentkit moves
-only to a commit that passed, exactly it, and a commit without tests/live.sh moves as before.
+"""The tick checks the live commit in a detached worktree. A check outlives a move,
+up to its cap. With no published fallback, repeated reds still go to the seat to fix.
 `ak update`'s harness upgrade is gated by tests/live.sh and reverts on its failure.
 
 Offline throughout: origin is a throwaway bare repository, ~/agentkit is its clone under a
@@ -64,7 +57,7 @@ def git(where, *args):
                           text=True, timeout=60).stdout.strip()
 
 
-class GoLiveWaitsForLiveChecks(unittest.TestCase):
+class LiveInstall:
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="ak-go-live-checks-")
         self.addCleanup(tmp.cleanup)
@@ -95,7 +88,7 @@ class GoLiveWaitsForLiveChecks(unittest.TestCase):
         self.first = self.merge("first")
         subprocess.run(["git", "clone", "-q", str(self.origin), str(self.clone)],
                        check=True, capture_output=True, timeout=60)
-        # a host that may not push: the tick's push of `live` goes nowhere
+        # Simulate a refused push unless the test enables it.
         git(self.clone, "remote", "set-url", "--push", "origin", str(self.root / "gone.git"))
         (self.seed / "tests").mkdir()
         (self.seed / "tests" / "live.sh").write_text(LIVE)
@@ -132,7 +125,7 @@ class GoLiveWaitsForLiveChecks(unittest.TestCase):
         typed but not entered while it is False; there is none while it is None."""
         self.handed.append((key, line, typed))
         if self.seat:
-            return True
+            return "acme"
         if self.seat is False:
             receipt({"line": line, "seat": 1})
         return False
@@ -176,11 +169,13 @@ class GoLiveWaitsForLiveChecks(unittest.TestCase):
     def cap(self, check):
         return int(check.name.rsplit("-", 1)[1]) + update.LIVE_CAP
 
-    def test_a_commit_goes_live_only_once_its_check_passed_on_exactly_it(self):
+
+class LiveChecks(LiveInstall, unittest.TestCase):
+    def test_the_check_runs_on_the_new_install(self):
         new = self.merge("second")
-        self.assertEqual(self.tick(), [f"checking agentkit at {new[:12]} with tests/live.sh "
-                                       "before it goes live"])
-        self.assertEqual((self.head(), self.count("installs")), (self.first, 0))
+        self.assertEqual(self.tick(), [f"agentkit is live at {new[:12]}",
+                                       f"checking agentkit at {new[:12]} with tests/live.sh"])
+        self.assertEqual((self.head(), self.count("installs")), (new, 1))
         check = self.finish(new)
         self.assertEqual((check / "exit").read_text(), "0\n")
         self.assertIn("live: check 3 green", (check / "output").read_text())
@@ -189,31 +184,7 @@ class GoLiveWaitsForLiveChecks(unittest.TestCase):
         self.assertEqual(Path(where), check / "tree")
         self.assertFalse(Path(where).exists())                    # the throwaway tree is gone
         self.assertNotIn(where, git(self.clone, "worktree", "list"))
-        third = self.merge("third")                               # origin moved past the pass
-        self.assertEqual(self.tick(), [
-            f"checking agentkit at {third[:12]} with tests/live.sh before it goes live",
-            f"agentkit is live at {new[:12]}"])                   # what passed, not what is new
-        self.assertEqual((self.head(), self.count("installs")), (new, 1))
-        self.finish(third)
-        self.assertEqual(self.tick(), [f"agentkit is live at {third[:12]}"])
-        self.assertEqual((self.head(), self.count("installs")), (third, 2))
-        self.assertEqual(self.tick(), [])                         # live: nothing more to run
-        self.assertEqual(self.checks(), [])                       # what the checkout has goes
-
-    def test_every_caller_moves_only_to_what_passed(self):
-        new = self.merge("second")
-        out = io.StringIO()
-        with redirect_stdout(out):
-            self.assertEqual(update.update_agentkit(), 0)        # `ak update`, `ak`'s start
-        self.assertIn("update: agentkit: origin/main moves here once its tests/live.sh passed",
-                      out.getvalue())
-        self.assertEqual((self.head(), self.count("installs")), (self.first, 0))
-        self.tick()
-        self.finish(new)
-        self.merge("third")
-        with redirect_stdout(io.StringIO()):
-            self.assertEqual(update.update_agentkit(), 0)
-        self.assertEqual((self.head(), self.count("installs")), (new, 1))
+        self.assertEqual(self.tick(), [])     # a refused push does not cost another check
 
     def test_a_broken_put_back_ref_still_blocks_a_passed_commit(self):
         new = self.merge("second")
@@ -224,7 +195,7 @@ class GoLiveWaitsForLiveChecks(unittest.TestCase):
         git(self.clone, "update-ref", ref, new)
         self.assertEqual(update.live_target(), "")
         for value in ("truncated", self.first, "ref: refs/heads/missing"):
-            (self.clone / ".git" / ref).write_text(value + "\n")
+            (versions.repository() / ref).write_text(value + "\n")
             self.assertEqual(update.live_target(), "")
             self.assertIsNone(update.owed_live(time.time()))
             with patch.object(versions, "switch") as switch, redirect_stdout(io.StringIO()):
@@ -266,25 +237,12 @@ class GoLiveWaitsForLiveChecks(unittest.TestCase):
             self.assertEqual(self.tick(), [f"agentkit is live at {plain[:12]}"])
         self.assertEqual((self.head(), self.count("lives"), self.checks()), (plain, 0, []))
 
-    def test_a_dirty_checkout_waits_for_the_check_too(self):
+    def test_a_dirty_checkout_does_not_check_uninstalled_code(self):
         (self.clone / "scratch").write_text("somebody's work\n")  # it may be clean by the move
-        new = self.merge("second")
+        self.merge("second")
         self.tick()
-        self.assertEqual([commit for commit, _ in self.checks()], [new])
+        self.assertEqual(self.checks(), [])
         self.assertEqual(self.head(), self.first)
-
-    def test_one_check_runs_at_a_time_and_a_newer_tip_follows_at_once(self):
-        new = self.merge("second", live=HOLD)
-        self.tick()
-        self.held()
-        third = self.merge("third", live=LIVE)
-        self.assertEqual(self.tick(), [])                         # running: waited for
-        self.assertEqual([commit for commit, _ in self.checks()], [new])
-        (self.root / "release").touch()
-        self.finish(new)
-        self.assertEqual(self.tick(), [
-            f"checking agentkit at {third[:12]} with tests/live.sh before it goes live",
-            f"agentkit is live at {new[:12]}"])
 
     def test_a_check_past_its_cap_is_ended_by_its_marker_and_counted_red(self):
         new = self.merge("second", live=HOLD)
@@ -295,23 +253,21 @@ class GoLiveWaitsForLiveChecks(unittest.TestCase):
         said = self.tick(now=self.cap(check))
         self.assertEqual(worker.marked_pids(str(check)), [])      # every process it started
         self.assertEqual(said, [
-            f"WARN agentkit stays as it is: tests/live.sh failed at {new[:12]}:",
+            f"WARN tests/live.sh failed at {new[:12]}:",
             "  [stopped before it finished]"])
         self.assertEqual(self.handed, [])                         # a first red waits for its retry
         self.assertFalse((check / "tree").exists())               # its runner outlived it
         retry = self.cap(check) + watch.RETRY_BACKOFF[0]          # from its cap
         self.assertEqual(self.tick(now=retry - 1), [])
         self.assertEqual(self.tick(now=retry), [f"checking agentkit at {new[:12]} with "
-                                                "tests/live.sh before it goes live"])
-        self.assertEqual(self.head(), self.first)
-        # a commit without the script moves as before, and the checks it has go, trees and all
+                                                "tests/live.sh"])
+        self.assertEqual(self.head(), new)
         (self.root / "release").touch()
         self.finish(new)
         (self.seed / "tests" / "live.sh").unlink()
         plain = self.merge("third")
         self.assertEqual(self.tick(), [f"agentkit is live at {plain[:12]}"])
         self.assertEqual(self.tick(), [])
-        self.assertEqual(self.checks(), [])
         self.assertNotIn(str(config.STATE / update.LIVE), git(self.clone, "worktree", "list"))
 
     def test_a_check_that_ends_past_its_cap_is_red_whatever_it_said(self):
@@ -325,10 +281,10 @@ class GoLiveWaitsForLiveChecks(unittest.TestCase):
         said = self.tick(now=cap + 1)                             # red from when it is seen
         self.assertEqual(said[-1], "  [stopped before it finished]")
         self.assertEqual(self.handed, [])                         # a first red waits for its retry
-        self.assertEqual((self.head(), update.live_target()), (self.first, ""))
+        self.assertEqual((self.head(), update.live_target()), (new, new))
         self.assertEqual(self.tick(now=cap + 1 + watch.RETRY_BACKOFF[0] - 1), [])
         self.assertEqual(self.tick(now=cap + 1 + watch.RETRY_BACKOFF[0]), [
-            f"checking agentkit at {new[:12]} with tests/live.sh before it goes live"])
+            f"checking agentkit at {new[:12]} with tests/live.sh"])
         (self.root / "release").touch()
         self.finish(new)
 
@@ -343,7 +299,7 @@ class GoLiveWaitsForLiveChecks(unittest.TestCase):
         self.assertEqual(said[1:2], ["  [stopped before it finished]"])
         self.assertEqual(self.tick(now=seen + watch.RETRY_BACKOFF[0] - 1), [])
         self.assertEqual(self.tick(now=seen + watch.RETRY_BACKOFF[0]), [
-            f"checking agentkit at {new[:12]} with tests/live.sh before it goes live"])
+            f"checking agentkit at {new[:12]} with tests/live.sh"])
 
     def test_the_newest_red_is_handed_back_while_no_seat_took_an_older_one(self):
         (self.root / "red").touch()
@@ -351,7 +307,7 @@ class GoLiveWaitsForLiveChecks(unittest.TestCase):
         self.tick()
         self.finish(new)
         self.seat = None                                          # no seat at all
-        self.assertEqual(self.tick()[0], f"WARN agentkit stays as it is: tests/live.sh "
+        self.assertEqual(self.tick()[0], f"WARN tests/live.sh "
                                          f"failed at {new[:12]}:")
         third = self.merge("third")
         self.tick(now=time.time() + 60)                           # a tick later, as ticks are
@@ -359,7 +315,7 @@ class GoLiveWaitsForLiveChecks(unittest.TestCase):
         self.seat = True
         said = self.tick()
         self.assertEqual((said[0], said[-1]), (
-            f"WARN agentkit stays as it is: tests/live.sh failed at {third[:12]}:",
+            f"WARN tests/live.sh failed at {third[:12]}:",
             f"handed agentkit's failed tests/live.sh at {third[:12]} back to fix"))
         self.assertIn(third[:12], self.handed[-1][1])
         self.assertEqual(self.tick(), [])                         # once
@@ -373,50 +329,29 @@ class GoLiveWaitsForLiveChecks(unittest.TestCase):
             time.sleep(0.05)
         self.assertTrue(worker.marked_pids(str(check)))           # its script left a child
         third = self.merge("third", live=LIVE)
-        self.assertEqual(self.tick(), [])                         # running still: not green yet
+        self.assertEqual(self.tick(), [f"agentkit is live at {third[:12]}"])
         said = self.tick(now=self.cap(check))
         self.assertEqual(worker.marked_pids(str(check)), [])
         self.assertEqual(said, [                                  # the cap made it red
-            f"WARN agentkit stays as it is: tests/live.sh failed at {new[:12]}:",
+            f"WARN tests/live.sh failed at {new[:12]}:",
             "  [stopped before it finished]",
-            f"checking agentkit at {third[:12]} with tests/live.sh before it goes live"])
-
-    def test_a_check_the_tick_caps_as_a_caller_reads_it_is_never_moved_to(self):
-        new = self.merge("second", live=AWAY)
-        self.tick()
-        check = self.checks()[0][1]
-        deadline = time.monotonic() + 60
-        while not (check / "exit").exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        real, capped = worker.marked_pids, []
-
-        def scan(run_id, **kw):                   # the tick caps it as the caller looks at it
-            if not capped:
-                capped.append(None)
-                capped[0] = self.tick(now=self.cap(check))
-            return real(run_id, **kw)
-
-        with patch.object(worker, "marked_pids", side_effect=scan), \
-                redirect_stdout(io.StringIO()):
-            self.assertEqual(update.update_agentkit(), 0)
-        self.assertEqual(capped[0][-1], "  [stopped before it finished]")   # red, logged
-        self.assertEqual((self.head(), self.count("installs")), (self.first, 0))
+            f"checking agentkit at {third[:12]} with tests/live.sh"])
 
     def test_a_check_its_kill_could_not_end_runs_on_and_keeps_its_directory(self):
         self.merge("second", live=HOLD)
         self.tick()
         check = self.held()
-        self.merge("third", live=LIVE)
+        third = self.merge("third", live=LIVE)
         with patch.object(worker, "kill_marked", return_value=False):
-            self.assertEqual(self.tick(now=self.cap(check)), [])  # running: nothing starts
+            self.assertEqual(self.tick(now=self.cap(check)), [f"agentkit is live at {third[:12]}"])
         (self.seed / "tests" / "live.sh").unlink()
         plain = self.merge("fourth")
         self.assertEqual(self.tick(), [f"agentkit is live at {plain[:12]}"])
         with patch.object(worker, "kill_marked", return_value=False):
             self.assertEqual(self.tick(), [])
-        self.assertTrue(check.is_dir())                           # the next tick ends it
-        self.assertEqual(self.tick(), [])
-        self.assertEqual((self.checks(), worker.marked_pids(str(check))), ([], []))
+        self.assertTrue(check.is_dir())
+        self.tick(now=self.cap(check) + 1)
+        self.assertEqual(worker.marked_pids(str(check)), [])
 
     def test_with_no_proc_to_read_a_check_runs_until_its_cap_and_grace(self):
         new = self.merge("second", live=HOLD)
@@ -426,7 +361,7 @@ class GoLiveWaitsForLiveChecks(unittest.TestCase):
         with patch.object(update.host, "PROC", self.root / "no-proc"):
             self.assertEqual(self.tick(now=ended - 1), [])
             said = self.tick(now=ended)
-        self.assertEqual(said[0], f"WARN agentkit stays as it is: tests/live.sh failed at "
+        self.assertEqual(said[0], f"WARN tests/live.sh failed at "
                                   f"{new[:12]}:")
 
     def test_with_no_proc_a_check_past_its_cap_is_ended_by_its_own_runner(self):
@@ -456,14 +391,14 @@ try:
                     patch.object(worker, "marked_pids", return_value=[]):
                 return self.tick(**kw)
 
-        self.assertEqual(tick(now=self.cap(check)), [])           # its runner still ending it
+        self.assertEqual(tick(now=self.cap(check)), [f"agentkit is live at {third[:12]}"])
         self.assertEqual([commit for commit, _ in self.checks()], [new])
         (self.root / "expire").touch()
         self.assertEqual((self.finish(new) / "exit").read_text(), "124\n")
         self.assertEqual(tick(now=self.cap(check) + worker.MARK_KILL_GRACE), [
-            f"WARN agentkit stays as it is: tests/live.sh failed at {new[:12]}:",
+            f"WARN tests/live.sh failed at {new[:12]}:",
             "  [stopped before it finished]",
-            f"checking agentkit at {third[:12]} with tests/live.sh before it goes live"])
+            f"checking agentkit at {third[:12]} with tests/live.sh"])
 
     def test_children_its_script_left_forking_end_before_its_exit_code(self):
         self.merge("second", live=CHAIN)
@@ -483,12 +418,12 @@ try:
                 running.append(stat.parent.name)
         self.assertEqual(running, [])
 
-    def test_an_install_owed_is_retried_while_the_check_waits(self):
+    def test_an_install_owed_is_retried_before_the_check(self):
         new = self.merge("second")
         (config.STATE / "agentkit-install-pending").touch()
         self.tick()
         self.assertEqual([commit for commit, _ in self.checks()], [new])
-        self.assertEqual((self.head(), self.count("installs")), (self.first, 1))
+        self.assertEqual((self.head(), self.count("installs")), (new, 1))
 
     def test_a_red_whose_retry_passes_is_never_handed_back(self):
         # one provider blip in the gate's real model calls is not main broken
@@ -498,34 +433,33 @@ try:
         ended = time.time()
         os.utime(self.finish(new) / "exit", (ended, ended))
         self.assertEqual(self.tick(now=ended + 1), [
-            f"WARN agentkit stays as it is: tests/live.sh failed at {new[:12]}:"])
+            f"WARN tests/live.sh failed at {new[:12]}:"])
         (self.root / "red").unlink()
         self.assertEqual(self.tick(now=ended + watch.RETRY_BACKOFF[0]), [
-            f"checking agentkit at {new[:12]} with tests/live.sh before it goes live"])
+            f"checking agentkit at {new[:12]} with tests/live.sh"])
         self.finish(new)
-        self.assertEqual(self.tick(now=ended + watch.RETRY_BACKOFF[0] + 1),
-                         [f"agentkit is live at {new[:12]}"])
+        self.assertEqual(self.tick(now=ended + watch.RETRY_BACKOFF[0] + 1), [])
         self.assertEqual(self.handed, [])
 
-    def test_a_red_check_keeps_the_host_and_is_handed_back_once_its_retry_is_red(self):
+    def test_a_red_check_is_handed_back_once_its_retry_is_red(self):
         (self.root / "red").touch()
         new = self.merge("second")
         self.tick()
         ended = time.time()
         os.utime(self.finish(new) / "exit", (ended, ended))      # when it ended, on this clock
         said = self.tick(now=ended + 1)
-        self.assertEqual(said[0], f"WARN agentkit stays as it is: tests/live.sh failed at "
+        self.assertEqual(said[0], f"WARN tests/live.sh failed at "
                                   f"{new[:12]}:")
         self.assertEqual(self.tick(now=ended + 2), [])            # a first red waits for its retry
         self.assertEqual(self.handed, [])
         self.assertEqual(len(self.checks()), 1)                   # not before its backoff
         self.assertEqual(self.tick(now=ended + watch.RETRY_BACKOFF[0]), [
-            f"checking agentkit at {new[:12]} with tests/live.sh before it goes live"])
+            f"checking agentkit at {new[:12]} with tests/live.sh"])
         ended += watch.RETRY_BACKOFF[0] + 100
         os.utime(self.finish(new) / "exit", (ended, ended))
         self.seat = False                                         # no seat at its prompt yet
         said = self.tick(now=ended + 1)
-        self.assertEqual(said[0], f"WARN agentkit stays as it is: tests/live.sh failed at "
+        self.assertEqual(said[0], f"WARN tests/live.sh failed at "
                                   f"{new[:12]}:")
         self.seat = True
         self.assertEqual(self.tick(now=ended + 2),                # its composer mark comes back
@@ -545,13 +479,13 @@ try:
             os.utime(self.finish(new) / "exit", (ended, ended))
             self.assertEqual(len(self.checks()), tries + 1)
         self.assertEqual(len(self.handed), 2)                     # a retry is not handed again
-        self.assertEqual((self.head(), self.count("installs")), (self.first, 0))
+        self.assertEqual((self.head(), self.count("installs")), (new, 1))
         (self.root / "red").unlink()
         third = self.merge("third")                               # a new commit is tried at once
         self.assertEqual(self.tick(now=ended + 1), [
-            f"checking agentkit at {third[:12]} with tests/live.sh before it goes live"])
+            f"agentkit is live at {third[:12]}", f"checking agentkit at {third[:12]} with tests/live.sh"])
         self.finish(third)
-        self.assertEqual(self.tick(), [f"agentkit is live at {third[:12]}"])
+        self.assertEqual(self.tick(), [])
 
     def upgrade(self, live_passes):
         """`update.upgrade` of one harness with tests/live.sh beside it: the exit code, what it

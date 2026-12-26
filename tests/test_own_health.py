@@ -1,7 +1,7 @@
 """agentkit's own change is live once this host's installation, ~/agentkit, holds it, its
 install.sh has passed and the ak it installed works (tests/test_key_health_needs_a_working_ak.py).
 
-The tick moves ~/agentkit only to a commit whose tests/live.sh passed (`update.go_live`) and
+The tick moves ~/agentkit before checking its tests/live.sh (`update.go_live`) and
 keeps `agentkit-install-pending` until install.sh passes (`update.update_agentkit`), so a merged
 change of ak's waits there; this `health:` makes that wait ak's own step, which the stop hook
 and the seat's word read (`watch.awaiting_live`), and one still not installed when the window

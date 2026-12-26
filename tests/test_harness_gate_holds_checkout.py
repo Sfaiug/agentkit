@@ -103,6 +103,8 @@ class HarnessGateHoldsCheckout(unittest.TestCase):
         git(seed, "commit", "-q", "-m", "second")
         git(seed, "push", "-q", "origin", "main")
         self.new = git(seed, "rev-parse", "HEAD")
+        git(origin, "update-ref", "refs/heads/live", self.new)
+        git(self.clone, "fetch", "origin", "live")
         # its tests/live.sh passed already, so only the upgrade holds its move
         check = config.STATE / update.LIVE / f"{self.new}-{int(time.time())}"
         check.mkdir(parents=True)
