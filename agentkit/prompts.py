@@ -437,11 +437,12 @@ def changed_paths(lp, head, *only, env=None):
 def changed_test_paths(lp, head="HEAD", named=True, changed=None, cited=None):
     """The branch's changed tests among `changed`, by default `changed_paths(lp, head)`:
     test-shaped paths, and with `named` every file a done-when command names, save the one a
-    finding `cited`: the product itself, whose fault laid over the old code merged as an old one."""
+    finding `cited`: the product itself, whose fault laid over the old code merged as an old one.
+    So is a path above it, a file its folder replaced or its submodule: git lays all below it too."""
     # Include removed paths too: renaming a test out of discovery must remain visible.
     return [p for p in (changed_paths(lp, head) if changed is None else changed) if (
         any(part in TEST_DIRS for part in Path(p).parts[:-1]) or test_named(p)
-        or (named and p != cited and any(p in cmd for cmd in getattr(lp, "cmds", []))))]
+        or (named and not (cited and Path(cited).is_relative_to(p)) and any(p in cmd for cmd in getattr(lp, "cmds", []))))]
 
 
 def test_named(path):
@@ -521,6 +522,7 @@ def at_commit(commit, source=None, paths=()):
     # sync_subs moves the submodules that are here; the user's setting would reach for missing ones.
     git = shlex.quote(box._ours("git") or "git") + " -c submodule.recurse=false"
     lines = ["set -eo pipefail", "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR",
+             "unset GIT_ICASE_PATHSPECS",    # a name in another case is another file
              "clean() {", "  local d=$1",
              f'  test -z "$({git} -C "$d" ls-files -u)" || {git} -C "$d" reset --quiet --mixed HEAD',
              *(f'  {git} -C "$d" ls-files -z | {git} -C "$d" update-index -z {flag} --stdin'
@@ -568,8 +570,8 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, ci
                 # git refuses the whole restore for a path that matches nothing in the index nor
                 # the head, as a test an earlier round removed on the commit the last review
                 # judged: there is nothing to lay over.  A name git lists matches; whether any
-                # other does (a folder there, git's pathspec settings) git alone says.
-                index = {"GIT_INDEX_FILE": str(Path(cache) / "index")}
+                # other does (a folder there) git alone says.
+                index = {"GIT_INDEX_FILE": str(Path(cache) / "index"), "GIT_ICASE_PATHSPECS": None}
                 gitcall.git(lp.wt, "read-tree", revision, env=index)
                 listing = ("ls-files", "-z", f"--with-tree={tests_from}", "--")
                 listed = set(gitcall.git_bytes(lp.wt, *listing, *(f":(literal){p}" for p in paths),

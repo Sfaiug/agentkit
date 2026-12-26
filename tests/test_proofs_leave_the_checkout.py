@@ -163,6 +163,25 @@ class ProofsLeaveTheCheckout(unittest.TestCase):
                                           env={"PATH": str(bindir)})["returncode"], 0)
         self.assert_untouched()
 
+    def test_a_path_above_the_cited_file_is_not_laid_over_either(self):
+        lib, tool = self.wt / "lib", self.wt / "tool"
+        tool.write_text("true\n")
+        self.commit("One file")
+        base = run.git(self.wt, "rev-parse", "HEAD")
+        tool.unlink()
+        tool.mkdir()
+        (tool / "cli").write_text("exit 7\n")
+        run.git(lib, "-c", "user.name=f", "-c", "user.email=f@example.invalid", "commit", "-qam", "lib")
+        self.commit("A folder in its place, and the submodule moved")
+        lp = self.loop(["bash -n tool/cli", "test -s lib/a.txt"])
+        lp.state["base_sha"] = base
+        for cited, check in (("tool/cli", "bash tool"), ("lib/a.txt", "grep -qx a lib/a.txt")):
+            for about, passes in ((cited, True), ("keep.txt", False)):
+                with self.subTest(cited=cited, about=about):
+                    proof = prompts.proof_on(lp, check, self.directory / "proof.log", base,
+                                             run.git(self.wt, "rev-parse", "HEAD"), cited=about)
+                    self.assertEqual(proof["returncode"] == 0, passes, proof)
+
     def test_a_commit_or_copy_that_cannot_be_made_answers_nothing(self):
         bindir, env = self.root / "no-overlay", dict(os.environ)
         bindir.mkdir()

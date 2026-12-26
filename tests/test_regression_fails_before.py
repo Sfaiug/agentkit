@@ -491,7 +491,7 @@ class RegressionFailsBefore(unittest.TestCase):
         self.assertTrue(ok, text)
         self.assertEqual(record.read_state(self.directory)["base_proof"], "proven", text)
 
-    def test_a_test_git_matches_in_another_case_is_removed_as_the_branch_removed_it(self):
+    def test_a_file_named_in_another_case_is_another_file(self):
         run.git(self.wt, "mv", "tests/removed.py", "tests/REMOVED.py")
         self.commit("The test renamed")
         judged = run.git(self.wt, "rev-parse", "HEAD")
@@ -499,7 +499,8 @@ class RegressionFailsBefore(unittest.TestCase):
         self.commit("The test removed")
         head = run.git(self.wt, "rev-parse", "HEAD")
         with patch.dict(os.environ, {"GIT_ICASE_PATHSPECS": "1"}):
-            proof = prompts.proof_on(self.loop(), "test ! -e tests/REMOVED.py",
+            # the branch's change removes tests/removed.py, which this commit no longer has
+            proof = prompts.proof_on(self.loop(), "test -e tests/REMOVED.py",
                                      self.directory / "proof.log", judged, head)
         self.assertEqual(proof["returncode"], 0, proof)
         self.assert_restored(head)
