@@ -527,7 +527,7 @@ class Stamped:
 
 def note(text):
     """Write one line into the tick's log from outside a tick, dated as the tick's own are: what
-    ak did by itself behind a menu goes where the tick's same sweep writes it (`menu.tidy_log`)."""
+    ak did by itself as a menu opened (`menu.tidy_log`)."""
     with log_path().open("a", encoding="utf-8") as stream:
         Stamped(stream).write(text + "\n")
 

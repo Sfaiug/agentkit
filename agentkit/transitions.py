@@ -1036,7 +1036,7 @@ def tick_resumes(state):
     """A dead loop the tick continues itself, so its death is nobody's news.
 
     The dead-loop pass resumes a run whose loop process is gone in the tick that notices
-    it, and puts the record straight back: an interruption a menu look reaped in between
+    it, and puts the record straight back: an interruption `ak run status` reaped in between
     is one about to be undone, and spending the run's one recovery card on it would tell
     the seat about a death nobody had to answer.  A death the pass has given up on -- the
     third within an hour, which it parks itself -- and a launch that never got as far as a

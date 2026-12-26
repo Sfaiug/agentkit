@@ -1,6 +1,6 @@
 """the menu opens on the seats, and a worker is nobody's seat.
 
-Two rules, both offline.  `ak orch`'s maintenance no longer hands the endings back to the
+Two rules, both offline.  Nothing on the way into a seat hands the endings back to the
 owner -- the orchestrator seat that launched a run reports it, and did already -- so opening a
 seat marks nothing told; `announce` and `r` still do.  And nothing below the loop carries
 $AGENTKIT_SESSION: the model calls and the done-when commands are seatless, so an `ak run` or
@@ -185,34 +185,16 @@ class Sandbox(unittest.TestCase):
 
 
 class MenuOpensOnTheSeats(Sandbox):
-    def test_v5m_maintenance_reports_no_ending_and_leaves_reported_alone(self):
-        first = self.receipt("run-1-owned", "First ending of a live seat")
-        second = self.receipt("run-2-owned", "Second ending of a live seat",
-                              state="fail", verdict="FAIL")
-        told = self.receipt("run-3-told", "An ending already handed back", reported=True)
-        messages = []
-        with patch.object(orch, "stamp"), \
-                patch.object(orch, "sweep"), patch.object(gc, "schedule_gc"):
-            orch.maintenance(messages.append)
-        # nothing at all: no receipt line, and no warning while producing none
-        self.assertEqual(messages, [])
-        self.assertFalse(record.read_state(first)["reported"])
-        self.assertFalse(record.read_state(second)["reported"])
-        self.assertTrue(record.read_state(told)["reported"])
-
-    def test_v5m_maintenance_still_reaps_a_dead_loop_and_wakes_only_its_own_seat(self):
-        """Reporting went; the reconciliation it carried did not."""
+    def test_the_tick_reaps_a_dead_loop_and_wakes_only_its_own_seat(self):
         dead = self.receipt("run-6-dead", "A loop whose process is gone",
                             state="running", verdict=None, finished_at=None, pid=99999999)
         nobody = self.receipt("run-7-nobody", "A dead loop no seat launched", owner=None,
                               state="running", verdict=None, finished_at=None, pid=99999999)
         messages = []
-        with patch.object(orch, "stamp"), \
-                patch.object(orch, "sweep"), patch.object(gc, "schedule_gc"), \
-                patch.object(orch, "find", return_value=None), \
+        with patch.object(orch, "find", return_value=None), \
                 patch.object(notify, "shaped", return_value=0) as shaped, \
                 redirect_stdout(io.StringIO()):
-            orch.maintenance(messages.append)
+            watch.offer_endings(messages.append)
         self.assertEqual(messages, [])
         for directory in (dead, nobody):
             state = record.read_state(directory)
@@ -283,13 +265,6 @@ class NothingBelowTheLoopHasASeat(Sandbox):
         # never reported and never typed into a seat: the loop had nobody to hand it back to
         self.assertFalse(state["reported"])
         self.assertNotIn("recovery_notified", state)
-        # nothing is printed or sent when a seat opens
-        messages = []
-        with patch.object(orch, "stamp"), \
-                patch.object(orch, "sweep"), patch.object(gc, "schedule_gc"), \
-                patch.object(notify, "shaped", side_effect=AssertionError("notified")):
-            orch.maintenance(messages.append)
-        self.assertEqual(messages, [])
         # and it is in no view of the menu, nor in any seat's tally
         self.assertEqual(menu.run_records(), [])
         self.assertFalse(hasattr(menu, "runs_listing"))

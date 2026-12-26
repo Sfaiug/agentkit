@@ -2088,8 +2088,8 @@ def cmd_merge(argv):
               body, cmds, body)
     stopped_on = state.get("merge_note") or "delivery did not finish"
     # This process owns the run while it delivers: a retry that is killed here must leave a
-    # `running` receipt with this pid on it, so the reaper -- the menu, `ak run status` or the
-    # watch tick -- marks it interrupted, rather than a finished PASS with its failure cleared
+    # `running` receipt with this pid on it, so the reaper -- `ak run status` or the watch
+    # tick -- marks it interrupted, rather than a finished PASS with its failure cleared
     # off and nobody to pick it up.  The step is what `ak run status` shows while it works.
     state.update(state="running", merge_failed=False, merge_note=None, on_target=False,
                  reported=False, finished_at=None, **run_record.process_owner())

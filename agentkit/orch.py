@@ -4265,56 +4265,6 @@ def rename(old, new, log=print, *, auto=False):
     return new
 
 
-# --- what `ak orch` does on the way in --------------------------------------
-
-
-def reconcile(log):
-    """Reap every run on the way in, so a loop that died is recoverable work and not `working`.
-
-    Nothing is printed and nothing is marked reported: a run launched from a seat is that
-    orchestrator's to hand back.  But a run whose process is gone still has to be found by
-    something, and the overview's own draw is deliberately read-only, so this is where the
-    menu notices -- `reap` marks it interrupted and raises its recovery notice, which goes to
-    the seat that launched it and to nobody when no seat did.  A record too broken to read
-    costs that run and no other.
-    """
-    from . import handback
-    for run_dir in run_record.run_dirs():
-        try:
-            state = run_record.read_state(run_dir)
-            if state is not None:
-                handback.reap(run_dir, state)
-        except (config.Error, OSError, TypeError, ValueError, AttributeError, KeyError) as exc:
-            log(f"WARN cannot reconcile run {run_dir.name}: {exc}")
-
-
-def maintenance(log=print):
-    """Reap the dead loops and retire the stale seats -- everything before the seat opens.
-
-    Nothing here runs a command against a repository.  Not the fast-forward and re-install this
-    used to make on every menu open, and not the collection either: `gc.schedule_gc` would
-    start a collector that can `git worktree remove` a finished run's checkout, and a key
-    pressed for the menu is no reason to run git anywhere.  The `ak watch` tick schedules it
-    instead -- every three minutes, beside this same stamp and sweep -- and `ak run gc` does
-    it on demand.
-
-    The endings are not among them.  A run launched from a seat is handed back to that seat;
-    printing it to the owner as well opened the menu
-    on a list of runs already reported, and on a smoke suite's throwaway runs besides.  What
-    finished is in `r`, in the project overview and in `ak run status`.
-    """
-    try:
-        config.ensure_dirs()
-        reconcile(log)
-    except (config.Error, OSError, TypeError, ValueError, AttributeError, KeyError) as exc:
-        log(f"WARN could not check the runs: {exc}")
-    try:
-        stamp()
-        sweep(log)
-    except (config.Error, OSError, TypeError, ValueError, AttributeError, KeyError) as exc:
-        log(f"WARN could not check the sessions: {exc}")
-
-
 # --- the commands -----------------------------------------------------------
 
 
@@ -6317,8 +6267,6 @@ def main(argv):
     if alias := config.server_alias():
         raise config.Error(f"this machine is a client of {alias} and opens no seat: "
                            f"its seats are on {alias}")
-    if not dry_run:
-        maintenance()
     cfg = config.load()
     if name:
         session = find(name)
