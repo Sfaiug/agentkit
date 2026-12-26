@@ -183,14 +183,16 @@ class CodexRefusedLogin(CodexAdapterCase):
                 self.assertFalse((self.state / "codex-lasted").exists())
 
     def test_login_signs_in_afresh_over_an_expired_token(self):
+        # A padded expiry is no octal number, and a caller's errexit does not end the check.
         (self.fake / "login").write_text(auth_doc("tok-fresh"))
-        for env in ({}, {"AGENTKIT_FORBID_EMAILS": "other@example.test\tmain"}):
-            with self.subTest(env=env):
-                doc = json.loads(auth_doc("tok-usual")); doc["tokens"]["expires_at"] = 1
+        for args, expiry, env in product((("login",), ("login", "again")), (1, "001780000000"), (
+                {}, {"AGENTKIT_FORBID_EMAILS": "other@example.test\tmain"}, {"SHELLOPTS": "errexit"})):
+            with self.subTest(args=args, expiry=expiry, env=env):
+                doc = json.loads(auth_doc("tok-usual")); doc["tokens"]["expires_at"] = expiry
                 (self.usual / "auth.json").write_text(json.dumps(doc))
                 self.respond(401, '{"error":{"code":"token_expired"}}')
                 self.run_adapter("usage")
-                self.assertEqual(self.run_adapter("login", tty=True, extra_env=env)[0].returncode, 0)
+                self.assertEqual(self.run_adapter(*args, tty=True, extra_env=env)[0].returncode, 0)
                 self.assertEqual(self.run_adapter("auth", "seat")[0].returncode, 0)
 
     def test_curl_failure_and_500_record_nothing(self):

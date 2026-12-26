@@ -216,7 +216,7 @@ auth() {
   case "$exp" in null|*[!0-9]*)
     echo "codex: the expiry in $AUTH cannot be read; run \`codex login\`" >&2; return 1 ;;
   esac
-  [ "${#exp}" -gt 11 ] && exp=$(( exp / 1000 ))    # milliseconds where it records them
+  [ "${#exp}" -gt 11 ] && exp=$(( 10#$exp / 1000 ))    # milliseconds where it records them
   [ "$exp" -gt "$(date +%s)" ] || {
     echo "codex: the token in $AUTH expired; run \`codex login\`" >&2; return 1; }
   echo "codex: the token in $AUTH is still valid$(who)"
@@ -452,7 +452,7 @@ install)
 login)
   program codex || { echo "codex.sh login: codex is not installed" >&2; exit 2; }
   # A login `auth` says no to signs in afresh as `again` does; 2 is no answer.
-  auth >/dev/null 2>&1; [ $? -ne 1 ] || set -- again
+  [ "${1:-}" = again ] || auth >/dev/null 2>&1 || [ $? -ne 1 ] || set -- again
   if [ -n "${AGENTKIT_FORBID_EMAILS:-}" ]; then
     stage_py=$(python3 -I -c 'import os,sys; print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))),"tools","stage_login.py"))' "${BASH_SOURCE[0]}") || exit 1
     if [ "${1:-}" != again ] && [ -s "$AUTH" ]; then
