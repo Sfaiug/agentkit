@@ -30,7 +30,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
     def merge(self, name, upstreamed=False, **files):
         directory = self.member(name, **{f"{name}.txt": f"{name}\n", **files})
         with record.record(directory) as state:
-            state["waiting_on"].update(land="0" * 40, behind=True)
+            state["waiting_on"].update(land="0" * 40, behind=True, tip=self.base)
         lp = self.delivering(directory, [])
 
         def merge():
