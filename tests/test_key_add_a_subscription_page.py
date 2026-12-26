@@ -13,6 +13,7 @@ Claude subscriptions and a ChatGPT one, its harnesses faked (tests/fixtures/fake
 pointer typed as the SGR sequence a terminal sends for it.  This test fails against `/bin/false`.
 """
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -26,6 +27,7 @@ from test_key_subscriptions_page import ADD, PAGE, lines, title
 
 KEYS = "  ↑↓←→ move   ⏎ add   esc back"
 SELECTED = "48;2;8;48;93"     # the highlight at rest: on black's selection, #08305d
+TEXT = "38;2;226;232;239"     # text at rest: on black's foreground, #e2e8ef
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -48,6 +50,10 @@ class AddASubscriptionPage(unittest.TestCase):
         self.term.wait(lambda screen: title(screen) == PAGE and "› Claude I " in screen)
         self.term.keys("Down", "Down", "Down")
         self.term.wait("› + add a subscription")
+        # let the menu's opening usage probe finish so no background adapter call lands mid-test
+        usage = self.home.path / ".agentkit/state/usage.json"
+        self.term.wait(lambda _: usage.exists()
+                       and bool(json.loads(usage.read_text()).get("fetched_at")))
         # read once its highlight is at rest on the selection: it comes on from toward the accent
         # (tests/test_highlight_glows.py), as the page opened from it draws its own at rest
         self.term.wait(lambda _: SELECTED in self.drawn("+ add a subscription"))
@@ -55,7 +61,9 @@ class AddASubscriptionPage(unittest.TestCase):
                        for text in ("Anthropic", "OpenAI", "Claude II", "+ add a subscription")}
         self.term.keys("Enter")
         shown = lines(self.term.wait(lambda screen: title(screen) == ADD
-                                     and "› Claude III" in screen and "another provider" in screen))
+                                     and "› Claude III" in screen and "another provider" in screen
+                                     and KEYS in lines(screen)))
+        self.term.wait(lambda _: TEXT in self.drawn(KEYS))      # past the page's opening fade
         self.page = shown[2:shown.index("", 2)]     # between the rule and the key line
 
     def drawn(self, text):
