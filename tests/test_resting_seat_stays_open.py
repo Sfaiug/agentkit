@@ -36,12 +36,12 @@ class SleptSeat(HandBack):
         config.update_session(name, launched=time.time())
         return "resumed"
 
-    def test_the_menu_s_sweep_keeps_it_a_year_unseen(self):
+    def test_the_tick_s_sweep_keeps_it_a_year_unseen(self):
         config.plan_path(SEAT).write_text("- [ ] the api\n")
         with patch.object(orch.time, "time", return_value=time.time() + 365 * 86400), \
                 patch.object(orch, "session_absent", return_value=True), \
-                patch.object(orch, "reconcile"), patch.object(orch, "sweep_finished"):
-            orch.maintenance(self.logs.append)
+                patch.object(orch, "sweep_finished"):
+            orch.sweep(self.logs.append)
         self.assertIn(SEAT, config.session_records())
         self.assertTrue(config.plan_path(SEAT).exists())
 

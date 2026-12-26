@@ -1,7 +1,7 @@
 """`ak` draws its main screen at once and Esc leaves at once, however slow what is behind it.
 
-`menu.main` in-process on a keyboard it has taken, maintenance and every seat's look each a fake
-taking two seconds: the first frame is out within 100 ms of starting and maintenance's warning
+`menu.main` in-process on a keyboard it has taken, every seat's look a fake taking two seconds:
+the first frame is out within 100 ms of starting, and no read of the runs' records comes with it or
 lands after it, and Esc leaves within 100 ms with a 600 ms read of the seats still going.
 Offline, in a throwaway HOME: the update, the Mac bridge and the boot resume do nothing, the
 probe is never started, and every thread the menu leaves behind is waited for before the fakes
@@ -18,12 +18,11 @@ from unittest.mock import patch
 import unittest
 
 from fixtures.sandbox import Sandbox, menu_input
-from agentkit import config, macbridge, menu, orch, terminal, watch
+from agentkit import config, macbridge, menu, orch, record, terminal, watch
 
-SLOW = 2.0        # what maintenance and each seat's look take
+SLOW = 2.0        # what each seat's look takes
 READ = 0.6        # what a read of the seats takes once the first is drawn
 FRAME = 0.1       # what the first frame and Esc may take
-WARNED = "WARN could not check the runs: a run record could not be read"   # a notice
 Key = terminal.Key
 
 
@@ -49,7 +48,7 @@ class OpensAtOnce(Sandbox):
         self.seats = [{"name": name, "repo": str(repo), "path": str(repo), "created": 0}
                       for name in ("fix-api", "tidy-docs", "web-portal")]
         self.gone = threading.Event()         # the test is over: every fake returns at once
-        self.reads, self.said = [], []
+        self.reads = []
         self.threads = set(threading.enumerate())
 
         def listing(*args, **kwargs):
@@ -63,19 +62,12 @@ class OpensAtOnce(Sandbox):
                 self.gone.wait(SLOW)          # the seat's pane captured and its hooks read
             return {"word": "working", "reason": "", "since": None}
 
-        def maintenance(log=print):
-            self.gone.wait(SLOW)
-            log(WARNED)
-
         for target, name, fake in (
                 (orch, "listing", listing),
                 (menu, "run_records", lambda **_kw: []),
                 (menu, "seat_row_state", row_state),
                 (menu, "seat_progress", lambda name: (1, 3)),
                 (orch, "job_notices", lambda: []),
-                (orch, "maintenance", maintenance),
-                (menu, "show_notices", lambda messages: messages and self.said.append(
-                    (time.monotonic(), messages))),
                 (menu.Live, "probe", lambda self, now=None: False),
                 (menu, "update_first", lambda live=None, **_kw: None),
                 (macbridge, "start_background", lambda: None),
@@ -112,42 +104,13 @@ class OpensAtOnce(Sandbox):
                 redirect_stdout(io.StringIO()):
             return menu.main([])
 
-    def test_the_first_frame_comes_at_once_and_maintenance_s_notice_after_it(self):
+    def test_the_first_frame_comes_at_once_and_no_run_record_is_read(self):
         waits = []
-
-        def answer():
-            waits.append(time.monotonic())
-            return Key("esc") if self.said and self.live.tidied.is_set() else None
-
-        self.assertEqual(self.menu(answer), 0)
+        with patch.object(record, "run_dirs", return_value=[]) as read:
+            self.assertEqual(self.menu(lambda: waits.append(time.monotonic()) or Key("esc")), 0)
+            self.settle()                     # what it left behind has ended, and read none either
         self.assertLess(waits[0] - self.began, FRAME, "the first frame")
-        (said_at, said), = self.said
-        self.assertEqual(said, [WARNED])
-        self.assertGreater(said_at, waits[0])
-        self.assertGreater(len(waits), 10)      # the screen answered all along
-
-    def test_a_maintenance_notice_does_not_mean_its_effects_have_finished(self):
-        finish, effects = threading.Event(), []
-        self.addCleanup(finish.set)
-
-        def maintenance(log=print):
-            log(WARNED)
-            if finish.wait(10):
-                effects.append("finished")
-
-        def answer():
-            if self.said:
-                if not finish.is_set():
-                    self.assertFalse(self.live.tidied.is_set())
-                    finish.set()
-                if self.live.tidied.is_set():
-                    self.assertEqual(effects, ["finished"])
-                    return Key("esc")
-            return None
-
-        with patch.object(orch, "maintenance", side_effect=maintenance):
-            self.assertEqual(self.menu(answer), 0)
-        self.assertEqual([messages for _, messages in self.said], [[WARNED]])
+        read.assert_not_called()              # the tick alone finds the dead runs
 
     def test_esc_leaves_at_once_with_a_read_going(self):
         pressed = []
@@ -167,7 +130,6 @@ class OpensAtOnce(Sandbox):
         self.assertLess(left - pressed[-1], FRAME, "Esc")
         self.assertEqual(len(self.reads), 2)
         self.assertLess(left - self.reads[1], READ, "the read is still going as the menu leaves")
-        self.assertEqual(self.said, [])         # maintenance, too
 
     def test_a_mocked_live_cannot_request_a_restart(self):
         # Login and config tests stub Live without supplying any update messages.

@@ -256,11 +256,11 @@ class Projects(Sandbox):
             self.assertEqual(run.default_base(repo, lambda _: None), "main")
         finally:
             os.chdir(previous)
-        with patch.object(orch, "maintenance"), patch.object(orch, "resume") as resume, \
+        with patch.object(orch, "resume") as resume, \
                 patch.object(orch, "prompt_workers", side_effect=AssertionError("must resume")):
             orch.main(["new"])
             resume.assert_called_once()
-        with patch.object(Path, "cwd", return_value=repo), patch.object(orch, "maintenance"), \
+        with patch.object(Path, "cwd", return_value=repo), \
                 patch.object(orch, "typed_here", return_value=True), \
                 patch.object(terminal, "readline", return_value="0"), \
                 patch.object(usage, "collect", return_value={}), \
@@ -301,7 +301,7 @@ class Projects(Sandbox):
         subprocess.run(["git", "-C", str(repo), "-c", "user.name=Fixture", "-c",
                         "user.email=fixture@localhost", "commit", "-q", "--allow-empty", "-m", "fixture"],
                        check=True)
-        with chdir(child), patch.object(orch, "maintenance"), \
+        with chdir(child), \
                 patch.object(orch, "typed_here", return_value=True), \
                 patch.object(usage, "collect", return_value={}), \
                 patch.object(orch, "fresh_command", return_value=(["fake"], None)), \

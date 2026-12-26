@@ -31,7 +31,6 @@ class SeatNameAsked(Sandbox):
         self.rules = []
         self.stack.enter_context(patch.object(usage, "collect", return_value={}))
         self.stack.enter_context(patch.object(orch, "tmux_out", return_value=(0, "")))
-        self.stack.enter_context(patch.object(orch, "maintenance"))
         self.stack.enter_context(patch.object(orch, "launch"))
         self.stack.enter_context(patch.object(orch, "attach", return_value=0))
         self.stack.enter_context(patch.object(menu, "open_session"))

@@ -68,7 +68,7 @@ class Picker(NewSession):
     def test_direct_orch_keeps_cwd_without_a_project_question(self):
         cwd = self.root / "outside"
         cwd.mkdir()
-        with patch.object(orch, "maintenance"), patch.object(orch, "attach", return_value=0), \
+        with patch.object(orch, "attach", return_value=0), \
                 patch.object(orch, "launch"), patch.object(orch, "fresh_command", return_value=(["fake"], None)), \
                 patch.object(orch, "typed_here", return_value=True), \
                 patch.object(Path, "cwd", return_value=cwd), self.answers(["", "", "all"]), \
@@ -98,7 +98,7 @@ class Picker(NewSession):
         self.assertIsNone(self.new(["\x1b"]))
         self.assertIsNone(self.new(["", "", "\x1b"]))
 
-        with self.answers(["\x1b"]), patch.object(orch, "maintenance"), \
+        with self.answers(["\x1b"]), \
                 redirect_stdout(io.StringIO()):
             self.assertEqual(orch.main(["--dry-run"]), 0)
         self.assertEqual(list(config.STATE.glob("session-*.json")), [])

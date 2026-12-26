@@ -371,7 +371,7 @@ class Live:
     `ak usage` -- `usage.PROBE_EVERY` -- so a second seat's screen costs no adapter request at
     all.  The same pipe is how a seat's
     word moving anywhere asks for a draw, and how a read landing does: see `watch`; and how
-    a warning maintenance gives does (`tidy`).  `cfg` is config.toml as it last loaded, read again
+    a warning does (`say`).  `cfg` is config.toml as it last loaded, read again
     whenever the file changes, whoever wrote it (`configure`).
     """
 
@@ -404,8 +404,7 @@ class Live:
         self._primed_hub = False         # `last` is the server's, its stamp unknown (`watch`)
         self.read_from = None            # the seats and runs it read them from, a pass's too
         self.kept = {}                   # each seat's row as its reads last decided it
-        self.said = []                   # warnings no notice has shown yet (`loop`, `tidy`)
-        self.tidied = threading.Event()  # a notice can land before maintenance's effects do
+        self.said = []                   # warnings no notice has shown yet (`loop`)
         try:                             # its reads' slowest lately, the last menu's (`hand_on`)
             self.slowest = float(os.environ.pop(SLOWEST, 0))
         except ValueError:
@@ -415,9 +414,8 @@ class Live:
     def close(self):
         """Give the pipe back, and wait on no thread: Esc leaves at once.
 
-        Whatever a thread is in the middle of -- a read, a look, maintenance -- is safe to leave
-        there: every state file is written whole, the `ak watch` tick runs the same reconcile and
-        sweep, and the thread is a daemon.  The lock is the whole point: a descriptor closed
+        Whatever a thread is in the middle of -- a read, a look -- is safe to leave there: every
+        state file is written whole, and it is a daemon.  The lock is the point: a descriptor closed
         while a thread is writing could already be somebody else's file, and a byte in the wrong
         file is worse than a draw nobody asked for.
         """
@@ -493,17 +491,6 @@ class Live:
         with self.reading:
             self.meet()
         self.ask()
-
-    def tidy(self, work):
-        """`work(log)` -- `main`'s maintenance -- in a thread of its own, begun behind the first
-        frame: each line it says goes to the tick's log, and a warning is kept for the loop's next
-        notice too and asks for a draw (`tidy_log`); once it is done everything is read again,
-        for what it reaped and retired to leave the rows."""
-        def run():
-            work(tidy_log(self.say))
-            self.ask()
-            self.tidied.set()
-        threading.Thread(target=run, daemon=True).start()
 
     def say(self, message):
         self.said.append(message)
@@ -3996,12 +3983,10 @@ def table(rows):
 
 
 def tidy_log(notice):
-    """The log the menu hands what it does by itself as it opens (`orch.maintenance`,
-    `watch.resume_after_boot`): each line goes to the tick's log (`watch.note`), where the tick's
-    same sweep writes it every three minutes, and a warning -- a line opening with WARN, as every
+    """The log the menu hands what it does by itself as it opens (`watch.resume_after_boot`): each
+    line goes to the tick's log (`watch.note`), and a warning -- a line opening with WARN, as every
     one of ak's does -- to `notice` as well; the rest asked nothing of the owner.  A line the log
-    cannot take is the owner's to read instead, and the work goes on: a sweep stopped there would
-    keep the record it was retiring, a boot resume the turn it was bringing back."""
+    cannot take is the owner's to read instead, and the boot resume goes on with its turns."""
     from . import watch    # here, not at the top: watch imports this module
 
     def log(line):
@@ -9209,7 +9194,7 @@ def mark_seat(live, shown, option):
            for first, last, cell, *_ in cells if cell == option])
 
 
-def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
+def loop(cfg, client=False, dry_run=False, said=()):
     """The menu until Esc, or from a pipe until an empty line or the end of input.
 
     Read a line at a time, `j` and `k` turn the pages of a list
@@ -9230,8 +9215,7 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
     keys have every seat looked at again as well, in a thread of its own (`Live.look`), so no
     seat's capture holds up a read or a draw: the first draw is the records as they stand, and
     a look landing has them read and drawn again.  The first draw's meters are the cache's, and
-    the probe that follows it runs in a thread and asks for one more draw when it lands.  So
-    does `tidy`, `main`'s maintenance (`Live.tidy`): a warning it gives is a notice as it lands;
+    the probe that follows it runs in a thread and asks for one more draw when it lands.  Of notices
     `said`, what `main` had to say before, is the first.
     Nothing here waits on an adapter, and a key typed during a draw is read by the next wait.
     Between draws the working seats' dots breathe, and what changed since the draw before moves
@@ -9384,9 +9368,6 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
             live.probe()                  # after the draw, never before it: the cache is enough
             if not dry_run:               # it starts nothing
                 live.connect_hub()        # so is the warm server's last read, till it is heard
-            if tidy is not None:
-                live.tidy(tidy)           # maintenance too: the first draw is as recorded
-                tidy = None
             if ahead is not None:
                 (key, shown), ahead = ahead, None
             elif wanted and option == "stop" and left is None:     # clicked on its bar, its row lit
@@ -9743,7 +9724,4 @@ def main(argv):
     messages = []     # a dry run's are what it would do, for the owner to read
     watch.resume_after_boot(config.load(), dry_run=flags["--dry-run"], log=messages.append
                             if flags["--dry-run"] else tidy_log(messages.append))
-    # what `ak orch` does on the way into a seat, gc and the runs nobody was told about, run
-    # behind the menu's first frame
-    tidy = None if flags["--dry-run"] else orch.maintenance
-    return loop(config.load(), flags["--client"], flags["--dry-run"], tidy, messages)
+    return loop(config.load(), flags["--client"], flags["--dry-run"], messages)

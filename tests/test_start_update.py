@@ -4,7 +4,7 @@ keeps its draft until Esc. Leaving the menu leaves the detached update to finish
 
 Offline: each HOME and git clone lives in an in-checkout sandbox, with a bare origin ahead,
 the actual Python modules committed there, a fake install.sh and a git wrapper holding each
-step until the test lets it go. Only the test's own children are signalled; seats, maintenance,
+step until the test lets it go. Only the test's own children are signalled; seats,
 boot resume, the bridge and usage probes are fakes. The loop, draws, keys and exec are real.
 """
 
@@ -73,11 +73,8 @@ menu.Live.probe = lambda *args, **_kw: False
 terminal.sense = lambda: None
 
 def parent(name):
-    # Not print: maintenance says this from the menu's daemon thread, and one taking stdout's
-    # lock as the menu exits dies holding it, so Python's last flush aborts the exit.
     os.write(1, f"<{name} {os.getpid()}>\n".encode())
 watch.resume_after_boot = lambda *args, **_kw: parent("boot")
-orch.maintenance = lambda *args, **_kw: parent("maintenance")
 macbridge.start_background = lambda: parent("bridge")
 real_draw, real_update = menu.draw, menu.update_first
 
@@ -298,7 +295,7 @@ while [ -e "$HOME/ssh.hold" ]; do sleep 0.01; done
         text = ANSI.sub("", screen.text())
         self.assertLess(text.index("━" * 90), text.index("<start new>"))
         self.assertEqual((self.git(self.clone, "rev-parse", "HEAD"), self.installs()), (self.new, 1))
-        for name in ("bridge", "boot", "maintenance"):
+        for name in ("bridge", "boot"):
             self.assertEqual(set(re.findall(fr"<{name} (\d+)>", text)), {str(screen.proc.pid)})
         pid, group = re.search(r"<updater (\d+) (\d+)>", text).groups()
         self.assertEqual(pid, group)

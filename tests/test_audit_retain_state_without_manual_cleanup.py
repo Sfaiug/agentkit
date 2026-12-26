@@ -993,18 +993,6 @@ sys.exit(int(os.environ["FIXTURE_UPDATE_RC"]))
                 redirect_stdout(io.StringIO()):
             self.assertEqual(watch.main([]), 0)
         self.assertEqual(order, ["health", "retry", "schedule", "github"])
-        good, _ = self.receipt("99-good", state="fail", reported=False, launched_session="open")
-        bad, _ = self.receipt("98-bad", state="fail", reported=False, launched_session="bad/name")
-        with patch.object(gc, "schedule_gc"), \
-                patch.object(orch, "sessions", return_value=[{"name": "open"}]), \
-                patch.object(orch, "stamp"), patch.object(orch, "sweep", side_effect=ValueError("bad state")):
-            messages = []
-            orch.maintenance(messages.append)
-        # v5m: maintenance reports no endings, so neither receipt is marked told; the
-        # malformed one still cannot stop it, and the broken sweep is still warned about
-        self.assertFalse(run_record.read_state(good)["reported"])
-        self.assertFalse(run_record.read_state(bad)["reported"])
-        self.assertTrue(any("WARN" in line for line in messages))
 
     def test_seat_kill_rechecks_tmux_conditions_and_changed_panes(self):
         calls = []

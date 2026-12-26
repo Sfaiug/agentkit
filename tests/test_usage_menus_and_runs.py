@@ -235,11 +235,7 @@ class UsageLeft(Sandbox):
         warning = "WARN could not check the runs: the run directory is unreadable"
         reaped = "agentkit: reaped a loop whose process was gone"   # done by itself: the log's
         updates = [[reaped, warning], []]
-        real_maintenance, real_show_notices = orch.maintenance, menu.show_notices
-        def maintenance(log):
-            for message in updates.pop(0):
-                log(message)
-            real_maintenance(log)
+        real_show_notices = menu.show_notices
 
         def show_notices(messages):
             # A warning drawn after its notice must still be in the screen output.
@@ -249,13 +245,13 @@ class UsageLeft(Sandbox):
         def wait_key(prompt, timeout=None, wake=None):
             nonlocal waited
             if not waited:
-                self.assertTrue(live.tidied.wait(10))
                 waited = True
-                return None     # draw the notice even if maintenance finished before this wait
+                for message in updates.pop(0):     # behind the first frame
+                    menu.tidy_log(live.say)(message)
+                return None     # drawn again, the notice with it
             return menu.read(prompt, "")
         with patch.object(macbridge, "start_background"), \
                 patch.object(config, "server_alias", return_value=None), \
-                patch.object(orch, "maintenance", side_effect=maintenance), \
                 patch.object(orch, "sessions", return_value=[{"name": "atoll-fix", "created": 9100}]), \
                 patch.object(orch, "job_notices", return_value=[]), \
                 patch.object(menu, "show_notices", side_effect=show_notices), \

@@ -4,17 +4,14 @@ Entirely offline, and nothing here touches the account's own ~/.agentkit: every 
 reads a config patches config.HOME at a throwaway directory first.  What is pinned is the
 one file and the one fallback -- the home file when it is there, the checkout's shipped
 config.default.toml when it is not, and the same home file max_runs() has always read, so an
-install from before the models moved into it is not a broken config.  The last three cases
-are about the way into a seat: install.sh copies once and overwrites nothing, `orch.maintenance`
--- the whole of that way -- still reaps a dead loop but starts no process at all, and the menu's
+install from before the models moved into it is not a broken config.  The last two cases
+are about the way into a seat: install.sh copies once and overwrites nothing, and the menu's
 own loop reads no version, so pressing a key for the menu can move no code anywhere.
 """
 
-from contextlib import ExitStack
 import inspect
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import tomllib
@@ -23,12 +20,9 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, menu, orch, run, watch
-from agentkit import record as run_record
+from agentkit import config, menu, orch, watch
 
 SANDBOXED = ("RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE")
-COLLECTOR = [sys.executable, "-m", "agentkit.retention", "collect"]
-DEAD = 99999999   # a pid no loop of ours holds, so the run reads as one whose process is gone
 
 DEFAULT = REPO / "config.default.toml"
 
@@ -118,30 +112,6 @@ class ConfigHome(unittest.TestCase):
         self.assertIn(str(self.path), str(raised.exception))
         self.assertIn("[providers]", str(raised.exception))
 
-    def head(self):
-        """This checkout's commit, read outside every patch: the before and the after."""
-        return subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True,
-                              encoding="utf-8").stdout
-
-    def sandbox(self):
-        """Every agentkit path under the throwaway home, so no real run is ever reaped."""
-        stack = ExitStack()
-        for name in SANDBOXED:
-            stack.enter_context(patch.object(config, name, self.home / name.lower()))
-        # Fake the tmux boundary so both seat listing and auxiliary-session probes stay offline.
-        stack.enter_context(patch.object(orch, "tmux_out", return_value=(0, "")))
-        return stack
-
-    def dead_loop(self):
-        """A run whose loop process is gone, for maintenance to find and mark interrupted."""
-        directory = config.RUNS / "20260920-0000-config-home"
-        directory.mkdir(parents=True)
-        run_record.save_state(directory, {"run_id": directory.name, "title": "A loop that died",
-                                   "state": "running", "verdict": None, "merged": False,
-                                   "reported": False, "executor": "opus", "reviewer": "astra",
-                                   "pid": DEAD, "started_at": 0, "finished_at": None})
-        return directory
-
     def test_the_shipped_default_parses_and_names_every_model_it_offers_and_defaults_to(self):
         cfg = tomllib.loads(DEFAULT.read_text())
         # every model in the file is offered both ways, so every one of them has to be whole
@@ -164,33 +134,8 @@ class ConfigHome(unittest.TestCase):
         self.assertEqual(text.count("$AK/config.toml"), 1 + block.count("$AK/config.toml"))
         self.assertEqual(text.count("config.default.toml"), block.count("config.default.toml"))
 
-    def test_maintenance_reaps_a_dead_loop_and_starts_no_process_at_all(self):
-        """`orch.maintenance` is the whole way into a seat: every command it makes is read."""
-        self.assertFalse(hasattr(orch, "refresh"))
-        self.assertFalse(hasattr(orch, "PULL_TIMEOUT"))
-        head = self.head()
-        commands = []
-
-        def record(argv, *args, **kwargs):
-            commands.append([str(part) for part in argv])
-            return subprocess.CompletedProcess(argv, 0, "", "")
-
-        with self.sandbox():
-            directory = self.dead_loop()
-            with patch("subprocess.run", side_effect=record), \
-                    patch("subprocess.Popen", side_effect=record):
-                orch.maintenance(lambda message: None)
-            state = run_record.read_state(directory)
-        # the reconciliation stays: a loop whose process is gone is recoverable work, not `working`
-        self.assertEqual(state["state"], "interrupted", state)
-        self.assertTrue(run.needs_recovery(state), state)
-        # and nothing at all is started -- no git, and no collector that could reach one
-        self.assertEqual(commands, [])
-        self.assertNotIn(COLLECTOR, commands)
-        self.assertEqual(self.head(), head)   # so the checkout cannot have moved
-
     def test_the_menu_loop_reads_no_version_and_schedules_no_collection(self):
-        for source in (inspect.getsource(menu.loop), inspect.getsource(orch.maintenance)):
+        for source in (inspect.getsource(menu.loop), inspect.getsource(orch.main)):
             self.assertNotIn("installed(", source)
             self.assertNotIn("pull", source)
             self.assertNotIn("schedule_gc(", source)
