@@ -129,6 +129,17 @@ who() {
   local email
   email=$(claim '["email"]') && [ -n "$email" ] && printf '; logged in as %s' "$email"
 }
+# Session-identifying claims of the id token: a renewal keeps every claim the previous login
+# already carried, while a fresh sign-in changes at least one of them.
+login_id() {
+  jq -c "$ID_PAYLOAD | objects | {email, sub, sid, auth_time} | with_entries(select(.value != null and .value != \"\"))" \
+    "$AUTH" 2>/dev/null
+}
+same_login() {
+  jq -en --argjson a "${1:-"{}"}" --argjson b "${2:-"{}"}" \
+    'all("email","sub","sid","auth_time"; ($a[.] == null) or ($b[.] == null) or ($a[.] == $b[.]))' \
+    >/dev/null 2>&1
+}
 
 # Which login a turn uses is codex's own choice: `auth_mode`, else the key wherever one is saved.
 BY_KEY='((.auth_mode // (if .OPENAI_API_KEY == null then "chatgpt" else "apikey" end)) == "apikey")'
@@ -361,7 +372,7 @@ usage)
     case $rc in 1) err "cannot create header file in $TMPD" ;;
                 2) err "$AUTH has no tokens.access_token/account_id" ;; esac
     at=$(auth_time || true)
-    acct=$(who || true)
+    id=$(login_id || true)
     body=$(get "$API/usage")
     rc=$?
     rm -f -- "$HF"
@@ -376,7 +387,7 @@ usage)
   # Unless ChatGPT says `token_revoked`, also record how long this login lasted from `auth_time`.
   case "$code" in 401|403)
     if ! refused "$TOK" && program codex; then
-      old=$TOK old_at=$at old_who=$acct rev=
+      old=$TOK old_id=$id rev=
       if revoked "$body"; then
         rev=1
         if mkdir -p -- "${REFUSED%/*}"; then printf '%s' "$old" | digest >"$REFUSED"; fi
@@ -387,7 +398,7 @@ usage)
       ask
       case "$code" in 401|403)
         if { revoked "$body" || { [ -n "$over" ] && [ "$TOK" = "${new:-$old}" ] &&
-            [ "$at" = "$old_at" ] && [ "$acct" = "$old_who" ]; }; } &&
+            same_login "$old_id" "$id"; }; } &&
             mkdir -p -- "${REFUSED%/*}"; then
           printf '%s' "$TOK" | digest >"$REFUSED"
           if [ "$rc" -eq 0 ] && [ -n "$at" ] && [ -z "$rev" ] && ! revoked "$body"; then

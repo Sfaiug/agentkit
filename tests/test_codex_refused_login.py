@@ -169,8 +169,9 @@ class CodexRefusedLogin(CodexAdapterCase):
 
     def test_only_a_renewal_that_was_made_or_refused_ends_a_login(self):
         lapsed, revoked = ({"code": 401, "body": {"error": {"code": c}}} for c in ("token_expired", "token_revoked"))
-        (self.fake / "login").write_text(auth_doc("tok-other", auth_time=1_700_000_000))
+        (self.fake / "login").write_text(auth_doc("tok-other", sid="second", auth_time=1_700_000_000))
         for renew, answers, ended in (("", [lapsed] * 2, True), (auth_doc("tok-new"), [lapsed] * 2, True),
+                                      (auth_doc("tok-new", sid="first", auth_time=1_700_000_000), [lapsed] * 2, True),
                                       ("silent", [lapsed] * 2, True), ("error", [lapsed] * 2, True),
                                       ("stall", [lapsed] * 2, True),
                                       ("down", [lapsed] * 2, False), ("lands", [lapsed] * 2, False),
@@ -180,7 +181,7 @@ class CodexRefusedLogin(CodexAdapterCase):
             with self.subTest(renew=renew[:6], answers=answers):
                 (self.state / "codex-refused").unlink(missing_ok=True)
                 (self.state / "codex-lasted").unlink(missing_ok=True)
-                self.write_login(self.usual, "tok-usual"); (self.fake / "renew").write_text(renew)
+                self.write_login(self.usual, "tok-usual", sid="first"); (self.fake / "renew").write_text(renew)
                 (self.fake / "queue").write_text(json.dumps(answers))
                 proc, curls, codex = self.run_adapter("usage")
                 self.assertEqual((bool(json.loads(proc.stdout)["error"]), len(curls), len(codex)), (True, 2, 1))
