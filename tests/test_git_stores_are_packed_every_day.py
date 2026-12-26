@@ -172,15 +172,17 @@ class GitStoresPackedEveryDay(nbg.NoBackgroundGit):
         with patch.object(gc, "pack_repositories", side_effect=lambda _: calls.append("packed")):
             with patch.object(gc, "disk_pressure", return_value=None):
                 self.collect(2 * DAY)
+            # Disk full from hour 1 to hour 23: collects hourly, never repacks early.
             with patch.object(gc, "disk_pressure", return_value=(90.0, 85.0)):
-                self.collect(2 * DAY + gc.HOUSEKEEPING_INTERVAL)
+                for hour in range(1, 24):
+                    self.collect(2 * DAY + hour * gc.HOUSEKEEPING_INTERVAL)
             self.assertEqual(len(calls), 1)
             stamp = json.loads((config.STATE / "gc.json").read_text())
             self.assertEqual((stamp["started_at"], stamp["packed_at"]),
-                             (2 * DAY + gc.HOUSEKEEPING_INTERVAL, 2 * DAY))
-            with patch.object(gc, "disk_pressure", return_value=(90.0, 85.0)):
-                self.collect(3 * DAY)
+                             (2 * DAY + 23 * gc.HOUSEKEEPING_INTERVAL, 2 * DAY))
+            # Disk freed at hour 24: stores are still packed on the day, not delayed 23 hours.
             with patch.object(gc, "disk_pressure", return_value=None):
+                self.collect(3 * DAY)
                 self.collect(4 * DAY)
             self.assertEqual(len(calls), 3)
 

@@ -1068,6 +1068,10 @@ def gc_plan(now=None):
     return list(gc_candidates(now))
 
 
+def _stale(stamp, now, interval):
+    return not (type(stamp) in (int, float) and now - interval < stamp <= now)
+
+
 def gc_due():
     """A full disk is the tick's to clear, never a starting run's: a pass reads every record
     (5 minutes in the median of 39 starts in a week, 30 at most), and while the disk stays near
@@ -1075,7 +1079,11 @@ def gc_due():
     last = retention.read_json(config.STATE / "gc.json") or {}
     at, now = last.get("started_at"), time.time()
     every = HOUSEKEEPING_INTERVAL if disk_pressure() else GC_INTERVAL
-    return not (type(at) in (int, float) and now - every < at <= now)
+    if _stale(at, now, every):
+        return True
+    # Hourly disk-pressure passes advance started_at without packing; once packed_at is a day
+    # old, collection is due again even after pressure ends.
+    return "packed_at" in last and _stale(last["packed_at"], now, GC_INTERVAL)
 
 
 def known_repos():
@@ -1357,7 +1365,7 @@ def gc(report, automatic=False):
                 last = retention.read_json(stamp) or {}
                 now = time.time()
                 packed = last.get("packed_at")
-                pack_due = not (type(packed) in (int, float) and now - GC_INTERVAL < packed <= now)
+                pack_due = _stale(packed, now, GC_INTERVAL)
                 config._write_json(stamp, {"started_at": now,
                                            "packed_at": now if pack_due else packed})
                 forget_failed_units(report)
