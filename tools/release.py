@@ -135,13 +135,13 @@ def load(repo, sha):
     return config
 
 
-def run(release, argv, seconds=COMMAND_SECONDS):
+def run(release, argv, seconds=COMMAND_SECONDS, env=None):
     """A project command in `release`, in its own process group, all of which ends the moment
     the command does; its exit code, its output and whether `seconds` cut it short."""
     with tempfile.TemporaryFile() as out:
         try:
             child = subprocess.Popen(argv, cwd=release, stdout=out, stderr=subprocess.STDOUT,
-                                     stdin=subprocess.DEVNULL, start_new_session=True)
+                                     stdin=subprocess.DEVNULL, start_new_session=True, env=env)
         except OSError as exc:
             return 1, why(exc), False
         # The leader stays unreaped until its group is killed, so its id names no other group.
@@ -195,10 +195,12 @@ def prepare(root, sha, migrate=True):
         # On every processor at once, where pip compiles a file at a time (26 Dec 2026: 2 s for
         # 10); what that leaves, as on a host out of processes or open files, one at a time.
         # Like pip it passes over a file that is no Python of this version, and runs no code of
-        # the release: a safe path leaves out the working directory, and -S packages' .pth.
+        # the release: imports leave out the working directory and PYTHONPATH, and -S packages'
+        # .pth.  Any other variable still says where compiled files go, as it does for pip.
+        env = {**os.environ, "PYTHONSAFEPATH": "1", "PYTHONPATH": ""}
         for jobs in ("0", "1"):
-            if run(release, ["env", "PYTHONSAFEPATH=1", ".venv/bin/python", "-S", "-m",
-                             "compileall", "-qq", "-j", jobs, str(release / ".venv")])[0] == 0:
+            if run(release, [".venv/bin/python", "-S", "-m", "compileall", "-qq", "-j", jobs,
+                             str(release / ".venv")], env=env)[0] == 0:
                 break
     if config.get("install"):
         must(release, "install", ["bash", "-c", config["install"]])

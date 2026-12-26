@@ -40,11 +40,11 @@ class ReleaseKit(unittest.TestCase):
         self.failing.mkdir()
         # a stand-in interpreter: `python -m venv DIR` makes a virtualenv whose pip logs the
         # requirements file it was given and what follows, and its python where it ran,
-        # whether on a safe path, and what it was asked, to fail
+        # its import path's variables and what it was asked, to fail
         self.python = base / "python"
         self.python.write_text('#!/bin/sh\nmkdir -p "$3/bin"\n'
                                'printf \'#!/bin/sh\\necho "$4 $5" >> %s/installs\\n\' "$PWD/$3" > "$3/bin/pip"\n'
-                               'printf \'#!/bin/sh\\necho "$PWD $PYTHONSAFEPATH $*" >> %s/installs; exit 1\\n\' "$PWD/$3" '
+                               'printf \'#!/bin/sh\\necho "$PWD $PYTHONSAFEPATH-$PYTHONPATH $*" >> %s/installs; exit 1\\n\' "$PWD/$3" '
                                '> "$3/bin/python"\nchmod +x "$3"/bin/*\n')
         self.python.chmod(0o755)
         self.branch = "main"                  # the branch ak lands on, as origin/HEAD names it
@@ -338,6 +338,7 @@ class ReleaseKit(unittest.TestCase):
         code, out = self.tick()
         self.assertIn(f"{broken[:12]} failed and {self.first[:12]} is back live", out)
 
+    @patch.dict(os.environ, PYTHONPATH="tools:")
     def test_each_release_installs_its_own_fresh_virtualenv(self):
         self.tick("--adopt")
         name = "production requirements.txt"
@@ -354,7 +355,7 @@ class ReleaseKit(unittest.TestCase):
             # processor, then one at a time what that left; a file that will not is passed over
             self.assertEqual((venv / "installs").read_text().splitlines(), [
                 f"{name} --no-compile",
-                *(f"{venv.parent} 1 -S -m compileall -qq -j {jobs} {venv}" for jobs in (0, 1))])
+                *(f"{venv.parent} 1- -S -m compileall -qq -j {jobs} {venv}" for jobs in (0, 1))])
         self.assertFalse((self.root / "releases" / two / ".venv" / "stale.py").exists())
 
     def test_a_command_s_leftover_children_end_with_it(self):
