@@ -18,6 +18,7 @@ class CombinedEvidence(unittest.TestCase):
         fixture.OwnerWords.setUp(self)
         self.stack.enter_context(patch.object(done_check.staffing, "collect_usage", return_value={}))
         self.stack.enter_context(patch.object(config, "harness_present", return_value=True))
+        self.enterContext(patch.object(done_check.asks, "listed", return_value=[]))
 
     def test_one_turn_sees_only_shared_build_paths_from_distinct_merges(self):
         self.append(fixture.prompt(20, "Send daily reports and archive them."),

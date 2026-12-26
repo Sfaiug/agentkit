@@ -2117,6 +2117,7 @@ SEAT_FILES = {
     "verified": "txt",
     "check": "txt",      # the done check going on, which holds it locked, or its gaps nobody was given (`done_check.ask`)
     "checked": "txt",    # what its last done check finding no gap read (`done_check.keep`)
+    "asks": "md",        # what its owner asked for, one line each (`asks.listed`)
     "owed": "json",      # whether its finished plan owed that check when last asked, beside what that read (`done_check.owed`)
     "pictures": "jsonl", # each picture of a screen it kept for its done check (`done_check.look`)
     # left by the prompts that named a rulebook to read, before they carried it: goes with its

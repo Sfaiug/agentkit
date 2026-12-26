@@ -130,9 +130,9 @@ class Adapter:
         self.script = directory / f"{harness}.sh"
         self.manifest = directory / f"{harness}.toml"
 
-    def behave(self, *steps):
+    def behave(self, *steps, asks=False):
         """Script the turns from the next `run` call on."""
-        self._put("beh", json.dumps({"from": self.n, "steps": list(steps)}))
+        self._put("beh", json.dumps({"from": self.n, "steps": list(steps), "asks": asks}))
 
     def lasts(self, seconds):
         self._put("lasts", json.dumps(seconds))
@@ -223,7 +223,8 @@ def main(directory, harness, ak, verb="", *args):
     call = {"verb": verb, "argv": list(args), "cwd": os.getcwd(),
             "env": {k: v for k, v in os.environ.items() if k.startswith(("AK_", "AGENTKIT_"))}}
     if verb == "run":
-        code = turn(fake, ak, call, *args)
+        if (code := turn(fake, ak, call, *args)) is None:
+            return 0
     else:
         # the answer set for the most of the arguments this call ends in, login and provider first
         answers = fake._json("answers") or {}
@@ -251,17 +252,25 @@ def main(directory, harness, ak, verb="", *args):
 
 
 def turn(fake, ak, call, model, effort, workspace, prompt, out, session=None):
+    listing = "\n# What did the owner of seat " in "\n" + Path(prompt).read_text()
+    if listing and not fake._json("beh").get("asks"):
+        Path(out).mkdir(parents=True, exist_ok=True)
+        (Path(out) / "final.md").write_text("Listed.\n")
+        files = sorted(Path(workspace, "owner").glob("*.md"), key=lambda p: int(p.stem))
+        Path(workspace, "asks.md").write_text("".join(f"owner/{p.name} | nothing | fixture\n" for p in files))
+        code = subprocess.run([ak, "hand-in", "done"], cwd=workspace, capture_output=True).returncode
+        return None if code == 0 else code
     # turns at once each take a number of their own
     with fake._file("lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         n = fake.n + 1
         fake._put("n", str(n))
     first = Path(prompt).read_text().split("\n", 1)[0]
-    role = ("reviewer" if first.startswith("You are the reviewer") else
+    role = ("asks" if listing else "reviewer" if first.startswith("You are the reviewer") else
             "fixer" if first.startswith("You are the executor, continuing") else "executor")
     script = fake._json("beh")
     step = script["steps"][min(n - script["from"], len(script["steps"])) - 1]
-    todo = WORDS[step][role] if isinstance(step, str) else step
+    todo = WORDS[step]["reviewer" if role == "asks" else role] if isinstance(step, str) else step
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "stderr.log").write_text(f"fake {fake.harness} adapter, call {n}\n"
