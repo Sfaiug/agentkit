@@ -64,11 +64,10 @@ class MachinesPageShowsTwoMarks(unittest.TestCase):
 
     def open_page(self, *, env=None):
         """Open `config · machines` and wait until all rows are drawn."""
-        sep = " - " if env and env.get("LC_ALL") == "C" else " · "
         self.term = Terminal(self.home, size=(120, 40),
                              env={"AK_NOW": LATER, **(env or {"NO_COLOR": "1"})})
         self.term.open("Machines")
-        return self.term.wait(lambda screen: f"config{sep}machines" in screen
+        return self.term.wait(lambda screen: "config · machines" in screen
                               and "+ add a machine" in screen and "esc back" in screen
                               and "acme-idle" in screen)
 
@@ -146,17 +145,19 @@ class MachinesPageShowsTwoMarks(unittest.TestCase):
         self.assertEqual(list_styles["○"], off_style)
         self.leave(4)
 
-        # Without UTF-8, `c` has its title, and ↓ goes from the model it opens on to Machines.
-        self.term = Terminal(self.home, size=(120, 40), env=ASCII)
+        # Without UTF-8, `c` has its title, ↓ goes a row at a time from the model it opens on to
+        # Machines, and the glyphs there match the machine page's `*` and `.`.
+        self.term = Terminal(self.home, size=(120, 40), env={"AK_NOW": LATER, **ASCII})
         self.term.wait("esc leave")
         self.term.keys("c")
-        self.term.wait(lambda s: "agentkit - config " in s and "> Fable 5.1" in s)
-        self.term.keys(*["Down"] * 20)
-        self.term.wait(lambda s: re.search(r"^(> Machines|  Machines.*\n(.*\n)*> )", s, re.M))
-        self.leave(2)
-
-        # Without UTF-8, the glyphs match the machine page's `*` and `.`.
-        ascii_screen = self.open_page(env=ASCII)
+        config = self.term.wait(lambda s: "agentkit - config " in s and "> Fable 5.1" in s
+                                and "  Machines" in s and "esc back" in s)
+        rows = re.findall(r"^[> ] (\S.*?)(?:  |$)", config, re.M)
+        self.term.keys(*["Down"] * (rows.index("Machines") - rows.index("Fable 5.1")))
+        self.term.wait("> Machines")
+        self.term.keys("Enter")
+        ascii_screen = self.term.wait(lambda s: "config - machines" in s and "acme-idle" in s
+                                      and "+ add a machine" in s and "esc back" in s)
         self.assertIn("* runs  * tests  home · 18 cores · 47 GB · 31% busy · 12 of 47 GB used",
                       self.row_of(ascii_screen, "this one"))
         self.assertIn("* runs  . tests  new · 8 cores · 16 GB · 25% busy · 4 of 16 GB used",
