@@ -180,11 +180,12 @@ class Home:
     about a hundred, which a loaded host takes past `tick`'s bound.  `at` is where its commands
     find its root, if not where it is: on a machine of tests/fixtures/twohomes.py, at the path
     every machine's is at.  Its root is made in `at`, so that a machine's commands, finding theirs
-    there, find no other, and `at` goes, with what else it holds, with the last of them."""
+    there, find no other.  `at` is the caller's and stays, unless `at_goes`: then it goes, with
+    what else it holds, with the last of them."""
 
     program = AK    # what `ak`, `tick` and `spawn` run: a machine's is its install's
 
-    def __init__(self, tmux_log=False, at=None, *, outside_tmp=False):
+    def __init__(self, tmux_log=False, at=None, *, at_goes=False, outside_tmp=False):
         # Plan checks get private temp directories. Keep the fixture's PATH and HOME visible.
         if outside_tmp:
             self.root = Path(tempfile.mkdtemp(prefix=".ak-test-home-", dir=REPO))
@@ -195,6 +196,8 @@ class Home:
         self.bin = self.root / "bin"
         # A socket's path must fit in 104 bytes, and TMPDIR may be deep inside a checkout.
         self.tmux_dir = Path(tempfile.mkdtemp(prefix="akt-", dir="/tmp")).resolve()
+        # what `close` and the reaper give `_clear`: words, as the reaper's command line holds it
+        self._clearing = (self.root, self.tmux_dir, self.at, "at_goes" if at_goes else "")
         # The Home's lifeline: only this process holds the pipe on the reaper's stdin, not even
         # a process it forks, so the reaper reads its end once this process dies, however it
         # died, and does `close`'s work.  A shell waits, holding this file open, and Python runs
@@ -206,7 +209,7 @@ class Home:
         try:
             self._reaper = subprocess.Popen(
                 ["/bin/sh", "-c", 'read _ || exec "$@"', "sh", sys.executable, "-I",
-                 f"/dev/fd/{script}", "reap", self.root, self.tmux_dir, self.at],
+                 f"/dev/fd/{script}", "reap", *self._clearing],
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 start_new_session=True, pass_fds=[script])
         finally:
@@ -259,7 +262,7 @@ class Home:
     def close(self):
         for proc in self._spawned:
             _end(proc)
-        _clear(self.root, self.tmux_dir, self.at)
+        _clear(*self._clearing)
         _end(self._reaper)      # last: a close cut short leaves the rest to it
 
     def log(self, name):
@@ -446,9 +449,9 @@ class Manager:
 STUCK = 30
 
 
-def _clear(root, tmux_dir, at):
-    """End the tmux servers the Home at `root` started, and its strays, and remove it, and `at`,
-    the folder of a fixture its commands found it at, once that holds no other Home's root."""
+def _clear(root, tmux_dir, at, at_goes=""):
+    """End the tmux servers the Home at `root` started, and its strays, and remove it, and, if
+    `at_goes`, `at`, the folder its commands found it at, once that holds no other Home's root."""
     servers = Path(tmux_dir, f"tmux-{os.getuid()}")
     for socket in servers.iterdir() if servers.is_dir() else ():
         ask = [REAL_TMUX, "-S", str(socket)]
@@ -469,9 +472,7 @@ def _clear(root, tmux_dir, at):
         _wait_gone(pid)
     shutil.rmtree(root, ignore_errors=True)
     shutil.rmtree(tmux_dir, ignore_errors=True)
-    # the machines' origin with the last of them, but never a folder no fixture made: a model's
-    # Home at its own turn's folder took that along, and its hand-in with it
-    if Path(at).name.startswith("akbin-") and not any(Path(at).glob("akbin-*")):
+    if at_goes and not any(Path(at).glob("akbin-*")):     # the machines' origin with the last
         shutil.rmtree(at, ignore_errors=True)
 
 

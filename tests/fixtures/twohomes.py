@@ -72,7 +72,7 @@ class Machine(Home):
     where given, and its install a clone of `origin`'s."""
 
     def __init__(self, name, at, origin, home="home", now=None):
-        super().__init__(at=at)
+        super().__init__(at=at, at_goes=True)     # `Machines` made it, for its machines alone
         if self.path != self.root / home:   # before anything names it
             (self.root / home).parent.mkdir(parents=True, exist_ok=True)
             self.path = self.path.rename(self.root / home)

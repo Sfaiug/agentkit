@@ -8,7 +8,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -71,11 +70,19 @@ class Runner(unittest.TestCase):
         self.assertTrue(_strays(self.home.root, self.home.tmux_dir))
 
     def test_a_home_put_in_a_folder_leaves_what_else_is_there(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            kept = Path(tmp, "notes.md")
-            kept.write_text("mine")
-            Home(at=tmp).close()
-            self.assertEqual([*Path(tmp).iterdir()], [kept])
+        def killed(home):     # its test: its reaper clears it
+            home._reaper.stdin.close()
+            home._reaper.wait()
+
+        # a folder named as a Home's own is no less the caller's: another Home's root, say
+        self.home.write("notes.md", "mine")
+        for end in (Home.close, killed):
+            with self.subTest(end.__name__):
+                before = self.home.tree()
+                home = Home(at=self.home.root)
+                end(home)
+                self.assertFalse(home.root.exists())
+                self.assertEqual(self.home.tree(), before)
 
     @unittest.skipUnless(Path("/proc/self/environ").exists(), "no /proc to find strays in")
     def test_a_process_the_program_detached_ends_with_the_home(self):

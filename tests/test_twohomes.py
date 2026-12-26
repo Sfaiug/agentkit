@@ -328,6 +328,7 @@ class TwoHomes(unittest.TestCase):
             vm.close()
             with self.assertRaises(ProcessLookupError):
                 os.kill(pid, 0)
+            self.assertFalse(vm.at.exists())    # what they shared goes with the last of them
 
 
 if __name__ == "__main__":
