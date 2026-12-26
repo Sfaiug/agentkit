@@ -26,9 +26,9 @@ def seat_line(rows):
 
 def under_grid(screen):
     """What the meter lit says, as `c` writes it in the line under its grid, `  LABEL  NOTE · NOTE`:
-    that line on `c` and its pages, else the ak screen's two at the top (`seat_models`) as one."""
+    that line, or the ak screen's two at the top (`seat_models`) as one."""
     shown = lines(screen)
-    if shown[0].startswith("agentkit · config"):
+    if not re.match(r"agentkit( · updating)? +\d", shown[0]):      # the ak screen's own header
         return shown[max(number for number, line in enumerate(shown) if METER.search(line)) + 1]
     one, two = map(str.strip, seat_models(shown))
     label, *said = re.split("  +", one, maxsplit=1)
@@ -38,7 +38,7 @@ def under_grid(screen):
 def seat_models(rows):
     """The two model lines at the top of a framed menu, above the blank over the first heading."""
     rows = [line.rstrip() for line in rows]
-    rule = next((n for n, line in enumerate(rows) if line.startswith("──")), len(rows))
+    rule = next((n for n, line in enumerate(rows) if re.match("[━─]", line)), len(rows))
     first = next((n for n, line in enumerate(rows) if n > rule + 3
                   and re.match(r"\S|  no sessions; n", line)), 0)
     return (rows[first - 3], rows[first - 2]) if first and not rows[first - 1] else ("", "")
