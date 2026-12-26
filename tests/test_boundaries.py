@@ -190,12 +190,13 @@ RULES = [
     # records are kept must reach.  From 58 when written to 53 after landing line ranking;
     # 47 once admission counted only runs not ended (`record.unended`); 46 once duplicate launch
     # checks selected active runs (`record.matching`); 44 once deliveries selected possible peers;
-    # 42 once git housekeeping read only who writes which checkout (`record.git_users`).
+    # 42 once git housekeeping read only who writes which checkout (`record.git_users`);
+    # 38 once opening the menu or a seat scanned none.
     {"name": "full run scans",
      "flags": (),
      "pattern": r"\b(record|run_record)\.(runs|runs_now|run_dirs)\(",
      "home": ("agentkit/record.py",),
-     "max": 42},
+     "max": 38},
     # A run's writer owns the temporary files and recovery lock it leaves on disk.
     {"name": "run record write",
      "flags": (),
