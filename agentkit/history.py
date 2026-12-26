@@ -322,11 +322,25 @@ CREATE TABLE IF NOT EXISTS meter_readings (
 """
 METER_READING_MIGRATIONS = (("plan", "TEXT"), ("scope", "TEXT"))
 READINGS_KEPT_FOR = 35 * 86400     # five weeks, of meters and of machines (readings.py) alike
-# A quarter, three times a run's folder and the longest look back (`ledger.WINDOW`): kept for good,
-# these rows made 1.6 of the file's 1.7 GB in eight weeks (25 Dec 2026).  Runs, reviews and tests'
-# reds stay: small, and what tests are chosen by.
+# A quarter, three times a run's folder and the longest look back by date (`ledger.WINDOW`): kept
+# for good, these rows made 1.5 of the file's 1.7 GB in eight weeks (25 Dec 2026).  Each table's
+# moment, and which of its older rows still go: a quiet project's pace and piece length are read
+# off its last landings and rounds, whatever their age.
 ROWS_KEPT_FOR = 90 * 86400
-AGING_ROWS = (("checks", "started_at"), ("findings", "at"), ("phases", "ended_at"), ("seat_usage", "at"))
+RUNS_LOOKED_BACK = 100
+# Findings read whatever their age: a change's follow-ups and answered disputes count as it merges.
+_DATELESS_FINDING = "(f.kind='follow-up' OR f.outcome IS NOT NULL)"
+AGING_ROWS = {
+    # one key and not a pair: SQLite reads all of a list of pairs for each row not in it
+    "checks": ("started_at", "run_id || ' ' || kind NOT IN (SELECT ran FROM (SELECT "
+               "run_id || ' ' || c.kind AS ran, "
+               "ROW_NUMBER() OVER (PARTITION BY repo, c.kind ORDER BY last DESC) AS back "
+               "FROM (SELECT run_id, kind, MAX(rowid) AS last FROM checks NOT INDEXED "
+               "WHERE kind NOTNULL GROUP BY run_id, kind) AS c CROSS JOIN runs USING (run_id)) "
+               f"WHERE back <= {RUNS_LOOKED_BACK})"),
+    "findings": ("at", f"NOT {_DATELESS_FINDING}"),
+    "seat_usage": ("at", "1"),      # last: `seat_tokens` makes it at its first read
+}
 
 
 # One row per model a worker turn's harness reported its tokens by (`Harness.turn_usage`),
@@ -572,23 +586,31 @@ def keep_readings(rows):
     _write(keep)
 
 
-def forget(portion=2000):
-    """Drop the rows of `AGING_ROWS` older than `ROWS_KEPT_FOR`, a portion a write, so no other
-    writer waits for all of them.  Rows go in as time goes on: the old ones are those before the
-    first of the time kept."""
-    now = time.time()
+def kept_since(table, at="at"):
+    """The SQL of the moment before which `forget` drops rows of `table`: `ROWS_KEPT_FOR` before
+    its newest row, one written while the clock ran ahead aside, so a host left unused keeps
+    what it has."""
+    return f"(SELECT MAX({at}) - {ROWS_KEPT_FOR} FROM {table} WHERE {at} <= {time.time()})"
 
-    def drop(connection, table, at):
-        # `seat_tokens` makes its table at its first read
-        return connection.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone() and (
-            connection.execute(
-                f"DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE rowid < (SELECT "
-                f"rowid FROM {table} NOT INDEXED WHERE {at} BETWEEN ? AND ? ORDER BY rowid LIMIT 1) "
-                "LIMIT ?)", (now - ROWS_KEPT_FOR, now, portion)).rowcount)
 
-    for table, at in AGING_ROWS:
-        while _write(lambda connection: drop(connection, table, at)):
-            pass
+def forget(portion=500):
+    """Drop the rows of `AGING_ROWS` from before `kept_since`.  They are found holding no lock,
+    and go a portion a write, so no other writer waits for all of them; each portion's WAL is
+    moved before the next adds to it, so a nearly full disk keeps room for the checks under way:
+    where a reader or the disk holds it up, the rest waits for the next collection."""
+    for table, (at, goes) in AGING_ROWS.items():
+        try:
+            with contextlib.closing(_connect(readonly=True)) as connection:
+                old = connection.execute(f"SELECT rowid FROM {table} AS f WHERE "
+                                         f"{at} < {kept_since(table, at)} AND {goes}").fetchall()
+        except (OSError, sqlite3.Error):
+            return
+        for start in range(0, len(old), portion):
+            if _write(lambda connection: connection.executemany(
+                    f"DELETE FROM {table} WHERE rowid=?", old[start:start + portion])) is None:
+                return
+            if not any(waiter.checkpoint(path()) or time.sleep(1) for _ in range(10)):
+                return
 
 
 def sandbox(repo):
@@ -1058,14 +1080,14 @@ def suite_pace(project, suite, pieces):
     """Median seconds by machine for one of `pieces` and for preparing the tree once.
     Only whole green splits count. A missing sibling could be a piece still running, leaving
     only the fastest in the sample. Three observations let the median discard an outlier.
-    Look back at most 100 runs of this project as REAL_WORK opens each run's record."""
+    Look back at most `RUNS_LOOKED_BACK` runs of this project as REAL_WORK opens each run's record."""
     splits, times, preparations = {}, {}, {}
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
             by_run, by_project, runs = _check_tables(db)
             for attempt, command, place, took, prep in db.execute(
                     f"WITH recent AS (SELECT DISTINCT run_id FROM {by_project} WHERE repository_id=?1 "
-                    "ORDER BY rowid DESC LIMIT 100) "
+                    f"ORDER BY rowid DESC LIMIT {RUNS_LOOKED_BACK}) "
                     "SELECT split_id, command, place, finished_at-started_at, prepare_seconds "
                     f"FROM {by_run} WHERE repository_id=?1 AND split_id IS NOT NULL AND run_id IN "
                     f"(SELECT run_id FROM recent CROSS JOIN {runs} USING (run_id) WHERE {REAL_WORK}) "
@@ -1668,13 +1690,15 @@ def _receipt_evidence(connection, since, until):
 def _seat_tokens(connection, table, tokens):
     """The SQL summing `tokens` of the rows in `table` that name a done's seat, from its `began`
     to its `at`: NULL for an intent begun before the first done naming a seat, as part of its
-    rows may name none, and where the history lacks what it reads."""
+    rows may name none, or before `kept_since`, as part may be gone, and where the
+    history lacks what it reads."""
     if not all(connection.execute("SELECT 1 FROM pragma_table_info(?) WHERE name = 'seat'",
                                   (name,)).fetchone() for name in ("dones", table)):
         return "NULL"
     return (f"(SELECT SUM({tokens}) FROM {table} AS part "
             "WHERE part.seat = dones.seat AND part.at BETWEEN began AND dones.at "
-            "AND began >= (SELECT MIN(at) FROM dones WHERE seat NOTNULL))")
+            "AND began >= (SELECT MIN(at) FROM dones WHERE seat NOTNULL) "
+            f"AND began >= {kept_since(table)})")
 
 
 def delivery_receipts(since, until):
@@ -2408,7 +2432,7 @@ def findings(since, until):
                 connection.create_function("suite_run", 2, functools.cache(suite_run))
                 rows = [_run_fields(row) for row in connection.execute(
                     "SELECT f.*, runs.* FROM findings f JOIN runs USING (run_id) WHERE f.at <= ? "
-                    "AND (f.at >= ? OR f.kind='follow-up' OR f.outcome IS NOT NULL) "
+                    f"AND (f.at >= ? OR {_DATELESS_FINDING}) "
                     f"AND {REAL_WORK}", (until, since))]
                 # The first blocking round to raise each row's path and proof in its run: one
                 # pass over the table for all of them, where asking of each row apart was a pass

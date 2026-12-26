@@ -696,21 +696,39 @@ class HistoryTests(unittest.TestCase):
         self.assertNotIn("% over", rendered)
 
     def test_a_quarter_old_rows_leave_a_portion_a_write_and_nothing_else(self):
-        now = time.time()
-        history.start_run("r1", started_at=now - 400 * 86400)
+        now, ages = time.time(), (400, -30, 100, 80, 100, 1)  # days, one from a clock run ahead
+        history.start_run("quiet", repo="quiet", started_at=now - 400 * 86400)
+        for run in ("r1", "r2"):
+            history.start_run(run, repo="acme", started_at=now - 400 * 86400)
         with closing(sqlite3.connect(history.path())) as db, db:
             db.execute("CREATE TABLE seat_usage (at REAL)")
-            for table, at in history.AGING_ROWS:    # days old, one written while the clock ran ahead
-                db.executemany(f"INSERT INTO {table} ({at}) VALUES (?)",
-                               [(now - age * 86400,) for age in (400, -30, 91, 89, 91, 1)])
-        with patch.object(history, "_write", wraps=history._write) as writes:
+            for run, kind, aged in (("quiet", "landing", (400,)), ("r1", "landing", ages),
+                                    ("r1", "done-when", (400,)), ("r2", "landing", (1,)),
+                                    ("r2", None, (1,))):
+                db.executemany("INSERT INTO checks (run_id, kind, started_at) VALUES (?, ?, ?)",
+                               [(run, kind, now - age * 86400) for age in aged])
+            db.executemany("INSERT INTO findings (kind, outcome, at) VALUES (?, ?, ?)",
+                           [("finding", None, now - age * 86400) for age in ages]
+                           + [("follow-up", None, now - 400 * 86400),
+                              ("dispute", "conceded", now - 400 * 86400)])
+            db.executemany("INSERT INTO seat_usage VALUES (?)", [(now - age * 86400,) for age in ages])
+        aging = {**history.AGING_ROWS, "checks": (history.AGING_ROWS["checks"][0],
+                 history.AGING_ROWS["checks"][1].replace(str(history.RUNS_LOOKED_BACK), "1"))}
+        with (patch.object(history, "AGING_ROWS", aging),
+              patch.object(history, "_write", wraps=history._write) as writes,
+              patch.object(history.waiter, "checkpoint") as checkpoint):
             history.forget(portion=2)
-        self.assertEqual(writes.call_count, 4 * 3)      # each table's two rows, one row, none
+        self.assertEqual(writes.call_count, 3 * 2)      # each table's two rows, then one
+        self.assertEqual(checkpoint.call_count, writes.call_count)
         with closing(sqlite3.connect(history.path())) as db:
-            for table, at in history.AGING_ROWS:
-                self.assertEqual([round((now - when) / 86400) for when, in db.execute(
-                    f"SELECT {at} FROM {table} ORDER BY rowid")], [89, 91, 1], table)
-        self.assertIsNotNone(self.row())
+            def left(table, at):
+                return [round((now - when) / 86400) for when, in db.execute(
+                    f"SELECT {at} FROM {table} ORDER BY rowid")]
+            # each project's last run of each kind keeps its checks, whatever their age
+            self.assertEqual(left("checks", "started_at"), [400, -30, 80, 1, 400, 1, 1])
+            self.assertEqual(left("findings", "at"), [-30, 80, 1, 400, 400])
+            self.assertEqual(left("seat_usage", "at"), [-30, 80, 1])
+        self.assertIsNotNone(self.row("quiet"))
 
     def test_run_status_json_carries_history_fields(self):
         runs = self.home / "runs"

@@ -82,6 +82,7 @@ def read(since, until):
                 if column.split()[0] not in have:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
         db.execute("CREATE INDEX IF NOT EXISTS seat_usage_at ON seat_usage(at)")
+        since_kept, = db.execute("SELECT " + history.kept_since("seat_usage")).fetchone()
         missing, owners, marks = [], {}, {}
         cfg = orch.loaded()
 
@@ -152,7 +153,8 @@ def read(since, until):
                 whole = plugin.seat_token_entries(source)
                 entries = (lines(source, cursor) if whole is None
                            else ((f"{source}:{n}", entry) for n, entry in enumerate(whole)))
-                for place, entry in entries:
+                seen = cursor.get("seen", 0) if whole and since_kept else 0
+                for n, (place, entry) in enumerate(entries):
                     # An entry SQLite cannot hold, a lone surrogate or a number past its
                     # integers or a float, raises before it writes; the entries after it go on.
                     try:
@@ -177,6 +179,10 @@ def read(since, until):
                         at, key, tokens, model, counts = usage
                         if ((at := harness.moment(at)) is not None
                                 and isinstance(tokens, int) and tokens >= 0):
+                            # What collection dropped (`history.forget`) stays gone as its
+                            # source is read whole again.
+                            if n < seen and at < since_kept:
+                                continue
                             counts = counts or [None] * 4
                             # A repeat counting more replaces all its line set but the seat
                             # it was first filed under, so the counts, model, login and
@@ -207,6 +213,8 @@ def read(since, until):
                     # grows from the last line filed.
                     cursor.clear()
                     cursor.update(kept)
+                if whole is not None:
+                    cursor["seen"] = len(whole)
                 db.execute("UPDATE seat_sources SET cursor = ? WHERE path = ?",
                            (json.dumps(cursor), source))
             except OSError:

@@ -158,10 +158,10 @@ def connect(database):
     there, all syncing: each commit the WAL, every 1000 pages a checkpoint, each close the host's
     last, checkpointing and removing the WAL (30 Oct 2026).
 
-    A commit runs at `synchronous=NORMAL` and never checkpoints: the tick alone does
-    (`checkpoint`).  Readers take no lock of ours, and in the default journal mode a read held
-    past sqlite's wait made a write give up; in WAL a reader never blocks the writer.  WAL mode
-    persists in the file, so setting it is a no-op after the first write.
+    A commit runs at `synchronous=NORMAL` and never checkpoints: the tick and the daily
+    collection do (`checkpoint`).  Readers take no lock of ours, and in the default journal mode
+    a read held past sqlite's wait made a write give up; in WAL a reader never blocks the writer.
+    WAL mode persists in the file, so setting it is a no-op after the first write.
 
     Still synced under the lock: what SQLite syncs when a commit begins the WAL anew, about once
     per WAL_MAX written -- the WAL's header, and on a handle that has not synced yet its folder.
@@ -195,15 +195,18 @@ def _keep(database):
 
 
 def checkpoint(database):
-    """The tick's pass: move history.db's WAL into the database once it holds more than WAL_MAX.
-    Passive, it neither waits on a reader or writer nor holds one through its syncs, so it takes
-    no lock of ak's; one it cannot finish waits for the next tick."""
+    """Move history.db's WAL into the database once it holds more than WAL_MAX: the tick's pass,
+    and the collection's between its writes (`history.forget`).  Passive, it neither waits on a
+    reader or writer nor holds one through its syncs, so it takes no lock of ak's; one it cannot
+    finish waits for the next pass.  Whether none is left to move."""
     try:
         if os.path.getsize(f"{database}-wal") > WAL_MAX:
             with contextlib.closing(connect(database)) as connection:
-                connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+                busy, held, moved = connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+                return not busy and held == moved
     except (OSError, sqlite3.Error):
-        pass
+        return False
+    return True
 
 
 def add_wait(connection, run_id, wait, seconds, began, at, kind=None):
