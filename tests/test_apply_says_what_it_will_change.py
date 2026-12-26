@@ -116,7 +116,7 @@ class ApplySaysWhatItWillChange(Sessions):
 
 class TheWords(unittest.TestCase):
     def test_several_marks_and_what_only_a_count_can_say(self):
-        labels = {"neon": "4 Neon", "opus": "Opus 5.5"}
+        labels = {"neon": "4 Neon", "opus": "Opus 5.5", "cafe": "Café"}
         swap = {"opus": ["high"]}, {"neon": ["high", "xhigh"]}
         builds, reviews = ([SessionChanges(marks={role: swap})] for role in ("executor", "reviewer"))
         for utf8, minus, arrow in ((True, "−", "→"), (False, "-", "->")):
@@ -130,6 +130,10 @@ class TheWords(unittest.TestCase):
                         ([SessionChanges(continues={"workers": ["opus"]})], ""),
                         ([*builds, SessionChanges(continues={"workers": ["opus"]})], "")):
                     self.assertEqual(apply_panel.change(proposed, labels), said)
+        # a model gone from the config and an effort, their accents spelled another way
+        with patch.object(terminal, "utf8", return_value=True):
+            self.assertEqual(apply_panel.change([SessionChanges(marks={"orchestrator": (
+                {"Cafe\u0301": ["e\u0301leve\u0301"]}, {"cafe": ["élevé"]})})], labels), "")
 
 
 if __name__ == "__main__":

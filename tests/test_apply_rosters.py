@@ -92,6 +92,7 @@ class ApplyRosters(unittest.TestCase):
             self.assertIn(here, seen)
 
     def test_summary_requires_one_whole_unambiguous_model(self):
+        records = self.records
         for checked, summary in (
                 (self.fable - {"s01"}, "9 of 16 selected"),
                 (self.fable | {"corrupt-seat"}, "11 of 16 selected"),
@@ -99,6 +100,9 @@ class ApplyRosters(unittest.TestCase):
                 ({"real-odd"}, "real-odd · Unreadable only")):
             lines, _, _ = self.panel(checked)
             self.assertEqual(lines[-2].strip(), f"▸ Choose sessions  {summary}")
+        self.records = {name: self.records[name] for name in ("s01", "corrupt-seat")}
+        self.assertIn("  ▸ Choose sessions  s01 · Fable only", self.panel({"s01"})[0])
+        self.records = records
         for label in ("Café", "Unreadable record"):
             self.labels.update(fable=label, astra="Cafe\u0301")
             lines, _, _ = self.panel(self.fable)

@@ -60,7 +60,7 @@ class ApplyRestartText(Sandbox):
             self.assertEqual(menu.apply_defaults(self.cfg, GRID, roles=("orchestrator",)), {})
         self.assertEqual(list(keys), [])
         printed = out.buffer.getvalue()
-        frames = [printed[a:b].decode(encoding) for a, b in zip(ends, ends[1:])]
+        self.frames = frames = [printed[a:b].decode(encoding) for a, b in zip(ends, ends[1:])]
         for line in "".join(frames).splitlines():
             self.assertLessEqual(terminal.cells(line), width, line)
         return [" ".join(frame.split()) for frame in frames]
@@ -120,12 +120,11 @@ class ApplyRestartText(Sandbox):
                     config, "model_label", lambda _harness, model, said="": said or model):
                 self.switch.reset_mock()
                 self.default(*was)
-                first, second, *_ = self.apply(ASCII, 80, (lambda: self.default(*now), "enter"),
-                                               (self.switch.assert_not_called, "enter"),
-                                               (None, "esc"), (None, "esc"))
-                # but for the change named above the notice
-                self.assertEqual(*(re.sub("1 session .*(?= fix-api restarts)", "", frame)
-                                   for frame in (first, second)))
+                self.apply(ASCII, 80, (lambda: self.default(*now), "enter"),
+                           (self.switch.assert_not_called, "enter"), (None, "esc"), (None, "esc"))
+                # but for the change named on the status line
+                self.assertEqual(*(re.sub("(?m)^(  1 session  ).* -> .*$", r"\1", frame)
+                                   for frame in self.frames[:2]))
                 self.assertEqual(self.moved(), ("fable", *now))
 
     def test_a_stale_enter_never_approves_a_model_that_looks_the_same(self):

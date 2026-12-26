@@ -110,9 +110,6 @@ def _groups(cfg, records):
 
 def _only(groups, checked, labels, room):
     models = groups.keys() - {None}
-    if len(models) < 2:
-        return None
-
     model = next((name for name in models if groups[name] == checked), None)
     if model is None:
         return None
@@ -155,7 +152,7 @@ def change(proposed, labels):
     if not moves or any(one.continues or one.drop_back_to for one in proposed):
         return ""
     _, gone, new = moves[0]
-    words = lambda marks: session_rosters._display(session_rosters._format_role(labels, marks))
+    words = lambda marks: normalize("NFC", session_rosters._display(session_rosters._format_role(labels, marks)))
     arrow, minus = ("→", "−") if terminal.utf8() else ("->", "-")
     same = all(one == moves[0] for one in moves)
     if same and gone and words(gone) == words(new):
