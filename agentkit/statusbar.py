@@ -164,7 +164,7 @@ def chip(word):
     reads on it, bold where the word is -- `! needs you`, the one loud thing on the bar."""
     ink, rgb = terminal.colour("on-accent", tmux=True), terminal.colour(word, tmux=True)
     bold = ",bold" * (terminal.STATE_STYLES[word][4] == "1")
-    return f"#[fg=#{ink},bg=#{rgb}{bold}] {orch.tmux_text(terminal.state_text(word))} #[default]"
+    return f"#[fg=#{ink},bg=#{rgb}{bold}] {orch.tmux_text(terminal.state_text(word, beside=True))} #[default]"
 
 
 def lines(name, model, word=None, last="", why=""):

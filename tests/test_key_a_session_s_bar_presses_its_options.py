@@ -64,8 +64,8 @@ class ASessionsBarPressesItsOptions(unittest.TestCase):
         top, keys = self.bar("acme", "● working")
         self.assertTrue(top.endswith("║ pause  models  □ first   stop"), top)
         self.assertEqual(len(top), len(keys))
-        for word, says, marks in (("pause", ("▌▌ paused", "▸ play"), {"seat_paused"}),
-                                  ("first", ("▌▌ paused", "■ first"), {"seat_paused", "seat_first"}),
+        for word, says, marks in (("pause", ("  ║ paused     acme  ", "▸ play"), {"seat_paused"}),
+                                  ("first", ("║ paused", "■ first"), {"seat_paused", "seat_first"}),
                                   ("play", ("● working", "║ pause "), {"seat_first"}),
                                   ("first", ("● working", "□ first"), set())):
             self.click(word)
@@ -84,7 +84,7 @@ class ASessionsBarPressesItsOptions(unittest.TestCase):
             fcntl.flock(held, fcntl.LOCK_EX)
             self.click("pause")
             self.bar("acme", "● working", "▸ play")
-        self.bar("acme", "▌▌ paused", "▸ play")
+        self.bar("acme", "║ paused", "▸ play")
 
     def test_models_and_stop_open_their_screens_and_come_back_to_the_session(self):
         self.term = Terminal(self.home, size=(140, 24))

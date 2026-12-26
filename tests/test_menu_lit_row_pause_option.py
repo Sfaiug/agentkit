@@ -1,9 +1,11 @@
 """`pause` on the lit row pauses its seat, and `play` has it go on at once."""
 
+import re
 import unittest
 from unittest.mock import patch
 
 import test_menu_keys as pty
+from agentkit import menu, statusbar, terminal
 from test_menu_lit_row_options import LitRow, THERE
 from test_pages_turn import RIGHT
 
@@ -58,10 +60,19 @@ class PauseOption(LitRow):
         with patch.object(pty, "CHILD", LOOKS):
             self.open()
         self.menu.send(pty.DOWN + RIGHT)
-        for word, key in ("▌▌ paused", "␣ play"), ("● working", "␣ pause"):
+        for word, key in ("║ paused", "␣ play"), ("● working", "␣ pause"):
             page = len(self.menu.text())
             self.menu.send(b" ")
             self.lit("seat-02", word, key, after=page)
+
+
+class PauseSign(unittest.TestCase):
+    def test_it_takes_one_cell_like_every_sign_and_pausing_moves_no_word(self):
+        for width in range(40, 121):
+            working, paused = ([terminal.plain(line, spaced=True) for line in (
+                *menu.v5o_seat_blocks([dict(number="1", name="acme", word=word, count=word, bar=(3, 8))], width)[0],
+                re.sub(r"#\[.*?\]", "", statusbar.lines("acme", "opus", word)[0]))] for word in ("working", "paused"))
+            self.assertEqual(working, [re.sub("║ paused ?", "● working", line) for line in paused], width)
 
 
 if __name__ == "__main__":

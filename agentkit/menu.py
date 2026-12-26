@@ -2166,8 +2166,7 @@ def v5o_column_widths(infos, term_width):
     # a model's full name whole where the row has room, cut by the loop below where it has not
     orch_w = max([terminal.cells(info.get("orchestrator") or info.get("worker") or "")
                   for info in infos] + [0])
-    count_w = max([terminal.cells(terminal.state_text(info["count"]))
-                   for info in infos] + [1])
+    count_w = max([terminal.cells(terminal.state_text(info["count"], beside=True)) for info in infos] + [1])
     # Keep up to eight cells of each label beside the state; otherwise it goes below the
     # row so the name and orchestrator can use its space.
     state_w = 2 + count_w
