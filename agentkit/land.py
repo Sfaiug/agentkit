@@ -275,6 +275,11 @@ def green_delivery(wait):
     return "land" in wait and "fix" not in wait
 
 
+def joins_anew(wait):
+    """Whether a pass told `wait`'s member to join anew (`_join_anew`)."""
+    return "fix" in wait and "anew" in wait["fix"]
+
+
 def red_stack(wait):
     """Whether the lander found `wait`'s member red on top of runs ahead of it, named in its
     `after`.  Its fixer works on the member's branch rebased onto the target, which holds
@@ -866,7 +871,7 @@ def check_line(turn, log=lambda _: None):
         _clear_left()
         # Checks may return after their first group; no saved red waits for that walk to reach it.
         wake = waking.enter_context(_waking(turn, log))
-        target, prefix, tip_green = None, [], set()    # the pieces the tip passed on this pass
+        prefix, tip_green = [], set()   # the pieces the tip passed on this pass
         # In the line's order, and no member lands ahead of the suite: whatever files a change
         # names, only the whole suite's verdict on its stack lands it, as a path's suffix does not
         # say what a product does with a file (a stylesheet can hide a login control, prose can
@@ -880,6 +885,7 @@ def check_line(turn, log=lambda _: None):
         # Read once, as each stack is built on those ahead of it: a name marked first, or a
         # change that joins, during the pass orders the next one.
         members = copy.deepcopy(line(turn))     # its own: it writes its answers into them
+        target = _join_anew(members)
         for index, (directory, state) in enumerate(members):
             with record.recovery_lock(directory):
                 if record.read_state(directory) != state or record.process_active(state):
@@ -1063,6 +1069,32 @@ def check_line(turn, log=lambda _: None):
         _prove_tip(turn, held, log)
 
 
+def _join_anew(members):
+    """Once their project merges changes ahead of its suite, have `members` waiting for it join
+    anew: each one's run then decides on its own checkout, as for a new change (`deliver._join`,
+    which leaves on one held by checks of its own the suite they were told from, `own`)."""
+    from . import deliver
+    waiting = [(directory, state) for directory, state in members
+               if state.get("state") == "waiting" and unchecked(state["waiting_on"])
+               and not record.process_active(state)]
+    target = _fetch_target(waiting[0][1], merged=True) if waiting else None
+    if target and deliver._suite_follows(target[0], target[2]):
+        suite, heads, told = gitcall.declared_at(target[0], target[2], "tests"), {}, []
+        for directory, state in waiting:
+            # A PR pushed to since its review goes back to be reviewed (`_check_members`).
+            if state["waiting_on"].get("own", False) == suite or _pr_moved(directory, state, heads):
+                continue
+            with record.recovery_lock(directory):
+                if record.read_state(directory) == state and not record.process_active(state):
+                    with record.record(directory) as current:
+                        current["waiting_on"]["fix"] = state["waiting_on"]["fix"] = {
+                            "line": "its project now merges ahead of the suite", "anew": True}
+                    told.append(directory)
+        if told:    # whoever waits behind the first is checked behind it, in a pass after this one
+            del members[[directory for directory, _ in members].index(told[0]):]
+    return target
+
+
 def _fetch_target(state, *, merged=False):
     """`state`'s project, the branch it lands on, and that branch's commit and tree, fetched now."""
     from . import run
@@ -1079,7 +1111,7 @@ def _fetch_target(state, *, merged=False):
         run.fetch(repo, "origin", f"+refs/heads/{branch}:refs/remotes/{upstream}", check=True)
     else:
         run.fetch(repo, "origin", "--prune", check=True)
-    tip = run.git(repo, "rev-parse", f"{upstream}^{{commit}}")
+    tip = run.git(repo, "rev-parse", f"refs/remotes/{upstream}^{{commit}}")   # no tag so named
     return repo, upstream, tip, run.git(repo, "rev-parse", f"{tip}^{{tree}}")
 
 
@@ -1437,7 +1469,7 @@ def once_commands(directory, state, scratch, tip):
     # suite of the tip it repairs (`_probe_tip`, `_flaked`): started as the target's line
     # changed, or rebased onto the change since, its base declares the new line already.
     earlier = [(gitcall.declared_at(scratch, state[commit], "tests"), True)
-               for commit in ("base_sha", "repair_tip") if state.get(commit)]
+               for commit in ("started_sha", "base_sha", "repair_tip") if state.get(commit)]
     cmds = [cmd for cmd in cmds if task.split_once(cmd) not in earlier]
     return task.group_commands(gitcall.with_suite(cmds, scratch, ref=tip))[1]
 
