@@ -75,7 +75,7 @@ class Health(seats.SeatErrorRecord):
             for status, at, tries in (("active", refused, 0), ("paused", refused, 0),
                                       ("blocked", refused + 30, 0),     # by its model, in that turn
                                       ("blocked", refused, 1), ("blocked", refused, 0)):
-                client.call.return_value = {"goal": {"status": status, "updatedAt": at}}
+                client.call.return_value = {"goal": {"status": status, "updatedAt": at, "objective": "Fix it"}}
                 self.assertEqual(self.look(1), tries, (status, at))
         self.assertEqual((self.look(watch.GIVE_UP), self.typed), (0, []))   # its server cannot say
 

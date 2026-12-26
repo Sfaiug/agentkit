@@ -9,7 +9,7 @@ from unittest.mock import patch
 from fixtures.sandbox import REPO
 from fixtures.seats import SEAT, Seats
 from test_codex_main_result import MainResult, frame, unframe
-from test_seat_error_record import failed
+from test_seat_error_record import failed, item, started
 from agentkit import config, handback, job as jobs, looker, notify, orch, record, watch
 from agentkit.harness import codex
 
@@ -56,7 +56,7 @@ class SideChat(MainResult):
         if method == "thread/turns/list":
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
-            return {"goal": None if self.goal is None else {"status": self.goal}}
+            return {"goal": None if self.goal is None else {"status": self.goal, "objective": "Fix the API"}}
         if method == "thread/queue/add":
             self.queued.append(params["threadId"])
             self.turns.append({"id": str(len(self.turns)), "startedAt": 10000, "items": [{
@@ -336,6 +336,28 @@ class SideChat(MainResult):
             self.assertIn(expected_method, wire())
             self.assertEqual(self.queued, ["main"] if self.goal is None else [])
             self.assertIsNotNone(watch.seat_read("acme").get("safety_pause"))
+
+    def test_beside_a_goal_paused_before_the_refused_turn_the_line_is_queued(self):
+        cfg, answer, asked = self.cfg | {"continue_safety_pause": True}, self.answer, []
+
+        def write(*entries):
+            with self.path.open("a") as out:
+                out.writelines(json.dumps(entry) + "\n" for entry in entries)
+
+        def meanwhile(method, **kw):
+            asked.append(method)
+            if method == "thread/goal/get":
+                write(*said)
+            return answer(method, **kw)
+
+        pause = item("user", 'User set goal status: "paused".')      # as Codex writes one down
+        for self.goal, said, queued in (("paused", (pause,), []), ("budgetLimited", (), []),
+                                        ("paused", (started("2"), item("user", "Stop that.")), []),
+                                        ("paused", (), ["main"])):
+            write(pause, *failed("codex", "cyber_policy", None, "Declined."))
+            with patch.object(self, "answer", meanwhile), patch.object(config, "load", return_value=cfg):
+                watch.safety_continued(cfg, self.seats[0], "codex", False, QUIET)
+            self.assertEqual((self.queued, "thread/goal/set" in asked), (queued, False))
 
 
 class Keyboard(Seats):
