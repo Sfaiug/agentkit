@@ -28,7 +28,8 @@ def under_grid(screen):
     """What the meter lit says, as `c` writes it in the line under its grid, `  LABEL  NOTE · NOTE`:
     that line, or the ak screen's two at the top (`seat_models`) as one."""
     shown = lines(screen)
-    if not re.match(r"agentkit( · updating)? +\d", shown[0]):      # the ak screen's own header
+    # the ak screen's header names no page, only what ak is doing (`menu.draw`, `terminal.doing`)
+    if not re.match(r"agentkit( · (updating|starting))? +\d", shown[0]):
         return shown[max(number for number, line in enumerate(shown) if METER.search(line)) + 1]
     one, two = map(str.strip, seat_models(shown))
     label, *said = re.split("  +", one, maxsplit=1)
