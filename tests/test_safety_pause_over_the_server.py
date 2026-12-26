@@ -80,7 +80,7 @@ class Health(seats.SeatErrorRecord):
         self.assertTrue(alert(60))      # that try's turn may be refused too
         self.refuse_again()
         self.assertTrue(alert(watch.GIVE_UP))
-        then(seats.started("turn-3"))
+        then(seats.started("turn-3"), seats.item("assistant", "On it."))
         self.assertEqual([alert(120), alert(60)], [True, False])
         then(*seats.failed("codex", "server_overloaded", None, "Busy."))    # typed past, as any is
         self.assertEqual([alert(0), alert(watch.STALL_WAIT)], [False, False])
@@ -110,14 +110,7 @@ class Health(seats.SeatErrorRecord):
             self.look(watch.STALL_WAIT)
         self.assertTrue(self.alert())
         self.turn(seats.started("turn-2"))
-        read = watch.safety_continued
-
-        def refused_since(*args):
-            found = read(*args)
-            self.refuse_again()
-            return found
-        with patch.object(watch, "safety_continued", refused_since):
-            self.look(watch.STALL_WAIT)
+        self.look(watch.STALL_WAIT)     # begun, and may be refused yet
         self.assertTrue(self.alert())
 
     def test_an_overload_told_over_a_refused_goal_stands_while_the_goal_is_unread(self):

@@ -1175,6 +1175,13 @@ class Harness:
         kind = hook(record, cwd, conversation) if isinstance(kinds, list) and kinds and hook else ""
         return None if kind is None else bool(kind) and kind in kinds
 
+    def answering(self, record, cwd, conversation):
+        """Whether the model has answered in that conversation's last turn, or the turn is over:
+        one only begun may still be refused.  True where the harness does not say; OSError as
+        `error`."""
+        hook = self._hook("answering")
+        return hook(record, cwd, conversation) if hook else True
+
     def goal_refused(self, record, cwd, conversation):
         """When its provider's safety check refused the turn that left that conversation's goal
         stopped, whatever turns ended since, or None (`goal_error`); OSError as `error`."""

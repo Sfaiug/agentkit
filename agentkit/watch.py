@@ -8394,14 +8394,21 @@ def safety_stopped(plugin, name):
 def safety_stall_over(harness, name, entry, now):
     """Whether the stop that stall's alert told of (`notice`) is over, by the seat's record alone.
     A later pause (`safety_continued`) says so; else the seat ends on another error, or on none
-    once ak's last try has had three minutes to be refused as well.  What cannot be read is not."""
+    once its model answers and ak's last try has had three minutes to be refused as well.  What
+    cannot be read is not."""
     pause = seat_read(name).get("safety_pause") or {}
     if (pause.get("refused") or 0) > entry.get("told", entry["since"]):
         return True
-    error = recorded_error(harness, name)   # before the refusal: one landing between them is seen
-    return (error is not None and safety_stopped(orch.harness_plugin(harness), name) is False
+    plugin, record = orch.harness_plugin(harness), config.session_record(name) or {}
+    cwd = record.get("cwd")
+    try:        # the refusal last: one landing between these reads is seen
+        answering = plugin.answering(record, cwd, plugin.conversation(record, cwd))
+    except OSError:
+        return False
+    error = recorded_error(harness, name)
+    return (error is not None and safety_stopped(plugin, name) is False
             and stalled_on(harness, "", name, lambda _: None, recorded=error) != entry["signature"]
-            and bool(error or now - pause.get("tried", 0) >= STALL_WAIT))
+            and bool(error or answering and now - pause.get("tried", 0) >= STALL_WAIT))
 
 
 def refused_goes_on(plugin, name, cfg=None):

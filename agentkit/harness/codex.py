@@ -818,6 +818,16 @@ def error_at(record, cwd, conversation, field="message", ended=None):
     return text, moment(entry.get("timestamp")) if text else None
 
 
+def answering(record, cwd, conversation):
+    """Whether the rollout ends on a turn's end or on more than the words a turn began with."""
+    path = transcript(record, cwd, conversation)
+    entry = path and _last_entry(path, conversation, lambda entry: isinstance(
+        entry.get("payload"), dict) and (entry.get("type") == "response_item" or entry["payload"].get(
+            "type") in ("task_started", "task_complete")))
+    return bool(entry) and entry["payload"].get("type") != "task_started" and entry["payload"].get(
+        "role") not in ("user", "developer", "system")
+
+
 def error_kind(record, cwd, conversation):
     """`error_at`'s error's kind (`codex_error_info`): "" where it typed none, None, no rollout."""
     return error_at(record, cwd, conversation, "codex_error_info")[0]
