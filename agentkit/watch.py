@@ -8426,6 +8426,13 @@ def safety_line(name):
     return SAFETY_LINE + (STILL_ASKED if asked else "")
 
 
+def _config_saved():
+    """What tells one saving of config.toml from another."""
+    with suppress(OSError):
+        return (config.HOME / config.CONFIG_NAME).stat().st_mtime_ns
+    return None
+
+
 def safety_held(cfg, session, harness, state, dry_run, log):
     """Whether that seat, stopped by its provider's safety check, is left to its owner, told on a
     latch of kind `safety`, as `continue_safety_pause` is off.  The owner, 21 Dec 2026, asked
@@ -8434,18 +8441,24 @@ def safety_held(cfg, session, harness, state, dry_run, log):
     if session.get("legacy") or session.get("exited"):
         return False
     name, on = session["name"], False
+    entry = state["stalls"].get(name) or {}
+    told = entry.get("kind") == "safety"
     with suppress(config.Error):    # mistyped is off
         on = config.continue_safety_pause(cfg)
     try:
         found = safety_refusal(orch.harness_plugin(harness), name)
     except OSError:
-        return False        # says nothing of a safety check, nor that one is over
+        return told         # says nothing of a safety check, nor that one is over
     if on and found:
-        silent = max(seat_read(name).get("safety_silent") or math.inf, state["seen_at"].get(name, 0))
+        mark, saved = seat_read(name).get("safety_silent") or {}, _config_saved()
+        if mark and mark["config"] != saved and not told:
+            # perhaps switched off and on between two looks: the hour begins anew
+            mark = {"since": time.time(), "config": saved}
+            if not dry_run:
+                seat_write(name, safety_silent=mark)
+        silent = max(mark.get("since", math.inf), state["seen_at"].get(name, 0))
         if (found[1] or 0) > silent or time.time() - silent < GIVE_UP:
             found = None    # something came of them, or may yet
-    entry = state["stalls"].get(name) or {}
-    told = entry.get("kind") == "safety"
     if not found:
         if told and not dry_run:
             forget(name, acknowledge=False, notice=entry["notice"])
@@ -8485,7 +8498,8 @@ def safety_continued(cfg, session, harness, dry_run, log):
     Its record and its server decide, never its screen.  The seat's `safety_pause` says when ak's
     tries at this pause began and when the last one went.  A refusal later than the wait after
     that try begins a new pause, so a seat refused seconds into every turn stays in one.  Its
-    `safety_silent` says when the first try went that nothing has come of (`safety_held`).
+    `safety_silent` says when the first try went that nothing has come of, and under which saving
+    of config.toml (`safety_held`).
     """
     name, now, on = session["name"], time.time(), False
     try:
@@ -8518,8 +8532,8 @@ def safety_continued(cfg, session, harness, dry_run, log):
     if dry_run:
         log(f"would continue {name} through its own server: a safety check stopped it")
         return True
-    if (found[1] or 0) > (seat_read(name).get("safety_silent") or -1):
-        seat_write(name, safety_silent=now)
+    if (found[1] or 0) > (seat_read(name).get("safety_silent") or {}).get("since", -1):
+        seat_write(name, safety_silent={"since": now, "config": _config_saved()})
     with notify.session_lock(name) as held, look.aside():
         sent = plugin.continue_main(held, found[0], safety_line(held), str(uuid.uuid4()),
                                     # the switch and seat as they stand now: this pass read them earlier
@@ -8584,8 +8598,11 @@ def health(cfg, state, dry_run, log, names=None):
     asked = {}      # each harness's listings, which this pass asks once at most (follow_model)
 
     def clear_stall(who, entry):
-        if entry.get("told") and not dry_run:
-            forget(who, acknowledge=False, notice=entry.get("notice"))
+        # `seat_account` keeps its give-up on a bare 429 in the seat's record, not in `stalls`
+        if not dry_run and (entry.get("told") or (seat_read(who).get("usage_refusal") or {}).get("told")):
+            last = notify.last(who) or {}   # an older latch and that give-up hold no words
+            ours = last["text"] if str(last.get("source")).startswith("stall:") else None
+            forget(who, acknowledge=False, notice=entry.get("notice", ours))
             sync_seen(state, load_state())
         else:
             stalls.pop(who, None)       # no stall while it stands paused: play begins anew
@@ -8731,14 +8748,19 @@ def health(cfg, state, dry_run, log, names=None):
                 log(f"{name}: {entry.get('harness') or harness} can authenticate again; "
                     "cleared needs login")
                 entry = {}
+            refused = continued     # its record ends on the refusal: no word of its account
+            if continued:
+                with suppress(OSError):     # only its goal stands on it, after a later line's turn
+                    refused = safety_refusal(orch.harness_plugin(harness), name)
+            if not refused:
+                # Account recovery, like other capacity recovery, leaves closed seats alone.
+                account = seat_account(cfg, session, harness, provider, pane, dry_run, log)
+                if account == "paused":
+                    clear_stall(name, entry)
+                if account:
+                    continue
             if continued:       # only `safety_held` tells its owner of it, whatever its screen says
                 clear_stall(name, entry)
-                continue
-            # Account recovery, like other capacity recovery, leaves closed seats alone.
-            account = seat_account(cfg, session, harness, provider, pane, dry_run, log)
-            if account == "paused":
-                clear_stall(name, entry)
-            if account:
                 continue
             if blank:
                 continue        # no screen: nothing below this can be decided on one

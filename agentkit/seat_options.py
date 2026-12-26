@@ -106,5 +106,6 @@ def press(row, option, daemon=True):
         threading.Thread(target=front.once, daemon=daemon).start()
     elif not marked:       # what waited for the play goes on now
         from . import watch
+        watch.seat_write(row["name"], safety_silent=None)   # `safety_held`'s hour begins anew
         watch.start_tick()
     return {field: marked}

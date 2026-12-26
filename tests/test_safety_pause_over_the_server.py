@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import test_seat_error_record as seats
-from agentkit import config, harness, orch, watch
+from agentkit import config, harness, orch, seat_options, watch
 from agentkit.harness import codex
 
 
@@ -77,6 +77,71 @@ class Health(seats.SeatErrorRecord):
                 row = watch.session_state(self.name, stalls=self.state["stalls"])
                 self.assertEqual((row["word"] == "needs you", "for an hour" in row["reason"]), (asked, asked))
                 then()
+
+    def test_the_hour_begins_anew_though_no_look_saw_it_paused_or_off(self):
+        self.enterContext(patch.object(watch, "start_tick"))
+        pause = lambda on: seat_options.press({"name": self.name, "paused": not on}, "pause")
+        switch = lambda off: self.switch.write_text(f"continue_safety_pause = {str(not off).lower()}\n")
+        for turn in (pause, switch):
+            self.seat_refused()
+            self.look()
+            self.look(59 * 60)
+            turn(True)
+            turn(False)
+            self.look(120)
+            self.assertNotIn(self.name, self.state["stalls"])
+            self.look(watch.GIVE_UP)
+            self.look(watch.GIVE_UP)
+            self.assertTrue(self.state["stalls"][self.name]["told"])
+
+    def test_an_alert_stands_while_the_record_cannot_be_read(self, shaped=watch.notify.shaped):
+        self.enterContext(patch.object(watch.notify, "shaped", shaped))
+        self.seat_refused()
+        self.look()
+        self.look(watch.GIVE_UP)
+        told = self.state["stalls"][self.name]
+        with patch.object(harness.Harness, "safety_paused", side_effect=[True, OSError("unreadable")]):
+            self.look(60)
+        self.look(60)
+        self.assertEqual(self.state["stalls"][self.name], told)
+
+    def test_an_alert_from_before_the_refusal_goes_and_a_question_stays(self, shaped=watch.notify.shaped):
+        self.enterContext(patch.object(watch.notify, "shaped", shaped))
+        self.enterContext(patch.object(seats.usage, "collect", return_value={"openai": {}}))
+        cfg = self.cfg | {"continue_safety_pause": True}
+        limited = seats.CASES[5][1:4]
+        for limit, asked in ((False, None), (True, None), (True, "Which port?")):
+            self.seat_refused(kind="server_overloaded")
+            if limit:       # its alert is kept in the seat's record
+                stamp = self.refused()[0]["timestamp"]
+                with self.rollout.open("a") as out:
+                    out.writelines(json.dumps({**entry, "timestamp": stamp}) + "\n"
+                                   for entry in seats.failed("codex", *limited))
+            self.look(cfg=cfg)
+            self.look(watch.GIVE_UP, cfg)
+            self.assertTrue(watch.notify.last(self.name)["watcher"])
+            self.state["stalls"].get(self.name, {}).pop("notice", None)     # as an older ak left it
+            watch.save_state(self.state)
+            if asked:
+                watch.notify.record(self.name, "needs", asked)
+            self.now += 60
+            self.refuse_again()
+            self.look(cfg=cfg)
+            self.assertEqual((watch.notify.last(self.name) or {}).get("text"), asked)
+
+    def test_a_spent_account_is_parked_though_a_refusal_left_the_goal_blocked(self):
+        self.enterContext(patch.object(seats.usage, "collect", return_value={"openai": {}}))
+        self.seat_refused()
+        client, self.answer = Mock(), "unsent"
+        client.call.return_value = {"goal": {"status": "blocked", "updatedAt": self.now}}
+        self.now += 60
+        stamp = self.refused()[0]["timestamp"]
+        with self.rollout.open("a") as out:
+            out.writelines(json.dumps({**entry, "timestamp": stamp}) + "\n"
+                           for entry in seats.failed("codex", *seats.CASES[4][1:4]))
+        with patch.object(codex, "_asked", lambda record, read: read(client, "main")):
+            self.assertEqual(self.look(cfg=self.cfg | {"continue_safety_pause": True}), 1)
+        self.assertEqual([provider for provider, _ in self.marked], ["openai"])
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()
