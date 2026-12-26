@@ -588,20 +588,25 @@ def gaps(cfg, name, launch):
 
             ask_lines = asks.listed(name, launch, owner, workspace, pictures_text,
                                     partial(run_turn, Path(tmp, "asks")))
+            quotes = [asks.quote(line, said) for line in ask_lines]
             write({asks.FILE: "".join(line + "\n" for line in ask_lines),
                    **{k: v for k, v in files.items() if k not in list_keys}})
             count, turns = max(1, math.ceil(len(ask_lines) / LINES)), []
+            shared = Path(tmp, "found") if count > 1 else None
             for n, (code, trees) in enumerate(finished_code([runs[run] for run in merged],
                                                             checkouts, count)):
                 holds = workspace / f"holds-{n + 1}.md"
                 first, last = len(ask_lines) * n // count + 1, len(ask_lines) * (n + 1) // count
+                asked = {"lines": quotes, "first": first, "last": last, "holds": str(holds)}
+                if shared:
+                    asked["found"] = str(shared)
                 turns.append(partial(
                     check_lines, Path(tmp, f"out-{n + 1}"),
                     ASK.format(name=name, workspace=workspace, code=code, pictures=pictures_text,
                                first=first, last=last, holds=holds,
                                others=OTHERS if count > 1 else ""),
-                    {"lines": ask_lines, "first": first, "last": last, "holds": str(holds)},
-                    trees, shared_quote_dir=hand_in.OWNER_DIR))
+                    asked, [*trees, *([shared] if shared else ())],
+                    shared_quote_dir=hand_in.OWNER_DIR))
             ended = at_once(turns, lambda: worker.kill_marked(marker))
             identity += spent(entry["harness"], *outs)
         failed = [exc for turn in ended if (exc := turn.exception())]

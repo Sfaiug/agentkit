@@ -55,7 +55,8 @@ class EveryAskIsAnswered(unittest.TestCase):
         retry, receipt, linked = "Add a retry button.", "Show Open | Closed on receipts.", "Log sends."
         log = "2026-11-05 upload failed\n" * 8000      # 200 KB: more than one variable holds
         done = self.check(f"{log}{retry} {receipt} {linked}",
-                          [(retry, "a button"), (receipt, "both labels"), (linked, "a log")], f"""
+                          [(retry, "a button"), (receipt, "shows Open | Closed"),
+                           (linked, "logs retry | send")], f"""
             {HAND_IN} finding asks.md:2 'no email' 'asked for'
             {HAND_IN} finding asks.md:2 'no total' 'asked for'
             {HAND_IN} finding asks.md:4 'no such line' 'asked for' || echo $? > {self.dir}/beyond
@@ -130,6 +131,22 @@ class EveryAskIsAnswered(unittest.TestCase):
         done = self.shared(f"{given} {HAND_IN} done")
         self.assertEqual(done.code, 2, done.out + done.err)
         self.assertEqual(len(self.tokens()), 1)
+
+        # turn 2 can reference a gap turn 1 already handed in and closed
+        done = self.shared(f"""
+            if [ $2 = 1 ]; then
+              for n in $(seq 2 $3); do echo "$n | ran it" >> "$holds"; done
+              {HAND_IN} finding asks.md:1 'no thing 1' 'asked for' && {HAND_IN} done && touch {self.dir}/t1
+            else
+              for n in $(seq $2 39); do echo "$n | ran it" >> "$holds"; done
+              echo '40 | gap at line 1' >> "$holds"
+              {HAND_IN} finding asks.md:41 'no thing 41' 'asked for'
+              for _ in $(seq 100); do [ -f {self.dir}/t1 ] && break; sleep 0.1; done
+              {HAND_IN} done
+            fi""")
+        self.assertEqual(done.code, 1, done.out + done.err)
+        self.assertIn('- no thing 1\n  the owner: "Ask 1."\n', done.out)
+        self.assertIn('- no thing 41\n  the owner: "Ask 41."\n', done.out)
 
 
 if __name__ == "__main__":
