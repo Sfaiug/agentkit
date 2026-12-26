@@ -81,26 +81,33 @@ class Terminal:
         self._ask("send-keys", "-t", self.pane, "-l", text)
 
     def open(self, page):
-        """Open `page` from the main screen by its row on `c`: ↓ until its name is the lit one,
-        on a row Enter opens, as a model may have the page's name."""
+        """Open `page` from the main screen by its row on `c`: ↓ to the last row, then ↑ until
+        its name is the lit one, as the models above the pages may have any name."""
         def view(screen):
-            """What ↓ moves: the lit row, or the lines of one that goes on past the screen."""
-            row = re.search(r"^[›>] .*", screen, re.M)
-            return (row.start(), row[0]) if row else (0, screen.partition("\n")[2])
+            """The lit row's name, or the lines of a row that goes on past the screen."""
+            row = re.search(r"^[›>] (.+?)(?:  |$)", screen, re.M)
+            return row[1] if row else screen.partition("\n")[2]
 
-        def moved(screen):
+        def still(screen):
             """Alike in two looks: a draw read part way through may have no row lit."""
-            nonlocal last
-            same, last = screen == last, screen
-            return same and "esc back" in screen and view(screen) != before
+            nonlocal look
+            same, look = screen == look, screen
+            return same and "esc back" in screen
 
-        before = last = None
+        def last(screen):
+            """On the last row, where a ↓ too many does nothing."""
+            end = re.search(r"^[›>] Your runs\s+Version ", screen, re.M)
+            if still(screen) and not end:
+                self.keys("Down")
+            return end
+
+        look = None
         self.wait("esc leave")
         self.keys("c")
-        while not (re.match(rf"[›>] {re.escape(page)}(  |$)", view(screen := self.wait(moved))[1])
-                   and re.search("(⏎|enter) open", screen)):
-            before = view(screen)
-            self.keys("Down")
+        lit = view(self.wait(last))
+        while lit != page:
+            self.keys("Up")
+            lit = view(self.wait(lambda screen: still(screen) and view(screen) != lit))
         self.keys("Enter")
 
     def press(self, seat, option):
