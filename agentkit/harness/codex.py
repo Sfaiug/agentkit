@@ -331,20 +331,21 @@ def _remote_of(path):
     return parts[0] if len(parts) > 1 else None
 
 
+def _rollout_ids(entry):
+    if entry.get("type") != "session_meta":
+        raise KeyError("session_meta")
+    meta = entry["payload"]
+    source = meta.get("source")
+    subagent = source.get("subagent") if isinstance(source, dict) else None
+    parent = (subagent or {}).get("thread_spawn") or {}
+    return meta["id"], parent.get("parent_thread_id")
+
+
 def _rollout_family(candidates, thread):
     """Rollouts in `candidates` whose `session_meta` is `thread` or a subagent spawned from it."""
     from . import token_family
 
-    def metadata(entry):
-        if entry.get("type") != "session_meta":
-            raise KeyError("session_meta")
-        meta = entry["payload"]
-        source = meta.get("source")
-        subagent = source.get("subagent") if isinstance(source, dict) else None
-        parent = (subagent or {}).get("thread_spawn") or {}
-        return meta["id"], parent.get("parent_thread_id")
-
-    return token_family(candidates, [thread], metadata)
+    return token_family(candidates, [thread], _rollout_ids)
 
 
 def seat_token_sources(record, conversation=None):

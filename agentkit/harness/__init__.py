@@ -456,16 +456,23 @@ def seconds(ms):
 
 def token_family(paths, roots, metadata):
     """Find descendants from small session headers, never scanning other sessions' messages."""
+    from .. import parsed
+
+    def header(path):
+        if not path.is_file():
+            raise ValueError("not a file")
+        with path.open("rb") as source:
+            def read():
+                line = source.readline()
+                if not line.endswith(b"\n"):
+                    raise ValueError("incomplete header")
+                return metadata(json.loads(line))
+            return parsed.measure(source.fileno, read)
+
     children, found, pending = {}, {}, list(roots)
     for path in paths:
         try:
-            if not path.is_file():
-                continue
-            with path.open("rb") as source:
-                line = source.readline()
-            if not line.endswith(b"\n"):
-                continue
-            session, parent = metadata(json.loads(line))
+            session, parent = parsed.read(path, metadata, from_open=header)
             found[session] = path
             children.setdefault(parent, []).append(session)
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
