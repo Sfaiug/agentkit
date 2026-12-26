@@ -2276,8 +2276,12 @@ def follow_model(cfg, name, asked=None):
             or any(owed.get("switch") for owed in live.get("owed_lines") or ())):
         return
     plugin, cwd = orch.harness_plugin(entry["harness"]), record.get("cwd")
+    held = config.model(config.at_efforts(cfg, record), record["orchestrator"])
     try:
-        ran = plugin.running(record, cwd, plugin.conversation(record, cwd))
+        conversation = plugin.conversation(record, cwd)
+        if plugin.still_runs(record, cwd, conversation, held["model"], held.get("effort")):
+            return
+        ran = plugin.running(record, cwd, conversation)
     except OSError:
         return
     since = [at for at in (_stamp(record.get("launched")), _stamp(live.get("switched")))

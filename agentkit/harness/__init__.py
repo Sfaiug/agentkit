@@ -1027,6 +1027,11 @@ class Harness:
         """Whether it can say which messages of a conversation are the owner's (`user_messages`)."""
         return self._hook("user_messages") is not None
 
+    @property
+    def names_answered(self):
+        """Whether its messages name the questions they answer (`replies`)."""
+        return self._hook("card_answers") is not None
+
     def user_messages(self, record, cwd, conversation, *, seat=None):
         """Owner messages, oldest first, as {at: Unix seconds, text: original words}.
 
@@ -1224,6 +1229,12 @@ class Harness:
         record exists and cannot be read."""
         hook = self._hook("running")
         return hook(record, cwd, conversation) if hook else None
+
+    def still_runs(self, record, cwd, conversation, model, effort):
+        """Whether that conversation still ends on that model at that effort, as its plugin tells
+        without dating its last answer (`running`); False where the plugin does not say."""
+        hook = self._hook("still_runs")
+        return bool(hook and hook(record, cwd, conversation, model, effort))
 
     def same_model(self, entry, model, effort):
         """Whether `entry` launches as `(model, effort)` under another spelling of the same

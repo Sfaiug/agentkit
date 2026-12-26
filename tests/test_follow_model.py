@@ -58,6 +58,14 @@ class SeatFollows(Sandbox):
         self.assertEqual(self.looked(("opus", 60, "xhigh")), "opus")
         self.assertEqual(self.looked(("opus", 90, "high")), "opus-high")    # `/effort`
 
+    def test_only_an_answer_on_another_model_has_its_long_turn_read_back_to_its_start(self):
+        with self.path.open("a", encoding="utf-8") as fh:
+            fh.writelines([json.dumps({"type": "user", "timestamp": stamp(10)}) + "\n"] * 500)
+        for model, whole in (("opus", False), ("fable", True)):
+            with patch.object(harness.json, "loads", wraps=json.loads) as line:
+                self.assertEqual(self.looked((model, 60, "xhigh")), model)
+            self.assertEqual(line.call_count > 500, whole)
+
     def test_an_effort_typed_inside_becomes_the_seat_s_orchestrator_effort_alone(self):
         def held():
             return config.session_records()[NAME]["efforts"]["opus"]
