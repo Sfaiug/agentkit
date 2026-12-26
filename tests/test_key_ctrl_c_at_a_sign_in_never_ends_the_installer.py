@@ -80,10 +80,10 @@ class CtrlCAtASignIn(InstallPty):
         ):
             self.assertIn(line, out)
 
-    def test_ctrl_c_at_a_question_after_a_sign_in_ends_the_install(self):
+    def test_ctrl_c_at_a_question_after_skipped_sign_ins_ends_the_install(self):
         rc, out = self._run_pty([
             ("Which other subscriptions do you have", b"\n"),
-            *((f"{name} is waiting", b"\n") for name in ("codex", "tailscale", "claude")),
+            *((f"{name} is waiting", "INTR") for name in ("codex", "tailscale", "claude")),
             ("Paste the token it printed", "INTR"),
         ], timeout=60)
         self.assertEqual(rc, 128 + signal.SIGINT, out)
