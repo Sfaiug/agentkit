@@ -59,9 +59,10 @@ class DoneCheck(unittest.TestCase):
         """`ak orch check acme`, the model's turn naming a gap for each of `quotes` at whichever
         file of its workspace holds those words (MADE_UP it writes there itself), then done."""
         akconfig.write(self.home, ["opus", "astra"], providers=providers)
-        # what the model was given: its prompt, beside its hand-in file, and its workspace
+        # what the model was given: its prompt, beside its hand-in file, and its workspace.  The
+        # directory decides which file comes last, and the owner's words end without a newline
         sh = [f'cat "$(dirname "$AK_HAND_IN")/prompt.md" > {shlex.quote(str(self.seen))}',
-              f"find . -type f -exec cat {{}} + >> {shlex.quote(str(self.seen))}"]
+              f"{{ find . -type f -exec cat {{}} +; echo; }} >> {shlex.quote(str(self.seen))}"]
         sh += [f"{shlex.quote(AK)} hand-in finding \"$(grep -rlF -- {shlex.quote(quote)} . | head -n 1):1\" "
                f"'not in the work' 'the owner asked for it' --quote {shlex.quote(quote)}"
                for quote in quotes] + [run]
