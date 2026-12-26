@@ -19,11 +19,11 @@ from fixtures.akbin import Home  # noqa: E402
 import test_key_every_harnesss_seat_takes_aks_line as seat_key  # noqa: E402
 
 
-class AWorkerTokenIsNoSeatLogin(unittest.TestCase):
+class AWorkerTokenIsNoSeatLogin(seat_key.SeatCheck, unittest.TestCase):
     def home_adapters(self, home):
         """Absent stubs for the other five harnesses, and the repository's own Claude adapter
         and manifest, with fakes of `claude` and `security` (no Keychain entry)."""
-        adapters = seat_key.EveryHarnesssSeatTakesAksLine.adapters(self, home, seats={})
+        adapters = self.adapters(home, seats={})
         (adapters / "claude.toml").unlink(missing_ok=True)
         for name in ("claude.sh", "claude.toml"):
             (adapters / name).symlink_to(seat_key.REPO / "adapters" / name)
@@ -32,9 +32,7 @@ class AWorkerTokenIsNoSeatLogin(unittest.TestCase):
         return adapters
 
     def run_6h(self, home):
-        adapters = self.home_adapters(home)
-        return seat_key.EveryHarnesssSeatTakesAksLine.check(
-            self, home, AGENTKIT_ADAPTER_DIR=str(adapters))
+        return self.check(home, AGENTKIT_ADAPTER_DIR=str(self.home_adapters(home)))
 
     def failed_labels(self, home):
         failed = home.root / "failed"
