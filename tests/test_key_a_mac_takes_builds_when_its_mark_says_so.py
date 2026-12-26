@@ -58,12 +58,7 @@ class AMacTakesBuildsWhenItsMarkSaysSo(unittest.TestCase):
 
     def test_the_mac_s_builds_mark_sends_it_turns(self):
         term = Terminal(self.home, size=(120, 35), env={"NO_COLOR": "1"})
-        term.wait("esc leave")
-        term.keys("c")
-        term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen)
-        term.keys(*(["Down"] * 5))
-        term.wait("› Machines")
-        term.keys("Enter")
+        term.open("Machines")
         term.wait(lambda screen: "config · machines" in screen and "acme-mac" in screen)
         term.keys("Down", "Enter")
         term.wait(lambda screen: "builds and reviews ○ off" in " ".join(screen.split()))

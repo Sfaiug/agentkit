@@ -42,10 +42,7 @@ class YourRunsHiddenRow(unittest.TestCase):
         self.term = Terminal(self.home, size=(100, 30), env=COLOURED)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        self.term.wait("agentkit · config")
-        self.term.keys(*["Down"] * 20, "Enter")
+        self.term.open("Your runs")
         self.assertEqual(last_line(rested(self.term, AT_100[3:4], AT_100)), ORCH_KEYS)
 
     def space_ignored(self, shown, body):
