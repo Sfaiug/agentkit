@@ -5,8 +5,8 @@ review, a new one or the same again: one failing with the exit code it was prove
 whatever the reviewer hands in, one fixed, failing otherwise or unable to run or finish is a
 note; disputed ones are left to the reviewer, and a
 quote, a note in every round, is no earlier finding at all. The reviewer is given the diff since the commit the last review judged, and a new finding that
-would block outside that delta is kept as a note, unless its proof passes on that commit: the
-fix broke it.  A review of the same commit again (a fixer turn that left no commit) judges the
+would block outside that delta is kept as a note, unless its proof passes on that commit or on
+base: the fix or the change broke it.  A review of the same commit again (a fixer turn that left no commit) judges the
 whole change.  A replayed proof still failing blocks where the fix left its line, even on one
 put back as base has it.  Offline: a real git repository, a reviewer scripted to hand in.
 """
@@ -212,13 +212,21 @@ out = pathlib.Path(sys.argv[6])
     def test_a_line_the_fix_broke_blocks_outside_the_fix_delta(self):
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
         # the fix mends the mode and clobbers lines 2 (the change's) and 3 (never touched) below:
-        # both proofs pass on the commit round one judged, and fail now
+        # both proofs pass on the commit round one judged and fail now, the first failing on base too
         self.write('mode = "fixed"\nflag = "branch"\nextra = 1\nflag = None\ndel extra\n', "Fix the mode")
         self.assertEqual(self.review(finding("api.py:2", "the fix makes flag None",
-                                             probe("isinstance(api.flag, str)")),
+                                             probe('api.flag == "branch"')),
                                      finding("api.py:3", "the fix deletes extra",
                                              probe('getattr(api, "extra", None) == 1'))), "FAIL")
         self.assertEqual(self.records("finding"), [("api.py", 2, ""), ("api.py", 3, "")])
+
+    def test_what_the_change_broke_blocks_in_the_round_that_finds_it(self):
+        self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
+        self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode")
+        # round one judged the flag's line and missed this: it passes on base alone
+        self.assertEqual(self.review(finding("api.py:2", "callers lose the flag they had",
+                                             probe('api.flag == "base"'))), "FAIL")
+        self.assertEqual(self.records("finding"), [("api.py", 2, "")])
 
     def test_a_proof_that_cannot_run_on_the_commit_the_last_review_judged_shows_no_break(self):
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")

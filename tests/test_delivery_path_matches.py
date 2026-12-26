@@ -6,14 +6,13 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from test_delivery_past_edits import BEFORE, SINCE
 import test_delivery_selection_evidence as evidence
 from agentkit import (config, deliver, delivery_latency, history, land, landing_history, record,
                       round_tests, roundloop, suite_times, verification_delta,
                       verification_patterns, verification_repair)
 
 
-class PathMatches(evidence.SelectionEvidence):
+class PathMatches(evidence.Selection):
 
     def commit_file(self, rel, text="x = 1\n"):
         path = self.wt / rel
@@ -32,7 +31,7 @@ class PathMatches(evidence.SelectionEvidence):
             if line is None and audit is None:
                 return round_tests.chosen(self.loop(head=head))
             with (patch.object(round_tests.gitcall, "declared_suite", return_value=line),
-                  patch.object(history, "test_audit", return_value=audit)):
+                  patch.object(history, "round_audit", return_value=audit)):
                 return round_tests.chosen(lp or self.loop(head=head))
 
     def test_batch_alerts_only_add_exact_uncovered_files_in_price_order(self):
@@ -54,7 +53,7 @@ class PathMatches(evidence.SelectionEvidence):
         times.update({whole: 0.1, anchor: 0.2, past: 0.3, "whole_edit.py": 80, "zero": 0,
                       "part.py": 1.1, "limit.py": 1.1, "folder/good.py": 0.6, "api.py": 0.1})
         labels = landing_history._digests(times.keys() - {"api.py"} | {"api.py::case"})
-        audit = (dict.fromkeys((whole, anchor), {"landings": {"r"}}), 3.4, 1)
+        audit = (dict.fromkeys((whole, anchor, past), {"r"}), 3.4, [])
         before = ["moved.py", "whole_edit.py", whole, anchor, past]
         extra = ["folder/good.py", "limit.py", "part.py"]
 
@@ -62,8 +61,7 @@ class PathMatches(evidence.SelectionEvidence):
             self.assertEqual(self.choose(times, line=evidence.SHARDED, audit=audit, lp=lp),
                              (evidence.SHARDED, before + extra[:count]))
 
-        with (patch.object(verification_repair, "labels") as read,
-              patch.object(landing_history, "past_edits", return_value={past: {"p"}})):
+        with patch.object(verification_repair, "labels") as read:
             for answer, count in (((), 0), (labels, 3)):
                 read.reset_mock()
                 read.return_value = answer
@@ -87,7 +85,7 @@ class PathMatches(evidence.SelectionEvidence):
         lp.state["waiting_on"] = wait = dict(line="queue", fixed=1, fix=fix)
 
         def choose():
-            return self.choose({"part.py": 1}, line=fix["command"], audit=({}, 2, 1), lp=lp)
+            return self.choose({"part.py": 1}, line=fix["command"], audit=({}, 2, []), lp=lp)
 
         with patch.object(verification_repair, "labels") as read:
             self.assertIsNone(choose())
@@ -173,7 +171,7 @@ class PathMatches(evidence.SelectionEvidence):
             "tests/bad space_sync.py": 0.1, "tests/.GIT/sync.py": 0.1,
             "tests/bad_price_sync.py": float("inf"),
         }
-        got = self.choose(times, line=evidence.SHARDED, audit=({}, 5.0, 1))
+        got = self.choose(times, line=evidence.SHARDED, audit=({}, 5.0, []))
         self.assertIsNone(got)
         data = self.receipt()
         self.assertEqual(data["tests"], [])
@@ -186,7 +184,7 @@ class PathMatches(evidence.SelectionEvidence):
         # With an edited timed test too, chosen() and tests stay identical; path_matches is separate.
         self.edit(self.wt, "whole_edit.py", 1, "changed", commit=True)
         times["whole_edit.py"] = 3.0
-        got = self.choose(times, line=evidence.SHARDED, audit=({}, 5.0, 1))
+        got = self.choose(times, line=evidence.SHARDED, audit=({}, 5.0, []))
         self.assertEqual(got, (evidence.SHARDED, ["whole_edit.py"]))
         data = self.receipt()
         self.assertEqual(data["tests"], [{"name": "whole_edit.py", "reason": "edited",
@@ -212,8 +210,8 @@ class PathMatches(evidence.SelectionEvidence):
         self.git(self.wt, "mv", "untracked_old.py", "new_billing.py")
         self.git(self.wt, "mv", "old_edit.py", "tests/edited_billing.sh::literal")
         self.git(self.wt, "commit", "-qm", "rename billing files")
-        self.landed("recent-1", "tests/recent_billing.sh::a", at=BEFORE, paths=("other.py",))
-        self.landed("older-1", "tests/past_billing.sh::b", at=SINCE, paths=("src/billing.py",))
+        self.landed("recent-1", "tests/recent_billing.sh::a", at=evidence.BEFORE, paths=("other.py",))
+        self.landed("older-1", "tests/past_billing.sh::b", at=evidence.SINCE, paths=("src/billing.py",))
         times = {
             "moved_billing.py": 1.0, "new_billing.py": 1.0, "old_edit.py": 1.0,
             "tests/recent_billing.sh::a": 1.0, "tests/recent_billing.sh": 2.0,
@@ -225,7 +223,7 @@ class PathMatches(evidence.SelectionEvidence):
         red = ("tests/held_billing.sh::case", "./tests/dot_held_billing.sh",
                "tests/hash_held_billing.sh#1")
         expected_chosen = (evidence.LINE, ["renamed_out.py", "tests/edited_billing.sh::literal",
-                                           "tests/recent_billing.sh::a", "tests/past_billing.sh::b"])
+                                           "tests/past_billing.sh::b", "tests/recent_billing.sh::a"])
         self.assertEqual(self.choose(times, red=red), expected_chosen)
         # held/moved/origins/recent/past are all excluded (each would beat or tie edited_billing);
         # edited ::literal did not exclude edited_billing.sh, while dot_held and hash_held tie #2/#3.
@@ -299,7 +297,7 @@ class PathMatches(evidence.SelectionEvidence):
             "tests/café\u00a0strasse.py": 1.0, "tests/.git/café_strasse.py": 1.0,
             "tests/neg_café_strasse.py": -1.0, "tests/nan_café_strasse.py": float("nan"),
         }
-        self.choose(bad_candidates, head=head3, line=evidence.SHARDED, audit=({}, 5.0, 1))
+        self.choose(bad_candidates, head=head3, line=evidence.SHARDED, audit=({}, 5.0, []))
         self.assertEqual(self.receipt(head3)["path_matches"], [
             {"name": "tests/café_strasse.py", "estimated_seconds": 1.0},
         ])

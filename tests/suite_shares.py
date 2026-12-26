@@ -60,7 +60,7 @@ DEPENDENCIES = (
 )
 # The checks that need the outside world: real models, GitHub, Discord, live meters, the shared
 # browser, user systemd and docker.  The live mode (tests/live.sh) runs them and nothing else,
-# before a host takes new code and when a harness upgrades; the landing suite runs every other
+# after installing main, before following `live`, and on harness upgrades. Landing runs every other
 # check and reaches nothing beyond loopback.  Their offline twins run at landing: 19 the delivery
 # path, 41 and 8a-8f the meters, 20e and 20f the seats, 31b and 31c the MCP wiring.
 LIVE_CHECKS = {"1", "2", "3", "3a", "4", "4b", "4c", "4d", "5", "6", "6b", "6d", "6f", "6g",

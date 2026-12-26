@@ -67,7 +67,7 @@ class WaitsForLastingLogins(unittest.TestCase):
 
     def test_the_first_tick_the_login_lasts_starts_the_check(self):
         self.assertEqual(self.started, (0, [f"checking agentkit at {self.tip[:12]} with "
-                                            "tests/live.sh before it goes live"]))
+                                            "tests/live.sh"]))
         self.assertEqual(len(self.checks), 1)
         self.assertEqual((self.checks[0] / "exit").read_text(), "0\n")
 

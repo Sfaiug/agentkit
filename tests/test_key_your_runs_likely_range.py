@@ -30,10 +30,7 @@ class YourRunsLikelyRange(unittest.TestCase):
         term = Terminal(home, size=(100, 40), env=ENV)
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
-        term.wait("Your runs")
-        term.keys(*["Down"] * 20, "Enter")
+        term.open("Your runs")
         shown = lines(term.wait(lambda s: "esc back" in s and "REVIEWER" in s))
 
         def row(name):

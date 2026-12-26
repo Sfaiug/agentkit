@@ -62,10 +62,7 @@ class Opened(unittest.TestCase):
         self.term = Terminal(self.home, size=(width, 30), env=COLOURED)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        self.term.wait("agentkit · config")
-        self.term.keys(*["Down"] * 20, "Enter")
+        self.term.open("Your runs")
         self.shown = rested(self.term, body[3:4] if lit is None else lit, body)
         want = ORCH_KEYS if lit == [] or lit is None and body[3].startswith("● ") else KEYS
         self.assertEqual(last_line(self.shown), want)

@@ -147,7 +147,7 @@ class Weighed(unittest.TestCase):
         self.assertIn("Before the task", hand_in.item_text(row))
         self.assertEqual(submitted.preexisting, [row])
 
-    def test_later_rounds_keep_new_caused_follow_ups_outside_the_fix_delta_as_notes(self):
+    def test_a_follow_up_the_change_caused_blocks_in_a_later_round_too(self):
         for rnd in (2, 3):
             with self.subTest(round=rnd):
                 since = self.head
@@ -159,11 +159,10 @@ class Weighed(unittest.TestCase):
                 row = followup("api.py:1", "mode is wrong", probe('api.mode != "branch"'))
                 submitted = prompts.weigh_review(
                     self.lp, hand_in.Review([row, {"kind": "done"}]), self.head, since=since)
-                self.assertEqual(submitted.verdict, "PASS")
+                self.assertEqual(submitted.verdict, "FAIL")
                 self.assertEqual(submitted.followups, [])
-                [note] = submitted.records[:-1]
-                self.assertEqual((note["kind"], note["handed"]), ("note", "follow-up"))
-                self.assertIn(f"the fix delta since {since[:12]}", note["outside"])
+                [row] = submitted.records[:-1]
+                self.assertEqual((row["kind"], row["handed"]), ("finding", "follow-up"))
 
 
 if __name__ == "__main__":

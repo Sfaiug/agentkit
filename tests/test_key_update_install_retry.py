@@ -1,10 +1,8 @@
-"""`ak update` owes ~/agentkit's install.sh until it passes, and moves ~/agentkit only to a
-commit whose tests/live.sh check passed.
+"""`ak update` owes ~/agentkit's install.sh until it passes.
 
 The fast-forward moves HEAD before install.sh runs, so once install.sh fails origin's main is no
 longer ahead and only a mark under state says the install is owed: without it, live code would
-run on a half-installed host until the next merge.  A commit with a live check reaches the host
-only once that check passed, and then exactly that commit, however far main has gone on.  A
+run on a half-installed host until the next merge.  A
 failure is said once per origin commit, so a host that keeps failing does not fill its log.
 
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, with
@@ -106,13 +104,13 @@ class InstallOwed(unittest.TestCase):
         self.assertEqual(head(self.home), newer)
 
 
-class LiveCheckGate(unittest.TestCase):
+class LiveUpdate(unittest.TestCase):
     def setUp(self):
         self.home = Home()
         self.addCleanup(self.home.close)
         self.rig = live_install(self.home)
         self.home.write("install-ok", "")      # an install, were one run, would pass
-        self.before = head(self.home)
+        self.home.write(".agentkit/state/agentkit-may-push", "true\n")
 
     def checked(self, commit, code):
         """A check of `commit` that ran to its end with `code`, as ak records one."""
@@ -120,27 +118,14 @@ class LiveCheckGate(unittest.TestCase):
         self.home.write(f".agentkit/state/live-checks/{commit}-{started}/exit", f"{code}\n",
                         ago=600)
 
-    def test_main_with_a_live_check_waits_while_no_check_of_it_passed(self):
-        tip = self.rig.commit({"tests/live.sh": LIVE}, "add a live check")
-        for verdict in (None, 1):
-            with self.subTest(check=verdict):
-                if verdict is not None:
-                    self.checked(tip, verdict)
-                done = self.home.ak("update")
-                # waiting for the check is no failure of the update
-                self.assertEqual(done.code, 0, done.out + done.err)
-                self.assertEqual(head(self.home), self.before)
-                self.assertEqual(install_runs(self.home), 0)
-                self.assertFalse((self.home.path / PENDING).exists())
-
-    def test_it_moves_to_exactly_the_commit_whose_check_passed(self):
+    def test_it_moves_past_a_pass_to_the_latest_commit(self):
         passed = self.rig.commit({"tests/live.sh": LIVE}, "add a live check")
         self.checked(passed, 0)
         tip = self.rig.commit({"notes.md": "unchecked\n"}, "newer, not checked yet")
         self.assertEqual(self.rig.head(), tip)
         done = self.home.ak("update")
         self.assertEqual(done.code, 0, done.out + done.err)
-        self.assertEqual(head(self.home), passed)
+        self.assertEqual(head(self.home), tip)
         self.assertTrue((self.home.path / "installed").is_file())
         self.assertFalse((self.home.path / PENDING).exists())
 

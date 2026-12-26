@@ -598,7 +598,7 @@ class Installer(Slice):
         seats = (home / ".config/systemd/user/agentkit-seats.slice.d/weights.conf").read_text()
         runs = (home / ".config/systemd/user/agentkit-runs.slice.d/weights.conf").read_text()
         self.assertIn("CPUWeight=10\nIOWeight=10\n", seats)
-        self.assertIn("CPUWeight=40\nIOWeight=40\n", runs)
+        self.assertIn("CPUWeight=60\nIOWeight=40\n", runs)
         self.assertIn(["systemctl", "--user", "daemon-reload"], self.commands("systemctl"))
         # a second install re-derives its own file from the new numbers, not the old bytes
         again = self.install(home, AK_SLICE_USER_TASKS="4096", AK_SLICE_CPUS="8")

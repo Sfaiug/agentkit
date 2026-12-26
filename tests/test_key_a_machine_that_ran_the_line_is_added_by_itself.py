@@ -108,12 +108,7 @@ class AMachineThatRanTheLineIsAddedByItself(unittest.TestCase):
     def open(self, env=None):
         """The screen once `+ add a machine`'s field is open, past three rows."""
         self.term = Terminal(self.home, size=(120, 40), env={"NO_COLOR": "1", **(env or {})})
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        self.term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen)
-        self.term.keys(*(["Down"] * 4))       # one model, then the fourth config row
-        self.term.wait("› Machines")
-        self.term.keys("Enter")
+        self.term.open("Machines")
         self.term.wait(lambda screen: "config · machines" in screen and ADD in screen)
         self.term.keys("Down", "Down")        # past this one and acme-known
         self.term.wait(f"› {ADD}")

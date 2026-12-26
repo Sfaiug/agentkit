@@ -1,16 +1,7 @@
 """After a put-back no move of ~/agentkit starts until the seat told of it has its fix merged.
 
-The commit put back had passed its live check, so the next commit to pass carries its fault.
-`ak back` puts the last move back by hand on the Home tests/fixtures/akinstall.py makes, with the
-seat that merged into agentkit at its prompt (`Install.seat`), and the next tick tells it.  A
-newer commit whose tests/live.sh passes is then moved to by no tick, a merge of it by a run of
-that seat launched before the put-back included, and `ak update` names the commit put back and
-the seat in one line.  Once a run of that seat launched after the put-back, before the tick that
-told it, records its merge at M, of the commit from before M and M itself, both passed, the tick
-moves to M; from then on nothing is held: `ak update` names the put-back no more, and the next
-commit that passes is moved to.  On a Home with no seat to tell, the first commit to pass after a
-put-back is moved to at once.  A merged run is a record as a merge leaves one, its project with
-no `health:`, the clone it ran in gone since.  Black-box, the whole file in one box
+The seat told of a put-back must merge a fix from a run launched since the put-back.
+Without a seat, the next commit can move at once.  Black-box, the whole file in one box
 (`rerun_boxed`), as tests/test_key_a_put_back_is_handed_to_a_seat.py is; `ak update` reads a
 claude manifest whose `[update]` names a binary no host has, so it upgrades nothing and goes
 straight to ~/agentkit.  This test fails against `/bin/false`.
@@ -106,7 +97,7 @@ class APutBackHoldsUntilItsFix(unittest.TestCase):
         wait(lambda: any(put_back[:12] in line for line in seat.lines()), "the put-back's line")
 
         first = self.push()
-        self.passed(first)
+        self.tick()
         self.merged(2, seat.name, first, early)
         self.tick()
         self.assertEqual(self.install.head(), self.before)
@@ -115,11 +106,10 @@ class APutBackHoldsUntilItsFix(unittest.TestCase):
         self.assertEqual(self.install.head(), self.before)
 
         fix = self.push()
-        self.passed(fix)
         self.tick()
         self.assertEqual(self.install.head(), self.before)    # no run since merged it yet
         self.merged(3, seat.name, fix, since)
-        self.tick()
+        self.passed(fix)
         self.assertEqual(self.install.head(), fix)
 
         self.tick()     # a tick of the version moved to: the move is final
@@ -129,7 +119,7 @@ class APutBackHoldsUntilItsFix(unittest.TestCase):
         self.tick()
         self.assertEqual(self.install.head(), last)
 
-    def test_with_no_seat_the_next_commit_to_pass_is_moved_to(self):
+    def test_with_no_seat_the_next_commit_is_moved_to(self):
         self.moved()
         self.back()
         first = self.push()

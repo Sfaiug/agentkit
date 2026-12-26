@@ -47,10 +47,7 @@ class YourRunsRangeBar(unittest.TestCase):
         term = Terminal(home, size=size, env=COLOURED)
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
-        term.wait("Your runs")
-        term.keys(*["Down"] * 20, "Enter")
+        term.open("Your runs")
         return term
 
     def test_wide_terminal_draws_range_bars_and_narrow_drops_them_keeping_numbers(self):

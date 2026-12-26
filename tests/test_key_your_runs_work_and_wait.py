@@ -47,10 +47,7 @@ class YourRunsWorkAndWait(unittest.TestCase):
         term = Terminal(self.home, size=size, env=ENV)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
-        term.wait("Your runs")
-        term.keys(*["Down"] * 20, "Enter")
+        term.open("Your runs")
         shown = lines(term.wait(lambda s: "esc back" in s and "REVIEWER" in s))
         self.assertTrue(shown[0].startswith(HEAD), shown[0])
         self.assertEqual(last_line(shown), ORCH_KEYS)

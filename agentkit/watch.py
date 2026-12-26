@@ -2276,8 +2276,12 @@ def follow_model(cfg, name, asked=None):
             or any(owed.get("switch") for owed in live.get("owed_lines") or ())):
         return
     plugin, cwd = orch.harness_plugin(entry["harness"]), record.get("cwd")
+    held = config.model(config.at_efforts(cfg, record), record["orchestrator"])
     try:
-        ran = plugin.running(record, cwd, plugin.conversation(record, cwd))
+        conversation = plugin.conversation(record, cwd)
+        if plugin.still_runs(record, cwd, conversation, held["model"], held.get("effort")):
+            return
+        ran = plugin.running(record, cwd, conversation)
     except OSError:
         return
     since = [at for at in (_stamp(record.get("launched")), _stamp(live.get("switched")))
@@ -3892,14 +3896,20 @@ def announce_state(session, cfg=None, look=False, **facts):
     All of it happens under `announcing`, and `look` has the seat's screen and hooks read
     there too (`look_at`), so the record and the bar always carry the same word, and it is
     the one the newest facts say.  `held` says the caller holds the seat's lock, under which
-    that look asks a question the seat kept back (`look_at`).
+    that look asks a question the seat kept back (`look_at`).  `read` reads the runs there too, so
+    a run a draw before this one saw is in them; where it fails, the decision and the bar each
+    read them.
     """
     name = session["name"]
+    read = facts.pop("read", None)
     on_look = facts.pop("on_look", None)
     looked = facts.pop("looked", False)
     dismissed = facts.pop("dismissed", None)
     held = facts.pop("held", False)
     with announcing(name):
+        if read:
+            with suppress(config.Error, OSError, ValueError):
+                facts["records"] = read()
         if look:
             facts["harness"], facts["live"] = look_at(session, cfg=cfg, held=held, **({"saw": on_look} if on_look is not None else {}))
             if dismissed:
@@ -10865,7 +10875,8 @@ def start_live_probe(run_dir):
                 orch.start_in_slice(
                     [sys.executable, str(versions.installed_ak()), "watch", "--live", run_dir.name],
                     f"agentkit-live-{run_dir.name}-{time.time_ns()}", env, run_dir / "live.log",
-                    target_slice=orch.run_slice_name(), stdin=follower)
+                    target_slice=orch.run_slice_name(), stdin=follower,
+                    properties=("-p", f"CPUWeight={host.CPU_WEIGHT_MAX}"))
     except (OSError, config.Error):
         pass  # the tick still follows it
 
@@ -11433,6 +11444,50 @@ def after_merge_revert(statuses, probes, key, now, dry_run, log):
     return None
 
 
+def undone_line(run_dir, run_state, mark, *, save=True):
+    """One line for a reverted run's seat: which change, and which run took it back out."""
+    title = " ".join((run_state.get("title") or "").split())
+    short, run_id = str(mark.get("commit") or "")[:12], run_state.get("run_id") or run_dir.name
+    what = f"{title} ({short}, run {run_id})" if title else f"Commit {short} (run {run_id})"
+    target, by = mark.get("target") or after_merge_target(run_state), str(mark.get("by") or "")
+    by_title = " ".join((mark.get("title") or "").split()).rstrip(".")
+    who = f"run {by}, {by_title}" if by_title else f"run {by}"
+    line = f"{what} was taken back out of {target} by {who}. Decide the next step."
+    brief = f"Commit {short} (run {run_id}) was taken back out of {target} by run {by}."
+    return handback.seat_notice(line, {}, run_dir, brief, save=save)
+
+
+def _tell_undone(run_dir, st, dry_run, log, now):
+    """Tell a reverted run's seat once, at its prompt, falling back as after-merge breaks do."""
+    def pending(mark):
+        return (isinstance(mark, dict) and mark.get("notified") in (None, False, "")
+                and isinstance(mark.get("by"), str) and bool(mark["by"])
+                and isinstance(mark.get("commit"), str) and bool(mark["commit"]))
+
+    mark = st.get("undone")
+    if not pending(mark):
+        return
+    if dry_run:
+        log(f"would tell {run_dir.name}'s seat: {undone_line(run_dir, st, mark, save=False)}")
+        return
+    if not (run_dir / "run.json").is_file():
+        return
+    with handback.delivery_lock(run_dir):
+        current = run_record.read_state(run_dir)
+        if not current or not handback.same_attempt(st, current) or not pending(mark := current.get("undone")):
+            return
+        line = undone_line(run_dir, current, mark)
+        repo_key = (after_merge_repo(current.get("pr")) or (None,) * 4)[3]
+        seat = after_merge_deliver(
+            None, current, repo_key, line, log, typed=mark.get("typed"),
+            receipt=lambda m: handback.mark_delivery(run_dir, current, undone={**mark, "typed": m}))
+        if seat:
+            handback.mark_delivery(run_dir, current, undone={**mark, "notified": now, "typed": None})
+            log(f"told the {seat} seat: {line}")
+        st.clear()
+        st.update(current)
+
+
 def after_merge_checks(state, dry_run, log, now=None):
     """Follow live health, and hand one break per repository back to fix.
 
@@ -11477,6 +11532,11 @@ def after_merge_checks(state, dry_run, log, now=None):
     for run_dir in directories:
         st = run_record.read_state(run_dir)
         records.append((run_dir, st or {}))
+        if st and isinstance(st.get("undone"), dict):
+            try:
+                _tell_undone(run_dir, st, dry_run, log, now)
+            except PASS_ERRORS as exc:
+                log(f"WARN run {run_dir.name}'s revert notice could not be delivered: {exc}")
         if not st or not st.get("merged"):
             continue
         finished = st.get("finished_at")

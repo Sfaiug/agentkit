@@ -47,6 +47,11 @@ STARTING = 6 * SLOT_POLL    # seconds past launching a worker that a run counts 
 
 
 GATE_POLL = 15      # seconds between a waiting gate's tries for a turn; each rewrites its log line
+# Seconds after which a piece that has a turn asks for no free core at its next look.  The turn's
+# cores were counted as it was taken (`_more`); a look since counts whatever anyone on the host has
+# ready, and in the night of 26 December 2026 found no core free 160 times of 173: 11 turns were
+# held and 6 ran a piece.
+CORE_WAIT = 30
 HEAVY_CPUS = 0.7      # initial measured estimates; a repository's pieces may cost more
 HEAVY_MEM_MB = 410
 SUITE_BUSY = 75       # sysexits' EX_TEMPFAIL: a heavy suite's own host-wide lock is another copy's
@@ -54,6 +59,8 @@ ASKING = "ak-asks-the-suite-helper"    # a suite's late question to it, which no
 OUT_OF_MEMORY = "ran out of memory"   # `run_suite(pieces=)`: no exit tells it (`_SuiteMeasure.starved`)
 NEEDS_BEFORE = "its failed tests passed run alone: the failure needs the tests that ran before them"
 PASSED_ALONE = "an earlier go's failed tests passed run alone"
+WHOLE_AGAIN = 3       # whole goes of a red piece whose failed tests pass run alone each time, before
+                      # a line searches its members for the culprit with whole checks (`goes`)
 PASSED_WITH_UNRUN = "its failed and unrun tests passed without the rest"
 QUIET_RUNS = 20       # a suite's pace: the longest any of its last runs went without output;
 QUIET_TIMES = 3       # three times that stops it, room for a slower host than those runs had,
@@ -1526,9 +1533,9 @@ class _GateHold:
         the `wanted()` pieces that wait for one, its own among them: the others go at once to
         the next holder in rank.
         Beside a piece of its own it takes an idle turn only while CPU and memory still fit
-        one more piece (`_piece_fits`). It waits for room without joining the host's line,
-        since it already holds a turn. The next piece looks once this one has its
-        turn, as a piece shows its threads only in a later look.  A turn joining mid-suite, or
+        one more piece (`_piece_fits`), a free core only until `CORE_WAIT`. It waits for room without
+        joining the host's line, since it already holds a turn. The next piece looks once this one
+        has its turn, as a piece shows its threads only in a later look.  A turn joining mid-suite, or
         one left idle for room, leaves the suite's pieces at once `uneven`.  A taker that exits
         without claiming a turn sheds any idle surplus before releasing `taking`, retaining one
         turn for the suite.
@@ -1543,7 +1550,7 @@ class _GateHold:
                     return None
             slot = None
             try:
-                fits = running_at_check = busy = None
+                fits = running_at_check = busy = since = None
                 while not stopped():
                     if busy:    # waited for out of `self.lock`, then all is looked at afresh
                         busy()
@@ -1591,7 +1598,11 @@ class _GateHold:
                                 self.shown = True
                     if idle:
                         running_at_check = running
-                        fits = _piece_fits(*cost, self.landing_since)
+                        now = time.monotonic()
+                        if since is None:
+                            since = now
+                        fits = _piece_fits(*cost, self.landing_since,
+                                           waited=now - since >= CORE_WAIT)
                         continue
                     if cost:
                         freed = self.more(self.slots, len(self.idle), cost)[0]
@@ -1889,12 +1900,14 @@ def _memory_candidates(memory, cost):
     return [_fits(room, cost) for room in rooms if run_record.finite_number(room)]
 
 
-def _piece_fits(cpus, mem_mb, landing_since):
-    """An idle turn is already reserved. Only live room can have gone away."""
+def _piece_fits(cpus, mem_mb, landing_since, waited=False):
+    """An idle turn is already reserved. Only live room can have gone away: memory, the line's
+    share of the CPU beside a waiting run, and a free core, unless it has `waited` for one."""
     if landing_since is None:
-        room, shared = host.cpu_room(), None
+        room, shared = (None if waited else host.cpu_room()), None
     else:
-        room, usage = host.cpu_room_with_usage(orch.slice_cgroup, orch.run_slice_cgroup)
+        room, usage = host.cpu_room_with_usage(orch.slice_cgroup, orch.run_slice_cgroup,
+                                               room=not waited)
         shared = _shared_cpu_free(usage, _effective_cpu(usage), landing_since)
     if any(free is not None and _fits(free, cpus) < 1 for free in (room, shared)):
         return False
@@ -3058,7 +3071,7 @@ def run_suite(command, limit, *, confirmed=None, flaky=None, checked=None, known
               blamed=False, **kwargs):
     """Run a suite and keep its named reds and flakes beside its check rows, its flakes alone
     where a verdict keeps its reds (`blamed`, `run_done_when`'s)."""
-    reds = {} if confirmed is not None or checked is not None else None
+    reds = {}    # also where no caller asks: they decide which goes a suite's pieces get
     flakes = [] if flaky is not None or checked is not None else None
     try:
         with _record(kwargs["cwd"]) as (project, times):
@@ -3074,7 +3087,7 @@ def run_suite(command, limit, *, confirmed=None, flaky=None, checked=None, known
 
 def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir=None, log=None,
               on_wait=None, measure=False, shard=None, pieces=None, later=None, only=None,
-              confirmed=None, flaky=None, named=None, checked=None, asked=None,
+              confirmed, flaky=None, named=None, checked=None, asked=None,
               raw=None, absent=None, lacked=None, seen=None, missing=None, failures=None,
               replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
               inventory_seconds=None, commit=None, **kwargs):
@@ -3188,7 +3201,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             output.write(f"[named as failed (AK_FAILED): {' '.join(dict.fromkeys(live))}]\n"
                          .encode())
             code = 1
-        if confirmed is not None and only is not None:
+        if only is not None:
             confirmed[shard] = (unfinished(only, activity, failed, start) if stops == ["silence"]
                                 else [test for test in only if code and ran_to_end(code)
                                       and not killed and test in ran and test in failed])
@@ -3229,8 +3242,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                               quiet=measured.quiet if measured else None, failed=failed,
                               flaky=flaky, used=used, **prepare, **kwargs)
         observed("", result[0], result[2])
-        if confirmed is not None:
-            confirmed["1/1"] = failed if result[0] > 0 else []
+        confirmed["1/1"] = failed if result[0] > 0 else []
         if named is not None and result[0] > 0:
             named.extend(failed)
         if measured and not result[2] and result[0] != SUITE_BUSY:
@@ -3498,8 +3510,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         # nor once cancelled, asked last.
                         if (blamed and result and result[0] and ran_to_end(result[0])
                                 and not measure.short() and not cancel.is_set()):
-                            if confirmed is not None:
-                                confirmed[shard] = result[3]
+                            confirmed[shard] = result[3]
                             pieces_left.stop()
                         return result
                     finally:
@@ -3747,6 +3758,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             if hold is not None:
                 hold.alone()
             chunks, red, flakes, alones = [], [], [], {}
+            repeated = {}    # by index, the last red of a piece that already went whole again
+
+            def sure():    # a piece's own red is confirmed: the check cannot pass any more
+                return any(set(tests) - set(known) for tests in confirmed.values())
 
             def goes(index):
                 """Piece `index`'s goes after its first, as `go_again` runs them: it yields what
@@ -3754,7 +3769,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 code, piece, killed, tests, ran = results[index]
                 shard = f"{index + 1}/{count}"
                 failed = only = alone = passed = hung = None
-                how = "failed"
+                how, left = "failed", WHOLE_AGAIN
                 if shard in silenced and not cancel.is_set():
                     # stopped at its suite's pace: once more alone, with the rest of the limit
                     piece.seek(0)
@@ -3779,12 +3794,16 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         # red in a fraction of its time; one the shell or a signal ended confirms
                         # nothing; passing, the whole piece decides, as a failure can need the
                         # tests that ran before it, and a runner that stops at its first failure
-                        # names none of those it never reached.
+                        # names none of those it never reached.  Red again by tests that pass
+                        # alone too, it goes whole again, `WHOLE_AGAIN` times in all, while no
+                        # other piece's red is confirmed: 10 of 11 such pieces were red by tests
+                        # that failed, then passed, on other trees as well, and the search each
+                        # started, by whole checks of 40 minutes, held 47 approved changes for
+                        # ten hours (25 Dec 2026).
                         if code:
                             if killed or ran_to_end(code):
                                 alone = "its failed tests failed again, run alone"
-                                if confirmed is not None:
-                                    confirmed[shard] = tests
+                                confirmed[shard] = tests
                             break
                         if hung:
                             # what hung needs what ran before it, and the piece's own goes,
@@ -3800,16 +3819,20 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             flakes.append(flaky_record(f"{command} (AK_SHARD={shard})", failed,
                                                        piece.read(), activity, run_dir, log, how))
                             if flaky is not None:
-                                flaky.extend(ran_alone)
+                                flaky.extend(test for test in ran_alone if test not in flaky)
                             passed = ran_alone
-                        only = None
+                        # one it did not run alone may fail there too: no go after the next
+                        only, left = None, left - 1 if set(only) <= set(ran) else 0
                     elif killed:
                         if not tests:
                             break   # it names no test it had not ended
                         hung, only = (code, piece, killed, tests, ran), tests
                     elif not code:
                         break
-                    elif failed is None:
+                    elif failed is None or (passed and left and tests and ran_to_end(code)
+                                            and not sure()):
+                        if passed:
+                            repeated[index] = code, piece, killed, tests, ran
                         piece.seek(0)
                         failed = piece.read()
                         # Only a piece whose runner ended it (`ran_to_end`) may narrow to its
@@ -3880,6 +3903,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     answer(index)
                 while going or running:
                     side_by_side()
+                    if sure():    # maybe only now, by a sibling's tests: these reds stand
+                        for index in repeated.keys() & going.keys():
+                            answer(index, repeated[index])
                     if not going:
                         break
                     if hold is None and not over():
@@ -3940,7 +3966,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             if clean_timings is not None:
                 began = time.monotonic()
                 try:
-                    if (confirmed is not None and flaky is not None
+                    if (flaky is not None
                             and _landing_clean_eligible(checked, blamed, chosen, None, only, known)
                             and count >= 2 and starts == count and helper_starts == 0
                             and len(first_shards) == count and away is None and not any(where)

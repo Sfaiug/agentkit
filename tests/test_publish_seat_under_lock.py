@@ -34,6 +34,18 @@ class PublishSeatUnderLock(Sandbox):
                 self.assertIsNone(free)
         self.assertEqual(self.published([{"name": "fix-api"}], announce=rename), ["fix-api"])
 
+    def test_the_runs_are_read_once_no_draw_is_deciding_that_seat(self):
+        reads = []
+
+        def read():
+            with config.seat_file_lock(config.seat_state_path("fix-api").with_suffix(".announce"),
+                                       wait=False) as free:
+                reads.append(free)
+            return []
+        with patch.object(orch, "sessions", return_value=[{"name": "fix-api"}]):
+            handback.publish_seat("fix-api", read)
+        self.assertEqual(reads, [False], "a draw's newer runs would be overwritten by older ones")
+
     def test_a_seat_renamed_away_is_left_to_its_rename(self):
         config.session_path("fix-api").write_text("{}\n")
         config.rename_session("fix-api", "parse-api")

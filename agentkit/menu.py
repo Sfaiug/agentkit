@@ -3,7 +3,7 @@ the moment it is pressed, and from a pipe it is a line.
 
     agentkit                                                              14:02
     ────────────────────────────────────────────────────────────────────────
-      Acme I    ━━────────  21% left   Zeta     ━━━━━━━───  69% left
+      Acme I  ━━━────────────   21% left  Zeta    ━━━━━━━━━━╸────   69% left
 
          atoll-speed-check   build   opus
          fable               review  astra
@@ -195,7 +195,6 @@ USAGE = ("usage: ak [--client] [--dry-run]   "
 RUN_RECORDS = "run-records.db"   # under STATE: one independently replaceable row per run.json
 _RUN_RECORDS = None
 _SEAT_RECORDS = None
-_GONE = errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.ELOOP   # a run.json no retry reads: none, or a loop
 # The code `found` and `groups` are made and read in: a read crosses a restart only to the same.
 CODE = hashlib.sha256(b"".join(Path(__file__).with_name(name).read_bytes()
                                for name in ("menu.py", "orch.py"))).hexdigest()
@@ -3240,7 +3239,7 @@ class _SeatRecords(_RunRecords):
                     (config.STATE / RUN_RECORDS).as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
                 yield from ((stamp, state) for _, stamp, state in _RunRecords._rows(db, directory.name))
 
-        for found in held() if error.errno not in _GONE else ():     # gone: no proof of it stands, whatever stat finds
+        for found in held() if error.errno not in record.GONE else ():     # gone: no proof of it stands, whatever stat finds
             if found[1] is not None and (now := _receipt(directory)) in (None, found[0]):
                 candidates[directory] = found       # unshown while a stat fails as a disk may
                 return found[1] if now else None
@@ -3269,11 +3268,11 @@ class _SeatRecords(_RunRecords):
 
 
 def _receipt(directory):
-    """Its run.json's stamp, `parsed._ABSENT` where it is `_GONE`, None where a stat failed as a disk may."""
+    """Its run.json's stamp, `parsed._ABSENT` where it is `record.GONE`, None where a stat failed as a disk may."""
     try:
         return parsed._stamp(os.stat(directory / "run.json"))
     except OSError as error:
-        return parsed._ABSENT if error.errno in _GONE else None
+        return parsed._ABSENT if error.errno in record.GONE else None
 
 
 def attended(state, resolved=None):
@@ -3281,7 +3280,7 @@ def attended(state, resolved=None):
     return not state.get("unattended") and not smoke_run(state, resolved)
 
 
-def run_records(*, cache=True, rest_may_lag=False):
+def run_records(*, cache=True, rest_may_lag=False, strict=False):
     """Every run's record, each every reader's (`record.runs`), so only read.
 
     A process's first pass hands `parsed` the census saved in SQLite, so it opens only a run.json
@@ -3299,13 +3298,15 @@ def run_records(*, cache=True, rest_may_lag=False):
     decides from them; an open run's paths are resolved only once its record changed, so a symlink
     that moved shows by the next full read; the list comes back the same object while nothing
     changed.  Every other caller decides on what it reads, and looks at every run.
+
+    With `strict`, a run that a retry may read raises (`record.runs_now`).
     """
     global _RUN_RECORDS
     with parsed.CENSUS_LOCK:
         _RUN_RECORDS = _RunRecords.current(_RUN_RECORDS, cache=cache)
         if rest_may_lag:
             return _RUN_RECORDS.reader.read(attended, _RUN_RECORDS.save)
-        return _RUN_RECORDS.snapshot(record.runs())
+        return _RUN_RECORDS.snapshot(record.runs_now(strict=True) if strict else record.runs())
 
 
 def seat_records(name):
@@ -3781,8 +3782,8 @@ def meter_lit(shown, moved, suffix="", fresh=False):
     return start
 
 
-METER = 10        # cells of a subscription's meter on the ak screen
-COLUMN = 33       # ... and of its whole cell, its label, meter and share or `empty until` date
+METER = 10        # cells of a subscription's meter on `Subscriptions`
+COLUMN = 33       # ... and of its label, meter and share: the least a cell sharing a line has
 
 
 def usage_columns(width):
@@ -3792,9 +3793,12 @@ def usage_columns(width):
 
 def usage_cell(width, n):
     """(first, last), the columns from 1 of the `n`th cell, from 0, of a line of the grid
-    `usage_lines` draws `width` wide: all of it a meter's, its padding too."""
-    room = min(COLUMN, width - 2)
-    return 3 + n * (room + 2), 2 + n * (room + 2) + room
+    `usage_lines` draws `width` wide: all of it a meter's, its padding too.  The cells are
+    equally wide, the last ending at `width`, what does not divide evenly between them."""
+    columns = usage_columns(width)
+    each = width // columns         # a cell and the two blanks before it
+    first = 3 + n * (width - each) // max(1, columns - 1)
+    return first, first + each - 3
 
 
 def barred(left, said):
@@ -3810,46 +3814,57 @@ def usage_lines(cfg, width, lit=None, rows=None, ending=None, columns=None, cell
     One whose login ends soon (`login_notes`) or needs a price fills amber, and `lit`, from 1, the
     one the pointer or the highlight is on, is on the selection over its whole cell, as any cell
     is lit (terminal.selected), every colour in it kept.  The rest is said under the grid
-    (`usage_detail`).  What each cell says is whole: the labels give way to the longest, and a
-    width with no room for a label beside it has no grid (`[]`), the screen saying the readings
+    (`usage_detail`).  What each cell says is whole: the labels give way to it, and a width
+    with no room for a label beside it has no grid (`[]`), the screen saying the readings
     (`usage_summary`).  `ending`, `login_notes` of `rows` where the caller has read them already;
-    `columns`, as many to a line as `Subscriptions` draws, one; `cells`, `usage_cells`' answer
-    already in hand, or with gliding meters at their frame's reading (`gliding`)."""
+    `columns`, as many to a line as `Subscriptions` draws, one, its bar METER long and its share
+    right after it, where the grid's bars fill their cells (`usage_cell`) and its shares end
+    with them; `cells`, `usage_cells`' answer already in hand, or with gliding meters at their
+    frame's reading (`gliding`)."""
     rows = usage_rows(cfg) if rows is None else rows
     found = [(*cell[:3], terminal.plain(cell[3]))
              for cell in (usage_cells(cfg, rows=rows) if cells is None else cells)]
     if not found:
         return []
-    columns, room = columns or usage_columns(width), min(COLUMN, width - 2)
+    grid = columns is None
+    columns = columns or usage_columns(width)
+    room = usage_cell(width, 0)[1] - 2 if grid else min(COLUMN, width - 2)
 
-    # what a cell says beside its label: its meter at the least, four cells, then its share
-    said_room = max(terminal.cells(said) + (6 if barred(left, said) else 0)
-                    for _, _, left, said in found)
+    # what a cell says beside its label: its meter at the least, four cells, then its share.  On
+    # the grid no reading moves a column: where meters share a line `empty until Sat 22:59` always
+    # has its room, and what says more in place of a bar, as a balance does, cuts its own label
+    needs = [terminal.cells(said) + (6 if barred(left, said) else 0) for _, _, left, said in found]
+    said_room = max([21 if columns > 1 else 1] + [
+        need for need, (_, _, left, said) in zip(needs, found) if barred(left, said) or not grid])
     label_room = min(12, room - 2 - said_room,
                      max(terminal.cells(terminal.plain(label)) for _, label, _, _ in found))
-    if label_room < 1:
+    labels = [min(label_room, room - 2 - need) for need in needs]
+    if min(labels) < 1:
         return []
-    # a phone's one column is its width: the meter gives way first, down to four cells
-    meter = max(4, min(METER, room - label_room - 13))
+    # what the label, two blanks on each side and `100% left` leave, but four cells at the least
+    meter = max(4, min(room if grid else METER, room - label_room - 13))
+    share = room - label_room - meter - 4 if grid else 0        # it ends with its cell
     ending = login_notes(rows) if ending is None else ending
     lines = []
     for start in range(0, len(found), columns):
-        cells = []
+        line = ""
         for number, (_, label, left, said) in enumerate(found[start:start + columns], start + 1):
             ends, _, plan = ending[number - 1]
             warn = ends or (plan and number <= len(rows) and money.plan_before(
                 cfg, rows[number - 1][0], rows[number - 1][3], plan, rows[number - 1][2]))
-            shown = terminal.cut(terminal.plain(label), label_room)
-            text = shown + " " * (label_room - terminal.cells(shown) + 2)
+            shown = terminal.cut(terminal.plain(label), labels[number - 1])
+            text = shown + " " * (labels[number - 1] - terminal.cells(shown) + 2)
             if not barred(left, said):  # no meter: `empty until`, or why there is none, or credits
                 text += (terminal.styled(said, "amber") if warn
                          else terminal.styled(said, "dim") if left is None else said)
             else:
                 full, rest = terminal.share_parts(left / 100, meter)
                 text += ((terminal.styled(full, "amber") if warn else full)
-                         + terminal.styled(rest, "border") + "  " + said)
-            cells.append(text + " " * max(0, room - terminal.cells(text)))
-        line = ("  " + "  ".join(cells)).rstrip()
+                         + terminal.styled(rest, "border") + "  " + said.rjust(share))
+            first, _ = usage_cell(width, number - 1 - start)
+            line += " " * (first - 1 - terminal.cells(line)) + text
+        if grid and start + columns <= len(found):  # a full line ends at the edge, whatever it says
+            line += " " * (width - terminal.cells(line))
         if lit and start < lit <= start + columns:
             line = terminal.selected(line, *usage_cell(width, lit - 1 - start))
         lines.append(line)
@@ -9204,10 +9219,10 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
     on a row moves the highlight there, and on a key-line item lights it (`draw`).  ↑ past the
     first seat, or from under the grid with none, reaches the meters, and Enter or a click on
     one opens its row on `Subscriptions` (config_subscriptions), the highlight on it back from
-    there.  A digit waits half a second for a second one, a resize or not, and a key read while
-    it waits is kept for after, with the screen it was read on.  The highlight is the seat's
-    name, so it stays on its seat whatever comes or goes above it, and a meter's its
-    subscription's.  A key that does nothing here is let go without a word, `i` among them, and
+    there.  A digit waits half a second for a second one, a resize or not; any other key, or a
+    click, opens the seat at once and is spent, or it would act on the menu the owner comes back
+    to, whenever that is.  The highlight is the seat's name, so it stays on its seat whatever
+    comes or goes above it, and a meter's its subscription's.  A key that does nothing here is let go without a word, `i` among them, and
     every key that does something gives the terminal back
     before it does it -- but the row's options, `c` and `n`, read with the keys on the screen the
     menu has: `stop` closes a done seat at once and
@@ -9223,7 +9238,7 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
     """
     restarted = "AK_MENU_CURSOR" in os.environ    # by the exec below: the same screen, on new code
     cursor = restored(os.environ.pop("AK_MENU_CURSOR", ""))
-    page, ahead, look, updating, updated = 0, None, False, None, False
+    page, look, updating, updated = 0, False, None, False
     pointing = False                      # the highlight is where the owner points (`draw`)
     option = None                         # the lit row's option it is on, None the row itself
     updates = []                         # this loop's inbox, independent of the usage/read worker
@@ -9345,9 +9360,7 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
             if tidy is not None:
                 live.tidy(tidy)           # maintenance too: the first draw is as recorded
                 tidy = None
-            if ahead is not None:
-                (key, shown), ahead = ahead, None
-            elif wanted and option == "stop" and left is None:     # clicked on its bar, its row lit
+            if wanted and option == "stop" and left is None:       # clicked on its bar, its row lit
                 key, shown = "stop", drawn
             else:
                 key, shown = moving(clock, live.wake_fds(),
@@ -9464,8 +9477,6 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                             pointing = drawn["pointing"]
                     if isinstance(more, terminal.Key) and "0" <= more.char[:1] <= "9":
                         key += more.char
-                    elif more is not None:
-                        ahead = (more, drawn)     # read early: kept, with the screen it was read on
                 # whatever the key opens, the menu back replays nothing; the digit wait before
                 # it is still the menu, where the highlight fades as anywhere on it, and so is
                 # the card `stop` asks on, the key ending what moves as one does on a page

@@ -29,7 +29,7 @@ INBOX = "Merge acme#7? yes/no"
 class Harness:
     """A seat's harness, as notify sees it: one conversation and the owner's messages in it."""
     name = "claude"
-    reads_messages = True
+    reads_messages, names_answered = True, False
 
     def __init__(self):
         self.said = []
@@ -141,6 +141,14 @@ class AnswerTypedIntoTurn(Sandbox):
         self.turn_ends_at(1300.0)
         self.tick_at(1310.0)
         self.assertIsNone(notify.last(SEAT))
+
+    def test_a_question_kept_back_reads_the_conversation_only_for_answers_that_name_it(self):
+        """A turn runs for hours, and each look at its seat read all that was ever said there."""
+        self.asks_at(1000.0)
+        for self.harness.names_answered in (False, True):
+            with patch.object(self.harness, "user_messages", return_value=[]) as read:
+                self.tick_at(1010.0)
+            self.assertEqual(read.called, self.harness.names_answered)
 
     def test_a_harness_that_reads_no_messages_answers_nothing(self):
         self.asks_at(1000.0)

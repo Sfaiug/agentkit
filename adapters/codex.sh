@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Codex CLI adapter.  run <model> <effort> <workspace> <prompt-file> <out-dir> [session-id]
 #                     usage        -> ChatGPT plan, meters and credits left, as JSON; a 401/403
-#                                  lets codex renew once (`codex debug models`), recording a
-#                                  still-refused token's digest in $REFUSED (cleared on 200) and,
-#                                  when not `token_revoked`, its age since `auth_time` in $LASTED
-#                                  (cleared on 200 once a login outlives it)
+#                                  lets codex renew once (`renew`), recording a still-refused
+#                                  token's digest in $REFUSED (cleared on 200) unless codex could
+#                                  not ask for another, and, when not `token_revoked`, its age since
+#                                  `auth_time` in $LASTED (cleared on 200 once a login outlives it)
 #                     reset-status -> usage-limit resets available, with the weekly meter, as JSON
 #                     reset        -> spend one usage-limit reset, and print the meter it left
 #                     interactive <model> <effort> [session-id [new]] -> the TUI command line,
@@ -13,7 +13,7 @@
 #                                  has no flag for one, so a Codex seat is given no id at all
 #                     install      -> npm i -g @openai/codex, unless codex is already here
 #                     login [again] -> the device-code login, unless already logged in; `again`
-#                                  or a recorded refusal signs in afresh over a login that stands
+#                                  or one `auth` says no to signs in afresh over a login that stands
 #                     logout       -> `codex logout` of this login alone and its refusal; 0 at
 #                                  once where an account's home holds no login
 #                     forget       -> a named account's own files removed, its Codex home,
@@ -68,7 +68,7 @@ BACKGROUND_COMPACTION='features.async_compaction={enabled=true,model_async_compa
 # to everything it starts, so a call that names no account drops one for the same reason.
 case ${CODEX_HOME:-} in "$HOME"/.codex-*) unset CODEX_HOME ;; esac
 # The access token ChatGPT refused even after codex's own renewal, written down by `usage` as
-# its SHA-256 digest -- never the token itself -- and read by `auth` and `login`: that token is
+# its SHA-256 digest -- never the token itself -- and read by `auth`: that token is
 # a logout until auth.json holds another or /usage answers 200.  The digest is of the very token
 # that was sent, so a login saved while the request was out is never taken for it.
 # Beside it, $LASTED keeps how many whole seconds the last non-revoked login lasted from its id
@@ -129,6 +129,17 @@ who() {
   local email
   email=$(claim '["email"]') && [ -n "$email" ] && printf '; logged in as %s' "$email"
 }
+# Session-identifying claims of the id token: a renewal keeps every claim the previous login
+# already carried, while a fresh sign-in changes at least one of them.
+login_id() {
+  jq -c "$ID_PAYLOAD | objects | {email, sub, sid, auth_time} | with_entries(select(.value != null and .value != \"\"))" \
+    "$AUTH" 2>/dev/null
+}
+same_login() {
+  jq -en --argjson a "${1:-"{}"}" --argjson b "${2:-"{}"}" \
+    'all("email","sub","sid","auth_time"; ($a[.] == null) or ($b[.] == null) or ($a[.] == $b[.]))' \
+    >/dev/null 2>&1
+}
 
 # Which login a turn uses is codex's own choice: `auth_mode`, else the key wherever one is saved.
 BY_KEY='((.auth_mode // (if .OPENAI_API_KEY == null then "chatgpt" else "apikey" end)) == "apikey")'
@@ -137,10 +148,51 @@ SAVED_KEY='(.OPENAI_API_KEY | strings | select(test("[^[:space:]]")))'
 ACCESS_TOKEN='(.tokens.access_token? // .access_token? | strings | select(length > 0))'
 digest() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
 refused() {
-  local rec tok=${1:-}
-  rec=$(cat -- "$REFUSED" 2>/dev/null || true); [ -n "$rec" ] || return 1
-  [ -n "$tok" ] || tok=$(jq -r "$ACCESS_TOKEN" "$AUTH" 2>/dev/null)
-  [ -n "$tok" ] && [ "$rec" = "$(printf '%s' "$tok" | digest)" ]
+  local rec
+  rec=$(cat -- "$REFUSED" 2>/dev/null || true)
+  [ -n "$rec" ] && [ "$rec" = "$(printf '%s' "$1" | digest)" ]
+}
+# Has codex renew the login and prints the access token it then holds: a new one, none where its
+# sign-in server refused, the old one where that server could not be asked.  Only codex's app
+# server tells these apart (`codex debug models` exits 0 without a word, 0.179.0, 26 Dec 2026),
+# and it answers only while its input is open.  Exits 124 if our deadline passes while it is
+# still waiting on the sign-in server, distinct from an error or exit without an answer.
+renew() {
+  [ -z "$ACCOUNT" ] || set -- -c "$STORE"
+  python3 -I -c 'import json, os, select, subprocess, sys, time
+end = time.monotonic() + 10
+codex = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+try:
+    codex.stdin.write(b"""{"id":"hello","method":"initialize","params":{"clientInfo":{"name":"agentkit","version":"1"}}}
+{"method":"initialized"}
+{"id":"renewed","method":"getAuthStatus","params":{"includeToken":true,"refreshToken":true}}
+""")
+    codex.stdin.flush()
+    buf = b""
+    while (left := end - time.monotonic()) > 0 and select.select([codex.stdout], [], [], left)[0]:
+        chunk = os.read(codex.stdout.fileno(), 65536)
+        if not chunk:
+            raise SystemExit(1)
+        buf += chunk
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            said = json.loads(line)
+            if said.get("id") == "renewed":
+                print(said["result"]["authToken"] or "")
+                raise SystemExit(0)
+    raise SystemExit(124)
+finally:
+    for pipe in (codex.stdin, codex.stdout):
+        try:
+            pipe.close()
+        except OSError:
+            pass
+    try:
+        codex.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        codex.kill()
+        codex.wait()
+' codex "$@" app-server 2>/dev/null
 }
 
 # jq is the tool most likely to be missing, so build the error object with printf
@@ -216,6 +268,7 @@ auth() {
   case "$exp" in null|*[!0-9]*)
     echo "codex: the expiry in $AUTH cannot be read; run \`codex login\`" >&2; return 1 ;;
   esac
+  exp=${exp#"${exp%%[!0]*}"}; exp=${exp:-0}
   [ "${#exp}" -gt 11 ] && exp=$(( exp / 1000 ))    # milliseconds where it records them
   [ "$exp" -gt "$(date +%s)" ] || {
     echo "codex: the token in $AUTH expired; run \`codex login\`" >&2; return 1; }
@@ -321,6 +374,7 @@ usage)
     case $rc in 1) err "cannot create header file in $TMPD" ;;
                 2) err "$AUTH has no tokens.access_token/account_id" ;; esac
     at=$(auth_time || true)
+    id=$(login_id || true)
     body=$(get "$API/usage")
     rc=$?
     rm -f -- "$HF"
@@ -328,21 +382,28 @@ usage)
   }
   ask
   # A 401/403 may be a lapsed access token codex has not refreshed yet.  Let codex renew once
-  # (`codex debug models`, the cheapest renewing command; never write auth.json here) and ask
-  # once more.  When ChatGPT refuses that token too, record its digest in $REFUSED so `auth`
-  # answers no and `login` signs in afresh; a token already on record is not renewed again.
+  # (never write auth.json here) and ask once more.  When ChatGPT refuses that token too, record
+  # its digest in $REFUSED so `auth` answers no and `login` signs in afresh; a token already on
+  # record is not renewed again.  Two refusals end no login: one whose renewal codex could not ask
+  # for, and one signed in meanwhile, which has had none.  `token_revoked` always does.
   # Unless ChatGPT says `token_revoked`, also record how long this login lasted from `auth_time`.
   case "$code" in 401|403)
     if ! refused "$TOK" && program codex; then
-      set -- debug models
-      [ -z "$ACCOUNT" ] || set -- -c "$STORE" "$@"
-      codex "$@" </dev/null >/dev/null 2>&1
+      old=$TOK old_id=$id rev=
+      if revoked "$body"; then
+        rev=1
+        if mkdir -p -- "${REFUSED%/*}"; then printf '%s' "$old" | digest >"$REFUSED"; fi
+      fi
+      rrc=0; new=$(renew) || rrc=$?
+      over=$rev; [ "$rrc" -eq 124 ] || [ "$new" = "$old" ] || over=1
       [ -r "$AUTH" ] || err "no $AUTH after codex renewal; run 'codex login' once"
       ask
       case "$code" in 401|403)
-        if mkdir -p -- "${REFUSED%/*}"; then
+        if { revoked "$body" || { [ -n "$over" ] && [ "$TOK" = "${new:-$old}" ] &&
+            same_login "$old_id" "$id"; }; } &&
+            mkdir -p -- "${REFUSED%/*}"; then
           printf '%s' "$TOK" | digest >"$REFUSED"
-          if [ "$rc" -eq 0 ] && [ -n "$at" ] && ! revoked "$body"; then
+          if [ "$rc" -eq 0 ] && [ -n "$at" ] && [ -z "$rev" ] && ! revoked "$body"; then
             age=$(( $(date +%s) - at ))
             [ "$age" -gt 0 ] && printf '%d\n' "$age" >"$LASTED"
           fi
@@ -442,7 +503,8 @@ install)
   npm i -g @openai/codex ;;
 login)
   program codex || { echo "codex.sh login: codex is not installed" >&2; exit 2; }
-  [ "${1:-}" = again ] || { refused && set -- again; }   # a refused login signs in afresh as `again` does
+  # A login `auth` says no to signs in afresh as `again` does; 2 is no answer.
+  [ "${1:-}" = again ] || auth >/dev/null 2>&1 || [ $? -ne 1 ] || set -- again
   if [ -n "${AGENTKIT_FORBID_EMAILS:-}" ]; then
     stage_py=$(python3 -I -c 'import os,sys; print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))),"tools","stage_login.py"))' "${BASH_SOURCE[0]}") || exit 1
     if [ "${1:-}" != again ] && [ -s "$AUTH" ]; then

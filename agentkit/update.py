@@ -16,8 +16,8 @@ this host has are upgraded, none on a client, whose harnesses are its owner's ow
 `ak update` none while a session is working; the tick upgrades one that is behind its latest
 release in the background, sessions or not (see `keep_current`), and no two upgrades ever run
 at once.  Agentkit itself moves after the harnesses either way, and the three-minute tick moves
-it on its own, in both cases only to a commit whose `tests/live.sh` has no regression where it
-has one (`live_target`), on a client only to its home's (`follow`), and never while a harness
+it on its own, to main where this host may push and to origin's checked `live` elsewhere
+(`live_target`), on a client only to its home's (`follow`), and never while a harness
 upgrade runs: its gates test one agentkit commit from start to end.  The tick starts a check
 only once the logins it lends will outlast it (`_waits_for_login`), `ak update` at once.
 """
@@ -682,6 +682,16 @@ def startup():
     return failed
 
 
+def switch(directory, target, **kw):
+    pending = config.STATE / PENDING
+    owed = pending.exists()
+    pending.touch()     # a tick cut off once it is swapped in still owes the install
+    why = versions.switch(directory, target, **kw)
+    if why and not owed:
+        pending.unlink(missing_ok=True)
+    return why
+
+
 def update_agentkit(progress=None, pull=True):
     """Move ~/agentkit forward and reinstall from it; the exit code.
 
@@ -757,17 +767,12 @@ def update_agentkit(progress=None, pull=True):
                     target = pull if _holds(hold, pull) else ""
                 if not target:
                     say(f"update: agentkit: held since {hold['commit'][:12]} was put back: moves "
-                        f"once {hold['seat']}'s fix has merged and passed tests/live.sh"
+                        f"once {hold.get('seat', 'the seat')}'s fix has merged"
                         if hold else
-                        "update: agentkit: origin/main moves here once its tests/live.sh passed")
+                        "update: agentkit: no new version to move to")
                     return 0
                 say(f"update: {directory} goes to {target[:12]}")
-                owed = pending.exists()
-                pending.touch()     # a tick cut off once it is swapped in still owes the install
-                why = versions.switch(directory, target)
-                if why:
-                    if not owed:    # nothing was swapped in, so the version live owes nothing new
-                        pending.unlink(missing_ok=True)
+                if why := switch(directory, target):
                     say(f"update: {why}")
                     return 1
                 if hold:    # this move holds the fix, so from here on nothing is held
@@ -816,8 +821,8 @@ def follow(alias, progress=None):
     """Move ~/agentkit, on a client of `alias`, to the commit ~/agentkit is at on that home, as
     every move of ak goes (`update_agentkit`), once the home's move there is final
     (`versions.final`), its install.sh run again while it is owed: (exit code, "") once ~/agentkit
-    is that commit, its install.sh passed, else (exit code, why not).  The home ran the commit's
-    live checks already, so every move of a client goes here, a standby's pass included."""
+    is that commit, its install.sh passed, else (exit code, why not).  Clients, including
+    standbys, follow the home's final moves even while its live checks are running."""
     # The home's own paths, which its shell resolves under its HOME: a Mac's under /Users follows
     # a Linux home's under /home.  The home is no client, so its keep link is where
     # `versions.keep_link` names it there.  A move links before it swaps, and a put-back swaps
@@ -934,8 +939,7 @@ def update_once(where, **kw):
 
 
 def go_live(log, now=None):
-    """The tick's half of `update_self`: agentkit live within one tick of origin/main moving,
-    or of its `tests/live.sh` passing (`live_tick`).
+    """Install main before checking it. Hosts following live still check it without model calls.
 
     Only the checkout this tick runs from moves -- the cron line runs ~/agentkit/bin/ak --
     so a tick from a worktree, a test's above all, never touches the live one.  A fetch that
@@ -948,8 +952,19 @@ def go_live(log, now=None):
     if agentkit_dir().resolve() != config.REPO:
         return
     versions.finish(agentkit_dir())
-    fetched = not _git("fetch", "--quiet", "origin", "main", timeout=FETCH_CAP)[0]
-    live_tick(log, time.time() if now is None else now, fetched)
+    # The wildcard also works before the first pass creates live.
+    fetched = not _git("fetch", "--quiet", "--prune", "origin", "main",
+                       "+refs/heads/live*:refs/remotes/origin/live*", timeout=FETCH_CAP)[0]
+    pushes = may_push()
+    _tell_put_back(log)
+    if pushes:
+        _move(log, fetched, pushes)
+    live_tick(log, time.time() if now is None else now, fetched, pushes)
+    if not pushes:
+        _move(log, fetched, pushes)
+
+
+def _tell_put_back(log):
     put_back = config.TMP / PUT_BACK
     if put_back.exists():
         with (config.TMP / MOVING).open("a") as lock:
@@ -962,7 +977,10 @@ def go_live(log, now=None):
                 if ((record := _handed(put_back))
                         and _gate_hand_back(put_back, record, log, first=True)):
                     log(f"handed agentkit's put-back of {record['commit'][:12]} back to fix")
-    target = live_target(log, fetched=fetched)
+
+
+def _move(log, fetched, pushes):
+    target = live_target(log, fetched=fetched, pushes=pushes)
     # exit 1 is the target ahead of HEAD; anything else, a failed fetch above all, is not
     moved = bool(target) and _git("merge-base", "--is-ancestor", target, "HEAD")[0] == 1
     pending = config.STATE / PENDING
@@ -971,16 +989,9 @@ def go_live(log, now=None):
     head = target if moved else _git("rev-parse", "HEAD")[1]
     failed, lines = update_once("watch", pull=moved and target)
     if not failed:
-        # one a harness upgrade held back moved nothing: a tick after that upgrade says this.
-        # Only a commit's whole id reads as one, so the push neither deletes `live` nor names
-        # whatever HEAD is by then.  Whether this host may push is origin's to say, unforced
-        # `live` only moves ahead, and the next commit logged live carries it past a failed push.
         code, at = _git("rev-parse", "--verify", "--quiet", "HEAD^{commit}")
         if not pending.exists() and not code and at == head:
             log(f"agentkit is live at {head[:12]}")
-            if not _git("push", "--quiet", "origin", f"{head}:refs/heads/live",
-                        timeout=FETCH_CAP, env={"GIT_TERMINAL_PROMPT": "0"})[0]:
-                log(f"origin's live is at {head[:12]}")
     elif lines:
         log(f"WARN agentkit did not go live at {head[:12]}:")
         for line in lines:
@@ -1130,35 +1141,39 @@ def _live_ended(check, code):
             else (check / "exit").stat().st_mtime)
 
 
-def live_target(log=None, *, fetched=True):
-    """The commit a move of ~/agentkit goes to, or "" while there is none.
-
-    origin/main when the checkout has it already, when it has no `tests/live.sh`, or when a
-    check of it passed or failed only where HEAD also failed; else the newest such commit,
-    so what moves is exactly what passed, however far origin/main has gone on since.  A commit
-    put back (`failed`) is none of these, whatever its checks say, and while a put-back holds
-    the moves (`_hold`) neither is one lacking its fix.
-    """
+def live_target(log=None, *, fetched=True, pushes=None):
+    """Where this install can move, or "" while a put-back blocks it or origin is offline."""
     # A broken ref can be why the fetch failed in the first place.
     failed = _failed(strict=True)
     if failed is None:
         if log:
             log(f"WARN {FAILED_UNREADABLE}")
         return ""
-    return _live_target(failed, _hold()) if fetched else ""
+    return _live_target(failed, _hold(), pushes) if fetched else ""
 
 
-def _live_target(failed, hold):
+def _published():
+    return _git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/live^{commit}")[1]
+
+
+def _live_target(failed, hold, pushes=None):
+    # Owner, 25 Dec 2026, on going live right after approval, full suite and live checks
+    # following with automatic undo: "I guess you convinced me. You'll do the work now."
     tip = _git("rev-parse", "--verify", "--quiet", "origin/main")[1]
-    passed = {commit for started, commit, check in live_checks() if commit not in failed
-              and not _alive(check, started, time.time()) and _live_passed(check, started)
-              and _holds(hold, commit)}
-    if tip not in failed and _holds(hold, tip) and (
-            not tip or tip in passed or _git("cat-file", "-e", f"{tip}:tests/live.sh")[0]
-            or not _git("merge-base", "--is-ancestor", tip, "HEAD")[0]):
-        return tip
-    newer = _git("rev-list", "--topo-order", f"HEAD..{tip}")[1].split() if passed else []
-    return next((commit for commit in newer if commit in passed), "")
+    if (tip and not _git("cat-file", "-e", f"{tip}:tests/live.sh")[0]
+            and not (may_push() if pushes is None else pushes)):
+        tip = _published()
+        # A follower must still advance if live moves during every check.
+        passed = {commit for started, commit, check in live_checks() if commit not in failed
+                  and not _alive(check, started, time.time()) and _live_passed(check, started)
+                  and _holds(hold, commit)}
+        if tip in passed:
+            return tip
+        if not tip or not passed:
+            return ""
+        newer = _git("rev-list", "--topo-order", f"HEAD..{tip}")[1].split()
+        return next((commit for commit in newer if commit in passed), "")
+    return tip if tip not in failed and _holds(hold, tip) else ""
 
 
 def _failed_refs_snapshot(common):
@@ -1216,17 +1231,15 @@ def _failed(*, strict=False):
 
 
 def _hold():
-    """The last put-back's record while it names a seat told (`put_back_hand_back`), its `fix`
-    the merge of that seat's earliest run on agentkit's repository launched since the put-back
-    (`back_at`), of those that merged, or "" until one has; None while nothing is held, a record
-    or seat that cannot be read included.  The commit put back passed its live check, so its
-    fault is one that check misses: every later commit that passes carries it until the fix's
-    merge is in.  Dated from the put-back, not from when the seat was told, so it is never late:
-    a run launched for something else before the seat read the line lets the hold go early."""
+    """A confirmed regression holds moves even while the seat is busy. Other put-backs
+    hold only once delivered. The fix is the earliest merged run on agentkit launched
+    by the seat since the put-back, including one launched before it read the line."""
     record = _handed(config.TMP / PUT_BACK)
     try:
         seat, since = config.resolve_session(record["seat"]), record["back_at"]
     except (config.Error, OSError, TypeError, KeyError):
+        if isinstance(record, dict) and record.get("regression"):
+            return {**record, "fix": ""}
         return None
     fixes, resolved = [], {}
     for _, state in run_record.runs():
@@ -1264,7 +1277,8 @@ def owed_live(now):
     # exit 1 is a commit HEAD lacks; anything else, one this checkout never fetched, is not owed
     # A broken ref blocks a move, but the stall monitor still needs to see what is waiting.
     failed = _failed()
-    owed = {commit for commit in {*passed, _live_target(failed, hold)} - failed
+    pushes = (_read_regular(config.STATE / MAY_PUSH) or "").strip() == "true"
+    owed = {commit for commit in {*passed, _live_target(failed, hold, pushes)} - failed
             if commit and _git("merge-base", "--is-ancestor", commit, "HEAD")[0] == 1
             and _holds(hold, commit)}
     if (config.STATE / PENDING).exists():
@@ -1330,44 +1344,24 @@ def _batch_measurement(now):
             and run_record.finite_number(took) and 0 < took <= LIVE_CAP else None)
 
 
-def live_tick(log, now, fetched):
-    """The tick's half of tests/live.sh: it starts the checks and ends them at their cap.
-
-    One past `LIVE_CAP` is ended by its runner (`LIVE_RUN`); that, or one of a commit the
-    checkout already has, is ended by its marker too, for whatever left its group -- out of
-    reach on a host with no /proc, as for every ak run there -- and its directory goes,
-    worktree and all, only once nothing of it runs.  One the cap ends, or that ended with no
-    exit code in time, is `stopped` before anything is signalled: red from then on, whatever
-    it says later.  While origin/main has a `tests/live.sh` and no check of it passed, one is
-    started, detached, once none runs, unless a delivering batch can afford another poll.
-    A red one is started again on `watch.RETRY_BACKOFF` from its end.  The newest red
-    check no later check passed is handed back (`live_hand_back`), wherever main went since,
-    once it is the second red in a row (a first red is only logged and waits for its retry),
-    unless an older one's notice was typed or told already.
-    A red tip with an exit code and failed labels first checks HEAD, reusing a result ended
-    since the tip check began; any other red is held and retried as it is. Only failed labels
-    shared with that result can pass the tip; those standing faults are handed back without
-    holding the move. The comparison stays with the tip result in `baseline`.
-    Offline, the tick decides on the origin/main it fetched last, but no check starts: origin
-    may have moved on from it since; nor does one a login would not last (`_waits_for_login`).
-    Unless GitHub last told this host it may push (`may_push`), the tick reads origin's `live`
-    for origin/main throughout and checks with no model turn: only a host that may push moves
-    `live` (`go_live`), so it takes what passed where the turns were paid.
+def live_tick(log, now, fetched, pushes=None):
+    """Check the installed commit against the last pass. A follower checks the published
+    commit against its install. Keep a check running across moves, up to LIVE_CAP, then
+    count it red even if its script later writes success. Only a second consecutive red
+    warrants a put-back, and faults shared with the baseline count as a pass.
     """
-    from . import release_batch, watch     # both reach this module
+    from . import release_batch, watch
     began = time.monotonic()
-    pushes = may_push()
+    if pushes is None:
+        pushes = may_push()
+    tip, head = _git("rev-parse", "HEAD")[1], _published()
     if not pushes:
-        fetched = fetched and not _git("fetch", "--quiet", "origin",
-                                       "+refs/heads/live:refs/remotes/origin/live",
-                                       timeout=FETCH_CAP)[0]
-    tip = _git("rev-parse", "--verify", "--quiet",
-               "origin/main" if pushes else "refs/remotes/origin/live^{commit}")[1]
-    head = _git("rev-parse", "HEAD")[1]
+        tip, head = head, tip
     had, running, pruned, done = {}, False, False, []
     for started, commit, check in live_checks():
         if commit not in had:
-            had[commit] = not _git("merge-base", "--is-ancestor", commit, "HEAD")[0]
+            had[commit] = (head and not _git("merge-base", "--is-ancestor", commit, head)[0]
+                           or (tip and _git("merge-base", "--is-ancestor", commit, tip)[0]))
         baseline = commit == head and tip != head
         notice = _handed(check)
         notice = notice and (check / "baseline").exists() and not notice["told"]
@@ -1376,17 +1370,15 @@ def live_tick(log, now, fetched):
                 and (capped if alive else _exit(check, started) is None))
         if stop:
             _put(check / "stopped", f"{now}\n")
-        if (alive or stop) and (capped or (had[commit] and not baseline)):
+        if (alive or stop) and capped:
             # its runner, told to, ends its group within one grace and writes its exit in the next
             worker.kill_marked(str(check), grace=2 * worker.MARK_KILL_GRACE)
             alive = _alive(check, started, now)
         if not alive and _live_passed(check, started):
-            # before the pruning below takes a pass the install has already; one `baseline` makes
-            # is kept where that is written
             _note_pass("live", started, _live_ended(check, _exit(check, started)))
         if alive:
             running = True
-        elif had[commit] and not (baseline or notice):
+        elif (had[commit] and not (baseline or notice)) or (pushes and (check / "local").exists()):
             # a pass dates the install it leaves owed (owed_live), so it stays until that passes
             if not (config.STATE / PENDING).exists():
                 shutil.rmtree(check, ignore_errors=True)
@@ -1397,13 +1389,14 @@ def live_tick(log, now, fetched):
         _git("worktree", "prune")
     mine = [(started, check, code) for started, commit, check, code in done if commit == tip]
     base, needs_base = [], False
-    if mine and mine[-1][2] != 0:
-        started, check, code = mine[-1]
+    candidates = [(s, c, rc) for s, commit, c, rc in done if not had[commit]]
+    if candidates and candidates[-1][2] != 0:
+        started, check, code = candidates[-1]
         failed = _live_failed(check)
         base = [(s, c, rc) for s, commit, c, rc in done if commit == head
                 and _live_ended(c, rc) >= started]
-        # without an exit code or a failed label, no HEAD result could pass the tip
-        needs_base = (not base and code is not None and bool(failed)
+        # Without an exit code or failed label no comparison could pass this check.
+        needs_base = (head and not base and code is not None and bool(failed)
                       and not _git("cat-file", "-e", f"{head}:tests/live.sh")[0])
         if base and code is not None and failed and base[-1][2] not in (None, 0):
             s, other, rc = base[-1]
@@ -1419,36 +1412,47 @@ def live_tick(log, now, fetched):
             if same and failed <= _live_failed(other):
                 _put(check / "baseline", other.name + "\n")
                 _note_pass("live", started, _live_ended(check, code))
+    passed = None
     episode = None      # a pass ends what was red before it; one typed or told stands until then
     reds = 0            # red checks in a row since the last pass, whichever commits they checked
     for started, commit, check, code in done:
-        if commit == head and not (check / "baseline").exists():
+        if had[commit]:
+            if (check / "baseline").exists():
+                live_hand_back(commit, check, code, log, standing=True)
             continue
         record = _handed(episode[1]) if episode else None
         if _live_passed(check, started):
             if code != 0:
                 live_hand_back(commit, check, code, log, standing=True)
-            episode, reds = None, 0
+            passed, episode, reds = commit, None, 0
             continue
         reds += 1
         if not (record and (record["typed"] or record["told"])):
             episode = (commit, check, code)
+    if pushes and _git("merge-base", "--is-ancestor", tip, "origin/main")[0]:
+        fetched = False    # never publish a checkout's own commits
+    if (pushes and fetched and release_batch._id(passed)
+            and not _git("push", "--quiet", "origin", f"{passed}:refs/heads/live",
+                         timeout=FETCH_CAP, env={"GIT_TERMINAL_PROMPT": "0"})[0]):
+        log(f"origin's live is at {passed[:12]}")
     if episode:
-        # A first red is logged and waits for its retry: the gate makes real model calls, and
-        # one provider blip is not main broken.  The second red in a row goes to a seat.
-        live_hand_back(*episode, log, hand=reds > 1 and (episode[0] != tip or not needs_base))
-    if (running or not fetched or not tip
-            or any(_live_passed(check, started) for started, check, _ in mine)
-            or _git("merge-base", "--is-ancestor", tip, "HEAD")[0] != 1
+        confirmed = reds > 1 and not needs_base
+        undo = pushes and confirmed and head
+        live_hand_back(*episode, log, hand=confirmed and not undo,
+                       rollback=undo if fetched and not running else None)
+        if undo:
+            return
+    if (running or not fetched or not tip or passed == tip
+            or (pushes and (config.STATE / PENDING).exists())
+            or (head and _git("merge-base", "--is-ancestor", tip, head)[0] != 1)
             or _git("cat-file", "-e", f"{tip}:tests/live.sh")[0]):
         return
-    if mine:
+    if needs_base and (mine or reds > 1):
+        tip = head
+    elif mine:
         started, check, code = mine[-1]
-        if needs_base:
-            tip = head
         ended = _live_ended(check, code)
-        if tip != head and now < ended + watch.RETRY_BACKOFF[
-                min(len(mine), len(watch.RETRY_BACKOFF)) - 1]:
+        if now < ended + watch.RETRY_BACKOFF[min(len(mine), len(watch.RETRY_BACKOFF)) - 1]:
             return
     # Finish the batch lookup before probing logins; recheck recovery, rollback refs and
     # the measurement before deferring, and re-probe logins if any post-probe lookup ran.
@@ -1471,9 +1475,11 @@ def live_tick(log, now, fetched):
                 and _waits_for_login("live", "tests/live.sh", margin("live"), log, now)):
             return
     gitcall.no_auto_gc(agentkit_dir())
-    log(f"checking agentkit at {tip[:12]} with tests/live.sh before it goes live")
+    log(f"checking agentkit at {tip[:12]} with tests/live.sh")
     check = config.STATE / LIVE / f"{tip}-{int(now)}"
     check.mkdir(parents=True)
+    if not pushes:
+        (check / "local").touch()
     orch.start_in_slice(
         [sys.executable, "-c", LIVE_RUN, str(check), str(agentkit_dir()), tip,
          str(int(now) + LIVE_CAP), str(worker.MARK_KILL_GRACE), str(config.TMP / MOVING)],
@@ -1502,19 +1508,19 @@ def _fail_titles(said):
     return [line.rstrip() for line in said.splitlines() if line.startswith("FAIL  ")]
 
 
-def live_hand_back(commit, check, code, log, hand=True, *, standing=False):
+def live_hand_back(commit, check, code, log, hand=True, *, standing=False, rollback=None):
     """Hand that red check of that commit back to fix, once, with its failed checks' titles
     and its output's path; with `hand` false it is only logged, as a first red waiting for its
     retry is.
 
     Its record is `handed` in the check's directory, the tick's own file: the line, the
     composer's mark while its Enter has not landed, so it is entered and never typed twice,
-    and `told` once it has.  A red that holds the install also records the seat told and
-    when, which its first place is read from (`first_place`).
+    and `told` once it has. A regression gives the seat first place until the install
+    moves (`first_place`). A rollback uses the put-back's own record instead.
     """
     record = _handed(check)
-    if record is None or (standing and not record.get("standing")
-                          and not (record["typed"] or record["told"])):
+    if rollback or record is None or (standing and not record.get("standing")
+                                      and not (record["typed"] or record["told"])):
         output = check / "output"
         output = output if output.exists() else check / "output.tmp"  # one never finished
         try:
@@ -1522,7 +1528,7 @@ def live_hand_back(commit, check, code, log, hand=True, *, standing=False):
         except OSError:
             said = ""
         titles = _fail_titles(said)
-        if standing:    # each failed label's own line, `SKIP` too: a skip fails this gate
+        if standing or (rollback and _live_failed(check)):    # SKIP also fails this gate
             labels = sorted(_live_failed(check))
             heads = [(line, line[6:].split(":", 1)[0]) for line in said.splitlines()
                      if line.startswith(("FAIL  ", "SKIP  "))]
@@ -1534,36 +1540,51 @@ def live_hand_back(commit, check, code, log, hand=True, *, standing=False):
                       for label in labels]
         stopped = "" if code is not None else ", stopped before it finished"
         log(f"WARN tests/live.sh has standing faults at {commit[:12]}:" if standing else
-            f"WARN agentkit stays as it is: tests/live.sh failed at {commit[:12]}:")
+            f"WARN tests/live.sh failed at {commit[:12]}:")
         for line in [*titles, *([f"[{stopped[2:]}]"] if stopped else [])]:
             log(f"  {line}")
+        if rollback:
+            from . import back
+            saved = check.parent / "last"
+            if back.regression(commit, rollback, titles, saved / output.name, log):
+                shutil.rmtree(saved, ignore_errors=True)
+                check.rename(saved)
+                for _, _, old in live_checks():
+                    if not (old / "baseline").exists():
+                        shutil.rmtree(old, ignore_errors=True)
+                _tell_put_back(log)
+            return
         where = f"Output: {config.tilde(output)}."
         record = dict(line=_fitted(f"tests/live.sh has standing faults on agentkit's main at "
-                                   f"{commit[:12]}, also failed on the running install{stopped}",
+                                   f"{commit[:12]}, also failed on the comparison commit{stopped}",
                                    titles, f"{where} Fix the standing faults.")
                       if standing else
-                      _fitted(f"tests/live.sh failed on agentkit's main at {commit[:12]}{stopped}, "
-                              "so this host stays on the agentkit it runs", titles,
+                      _fitted(f"tests/live.sh failed on agentkit's main at {commit[:12]}{stopped}",
+                              titles,
                               f"{where} Fix main: your next agentkit run goes first in line until "
                               "the install moves, so make it the fix."),
                       typed=None, told=False, standing=standing)
         _put(check / "handed", json.dumps(record))
+    if hand and not record["told"] and not record.get("standing"):
+        record["install"] = _git("rev-parse", "HEAD")[1]
     if hand and _gate_hand_back(check, record, log, first=not record.get("standing")):
         log(f"handed agentkit's failed tests/live.sh at {commit[:12]} back to fix")
 
 
-def put_back_hand_back(commit, said):
+def put_back_hand_back(commit, said, titles=(), output=""):
     """Hand back the put-back of `commit`, `said` as `ak back` said it: its record, written over
     the last one's, which each tick delivers (`go_live`), its fix's place is read from
-    (`first_place`), and once delivered holds every move until that fix (`_hold`).  Its caller
+    (`first_place`), and which holds moves until that fix (`_hold`).  Its caller
     holds `MOVING`, as the delivery does.  A record that cannot be written costs its hand-back,
     never the put-back."""
     try:
         (config.TMP / PUT_BACK).mkdir(exist_ok=True)
+        where = f"Output: {config.tilde(output)}. " if output else ""
+        line = _fitted(f"ak {said}", titles, f"{where}Fix main: your next agentkit run goes "
+                       "first in line, so make it the fix.")
         _put(config.TMP / PUT_BACK / "handed", json.dumps(dict(
-            commit=commit, back_at=time.time(), typed=None, told=False,
-            line=f"ak {said}. Fix main: your next agentkit run goes first in line, "
-                 "so make it the fix.")))
+            commit=commit, back_at=time.time(), regression=bool(output),
+            typed=None, told=False, line=line)))
     except OSError:
         pass
 
@@ -1589,23 +1610,20 @@ def _gate_hand_back(check, record, log, first=False):
 
 
 def first_place(state):
-    """Whether that run goes first as the fix of a red that holds the install (`live_hand_back`)
-    or of a put-back (`put_back_hand_back`).
+    """Whether that run goes first to fix a live check or a put-back.
 
-    While the install lacks a held commit, and while a put-back's record stands whatever the
-    install moves to, the seat told of it owns one place: its earliest
+    Until the install moves after a live check's notice, or while a put-back's record
+    stands, the seat told of it owns one place: its earliest
     agentkit run of any kind launched since it was told that has not ended.  Read from the
     runs as they stand, never written at a launch, so no refusal or stop can
     lose it; a record or session that cannot be read gives no place.
     """
     try:
         seat = transitions.launched_session(state)
-        told = [at for _, commit, check in live_checks()
-                if seat and (at := _told(check, seat)) is not None
-                and _git("merge-base", "--is-ancestor", commit, "HEAD")[0] == 1]
-        if seat and (at := _told(config.TMP / PUT_BACK, seat)) is not None:
-            told.append(at)
-        since = min(told, default=None)
+        if not seat:
+            return False
+        checks = [check for _, _, check in live_checks()] + [config.TMP / PUT_BACK]
+        since = min((at for check in checks if (at := _told(check, seat)) is not None), default=None)
         if since is None or not _contender(state, seat, since):
             return False
         mine, resolved = (state.get("started_at") or 0, state.get("run_id") or ""), {}
@@ -1629,6 +1647,8 @@ def _told(check, seat):
         if (isinstance(record, dict) and isinstance(record.get("seat"), str)
                 and isinstance(record.get("at"), (int, float))
                 and config.resolve_session(record["seat"]) == seat):
+            if "install" in record and record["install"] != _git("rev-parse", "HEAD")[1]:
+                return None
             return record["at"]
     except (config.Error, OSError):
         pass

@@ -16,6 +16,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, cores, front, gate, host, orch, record, watch  # noqa: E402
+from agentkit.run import RUN_CPU_WEIGHT  # noqa: E402
 
 BIG = "1" + "0" * 400
 NONFINITE = (BIG, "inf", "-inf", "nan", "infinity")
@@ -55,7 +56,8 @@ class FiniteCpuCounter(unittest.TestCase):
         run_ok = runs / "agentkit-run-fix-api.scope"
         run_bad = runs / "agentkit-run-add-retry.scope"
         lander = runs / "agentkit-lander-acme-1.scope"
-        for scope, weight in ((run_ok, 40), (run_bad, 40), (lander, host.CPU_WEIGHT_MAX)):
+        # Both runs weigh what they do where systemd refuses idle.
+        for scope, weight in ((run_ok, RUN_CPU_WEIGHT), (run_bad, RUN_CPU_WEIGHT), (lander, host.CPU_WEIGHT_MAX)):
             scope.mkdir(parents=True)
             (scope / "cpu.weight").write_text(f"{weight}\n")
         for group in (cg, parent, runs, run_ok, run_bad, lander):

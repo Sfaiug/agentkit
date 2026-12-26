@@ -40,7 +40,7 @@ class LiveRedOnlyOnRegression(Sandbox):
         if args[0] == "rev-parse":
             return 0, self.head if args[-1] == "HEAD" else TIP
         if args[0] == "merge-base":
-            return int(args[-2] != self.head), ""
+            return int(args[-2] not in (self.head, args[-1])), ""
         if args[0] == "rev-list":
             return 0, TIP
         return 0, "https://github.com/acme/agentkit.git"

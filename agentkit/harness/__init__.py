@@ -256,6 +256,11 @@ def unread(exc):
         raise exc
 
 
+def one_reading():
+    """Whether this is inside `one_read`, where one parse of a record serves every reader."""
+    return _READ.get() is not None
+
+
 def once(key, parse):
     """`parse()`; inside `one_read`, what it gave the first reader there asking for `key`, so only
     read."""
@@ -273,26 +278,29 @@ def _names(path):
     return path if isinstance(path, list) else [path]
 
 
+AHEAD = 1 << 20     # bytes read at once: a line can be long, and a small buffer joins it up
+
+
 def _opened(path):
     """That record open to read, by the first of its names there as it is opened, so one going
     between finding it and opening it is read by the next; FileNotFoundError where none is."""
     *first, last = _names(path)
     for name in first:
         try:
-            return open(name, "rb")
+            return open(name, "rb", buffering=AHEAD)
         except FileNotFoundError:
             continue
-    return open(last, "rb")
+    return open(last, "rb", buffering=AHEAD)
 
 
-def entries(path, holding=(b"",)):
+def entries(path, holding=(b"",), lacking=()):
     """Complete JSON objects in a growing record, by its first name there (`_opened`); an
-    unfinished last line can wait.  Only lines `holding` one of those are parsed: most of the time
-    a long record takes to read."""
+    unfinished last line can wait.  Only lines `holding` one of those and `lacking` each of these
+    are parsed: most of the time a long record takes to read."""
     if not path:
         return
     try:
-        yield from objects(path, holding=holding)
+        yield from objects(path, holding=holding, lacking=lacking)
     except FileNotFoundError:
         return
 
@@ -344,12 +352,13 @@ def input_receipt(name, sent):
         os.close(fd)
 
 
-def objects(path, *, check_lines=False, holding=(b"",)):
+def objects(path, *, check_lines=False, holding=(b"",), lacking=()):
     """`entries`, but FileNotFoundError where none of the record's names is there.
     With `check_lines`, every finished line must hold a JSON object."""
     with _opened(path) as fh:
         for number, line in enumerate(fh, 1):
-            if not any(map(line.__contains__, holding)):
+            if (not any(map(line.__contains__, holding))
+                    or any(map(line.__contains__, lacking))):
                 continue
             try:
                 entry = json.loads(line)
@@ -1027,6 +1036,11 @@ class Harness:
         """Whether it can say which messages of a conversation are the owner's (`user_messages`)."""
         return self._hook("user_messages") is not None
 
+    @property
+    def names_answered(self):
+        """Whether its messages name the questions they answer (`replies`)."""
+        return self._hook("card_answers") is not None
+
     def user_messages(self, record, cwd, conversation, *, seat=None):
         """Owner messages, oldest first, as {at: Unix seconds, text: original words}.
 
@@ -1224,6 +1238,12 @@ class Harness:
         record exists and cannot be read."""
         hook = self._hook("running")
         return hook(record, cwd, conversation) if hook else None
+
+    def still_runs(self, record, cwd, conversation, model, effort):
+        """Whether that conversation still ends on that model at that effort, as its plugin tells
+        without dating its last answer (`running`); False where the plugin does not say."""
+        hook = self._hook("still_runs")
+        return bool(hook and hook(record, cwd, conversation, model, effort))
 
     def same_model(self, entry, model, effort):
         """Whether `entry` launches as `(model, effort)` under another spelling of the same
