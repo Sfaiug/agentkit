@@ -232,7 +232,8 @@ auth() {
   case "$exp" in null|*[!0-9]*)
     echo "codex: the expiry in $AUTH cannot be read; run \`codex login\`" >&2; return 1 ;;
   esac
-  [ "${#exp}" -gt 11 ] && exp=$(( 10#$exp / 1000 ))    # milliseconds where it records them
+  exp=${exp#"${exp%%[!0]*}"}; exp=${exp:-0}
+  [ "${#exp}" -gt 11 ] && exp=$(( exp / 1000 ))    # milliseconds where it records them
   [ "$exp" -gt "$(date +%s)" ] || {
     echo "codex: the token in $AUTH expired; run \`codex login\`" >&2; return 1; }
   echo "codex: the token in $AUTH is still valid$(who)"
@@ -351,16 +352,16 @@ usage)
   # Unless ChatGPT says `token_revoked`, also record how long this login lasted from `auth_time`.
   case "$code" in 401|403)
     if ! refused "$TOK" && program codex; then
-      old=$TOK over=; ! revoked "$body" || over=1
+      old=$TOK rev=; ! revoked "$body" || rev=1
       new=$(renew) || :
-      [ "$new" = "$old" ] || over=1
+      over=$rev; [ "$new" = "$old" ] || over=1
       [ -r "$AUTH" ] || err "no $AUTH after codex renewal; run 'codex login' once"
       ask
       case "$code" in 401|403)
         if { revoked "$body" || { [ -n "$over" ] && [ "$TOK" = "${new:-$old}" ]; }; } &&
             mkdir -p -- "${REFUSED%/*}"; then
           printf '%s' "$TOK" | digest >"$REFUSED"
-          if [ "$rc" -eq 0 ] && [ -n "$at" ] && ! revoked "$body"; then
+          if [ "$rc" -eq 0 ] && [ -n "$at" ] && [ -z "$rev" ] && ! revoked "$body"; then
             age=$(( $(date +%s) - at ))
             [ "$age" -gt 0 ] && printf '%d\n' "$age" >"$LASTED"
           fi

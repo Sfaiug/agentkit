@@ -10,7 +10,8 @@ OK = {"rate_limit": {"secondary_window": {"used_percent": 25, "reset_at": 410244
                                           "limit_window_seconds": 604800}}}
 
 # Fake codex: logs args/CODEX_HOME; `app-server` renews as `renew` says: a login document lands in
-# auth.json, `down` leaves the old token, `lands` refuses as another sign-in lands, no file refuses.
+# auth.json, `down` leaves the old token, `lands` refuses as another sign-in lands, `silent` exits,
+# `error` answers with a JSON-RPC error, and no file refuses.
 # `login` drops auth.json first (as codex 0.163) and writes `login` unless FAKE_CUT_SHORT is set.
 FAKE_CODEX = r'''#!/usr/bin/env python3
 import json, os, sys
@@ -19,6 +20,8 @@ home, fake, args = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex"),
 open(fake / "codex.log", "a").write(json.dumps({"args": args, "home": os.environ.get("CODEX_HOME")}) + "\n")
 if args[-1:] == ["app-server"]:
     renew = (fake / "renew").read_text() if (fake / "renew").is_file() else ""
+    if renew == "silent":
+        sys.exit(1)
     if renew.startswith("{"):
         (home / "auth.json").write_text(renew)
     held = json.loads((home / "auth.json").read_text())["tokens"]["access_token"] if renew[:1] in ("{", "d") else None
@@ -26,7 +29,8 @@ if args[-1:] == ["app-server"]:
         (home / "auth.json").write_bytes((fake / "login").read_bytes())
     for asked in map(json.loads, sys.stdin):
         if asked["method"] == "getAuthStatus" and asked["params"] == {"includeToken": True, "refreshToken": True}:
-            print(json.dumps({"id": asked["id"], "result": {"authMethod": "chatgpt", "authToken": held}}), flush=True)
+            reply = {"error": {"code": -32601}} if renew == "error" else {"result": {"authMethod": "chatgpt", "authToken": held}}
+            print(json.dumps({"id": asked["id"], **reply}), flush=True)
 elif args[-2:] == ["login", "status"]:
     sys.exit(0 if (home / "auth.json").is_file() else 1)
 elif args[-2:] == ["login", "--device-auth"]:
@@ -162,9 +166,10 @@ class CodexRefusedLogin(CodexAdapterCase):
         lapsed, revoked = ({"code": 401, "body": {"error": {"code": c}}} for c in ("token_expired", "token_revoked"))
         (self.fake / "login").write_text(auth_doc("tok-other"))
         for renew, answers, ended in (("", [lapsed] * 2, True), (auth_doc("tok-new"), [lapsed] * 2, True),
+                                      ("silent", [lapsed] * 2, True), ("error", [lapsed] * 2, True),
                                       ("down", [lapsed] * 2, False), ("lands", [lapsed] * 2, False),
                                       ("down", [revoked, lapsed], True), ("down", [lapsed, revoked], True)):
-            with self.subTest(renew=renew[:5], answers=answers):
+            with self.subTest(renew=renew[:6], answers=answers):
                 (self.state / "codex-refused").unlink(missing_ok=True)
                 self.write_login(self.usual, "tok-usual"); (self.fake / "renew").write_text(renew)
                 (self.fake / "queue").write_text(json.dumps(answers))
@@ -182,6 +187,12 @@ class CodexRefusedLogin(CodexAdapterCase):
                 (self.usual / "auth.json").write_text(json.dumps(doc))
                 self.assertEqual(self.run_adapter(*args, tty=True, extra_env=env)[0].returncode, 0)
                 self.assertEqual(self.run_adapter("auth", "seat")[0].returncode, 0)
+        for expiry in ("004102444800", "004102444800000"):
+            with self.subTest(future_expiry=expiry):
+                doc = json.loads(auth_doc("tok-usual")); doc["tokens"]["expires_at"] = expiry
+                (self.usual / "auth.json").write_text(json.dumps(doc))
+                proc, _, codex = self.run_adapter("login", tty=True)
+                self.assertEqual((self.run_adapter("auth")[0].returncode, proc.returncode, codex), (0, 0, []))
 
     def test_curl_failure_and_500_record_nothing(self):
         refused = self.state / "codex-refused"
