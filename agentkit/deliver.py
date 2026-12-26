@@ -1287,13 +1287,13 @@ def _suite_follows(wt, tip):
 
 
 def merges_ahead(run_dir, state, wt, tip):
-    """Whether the approved change in `wt` merges at once, its whole suite behind it.
+    """Whether the approved change checked out in `wt` merges at once, its whole suite behind it.
 
     Owner, 25 Dec 2026: every new project gets the fastest deployment automatically.  With
     users: none, merge after approval and chosen tests.  Only the line runs a task's own # once
     checks, and both suites where a change rewrites the target's (`landing._landing_checks`)."""
     suite = gitcall.declared_at(wt, tip, "tests")
-    return (_suite_follows(wt, tip) and gitcall.declared(wt, "tests") == suite
+    return (_suite_follows(wt, tip) and gitcall.declared_at(wt, "HEAD", "tests") == suite
             and all(cmd == suite for cmd in landing.once_commands(run_dir, state, wt, tip)))
 
 

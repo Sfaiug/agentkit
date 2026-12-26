@@ -81,7 +81,10 @@ class Join(unittest.TestCase):
         self.parked(self.passed(**{"AGENTS.md": RULES.replace("tests:", "tests: false ||")}))
 
     def test_a_change_that_drops_the_suite_passes_it_first(self):
-        self.parked(self.passed(**{"AGENTS.md": "---\nusers: none\ntests: none\n---\n"}))
+        lp = self.passed(**{"AGENTS.md": "---\nusers: none\ntests: none\n---\n"})
+        run.git(lp.wt, "update-index", "--skip-worktree", "AGENTS.md")
+        (lp.wt / "AGENTS.md").write_bytes((self.owner / "AGENTS.md").read_bytes())
+        self.parked(lp)
 
     def test_a_branch_cannot_switch_off_real_users(self):
         self.parked(self.passed(users="real", **{"AGENTS.md": RULES}))
