@@ -1,5 +1,5 @@
-"""Finished work queues ahead of fresh launches, under the same host and count gates: a later
-round, and an orchestrator's own PR waiting for its first review.
+"""Work a review sent back queues ahead of what is new, under the same host and count gates: a
+later round, and an orchestrator's own PR; one waiting for its first review takes its turn.
 
 Offline: temporary state, fake process owners and injected host readings.
 """
@@ -61,14 +61,14 @@ class LaterRoundGoesAhead(unittest.TestCase):
         with record.record(directory) as state:
             state["state"] = "pass"
 
-    def test_finished_work_is_admitted_first_in_queue_order_then_fresh_work(self):
+    def test_reviewed_work_is_admitted_first_in_queue_order_then_what_is_new(self):
         fresh = self.queued("fresh", 10)
         resumed = self.queued("round-two", 20, **ROUND)
         own = self.queued("own-fix", 30, **OWN_FIX)
         review = self.queued("own-review", 35, **OWN_REVIEW)
         later = self.queued("another-fresh", 40)
-        for directory in (resumed, own, review, fresh, later):
-            for behind in (resumed, own, review, fresh, later):
+        for directory in (resumed, own, fresh, review, later):
+            for behind in (resumed, own, fresh, review, later):
                 if record.read_state(behind)["state"] == "queued" and behind != directory:
                     self.assertFalse(self.claim(behind))
                     self.assertEqual(record.read_state(behind).get("slot_wait_kind"), "count")

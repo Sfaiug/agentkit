@@ -103,14 +103,16 @@ def admission(run_dir=None):
 
 def slot_order(state):
     # A green member only needs delivery before the target moves.
-    # Finished work precedes fresh launches without joining the first element's gate bypass:
-    # a later round, and an orchestrator's own PR, whose build is done before its first review.
+    # A later round precedes what is new without joining the first element's gate bypass; so does
+    # an orchestrator's own PR a review sent back.  Before that it takes its seat's turn: ahead of
+    # every launch for being built already, 53 such PRs got their first slot in six hours of
+    # 26 Dec 2026 and three tasks did, each after five to seven hours.
     # A held install's fix (`update.first_place`) is admitted as `--first` is.
     wait = state.get("waiting_on") or {}
     return (not (state.get("first") or "land" in wait or "fix" in wait
                  or update.first_place(state)),
             not landing.green_delivery(wait),
-            not (state.get("round_summaries") or state.get("own_pr")),
+            not (state.get("round_summaries") or (state.get("own_pr") and state.get("own_pr_wait"))),
             transitions.first_queued(state),
             state.get("run_id") or "")
 
