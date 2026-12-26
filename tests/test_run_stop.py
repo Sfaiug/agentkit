@@ -557,7 +557,7 @@ class RunStop(Sandbox):
         self.assertEqual(order, [("seat", f"={seat}"), ("run", mine.name)],
                          "the seat's run stopped before the seat ended")
 
-    def test_a_menu_stop_on_a_stopped_seat_only_stops_the_runs_the_first_could_not(self):
+    def test_a_menu_stop_on_a_stopped_seat_stops_the_run_the_first_could_not_and_keeps_the_seat(self):
         seat = "atoll-fix"
         repo = self.repo()
         left = self.running("20260101-0900-stop-left", owner=seat)
