@@ -1518,9 +1518,9 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
     box as the single step runs them: True where each was named as run (`AK_RAN`) or as not
     there (`gate.passes_what_it_holds`), False where the run failed naming one of them both as
     run and as failed (`AK_FAILED`), or silence stopped it before it ended one of them
-    (`gate.unfinished`), and None where it proved neither -- no helper took it, it was stopped
-    otherwise, its runner did not end it (`gate.ran_to_end`: the shell, a signal, a helper that
-    lost it or had no room), the helper handed back no names, a test was not named as run.
+    (`gate.unfinished`).  A failed run naming a requested test as failed but neither run nor
+    absent gives only a "hint" to try earlier stacks.  None otherwise, including a runner
+    that did not end (`gate.ran_to_end`) or a helper that lost a report.
     It takes no turn and keeps no flaky sighting: a red only a probe shows is no evidence
     (`_check_tests` decides)."""
     from . import gate, helper, history, run, worker
@@ -1567,9 +1567,12 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
         if None in (ran, failed, absent):
             return None
         attempt.marks.append(code)
-        if code and set(tests) & set(ran) & set(failed):
-            attempt.outcome = "fail"
-            return False
+        if code and (reported := set(tests).intersection(failed)):
+            if reported.intersection(ran):
+                attempt.outcome = "fail"
+                return False
+            if reported.difference(absent):
+                return "hint"
         if gate.passes_what_it_holds(code, tests, ran, failed, absent):
             attempt.outcome = "pass"
             return True
@@ -1593,11 +1596,13 @@ def _round(stacks, floor, high, command, tests, log, batch):
                   for index in picked}
     answers = {index: probe.result() for index, probe in probes.items()}
     if answers:
-        said = {True: "passes", False: "fails", None: "proves nothing"}
+        said = {True: "passes", False: "fails", "hint": "reports an unconfirmed failure",
+                None: "proves nothing"}
         log(f"{' '.join(tests)} {'on the suite helpers' if away else 'on this host'}: " +
             ", ".join(f"{said[answer]} up to {stacks[index][0].name}"
                       for index, answer in answers.items()))
-    return answers
+    # Like silence, a hint bounds the search only until the deciding step runs here.
+    return {index: False if answer == "hint" else answer for index, answer in answers.items()}
 
 
 def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), batch=None,
