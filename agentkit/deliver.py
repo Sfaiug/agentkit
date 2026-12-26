@@ -569,38 +569,43 @@ def merge_body(lp, head, url=None):
     checked = lp.state.get("final_check") or {}
     tree = checked.get("tree_sha")
     suite = gitcall.declared_suite(lp.wt, lp.target, ref=lp.state.get("target_sha"))
-    if not suite:
-        return []       # ak stamps nothing here
     # A tree landed over the target's own red tests (`land.red_part`) passed no whole suite.
-    passed = (checked.get("suite") == suite and not checked.get("over")
+    passed = (suite and checked.get("suite") == suite and not checked.get("over")
               and checked.get("tested", tree) == tree and checked.get("outcome") == "passed"
               and checked.get("sha") == head and tree
               and tree == gitcall.git(lp.wt, "rev-parse", f"{head}^{{tree}}"))
     trailer = f"Suite-Passed-Tree: {tree}"
     if not url:
         return ["--body", trailer] if passed else []
-    # An explicit body replaces GitHub's defaults, including co-author credit.
-    parts = pr_parts(url)
-    if parts is None:
-        lp.log(f"WARN cannot read the merge commit body for {url}; merging without suite trailer")
+    target = f"refs/remotes/origin/{lp.target.removeprefix('origin/')}"
+    commits = gitcall.git(lp.wt, "log", "--reverse", "--format=%B", f"{target}..{head}")
+    inherited = unstamped(commits) != commits.rstrip()
+    if not suite and not inherited:
         return []
-    api, owner, name, number = parts
-    try:
-        default, why = gh_json(
-            lp.run_dir, *api, "graphql", "-f",
-            "query=query($owner:String!,$name:String!,$number:Int!,$method:PullRequestMergeMethod!){"
-            "repository(owner:$owner,name:$name){pullRequest(number:$number){"
-            "viewerMergeBodyText(mergeType:$method)}}}",
-            "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}",
-            "-f", f"method={(lp.state.get('merge_method') or 'squash').upper()}",
-            "-q", ".data.repository.pullRequest.viewerMergeBodyText | tojson")
-    except gitcall.Stopped as exc:
-        # The merge does not wait for this read; the reviewed head stays pinned.
-        default, why = None, str(exc)
+    # An explicit body replaces GitHub's defaults, including co-author credit.
+    default, why = None, "not a pull request's address"
+    parts = pr_parts(url)
+    if parts:
+        api, owner, name, number = parts
+        try:
+            default, why = gh_json(
+                lp.run_dir, *api, "graphql", "-f",
+                "query=query($owner:String!,$name:String!,$number:Int!,$method:PullRequestMergeMethod!){"
+                "repository(owner:$owner,name:$name){pullRequest(number:$number){"
+                "viewerMergeBodyText(mergeType:$method)}}}",
+                "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}",
+                "-f", f"method={(lp.state.get('merge_method') or 'squash').upper()}",
+                "-q", ".data.repository.pullRequest.viewerMergeBodyText | tojson")
+        except gitcall.Stopped as exc:
+            # The merge does not wait for this read; the reviewed head stays pinned.
+            why = str(exc)
     if not isinstance(default, str):
         lp.log(f"WARN could not read the merge commit body for {url}: "
-               f"{why or 'GitHub returned no body text'}; merging without suite trailer")
-        return []
+               f"{why or 'GitHub returned no body text'}; merging with "
+               + ("the commits' own messages" if inherited else "GitHub's, without suite trailer"))
+        if not inherited:
+            return []
+        default = commits       # GitHub's own would bring the inherited stamp along
     body = unstamped(default)
     if passed:
         return ["--body", add_suite_trailer(lp, body, trailer)]

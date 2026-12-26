@@ -195,11 +195,16 @@ class MergeTrailer(unittest.TestCase):
 
     def test_a_landing_drops_the_stamps_earlier_landings_wrote(self):
         # an older ak's lane of looks alone wrote one of its own, and its merges are on targets
-        for method, over in (("rebase", []), ("squash", []),
-                             ("rebase", ["widget.sh"]), ("squash", ["widget.sh"])):
-            with self.subTest(method=method, over=over):
+        unread = (1, "HTTP 502")
+        for method, suite, over, answer in (
+                ("rebase", SUITE, [], None), ("rebase", SUITE, ["widget.sh"], None),
+                ("squash", SUITE, [], None), ("squash", SUITE, ["widget.sh"], None),
+                ("squash", SUITE, [], unread), ("squash", SUITE, ["widget.sh"], unread),
+                ("rebase", None, [], None), ("squash", None, [], None),
+                ("squash", None, [], unread)):
+            with self.subTest(method=method, suite=suite, over=over, answer=answer):
                 self.git("checkout", "-q", "ak/fix-api")
-                lp = self.loop(method=method)
+                lp = self.loop(suite=suite, method=method)
                 old = self.git("log", "-1", "--format=%B")
                 tree = self.git("rev-parse", "HEAD^{tree}")
                 self.git("commit", "-q", "--amend", "-m",
@@ -208,10 +213,20 @@ class MergeTrailer(unittest.TestCase):
                 lp.state["review"].update(run.commit_identity(self.repo))
                 lp.state["delivery_sha"] = self.git("rev-parse", "HEAD")
                 self.assertTrue(run.final_check(lp, "origin/main"))
-                lp.state["final_check"]["over"] = over      # the target's own red tests
-                message = self.land(lp)
+                if over:        # the target's own red tests
+                    lp.state["final_check"]["over"] = over
+
+                def gh(cwd, *args, **_kw):
+                    return answer if answer and "graphql" in args else self.gh(cwd, *args, **_kw)
+
+                with patch.object(gitcall, "gh", side_effect=gh):
+                    message = self.land(lp)
                 stamps = [line for line in message.splitlines() if "-tree:" in line.lower()]
-                self.assertEqual(stamps, [] if over else [f"Suite-Passed-Tree: {tree}"])
+                stamp = f"Suite-Passed-Tree: {tree}" if suite and not over else ""
+                self.assertEqual(stamps, [stamp] if stamp else [])
+                # a stamp outside the trailer block is prose to git, and to whoever reads it there
+                self.assertEqual(
+                    self.git("log", "-1", "--format=%(trailers:key=Suite-Passed-Tree)"), stamp)
                 self.assertIn("Keep this explanation.", message)
                 self.assertIn("Co-authored-by: Acme <acme@localhost>", message)
 
