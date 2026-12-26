@@ -5558,6 +5558,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
     save = sheet.save if sheet else (lambda changed: selected.update(changed) or "") if born else (
         lambda changed: defaults_saved(cfg, selected, changed))
     opened = None     # the model whose efforts are listed under it, and the column that opened them
+    worked = 0        # the role last worked in, as its mark's column, which `a` starts on
     refused = {}      # what the last `a` said (apply_defaults), fitted under the rows each draw
     while True:
         if not born and terminal.follow(ask=True):   # its terminal's new shades, as the ak screen
@@ -5703,8 +5704,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
         try:
             if act == "a" and under:
                 clock.forget()            # what moved ends as the sessions open
-                role = (list(config.ROLE_EFFORTS)[column % 3],) if here[0] in ("model", "effort") else ()
-                refused = apply_defaults(cfg, grid, clock, role)
+                refused = apply_defaults(cfg, grid, clock, (list(config.ROLE_EFFORTS)[worked],))
                 continue
             if act == "enter" and opens(here):
                 clock.forget()            # another screen: the matrix back from it replays nothing
@@ -5746,9 +5746,11 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
                 elif act == "space":
                     note = tick_effort(cfg, session, selected, held, *opened, here[1], save)
                     if not note and not isinstance(note, Unchanged):
+                        worked = opened[1] % 3
                         blink(held_cells(places, here))
             elif act == "enter" and on_page and words:
-                here, opened = ("effort", None), (here[1], column)    # the first ticked, as drawn
+                # the first ticked, as drawn
+                here, opened, worked = ("effort", None), (here[1], column), column % 3
             elif act in ("left", "right"):
                 at = columns.index(column) + (1 if act == "right" else -1)
                 column = columns[min(max(at, 0), len(columns) - 1)]
@@ -5765,8 +5767,10 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
                                   born, save))
                 if note != "":      # refused, said or (None) not: the mark shakes
                     clock.touch(("mark", here[1], mark))
-                elif not isinstance(note, Unchanged) and terminal.on_screen() == screen:
-                    blink(held_cells(places, here, mark))
+                elif not isinstance(note, Unchanged):
+                    worked = mark
+                    if terminal.on_screen() == screen:
+                        blink(held_cells(places, here, mark))
             elif can_act and (act == "space" or isinstance(act, int)):
                 # a click on one of its cells takes that level, and one on its word, or the blank
                 # before it, steps it on as Space does; the row's other efforts stay as they
@@ -5783,14 +5787,18 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
                 if level is None and (act != "space" or len(before) > 1) and listing():
                     again = act != "space" and opened and (
                         opened[0], opened[1] % 3) == (here[1], column % 3)
-                    here, opened = (here, None) if again else (("effort", None), (here[1], column))
+                    if again:
+                        opened = None
+                    else:
+                        here, opened, worked = ("effort", None), (here[1], column), column % 3
                     continue
                 page, screen = seat and (selected, held), terminal.on_screen()
                 note = config_effort(cfg, here[1], 1, wrap=True, role=role, seat=page, hold=hold,
                                      defaults=None if seat else selected, to=level,
                                      save=sheet and save)
-                if not note and terminal.on_screen() == screen:
-                    if cell_efforts(cfg, held_over(cfg, selected, held), here[1], role) != before:
+                if not note and cell_efforts(cfg, held_over(cfg, selected, held), here[1], role) != before:
+                    worked = column % 3
+                    if terminal.on_screen() == screen:
                         blink(held_cells(places, here, column))
             if here[0] == "model" and (act in ("left", "right") or (
                     on_page or clicked is not None) and (act in ("space", "w") or isinstance(act, int))):
@@ -8222,7 +8230,7 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
 
     listed, closed, labels = None, {}, None
     selection = apply_panel.SessionSelection()
-    included, guess = set(roles), set(roles)    # `a` ticks the highlight's role unasked
+    included, guess = set(roles), set(roles)    # `a` ticks the role last worked in unasked
     # new seats' settings as last followed; and what the grid showed ticked then or at an Enter
     draft = copy.deepcopy(cfg["defaults"])
     original, edited = copy.deepcopy(draft), False
@@ -8393,12 +8401,14 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
             if not (seats := selection.seats):
                 said["no session to apply them to"] = []
                 return None
-            changed = sum(not isinstance(m, str) for m in work.values())
+            moving = [m for m in work.values() if not isinstance(m, str)]
+            what = apply_panel.change(moving, labels)
             panel, hits, targets = apply_panel.render(
-                cfg, included, seats, selection.checked, changed, expanded=opened,
-                labels=labels, at=None if terminal.away() else here)
+                cfg, included, seats, selection.checked, len(moving), expanded=opened,
+                labels=labels, what=what, at=None if terminal.away() else here)
             width = terminal.layout_width() - 2
-            n = len(terminal.wrap(apply_panel._status(included, len(selection.checked), changed), width))
+            n = len(terminal.wrap(apply_panel._status(
+                included, len(selection.checked), len(moving), what, width), width))
             panel, status = panel[:-n], panel[-n:]
             sheet.targets, listed_here = targets, here[0] not in GRID
             if listed_here and here not in targets:

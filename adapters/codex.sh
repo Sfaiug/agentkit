@@ -310,6 +310,15 @@ run)
         || printf '\n' >>"$out/stderr.log"
       printf '%s\n' "$failed" >>"$out/stderr.log"
     fi
+    # Neither names the error's kind: the conversation's record does, in the home this turn ran on.
+    # Its rollouts are found from the last one named so, or, that one archived, from any day's folder.
+    saved="$LOGIN/sessions/0000/00/00/archived"
+    for file in "$LOGIN"/sessions/*/*/*/rollout-*-"$sid".jsonl; do [ ! -e "$file" ] || saved=$file; done
+    # -I keeps the workspace's agentkit package from overriding this installation.
+    python3 -IB -c 'import sys; sys.path.insert(0, sys.argv[1])
+from agentkit.harness import codex
+print(codex.error_kind({"transcript": sys.argv[2]}, None, sys.argv[3]) or "")' \
+      "$(dirname -- "${BASH_SOURCE[0]}")/.." "$saved" "$sid" >"$out/error_kind" 2>/dev/null
   fi
   exit $rc ;;
 interactive)

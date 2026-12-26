@@ -41,7 +41,7 @@ class ApplyGoesPastASeatNamingNoModel(unittest.TestCase):
         term.wait("c config")
         term.keys("c")
         term.wait(lambda screen: key_line(screen) == KEYS)
-        term.keys("Right", "Right", "a")
+        term.keys("Right", "Right", "Enter", "Escape", "a")
         term.wait("⏎ apply to 1")
         term.keys("Enter")
         screen = term.wait(lambda screen: "✓ 1 session updated" in screen and "  acme-a: " in screen)

@@ -1189,6 +1189,13 @@ class Harness:
         kind = hook(record, cwd, conversation) if isinstance(kinds, list) and kinds and hook else ""
         return None if kind is None else bool(kind) and kind in kinds
 
+    def turn_refused(self, out_dir):
+        """Whether its provider's safety check refused the worker's turn that left `out_dir`: the
+        error's kind its adapter wrote there is one of `[stall] safety_kinds`."""
+        kind = out_dir / "error_kind"
+        return kind.is_file() and kind.read_text().strip() in (
+            self._section("stall", {}).get("safety_kinds") or ())
+
     def goal_refused(self, record, cwd, conversation):
         """When its provider's safety check refused the turn that left that conversation's goal
         stopped, whatever turns ended since, or None (`goal_error`); OSError as `error`."""
