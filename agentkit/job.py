@@ -99,8 +99,8 @@ def _stage_job(job_dir, job):
 
 
 def job_claim(job_dir, current, seen):
-    """Refuse a resume's claim unless the receipt as it stands under its lock, `current`, still
-    names the launcher the resume found dead in `seen`, unfinished.
+    """Refuse a resume's claim unless the receipt as it stands under its lock, `current`, which
+    has not ended (`finished_answer`), still names the launcher the resume found dead in `seen`.
 
     A claim writes the claimant's pid, and only a job's owner starts its tasks, so of every
     resume that found the same launcher dead, the first owns the job and the rest stand down
@@ -109,8 +109,6 @@ def job_claim(job_dir, current, seen):
     """
     if seen is None:
         return
-    if current.get("finished_at"):
-        raise record.StopRequested(f"{Path(job_dir).name} was stopped")
     owner = ("pid", "process_identity")
     if [current.get(key) for key in owner] != [seen.get(key) for key in owner]:
         raise config.Error(f"{Path(job_dir).name} was taken over since this resume read it")
@@ -2097,12 +2095,15 @@ def cmd_job_resume(argv):
     if job.get("cwd") and Path(job["cwd"]).is_dir():
         os.chdir(job["cwd"])
     cfg = config.load()
-    # A stop since the read above is final (`job_claim`, `save_job`): the stopper printed its
-    # line, and this resume names it and stands down, whether it lands before this claim or
-    # before the loop takes the receipt over -- as a run stopped during its preflight does.
+    # An end since the read above is final, the job's own or a stop: this resume says it and
+    # stands down.  A stop may still land before the loop takes the receipt over (`save_job`), as
+    # one does during a run's preflight.
     try:
         with record.recovery_lock(job_dir):
             claimed = read_job(job_dir) or {}
+            finished = finished_answer(claimed)
+            if finished is not None:
+                return finished
             job_claim(job_dir, claimed, job)
             # Finished tasks keep their result with their run and ladder flags intact. Anything
             # running without a live worker is left running: the loop adopts its kept run in a

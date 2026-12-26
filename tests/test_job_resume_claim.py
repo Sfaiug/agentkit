@@ -13,6 +13,7 @@ until the test lets it go, and ended there by its cleanup otherwise; a task's st
 from contextlib import redirect_stdout
 import io
 import os
+import time
 import unittest
 from unittest.mock import patch
 
@@ -118,6 +119,19 @@ class ResumeClaim(unittest.TestCase):
         self.assertEqual(len(job["relaunches"]), 1)
         self.assertEqual([(task["name"], task["state"], task["run_id"]) for task in job["tasks"]],
                          [("a.md", "queued", None)])
+
+    def test_a_resume_by_hand_says_the_end_a_job_came_to_since_its_read(self):
+        job_dir = self.job("20261215-1500-ended")
+
+        def end():
+            job = jobs.read_job(job_dir)
+            job["tasks"][0]["state"], job["finished_at"] = "merged", time.time()
+            jobs.save_job(job_dir, job)
+
+        said = io.StringIO()
+        with patch.object(box, "check", side_effect=end), redirect_stdout(said):
+            self.assertEqual(jobs.cmd_job_resume([job_dir.name]), 0)
+        self.assertEqual(said.getvalue(), f"job {job_dir.name}: 1 merged (already finished)\n")
 
     def test_a_resume_by_hand_claims_the_receipt_as_it_stands(self):
         job_dir = self.job("20261215-1500-last-save")
