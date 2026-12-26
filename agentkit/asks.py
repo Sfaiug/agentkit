@@ -220,7 +220,7 @@ def answered(lines, replies, found, owner, before, commits):
 
 
 def _commits(entries):
-    if not isinstance(entries, list) or not all(entry.strip() for entry in entries):
+    if not all(project and commit.strip() for project, commit in entries.items()):
         raise ValueError
     return entries
 
@@ -234,7 +234,7 @@ def again(name, lines, owner):
         kept = json.loads(config.seat_file("answers", name).read_text(encoding="utf-8"))
         code = _commits(kept["code"])
 
-        def gap(what, why, at=code):
+        def gap(what, why, at):
             if not what.strip() or not why.strip():
                 raise ValueError
             return [what, why, _commits(at)]

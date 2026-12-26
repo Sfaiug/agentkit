@@ -178,8 +178,9 @@ class ManualSeat(Seats):
     def test_unreadable_answers_leave_no_lines_to_skip(self):
         path = config.seat_file("answers", SEAT)
         lines = ["a", "b"]
-        for damaged in (None, {"code": [], "held": {"a": None}, "gaps": {}},
-                        {"code": [], "held": {"a": "ran it"}, "gaps": {"b": [["no b", "asked for", [None]]]}}):
+        for damaged in (None, {"code": {}, "held": {"a": None}, "gaps": {}},
+                        {"code": {}, "held": {"a": "ran it"},
+                         "gaps": {"b": [["no b", "asked for", {"acme": None}]]}}):
             path.write_text(json.dumps(damaged))
             self.assertEqual(done_check.asks.again(SEAT, lines, {}), (None, lines, None))
 
@@ -190,7 +191,7 @@ class ManualSeat(Seats):
         def gap(line, what, quote="", path="owner/1.md"):
             return {"path": path, "line": line, "what": what, "why": "asked for", "evidence": {"quote": quote}}
         # Two gaps on no line get one each, though their quotes share their longest line.
-        old, new = ["acme at abc"], ["acme at def"]
+        old, new = {"acme": "abc"}, {"acme": "def"}
         left = asks.answered(["a", "b", "c"], [(1, "ran it"), (2, "gap at line 9")], [
             gap(3, "no c", path=asks.FILE), gap(2, "no email", "Email the following:\nBuyer"),
             gap(4, "no email", "Email the following:\nSeller")], owner, None, old)

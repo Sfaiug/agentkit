@@ -133,6 +133,36 @@ class EveryAskIsAnswered(unittest.TestCase):
             self.check(said + more, listed, f"cp $1 {self.dir}/told", hand_in=[["done"]])
             self.assertIn(f"line by line, {lines},", (self.dir / "told").read_text())
 
+    def test_a_failed_fetch_keeps_that_projects_last_commit(self):
+        app, mail = Rig(self.home), Rig(self.home, "mail")
+        for rig in (app, mail):
+            self.home.write(f".agentkit/runs/{rig.name}/run.json", {
+                "run_id": rig.name, "launched_session": "acme", "merged": True,
+                "merge_sha": rig.head(), "project": str(rig.path)})
+        first = app.head()
+        gap = f"{HAND_IN} finding asks.md:2 'no email' 'asked for'"
+        done = self.check("Retry. Email me.", [("Retry.", "a button"), ("Email me.", "an email")],
+                          f"""echo '1 | pressed it' > "$holds"; {gap}; {HAND_IN} done""")
+        self.assertEqual(done.code, 1, done.out + done.err)
+
+        app.git("remote", "set-url", "origin", str(app.bare) + "-away")
+        second = mail.commit({"mail.txt": "changed\n"})
+        done, _ = self.again(gap)
+        self.assertEqual(done.code, 1, done.out + done.err)
+        kept = json.loads((self.home.path / ".agentkit/state/answers-acme.json").read_text())
+        self.assertEqual(kept["gaps"]["owner/1.md | Email me. | an email"][0][2], kept["code"])
+
+        app.git("remote", "set-url", "origin", str(app.bare))
+        app.commit({"button.txt": "broken\n"})
+        mail.commit({"mail.txt": "fixed\n"})
+        done, told = self.again(f"""
+            echo '2 | sent it' > "$holds"
+            {HAND_IN} finding asks.md:1 'broken' 'retry'""")
+        self.assertEqual(done.code, 1, done.out + done.err)
+        self.assertIn(f"{app.path} at {first[:12]}", told)
+        self.assertIn(f"{mail.path} at {second[:12]}", told)
+        self.assertIn("line by line, 2,", told)
+
     def shared(self, sh, **step):
         """A check of 41 lines, `sh` run by each turn once two are there at the same moment."""
         asks = [(f"Ask {n}.", f"thing {n}") for n in range(1, 42)]

@@ -137,7 +137,8 @@ it, with what really reaches it.""")
 AGAIN = ("""\
 A check went through asks.md before you. Look for changes since these commits:
 {code}
-Answer the lines left open, new or reworded. Gaps were found at those commits unless marked otherwise:
+Answer the lines left open, new or reworded. These were the last known commits when each gap
+was found unless marked otherwise:
 {gaps}
 Read in conversation.md what the seat did and said about each since. One that it or the owner showed
 to be none is answered with `N | no gap: what shows it`.
@@ -432,6 +433,10 @@ def overlaps(runs, *, task_files=None):
     return "".join(lines)
 
 
+def _at(project, commit):
+    return f"{run_field(project)} at {commit}"
+
+
 def finished_code(merged, checkouts, turns):
     """Each project the runs `merged` name with its commit, and for each of so many `turns` the
     prompt's lines on them and a checkout of its own of each, all at that commit, until `checkouts` closes
@@ -439,7 +444,7 @@ def finished_code(merged, checkouts, turns):
     parts work together.  With the code there 6 checks of 6 ran the product, without it none of 4
     (23 Dec 2026).  A project that gives none is said to, as one long gone must not keep a seat
     from being done.  Its settings (`config.repo_env`) stay out, as they can hold live keys."""
-    commits, given = [], [([], []) for _ in range(turns)]
+    commits, given = {}, [([], []) for _ in range(turns)]
     for project in filter(None, dict.fromkeys(record.text(run, "project", "repo") for run in merged)):
         try:
             commit, _, checkout = checkouts.enter_context(plan.default_branch(Path(project)))
@@ -448,9 +453,9 @@ def finished_code(merged, checkouts, turns):
             for shown, _ in given:
                 shown.append(f"  - {run_field(f'{project}: {exc}')}")
             continue
-        commits.append(f"{run_field(project)} at {commit}")
+        commits[project] = commit
         for (shown, trees), tree in zip(given, own):
-            shown.append(f"  - {tree}: {commits[-1]}")
+            shown.append(f"  - {tree}: {_at(project, commit)}")
             trees.append(tree)
     return commits, [("\n".join(shown) or "  none merged", trees) for shown, trees in given]
 
@@ -619,7 +624,7 @@ def gaps(cfg, name, launch):
                    **{k: v for k, v in files.items() if k not in list_keys}})
             count, turns = max(1, math.ceil(len(todo) / LINES)), []
             shared = Path(tmp, "found") if count > 1 else None
-            commits, given = finished_code([runs[run] for run in merged], checkouts, count)
+            fetched, given = finished_code([runs[run] for run in merged], checkouts, count)
             for n, (code, trees) in enumerate(given):
                 holds = workspace / f"holds-{n + 1}.md"
                 mine = todo[len(todo) * n // count:len(todo) * (n + 1) // count]
@@ -633,10 +638,11 @@ def gaps(cfg, name, launch):
                         for what, why, at in before["gaps"].get(ask_lines[number - 1], ()):
                             gap = f"- {asks.FILE}:{number}: {what}\n  {why}"
                             if at != before["code"]:
-                                gap += "\n  Found at " + (", ".join(at) or "no merged project")
+                                gap += "\n  Last known commits: " + (", ".join(
+                                    _at(*pair) for pair in at.items()) or "no merged project")
                             missing.append(gap)
                     opening = opening.format(gaps="\n".join(missing) or "- none", code="\n".join(
-                        f"- {at}" for at in before["code"]) or "- none merged")
+                        f"- {_at(*pair)}" for pair in before["code"].items()) or "- none merged")
                 turns.append(partial(
                     check_lines, Path(tmp, f"out-{n + 1}"),
                     ASK.format(name=name, workspace=workspace, code=code, pictures=pictures_text,
@@ -661,10 +667,13 @@ def gaps(cfg, name, launch):
             found.append(row)
         if failed and not found:
             raise failed[0]
-        # what a turn that came to nothing did not look at, the next looks at since the older commits
+        # A failed fetch keeps that project's last commit. A failed turn leaves changes since
+        # the older commits to look at, even where other turns found gaps at the newer ones.
+        previous = before["code"] if before else {}
+        commits = previous | fetched
         answers = asks.answered(ask_lines, [reply for _, replies in completed for reply in replies],
                                 found, said, before, commits)
-        answers["code"] = before["code"] if before and failed else commits
+        answers["code"] = fetched | previous if failed else commits
         keep(name, json.dumps(answers), launch, "answers")
         for exc in failed:
             print(f"ak orch check: {exc}", file=sys.stderr)
