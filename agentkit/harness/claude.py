@@ -373,7 +373,16 @@ def unread(record, cwd, conversation):
 
 
 def user_messages(record, cwd, conversation):
-    return _read(read_by(record, cwd, conversation))[2]
+    """Asked at every look and tick of a seat with a question standing, so what a tool returned,
+    most of a long transcript and nobody's words (`prompt`), is not parsed for it.  Words that
+    name such a part hold its quotes escaped."""
+    from . import entries, one_reading, user_message
+    names = read_by(record, cwd, conversation)
+    if one_reading():
+        return _read(names)[2]
+    return [kept for entry in entries(names, (b'"user"', b'"queued_command"'),
+                                      (b'"type":"tool_result"',))
+            if (text := prompt(entry)) and (kept := user_message(entry.get("timestamp"), text))]
 
 
 # What a card's result records as the pick of a question the owner only wrote notes on (2.1.318).
