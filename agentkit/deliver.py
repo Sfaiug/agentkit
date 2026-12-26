@@ -1290,6 +1290,13 @@ def _suite_follows(wt, tip):
     return grep("Suite-Follows-Tree") == 0 or grep("Suite-Passed-Tree") == 1
 
 
+def _merges_ahead(lp, tip):
+    """Whether this change merges ahead of the suite on `tip`. Only the line runs task # once checks."""
+    suite = gitcall.declared_suite(lp.wt, ref=tip)
+    return _suite_follows(lp.wt, tip) and all(
+        cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip))
+
+
 class _Reintegrate(Exception):
     """Leave the merge lock before running any conflict rounds."""
 
@@ -1350,13 +1357,11 @@ def _join(lp, upstream, tip):
         lp.state["delivery_origin_digest"] = digest
         lp.state["delivery_fetch_digest"] = fetch_digest
     # Owner, 25 Dec 2026: every new project gets the fastest deployment automatically.
-    # With users: none, merge after approval and chosen tests. Only the line runs task # once checks.
+    # With users: none, merge after approval and chosen tests.
     tip = lp.state.get("target_sha") or upstream
     wait = {"line": line, "joined": time.time()}
-    if _suite_follows(lp.wt, tip):
-        suite = gitcall.declared_suite(lp.wt, ref=tip)
-        if all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip)):
-            wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
+    if _merges_ahead(lp, tip):
+        wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
     lp.state["waiting_on"] = wait
     if not wait.get("behind"):
         lp.state.update(state="waiting", error="waiting for the lander", finished_at=None)
@@ -1532,6 +1537,12 @@ def land_from_line(lp, upstream, deliver):
                 tip = _fetch_target_tip(lp, upstream, turn)
                 if tip is None:
                     return False
+                if (not wait.get("behind")
+                        and gitcall.git_out(lp.wt, "merge-tree", "--write-tree", tip, "HEAD")[1].strip()
+                        != wait["land"] and _merges_ahead(lp, tip) and roundloop.current_review(lp)):
+                    # Where merges go ahead of the suite, every approval moves the target: another
+                    # whole check would end as this one did. `_join` asks what it asks of a new change.
+                    raise _Reintegrate(f"{upstream} moved to {tip[:12]} since the lander checked it", tip)
                 how = roundloop.how_to_integrate(lp)
                 saved = dict(lp.state["review"])
                 try:
