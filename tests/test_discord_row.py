@@ -101,7 +101,7 @@ class DiscordRow(unittest.TestCase):
     def deliver(self):
         receipt = {}
         self.assertEqual(notify.post(channels.card_payload(notify.title("needs", "seat")),
-                                     [], "Merge?", receipt), 0)
+                                     notify.webhook(), "Merge?", receipt), 0)
         self.assertEqual(receipt["status"], "delivered")
 
     def test_the_name_is_learned_from_a_receipt_and_drawn_with_the_webhook_tail(self):

@@ -1,7 +1,7 @@
-"""Discord webhook notification: the orchestrator's.
+"""Notification cards: the orchestrator's.
 
 Two shapes, each one line naming its seat and nothing it said (the owner keeps what a seat
-asked or did out of Discord): `ak notify needs "<question>"` when the orchestrator needs the
+asked or did off the card): `ak notify needs "<question>"` when the orchestrator needs the
 user, and Done when the seat's plan proves the job done.  A question records itself as the session's
 last notification, which is what the menu shows as that session's state. `ak notify` records
 the question; the session-state transition sends the card.
@@ -12,18 +12,17 @@ kept back in its record, apart from every notice, until a look finds that turn e
 (`watch.ask_kept_back`): only then is the seat waiting for the answer. A done episode is sent
 once when the session state becomes done, and its work once whatever episodes, or versions,
 it turns up in. A card once out is never edited: he has read it by the time he answers, and
-a question over before Discord took its card is never sent late. Nothing is sent, or
+a question over before its card went out is never sent late. Nothing is sent, or
 retried, for a seat the owner closed himself, or an episode begun before this agentkit was
 installed.
 
 An ending is its seat's to hear and sends nothing (`watch.tell_gone`) -- a job that fans
 out into a dozen runs must not fan out into a dozen pings. Required events
-are persisted before delivery and retried by `ak watch`. No webhook means exit 0 and a stderr
-note; an unusable configured webhook or an event that cannot be persisted returns failure.
-`--check` proves the webhook is live without posting anything.
+are persisted before delivery and retried by `ak watch`.
+`--check` proves the channel is live without posting anything.
 
 A test never reaches the owner: $AK_NOTIFY_SINK, which the suites set around everything they
-start, outranks the configured webhook -- a sink of the suite's own, or `dry-run`, which posts
+start, outranks the configured channel -- a sink of the suite's own, or `dry-run`, which posts
 nowhere -- and a post that was diverted says so on stderr.
 """
 
@@ -135,9 +134,7 @@ def terminal_notice(session, text, dry_run=False, targets=None):
 def sink():
     """The suites' destination, or None outside a test.
 
-    A test must never post to the owner's Discord, whatever webhook the environment it
-    inherited happens to name: `AK_NOTIFY_SINK=<url>` posts there instead, and anything else
-    -- `dry-run`, `off` -- posts nowhere at all.
+    `AK_NOTIFY_SINK=<url>` posts there instead, and anything else posts nowhere at all.
     """
     return (os.environ.get(SINK_ENV) or "").strip() or None
 
@@ -156,25 +153,12 @@ def diverted(line):
         print(f"notify: {line}", file=sys.stderr)
 
 
-def webhook(report=False):
-    """Where a post goes: the sink outranks the configured webhook, always.
-
-    `report` names a diversion on the way out, so a suite whose run tried to reach the owner
-    fails on that line instead of the owner hearing about it.
-    """
+def webhook():
+    """Where a post goes: the sink outranks the configured channel, always."""
     marker = sink()
     if marker is None:
-        return channels.configured_webhook()
-    target = marker if marker.startswith(("https://", "http://")) else "off"
-    if report:
-        try:
-            configured = channels.configured_webhook()
-        except config.Error:
-            configured = None
-        if configured and configured != target:
-            diverted(f"{SINK_ENV} is set; this notification went to the test sink and not to "
-                     "the configured webhook")
-    return target
+        return channels.configured()
+    return marker if marker.startswith(("https://", "http://")) else "off"
 
 
 def title(kind, session):
@@ -184,9 +168,15 @@ def title(kind, session):
             f"{' '.join((session or '').split()) or 'agentkit'}")
 
 
-def post(payload, files, message, receipt=None):
+def post(payload, place, message, receipt=None):
     """Deliver through the configured channel; the outbox and tests send through here."""
-    return channels.post(webhook(report=True), payload, message, receipt)
+    if sink():
+        with suppress(config.Error):
+            configured = channels.configured()
+            if configured and configured != place:
+                name = "the configured webhook" if isinstance(configured, str) else type(configured).__name__
+                diverted(f"{SINK_ENV} is set; this notification went to the test sink and not to {name}")
+    return channels.post(place, payload, message, receipt)
 
 
 def worker_blocked(kind, dry_run=False):
@@ -951,15 +941,16 @@ def _attempt(event, *, session=None, after=None):
                   f"{SINK_ENV} is set, so it waits", file=sys.stderr)
         return 0
     try:
-        url = webhook() or ""
-    except config.Error:
-        event.update(status="blocked", error="cannot read the configured webhook", next_attempt=None)
+        place = webhook() or ""
+    except config.Error as exc:
+        error = str(exc).removeprefix("notify: ")
+        event.update(status="blocked", error=error, next_attempt=None)
         event.pop("webhook", None)
         _write_event(event)
-        print("notify: cannot read the configured webhook; event retained", file=sys.stderr)
+        print(f"notify: {error}; event retained", file=sys.stderr)
         return 1
-    fingerprint = hashlib.sha256(url.encode()).hexdigest()
-    if not url and event.get("webhook") and event["webhook"] != fingerprint:
+    fingerprint = channels.fingerprint(place)
+    if not place and event.get("webhook") and event["webhook"] != fingerprint:
         # A cron process may lack a caller's environment override. Missing configuration
         # there must not discard an event that was queued with a configured destination.
         event.update(status="blocked", webhook=fingerprint,
@@ -967,11 +958,13 @@ def _attempt(event, *, session=None, after=None):
         _write_event(event)
     if event.get("webhook") == fingerprint:
         if event["status"] == "blocked":
-            print(f"notify: event {event['id']} blocked ({event['error']}); fix the webhook configuration",
+            print(f"notify: event {event['id']} blocked ({event['error']}); fix the notification configuration",
                   file=sys.stderr)
             return 1
         if time.time() < event["next_attempt"]:
             return 0
+    else:
+        event["attempts"] = 0
     now = time.time()
     event["attempts"] += 1
     delay = RETRY_BACKOFF[min(event["attempts"] - 1, len(RETRY_BACKOFF) - 1)]
@@ -979,7 +972,7 @@ def _attempt(event, *, session=None, after=None):
     # A killed sender leaves a scheduled event, even if it dies inside urlopen.
     _write_event(event)
     receipt = {}
-    post(event["payload"], [], event["message"], receipt)
+    post(event["payload"], place, event["message"], receipt)
     event["status"] = receipt["status"]
     paged_at = time.time() if event["status"] == "delivered" else None
     event["receipt"] = {k: receipt[k] for k in ("message_id", "webhook") if k in receipt}
