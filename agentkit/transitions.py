@@ -1638,19 +1638,24 @@ def allowed_rounds(lp):
 def extra_round(state, rnd):
     """Whether a task's run, or a review of a seat's own pull request, may spend its round
     `rnd` past its `review_rounds`, read from its own record alone: before `rnd` it recorded at
-    least `review_rounds` rounds itself and fewer than `review_rounds + extra_rounds`, the last
-    of them leaving one or two blocking findings, the counts where another round costs less per
-    merged change than starting over (`config.POLICY`), and fewer than end it (`rescope`).  A
+    least `review_rounds` rounds itself and fewer than `review_rounds + extra_rounds`, its last
+    review before `rnd`, a landing's (`landing_review`) included, leaving two or fewer blocking
+    findings, the counts where another round costs less per merged change than starting over
+    (`config.POLICY`), and fewer than end it (`rescope`).  A
     run that recorded fewer -- a relaunch, a `--rounds` below the budget, a change two runs
-    shared -- ends as ever; a review of somebody else's pull request has none."""
+    shared -- ends as ever; a review of somebody else's pull request has none, nor has a seat's
+    own past a round that passed: what its seat pushed since goes back to it."""
     if run_record.review_off(state):
         return False
     numbers = run_record.policy_of(state)
     before = (state.get("round_summaries") or [])[:rnd - 1]
-    left = [row.get("finding_count") for row in before[-1:]]
+    recorded = (before or [{}])[-1]
+    landing = state.get("landing_review") or {}
+    last = landing if landing.get("round") == len(before) else recorded
     return ((state.get("own_pr") or not state.get("review_pr"))
             and numbers["review_rounds"] <= len(before) < numbers["review_rounds"] + numbers["extra_rounds"]
-            and left in ([1], [2]) and not rescope(state, before[-1]))
+            and last.get("finding_count") in (0, 1, 2) and not rescope(state, last)
+            and not (state.get("own_pr") and recorded.get("verdict") == "PASS"))
 
 
 def record_round(lp, row):

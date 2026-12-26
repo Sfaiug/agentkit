@@ -68,14 +68,15 @@ class ChangeOutsideFiles(unittest.TestCase):
     def test_the_reviewers_pass_is_overridden_and_every_round_fails(self):
         self.assertEqual(self.done.code, 1, self.done.out + self.done.err)
         self.assertEqual((self.state["state"], self.state["verdict"]), ("fail", "FAIL"))
+        # three rounds, and the two extra ones a change whose last review left nothing has
         self.assertEqual([(summary["verdict"], summary["done_when"])
-                          for summary in self.state["round_summaries"]], [("FAIL", False)] * 3)
+                          for summary in self.state["round_summaries"]], [("FAIL", False)] * 5)
         reviews = self.fakes["codex"].runs()
         self.assertEqual([(run["role"], run["step"]) for run in reviews],
-                         [("reviewer", "pass")] * 3)
+                         [("reviewer", "pass")] * 5)
         lines = (self.run_dir / "result.md").read_text().splitlines()
-        self.assertEqual(lines[0], "# FAIL (3 of 3) — Add retry file")
-        for line in ("VERDICT: FAIL", "rounds: 3 of 3", "merged: no"):
+        self.assertEqual(lines[0], "# FAIL (5 of 3) — Add retry file")
+        for line in ("VERDICT: FAIL", "rounds: 5 of 3", "merged: no"):
             self.assertIn(line, lines)
         self.assertTrue([line for line in lines if "outside files: retry.txt" in line], lines)
 
