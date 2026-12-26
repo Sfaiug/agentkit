@@ -203,6 +203,21 @@ class RoleRefusalSaysWhy(Sandbox):
                     self.assertTrue(all(terminal.cells(line) <= 40 for line in lines), lines)
                     self.assertIn("malformed", " ".join(terminal.plain(line) for line in lines))
 
+    def test_the_new_row_shortens_the_names_only_where_the_warning_has_no_room(self):
+        born = {"cfg": self.cfg, "typed": "", "name": "fives", "taken": set(), "providers": {},
+                "selected": {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["beta"]}}
+        why = menu.born_refusal(born)
+        for height, said in ((6, "Be… cannot review: Be…'s manifest has a malformed workspace entry"),
+                             (7, why), (8, why), (10, why), (24, why)):
+            with self.subTest(height=height), \
+                    patch.multiple(terminal, width=lambda: 40, height=lambda: height,
+                                   utf8=lambda: True), \
+                    patch.object(terminal, "written") as written:
+                menu.draw(self.cfg, [], menu.BORN_KEYS, cursor=menu.BORN, drawn={},
+                          groups=menu.born_groups(([], [], 0, {}), born))
+                rows = " ".join(map(terminal.plain, written.call_args.args[0]))
+                self.assertIn(f"▏fives Alpha One high new {said} ", rows)
+
 
 if __name__ == "__main__":
     unittest.main()

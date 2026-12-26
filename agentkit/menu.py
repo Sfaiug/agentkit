@@ -2370,8 +2370,6 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     # card, on the lines under it as `stop`'s question is, so no row's lines push it off
     warned = newrow and (born_refusal(newrow) or newrow.get("said"))
     refusal = warned if isinstance(warned, orch.RoleRefusal) else None
-    if refusal is not None:
-        warned = refusal.fit(said_room, max(1, height - 7 - len(terminal.key_line(keys, width))))
     asking, card = ask or ((BORN, [indent + terminal.styled(line, "amber") for line in
                                    terminal.wrap(warned, said_room)]) if warned else (None, ()))
     asked = list(card) if asking in words else []
@@ -3892,7 +3890,7 @@ def login_notes(rows, now=None):
     """Of each of `rows`' (`usage_rows`') login, in one read of the logins, so all three are
     always one login's: when it ends while that is within logins.WARN_WITHIN or past, `ends Mon
     26 Oct 04:47 (in 2 days)` (logins.ending), its meter amber meanwhile, else None; its email as
-    kept, None where what is kept is no text or only spaces; and its plan (usage.plan_on)."""
+    kept, None where that is no text, only spaces or not one line; and its plan (usage.plan_on)."""
     now = time.time() if now is None else now
     found = logins.read()
     notes = []
@@ -3902,7 +3900,8 @@ def login_notes(rows, now=None):
         login = login if isinstance(login, dict) else {}
         email = logins.email(login)
         notes.append((logins.ending(login, now),
-                      email if isinstance(email, str) and email.strip() else None,
+                      email if isinstance(email, str) and email.strip()
+                      and email.splitlines() == [email] else None,
                       usage.plan_on(prov, login.get("plan"), login.get("replaced_at"))))
     return notes
 
