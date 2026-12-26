@@ -118,7 +118,9 @@ class DrawnBeforeGitAnswers(Checkout):
         self.menu.keys("c")
         before = drawn("Version")
         self.menu.wait(lambda _: self.asked.exists())
-        self.answer.write_text(answer)
+        whole = self.answer.with_suffix(".new")     # renamed in, so git never reads it part written
+        whole.write_text(answer)
+        whole.replace(self.answer)
         return before, drawn("Version .+")
 
     def test_the_version_lands_with_no_key_and_moves_no_line_asked_once_a_visit(self):

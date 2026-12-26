@@ -97,7 +97,7 @@ class ConfigMoney(unittest.TestCase):
         self.assertTrue(any(line.startswith("  Limits ") for line in shown[:at]), shown)
         self.assertEqual(shown[at + 1], "  Your runs", shown)
         self.assertEqual(shown[at + 2], "", shown)          # the build under the last row
-        self.assertTrue(shown[at + 3].startswith("  Version "), shown)
+        self.assertTrue(shown[at + 3].startswith("  Version"), shown)
         self.assertIsNone(self.currency())
 
     def test_space_on_currency_writes_euros_and_again_dollars(self):

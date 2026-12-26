@@ -8954,7 +8954,8 @@ def _features(checkout, dry_run, hub):
                 else terminal.keys("esc back", space=None, enter=None))
         act, here, clicked, top = matrix_key(checkout.name, body, places, rows, here, top,
                                              "\n".join(said), keys, STIR, began=glides,
-                                             going=lambda: fetched() == began,
+                                             going=None if glides is None else
+                                             lambda: fetched() == began,
                                              clock=clock, moves=moves, placed=placed,
                                              room_keys=full, wake=hub.fd)
         column = column if clicked is None else clicked

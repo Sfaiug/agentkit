@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
-from agentkit import config, matrix, menu, terminal, warm
+from agentkit import config, matrix, menu, terminal, update, warm
 from agentkit.terminal import Key
 
 
@@ -76,9 +76,11 @@ class FirstYourRunsRead(Sandbox):
             self.assertEqual(self.cfg["defaults"]["workers"], [*before, "fable"])
             yield Key("esc")
 
+        # git has not answered while the page is compared: its last line would change with it.
         # Both pages can hold the very same config, e.g. when config.toml cannot be reread.
         with patch.object(config, "load", return_value=self.cfg), \
                 self.held_count(fail), patch.object(menu, "blink"), \
+                patch.object(update, "agentkit_version", self.release.wait), \
                 patch.object(terminal, "taken", return_value=True), \
                 patch.object(terminal, "read_key", side_effect=keys()):
             menu.config_matrix(self.cfg, None, None, selected)

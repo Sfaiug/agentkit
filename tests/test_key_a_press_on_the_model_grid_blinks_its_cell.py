@@ -43,7 +43,7 @@ class APressOnTheModelGridBlinksItsCell(unittest.TestCase):
             "COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock)})
         term.wait("esc leave")
         term.keys("c")
-        term.wait("esc back")
+        term.wait("Version ")       # git's answer landed: whole screens are compared
         if getattr(self, "move", ()):
             term.keys(*self.move)
             self.shows(self.reached, term)

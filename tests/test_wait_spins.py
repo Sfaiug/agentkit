@@ -223,7 +223,9 @@ class Spins(unittest.TestCase):
 
     def test_a_word_while_a_still_page_waits_on_a_fetch_ends_its_wait_once(self):
         looks = iter([True] * 3)
-        with patch.object(menu, "wait_key", return_value=None) as waited:    # its wake is readable
+        # its wake is readable, before a frame is due however loaded the host is
+        with patch.object(menu, "time", SimpleNamespace(monotonic=lambda: 0.0)), \
+                patch.object(menu, "wait_key", return_value=None) as waited:
             self.assertIsNone(menu.moving(motion.Clock(), wake=0, going=lambda: next(looks, False)))
         self.assertEqual(waited.call_count, 1)
 
