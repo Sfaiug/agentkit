@@ -56,7 +56,7 @@ class CpuRoomCountsEveryThreadWhereNoUserManagerHoldsIt(unittest.TestCase):
         self.assertEqual(self.room(f"{MANAGER}/acme.slice/acme.scope", 2, 4, 4, 6, 4), 4)
 
     def test_none_under_a_user_manager_whose_own_weight_yields(self):
-        self.assertIsNone(self.room(f"{MANAGER}/acme.slice/acme.scope", 2, 4, 4, 6, 4, weight=100))
+        self.assertIsNone(self.room(f"{MANAGER}/acme.slice/acme.scope", 2, 4, 4, 6, 4, weight=1))
 
     def test_injected_readings_give_procs_running_only_where_they_hold_no_cpu_wanted(self):
         for given, room in (({}, 1), ({"cpu_wanted": None}, None), ({"cpu_wanted": 1}, 2)):

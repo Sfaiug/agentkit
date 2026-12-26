@@ -223,7 +223,7 @@ class AdmissionSliceCpu(unittest.TestCase):
             """A second apart, each run ran a core and they stood waiting 5 and 1, the lander
             ran 8; `gone` is a file unread at the first sample, or with `second` at the second."""
             shutil.rmtree(root, ignore_errors=True)
-            for scope, weight in ((run, 40), (other, 40), (lander, host.CPU_WEIGHT_MAX)):
+            for scope, weight in ((run, 1), (other, 1), (lander, host.CPU_WEIGHT_MAX)):
                 scope.mkdir(parents=True)
                 (scope / "cpu.weight").write_text(f"{weight}\n")
             sample({run: (0, 0), other: (0, 0), lander: (0, 0)}, None if second else gone)
@@ -254,7 +254,7 @@ class AdmissionSliceCpu(unittest.TestCase):
                 (2 ** 53, 100_000_095, 60_000, False)):
             with self.subTest(base=base, elapsed_ns=elapsed_ns, wait_other=wait_other):
                 shutil.rmtree(root, ignore_errors=True)
-                for scope, weight in ((run, 40), (other, 40), (lander, host.CPU_WEIGHT_MAX)):
+                for scope, weight in ((run, 1), (other, 1), (lander, host.CPU_WEIGHT_MAX)):
                     scope.mkdir(parents=True)
                     (scope / "cpu.weight").write_text(f"{weight}\n")
                 for group in (root, parent, runs, run, other, lander):

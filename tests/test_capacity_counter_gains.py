@@ -22,7 +22,7 @@ class CounterGains(unittest.TestCase):
         self.scopes = (self.runs / "fix-api.scope", self.runs / "add-retry.scope")
         for scope in self.scopes:
             scope.mkdir(parents=True)
-            (scope / "cpu.weight").write_text("40\n")
+            (scope / "cpu.weight").write_text("1\n")
 
     def sample(self, used, waited, extra):
         def write(end):
