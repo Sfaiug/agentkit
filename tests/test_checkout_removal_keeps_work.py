@@ -18,6 +18,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, deliver, gc, orch, record, roundloop, run, turns, worktrees
 from fixtures.own_pr import OwnPr
+from fixtures.sandbox import private_sweep
 
 DAY = 86400
 
@@ -45,10 +46,7 @@ class CheckoutRemoval(unittest.TestCase):
         self.stack.enter_context(patch.object(gc.retention, "writer_active", return_value=False))
         self.stack.enter_context(patch("agentkit.browser.close_owned"))
         config.ensure_dirs()
-        system_tmp = self.root / "system-tmp"
-        system_tmp.mkdir(exist_ok=True)
-        self.stack.enter_context(patch.object(gc, "TMP_BASE", system_tmp))
-        self.stack.enter_context(patch.object(gc, "VAR_TMP_BASE", system_tmp))
+        private_sweep(self)
         self.cfg = config.load()
         self.repo = self.root / "acme"
         self.repo.mkdir()
@@ -149,14 +147,12 @@ class CheckoutRemoval(unittest.TestCase):
         self.assert_saved(wt, state)
 
     def test_collection_roots_are_private(self):
-        root = self.root.resolve()
-        for base in (gc.TMP_BASE, gc.VAR_TMP_BASE):
-            self.assertIsInstance(base, Path)
-            self.assertFalse(base.is_symlink())
-            self.assertTrue(base.is_dir())
-            resolved = base.resolve()
-            self.assertTrue(resolved.is_relative_to(root))
-            self.assertNotEqual(resolved, root)
+        case = CheckoutRemoval()        # one whose sweep would leave its own root never starts
+        case.root = self.root / "case"
+        case.root.mkdir()
+        (case.root / "system-tmp").symlink_to(self.repo)
+        with ExitStack() as case.stack, self.assertRaises(AssertionError):
+            private_sweep(case)
 
         unrelated = tempfile.TemporaryDirectory(prefix=".ak-test-sentinel-", dir=REPO)
         self.addCleanup(unrelated.cleanup)
