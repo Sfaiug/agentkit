@@ -4566,7 +4566,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         # Codex runs no hook where a safety check refuses a turn: its owner, told of it
         # (`safety_held`), moves it (rung 5).
         if flight and (stalls.get(name) or {}).get("kind") == "safety":
-            flight = (recorded_error_at(harness, name)[1] or 0) <= (began or 0)
+            with suppress(OSError):     # unread: still in flight
+                refused = safety_refusal(orch.harness_plugin(harness), name)
+                flight = not refused or (refused[1] or 0) <= (began or 0)
         if flight:
             long = (isinstance(began, (int, float)) and not isinstance(began, bool)
                     and at - began > TURN_SECS)

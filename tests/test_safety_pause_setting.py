@@ -40,7 +40,8 @@ class SafetyPauseSetting(unittest.TestCase):
         row = lambda: watch.session_state(self.name, stalls=self.state["stalls"])["word"]
         self.refused()
         rollout, = self.root.glob("rollout-*")
-        for _ in range(2):      # a prompt of ak's own leaves the notice, and its turn is refused too
+        # A prompt of ak's own leaves the notice, and its turn is refused too, or fails on what ak retries.
+        for code, word in (("cyber_policy", "needs you"),) * 2 + (("server_overloaded", "working"),):
             # no hook but this one runs in such a turn
             config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now})
             self.look(60)
@@ -48,8 +49,8 @@ class SafetyPauseSetting(unittest.TestCase):
             stamp = datetime.fromtimestamp(self.now, timezone.utc).isoformat()
             with rollout.open("a") as out:
                 out.writelines(json.dumps({**entry, "timestamp": stamp}) + "\n" for entry in
-                               seats.failed("codex", "cyber_policy", None, "Declined."))
-            self.assertEqual(row(), "needs you")
+                               seats.failed("codex", code, None, "Declined."))
+            self.assertEqual(row(), word)
 
     def test_switched_on_it_goes_on_and_the_notice_goes_until_it_is_off_again(self):
         for sent in "accepted", "unsent":
