@@ -1,10 +1,11 @@
 """An open ak screen at rest costs little across every load, checked in two still minutes.
 
 One open screen runs a still minute on a plain baseline (thirty live seats, half planned, 2,000
-runs at rest), then a still minute with every load at once: ten rename pointers leading to each
-seat, sixty gone planned seats, 6,000 runs at rest (dated a week ago, with task and repo paths),
-fifteen gone seats waiting in one landing line, fifteen live planned seats owed eight endings each
-(120 owed), and unchanged notices, plans and session records of every seat, gone ones too.
+runs at rest), then a still minute with every load at once: sixty gone planned seats, ten rename
+pointers leading to each of thirty seats, ten of them gone, 6,000 runs at rest (dated a week ago,
+with task and repo paths), fifteen gone seats waiting in one landing line, fifteen live planned
+seats owed eight endings each (120 owed), and unchanged notices, plans and session records of every
+seat, gone ones too.
 
 Meanwhile one live seat's state file is touched every few seconds without changing its bytes,
 triggering screen reads as a live seat's own hooks do so unchanged gone seats must stay kept.
@@ -39,6 +40,8 @@ from fixtures.openscreen import (
 WINDOW = 10       # seconds: one menu.TICK, so consecutive settle windows see the same cadence
 EVERY = 3         # seconds between touches of one live seat's file, each triggering a screen read
 ENDINGS = 8       # unhanded-back merges per planned live seat (120 owed across SEATS[::2])
+RENAMED = SEATS[:20] + GONE[-10:]     # each led to by ten old names.  Every read follows them all:
+                  # with ten for all ninety seats a clean screen cost 2.1 to 2.5 times the baseline
 WAITING = 15      # gone seats waiting in one landing line (off page 1: no breathing dots on page 1)
 
 
@@ -140,20 +143,24 @@ class AnOpenScreenAtRestCostsLittle(OpenScreen):
             os.close(queue)
         return cpu1 - cpu0, read1 - read0, listed, sorted(opened)
 
-    def _gone_seat(self, n, name):
-        Seat(self.home, name, cwd=self.repo, alive=False,
-             record={"created": self.now - 3600 + n, "repo": str(self.repo)}, planned=True)
+    def _gone_seat(self, name):
+        """That gone seat's files, none where another load made it."""
+        if (self.home.path / f".agentkit/state/session-{name}.json").exists():
+            return []
+        Seat(self.home, name, cwd=self.repo, alive=False, planned=True,
+             record={"created": self.now - 3600 + GONE.index(name), "repo": str(self.repo)})
         self._notice(name, seen=True)
         return [self.home.path / f".agentkit/state/{kind}-{name}.{ext}"
                 for kind, ext in (("session", "json"), ("plan", "md"), ("notify", "json"),
                                   ("seat", "json"), ("seat", "lock"))]
 
     def _add_renames(self):
-        return [self.home.write(f".agentkit/state/session-{seat}-was-{k}.json", {"renamed": seat})
-                for seat in SEATS for k in range(10)]
+        return [path for name in RENAMED if name in GONE for path in self._gone_seat(name)] + [
+            self.home.write(f".agentkit/state/session-{seat}-was-{k}.json", {"renamed": seat})
+            for seat in RENAMED for k in range(10)]
 
     def _add_gone(self):
-        return [path for n, name in enumerate(GONE) for path in self._gone_seat(n, name)]
+        return [path for name in GONE for path in self._gone_seat(name)]
 
     def _add_runs_at_rest(self):
         return [self._write_rest_run(n, f"past-{n % 100:02}") for n in range(RUNS, REST_RUNS)]
@@ -161,8 +168,7 @@ class AnOpenScreenAtRestCostsLittle(OpenScreen):
     def _add_waiting(self):
         created, runs_dir = [], self.home.path / ".agentkit/runs"
         for n, seat in enumerate(GONE[:WAITING]):
-            if not (self.home.path / f".agentkit/state/session-{seat}.json").exists():
-                created += self._gone_seat(n, seat)
+            created += self._gone_seat(seat)
             rec = ended(REST_RUNS + n, seat, self.now)
             created.append(self.home.write(runs_dir / rec["run_id"] / "run.json", {
                 **rec, "state": "waiting", "merged": False, "repo": str(self.repo),
