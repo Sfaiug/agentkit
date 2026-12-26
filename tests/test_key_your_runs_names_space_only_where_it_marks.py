@@ -57,10 +57,7 @@ class YourRunsNamesSpaceOnlyWhereItMarks(unittest.TestCase):
         term = Terminal(self.home, size=size, env=COLOURED)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane,
                         "sleep 86400", server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
-        term.wait("agentkit · config")
-        term.keys(*["Down"] * 20, "Enter")
+        term.open("Your runs")
         return term
 
     def point_esc(self, term, shown, body, tail=ORCH_KEYS):

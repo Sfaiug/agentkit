@@ -59,12 +59,7 @@ class AMachineIsAdded(unittest.TestCase):
         home.fake("ssh", SSH.format(asked=shlex.quote(str(self.asked)), tools=shlex.quote(str(tools)),
                                     answering=shlex.quote(str(home.root / "answering"))))
         self.term = Terminal(home, size=(120, 40), env={"NO_COLOR": "1"})
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        self.term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen)
-        self.term.keys(*(["Down"] * 4))       # one model, then the fourth config row
-        self.term.wait("› Machines")
-        self.term.keys("Enter")
+        self.term.open("Machines")
         self.term.wait(lambda screen: "config · machines" in screen and ADD in screen)
         self.term.keys("Down")                # past this one
         self.term.wait(f"› {ADD}")
