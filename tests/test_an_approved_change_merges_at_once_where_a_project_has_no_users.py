@@ -147,6 +147,26 @@ class Join(unittest.TestCase):
         self.assertIn(lp.state["waiting_on"]["line"], lp.state["merge_note"])
         self.assertNotEqual(gitcall.git_out(lp.wt, "cat-file", "-e", tip)[0], 0)
 
+    def next_pass(self, lp, suite="true"):
+        """Whether the pass after `lp` parked and users went has it (join anew, checked)."""
+        self.parked(lp)
+        (self.owner / "AGENTS.md").write_text(
+            f"---\nusers: none\ntests: {suite}\n---\n{lp.state}")
+        self.advance()
+        with patch.object(watch, "launch_resume") as woken, \
+                patch.object(land, "_check_members", return_value={}) as checked:
+            land.check_line(config.RUNS / lp.state["waiting_on"]["line"])
+        lp.state = record.read_state(lp.run_dir)
+        return woken.called, checked.called
+
+    def goes_at_once(self, lp, suite="true"):
+        self.assertEqual(self.next_pass(lp, suite), (True, False))
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+
+    def test_a_waiting_one_goes_at_once_as_soon_as_its_project_does(self):
+        self.goes_at_once(self.passed(users="real"))
+
     def test_own_once_still_needs_the_line(self):
         self.parked(self.passed(once="test -f work.txt"))
 
@@ -219,23 +239,7 @@ class Waiting(unittest.TestCase):
     """A change that waits in the line goes the way its project has now."""
     setUp, review_call = Join.setUp, Join.review_call
     passed, advance, parked = Join.passed, Join.advance, Join.parked
-
-    def next_pass(self, lp, suite="true"):
-        """Whether the pass after `lp` parked and users went has it (join anew, checked)."""
-        self.parked(lp)
-        (self.owner / "AGENTS.md").write_text(
-            f"---\nusers: none\ntests: {suite}\n---\n{lp.state}")
-        self.advance()
-        with patch.object(watch, "launch_resume") as woken, \
-                patch.object(land, "_check_members", return_value={}) as checked:
-            land.check_line(config.RUNS / lp.state["waiting_on"]["line"])
-        lp.state = record.read_state(lp.run_dir)
-        return woken.called, checked.called
-
-    def goes_at_once(self, lp, suite="true"):
-        self.assertEqual(self.next_pass(lp, suite), (True, False))
-        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
-        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+    next_pass, goes_at_once = Join.next_pass, Join.goes_at_once
 
     def test_one_goes_at_once_as_soon_as_its_project_does(self):
         lp = self.passed(users="real")
