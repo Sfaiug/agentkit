@@ -2672,8 +2672,10 @@ def _green(command, cwd, name):
 
 def checked_green(cwd, took):
     """Keep each command's green price and the Git store that measured it in one write.
+    Return the cost paths written, by command, for the split run's receipt.
     `took` gives elapsed and local CPU seconds per command from `run_done_when`. A piece
     the suite helper ran used no CPU here. A stopped git raises after all prices are kept."""
+    paths = {}
     stopped = None
     for command, (seconds, cpu) in took.items():
         cpus = cpu / seconds if seconds else 0
@@ -2688,12 +2690,15 @@ def checked_green(cwd, took):
             source = None    # an unidentifiable price still replaces the previous one
         try:
             with watch.state_lock():
-                write_suite_cost(suite_cost(command, cwd, None)[0], {
+                path = suite_cost(command, cwd, None)[0]
+                write_suite_cost(path, {
                     "green_seconds": seconds, "green_cpus": cpus, "green_source": source})
+                paths[command] = path
         except OSError:
             pass    # a length not kept leaves the last one
     if stopped:
         raise stopped
+    return paths
 
 
 def read_suite_cost(path):
@@ -2860,7 +2865,7 @@ def unlike(pieces, whole):
     return ", ".join(off[:5] + [f"{len(off) - 5} more"] * (len(off) > 5))
 
 
-def split_suite_run(directory, state, cwd, command, seconds, log):
+def split_suite_run(directory, state, command, seconds, path, log):
     """Ask the session behind this green landing check to split its slow whole suite.
     The receipt lives with the green length, shared by every checkout of the repository."""
     if names_shard(command) or seconds <= 120:
@@ -2888,8 +2893,7 @@ def split_suite_run(directory, state, cwd, command, seconds, log):
             "listing named tests (which must pass), one none of them named, and both together.\n")
     try:
         handback.start_followups(state, directory, log, split={
-            "command": command, "text": text, "check": check,
-            "cost": str(suite_cost(command, cwd, None)[0])})
+            "command": command, "text": text, "check": check, "cost": str(path)})
     except Exception as exc:    # the check it follows stands, whatever stopped the start
         log(f"WARN could not start the suite split: {exc}")
 

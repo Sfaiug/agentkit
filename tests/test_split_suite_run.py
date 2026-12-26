@@ -55,9 +55,9 @@ class SplitSuiteRun(unittest.TestCase):
 
     def start(self, command="true", seconds=121):
         """The start a green check of the line makes; where `command`'s cost record is."""
-        gate.split_suite_run(self.run_dir, self.state, self.repo, command, seconds,
-                             self.logs.append)
-        return gate.suite_cost(command, self.repo, None)[0]
+        path = gate.suite_cost(command, self.repo, None)[0]
+        gate.split_suite_run(self.run_dir, self.state, command, seconds, path, self.logs.append)
+        return path
 
     def line(self, seconds):
         """A landing line of its own whose checks report `seconds` for each passing command."""
@@ -99,7 +99,7 @@ class SplitSuiteRun(unittest.TestCase):
         self.assertEqual((len(line.checks), len(line.prepared)), (2, 1))
         self.assertEqual(gate.read_suite_cost(path)["split_run"], directory.name)
 
-    def test_a_check_that_starts_none_leaves_it_to_the_next_green_whole_one(self):
+    def test_only_a_green_whole_check_of_the_slow_line_as_declared_starts_it(self):
         def red(task_file):     # beside a suite that passes
             task_file.write_text(task_file.read_text().replace("true  # once", "false  # once"))
         cut = {"AGENTS.md": f"---\ntests: {red_main.SUITE} # AK_SHARD\n---\n"}
@@ -114,6 +114,22 @@ class SplitSuiteRun(unittest.TestCase):
                 land.check_line(line.turn)
                 self.assertIn(verdict, line.wait(member))
                 self.assertEqual(line.prepared, [])
+
+    def test_a_green_length_that_could_not_be_saved_starts_no_split(self):
+        line = self.line(240)
+        first = line.member("fix-a")
+        save = gate.write_suite_cost
+
+        def fail(path, updates):
+            if "green_seconds" in updates:
+                raise OSError("disk full")
+            save(path, updates)
+        with patch.object(gate, "write_suite_cost", fail):
+            land.check_line(line.turn)
+        self.assertIn("land", line.wait(first))
+        self.assertEqual(line.prepared, [])
+
+    def test_a_failed_start_leaves_the_split_to_the_next_green_whole_check(self):
         line, logs = self.line(240), []
         first = line.member("fix-a", **{"a.txt": "a\n"})
         with patch.object(handback, "start_followups", side_effect=RuntimeError("no start")):
@@ -210,6 +226,9 @@ class SplitSuiteRun(unittest.TestCase):
         path = self.start()
         self.assertEqual(self.spawned, [])
         self.assertNotIn("split_run", gate.read_suite_cost(path))
+        self.state["launched_session"] = "seat"
+        self.start()
+        self.assertEqual(len(self.spawned), 1)
 
     def test_aks_check_reads_the_branch_and_runs_all_three_pieces_concurrently(self):
         self.start()
