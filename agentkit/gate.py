@@ -1906,10 +1906,10 @@ def _piece_fits(cpus, mem_mb, landing_since, waited=False):
     if landing_since is None:
         room, shared = (None if waited else host.cpu_room()), None
     else:
-        room, usage = host.cpu_room_with_usage(orch.slice_cgroup, orch.run_slice_cgroup)
+        room, usage = host.cpu_room_with_usage(orch.slice_cgroup, orch.run_slice_cgroup,
+                                               room=not waited)
         shared = _shared_cpu_free(usage, _effective_cpu(usage), landing_since)
-    if any(free is not None and _fits(free, cpus) < 1
-           for free in ((shared,) if waited else (room, shared))):
+    if any(free is not None and _fits(free, cpus) < 1 for free in (room, shared)):
         return False
     readings = host.host_readings(slice_dir=orch.slice_cgroup, check=True, memory_only=True)
     if _memory_pressure_reason(readings)[0]:

@@ -131,11 +131,14 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
                 start = self.clock
                 try:
                     with patch.object(gate.time, "monotonic", lambda: (self.clock - start) / 1e9), \
+                            patch.object(host, "cpu_room", wraps=host.cpu_room) as cpu, \
                             patch.object(held.lock, "wait", side_effect=poll):
                         for _ in range(2 if held_by is None and not wake else 1):
+                            cpu.reset_mock()
                             begun = self.clock
                             taken = held.take(lambda: waited() > 600)
                             self.assertEqual(taken is not None, held_by is None)
+                            self.assertEqual(cpu.call_count, 3 if wake else 2)
                             soonest, latest = (30, 47) if held_by is None else (600, 620)
                             self.assertTrue(soonest <= waited() <= latest, waited())
                 finally:
