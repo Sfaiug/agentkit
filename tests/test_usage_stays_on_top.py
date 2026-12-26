@@ -22,7 +22,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, menu, terminal  # noqa: E402
+from agentkit import config, menu, terminal, watch  # noqa: E402
 
 WEEK = 604800
 # the longest key line the menu draws: a stopped seat's `p past` on it, the keyboard its own
@@ -97,6 +97,31 @@ class UsageStaysOnTop(Sandbox):
             for label in labels:
                 self.assertRegex(text, rf"{re.escape(label)} \d+%", (width, height, label))
             self.assertIn("ChatGPT 69%", text)
+
+    def test_a_release_s_news_costs_the_usage_its_own_line_and_no_other(self):
+        forms = lambda news: [(text.startswith("agentkit"), "━" in text)
+                              for width in (60, 80, 120) for height in range(14, 26)
+                              for text in ["\n".join(self.draw(width, height + news)[0])]]
+        plain = forms(0)
+        with patch.object(menu, "release_notice", return_value="Opus 5.5  newer: Opus 5.6"):
+            self.assertEqual(forms(1), plain)
+
+    def test_a_pipe_folds_the_usage_before_it_turns_a_page(self):
+        for news in ("", "Opus 5.5  newer: Opus 5.6"):
+            with self.subTest(news=news), patch.object(menu, "release_notice", return_value=news):
+                lines, _ = self.draw(80, 16 + 2 * bool(news), seats=3, keys=menu.KEYS, piped=True)
+                self.assertEqual(sum("build and review:" in line for line in lines), 3, lines)
+
+    def test_unsent_text_takes_all_the_room_of_its_page_not_only_what_each_keeps(self):
+        self.meters = {name: self.meters[name] for name in ("anthropic", "openai")}
+        self.seats[1].update(repo=None, path="/")
+        config.save_session(self.cfg, "acme-01", "fable", ["opus"])
+        text = "Can you check the deployment logs from this morning and tell me what changed?"
+        for name, unsent in (("acme-00", text), ("acme-01", "Deploy when green")):
+            watch.seat_write(name, word="idle", unsent=unsent, reason="")
+        shown = " ".join(" ".join(self.draw(40, 20, seats=2, cursor="acme-00")[0]).split())
+        self.assertIn("1 / 2", shown)
+        self.assertIn(f"¶ {text}", shown)
 
     def test_a_short_empty_screen_keeps_readings_without_reserving_page_keys(self):
         for width, height in ((30, 8), (28, 9)):

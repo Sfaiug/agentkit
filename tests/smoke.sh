@@ -1080,10 +1080,10 @@ PY
   rm -rf -- "$d"
   return "$rc"
 }
-# Fake-adapter loops: a second root waits at max_runs=1; a depth-1 test run shares the slot.
+# Fake-adapter loops: a second root waits on memory; a depth-1 test run shares the slot.
 slot_queue_check() {
   python3 "$REPO/tests/test_host_slots_and_nested_runs.py" -v || return 1
-  printf '%s\n' 'ok: max_runs=1 waits (ak run status says waiting for a slot · limit full (1 running) · 0 ahead), then starts; depth-1 tests share the parent slot'
+  printf '%s\n' 'ok: memory gate waits (ak run status says waiting for memory), then starts; depth-1 tests share the parent slot'
 }
 # Run the offline regressions without entering the live acceptance gates below.
 if [ "${AGENTKIT_SMOKE_OFFLINE:-0}" = 1 ]; then
@@ -5622,7 +5622,7 @@ fi
 
 # --- 47: run queue --------------------------------------------------------
 if slot_queue_check >"$WORK/v5am.log" 2>&1; then
-  ok "47 max_runs=1: ak run status says waiting for a slot · limit full (1 running) · 0 ahead for the queued fake run, which starts when the first ends; depth-1 tests share the parent slot"
+  ok "47 memory gate: ak run status says waiting for memory for the queued fake run, which starts when the first ends; depth-1 tests share the parent slot"
 else
   no "47 host run queue"; cat "$WORK/v5am.log"
 fi

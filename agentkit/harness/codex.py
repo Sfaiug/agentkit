@@ -1861,7 +1861,14 @@ def _goal_on(client, thread):
     unfinished, False where its owner stopped it."""
     # Measured on Codex 0.179.0, 22 Dec 2026: a safety refusal leaves a goal `blocked`, a queued
     # line then runs one turn and leaves it so, and setting it `active` goes on turn after turn.
-    found = client.call("thread/goal/get", {"threadId": thread})["goal"]
+    try:
+        found = client.call("thread/goal/get", {"threadId": thread})["goal"]
+    except config.Error as exc:
+        # Codex started with `--disable goals` has none to stop and still takes lines.  Its code,
+        # -32600, is an unknown thread's too (0.179.0, 26 Dec 2026): only these words tell.
+        if str(exc) != "goals feature is disabled":
+            raise
+        return None
     status = "complete" if found is None else found["status"]
     if status in ("blocked", "usageLimited", "active"):    # its owner stopped none of these
         return "thread/goal/set", {"threadId": thread, "status": "active", "origin": "automatic"}

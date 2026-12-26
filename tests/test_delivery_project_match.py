@@ -519,7 +519,7 @@ class DeliveryProjectMatch(ProjectMatchFixture):
                     with patch.object(gate, "claim_slot", side_effect=claim):
                         return wait(*args, **kwargs)
 
-                def claim(state, _limit):
+                def claim(state, **_kw):
                     state.update(state="running", slot_waiting=False)
                     return True
 

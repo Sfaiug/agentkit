@@ -77,7 +77,7 @@ class ACheckReadsTheRecordsBeforeItsLock(unittest.TestCase):
         del home.env["AK_MAX_RUNS"]     # 0 turns admission off
         home.env.update(AK_SLOT_POLL=str(POLL), AK_HOST_READINGS=json.dumps(READINGS))
         rig = Rig(home, "widgets")
-        akconfig.write(home, ["opus", "astra"], settings={"max_runs": 1})
+        akconfig.write(home, ["opus", "astra"], settings={"min_free_mb": 99999})
         fakeadapter.install(home, claude="work", codex="pass")
         holder = subprocess.Popen(["sleep", "600"], start_new_session=True)
 
@@ -113,6 +113,7 @@ class ACheckReadsTheRecordsBeforeItsLock(unittest.TestCase):
         plain = record.with_name("plain")
         plain.write_text(json.dumps(ENDED))
         plain.replace(record)
+        akconfig.write(home, ["opus", "astra"])
         end_holder()
         os.write(reading, json.dumps(ENDED).encode())
         os.close(reading)

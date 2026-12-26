@@ -70,19 +70,14 @@ class ConfigHome(unittest.TestCase):
         self.assertEqual(cfg["defaults"], {"orchestrator": "only", "workers": ["only"]})
         self.assertEqual(sorted(cfg["models"]), ["only"])
         self.assertEqual(config.model(cfg, "only")["model"], "claude-opus-5")
-        # the same file, read by the same call it has always been read by
-        self.assertEqual(config.max_runs(), 7)
 
     def test_load_falls_back_to_the_shipped_default_when_the_home_file_is_missing(self):
         self.assertFalse(self.path.exists())
         self.assertEqual(config.load(), tomllib.loads(DEFAULT.read_text()))
-        # silently: a checkout nobody has installed from has nothing to fix
-        self.assertEqual(config.max_runs(), config.RUN_DEFAULTS["max_runs"])
 
     def test_a_home_file_with_only_max_runs_still_loads_the_models(self):
         """What an install from before the config held the models leaves behind."""
         self.path.write_text("max_runs = 5\n")
-        self.assertEqual(config.max_runs(), 5)
         self.assertEqual(config.load(), {**tomllib.loads(DEFAULT.read_text()), "max_runs": 5})
 
     def test_a_home_file_without_models_keeps_all_it_holds_through_a_save(self):

@@ -83,7 +83,7 @@ class GrantedEntry(PinnedReturn):
 
     def test_a_successor_queued_as_admission_fails_is_left_as_found(self):
         lock = config.RUNS / ".slots.lock"
-        broken = {"config": lambda: os.environ.update(AK_MAX_RUNS="many"), "lock": lambda: (lock.unlink(), lock.mkdir())}
+        broken = {"config": lambda: os.environ.update(AK_MIN_FREE_MB="many"), "lock": lambda: (lock.unlink(), lock.mkdir())}
         def failing(fault, owner):    # queued in its place, or left its own, as the config admission reads breaks or its lock
             with record.record(self.target) as state:
                 owner and state.update(state="queued", slot_waiting=True, resume_from="interrupted", **owner)

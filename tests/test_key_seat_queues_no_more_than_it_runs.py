@@ -63,7 +63,7 @@ class SeatQueue(unittest.TestCase):
         home.env["AK_HOST_READINGS"] = json.dumps(READINGS)
         cls.rig = Rig(home, "widgets")
         cls.gh = GitHub(home)
-        akconfig.write(home, ["opus", "astra"], settings={"max_runs": HOLDING})
+        akconfig.write(home, ["opus", "astra"], settings={"min_free_mb": 99999})
         fakeadapter.install(home, claude="work", codex="pass")
         cls.titles = iter(TITLES)
         for seat in ("acme", "bravo", "charlie", "delta"):

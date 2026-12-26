@@ -20,7 +20,7 @@ OPTS = {"--rounds": None, "--exec": None, "--review": None, "--review-pr": None,
         "--bg": False}
 
 
-def _claim(state, _limit):
+def _claim(state, **_kw):
     state.update(state="running", slot_waiting=False)
     return True
 

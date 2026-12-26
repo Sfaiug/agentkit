@@ -52,6 +52,7 @@ class ReturningResume(ResumeSandbox):
         return seen[0][1]
 
     def promote(self, now, name=None):
+        os.environ["AK_MIN_FREE_MB"] = "0"
         for run_id in ("holder", "ahead"):
             with record.record(config.RUNS / run_id) as state:
                 state.update(state="pass", slot_waiting=False)
@@ -148,7 +149,7 @@ class ReturningResume(ResumeSandbox):
         self.untouched(transferred[0])
 
     def test_a_transfer_while_the_install_is_read_stops_the_waiter_unheard(self):
-        self.receipt("holder", state="running", **self.other_owner)
+        os.environ["AK_MIN_FREE_MB"] = "99999"
         now, taken = [float(self.counted.split()[1])], []
         def updated_install():     # a successor takes the launch as the sleeping waiter looks for new code
             self.replace(self.target)

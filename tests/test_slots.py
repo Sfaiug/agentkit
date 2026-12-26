@@ -39,18 +39,18 @@ class Slots(unittest.TestCase):
         home.start()
         self.addCleanup(home.stop)
 
-    def claim(self, readings, state=None, limit=1):
+    def claim(self, readings, state=None):
         state = {"run_id": "r", "run_depth": 0, **(state or {})}
         with patch.object(host, "host_readings", return_value=readings):
-            return gate.claim_slot(state, limit), state
+            return gate.claim_slot(state), state
 
     def test_memory_low_waits_then_admits_once_healthy(self):
         state = {"run_id": "r", "run_depth": 0}
         low = {**HEALTHY, "free_mb": 1024}
         with patch.object(host, "host_readings", side_effect=[low, HEALTHY]):
-            self.assertFalse(gate.claim_slot(state, 1))
+            self.assertFalse(gate.claim_slot(state))
             self.assertEqual(state["slot_wait_reason"], "waiting for memory · 1 G free, needs 3 G")
-            self.assertTrue(gate.claim_slot(state, 1))
+            self.assertTrue(gate.claim_slot(state))
         self.assertEqual(state["state"], "running")
 
     def test_high_load_explains_wait(self):
@@ -68,7 +68,7 @@ class Slots(unittest.TestCase):
     def test_depth_one_is_never_host_gated(self):
         state = {"run_id": "worker", "run_depth": 1}
         with patch.object(host, "host_readings", side_effect=AssertionError("must not read")):
-            self.assertTrue(gate.claim_slot(state, 1))
+            self.assertTrue(gate.claim_slot(state))
 
     def test_a_missed_identity_lookup_keeps_the_birth_its_receipt_holds_for_this_pid(self):
         birth = {"boot": "acme-boot", "ticks": 1}
@@ -79,51 +79,51 @@ class Slots(unittest.TestCase):
                         patch.object(record, "process_owner",
                                      return_value={"pid": 1, "process_identity": None}), \
                         patch.object(gate, "_host_admits", return_value=True):
-                    self.assertTrue(gate.claim_slot(state, 1))
+                    self.assertTrue(gate.claim_slot(state))
                 self.assertEqual((state["pid"], state["process_identity"]), (1, kept))
 
     def test_fifo_waiter_cannot_overtake(self):
         state = {"run_id": "behind", "run_depth": 0}
         with patch.object(gate, "_slot_census", return_value=([], 1, [])), \
                 patch.object(host, "host_readings", side_effect=AssertionError("must not read")):
-            self.assertFalse(gate.claim_slot(state, 1))
+            self.assertFalse(gate.claim_slot(state))
         self.assertEqual(state["slot_wait_kind"], "count")
 
     def test_zero_max_runs_disables_all_gates(self):
         state = {"run_id": "r", "run_depth": 0}
         with patch.dict(os.environ, {"AK_MAX_RUNS": "0"}), \
                 patch.object(host, "host_readings", side_effect=AssertionError("must not read")):
-            self.assertTrue(gate.claim_slot(state, 1))
+            self.assertTrue(gate.claim_slot(state))
 
     def test_zero_minimum_disables_memory_gate(self):
         state = {"run_id": "r", "run_depth": 0}
         with patch.dict(os.environ, {"AK_MIN_FREE_MB": "0", "AK_MAX_LOAD": "8"}), \
                 patch.object(host, "host_readings", return_value={**HEALTHY, "free_mb": 0}):
-            self.assertTrue(gate.claim_slot(state, 1))
+            self.assertTrue(gate.claim_slot(state))
 
     def test_zero_maximum_disables_load_gate(self):
         state = {"run_id": "r", "run_depth": 0}
         with patch.dict(os.environ, {"AK_MIN_FREE_MB": "3072", "AK_MAX_LOAD": "0"}), \
                 patch.object(host, "host_readings", return_value={**HEALTHY, "load": 400}):
-            self.assertTrue(gate.claim_slot(state, 1))
+            self.assertTrue(gate.claim_slot(state))
 
     def test_unknown_readings_fail_open(self):
         state = {"run_id": "r", "run_depth": 0}
         with patch.object(host, "host_readings", return_value={}):
-            self.assertTrue(gate.claim_slot(state, 1))
+            self.assertTrue(gate.claim_slot(state))
         self.assertEqual(state["state"], "running")
 
     def test_a_run_let_in_holds_the_next_a_poll_naming_steadiness(self):
         state = {"run_id": "r", "run_depth": 0}
         with patch.object(host, "host_readings", return_value=HEALTHY):
-            self.assertTrue(gate.claim_slot({"run_id": "other", "run_depth": 0}, 1))
-            self.assertFalse(gate.claim_slot(state, 1))
+            self.assertTrue(gate.claim_slot({"run_id": "other", "run_depth": 0}))
+            self.assertFalse(gate.claim_slot(state))
             self.assertEqual(state["slot_wait_reason"],
                              "waiting for steady readings · 4 G free, load 1")
             self.assertNotIn("slot_wait_kind", state)
             later = time.time() + gate.SLOT_POLL
             with patch.object(gate, "time", Mock(time=lambda: later)):
-                self.assertTrue(gate.claim_slot(state, 1))
+                self.assertTrue(gate.claim_slot(state))
         self.assertEqual(state["state"], "running")
 
     def test_what_runs_let_in_may_still_take_holds_in_place_of_a_poll_and_says_so(self):
@@ -134,14 +134,14 @@ class Slots(unittest.TestCase):
                 patch.object(host, "frozen_cgroup", return_value=None):
             self.assertTrue(self.claim(roomy, {"run_id": "other"})[0])
             census.return_value = ([{"run_id": "other"}], 0, [])
-            self.assertTrue(self.claim(roomy, limit=2)[0])
+            self.assertTrue(self.claim(roomy)[0])
             for readings, reason, kind in (
                     ({**roomy, "free_mb": 4096}, "waiting for memory · 4 G free, 1 starting run "
                      "may take 1.5 G more, needs 3 G", "memory"),
                     ({**roomy, "unit_memory_high_mb": 3000}, "waiting for the unit's memory · "
                      "2.8 G left, 1 starting run may take 1.5 G more, a run needs 2 G",
                      "unit memory")):
-                admitted, state = self.claim(readings, limit=2)
+                admitted, state = self.claim(readings)
                 self.assertFalse(admitted)
                 self.assertEqual((state["slot_wait_reason"], state["slot_wait_kind"]),
                                  (reason, kind))
@@ -150,9 +150,9 @@ class Slots(unittest.TestCase):
         state = {"run_id": "r", "run_depth": 0}
         low = {**HEALTHY, "free_mb": 1024}
         with patch.object(host, "host_readings", side_effect=[low, HEALTHY]):
-            self.assertFalse(gate.claim_slot(state, 1))
+            self.assertFalse(gate.claim_slot(state))
             self.assertEqual(state["slot_wait_kind"], "memory")
-            self.assertTrue(gate.claim_slot(state, 1))
+            self.assertTrue(gate.claim_slot(state))
         self.assertNotIn("slot_wait_reason", state)
         self.assertNotIn("slot_wait_kind", state)
 
@@ -163,15 +163,15 @@ class Slots(unittest.TestCase):
                 patch.object(config, "max_gates", return_value=None):
             self.assertEqual(gate.host_status_line(),
                              "host: 8 cpus · load 1 · 4 G free · "
-                             "a run is admitted (host memory and load gates off)"
-                             " · at most 1 run at once\nheavy suites: 2 at once (derived)")
+                             "a run is admitted (host memory and load gates off)\n"
+                             "heavy suites: 2 at once (derived)")
         with patch.dict(os.environ, {"AK_MIN_FREE_MB": "3072", "AK_MAX_LOAD": "0"}), \
                 patch.object(host, "host_readings", return_value=HEALTHY), \
                 patch.object(gate, "_heavy_held", return_value=[]), \
                 patch.object(config, "max_gates", return_value=None):
             self.assertEqual(gate.host_status_line(),
                              "host: 8 cpus · load 1 · 4 G free · "
-                             "a run is admitted while ≥ 3 G free · at most 1 run at once\n"
+                             "a run is admitted while ≥ 3 G free\n"
                              "heavy suites: 2 at once (derived)")
 
     def test_a_launch_lets_no_run_in(self):

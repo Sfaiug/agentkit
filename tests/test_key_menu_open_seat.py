@@ -18,7 +18,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import Home
 from fixtures.akseat import Seat
-from fixtures.akscreen import seat_line
+from fixtures.akscreen import seat_line, seat_models
 from fixtures.akterm import Terminal
 
 KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
@@ -47,16 +47,20 @@ def attached(home):
 
 
 def row(screen, name):
-    """The seat's screen row, counted from 1, and its line above the keys."""
+    """The seat's screen row, counted from 1, and what it opens: its models, its line above the keys."""
     lines = screen.splitlines()
     at = next(i for i, line in enumerate(lines) if re.match(rf"[› ] +\d +{name}  ", line))
-    return at + 1, seat_line(lines)
+    return at + 1, (*seat_models(lines), seat_line(lines))
 
 
 def highlighted(number, name, line_open):
-    """The menu with that seat highlighted and its line open or closed."""
+    """The menu with that seat highlighted and its models at the top or not, and nothing above the
+    keys, as none of these seats holds unsent text."""
     def test(screen):
-        return f"›  {number}   {name}  " in screen and line_open == bool(row(screen, name)[1])
+        if f"›  {number}   {name}  " not in screen:
+            return False
+        *models, under = row(screen, name)[1]
+        return [bool(line) for line in models] == [line_open] * 2 and not under
     return test
 
 

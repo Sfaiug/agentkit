@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home, owner
 from fixtures.akseat import Seat
-from fixtures.akscreen import seat_line
+from fixtures.akscreen import seat_models
 from fixtures.akterm import Terminal
 
 OPENS = 60      # a loaded host makes a first draw slow
@@ -31,11 +31,11 @@ SQUARES = re.compile("[■□](?! first)")     # a task's, never the `first` opt
 COLOURS = re.compile(r"\x1b\[[0-9;]*m")
 
 
-def opened(screen, name):
+def opened(screen, name, piped=False):
     """The row of `name` and its detail, in the last draw on `screen`, or None."""
     lines = [line.rstrip() for line in COLOURS.sub("", screen).splitlines()] + [""]
     at = [n for n, line in enumerate(lines) if re.match(rf"[›> ] +\d+ +{name} ", line)]
-    return (lines[at[-1]], seat_line(lines) or lines[at[-1] + 1]) if at else None
+    return (lines[at[-1]], lines[at[-1] + 1] if piped else seat_models(lines)) if at else None
 
 
 def bar(name):
@@ -72,7 +72,7 @@ class TheMenuDrawsNoTaskSquares(unittest.TestCase):
         done = self.home.ak(input="\n", env={"COLUMNS": "100"})
         self.assertEqual(done.code, 0, done.err)
         self.assertIsNone(SQUARES.search(done.out), done.out)
-        row, line = opened(done.out, "fix-api") or ("", "")
+        row, line = opened(done.out, "fix-api", piped=True) or ("", "")
         self.assertRegex(row, r" · 2 tasks$", done.out)
         self.assertEqual(line, UNDER + CREW)
 
@@ -82,13 +82,13 @@ class TheMenuDrawsNoTaskSquares(unittest.TestCase):
         self.addCleanup(menu.keys, "Escape")
         menu.wait(lambda screen: opened(screen, "fix-api"), bound=OPENS)
         menu.keys("j")      # the first row's line opens only once the highlight has moved
-        screen = menu.wait(lambda screen: (opened(screen, "fix-api") or ("", ""))[0]
-                           .startswith("›") and opened(screen, "fix-api")[1].startswith(UNDER),
-                           bound=OPENS)
+        screen = menu.wait(lambda screen: (got := opened(screen, "fix-api"))
+                           and got[0].startswith("›") and any(got[1]), bound=OPENS)
         self.assertIsNone(SQUARES.search(screen), screen)
         row, line = opened(screen, "fix-api")
         self.assertRegex(row, r" · 2 tasks  ")      # then the row's options
-        self.assertEqual(line, UNDER + CREW)
+        self.assertEqual(line, (f"{UNDER}{'fix-api':<14}  build   Spark 1.3 Contributor xhigh",
+                                f"{UNDER}Opus 5.5 xhigh  review  Opus 5.5 xhigh"))
 
     def test_the_seats_bar_holds_both_tasks_squares_before_and_after_a_rename(self):
         written = self.home.ak("orch", "why", "fix-api")

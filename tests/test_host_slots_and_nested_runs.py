@@ -59,9 +59,11 @@ if role == "executor":
 (out / "session_id").write_text("fixture-" + role)
 '''
 LAUNCH = """import sys
-from agentkit import gate, host, job as jobs, run
-host.host_readings = lambda **_kw: {"free_mb": 4096, "mem_total_mb": 16384, "load": 1, "cpus": 8,
-                             "unit_memory_current_mb": 100, "unit_memory_high_mb": 1000}
+from agentkit import gate, host, job as jobs, record, run
+host.host_readings = lambda **_kw: {"free_mb": max(0, 6144 - 2048 * sum(
+    gate.slot_place(record.read_state(d) or {}) == "holding" for d in record.run_dirs())),
+    "mem_total_mb": 16384, "load": 1, "cpus": 8,
+    "unit_memory_current_mb": 100, "unit_memory_high_mb": 1000}
 gate.SLOT_POLL = .03
 jobs.JOB_TICK = .03
 raise SystemExit(run.main(sys.argv[1:]))
@@ -89,19 +91,19 @@ class Slots(unittest.TestCase):
         self.stack.enter_context(patch.dict(os.environ, {
             "HOME": str(self.root), "PYTHONPATH": str(REPO), "PYTHONDONTWRITEBYTECODE": "1",
             "PATH": str(self.bin) + ":" + os.environ["PATH"], "NO_COLOR": "1",
-            "AK_MAX_RUNS": "2", "AK_SLOT_POLL": ".03", "AK_RUN_DEPTH": "0", "AK_PARENT_RUN": "",
+            "AK_MIN_FREE_MB": "5120", "AK_SLOT_POLL": ".03", "AK_RUN_DEPTH": "0", "AK_PARENT_RUN": "",
             "AK_RUN_ROLE": "", "AGENTKIT_SESSION": "", "AGENTKIT_RUN_DIR": "",
             "AGENTKIT_JOB_DIR": "", "AGENTKIT_UNATTENDED": "", "IDLE_COMPACT_STATE": "",
             "AGENTKIT_TMUX_SOCKET": "agentkit-test", "AK_NOTIFY_SINK": "dry-run",
             "AGENTKIT_DISCORD_WEBHOOK": "off", "AGENTKIT_DISCORD_USER_ID": "",
             config.ADAPTER_DIR_ENV: str(adapters), "V5AM_FIXTURE": str(self.root),
-            "AK_HOST_READINGS": json.dumps({"free_mb": 4096, "mem_total_mb": 16384,
+            "AK_HOST_READINGS": json.dumps({"free_mb": 6144, "mem_total_mb": 16384,
                                              "load": 1, "cpus": 8,
                                              "unit_memory_current_mb": 100,
                                              "unit_memory_high_mb": 1000})}))
         # A caller's AK_MIN_FREE_MB or AK_MAX_LOAD, judged against the fixed readings here,
         # can keep every slot shut for good.
-        for var in ("AK_MIN_FREE_MB", "AK_MAX_LOAD"):
+        for var in ("AK_MAX_RUNS", "AK_MAX_LOAD"):
             os.environ.pop(var, None)
         self.stack.enter_context(patch.object(host, "host_readings", return_value={
             "free_mb": 4096, "mem_total_mb": 16384, "load": 1, "cpus": 8,
@@ -218,6 +220,7 @@ class Slots(unittest.TestCase):
             watch.recover_runs(self.cfg, log=lambda _: None)
 
     def test_v5am_third_queues_and_starts_when_slot_frees(self):
+        os.environ["AK_MIN_FREE_MB"] = "3072"
         self.launch("one")
         first, _ = self.started("one")
         self.launch("two")
@@ -230,11 +233,10 @@ class Slots(unittest.TestCase):
         self.release(first)
         self.started("three")
         self.assertRegex((third / "log.txt").read_text().splitlines()[0],
-                         r"^waited \d+ min for a slot \(count\)$")
+                         r"^waited \d+ min for a slot \(memory\)$")
         self.finish_all()
 
     def test_v5am_launch_claim_survives_background_handoff(self):
-        os.environ["AK_MAX_RUNS"] = "1"
         task = self.task("reserved")
         directory = config.RUNS / ("20260919-1200-" + run.slugify(self.title("reserved")))
         directory.mkdir()
@@ -271,7 +273,6 @@ class Slots(unittest.TestCase):
         self.finish_all()
 
     def test_v5am_failed_background_handoff_releases_launch_claim(self):
-        os.environ["AK_MAX_RUNS"] = "1"
         directory = config.RUNS / ("20260919-1200-" + run.slugify(self.title("reserved")))
         directory.mkdir()
         task = self.task("reserved")
@@ -290,7 +291,6 @@ class Slots(unittest.TestCase):
         self.finish_all()
 
     def test_v5am_fifo_including_dead_waiter(self):
-        os.environ["AK_MAX_RUNS"] = "1"
         self.launch("one")
         first, _ = self.started("one")
         second_proc = self.launch("two")
@@ -315,7 +315,6 @@ class Slots(unittest.TestCase):
         self.wait(lambda: not record.process_active(record.read_state(second)))
 
     def test_v5am_resume_waits(self):
-        os.environ["AK_MAX_RUNS"] = "1"
         victim = self.launch("resume-me")
         saved, _ = self.started("resume-me")
         watch.kill_tree(victim.pid, log=lambda _: None)
@@ -333,26 +332,7 @@ class Slots(unittest.TestCase):
         for proc, _ in self.procs[1:]:
             self.assertEqual(proc.wait(), 0)
 
-    def test_v5am_job_parallel_four_never_exceeds_two(self):
-        tasks = [self.task(name) for name in ("one", "two", "three", "four")]
-        self.start(*tasks, "--parallel", "4", "--exec", self.executor, "--review", self.reviewer)
-        self.wait(lambda: len(self.calls()) == 2)
-        self.assertEqual(sum(s["state"] == "running" for _, s in self.states()), 2)
-        released = set()
-        while len(released) < 4:
-            current = [(d, s) for d, s in self.states() if s["state"] == "running"]
-            self.assertLessEqual(len(current), 2)
-            for directory, _ in current:
-                if directory.name not in released:
-                    released.add(directory.name)
-                    self.release(directory)
-                    break
-            else:
-                self.wait(lambda: any(c["id"] not in released for c in self.calls()))
-        self.finish_all()
-
     def test_v5am_child_shares_parent_slot_and_exports_next_depth(self):
-        os.environ["AK_MAX_RUNS"] = "1"
         self.launch("parent")
         parent, _ = self.started("parent")
         # the done-when proves its own depth, and the depth file it wrote is still
@@ -380,7 +360,6 @@ class Slots(unittest.TestCase):
             self.assertEqual(jobs.job_dirs(), [])
 
     def test_v5am_tick_adopts_dead_queued_waiter(self):
-        os.environ["AK_MAX_RUNS"] = "1"
         self.launch("one")
         first, _ = self.started("one")
         proc = self.launch("orphan")
@@ -404,7 +383,6 @@ class Slots(unittest.TestCase):
         self.procs[0][0].wait()
 
     def test_v5am_status_menu_and_seat_bar_say_waiting(self):
-        os.environ["AK_MAX_RUNS"] = "1"
         self.launch("one")
         first, _ = self.started("one")
         self.launch("two")
@@ -413,12 +391,12 @@ class Slots(unittest.TestCase):
         with redirect_stdout(out):
             self.assertEqual(status.cmd_status(["--plain"]), 0)
         self.assertIn("waiting", out.getvalue())
-        self.assertIn("waiting for a slot · limit full (1 running) · 0 ahead", out.getvalue())
+        self.assertIn("waiting for memory · 4 G free, needs 5 G", out.getvalue())
         self.assertNotIn("offers recovery", out.getvalue())
         out = io.StringIO()
         with redirect_stdout(out):
             self.assertEqual(status.cmd_status([]), 0)
-        self.assertIn("waiting for a slot · limit full (1 running) · 0 ahead", out.getvalue())
+        self.assertIn("waiting for memory · 4 G free, needs 5 G", out.getvalue())
         self.assertFalse(menu.v5o_needs_look(state))
         self.assertEqual(len(self.calls()), 1)
         self.release(first)
@@ -441,7 +419,7 @@ class Slots(unittest.TestCase):
         self.finish_all()
 
     def test_v5am_zero_disables_cap(self):
-        os.environ["AK_MAX_RUNS"] = "0"
+        os.environ.update(AK_MAX_RUNS="0", AK_MIN_FREE_MB="99999")
         for name in ("one", "two", "three", "four"):
             self.launch(name)
         self.wait(lambda: len(self.calls()) == 4)
@@ -502,6 +480,7 @@ usage._store, pathlib.Path.replace = publish, rename
                 self.assertEqual(collect.call_count, expected)
 
     def test_v5am_simultaneous_launches_claim_atomically(self):
+        os.environ["AK_MIN_FREE_MB"] = "3072"
         for name in ("one", "two", "three", "four", "five", "six"):
             self.launch(name)
         self.wait(lambda: len(self.states()) == 6 and len(self.calls()) == 2)
@@ -511,27 +490,7 @@ usage._store, pathlib.Path.replace = publish, rename
         admitted = sorted((s for _, s in self.states()), key=lambda s: s["slot_started_at"])
         self.assertEqual([s["run_id"] for s in admitted[2:]], [s["run_id"] for s in queued])
 
-    def test_v5am_config_default_file_and_env(self):
-        os.environ.pop("AK_MAX_RUNS")
-        self.assertEqual(config.max_runs(), 0)
-        path = config.HOME / "config.toml"
-        path.write_text("max_runs = 2\n")
-        self.assertEqual(config.max_runs(), 2)
-        os.environ["AK_MAX_RUNS"] = "4"
-        self.assertEqual(config.max_runs(), 4)
-        for value in ("-1", "two", "", "1.5"):
-            os.environ["AK_MAX_RUNS"] = value
-            with self.assertRaises(config.Error):
-                config.max_runs()
-
-        os.environ.pop("AK_MAX_RUNS")
-        for value in ("-1", "true", '"3"'):
-            path.write_text(f"max_runs = {value}\n")
-            with self.assertRaises(config.Error):
-                config.max_runs()
-
     def test_v5am_anyway_still_waits_and_dead_identity_takes_no_slot(self):
-        os.environ["AK_MAX_RUNS"] = "1"
         self.launch("one")
         first, _ = self.started("one")
         stale = config.RUNS / "stale"
@@ -542,13 +501,12 @@ usage._store, pathlib.Path.replace = publish, rename
         self.start(self.task("two"), "--anyway", "--exec", self.executor,
                    "--review", self.reviewer)
         _, queued = self.receipt("two", "queued")
-        self.assertEqual(gate.slot_note(queued), "waiting for a slot · limit full (1 running) · 0 ahead")
+        self.assertEqual(gate.slot_note(queued), "waiting for memory · 4 G free, needs 5 G")
         self.release(first)
         self.started("two")
         self.finish_all()
 
     def test_v5am_killed_stall_resume_waiter_is_recovered(self):
-        os.environ["AK_MAX_RUNS"] = "1"
         victim = self.launch("stalled")
         saved, _ = self.started("stalled")
         watch.kill_tree(victim.pid, log=lambda _: None)
@@ -572,7 +530,6 @@ usage._store, pathlib.Path.replace = publish, rename
         self.wait(lambda: not record.process_active(record.read_state(saved)))
 
     def test_v5am_invalid_queued_task_does_not_block_followers(self):
-        os.environ["AK_MAX_RUNS"] = "1"
         self.launch("one")
         first, _ = self.started("one")
         proc = self.launch("broken")

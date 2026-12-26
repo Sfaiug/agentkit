@@ -113,7 +113,7 @@ class FiniteCpuCounter(unittest.TestCase):
                         patch.object(host.time, "monotonic_ns",
                                      side_effect=lambda: 101_000_000_000 if sleep.called else 100_000_000_000), \
                         patch.object(gate.time, "time", return_value=1_800_000_000.0):
-                    self.assertTrue(gate.claim_slot(state, 1), state)
+                    self.assertTrue(gate.claim_slot(state), state)
                 self.assertEqual((state["state"], "slot_wait_kind" in state), ("running", False))
 
         # Control: a finite full stall exceeding running CPU still holds on CPU.
@@ -131,7 +131,7 @@ class FiniteCpuCounter(unittest.TestCase):
         self.assertEqual((readings["building_cpu_used"], readings["building_cpu_waited"]), (2.0, 4.0))
         state = {"run_id": "r-starved", "run_depth": 0}
         with patch.object(gate.time, "time", return_value=1_800_000_000.0):
-            self.assertFalse(gate.claim_slot(state, 1, readings=readings))
+            self.assertFalse(gate.claim_slot(state, readings=readings))
         self.assertEqual(state["slot_wait_kind"], "cpu")
 
     def test_good_and_malformed_usage_usec_and_legacy_values_across_mixed_groups(self):

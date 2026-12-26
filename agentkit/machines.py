@@ -118,14 +118,6 @@ def lid_closed(said):
     return bool(said.get("lid_closed"))
 
 
-def itself(cfg):
-    """The listed machine of `cfg` that is this host, the first helpers leaves out as one, or
-    None."""
-    record, here = _record(), socket.gethostname()
-    return next((name for name in _listed(cfg)
-                 if (record.get(name, {}).get("said") or {}).get("name") == here), None)
-
-
 def _listed(cfg=None):
     """Every machine listed: config.toml's as is, not `config.load`'s, or `cfg`'s."""
     cfg = (config._read_toml(config.HOME / config.CONFIG_NAME) or {}) if cfg is None else cfg
@@ -156,17 +148,6 @@ def work(name, cfg=None):
     except RecursionError:      # nested past the parser: no answer here, and no write replaces it
         said = {}
     return (["turns"] if said.get("system") == "Linux" and not said.get("battery") else []) + ["tests"]
-
-
-def max_runs(name, cfg=None):
-    """The most model turns `name` runs at once (`[machines."NAME"] max_runs`), or None: no cap."""
-    cfg = (config._read_toml(config.HOME / config.CONFIG_NAME) or {}) if cfg is None else cfg
-    config._work_in(cfg)
-    if name == HERE:
-        return None
-    named = cfg.get("machines")
-    table = named.get(name) if isinstance(named, dict) else None
-    return table.get("max_runs") if isinstance(table, dict) else None
 
 
 def hours(name, until, count):

@@ -2,8 +2,9 @@
 """ak's release kit: put the newest commit ak tested live on this host, and the live release
 back by itself when the new one fails its health check.
 
-A project copies this file to deploy/release.py and runs it every minute or two from a
-systemd timer, as the project's own user, never root:
+A project copies this file to deploy/release.py and runs it from a systemd timer, ten seconds
+after its last look ended (OnActiveSec=10s, OnUnitInactiveSec=10s, AccuracySec=1s), as the
+project's own user, never root:
 
     release.py ROOT          one tick for the project installed at ROOT
     release.py ROOT --adopt  make ROOT/repo's checked-out commit the first release
@@ -17,7 +18,8 @@ runs its restart command, then its health command until that passes within its t
 failure before the switch changes nothing live, and the next tick tries again. A failure
 after it switches the link back, runs the live release's restart and health again, and
 remembers the commit as failed: it waits for a newer one. Either way the tick exits 1, so
-the timer's OnFailure= alert fires. A restore that fails, or a tick cut off mid-release, is
+the service's OnFailure= alert fires, two minutes after the failure: whatever is broken is
+tried, and alerts, no more often. A restore that fails, or a tick cut off mid-release, is
 finished by the next tick, and every tick first prunes old release directories. Main must
 keep containing the live release: a rewritten one is refused until someone releases by hand.
 
@@ -62,6 +64,7 @@ CONFIG = "deploy/release.toml"
 GIT_SECONDS = 300
 COMMAND_SECONDS = 1800
 HEALTH_PAUSE_SECONDS = 0.5
+RED_PAUSE_SECONDS = 120
 FAILED = "refs/release/failed/"     # a ref per failed commit keeps it, and its history, from gc
 
 
@@ -346,4 +349,12 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    code = 1
+    try:
+        code = main(sys.argv)
+    finally:
+        # out here no way to fail slips past the pause, a full disk or log included, and the
+        # lock is free: no --adopt waits for it
+        if code and len(sys.argv) == 2:
+            time.sleep(RED_PAUSE_SECONDS)
+    sys.exit(code)

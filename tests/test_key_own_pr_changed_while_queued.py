@@ -44,20 +44,10 @@ class OwnPrChangedWhileQueued(unittest.TestCase):
         rig = Rig(home, "widgets", files={"AGENTS.md": RULES})
         gh = GitHub(home)
         akconfig.write(home, ["opus", "astra"],
-                       settings={"max_runs": 1, "orchestrator_lines": 50})
+                       settings={"min_free_mb": 99999, "orchestrator_lines": 50})
         fakes = fakeadapter.install(home, claude="pass", codex="pass")
         Seat(home, "acme", cwd=rig.path, alive=False,
              record={"workers": ["opus", "astra"]}, planned=True)
-        release = fakes["claude"].dir / "release"
-        self.addCleanup(release.touch)
-        # bounded, so a turn the test never released cannot outlive it
-        fakes["claude"].behave({**fakeadapter.WORDS["blocked"]["executor"], "sh": (
-            f"for i in $(seq 900); do [ -f {shlex.quote(str(release))} ] && break; "
-            "sleep 0.1; done")})
-        held = home.ak("run", str(taskfile.write(home, rig.path, "Hold slot")),
-                       "--no-merge", "--bg", "--exec", "opus")
-        self.assertEqual(held.code, 0, held.out + held.err)
-        wait(lambda: fakes["claude"].n == 1, "the held run's executor turn")
 
         rig.branch("contrib", {"contrib.txt": "c\n"})
         url = gh.open_pr(rig, "contrib")
@@ -67,7 +57,9 @@ class OwnPrChangedWhileQueued(unittest.TestCase):
         self.assertEqual(done.code, 0, done.out + done.err)
         (run_dir,) = set(taskfile.runs(home)) - before
         state = lambda: json.loads((run_dir / "run.json").read_text())
-        wait(lambda: state().get("slot_wait_kind") == "count", "the own PR queued on the count")
+        wait(lambda: state().get("slot_wait_kind") == "memory", "the own PR queued on memory")
+        release = lambda: akconfig.write(home, ["opus", "astra"],
+                                         settings={"orchestrator_lines": 50})
         return rig, gh, fakes, run_dir, state, release
 
     def test_a_checks_only_own_pr_that_grows_past_the_seat_cap_while_queued_ends_blocked(self):
@@ -75,27 +67,27 @@ class OwnPrChangedWhileQueued(unittest.TestCase):
         rig.git("checkout", "-q", "contrib")
         rig.commit({"contrib.txt": "".join(f"line {i}\n" for i in range(100))}, "grow pr")
         rig.git("checkout", "-q", "main")
-        release.touch()
+        release()
         wait(lambda: state()["state"] not in ("queued", "running"), "the oversized own PR's end")
         ended = state()
         self.assertEqual((ended["state"], ended["verdict"]), ("blocked", "BLOCKED"))
         self.assertIn("too big for the seat", ended["error"])
         self.assertIsNone(gh.pr(1)["merge"])
         self.assertFalse((run_dir / "round-1/donewhen.log").exists())
-        self.assertEqual((fakes["claude"].n, fakes["codex"].n), (1, 0))
+        self.assertEqual((fakes["claude"].n, fakes["codex"].n), (0, 0))
 
     def test_a_checks_only_own_pr_retargeted_off_the_default_branch_while_queued_is_refused(self):
         rig, gh, fakes, run_dir, state, release = self.queue_checks_only_own_pr()
         rig.git("push", "-q", "origin", "main:refs/heads/staging")
         gh.edit(1, baseRefName="staging")
-        release.touch()
+        release()
         wait(lambda: state()["state"] not in ("queued", "running"), "the retargeted own PR's end")
         ended = state()
         self.assertEqual(ended["state"], "error")
         self.assertIn("PR #1 is based on staging, not main", ended["error"])
         self.assertIsNone(gh.pr(1)["merge"])
         self.assertFalse((run_dir / "round-1/donewhen.log").exists())
-        self.assertEqual((fakes["claude"].n, fakes["codex"].n), (1, 0))
+        self.assertEqual((fakes["claude"].n, fakes["codex"].n), (0, 0))
 
 
 if __name__ == "__main__":

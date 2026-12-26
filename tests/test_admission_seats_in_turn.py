@@ -55,7 +55,7 @@ class AdmissionFixture:
     def claim(self, name):
         with gate.slot_lock():
             state = self.state(name)
-            admitted = gate.claim_slot(state, 1)
+            admitted = gate.claim_slot(state)
             record.save_state(config.RUNS / name, state)
         return admitted
 
@@ -90,9 +90,7 @@ class AdmissionSeatsInTurn(AdmissionFixture, unittest.TestCase):
         while pending:
             self.assert_order(expected[len(admitted):])
             # Every waiter polls, with the busy seat's runs polling before the other seat.
-            entered = [name for name in sorted(pending) if self.claim(name)]
-            self.assertEqual(len(entered), 1)
-            name = entered[0]
+            name = next(name for name in sorted(pending) if self.claim(name))
             admitted.append(name)
             pending.remove(name)
             state = self.state(name)

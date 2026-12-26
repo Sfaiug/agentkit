@@ -88,10 +88,12 @@ class OneTime(Screens):
         return seen
 
     def test_what_comes_up_takes_150_ms(self):
-        with self.subTest("the crew line when the highlight moves"):
+        with self.subTest("the unsent line when the highlight moves"), \
+                patch.object(menu, "seat_row_state", side_effect=lambda cfg, s, **_kw: {
+                    "word": self.words[s["name"]], "reason": "", "since": None,
+                    "unsent": "Deploy after review"}):
             seen = self.seen([None, Key("down"), *self.moments(0.14, 0.15, REST)])
-            crew = self.cells(seen(REST)[0], "build and review:", ".+")
-            self.assert_takes(seen, crew, 0.14, 0.15)
+            self.assert_takes(seen, self.cells(seen(REST)[0], "¶ Deploy", ".+"), 0.14, 0.15)
         with self.subTest("the rows of a page `c` opens"):
             seen = self.seen(self.moments(0.14, 0.15, REST),
                              lambda: menu.models_page(self.cfg, Keyboard()))

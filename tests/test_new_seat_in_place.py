@@ -168,10 +168,14 @@ class Row(unittest.TestCase):
                              terminal.styled("not assigned yet", "dim"))
 
     def test_on_a_phone_its_crew_is_one_muted_line_cut_to_its_room(self):
-        info = {"born": {}, "crew": (["astra"], ["fable"])}
+        info = {"born": {}, "orchestrator": "opus", "crew": (["astra"], ["fable"])}
         with patch.object(terminal, "colour_depth", lambda: 24):
-            self.assertEqual(menu.detail(info, 25),
-                             [terminal.styled("build: astra   review:…", "muted")])
+            self.assertEqual(menu.crew(info, room=25),
+                             terminal.styled("build: astra   review:…", "muted"))
+            dim, mut = lambda s: terminal.styled(s, "dim"), lambda s: terminal.styled(s, "muted")
+            self.assertEqual(menu.crew_lines(info, {"names": 7, "name": 5, "orch": 4}, 40),
+                             [f"{' ' * 14}{dim('build')}   {mut('astra')}",
+                              f"       {mut('opus')}   {dim('review')}  {mut('fable')}"])
 
     def test_a_seat_left_unnamed_is_named_off_the_names_taken_now(self):
         born = {"cfg": {}, "typed": "", "taken": set(), "name": "new",

@@ -57,7 +57,7 @@ class Breathes(Sandbox):
         return [line.replace("\033[K", "").rstrip() for line in lines], clock
 
     def cell(self, lines, row_of, char, last=True):
-        row = next(n for n, line in enumerate(lines, 1) if row_of(line))
+        row = next(n for n, line in enumerate(lines, 1) if char in line and row_of(line))
         line = lines[row - 1]
         return row, terminal.cells(line[:line.rfind(char) if last else line.find(char)]) + 1
 
@@ -65,10 +65,10 @@ class Breathes(Sandbox):
         lines, clock = self.drawn("acme-api")
         tip = self.cell(lines, lambda line: " acme-api " in line, "╸")
         self.assertIn(tip, clock.cells)
-        # the line acme-api opens, its tasks in flight and all, holds still
-        under = len(lines) - 3
-        self.assertEqual(lines[under - 1].strip(), "build and review: 6 Astra xhigh")
-        self.assertFalse([cell for cell in clock.cells if cell[0] == under])
+        # the two model lines acme-api opens at the top hold still
+        top = next(n for n, line in enumerate(lines, 1) if "build   6 Astra xhigh" in line)
+        self.assertEqual(lines[top].strip(), "Opus 5.5 xhigh  review  6 Astra xhigh")
+        self.assertFalse([cell for cell in clock.cells if cell[0] in (top, top + 1)])
         # a seat that needs you holds its line still
         still = self.cell(lines, lambda line: " acme-docs " in line, "━")
         self.assertNotIn(still, clock.cells)
