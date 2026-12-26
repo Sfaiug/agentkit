@@ -1415,8 +1415,8 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
     """Whether just `tests` of `command` pass on the stack `scratch` holds, run once as a suite
     helper's piece of `cost` (CPUs, MiB) runs them (`gate.pinned`), on a helper or `here` in a
     box as the single step runs them: True where each was named as run (`AK_RAN`) or as not
-    there (`gate.passes_what_it_holds`), False where the run failed naming one of them both as
-    run and as failed (`AK_FAILED`), or silence stopped it before it ended one of them
+    there (`gate.passes_what_it_holds`), False where the run failed one of them
+    (`gate.failed_among`), or silence stopped it before it ended one of them
     (`gate.unfinished`), and None where it proved neither -- no helper took it, it was stopped
     otherwise, its runner did not end it (`gate.ran_to_end`: the shell, a signal, a helper that
     lost it or had no room), the helper handed back no names, a test was not named as run.
@@ -1466,7 +1466,7 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
         if None in (ran, failed, absent):
             return None
         attempt.marks.append(code)
-        if code and set(tests) & set(ran) & set(failed):
+        if code and gate.failed_among(tests, ran, failed, absent, scratch):
             attempt.outcome = "fail"
             return False
         if gate.passes_what_it_holds(code, tests, ran, failed, absent):

@@ -249,6 +249,17 @@ class AProbePassesOnlyOnWhatItsHelperHandsBack(test_lander.LanderFixture, unitte
                                    ["test_new.sh"], lambda _: None)
         self.assertEqual(answer["fix"]["tests"], ["test_new.sh"])
 
+    def test_a_file_the_tree_holds_that_failed_unrun_is_red(self):
+        # one that does not load is never named as run; a name the tree lacks may only be missing
+        for test, red in (("test_new.sh", True), ("test_new.sh::part", False), ("test_gone.sh", False)):
+            command = f'echo {test} >> "$AK_FAILED"; exit 2'
+            with self.subTest(test=test):
+                for here in (False, True):
+                    self.assertIs(self.probe(command, (test,), here=here), False if red else None)
+                answer = land._check_tests(self.directory, self.state, self.scratch, "tree",
+                                           command, "1/1", [test], lambda _: None)
+                self.assertEqual(list(answer), ["fix"] if red else [])
+
     def test_names_the_helper_does_not_hand_back_prove_nothing(self):
         red = 'echo t_tax >> "$AK_RAN"; echo t_tax >> "$AK_FAILED"; ' + GONE + "exit 1"
         self.assertIs(self.probe(red, ("t_tax", "test_new.sh")), False)
