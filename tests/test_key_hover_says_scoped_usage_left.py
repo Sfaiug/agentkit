@@ -89,36 +89,36 @@ class LineUnderTheGrid(unittest.TestCase):
         return main, time.strftime("%a %H:%M", time.gmtime(resets))
 
     def pointed(self, main):
-        """What the first line at the top says once the pointer is on Claude's cell, the grid's
-        one line, and the cell."""
+        """The first line at the top once the pointer is on Claude's cell, the grid's one line,
+        and the cell."""
         row = next(number for number, line in enumerate(main) if line.startswith("  Claude  "))
         self.term.type(f"\x1b[<35;5;{row + 1}M")
         screen = self.term.wait(lambda screen: MAIN_KEYS in lines(screen)
                                 and "  Claude  " in seat_models(screen.split("\n"))[0])
-        return " ".join(seat_models(screen.split("\n"))[0].split()), main[row]
+        return seat_models(screen.split("\n"))[0], main[row]
 
     def test_the_line_says_what_the_cap_has_left_after_the_reset_time(self):
         main, when = self.open((22, None), (0, "Fable"))
         line, cell = self.pointed(main)
-        self.assertEqual(line, f"Claude resets {when} · Fable 100% left")
+        self.assertEqual(line, f"  Claude  resets {when} · Fable 100% left")
         self.assertIn("78% left", cell)
 
     def test_the_cell_is_the_shared_week_however_far_along_the_cap_is(self):
         main, when = self.open((60, None), (95, "Fable"))
         line, cell = self.pointed(main)
         self.assertIn("40% left", cell)
-        self.assertEqual(line, f"Claude resets {when} · Fable 5% left")
+        self.assertEqual(line, f"  Claude  resets {when} · Fable 5% left")
 
     def test_the_line_says_the_cap_where_no_shared_week_is_read(self):
         main, _ = self.open((None, None), (95, "Fable"))
         line, cell = self.pointed(main)
         self.assertEqual(cell, "  Claude  — no shared week")
-        self.assertEqual(line, "Claude no shared week · Fable 5% left")
+        self.assertEqual(line, "  Claude  no shared week · Fable 5% left")
 
     def test_meters_naming_no_scope_draw_the_line_they_drew(self):
         main, when = self.open((22, None), (0, None))
         line, cell = self.pointed(main)
-        self.assertEqual(line, f"Claude resets {when}")
+        self.assertEqual(line, f"  Claude  resets {when}")
         self.assertIn("78% left", cell)
 
 

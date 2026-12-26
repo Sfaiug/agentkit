@@ -26,13 +26,13 @@ def seat_line(rows):
 
 def under_grid(screen):
     """What the meter lit says, as `c` writes it in the line under its grid, `  LABEL  NOTE · NOTE`:
-    that line, or the ak screen's two at the top as one."""
+    that line on `c` and its pages, else the ak screen's two at the top (`seat_models`) as one."""
     shown = lines(screen)
-    at = max(number for number, line in enumerate(shown) if METER.search(line)) + 1
-    if shown[at]:
-        return shown[at]
-    label, *said = re.split("  +", shown[at + 1].strip(), maxsplit=1)
-    return f"  {label}  " + " · ".join(filter(None, [*said, shown[at + 2].strip()])) if label else ""
+    if shown[0].startswith("agentkit · config"):
+        return shown[max(number for number, line in enumerate(shown) if METER.search(line)) + 1]
+    one, two = map(str.strip, seat_models(shown))
+    label, *said = re.split("  +", one, maxsplit=1)
+    return f"  {label}  " + " · ".join(filter(None, [*said, two])) if label else ""
 
 
 def seat_models(rows):
