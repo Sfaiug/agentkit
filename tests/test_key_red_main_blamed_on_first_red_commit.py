@@ -1,8 +1,8 @@
 """A red target's first red first-parent commit gets the after-merge blame, not its tip.
 
 Black-box through AK_BIN and akline: changes merged by acme-a, acme-b and acme-c pass
-until a marker appears. Named failures repeat on the tip, starting its repair at once, and
-the line lands over them while it is under way.
+until a marker appears. Named failures repeat on the tip, starting its repair, told the
+culprit, and the line lands over them while it is under way.
 History keeps the culprit and each probe; old reds, flakes and a red that named no test blame
 nobody.
 """
@@ -81,6 +81,7 @@ class RedMainBlamedOnFirstRedCommit(unittest.TestCase):
             path.write_text(json.dumps(data))
         self.assertNotIn("fix", line.verdict(1))
         self.assertEqual(len(repairs), 1, done.out + done.err)
+        self.task = repairs[0].read_text()
         return line, (initial, a, b, c)
 
     def blame(self, line):
@@ -93,8 +94,10 @@ class RedMainBlamedOnFirstRedCommit(unittest.TestCase):
             return [row[0] for row in db.execute(
                 "SELECT exit FROM checks WHERE kind='tip' AND tree=? ORDER BY rowid", (sha,))]
 
-    def test_the_first_red_merge_gets_the_blame_once(self):
+    def test_the_first_red_merge_gets_the_blame_once_and_the_repair_is_told(self):
         line, (_, _, b, _) = self.line()
+        self.assertIn(f"first fail at commit {b}, merged by run acme-b. Mend what it broke. Once "
+                      "a review has failed your mend, take that commit out", self.task)
         self.assertEqual(self.blame(line), {"acme-b": "tip"})
         self.assertEqual(self.probes(line, b), [1, 1])
         self.assertEqual(self.probes(line, line.rig.head("ak/acme-b")), [])
@@ -108,6 +111,7 @@ class RedMainBlamedOnFirstRedCommit(unittest.TestCase):
     def test_red_before_the_range_blames_nobody(self):
         line, (oldest, _, _, _) = self.line(old=True)
         self.assertEqual(self.blame(line), {})
+        self.assertNotIn("first fail at commit", self.task)
         self.assertEqual(self.probes(line, oldest), [1, 1])
         self.assertIn(f"red before {oldest[:12]}", self.output)
 
@@ -132,16 +136,16 @@ class RedMainBlamedOnFirstRedCommit(unittest.TestCase):
         line, (_, _, b, _) = self.line(outside=True)
         self.assertEqual(self.blame(line), {})
         self.assertIn(f"{b[:12]} merged outside ak", self.output)
+        self.assertIn(f"first fail at commit {b}. Mend", self.task)
 
     def test_an_existing_after_merge_measure_is_kept(self):
         line, _ = self.line(blame="health")
         self.assertEqual(self.blame(line), {"acme-b": "health"})
 
-    def test_the_walk_stays_within_the_green_records_day(self):
-        line, (_, a, b, _) = self.line(dated=True)
-        self.assertEqual(self.blame(line), {})
-        self.assertEqual(self.probes(line, a), [])
-        self.assertIn(f"red before {b[:12]}", self.output)
+    def test_the_walk_ends_one_commit_before_the_green_records_day(self):
+        line, (initial, a, _, _) = self.line(dated=True)
+        self.assertEqual(self.blame(line), {"acme-b": "tip"})     # the day's first merge
+        self.assertEqual([bool(self.probes(line, sha)) for sha in (initial, a)], [False, True])
 
     def test_the_walk_stops_at_64_commits(self):
         line, (_, a, b, _) = self.line(padding=62)

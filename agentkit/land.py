@@ -480,7 +480,7 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
     (`paused`) until the retry ladder's next step, and red through the whole ladder starts the
     target's one repair (`_repair`); a repeat of named tests keeps them in the entry, with those
     it kept before, excuses them in the fixes the line gave before (`_excuse`), and walks for
-    the commit that first turned the target red (`_blame_tip`).
+    the commit that first turned the target red (`_blame_tip`), which the repair is told.
     Where the stack excused `over`, the target's named red, the suite whole decides instead: red
     there in nothing else, the red is the member's own, and the entry stays as it is; cut off
     confirming nothing (`red_part`'s `interrupted`), it answers nothing, the entry stays too and
@@ -548,12 +548,15 @@ def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece,
         how = (f"{' '.join(again)} of {what} again, run alone" if again else
                f"{what} alone through the retry ladder")
         log(f"{upstream} at {tip[:12]} fails {how}: the target's own red, repaired")
-        _repair(turn, directory, state, tree, red, log)
         # A red that named no test blames nobody: on an earlier commit a piece's number holds
         # other tests, and a walk of whole suites is not worth a history row.
         if again:
             _excuse(turn, red["tests"], suite)
-            _blame_tip(directory, state, scratch, tip, suite, piece, again, log)
+            if first := _blame_tip(directory, state, scratch, tip, suite, piece, again, log):
+                red["probe"]["text"] = prompts.red_target_text(
+                    suite, upstream, tip, probe, directory, piece=piece, first=first)
+                note(turn, [], directory.name, red={tree: red})     # for a later repair too
+        _repair(turn, directory, state, tree, red, log)
     else:
         log(f"{upstream} at {tip[:12]} fails {what} alone: the line waits, nobody is blamed; "
             f"probed again in {turns.transient_delay(probes) // 60} min")
@@ -582,22 +585,28 @@ def _excuse(turn, tests, command):
 
 
 def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log):
-    """Find the first red first-parent commit within KEEP and 64 commits, by just the `tests`
-    of `suite`'s `piece` that failed again alone on the tip: the oldest first, then halving.
+    """The first red first-parent commit, with the run history says merged it or None, by just the
+    `tests` of `suite`'s `piece` that failed again alone on the tip; None where none can be named.
+    Within 64 commits and KEEP, and the one before, which alone shows that a quiet project's only
+    merge in a day broke it: the oldest first, then halving.
 
     A red the clock or the host made (a fixture's date passed) fails on every commit, and the
     pass, and so the line, waits for each check: the oldest red ends the walk at one check
     where halving takes six, at the price of one more for a commit's red.
 
-    The tip already failed twice. Start its repair before walking; no blame waits on a
-    repair's outcome, and no repair waits on these checks. A commit that does not hold the
-    tests passes them (`gate.passes_what_it_holds`); one red without failing them again by name
-    ends the walk, as a fail followed by a pass does, never a green boundary.
+    The tip already failed twice, and its repair waits for the walk, to be told the commit: a
+    check took 12 s at the median (Dec 2026), a repair half an hour. A commit that does not hold
+    the tests passes them (`gate.passes_what_it_holds`); one red without failing them again by
+    name ends the walk, as a fail followed by a pass does, never a green boundary.
     """
     from . import gate, history, run
     try:
-        commits = run.git(scratch, "rev-list", "--first-parent", "--max-count=64",
-                          f"--since=@{int(time.time() - KEEP)} +0000", tip).splitlines()[::-1]
+        commits = []
+        for made in run.git(scratch, "log", "--first-parent", "--max-count=64", "--format=%H %ct",
+                            tip).splitlines():
+            commits.insert(0, made.split()[0])
+            if int(made.split()[1]) < time.time() - KEEP:
+                break
         low, high = -1, len(commits) - 1
         while high - low > 1:
             mid = (low + high) // 2 if low >= 0 else 0
@@ -630,6 +639,7 @@ def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log):
         name = history.blame_merge(sha, "tip", log=log)
         log(f"{sha[:12]} first turned the target red: {name}" if name else
             f"{sha[:12]} merged outside ak: no history row to blame")
+        return sha, name
     except (OSError, config.Error) as exc:
         log(f"WARN could not find the target's first red commit: {exc}")
     finally:

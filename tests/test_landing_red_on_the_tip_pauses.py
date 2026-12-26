@@ -230,12 +230,12 @@ class RedOnTheTip(unittest.TestCase):
         said = []
         blame_tip = land._blame_tip
 
-        def after_launch(*args, **kw):
-            self.assertEqual(len(self.prepared), 1)     # no repair waits on the walk
+        def before_launch(*args, **kw):
+            self.assertEqual(self.prepared, [])     # the repair is told what the walk finds
             return blame_tip(*args, **kw)
 
         with (patch.object(gate, "derived_heavy_limit", return_value=2),
-              patch.object(land, "_blame_tip", side_effect=after_launch) as walk):
+              patch.object(land, "_blame_tip", side_effect=before_launch) as walk):
             land.check_line(self.turn, said.append)
             walk.assert_called_once()
             # a red that repeats: no step of the ladder would clear it, nor the piece add to it;

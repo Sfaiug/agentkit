@@ -52,8 +52,8 @@ class TheWalkAsksTheOldestFirst(unittest.TestCase):
 
         with (patch.object(land, "_check", side_effect=check),
               patch.object(history, "blame_merge", return_value="acme-run") as blame):
-            land._blame_tip(self.root, {}, self.scratch, self.commits[-1], "sh suite.sh", "2/2",
-                            TESTS, self.said.append)
+            self.first = land._blame_tip(self.root, {}, self.scratch, self.commits[-1],
+                                         "sh suite.sh", "2/2", TESTS, self.said.append)
         self.assertEqual(self.git("-C", str(self.scratch), "rev-parse", "HEAD"), self.commits[-1])
         return blame
 
@@ -68,6 +68,7 @@ class TheWalkAsksTheOldestFirst(unittest.TestCase):
         self.assertEqual(self.checked[0], self.commits[0])
         self.assertEqual(self.checked[-1], self.commits[3])
         blame.assert_called_once_with(self.commits[3], "tip", log=self.said.append)
+        self.assertEqual(self.first, (self.commits[3], "acme-run"))
         self.assertEqual(self.said, [f"{self.commits[3][:12]} first turned the target red: "
                                      "acme-run"])
 

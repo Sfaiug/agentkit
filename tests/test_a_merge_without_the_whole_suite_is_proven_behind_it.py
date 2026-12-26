@@ -122,7 +122,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             state["launched_session"] = "gone"      # its seat closed since, it starts no repair
         with (patch.object(gate, "derived_heavy_limit", return_value=2),
               patch.object(watch, "seat_closed", side_effect=lambda name: name == "gone"),
-              patch.object(land, "_blame_tip") as walk):
+              patch.object(land, "_blame_tip", return_value=None) as walk):
             for _ in range(3):
                 land.check_line(self.turn)
         self.assertEqual(walk.call_args.args[3:7], (self.base, NAMING, "2/2", ["test_tax.sh"]))
