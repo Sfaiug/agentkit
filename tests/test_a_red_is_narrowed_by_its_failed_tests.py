@@ -250,9 +250,14 @@ class AProbePassesOnlyOnWhatItsHelperHandsBack(test_lander.LanderFixture, unitte
         self.assertEqual(answer["fix"]["tests"], ["test_new.sh"])
 
     def test_a_file_the_tree_holds_that_failed_unrun_is_red(self):
-        # one that does not load is never named as run; a name the tree lacks may only be missing
-        for test, red in (("test_new.sh", True), ("test_new.sh::part", False), ("test_gone.sh", False)):
-            command = f'echo {test} >> "$AK_FAILED"; exit 2'
+        # one that does not load is never named as run; a name the tree lacks may only be missing,
+        # whatever the disk has there (another checkout's file, one the run left) or can name
+        (self.repo / "test_later.sh").write_text("exit 1\n")
+        for test, red in (("test_new.sh", True), ("./test_new.sh", True), ("test_new.sh::part", False),
+                          (f"test_new.sh::part[{'x' * 300}]", False), ("test_new.sh/", False),
+                          ("test_new.sh/.", False), (str(self.repo / "test_later.sh"), False),
+                          (f"../{self.repo.name}/test_later.sh", False), ("test_gone.sh", False)):
+            command = f'echo "{test}" >> "$AK_FAILED"; touch test_gone.sh; exit 2'
             with self.subTest(test=test):
                 for here in (False, True):
                     self.assertIs(self.probe(command, (test,), here=here), False if red else None)

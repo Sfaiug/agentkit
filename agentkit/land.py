@@ -764,17 +764,12 @@ def _waiting_flaky_repair(turn, repo, upstream, hint_file, seen_members):
 
 def _first_holding(stacks, red, tests):
     """The first of `stacks` whose tree holds a file (`_file`) of `tests`, where the stack at
-    `red` holds each one's, else 0: a test named by no file there may fail anywhere.  Each path
-    is read as a revision names it once rid of what changes nothing on disk, a leading `./` and
-    a `/` or `./` after a `/`, so `./t/a.sh` and `t//a.sh` are `t/a.sh`.  The rest stays, so a
-    `..` (a symlink may stand before it), a trailing `/` or `/.` (a directory's), a directory,
-    or a name no path can be, is no file."""
-    from . import run
-    files = {re.sub(r"^(\./)+|(?<=/)\.?/", "", _file(test)) for test in tests}
+    `red` holds each one's (`gitcall.holds_file`), else 0: a test named by no file there may
+    fail anywhere."""
+    files = {_file(test) for test in tests}
 
     def holds(index):
-        return [run.git_out(stacks[red][2], "cat-file", "-t", f"{stacks[index][3]}:{path}")
-                == (0, "blob") for path in files]
+        return [gitcall.holds_file(stacks[red][2], stacks[index][3], path) for path in files]
     return next(index for index in range(red + 1) if any(holds(index))) if all(holds(red)) else 0
 
 
@@ -1466,7 +1461,7 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
         if None in (ran, failed, absent):
             return None
         attempt.marks.append(code)
-        if code and gate.failed_among(tests, ran, failed, absent, scratch):
+        if code and gate.failed_among(tests, ran, failed, absent, scratch, head):
             attempt.outcome = "fail"
             return False
         if gate.passes_what_it_holds(code, tests, ran, failed, absent):

@@ -446,6 +446,16 @@ def tracked_file(cwd, path, ref="HEAD"):
                                             capture_output=True, check=True).stdout
 
 
+def holds_file(repo, ref, path):
+    """Whether the commit or tree `ref` of `repo` holds a file at `path`, whatever a checkout has
+    there now.  The path is read as a revision names it once rid of what changes nothing on disk,
+    a leading `./` and a `/` or `./` after a `/`, so `./t/a.sh` and `t//a.sh` are `t/a.sh`.  The
+    rest stays, so a `..` (a symlink may stand before it), a trailing `/` or `/.` (a directory's),
+    a directory, or a name no path can be, is no file."""
+    path = re.sub(r"^(\./)+|(?<=/)\.?/", "", path)
+    return git_out(repo, "cat-file", "-t", f"{ref}:{path}") == (0, "blob")
+
+
 def agents_text(repo, ref):
     """The AGENTS.md committed at `ref` in `repo`, whole: its body (`agents_body`) is what each
     worker's prompt carries of its repository, and a seat's rulebook takes its project's numbers

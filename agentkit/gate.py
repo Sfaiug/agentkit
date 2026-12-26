@@ -3047,13 +3047,13 @@ def passes_what_it_holds(code, only, ran, failed, absent):
         code == 0 or ran_to_end(code) and len(there) < len(only) and not set(there) & set(failed))
 
 
-def failed_among(only, ran, failed, absent, cwd):
+def failed_among(only, ran, failed, absent, repo, commit):
     """Of the tests `only` lists, those a run of just them failed: each it named as failed
-    (`AK_FAILED`) and as run (`AK_RAN`), or that is a file the checkout `cwd` holds and it did not
-    name as not there: a file that does not load fails unrun, as a merge that took away what it
-    imports leaves it.  Any other name failed unrun may be one the runner did not find."""
+    (`AK_FAILED`) and as run (`AK_RAN`), or that is a file the checked `commit` holds and it did
+    not name as not there: a file that does not load fails unrun, as a merge that took away what
+    it imports leaves it.  Any other name failed unrun may be one the runner did not find."""
     return [test for test in only if test in failed and (
-        test in ran or test not in absent and (Path(cwd) / test).is_file())]
+        test in ran or test not in absent and gitcall.holds_file(repo, commit, test))]
 
 
 def _landing_clean_eligible(checked, blamed, chosen, shard, only, known):
@@ -3166,6 +3166,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         output.write(f"--- AK_SHARD={label} ---\n".encode())
         output.flush()
         ran, failed, gone = (None, [], None) if only is None else ([], [], [])
+        # before the run, which may move its checkout
+        head = commit or only is not None and gitcall.git(cwd, "rev-parse", "HEAD", check=False)
         start, stops, timeout = output.tell(), [], kwargs.pop("on_timeout", None)
 
         def stopped(why, pid):
@@ -3199,7 +3201,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             code = 1
         if confirmed is not None and only is not None:
             confirmed[shard] = (unfinished(only, activity, failed, start) if stops == ["silence"]
-                                else failed_among(only, ran, failed, gone, cwd)
+                                else failed_among(only, ran, failed, gone, cwd, head)
                                 if code and ran_to_end(code) and not killed else [])
         if absent is not None and only is not None:
             # the last go's, as a re-run decides
