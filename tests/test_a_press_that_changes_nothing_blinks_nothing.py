@@ -96,7 +96,7 @@ class APressThatChangesNothingBlinksNothing(Screens):
     def test_model_grid_presses_that_change_nothing_blink_nothing(self):
         config.save(self.cfg)
         grid = lambda *keys: run(lambda: menu.config_matrix(
-            self.cfg, None, "abc1234", None, dict(self.cfg["defaults"]), {}), *keys)[1]
+            self.cfg, None, None, dict(self.cfg["defaults"]), {}), *keys)[1]
         with patch.object(menu, "blink") as blinked, no_frame_passes():
             screens = grid(DOWN, b" ", ESC)
             self.assertEqual(blinked.call_args_list, [])
@@ -114,7 +114,7 @@ class APressThatChangesNothingBlinksNothing(Screens):
             with patch.object(menu.orch, "switch_orchestrator",
                               side_effect=lambda *_, asked=None, **__: "" if asked(True) else None
                               ) as switched:
-                run(lambda: menu.config_matrix(self.cfg, None, "abc1234", "fix-api",
+                run(lambda: menu.config_matrix(self.cfg, None, "fix-api",
                                                dict(self.selected), {}), b" ", ESC, ESC)
             switched.assert_called_once()
             self.assertEqual(blinked.call_args_list, [])

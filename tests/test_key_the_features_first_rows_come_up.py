@@ -63,7 +63,7 @@ class TheFeaturesFirstRowsComeUp(list_comes_up.ComesUp, unittest.TestCase):
     def test_the_rows_the_first_list_brings_come_up_where_they_land(self):
         features_screen.steady(self.term, "›  1   acme-fix")
         self.term.keys("k")
-        features_screen.steady(self.term, "› ACME")
+        features_screen.steady(self.term, "ACME ›")
         self.term.keys("Enter")
         self.term.wait("asking for its features")
         self.at(self.now + 1)               # past FADE, short of TICK: the screen up, still asking
@@ -81,7 +81,7 @@ class TheFeaturesFirstRowsComeUp(list_comes_up.ComesUp, unittest.TestCase):
         # at rest: as the screen opened again on the rows already read draws them
         self.term.keys("Escape")
         features_screen.steady(self.term, lambda screen: "esc leave" in screen
-                               and "› ACME" in screen)
+                               and "ACME ›" in screen)
         self.term.keys("Enter")
         self.term.wait("esc back")
         self.at(self.now + 1)               # past the page's FADE, short of TICK

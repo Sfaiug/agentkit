@@ -85,7 +85,7 @@ class Terminal:
         then ↑ to the page of that name.  The terminal has room for a row under the lit one."""
         def last(screen):        # no row under it, nor a count of those out of sight
             if "esc back" in screen:
-                row, under = lit(screen), r"^  (?!Version )([A-Z]|. \d+ more)"
+                row, under = lit(screen), r"^  (?!Version)([A-Z]|. \d+ more)"
                 if row and not re.search(under, screen[row.end():], re.M):
                     return row
                 self.type("\033[<65;4;5M" * 50)

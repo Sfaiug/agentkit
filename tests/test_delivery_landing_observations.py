@@ -11,7 +11,7 @@ from unittest.mock import patch
 from test_lander import LanderFixture, ONCE, SUITE, gate, land, record, run, worker
 from test_landing_red_on_the_tip_pauses import NAMING
 from agentkit import (config, delivery_latency, gitcall, history, landing_history, suite_times,
-                      verification_delta, verification_patterns, verification_repair)
+                      verification_delta, verification_patterns, verification_repair, verification_result)
 
 PIECES = (" FROM checks c LEFT JOIN landing_decisions d "
           "ON c.run_id=d.run_id AND c.tree=d.head_sha AND c.rowid>d.after_check "
@@ -375,6 +375,79 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         self.assertEqual(ask()[0], ("again.zz",))
         check(["first", "later"])
         self.assertIsNone(ask()[0])
+
+    def test_case_alerts_project_files_for_repair_and_keep_exact_evidence(self):
+        self.advance(**{"AGENTS.md": f"---\ntests: {NAMING}\n---\n",
+                        "repeat.zz": "w", "also.zz": "z", "flaky.zz": "y", "costly.zz": "x"})
+        base = run.git(self.repo, "write-tree")
+        (self.repo / "costly.zz").write_text("changed")
+        self.commit("change costly")
+        identity = run.commit_identity(self.repo)
+        tree = identity["tree_sha"]
+        state, shadow = {"waiting_on": {"line": "main"}}, (base, tree, (NAMING,))
+        names = ["repeat.zz::test_x[p q]", "repeat.zz#other", "also.zz#check", "flaky.zz::late"]
+        prices = json.dumps({"repeat.zz": 2, "also.zz": 3, "flaky.zz": 1, "costly.zz": 120})
+        landing_history.hold("main", "last", tree, (["one", "last"], 2))
+
+        def failed(which, *, flake=("flaky.zz::late",)):
+            with landing_history.check(self.root / "first", state, identity, "check",
+                                       (["one", "first"], 2), shadow=shadow) as attempt:
+                attempt.outcome, attempt.marks = "fail", [1]
+                attempt.evidence = ([{"tests": which}], list(flake), [[1, 1]])
+            return self.rows("SELECT rowid, verification_alert FROM landing_decisions "
+                             "ORDER BY rowid DESC LIMIT 1")[0]
+
+        def sample():
+            with (patch.object(suite_times, "handed", return_value=prices),
+                  landing_history.check(self.root / "last", state, identity, "check",
+                                        (["other", "one", "last"], 2), shadow=shadow,
+                                        scratch=self.repo) as attempt):
+                attempt.outcome, attempt.marks, attempt.evidence = "pass", [0], ([], [], [[0]])
+                return attempt.sample
+
+        row, raw = failed(names)
+        self.assertNotIn(".zz", raw)
+        data = json.loads(raw)
+        self.assertEqual((data["v"], data["files"]), (2, {
+            digest("repeat.zz::test_x[p q]"): digest("repeat.zz"),
+            digest("repeat.zz#other"): digest("repeat.zz"),
+            digest("also.zz#check"): digest("also.zz"),
+            digest("flaky.zz::late"): digest("flaky.zz")}))
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("UPDATE landing_decisions SET through_check=after_check+1 WHERE rowid=?", (row,))
+        ref = verification_result.reference(row)
+        self.assertNotIn("files", ref)
+        self.assertEqual((ref["labels"], ref["flaky"]), (sorted(map(digest, names)), [digest("flaky.zz::late")]))
+        self.assertEqual(verification_repair.labels("main", "one", NAMING, landing_history.time.time()),
+                         tuple(sorted(map(digest, names[:-1]))))
+        offered = sample()
+        self.assertEqual(set(offered[4]), {"repeat.zz", "also.zz"})
+        (forecast,), = self.rows("SELECT verification_forecast FROM landing_decisions ORDER BY rowid DESC LIMIT 1")
+        self.assertEqual(json.loads(forecast)["sample"],
+                         {"files": sorted(map(digest, ("repeat.zz", "also.zz"))), "known_seconds": 5, "scope": "repair"})
+        self.assertIsNone(sample())
+
+        _, mixed = failed(["repeat.zz", "also.zz#check"], flake=())
+        self.assertEqual(json.loads(mixed)["files"], {digest("also.zz#check"): digest("also.zz")})
+        self.assertEqual(set(sample()[4]), {"repeat.zz", "also.zz"})
+
+        _, unpriced = failed(names + ["unknown.zz::missing"])
+        self.assertEqual(json.loads(unpriced)["v"], 2)
+        self.assertIsNone(sample())
+
+        for extra in ("../bad.zz#case", "repeat.zz::bad\ufffdcase", " ::case"):
+            _, fallback = failed(names + [extra])
+            parsed = json.loads(fallback)
+            self.assertEqual((parsed["v"], "files" in parsed, parsed["labels"]),
+                             (1, False, sorted(map(digest, names + [extra]))))
+            self.assertIsNone(sample())
+        bare = len(json.dumps({"v": 1, "labels": sorted(map(digest, names)),
+                               "flaky": [digest("flaky.zz::late")], "attempts": [2]}, separators=(",", ":")))
+        with patch.object(landing_history, "_PAYLOAD_BYTES", bare):
+            _, tight = failed(names)
+        self.assertEqual(json.loads(tight)["v"], 1)
+        self.assertNotIn("files", json.loads(tight))
+        self.assertIsNone(sample())
 
     def test_sample_requires_the_original_open_check_after_triggers(self):
         base = run.git(self.repo, "write-tree")

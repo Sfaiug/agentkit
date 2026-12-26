@@ -62,11 +62,11 @@ class ASessionsBarPressesItsOptions(unittest.TestCase):
     def test_its_marks_are_turned_in_the_session(self):
         self.attach("acme")
         top, keys = self.bar("acme", "● working")
-        self.assertTrue(top.endswith("▌▌ pause  models  □ first   stop"), top)
+        self.assertTrue(top.endswith("║ pause  models  □ first   stop"), top)
         self.assertEqual(len(top), len(keys))
         for word, says, marks in (("pause", ("▌▌ paused", "▸ play"), {"seat_paused"}),
                                   ("first", ("▌▌ paused", "■ first"), {"seat_paused", "seat_first"}),
-                                  ("play", ("● working", "▌▌ pause "), {"seat_first"}),
+                                  ("play", ("● working", "║ pause "), {"seat_first"}),
                                   ("first", ("● working", "□ first"), set())):
             self.click(word)
             self.bar("acme", *says)
@@ -79,7 +79,7 @@ class ASessionsBarPressesItsOptions(unittest.TestCase):
     def test_a_press_shows_before_the_session_is_looked_at_again(self):
         """That look reads its runs: beside 17,500 of them a press showed after 4 to 27 seconds."""
         self.attach("acme")
-        self.bar("acme", "● working", "▌▌ pause ")
+        self.bar("acme", "● working", "║ pause ")
         with (self.home.path / ".agentkit/state/seat-acme.announce").open("a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             self.click("pause")

@@ -283,6 +283,14 @@ def run_dirs(strict=False):
     return [Path(name) for name in _run_paths(strict)]
 
 
+def sweep_records():
+    """A read-only pass, reusing whole records the tick already has without retaining any more."""
+    for directory in run_dirs():
+        state = parsed.current(directory / "run.json", _state) or read_state(directory)
+        if state:
+            yield directory, state
+
+
 def runs_now(strict=False):
     """Every run's (directory, record), those with a readable one, each every reader's
     (`read_state`), so only read: each record's stat asked now, and parsed again only once its
@@ -617,7 +625,7 @@ def matching_or_snapshot(want):
     return matching(want)
 
 
-def _unended(state):
+def not_ended(state):
     return state.get("state") not in ENDED
 
 
@@ -630,7 +638,7 @@ def prewarm_unended():
         return
     scope = _prime_named()
     for directory in directories:
-        read_matching(directory, _unended)
+        read_matching(directory, not_ended)
     if skipped or (pending := _PENDING_NAMED.pop(scope, None)) is None:
         return
     target, root, previous = pending
@@ -661,7 +669,7 @@ def prewarm_unended():
 
 def unended():
     """Every readable run outside ENDED, as it stands now even in a pass, in run_dirs order."""
-    return list(matching(_unended))
+    return list(matching(not_ended))
 
 
 def unended_or_snapshot():

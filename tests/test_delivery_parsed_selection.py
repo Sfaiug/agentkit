@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox, parses
-from agentkit import config, parsed, record, transitions
+from agentkit import config, parsed, record, transitions, watch
 
 BULK, PR, EIO = 20_000, "https://example.invalid/pr/7", OSError(errno.EIO, "io")
 _boom = lambda exc=EIO: (_ for _ in ()).throw(exc)
@@ -92,6 +92,31 @@ class DeliveryParsedSelection(Selection):
         record.branches(self.repo)
         self.assertEqual(self.traced(lambda: transitions.seat_runs("fix-api")),
                          (live, ["elsewhere", "ended-error", "error", "queued"]))
+
+    def test_recovery_checks_each_receipt_when_it_reaches_it_and_skips_finished_histories(self):
+        for ending in record.ENDED:
+            self.receipt(f"ended-{ending}", state=ending)
+        self.receipt("a", state="queued")
+        self.receipt("z", state="pass")
+        record.branches(self.repo)
+        seen, logs = [], []
+
+        def dead(state, directory, now):
+            seen.append((directory.name, state["state"]))
+            if directory.name == "a":
+                self.receipt("z", state="interrupted")
+
+        with parses() as read, patch.object(watch, "dead_loop", dead):
+            watch.resume_dead_loops(cfg={}, dry_run=True)
+            self.assertEqual(seen, [("a", "queued"), ("z", "interrupted")])
+            self.receipt("z", state="stalled")
+            watch.recover_runs(cfg={}, dry_run=True, log=logs.append)
+            self.assertEqual(logs, ["would notify the parking of z again"])
+            self.receipt("z", state="waiting_login", waiting_for="fake")
+            with patch.object(watch.worker, "auth_ok", return_value=(False, None)) as ask:
+                watch.resume_waiting_login(dry_run=True)
+                ask.assert_called_once_with("fake")
+            self.assertEqual(read, ["a", "z", "z", "z"])
 
     def test_warm_reuse_and_transient_second_stat_failure(self):
         for warm in ("whole", "compact"):

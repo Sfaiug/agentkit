@@ -199,7 +199,7 @@ def _compare(reference, measured, elapsed, whole, late):
                 late=late, verdict=verdict, missed=missed)
 
 
-def _alert(raw, outcome):
+def _alert(raw, outcome, *, with_files=False):
     if type(raw) is not str or len(raw) > TEXT:
         return None
     try:
@@ -209,7 +209,10 @@ def _alert(raw, outcome):
     if type(data) is not dict:
         return None
     version = data.pop("v", None)
-    if (type(version) is not int or version != 1 or data.keys() != {"labels", "flaky", "attempts"}
+    if type(version) is not int or version not in (1, 2):
+        return None
+    files = data.pop("files", None) if version == 2 else {}
+    if (data.keys() != {"labels", "flaky", "attempts"}
             or not all(type(items) is list and len(items) <= landing_history._ALERT_ITEMS
                        for items in data.values())
             or outcome == "pass" and data["labels"]
@@ -217,10 +220,16 @@ def _alert(raw, outcome):
             or not all(type(n) is int and 1 <= n <= 16 for n in data["attempts"])):
         return None
     for hashes in (data["labels"], data["flaky"]):
-        if (not all(type(h) is str and re.fullmatch("[0-9a-f]{64}", h) for h in hashes)
+        if (not all(type(h) is str and _SHA256.fullmatch(h) for h in hashes)
                 or hashes != sorted(set(hashes))):
             return None
-    return data
+    if version == 2:
+        if (type(files) is not dict or not files
+                or not files.keys() <= set(data["labels"])
+                or not all(type(h) is str and _SHA256.fullmatch(h) for h in files.values())
+                or not files.keys().isdisjoint(files.values())):
+            return None
+    return {**data, "files": files} if with_files else data
 
 
 def _cost(split, head, digest, rows):

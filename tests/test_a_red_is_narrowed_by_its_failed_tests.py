@@ -19,6 +19,7 @@ names each it runs and each that fails, sandbox records, fake processes and wake
 piece runs here, its names read back through a stand-in for its ssh.
 """
 
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -34,7 +35,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_lander
 import test_merge_train
-from agentkit import (gate, gitcall, helper, land, local_objects, record, run, verification,
+from agentkit import (gate, gitcall, helper, history, land, local_objects, record, run, verification,
                       verification_history, verification_isolation)
 
 # t_fine then t_tax, or just those AK_ONLY lists; t_tax fails on a tree holding broken.txt.
@@ -74,6 +75,7 @@ class NarrowFixture(test_lander.LanderFixture):
     def setUp(self):
         super().setUp()
         self.trees = []
+        self.log = []
 
     def narrow(self, suite, base, count, culprit, change, waits=False):
         """Land `count` members on a target declaring `suite` and holding `base`, the
@@ -90,7 +92,7 @@ class NarrowFixture(test_lander.LanderFixture):
             for n in range(1, count + 1)]
         self.advance()
         with patch.object(gate, "derived_heavy_limit", return_value=1):
-            land.check_line(self.turn)
+            land.check_line(self.turn, self.log.append)
         good = [member for n, member in enumerate(members, 1) if n != culprit]
         for index, member in enumerate(good):
             wait = self.wait(member)
@@ -111,6 +113,36 @@ class NarrowFixture(test_lander.LanderFixture):
 
 
 class RedNarrowedByItsFailedTests(NarrowFixture, unittest.TestCase):
+    def test_an_unconfirmed_failure_guides_probes_until_the_whole_check_decides(self):
+        suite = 'if [ -n "$AK_ONLY" ] && [ -f broken.txt ]; then unset AK_RAN; fi; ' + NAMED
+        history.start_run("member-4", repo="acme")
+        with patch.object(helper, "places", return_value=0), patch.object(gate, "places", return_value=1):
+            checked, fix = self.narrow(suite, {}, 8, 2, {"broken.txt": "broken\n"}, waits=True)
+        self.assertEqual([len(m) for m, tests in checked if tests is None], [8, 2, 7])
+        self.assertEqual(fix["tests"], ["t_tax"])
+        self.assertIn("reports an unconfirmed failure up to member-4", "\n".join(self.log))
+        with closing(history._connect(readonly=True)) as db:
+            self.assertEqual(db.execute("SELECT outcome FROM landing_decisions WHERE "
+                                        "decision='probe' AND run_id='member-4'").fetchall(), [(None,)])
+
+    def test_a_misleading_failure_leaves_the_search_free_to_go_deeper(self):
+        suite = ('if [ -n "$AK_ONLY" ] && [ -f member-2.txt ] && [ ! -f member-3.txt ]; '
+                 'then echo t_tax >> "$AK_FAILED"; exit 1; fi; ' + NAMED)
+        with patch.object(helper, "places", return_value=0), patch.object(gate, "places", return_value=1):
+            checked, fix = self.narrow(suite, {}, 4, 3, {"broken.txt": "broken\n"})
+        self.assertEqual([m for m, tests in checked if tests is None],
+                         [on(1, 2, 3, 4), on(1, 2), on(1, 2, 4)])
+        self.assertEqual(fix["tests"], ["t_tax"])
+
+    def test_a_deeper_pass_in_the_same_round_outweighs_a_hint(self):
+        suite = ('if [ -n "$AK_ONLY" ] && [ ! -f member-4.txt ]; '
+                 'then echo t_tax >> "$AK_FAILED"; exit 1; fi; ' + NAMED)
+        with patch.object(helper, "places", return_value=0), patch.object(gate, "places", return_value=2):
+            checked, fix = self.narrow(suite, {}, 8, 7, {"broken.txt": "broken\n"}, waits=True)
+        self.assertIn("unconfirmed failure up to member-2, passes up to member-5", "\n".join(self.log))
+        self.assertEqual([len(m) for m, tests in checked if tests is None], [8, 7])
+        self.assertEqual(fix["tests"], ["t_tax"])
+
     def test_a_bad_fourth_of_six_is_found_by_its_failed_tests_alone(self):
         checked, fix = self.narrow(NAMED, {}, 6, 4, {"broken.txt": "broken\n"})
         self.assertEqual(checked, [
@@ -241,6 +273,17 @@ class AProbePassesOnlyOnWhatItsHelperHandsBack(test_lander.LanderFixture, unitte
 
     def test_a_test_its_piece_names_not_there_passes(self):
         self.assertIs(self.probe(GONE + "exit 1"), True)
+
+    def test_only_an_ended_failure_of_a_requested_test_neither_run_nor_absent_hints(self):
+        failed = 'echo test_new.sh >> "$AK_FAILED"; '
+        self.assertEqual(self.probe(failed + "exit 2"), "hint")
+        self.assertIs(self.probe(failed + GONE + "exit 1"), True)
+        self.assertIsNone(self.probe(failed + GONE + "exit 1", ("test_new.sh", "t_tax")))
+        self.assertIsNone(self.probe(failed + "exit 1", ("test_new.sh::case",)))
+        for code in (0, 124, 143):
+            self.assertIsNone(self.probe(failed + f"exit {code}"))
+        for lost in ("ran", "failed", "not-there"):
+            self.assertIsNone(self.probe(failed + "exit 1", unread=(lost,)))
 
     def test_a_test_named_not_there_that_ran_and_failed_is_red(self):
         red = 'echo test_new.sh >> "$AK_RAN"; echo test_new.sh >> "$AK_FAILED"; ' + GONE + "exit 1"

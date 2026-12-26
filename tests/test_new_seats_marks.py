@@ -39,6 +39,7 @@ class NewSeatsMarks(Sandbox):
                 (orch, "switch_orchestrator", lambda _cfg, *moved, **_kw: self.moved.append(moved)),
                 (terminal, "confirm", lambda question, *_a, **_kw: self.asked.append(question)),
                 (update, "agentkit_version", lambda: "abc1234"),
+                (menu.Fetch, "is_alive", lambda: False),    # waited for
                 (usage, "collect", lambda *_a, **_kw: usage.Readings({}))):
             self.stack.enter_context(patch.object(target, name, side_effect=value))
 

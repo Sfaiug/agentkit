@@ -724,9 +724,6 @@ def main(argv):
             kept = [old for old in rows[1:] if row["kind"] != "finding"
                     or old.get("kind") != "follow-up" or site_proof(old) != site_proof(row)]
             write(channel, [rows[0], *kept, row])
-            if row["kind"] == "finding" and asked:
-                from . import asks
-                asks.note_found(asked, [*kept, row])
         finally:
             os.close(lock)
     except (OSError, ValueError, KeyError, AttributeError) as exc:

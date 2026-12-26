@@ -337,8 +337,11 @@ interactive)
   case $2 in *[!A-Za-z0-9_.-]*)
     echo "codex.sh interactive: effort '$2' is not a plain word" >&2; exit 2 ;; esac
   REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-  # a seat being resumed: `codex resume <thread-id>`, which takes the same options
-  resume=""; [ -n "${3:-}" ] && resume=$(printf 'resume %q ' "$3")
+  # A seat being resumed: `codex resume <thread-id>`, which takes the same options.  Codex asks
+  # `Resume paused goal?` over the composer then, if that thread's goal stands still, and a seat
+  # left at that question takes no line of ak's.  A line that brings a first prompt is not asked
+  # it, and an empty one sends nothing (codex 0.179.0).
+  resume="" prompt=""; [ -n "${3:-}" ] && resume=$(printf 'resume %q ' "$3") prompt=" -- ''"
   # The model `default` -- and an empty one -- passes no -m at all, and Codex runs its own
   # model at the effort given.  A real id is passed as -m, on a ChatGPT login as on an API
   # key.  The model value decides; the auth is never probed.
@@ -371,9 +374,9 @@ interactive)
   # Codex ends at once on a key it does not know, and one under development may go or change.
   beside=""; codex -c "$BACKGROUND_COMPACTION" features list >/dev/null 2>&1 &&
     beside=$(printf -- ' -c %q' "$BACKGROUND_COMPACTION")
-  printf "python3 %q --harness codex -- python3 %q %s-- codex %s--yolo %s-c 'model_reasoning_effort=\"%s\"' -c check_for_update_on_startup=false %s %s%s\n" \
+  printf "python3 %q --harness codex -- python3 %q %s-- codex %s--yolo %s-c 'model_reasoning_effort=\"%s\"' -c check_for_update_on_startup=false %s %s%s%s\n" \
       "$REPO/tools/idle-compact.py" "$REPO/tools/codex-seat.py" "$rules" \
-      "$resume" "$mflag" "$2" "$OWN_RULES_OFF" "$DAYBREAK_OFF" "$beside" ;;
+      "$resume" "$mflag" "$2" "$OWN_RULES_OFF" "$DAYBREAK_OFF" "$beside" "$prompt" ;;
 usage)
   command -v jq >/dev/null && command -v curl >/dev/null || err "jq and curl are required"
   [ -r "$AUTH" ] || err "no $AUTH; run 'codex login' once"

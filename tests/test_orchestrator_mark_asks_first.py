@@ -26,7 +26,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 from fixtures.sandbox import Sandbox
-from agentkit import config, menu, orch, terminal, update, usage, watch
+from agentkit import config, menu, orch, terminal, usage, watch
 from agentkit.terminal import Key
 
 
@@ -54,7 +54,6 @@ class OrchestratorMarkAsksFirst(Sandbox):
                 (orch, "sessions", lambda *_a, **_kw: []),
                 (orch, "fresh_command", lambda *_a, **_kw: (["harness"], None)),
                 (orch, "launch", lambda name, model, *_a, **_kw: self.launched.append(model)),
-                (update, "agentkit_version", lambda: "abc1234"),
                 (usage, "collect", lambda *_a, **_kw: usage.Readings({}))):
             self.stack.enter_context(patch.object(target, name, side_effect=value))
         # the terminal taken, as Keyboard says: the card's wait reads keys, not lines (menu.moving)

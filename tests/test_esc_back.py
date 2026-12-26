@@ -220,7 +220,7 @@ class Menu:
         time, so the screen read is always the last key's."""
         lines = self.screen()
         for key in (b"k",) * 4 + (b"j",) * 8:
-            if text in next(line for line in lines if line.startswith("›")):
+            if text in next(line for line in lines if "›" in line):
                 return lines
             lines = self.press(key)
         self.case.fail(f"no row says {text}:\n" + "\n".join(lines))

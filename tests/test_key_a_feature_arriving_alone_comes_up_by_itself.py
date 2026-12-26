@@ -81,7 +81,7 @@ class AFeatureArrivingAloneComesUpByItself(list_comes_up.ComesUp, unittest.TestC
         self.assertEqual(stood(past), stood(self.before))
 
         self.term.keys("Escape")
-        features_screen.steady(self.term, "› ACME")
+        features_screen.steady(self.term, "ACME ›")
         self.term.keys("Enter")
         self.term.wait("esc back")
         self.at(self.now + 1)               # past FADE, short of TICK

@@ -16,7 +16,7 @@ WITH_SEAT = CHILD.replace("if session:", "config.save_session(config.load(), 'fi
                           "orch.listing = lambda **k: [{'name': 'fix-api'}]\n"
                           "orch.switch_lines = lambda *a, **k: []\nif session:", 1)
 BORN = CHILD.replace("menu.show_config(False, keyboard, session)",
-                     "keyboard.take() and menu.config_matrix(config.load(), keyboard, '2816', "
+                     "keyboard.take() and menu.config_matrix(config.load(), keyboard, "
                      "None, dict(config.load()['defaults']), {}, born=True)", 1)
 
 

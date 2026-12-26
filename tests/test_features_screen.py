@@ -213,7 +213,7 @@ def marks(lines, name):
 
 def highlighted(lines):
     """The one highlighted row, its runs of spaces one: a heading's count stands at its right."""
-    marked = [line for line in lines if line.startswith("›")]
+    marked = [line for line in lines if "›" in line]
     assert len(marked) == 1, lines
     return " ".join(marked[0].split())
 
@@ -228,7 +228,7 @@ class FeaturesScreen(unittest.TestCase):
         menu.opened()
         # Returning can draw the menu before its feature count arrives.
         lines = menu.press(ESC, MENU, has("3 hidden features"))
-        self.assertEqual(highlighted(lines), "› ACME 3 hidden features")
+        self.assertEqual(highlighted(lines), "ACME › 3 hidden features")
         menu.leave()
 
     def test_a_seat_s_project_heading_counts_them_too(self):
@@ -239,7 +239,7 @@ class FeaturesScreen(unittest.TestCase):
         self.assertIn("fix-api", lines[heading + 1])
         self.assertIn("fix-api", highlighted(lines))      # a seat is highlighted before a heading
         lines = menu.press(UP, MENU, lambda lines: "ACME" in highlighted(lines))
-        self.assertTrue(lines[heading].startswith("› ACME"), lines)
+        self.assertTrue(lines[heading].startswith("ACME ›"), lines)
         lines = menu.opened()
         self.assertEqual(lines[0].split()[:3], ["agentkit", "·", "ACME"])
         menu.press(ESC, MENU)
@@ -249,12 +249,12 @@ class FeaturesScreen(unittest.TestCase):
         menu.leave()
 
     def test_the_count_is_the_features_off_for_everyone(self):
-        for rows, heading in (([{**FEATURES[0], "everyone": True}, FEATURES[2]], "ACME"),
-                              ([FEATURES[0], FEATURES[2]], "ACME 1 hidden feature")):
+        for rows, heading in (([{**FEATURES[0], "everyone": True}, FEATURES[2]], "ACME ›"),
+                              ([FEATURES[0], FEATURES[2]], "ACME › 1 hidden feature")):
             menu = Menu(self, features=rows)
             menu.opened()                                 # the list has landed
-            lines = menu.press(ESC, MENU, lambda lines: highlighted(lines) == f"› {heading}")
-            self.assertEqual(highlighted(lines), f"› {heading}")
+            lines = menu.press(ESC, MENU, lambda lines: highlighted(lines) == heading)
+            self.assertEqual(highlighted(lines), heading)
             menu.leave()
 
     def test_a_flip_calls_set_and_draws_the_row_it_answers(self):
@@ -281,7 +281,7 @@ class FeaturesScreen(unittest.TestCase):
         menu.frame(SCREEN, lambda lines: marks(lines, "Beta search") == ["●", "●"], after=mark)
         self.assertIn("set beta everyone on", menu.calls())
         lines = menu.press(ESC, MENU, has("1 hidden feature"))
-        self.assertEqual(highlighted(lines), "› ACME 1 hidden feature")
+        self.assertEqual(highlighted(lines), "ACME › 1 hidden feature")
         menu.leave()
 
     def test_a_failing_set_keeps_the_mark(self):
@@ -339,7 +339,7 @@ class FeaturesScreen(unittest.TestCase):
         self.assertLess(time.monotonic() - menu.started, 4)
         self.assertNotIn("list answered", menu.calls())           # asked, and not answered yet
         lines = menu.press(UP, MENU, lambda lines: "ACME" in highlighted(lines))
-        self.assertEqual(highlighted(lines), "› ACME")
+        self.assertEqual(highlighted(lines), "ACME ›")
         lines = menu.press(ENTER, SCREEN, has("asking for its features"))
         self.assertNotIn("list answered", menu.calls())
         lines = menu.press(DOWN, SCREEN, has("asking for its features"))   # keys still answered

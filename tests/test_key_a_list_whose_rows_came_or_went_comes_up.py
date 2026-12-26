@@ -72,7 +72,7 @@ class FeaturesListComesUp(ComesUp, unittest.TestCase):
         self.term = features_screen.FeaturesScreen.menu(
             self, COLORTERM="truecolor", AK_MOTION_CLOCK=str(self.home.root / "clock"))
         self.term.keys("k")
-        features_screen.steady(self.term, "› ACME")
+        features_screen.steady(self.term, "ACME ›")
         self.term.keys("Enter")
         self.term.wait("esc back")
         self.at(self.now + 1)               # past FADE, short of TICK: at rest before any re-list

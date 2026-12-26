@@ -1006,6 +1006,8 @@ def _live_passes(lock, log, now=None, previous=None):
         live_tick(log, time.time() if now is None else now, fetched, pushes)
         if not pushes:
             _move(log, fetched, pushes)
+        if not os.fstat(lock.fileno()).st_size:
+            return
 
 
 def _tell_put_back(log):

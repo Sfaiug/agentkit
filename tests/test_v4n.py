@@ -214,12 +214,14 @@ class Rendering(Sandbox):
                 # seats are all live, so none of them says its session is closed.
                 seats = rendered.split("\nRuns:")[0]
                 for name in ("customer-portal-app", "parser", "archive"):
-                    line = next(line for line in seats.splitlines() if f"  {name}  " in line)
+                    shown = terminal.cut(name, 11 if width == 40 else 19)
+                    line = next(line for line in seats.splitlines() if f"  {shown}  " in line)
                     self.assertTrue(any(word in line for word in terminal.STATES), line)
                 self.assertNotIn("session closed", seats)
                 (config.RUNS / "receipt/run.json").unlink()
                 (config.RUNS / "receipt").rmdir()
 
+    @patch.object(terminal, "utf8", lambda: True)
     def test_unicode_long_fields_and_word_boundaries(self):
         self.assertEqual(terminal.cut("hello wonderful world", 10), "hello…")
         self.assertEqual(terminal.cut("hello wonderful world", 12), "hello wonde…")

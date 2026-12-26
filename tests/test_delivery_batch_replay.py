@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import (batch_replay, gitcall, history, landing_history, record,
-                      verification_repair)
+                      verification_repair, verification_result)
 
 ONE = (["fix-api"], 1)
 TWO = (["fix-api", "fix-web"], 2)
@@ -310,6 +310,49 @@ class RepairSignals(Sandbox):
                           (record.StopRequested("stop"), 1), (gitcall.Stopped("stop"), 1), (KeyboardInterrupt(), 1)):
             with patch.object(history, "_connect", side_effect=exc):
                 self.assertRaises(type(exc), self.ask) if stop else self.assertEqual(self.ask(), ())
+
+    def test_v2_file_projection_and_fail_closed_malformed_alerts(self):
+        self.seed()
+        w, f, g = (hashlib.sha256(c.encode()).hexdigest() for c in "wfg")
+        labels = sorted((w, self.X, self.Y, self.Z))
+        valid = json.dumps({"v": 2, "labels": labels, "flaky": [self.Y], "attempts": [1, 2],
+                            "files": {w: f, self.X: f, self.Y: g}})
+        self.add(alert=valid)
+        exact = verification_result._alert(valid, "fail")
+        self.assertEqual(exact, {"labels": labels, "flaky": [self.Y], "attempts": [1, 2]})
+        self.assertEqual(self.ask(), tuple(h for h in labels if h != self.Y))
+        self.assertEqual(verification_repair.overlap("main", ("fix-api",), self.CMD, 55, files=True),
+                         tuple(sorted((f, self.Z))))
+        self.assertIsNone(verification_result._alert(valid, "pass"))
+
+        base = {"v": 2, "labels": [self.X, self.Z], "flaky": [self.Y], "attempts": [1]}
+        dup = json.dumps({**base, "files": {self.X: f}})[:-2] + f',"{self.X}":"{g}"}}}}'
+        malformed = [
+            json.dumps(base),
+            json.dumps({**base, "v": 1, "files": {self.X: f}}),
+            json.dumps({**base, "v": 2.0, "files": {self.X: f}}),
+            json.dumps({**base, "v": 3, "files": {self.X: f}}),
+            json.dumps({**base, "extra": 1, "files": {self.X: f}}),
+            json.dumps({**base, "files": {}}),
+            json.dumps({**base, "files": []}),
+            json.dumps({**base, "files": None}),
+            json.dumps({**base, "files": {self.Y: g}}),
+            json.dumps({**base, "files": {w: f}}),
+            json.dumps({**base, "files": {self.X: f.upper()}}),
+            json.dumps({**base, "files": {self.X: f[:-1]}}),
+            json.dumps({**base, "files": {self.X: None}}),
+            json.dumps({**base, "files": {self.X: self.X}}),
+            json.dumps({**base, "files": {self.X: self.Z, self.Z: f}}),
+            dup,
+            valid + " " * verification_result.TEXT,
+        ]
+        for bad in malformed:
+            with self.subTest(bad=bad[:120]):
+                self.assertIsNone(verification_result._alert(bad, "fail"))
+                rowid = self.add(at=43, finish=44, alert=bad)
+                self.assertEqual(self.ask(), ())
+                self.assertEqual(verification_repair.overlap("main", ("fix-api",), self.CMD, 55, files=True), ())
+                self.sql("DELETE FROM landing_decisions WHERE rowid=?", (rowid,))
 
 
 if __name__ == "__main__":

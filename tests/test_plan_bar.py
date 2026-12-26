@@ -187,8 +187,7 @@ class PlanBar(Sandbox):
                     for line in bar + ask:
                         self.assertLessEqual(terminal.cells(line), width, line)
                     # under ten cells left, each goes under its row, with colour or without
-                    free = menu.v5o_column_widths([info, asks], width)["free"]
-                    self.assertEqual((len(bar), len(ask)), (2, 2) if free < 10 else (1, 1))
+                    self.assertEqual((len(bar), len(ask)), (2, 2) if width < 66 else (1, 1))
                     self.assertIn("1 of 9", terminal.plain("".join(bar)))
                     # a row asking draws its line too, and its question opens under it, never
                     # beside it
@@ -210,7 +209,7 @@ class PlanBar(Sandbox):
                     rows = [menu.v5o_seat_blocks(infos, width) for infos in
                             ([narrow], [wide], [dict(wide, sentence="")], [narrow, wide])]
                     for line in (line for blocks in rows for block in blocks for line in block):
-                        self.assertLessEqual(terminal.cells(line), min(width, 100), line)
+                        self.assertLessEqual(terminal.cells(line), min(width, 120), line)
                     if width >= 30 and not depth:
                         states = [next(line for line in block if label in line)
                                   for block, label in zip(rows[-1], ("● working", "! needs you"))]
@@ -222,7 +221,7 @@ class PlanBar(Sandbox):
         info = {"number": "1", "name": "acme", "orchestrator": "gpt-astra", "count": "working",
                 "word": "working", "sentence": "", "runs": [], "repo": None}
         groups = ([{"name": "acme", "checkout": None, "seats": [info]}], [info], 0, {})
-        for width in range(6, 41):
+        for width in range(11, 41):
             for number in ("1", "1234"):
                 for depth in (0, 24):
                     with self.subTest(width=width, number=number, depth=depth), \

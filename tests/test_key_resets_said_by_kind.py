@@ -19,10 +19,10 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, meters
 from fixtures.akbin import REAL_TMUX, Home
+from fixtures.akscreen import METER, under_grid
 from fixtures.akterm import SERVER, Terminal
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
-METER = re.compile(r"[━╸─]+  +\d+% left")
 WEEKLY = {"kind": "weekly", "left": 1, "usable": True}
 FABLE = {"kind": "Fable", "left": 3, "usable": True}
 # each account's usage answer beside its week, and what its line under the grid ends with;
@@ -37,12 +37,6 @@ LABELS = dict(zip(SAID, ("Test I", "Test II", "Test III", "Test IV")))
 
 def lines(screen):
     return [line.rstrip() for line in screen.split("\n")]
-
-
-def under_grid(screen):
-    """The ak screen's line under the usage grid: what the meter under the pointer says."""
-    shown = lines(screen)
-    return shown[max(number for number, line in enumerate(shown) if METER.search(line)) + 1]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")

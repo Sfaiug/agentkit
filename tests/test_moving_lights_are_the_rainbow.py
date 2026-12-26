@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from test_news_motion import Keyboard, Menu
-from agentkit import config, menu, motion, orch, terminal, update, usage
+from agentkit import config, menu, motion, orch, terminal, usage
 
 Key = terminal.Key
 # from the head back: a terminal that sets no background has the black theme, a white one white
@@ -74,7 +74,6 @@ class Screens(Menu):
                     {"id": model, "label": config.model_label(harness, model), "efforts": efforts}
                     for model, efforts in CATALOG.items() if harness == "claude"])
                   for read in ("catalog", "catalog_now", "catalog_held")),
-                (update, "agentkit_version", lambda: "2816 · 2026-09-29"),
                 (usage, "collect", lambda cfg, **kwargs: usage.Readings({})),
                 (orch, "switch_orchestrator", switched)):
             self.stack.enter_context(patch.object(target, name, fake))

@@ -103,11 +103,11 @@ class MainMenu(unittest.TestCase):
         child = menu_child(self)
         lines = child.frame()
         row = next(number for number, line in enumerate(lines, 1) if line.startswith("  Claude"))
-        under = next(number for number in range(row, len(lines)) if not lines[number])
+        under = next(number for number in range(row, len(lines)) if not lines[number]) + 1
         child.send(move(5, row))
-        # its name, then when its week resets, on the line under the grid; the
+        # its name, then when its week resets, on the first of the two lines at the top; the
         # keys stay where they are
-        child.until(lambda text: re.fullmatch(r"  Claude  resets \w{3} \d\d:\d\d",
+        child.until(lambda text: re.fullmatch(r"       Claude +resets \w{3} \d\d:\d\d",
                                               texts(played(text))[under]), "its line")
         self.assertEqual(keyline(child.text()), lines[-1])
         child.send(move(1, 2))
@@ -139,7 +139,7 @@ class ConfigScreen(Sandbox):
 
     def matrix(self, *keys, token="claude worker token expires 2027-09-22 (in 356 days)"):
         with patch.object(watch, "worker_token_note", return_value=token):
-            return run(lambda: menu.config_matrix(self.cfg, None, "abc1234", "fix-api",
+            return run(lambda: menu.config_matrix(self.cfg, None, "fix-api",
                                                   self.selected, {}), *(keys or [ESC]))[1]
 
     def test_a_model_its_marks_and_a_provider_say_nothing_on_the_key_line(self):

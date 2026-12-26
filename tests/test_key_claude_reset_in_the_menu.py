@@ -24,22 +24,16 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
+from fixtures.akscreen import METER, under_grid
 from fixtures.akterm import SERVER, Terminal
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
 UNLIT, LIT = "  ↑↓←→ move   esc back", "  ↑↓←→ move   ⏎ {}   esc back"
-METER = re.compile(r"[━╸─]+  +\d+% left")
 WEEK = 604800
 
 
 def lines(screen):
     return [line.rstrip() for line in screen.split("\n")]
-
-
-def under_grid(screen):
-    """The ak screen's line under the usage grid: what the meter under the pointer says."""
-    shown = lines(screen)
-    return shown[max(number for number, line in enumerate(shown) if METER.search(line)) + 1]
 
 
 def offered(screen):

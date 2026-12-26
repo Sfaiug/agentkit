@@ -1885,9 +1885,8 @@ def goal_stopped(record):
 
 def goal_goes_on(path, thread, log):
     """Sets the goal Codex stopped when its login's usage ran out active again, before the seat's
-    screen opens: left so, Codex 0.179.0 asks `Resume paused goal?` over the composer, and the line
-    that goes on with the cut turn lands nowhere.  Rehearsed 22 Dec 2026 on a spent week come back:
-    three tries, then the seat stood still.  A goal its owner paused stays paused, and asks."""
+    screen opens: left so, it stays stopped after the one turn of the line that goes on with the cut
+    one (Codex 0.179.0, 26 Dec 2026).  A goal its owner paused stays paused."""
     try:
         with contextlib.closing(Client(path)) as client:
             goal = client.call("thread/goal/get", {"threadId": thread}).get("goal") or {}
@@ -1895,6 +1894,22 @@ def goal_goes_on(path, thread, log):
                 client.call("thread/goal/set", {"threadId": thread, "status": "active", "origin": "automatic"})
     except (OSError, ValueError, config.Error) as exc:
         print(f"Codex goal: {exc}", file=log, flush=True)
+
+
+def upgrades_seen(path, log):
+    """The options that keep a seat's screen on the model picked for it.  Where Codex has a successor
+    for a model it asks `Try new model` or `Use existing model` before its composer, at launch and
+    at resume, and no line of ak's gets in.  It leaves that out for a model whose very successor
+    `notice.model_migrations` names (Codex 0.179.0), so this names every one its server lists."""
+    try:
+        with contextlib.closing(Client(path)) as client:
+            models = client.call("model/list", {"includeHidden": True}).get("data") or []
+    except (OSError, ValueError, config.Error) as exc:
+        print(f"Codex models: {exc}", file=log, flush=True)
+        return []
+    seen = ",".join(f"{json.dumps(m['model'])}={json.dumps(m['upgrade'])}"
+                    for m in models if m.get("upgrade"))
+    return ["-c", f"notice.model_migrations={{{seen}}}"] if seen else []
 
 
 # How long an offer, its launch and its conversation have been still before a line neither the queue

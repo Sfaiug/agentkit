@@ -64,7 +64,7 @@ class LineOne(Sandbox):
         self.assertEqual(len(bar), 36, bar)
         shown = self.line(200)
         self.assertTrue(shown.startswith("  ● working    fix-api   Fable 5.1 xhigh   " + bar), shown)
-        self.assertTrue(shown.endswith(NEEDING + "   ▌▌ pause  models  □ first   stop "), shown)
+        self.assertTrue(shown.endswith(NEEDING + "   ║ pause  models  □ first   stop "), shown)
 
     def test_b_line_one_narrows_its_tasks_bar_before_anything_is_cut(self):
         lefts = []

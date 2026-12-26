@@ -111,52 +111,42 @@ def words(lines, number):
     return lines[int(number) - 1]
 
 
-def note_found(asked, records):
-    """Share this turn's accepted `asks.md` finding lines with peer turns of the same check."""
-    if not (folder := asked.get("found")):
-        return
-    lines = sorted({row["line"] for row in records if row["kind"] == "finding" and row["path"] == FILE})
-    if not lines:
-        return
-    target = Path(folder, f"{asked['mine'][0]}.json")
-    fresh = target.with_suffix(".new")
+def said(asked):
+    """`{N: what it says}` of the `HOLDS` lines in a turn's answers file, `asked["holds"]`: of its own
+    lines, `asked["mine"]`, and of any other of the list only that it goes with a gap."""
     with suppress(OSError):
-        Path(folder).mkdir(parents=True, exist_ok=True)
-        fresh.write_text(json.dumps(lines), encoding="utf-8")
-        fresh.replace(target)
-
-
-def said(holds):
-    """`{N: what it says}` of the `HOLDS` lines in the answers file `holds`."""
-    with suppress(OSError):
-        lines = Path(holds).read_text(encoding="utf-8", errors="replace").splitlines()
-        return {int(m[1]): m[2] for line in lines if (m := HOLDS.fullmatch(line))}
+        lines = Path(asked["holds"]).read_text(encoding="utf-8", errors="replace").splitlines()
+        return {n: m[2] for line in lines if (m := HOLDS.fullmatch(line))
+                and ((n := int(m[1])) in asked["mine"]
+                     or 1 <= n <= len(asked["lines"]) and GAP_AT.match(m[2]))}
     return {}
 
 
+def goes_with(replies):
+    """`{N: M}` for each line N that `replies` (`said`) say goes with the gap at line M, 0 for none named."""
+    return {n: int(at[1] or 0) for n, reply in replies.items() if (at := GAP_AT.match(reply))}
+
+
 def spans(numbers):
-    """Ascending `numbers` as a turn is told them: `3, 7, 8`, or `20 to 41` all in a row."""
-    if len(numbers) > 1 and numbers[-1] - numbers[0] == len(numbers) - 1:
-        return f"{numbers[0]} to {numbers[-1]}"
-    return ", ".join(map(str, numbers))
+    """Ascending `numbers` as a turn is told them: `1 to 4, 7, 9 to 41`."""
+    rows = []
+    for n in numbers:
+        if rows and rows[-1][1] == n - 1:
+            rows[-1][1] = n
+        else:
+            rows.append([n, n])
+    return ", ".join(f"{first} to {last}" if first < last else str(first) for first, last in rows)
 
 
 def unanswered(asked, records):
-    """Why a checking turn is not done, or None: one of its lines, `asked["mine"]`, has neither
-    a `HOLDS` line in its answers file `asked["holds"]` nor a gap among its `records`, or any is
-    said there to go with a gap that is none."""
+    """Why a checking turn is not done, or None: one of its lines, `asked["mine"]`, is neither
+    answered (`said`) nor has a gap among its `records`, or any is said to go with a gap that is not
+    among them: what another turn at work finds or drops changes nothing this one said."""
     found = {row["line"] for row in records if row["kind"] == "finding" and row["path"] == FILE}
-    done = set(found)
-    if folder := asked.get("found"):
-        with suppress(OSError):
-            for path in Path(folder).glob("*.json"):
-                with suppress(OSError, ValueError):
-                    found.update(n for n in json.loads(path.read_text(encoding="utf-8"))
-                                 if type(n) is int)
-    replies = said(asked["holds"])
-    at = {n: int(ref[1] or 0) for n, reply in replies.items() if (ref := GAP_AT.match(reply))}
-    done.update(n for n in replies if n not in at or at[n] in found)
-    left = [f"{FILE}:{n}" for n in sorted({*asked["mine"], *at} - done)]
+    replies = said(asked)
+    at = goes_with(replies)
+    left = [f"{FILE}:{n}" for n in sorted({*asked["mine"], *at})
+            if at.get(n, n) not in found and (n in at or n not in replies)]
     return (f"no answer for {', '.join(left)}\nLook at each in the finished code, then add "
             f"`N | what you ran or saw` to {asked['holds']} where it holds, or hand in "
             f'`ak hand-in finding {FILE}:N "what is missing" "why it matters"`.') if left else None
@@ -175,6 +165,7 @@ def listed(name, launch, owner, workspace, pictures, run_turn):
     if kept and kept[1] == len(owner):
         return [line for line in kept[0] if quote(line, said) != NOTHING]
     extra, asks_file = "", Path(workspace) / FILE
+    asks_file.unlink(missing_ok=True)       # a model this one stands in for may have begun it
     if kept:
         asks_file.write_text("\n".join(kept[0]) + "\n", encoding="utf-8")
         extra = "\n" + SINCE.format(new=kept[1] + 1) + "\n"
@@ -190,9 +181,9 @@ def listed(name, launch, owner, workspace, pictures, run_turn):
 
 def answered(lines, replies, found, owner, before, commits):
     """What a check leaves the next of `lines` (`again`): {"held": {line: what was run or seen},
-    "gaps": {line: [[what, why, commits], …]}}, each line in one of them.  A gap outweighs an answer, one
-    that stood on no line gets a line of its own, and a line nobody came to an answer on stays
-    as `before`, the check before, left it."""
+    "gaps": {line: [[what, why, commits], …]}}, each line in one of them.  A gap outweighs an answer, is
+    one on each line its turn said goes with it too (`also`), gets a line of its own where it stood on
+    none, and a line nobody came to an answer on stays as `before`, the check before, left it."""
     lines, on, was = [*lines], {}, before or {"held": {}, "gaps": {}}
     for row in found:
         n = row["line"]
@@ -206,12 +197,12 @@ def answered(lines, replies, found, owner, before, commits):
             if line not in lines:
                 lines.append(line)
             n = lines.index(line) + 1
-        on.setdefault(n, []).append([row["what"], row["why"], commits])
+        for m in dict.fromkeys((n, *row.get("also", ()))):
+            on.setdefault(m, []).append([row["what"], row["why"], commits])
     held, gaps = {}, {}
     for n, line in enumerate(lines, 1):
         own = [reply for m, reply in replies if m == n]
-        at = [int(m[1] or 0) for reply in own if (m := GAP_AT.match(reply))]
-        new = [gap for m in (n, *at) for gap in on.get(m, ())]
+        at, new = any(map(GAP_AT.match, own)), on.get(n)
         if (saw := "\n".join(own) or was["held"].get(line)) and not at and not new:
             held[line] = saw
         else:

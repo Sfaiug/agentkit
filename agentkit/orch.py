@@ -3949,6 +3949,14 @@ def sweep_finished(found, log):
         if len(parts) != 7 or not re.fullmatch(r"\$[0-9]+", parts[0]):
             return                      # an incomplete snapshot cannot prove all panes dead
         grouped.setdefault(parts[0], []).append(parts[1:-1])
+    # A format can inherit the server's tag. Use it only to leave a recent session
+    # alone, never to retire one. A busy seat may have hundreds of these in a day.
+    of_open_seats = set()
+    if found and len(grouped) > len(found):
+        rc, hints = tmux_out("list-sessions", "-F", f"#{{session_id}} #{{{guard.TMUX_OWNER}}}")
+        if not rc:
+            of_open_seats = {sid for sid, _, tag in (line.partition(" ") for line in hints.splitlines())
+                             if tag in found}
     cutoff = time.time() - 86400
     for sid, panes in grouped.items():
         name, mark = panes[0][:2]
@@ -3957,6 +3965,8 @@ def sweep_finished(found, log):
             continue
         finished = all(p[3] == "1" and p[4].isdigit() and 0 < int(p[4]) <= cutoff
                        for p in panes)
+        if not finished and sid in of_open_seats:
+            continue
         # The session's own environment: a format's #{} falls back to the server's, which holds
         # the tag whenever a process in a tagged pane started this server.
         rc, tag = tmux_out("show-environment", "-t", sid, guard.TMUX_OWNER)
@@ -4018,10 +4028,7 @@ def sweep(log):
     found = {s["name"]: s for s in sessions()}
     sweep_finished(found, log)
     protected = set()
-    for directory in run_record.run_dirs():
-        state = run_record.read_state(directory)
-        if not state:
-            continue
+    for directory, state in run_record.sweep_records():
         try:
             unfinished = transitions.unfinished(state)
             if unfinished or watch.unheard(((directory, state),)):
@@ -4778,8 +4785,7 @@ def in_flight(name, repo, stands=None):
              if checkout_of(record.get("repo"), stands) == target}
     seats = {seat: ([], set()) for seat in filed if seat != name}
     rows = []
-    for directory in run_record.run_dirs():
-        state = run_record.read_state(directory) or {}
+    for directory, state in run_record.matching(transitions.may_be_going):
         if not transitions.going(state):
             continue
         seat = transitions.launched_session(state)

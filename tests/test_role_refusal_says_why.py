@@ -195,7 +195,7 @@ class RoleRefusalSaysWhy(Sandbox):
                     with patch.object(terminal, "read_key", side_effect=map(terminal.Key, ("space", "esc"))), \
                             patch.object(menu, "flip_mark", return_value=note), \
                             patch.object(terminal, "follow", return_value=False):
-                        menu._config_matrix(cfg, None, "2816 · 2026-09-29", None,
+                        menu._config_matrix(cfg, None, None,
                                             {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["alpha"]},
                                             {}, True, menu._HubWake())
                 for lines, cap in ((shown[0], 12), (shown[-1], 11)):
