@@ -88,7 +88,7 @@ class TwoFeaturesGoneLandAtOnce(LandsAtOnce, unittest.TestCase):
         with mock.patch.object(features_screen, "Terminal", self.piped):
             self.term = features_screen.FeaturesScreen.menu(self)
         self.term.keys("k")
-        features_screen.steady(self.term, "› ACME")
+        features_screen.steady(self.term, "ACME ›")
         self.term.keys("Enter")
         features_screen.steady(self.term, "Fast mode")
         since = self.hold()

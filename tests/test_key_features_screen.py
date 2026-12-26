@@ -104,7 +104,7 @@ class FeaturesScreen(unittest.TestCase):
         """The project's switches, opened from its heading."""
         term = self.menu(**env)
         term.keys("k")
-        steady(term, "› ACME")
+        steady(term, "ACME ›")
         term.keys("Enter")
         # the header writes itself out as the screen opens
         return term, steady(term, lambda screen: screen.startswith("agentkit · ACME ")
@@ -124,8 +124,8 @@ class FeaturesScreen(unittest.TestCase):
         heading = row(screen, "ACME")
         self.assertRegex(heading, r"^ACME {2,}3 hidden features$")
         term.keys("k")
-        screen = steady(term, "› ACME")
-        self.assertEqual(row(screen, "ACME"), "› " + heading)
+        screen = steady(term, "ACME ›")     # and only lit there: no word moves
+        self.assertEqual(row(screen, "ACME"), heading.replace("ACME  ", "ACME ›"))
         self.assertEqual(words(row(screen, "acme-fix")), " 1 acme-fix Opus 5.5 xhigh ○ idle")
         term.keys("Escape")
         self.assertEqual(term.exit_code(), 0)

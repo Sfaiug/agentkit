@@ -125,7 +125,7 @@ class FeaturesKeys(unittest.TestCase):
         term = Terminal(home, size=(100, 30), env={"NO_COLOR": "1"})
         term.wait("hidden feature")
         term.keys("k")
-        term.wait("› ACME")
+        term.wait("ACME ›")
         term.keys("Enter")
         term.wait(shows("› Dark mode  [○]", FEATURE_KEYS))
         term.keys("Enter", "Space")

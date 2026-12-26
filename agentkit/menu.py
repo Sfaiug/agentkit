@@ -2043,13 +2043,13 @@ def project_pages(projects, room, apart=True, opens={}):
     return pages
 
 
-def v5o_header(project, term_width):
+def v5o_header(project, term_width, lit=False):
     """`<project>`, the checkout's basename in bold; the seats filed under none have a dim one,
     which is no project.
 
     How many need the owner is said by their rows.  A project naming its feature switches says
-    how many are hidden -- off for everyone -- dim at the right, `23 hidden features`, and leaves
-    room for the highlight's mark in front of it.
+    how many are hidden -- off for everyone -- dim at the right, `23 hidden features`, and is a
+    row: flush left, it has its mark after its name, so nothing moves as it is `lit`.
     """
     room = terminal.layout_width(term_width)
     hidden = sum(1 for row in project.get("switches", ()) if not row.get("everyone"))
@@ -2060,6 +2060,7 @@ def v5o_header(project, term_width):
                         room - 2 - (terminal.cells(count) + 2 if count else 0))
     gap = room - 2 - terminal.cells(name) - terminal.cells(count)
     return (terminal.styled(name, "bold" if project.get("checkout") else "dim")
+            + (f" {terminal.here()}" if lit else "  " if count else "")
             + (" " * gap + terminal.styled(count, "dim") if count else ""))
 
 
@@ -2418,11 +2419,14 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                                                        piped))]
                 for project in ordered]
 
+    def lights(name):
+        return owned and name is not None and name == cursor and not terminal.away()
+
     def heading(project):
         # one naming no switches is no row, yet it explains the project it heads
-        return v5o_header(project, width), (
-            project["checkout"] if "switches" in project
-            else ("project", project["name"]) if project["checkout"] else None)
+        name = (project["checkout"] if "switches" in project
+                else ("project", project["name"]) if project["checkout"] else None)
+        return v5o_header(project, width, lights(name)), name
     headings = [heading(project) for project in ordered]
     seat_blocks = _seat_blocks()
     blocks = [[head] + [pair for block in own for pair in block]
@@ -2594,16 +2598,16 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     breaths = []    # what breathes while a model works: (cell, character, highlighted)
     bars = {}       # each progress line's screen row and slice of terminal.cell_texts
     for line, name in body:
-        # a heading is flush left, so its mark goes in front of it
-        lit = owned and name is not None and name == cursor and not terminal.away()
+        lit = lights(name)
         if len(out) + 1 == stand:
             line = placed(seat_cells(offers, widths, over=(beside, options))[0])
         text, word = terminal.ANSI.sub("", line), words.get(name)
         if word == "working":
             for tip in tips(line):
                 breaths.append(((len(out) + 1, terminal.cells(text[:tip]) + 1), text[tip], lit))
-        out.append(terminal.highlight(("  " if isinstance(name, Path) else "") + line,
-                                      mark=name != above) if lit else line)
+        # a heading, flush left, has its mark in it already
+        out.append(terminal.highlight(line, mark=name != above and not isinstance(name, Path))
+                   if lit else line)
         if option and len(out) == stand:
             out[-1] = terminal.selected(out[-1], *places[option])
         above = name

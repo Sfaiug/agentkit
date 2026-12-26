@@ -1722,8 +1722,13 @@ def moved(here, rows, drawn, down=0, along=0):
     return line[min(max(column, 0), len(line) - 1)]
 
 
+def here():
+    """The mark of what the keys are on: `›` in the accent colour."""
+    return styled("›" if utf8() else ">", "accent")
+
+
 def highlight(line, mark=True, band=True):
-    """The keys' row: `›` in the accent colour in its first column, its text bright, and with
+    """The keys' row: its mark (`here`) in its first column, its text bright, and with
     `band`, as a row Enter or a click acts on as a whole (a seat), on the theme's selection
     from its first column to the layout's last where the terminal draws 256 colours or more.
     The row of a lit cell -- a mark on `c`, a list's answer (`choose`) -- has no band.
@@ -1732,7 +1737,7 @@ def highlight(line, mark=True, band=True):
     row's second line, on a phone, is brightened and banded without one.
     """
     if mark:
-        line = styled("›" if utf8() else ">", "accent") + line[1:]
+        line = here() + line[1:]
     line = bright(line)
     if band and colour_depth() > 8:
         return backed(line, colour("selection"), 1, layout_width())

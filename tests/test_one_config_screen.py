@@ -93,7 +93,7 @@ def marks(line):
 
 def highlighted(lines):
     # Wait screens draw no highlight; returning "" lets `screen` keep waiting for the screen back.
-    return next((line for line in lines if line.startswith("›")), "")
+    return next((line for line in lines if "›" in line), "")
 
 
 SHIPPED = tomllib.loads((REPO / "config.default.toml").read_text())

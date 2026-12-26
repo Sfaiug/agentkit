@@ -95,7 +95,7 @@ class MenuLiveLine(Sandbox):
         with patch.object(menu, "switches_command", return_value="features"), \
                 patch.object(menu, "switches", return_value=[]):
             lines, _ = self.draw(config.CODE / "acme")
-        self.assertTrue(any(line.startswith("›") and "acme" in line for line in lines), lines)
+        self.assertIn("acme ›", lines)
         self.assertEqual(seat_models(lines), ("", ""), lines)
         self.assertFalse(any("build" in line for line in lines), lines)
 
