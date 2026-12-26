@@ -124,6 +124,10 @@ class LandingSuiteNamesItsFailedTests(unittest.TestCase):
         # as ak re-runs it alone
         proc, ran, failed = self.landing(only=[imports], acme_client="import acme_vendored\n")
         self.assertEqual((proc.returncode, ran, failed, self.named), (1, [], [imports], [imports]))
+        # one that a file it cannot read ends early proves nothing: beside a test not there, named
+        # as run and not as failed, it would pass (gate.passes_what_it_holds)
+        proc, ran, failed = self.landing(only=[imports], acme_client="# coding: hex\n")
+        self.assertEqual((proc.returncode, ran, failed, self.named), (1, [], [], []))
 
     def test_an_unknown_test_runs_nothing_fails_nothing_and_is_not_named_as_run(self):
         # Every stand-in would fail, and the import check too: no listed test holds it.

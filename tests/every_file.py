@@ -290,13 +290,17 @@ def main(root, others=None):
         return 2
     only = listed()
     imports = [IMPORTS] if only is None or IMPORTS in only else []
-    name_failed(imports, "AK_RAN")
+    if only is None:
+        name_failed(imports, "AK_RAN")
     began = time.monotonic()
     errors = import_errors(root) if imports else []
     if errors:
         for error in errors:
             print(f"FAIL  {error}", flush=True)
         name_failed(imports)
+    if only is not None:    # once ended: cut short by an error it is no pass (passes_what_it_holds)
+        name_failed(imports, "AK_RAN")
+    if errors:
         return 1
     for test in imports:
         print(suite_times.passed(test, time.monotonic() - began), flush=True)
