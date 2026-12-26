@@ -30,7 +30,8 @@ class NoRecordedModel(unittest.TestCase):
 
         term.keys("Escape")
         term.wait(lambda s: "› Limits" in s and "esc back" in s)
-        term.keys(*["Down"] * 20, "Enter")
+        term.keys("Escape")
+        term.open("Your runs")
         shown = term.wait(lambda s: "■ Crux medium" in s and "esc back" in s)
         self.assertRegex(shown, r"(?m)^ *■ Bolt max +20 ")
         self.assertRegex(shown, r"(?m)^ *■ Crux medium +20 ")

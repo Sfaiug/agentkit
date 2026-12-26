@@ -103,12 +103,7 @@ def opened(case, home, row, size=(100, 40)):
     term = Terminal(home, size=size, env={"NO_COLOR": "1"})
     case.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                     server=SERVER)
-    term.wait("esc leave")
-    term.keys("c")
-    term.wait("Your runs")
-    term.keys(*["j"] * 6)     # Limits is the seventh row, the two models first.
-    term.wait("› Limits")
-    term.keys("Enter")
+    term.open("Limits")
     term.wait("› Review rounds")
     term.keys(*["j"] * ROWS.index(row))
     term.wait(f"› {row}")

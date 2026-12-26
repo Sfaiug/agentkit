@@ -41,9 +41,7 @@ class AMacWhoseLidIsClosedTakesNoWork(unittest.TestCase):
 
     def row(self):
         term = Terminal(self.home, size=(160, 40), env={"NO_COLOR": "1"})
-        term.wait("esc leave"); term.keys("c")
-        term.wait(lambda s: "agentkit · config " in s and "Machines" in s)
-        term.keys(*(["Down"] * 5)); term.wait("› Machines"); term.keys("Enter")
+        term.open("Machines")
         screen = term.wait(lambda s: "config · machines" in s and "acme-mac" in s and "+ add a machine" in s)
         term.keys("Escape", "Escape", "Escape"); self.assertEqual(term.exit_code(), 0)
         text = " ".join(screen.replace("›", "").split())

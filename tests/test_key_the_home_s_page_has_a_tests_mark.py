@@ -48,13 +48,7 @@ class TheHomesPageHasATestsMark(unittest.TestCase):
 
     def test_the_home_s_tests_are_switched_off_and_on_again(self):
         self.term = Terminal(self.home, size=(120, 40), env={"TERM": "xterm-256color"})
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        self.term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen
-                       and "esc back" in screen)
-        self.term.keys(*(["Down"] * 4))       # one model, then the fourth config row
-        self.term.wait("› Machines")
-        self.term.keys("Enter")
+        self.term.open("Machines")
         self.listed("● runs ● tests")
         self.term.keys("Enter")
         flat = " ".join(self.on_row("builds and reviews ● on").split())

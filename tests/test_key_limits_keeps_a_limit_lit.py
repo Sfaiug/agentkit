@@ -58,12 +58,7 @@ class LimitsKeepsALimitLit(unittest.TestCase):
         self.term = Terminal(self.home, size=(100, 40), env=COLOUR)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        self.term.wait("Your runs")
-        self.term.keys(*["j"] * 6)     # Limits is the seventh row, the two models first.
-        self.term.wait("› Limits")
-        self.term.keys("Enter")
+        self.term.open("Limits")
         return self.calm(lambda shown: any("←→ value" in plain(line) for line in shown)
                          and REVIEW_MEANING in flat(shown))
 
