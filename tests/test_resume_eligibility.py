@@ -30,7 +30,7 @@ class ResumeEligibility(unittest.TestCase):
         self.stack.enter_context(patch.object(run.history, "Sampler"))
         self.stack.enter_context(patch.object(run.history, "sample_rss", return_value=None))
         self.stack.enter_context(patch.object(run.history, "close_step"))
-        self.stack.enter_context(patch.object(run.gc, "before_run"))
+        self.stack.enter_context(patch.object(run.jobs, "forget_owner_words"))
         self.stack.enter_context(patch.object(run.worktrees, "settle_run"))
         self.stack.enter_context(patch.object(run, "rounds", side_effect=AssertionError(
             "an unavailable executor must never reach a round")))

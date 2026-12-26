@@ -263,7 +263,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
              "task": str(task_path)}), log, on_dependency)
     if not prior and (why := reserved_check_refusal(receipt, cmds, task_path)):
         raise config.Error(why)
-    gc.before_run(log, reuse=bool(prior))
+    jobs.forget_owner_words(log)
     if prior:
         state = stamp_origin(prior)
         state.update(state="running", **run_record.process_owner(), finished_at=None, error=None,
@@ -3452,7 +3452,7 @@ def review_pr_round(cfg, run_dir, url, opts, log):
         why = own_pr_base_refusal(repo, number, base)
         if why:
             raise config.Error(why)
-    gc.before_run(log, reuse=bool(prior.get("worktree")))
+    jobs.forget_owner_words(log)
     fetch_pr(repo, number, base, log)
     git(repo, "rev-parse", "--verify", "--quiet", f"{head}^{{commit}}")
     target_sha = git(repo, "rev-parse", f"origin/{base}^{{commit}}")

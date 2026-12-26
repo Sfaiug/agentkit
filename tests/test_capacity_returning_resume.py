@@ -19,7 +19,7 @@ class ReturningResume(ResumeSandbox):
         super().setUp()
         self.enterContext(patch.dict(os.environ, AGENTKIT_RUN="", AK_PARENT_RUN="", AK_RUN_LOG=""))
         self.enterContext(patch.object(host, "alive", side_effect=lambda pid: pid in (os.getpid(), self.other_pid)))
-        for obj, attr, value in ((host, "process_cgroup", None), (run.gc, "before_run", None), (run, "collect_usage", {}),
+        for obj, attr, value in ((host, "process_cgroup", None), (run.jobs, "forget_owner_words", None), (run, "collect_usage", {}),
                                  (run.usage, "pick_order", ["opus", "astra"]), (run, "resume_models", ("opus", "astra"))):
             self.enterContext(patch.object(obj, attr, return_value=value))
         self.roles, self.counted = [], None

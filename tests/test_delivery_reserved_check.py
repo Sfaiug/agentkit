@@ -41,7 +41,7 @@ class DeliveryReservedCheck(ProjectMatchFixture):
             self.stack.enter_context(patch.object(run, name))
 
     def _run_fresh(self, run_dir, *, env=None):
-        """Drive a queued run through admission until gc.before_run; return (exc, setups)."""
+        """Drive a queued run through admission until its setup starts; return (exc, setups)."""
         wait = gate.wait_for_slot
 
         def admit(*args, **kwargs):
@@ -50,7 +50,7 @@ class DeliveryReservedCheck(ProjectMatchFixture):
 
         with patch.dict(os.environ, env or {}), \
                 patch.object(gate, "wait_for_slot", side_effect=admit), \
-                patch.object(run.gc, "before_run", side_effect=config.Error("setup")) as setup:
+                patch.object(run.jobs, "forget_owner_words", side_effect=config.Error("setup")) as setup:
             with self.assertRaises(config.Error) as ended:
                 run.drive(self.cfg, run_dir, dict(OPTS), run.logger(run_dir))
         return ended.exception, setup.call_count
@@ -93,7 +93,7 @@ class DeliveryReservedCheck(ProjectMatchFixture):
                     argv, child_env = children[-1]
                     with patch.dict(os.environ, child_env, clear=True), \
                             patch.object(gate, "wait_for_slot", side_effect=admit) as waited, \
-                            patch.object(run.gc, "before_run", side_effect=config.Error("setup")) as setup:
+                            patch.object(run.jobs, "forget_owner_words", side_effect=config.Error("setup")) as setup:
                         with self.assertRaises(config.Error) as ended:
                             run.main(argv)
                     self.assertEqual((waited.call_count, setup.call_count), (1, 0 if substituted else 1))
@@ -188,7 +188,7 @@ class DeliveryReservedCheck(ProjectMatchFixture):
                          "launched_session": SEAT, "repo": str(self.alpha), "scratch": False,
                          **record.process_owner(), **extra}
                 record.save_state(run_dir, state)
-                with patch.object(run.gc, "before_run", side_effect=config.Error("setup")) as setup:
+                with patch.object(run.jobs, "forget_owner_words", side_effect=config.Error("setup")) as setup:
                     with self.assertRaisesRegex(config.Error, "^setup$"):
                         run.loop(self.cfg, run_dir, run_dir / "task.md", dict(OPTS),
                                  lambda _: None, prior=state if "worktree" in extra else None)
