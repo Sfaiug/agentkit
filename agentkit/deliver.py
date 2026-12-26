@@ -1315,7 +1315,8 @@ def join_line(lp, upstream, deliver):
                 # ever later, then left to the line, as all projects share the calls it grants.
                 # A target that moved since, perhaps by our own merge, is tried at once.
                 held = lp.state["target_sha"]
-                now = _fetch_target_tip(lp, upstream, turn_path(lp, upstream), fetch=False)
+                turn = saved_turn_path(lp.state["waiting_on"]["line"])
+                now = _fetch_target_tip(lp, upstream, turn, fetch=False)
                 if now is None:
                     return False
                 again = again + 1 if target == held == now else 0

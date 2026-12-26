@@ -129,6 +129,21 @@ class Join(unittest.TestCase):
         owed, = behind.owed(deliver.turn_path(lp, lp.upstream))
         self.assertEqual(owed["commit"], run.git(self.owner, "rev-parse", "HEAD"))
 
+    def test_an_origin_replaced_while_github_refuses_is_not_read(self):
+        lp = self.passed()
+        lp.state.update(review_pr=step.URL, head_sha=lp.state["delivery_sha"])
+        run.git(self.owner, "commit", "--allow-empty", "-m", "another repository's")
+        tip = run.git(self.owner, "rev-parse", "HEAD")
+
+        def refused():
+            run.git(lp.wt, "remote", "set-url", "origin", str(self.owner))
+            return deliver.rejoin_line(lp, lp.upstream, "the PR is BEHIND")
+
+        self.assertFalse(deliver.join_line(lp, lp.upstream, refused))
+        self.assertTrue(lp.state["merge_failed"])
+        self.assertIn(lp.state["waiting_on"]["line"], lp.state["merge_note"])
+        self.assertNotEqual(gitcall.git_out(lp.wt, "cat-file", "-e", tip)[0], 0)
+
     def test_own_once_still_needs_the_line(self):
         self.parked(self.passed(once="test -f work.txt"))
 
