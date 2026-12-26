@@ -105,6 +105,22 @@ class ASuiteAtItsCeiling(unittest.TestCase):
         (self.repo / NEW).unlink()
         hand_in.check_workspace(channel, rows)
 
+    def test_a_launch_is_told_that_its_checks_need_a_new_file(self):
+        def refusal(*cmds, **meta):
+            return run.launch_refusal(meta, cmds, self.root / "task.md", config.load(), self.repo)
+
+        new = f"cd web && python3 ./{NEW} Rounding"
+        self.assertFalse(refusal(new))    # no default branch fetched yet
+        self.git("update-ref", config.RULES_REF, self.base)
+        self.assertIn(f"name new ones: {NEW}. Have", refusal("true", new, base="origin/gone"))
+        self.assertFalse(refusal(f"pytest {CART}::test_new", "cd tests && python3 test_cart.py -k test_new", "echo it's",
+                                 "python3 tests/test_*.py", "go test a_test.go", "python3 ../acme/tests/test_api.py",
+                                 f"echo x > {NEW} && pytest {NEW}::test_x; rm {NEW}", f"python3 -c 'run(\"{NEW}\")'"))
+        self.check(self.base, {NEW: CASES})
+        self.assertFalse(refusal(new, **{"from": "fix-api"}))
+        self.times[CART] = 4700
+        self.assertFalse(refusal(new))
+
     def test_a_file_taken_out_makes_room_and_a_move_is_one_of_each(self):
         move = {LOGIN: None, "auth/test_login.py": (self.repo / LOGIN).read_text()}
         self.assertEqual(self.check(self.base, move), "")

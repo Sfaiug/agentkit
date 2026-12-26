@@ -1,8 +1,12 @@
 """Scope and rule refusals, shared by the round loop and a worker's hand-in."""
 
+from contextlib import suppress
+from itertools import pairwise
 from pathlib import PurePosixPath
+import re
+import shlex
 
-from . import alike_tests, config, gitcall
+from . import alike_tests, config, gitcall, suite_times
 
 
 # The front matter lines ak reads; any other name (a typo of `tests:` included) is read by nothing.
@@ -184,6 +188,31 @@ def tests_grown(wt, base_sha, head="HEAD", reverts=None):
     return ("The suite is at its ceiling. A change adds no more test files than it takes out. "
             f"This one adds {len(added)} and takes out {len(removed)}. "
             f"{' '.join(into)} Or take out a file the new cases make needless.")
+
+
+def tests_to_come(wt, cmds, target, *starts):
+    """Refuse a task, its target's suite `at_ceiling`, whose checks `cmds` name a test file neither the
+    target nor what it starts from holds: its builder needs the file and is refused it (`tests_grown`)."""
+    from . import prompts
+    listed = [gitcall.git(wt, "ls-tree", "-r", "--name-only", "-z", ref, check=False)
+              for ref in (target, *starts) if ref]
+    if not listed[0] or not suite_times.at_ceiling(wt, target):
+        return ""
+    held = "\0".join(["", *listed, ""]).replace("\0", "\0/")
+    suffixes = {PurePosixPath(path).suffix for path in filter(prompts.test_named, listed[0].split("\0"))}
+    new = set()
+    for cmd in cmds:
+        lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        with suppress(ValueError):    # what does not split is bash's to read
+            words = [word.partition("::")[0].removeprefix("./") for word in lexer]
+            # A file the check writes itself, as a review's proof does, it takes out again.
+            new |= set(words) - {word for by, word in pairwise(words) if by[:1] == ">" or by == "mktemp"}
+    new = sorted(name for name in new if re.fullmatch(r"\w[\w.-]*(/\w[\w.-]*)*", name) and prompts.test_named(name)
+                 and PurePosixPath(name).suffix in suffixes and f"/{name}\0" not in held)
+    return new and ("the suite is at its ceiling, where a change adds no more test files than it takes out, and "
+                    f"the checks name new ones: {', '.join(new)}. Have the cases added to an existing file and name "
+                    "them there; `ak plan check N '...'` changes a plan line's check")
 
 
 def unknown_front_lines(text):

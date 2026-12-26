@@ -24,7 +24,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 
-from . import (box, command_help, config, gate, gc, gitcall, history, host, job as jobs,
+from . import (box, change_rules, command_help, config, gate, gc, gitcall, history, host, job as jobs,
                land as landing, orch, plan, record as run_record, status, stop, task as taskfile,
                transitions, turns, usage, versions, waiter, watch, worker, worktrees)
 from .deliver import (GITHUB_RETRIES, MERGE_METHODS, do_merge, end_on_dependency,
@@ -1735,7 +1735,7 @@ def bind_policy(run_dir, receipt, checkout, pr=None):
 def launch_refusal(meta, cmds, task_path, cfg, checkout):
     """Why a fresh task cannot start as written, or None, asked before anything is allocated
     for it: the file's own rules under the review budget in force (`taskfile.launch_refusal`),
-    and a `from:` branch whose change spent that budget, for a run that reviews (`review_off` of
+    checks no builder may meet (`change_rules.tests_to_come`), and a `from:` branch whose change spent that budget, for a run that reviews (`review_off` of
     the lists it binds, `launch_lists`).  Only recorded verdicts count there (`reserved=False`),
     as a round under way comes back should its run end without one; the run reads the budget
     again as it starts.  A branch that is not there is preflight's to refuse (`from_refusal`)."""
@@ -1743,6 +1743,8 @@ def launch_refusal(meta, cmds, task_path, cfg, checkout):
     budget = numbers["review_rounds"]
     refusal = taskfile.launch_refusal(meta, cmds, budget)
     branch = (meta.get("from") or "").strip()
+    if not refusal and checkout:
+        refusal = change_rules.tests_to_come(checkout, cmds, config.RULES_REF, meta.get("base"), branch)
     if (refusal or not branch or not checkout
             or run_record.review_off({**launch_lists(cfg), "policy": numbers})
             or from_refusal(task_path, branch, checkout, False)):
