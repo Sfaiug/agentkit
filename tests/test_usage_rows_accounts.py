@@ -123,8 +123,10 @@ class UsageRowsAccounts(Sandbox):
 
     def test_a_login_s_email_is_said_only_where_it_keeps_to_its_line(self):
         """A line break or a tab kept with it drew its note over two rows, and all below it one lower."""
-        for email, said in (("docs@acme.test", True), ("docs@acme.test\n", False),
-                            ("docs\r\n@acme.test", False), ("\tdocs@acme.test", False)):
+        for email, said in (("docs@acme.test", True), ("key …1234", True),
+                            ("docs@acme.test\n", False), ("docs\r\n@acme.test", False),
+                            ("docs\u2028@acme.test", False), ("docs@acme.test\u2029", False),
+                            ("\tdocs@acme.test", False)):
             with self.subTest(email=email), patch("agentkit.logins.email", return_value=email):
                 [(_, note, _)] = menu.login_notes(menu.usage_rows(self.cfg)[:1])
                 self.assertEqual(note, email if said else None)
