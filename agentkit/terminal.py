@@ -62,6 +62,7 @@ _ASKED_AT = 0.0    # when OSC 11 was last asked (`sense`, `follow`), on time.mon
 _NOTED = None      # the OSC 11 colour last read to its end (`_sequence`), for `follow`
 _LINES = False     # this process's screens are read a line at a time: no colour (`screens`)
 _SGR = re.compile(r"\x1b\[([0-9;]*)m")
+_SETS = re.compile(r"([34]8);(?:5|2;\d+;\d+);\d+;")     # an ink or a background one sets, `;` last
 _OSC11 = b"\033]11;?\033\\"   # ask the terminal's background colour (OSC 11)
 _ANSWER = re.compile(rb"\x1b\]11;([^\x07\x1b]*)(?:\x07|\x1b\\)")   # its answer to OSC 11
 _COLOUR = re.compile(rb"rgba?:([0-9a-fA-F]+)/([0-9a-fA-F]+)/([0-9a-fA-F]+)")
@@ -1982,12 +1983,21 @@ def backed(line, rgb, first, last):
     return _on(line, ink(rgb, "48") if colour_depth() > 8 else "7", first, last)
 
 
+def flashed(line, first, last):
+    """`line` with its cells `first` to `last` as a press shows there: on the accent, or, lit on
+    it already (`selected`), off it, their words in it on their row's light."""
+    accent = colour("accent")
+    if _grounds(line)[first - 1:first] == (ink(accent, "48"),):
+        return _on(line, f"{ink(accent)};{ink(colour('selection'), '48')}", first, last)
+    return backed(line, accent, first, last)
+
+
 def _on(line, back, first, last):
     """`line` with its cells `first` to `last` on `back`, the SGR parameters of a background or
     of reverse (`7`), every style in them kept and any past its end blank, and the cells after
     them on what they were: the pointer's cell inside the keys' lights none of it off."""
-    after = _grounds(line)[last:last + 1]
-    off = ("39;" if "38;" in back else "") + (
+    after, sets = _grounds(line)[last:last + 1], _SETS.findall(f"{back};")
+    off = ("39;" if "38" in sets else "") + (
         after[0] if after and after[0] else "27" if back == "7" else "49")
     out, at, on = "", 0, None      # on: None before the cell, True in it, False past it
     for token in re.findall(f"{ANSI.pattern}|.", line, re.S):
@@ -1996,8 +2006,11 @@ def _on(line, back, first, last):
         elif on and at >= last:
             out, on = out + f"\033[{off}m", False
         if on and token.startswith("\033") and token.endswith("m"):
-            # what styles the cell keeps, on the background
-            token = f"\033[{token[2:-1] or '0'};{back}m"
+            # what styles the cell keeps, on the background in place of any it was on: added to
+            # those, a cell lit twice and pressed is past the 32 parameters xterm.js reads of a code
+            kept = _SETS.sub(lambda own: "" if own[1] in sets else own[0],
+                             f"{token[2:-1] or '0'};")
+            token = f"\033[{kept}{back}m"
         out += token
         at += 0 if token.startswith("\033") else cells(token)
     return out + (" " * (last - at) + f"\033[{off}m" if on else "")

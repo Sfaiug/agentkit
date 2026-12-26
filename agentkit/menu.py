@@ -999,16 +999,16 @@ def blink(cells):
     screen right after, which writes whole every row `terminal.over` wrote over.
 
     Each row of `cells`, (screen row, first, last) from 1 as page_body's places count them, is
-    written once in one update: its line as last drawn, those cells on the accent whatever they
-    look like (terminal.backed).  Then nothing until `motion.FADE` has passed on the motion
+    written once in one update: its line as last drawn, those cells on the accent, or off it where
+    they stood on it (terminal.flashed).  Then nothing until `motion.FADE` has passed on the motion
     clock, a resize or anything the keyboard sent ending it at once; nothing where none moves."""
     if not cells or not motion.movable():
         return
     terminal.asked_again()          # a resize the last draw answered is none meanwhile
     size = (terminal.width(), terminal.height())
-    lines, accent = terminal.on_screen(), terminal.colour("accent")
+    lines = terminal.on_screen()
     for row, first, last in cells:
-        lines[row - 1] = terminal.backed(lines[row - 1], accent, first, last)
+        lines[row - 1] = terminal.flashed(lines[row - 1], first, last)
     frame = "".join(f"\033[{row};1H{terminal.cleared(lines[row - 1])}"
                     for row in dict.fromkeys(row for row, _, _ in cells))
     if terminal.resized(0) or (terminal.width(), terminal.height()) != size:
