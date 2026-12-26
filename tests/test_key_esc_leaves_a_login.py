@@ -37,27 +37,37 @@ class EscLeavesALogin(unittest.TestCase):
         self.claude.script.write_text(self.claude.script.read_text().replace(
             "exec ", f'[ "$1" = login ] && {{ {login(self.d)}; }}\nexec ', 1))
 
-    def open(self, models, *keys, shown):
+    def open(self, models, *keys, shown, waits=WAITS, **config):
         """The menu over `models`, each key in `keys` sent and what follows it shown, then Enter
-        and its login waiting: a wait on `shown`."""
-        akconfig.write(self.home, models)
+        and its login waiting, or `waits`: a wait on `shown`."""
+        akconfig.write(self.home, models, **config)
         self.term = Terminal(self.home, size=(100, 40), env={"NO_COLOR": "1"})
         self.term.wait("esc leave")
         for key, then in zip(keys[::2], keys[1::2]):
             self.term.keys(*key.split())
             self.term.wait(then)
         self.term.keys("Enter")
-        self.term.wait(WAITS)
+        self.term.wait(waits)
         return lambda: self.term.wait(shown)
 
-    def subscriptions(self, *keys, shown=lambda s: s.startswith(PAGE) and "[→ log in again]" in s):
+    def subscriptions(self, *keys, shown=lambda s: s.startswith(PAGE) and "[→ log in again]" in s, **more):
         """Claude's `→ log in again` on `c`'s Subscriptions, or what `keys` then pick, its login waiting."""
         now = time.time()
         self.home.write(".agentkit/state/logins.json", {"anthropic": {"default": {
             "email": "owner@acme.test", "ends": now + 86400, "checked_at": now}}})
         return self.open({"fable": "claude", "astra": "codex"}, "c", "› Fable 5.1", "Down Down Down",
                          "› Subscriptions", "Enter", lambda s: s.startswith(PAGE) and "[→ log in again]" in s,
-                         *keys, shown=shown)
+                         *keys, shown=shown, **more)
+
+    def test_esc_while_the_other_logins_are_asked_is_back_too(self):
+        self.claude.script.write_text(self.claude.script.read_text().replace(
+            "exec ", '[ "$1" = login-end ] && sleep 5\nexec ', 1))
+        back = self.subscriptions(waits="'s subscriptions", providers={"anthropic": {
+            "mode": "subscription", "accounts": ["default", "work"]}})
+        self.term.keys("Escape")
+        self.assertNotIn("did not finish", back())
+        time.sleep(6)       # past the answer nobody waits for: it opens no login
+        self.assertFalse((self.d / "account").exists())
 
     def test_esc_at_log_in_again_is_back_on_subscriptions_at_once(self):
         back = self.subscriptions()
