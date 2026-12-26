@@ -96,8 +96,9 @@ def stamped(repo, sha):
     """Whether `sha` carries just one of ak's stamps, once, naming its own tree."""
     tree = git(repo, "rev-parse", f"{sha}^{{tree}}")
     keys = "".join(f"key={stamp}," for stamp in STAMPS)
-    values = git(repo, "show", "-s", f"--format=%(trailers:{keys}valueonly)", sha).split()
-    return len(values) == 1 and values[0].lower() == tree
+    # with the keys, so that a stamp left blank still counts as one
+    words = git(repo, "show", "-s", f"--format=%(trailers:{keys})", sha).split()
+    return len(words) == 2 and words[1].lower() == tree
 
 
 def branch(repo):

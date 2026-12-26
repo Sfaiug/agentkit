@@ -57,7 +57,7 @@ class ReleaseKit(unittest.TestCase):
                               text=True, env=GIT_ENV).stdout.strip()
 
     def commit(self, healthy=True, stamp=release.STAMPS[:1], migrate="true", keep=5, files=None, extra="",
-               health="test -f healthy", merge=None, health_seconds=1):
+               health="test -f healthy", merge=None, health_seconds=1, blank=()):
         work = self.work
         restart = (f"n=${{PWD##*/}}; if [ -f {self.failing}/$n ]; then rm {self.failing}/$n; "
                    f"exit 1; fi; echo $n >> {self.restarts}")
@@ -76,6 +76,7 @@ class ReleaseKit(unittest.TestCase):
         self.git(work, "add", "-A")
         tree = self.git(work, "write-tree")
         message = "acme change\n\n" + "".join(f"{name}: {tree}\n" for name in stamp or ())
+        message += "".join(f"{name}:\n" for name in blank)
         has_head = subprocess.run(["git", "-C", str(work), "rev-parse", "-q", "--verify", "HEAD"],
                                   capture_output=True, env=GIT_ENV).returncode == 0
         parents = (["-p", "HEAD"] if has_head else []) + (["-p", merge] if merge else [])
@@ -127,6 +128,8 @@ class ReleaseKit(unittest.TestCase):
         self.tick("--adopt")
         followed = self.commit(stamp=["Suite-Follows-Tree"])
         self.commit(stamp=release.STAMPS)
+        for blank in release.STAMPS:                  # a stamp without a value is a stamp too
+            self.commit(stamp=["Suite-Follows-Tree"], blank=[blank])
         code, out = self.tick()
         self.assertEqual((code, self.live()), (0, followed), out)
 
