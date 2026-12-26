@@ -820,6 +820,23 @@ def owe_suite(state, repo):
         behind.owe(turn, tip, state["run_id"])
 
 
+def _reverted_commits(out):
+    """Commits named by reverts in `git log -z --topo-order --format=%H%n%B` that stay undone."""
+    commits = [(oid.strip(), msg) for entry in out.split("\0")
+               if "\n" in entry for oid, _, msg in (entry.partition("\n"),) if _COMMIT_OID.fullmatch(oid.strip())]
+    in_range = {oid for oid, _ in commits}
+    cancelled, reverted = set(), []
+    for oid, msg in commits:
+        if oid in cancelled:
+            continue
+        for target in REVERT_COMMIT.findall(msg):
+            if target in in_range:
+                cancelled.add(target)
+            elif target.strip("0"):
+                reverted.append(target)
+    return list(dict.fromkeys(reverted))
+
+
 def _mark_reverted(state, repo, sha, target, log=None):
     """Record who took out any earlier run whose merge commit `sha` reverts; never fails a merge."""
     if not isinstance(sha, str) or not sha or sha.startswith("-"):
@@ -845,13 +862,13 @@ def _mark_reverted(state, repo, sha, target, log=None):
         why = "checkout is unavailable" if not git_dir or not Path(git_dir).is_dir() else "no base commit recorded"
         return warn(f"cannot read commits for {label}: {why}")
     try:
-        rc, out = gitcall.git_out(git_dir, "log", "--format=%B", sha, "--not", *bases, "--",
-                                  timeout=10, env=_LOCAL_OBJECT_ENV)
+        rc, out = gitcall.git_out(git_dir, "log", "-z", "--topo-order", "--format=%H%n%B",
+                                  sha, "--not", *bases, "--", timeout=10, env=_LOCAL_OBJECT_ENV)
     except (config.Error, OSError) as exc:
         return warn(f"cannot read commits for {label}: {exc}")
     if rc != 0:
         return warn(f"cannot read commits for {label}: {out[-200:]}")
-    reverted = [commit for commit in dict.fromkeys(REVERT_COMMIT.findall(out)) if commit.strip("0")]
+    reverted = _reverted_commits(out)
     if not reverted or not isinstance(run_id, str) or not run_id:
         return
     by_title = " ".join((state.get("title") or "").split())

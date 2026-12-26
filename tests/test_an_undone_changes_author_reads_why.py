@@ -134,6 +134,24 @@ class UndoneChangeAuthorReadsWhy(Sandbox):
         self.assertIn("run rev-a", told["seat-a"])
         self.assertIn("run restore-a", told["seat-rev"])
 
+    def test_revert_reapplied_in_same_delivery_tells_nobody_unless_reverted_again(self):
+        sha = self.commit("sums.py", "one\n", "Fix the sums")
+        fix_b = self.merged_run("fix-b", "Fix the sums", sha, pr_num=10)
+        self.git("revert", "--no-edit", sha)
+        self.git("revert", "--no-edit", "HEAD")
+        head = self.commit("other.py", "mend\n", "Mend the test")
+        self.mark("mend-sums", "Make main pass", sha, head)
+        self.tick(NOW)
+        self.assertEqual(self.typed, [])
+        self.assertIsNone(record.read_state(fix_b).get("undone"))
+
+        # Reverting the reapply in the same range takes fix-b back out again.
+        self.git("revert", "--no-edit", "HEAD~1")
+        self.mark("mend-again", "Undo after reapply", sha, self.git("rev-parse", "HEAD"))
+        self.tick(NOW)
+        self.assertEqual(len(self.typed), 1)
+        self.assertIn("run mend-again", self.typed[0][1])
+
     def test_gone_dir_git_error_history_error_and_long_title_never_fail_merge(self):
         sha_gone = self.commit("gone.txt", "x\n", "Gone change")
         gone_dir = self.merged_run("gone-run", "Gone change", sha_gone, pr_num=4)
