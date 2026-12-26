@@ -23,7 +23,7 @@ class Health(seats.SeatErrorRecord):
         self.switch, self.meanwhile = config.HOME / config.CONFIG_NAME, bool
         self.switch.write_text("continue_safety_pause = true\n")
 
-    def continue_main(self, name, expected, line, message_id, allow, deadline=None, line_first=False):
+    def continue_main(self, name, expected, line, message_id, allow, deadline=None):
         self.tries.append((name, line))     # asked at all, whatever `allow` then says
         self.meanwhile()
         return self.answer if allow() else "unsent"
@@ -113,10 +113,12 @@ class Health(seats.SeatErrorRecord):
         config.update_session(self.name, codex_queues=None)     # an older launch
         self.assertEqual([self.look(), self.look(watch.STALL_WAIT)], [0, 0])
         self.assertEqual(self.typed, [watch.SAFETY_LINE])
-        self.seat_refused()     # reopened, not prompted since: its server alone
+        self.seat_refused()     # reopened, not prompted since: its server first
         codex.prepare(self.name, self.work, codex.conversation(config.session_record(self.name)))
         self.assertEqual([self.look(), self.look(watch.STALL_WAIT)], [1, 1])
-        self.assertEqual(self.typed, [])
+        self.assertEqual((self.typed, self.tries[-1]), ([], (self.name, None)))     # only its goal
+        self.answer = "no goal"
+        self.assertEqual([self.look(watch.STALL_WAIT), self.typed], [1, [watch.SAFETY_LINE]])
 
     def test_an_open_question_holds_back_no_try_and_is_not_answered(self, type_into=watch.type_into):
         typing = lambda _seat, text, *_a, veto, **_kw: not (veto(self.name) or self.typed.append(text))

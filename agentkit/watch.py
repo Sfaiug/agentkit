@@ -1057,6 +1057,11 @@ def continue_turns(cfg, log, accounts=False, names=None):
             if accounts and found.get("state") in ("draft", "asking") or found.get("screen_busy"):
                 continue
             flight, began = _turn_in_flight(harness, found) if harness else (False, None)
+            # A turn its hooks say no prompt began is its harness's own, as of the goal that
+            # `safety_continued` sets going: the line has still to go in.
+            if (harness and found.get("hooked") != "working"
+                    and (config.manifest(harness).get("authority") or {}).get("working") == "hooks"):
+                flight = False
             if not (flight and isinstance(began, (int, float)) and began > at):
                 tries = (mark.get("tries") or 0) + 1
                 quiet, replaced = [], False     # screen read once before typing; mark each lock
@@ -8465,11 +8470,12 @@ def safety_held(cfg, session, harness, state, dry_run, log):
 def safety_continued(cfg, session, harness, dry_run, log):
     """Whether that seat, stopped by its provider's safety check, goes on through its own server
     (`Harness.continue_main`), so nothing is typed into it: what that server did not take is
-    tried there again.  A relaunch's line still owed (`marked_line`) goes first, so a composer
-    that takes no key holds up neither it nor the goal, which the next try sets going.  False
-    where its launch takes only keys, None where no check stopped it or it is to stay so.  The owner, 21 Dec 2026: "I want an automatic system inside of AK, which always
-    when when this happens, the sessions get continued"; and of how long: "every hour or so just
-    send again".  A question the seat asked them never stopped that turn, so it holds back no try.
+    tried there again.  One reopened and not prompted since has only its goal set going there, as
+    Codex asks about that goal over the composer; every line it is owed is typed.  False where only
+    keys are left, None where no check stopped it or it is to stay so.  The owner, 21 Dec 2026: "I
+    want an automatic system inside of AK, which always when when this happens, the sessions get
+    continued"; and of how long: "every hour or so just send again".  A question the seat asked
+    them never stopped that turn, so it holds back no try.
 
     Its record and its server decide, never its screen.  The seat's `safety_pause` says when ak's
     tries at this pause began and when the last one went.  A refusal later than the wait after
@@ -8505,16 +8511,14 @@ def safety_continued(cfg, session, harness, dry_run, log):
         log(f"would continue {name} through its own server: a safety check stopped it")
         return True
     with notify.session_lock(name) as held, look.aside():
-        mark, owed = seat_read(held).get("midturn"), marked_line(held)
-        sent = plugin.continue_main(held, found[0], owed or safety_line(held), str(uuid.uuid4()),
+        line = None if plugin.queues_on(config.session_record(held) or {}) is False else safety_line(held)
+        sent = plugin.continue_main(held, found[0], line, str(uuid.uuid4()),
                                     # the switch and seat as they stand now: this pass read them earlier
                                     lambda: config.continue_safety_pause(config.load())
-                                    and refusal(held) == found and marked_line(held) == owed,
-                                    deadline=time.monotonic() + SENT_WAIT, line_first=bool(owed))
-        if sent == "unsent":
-            return True
-        if owed and sent == "accepted":
-            replace_midturn(held, mark)
+                                    and refusal(held) == found,
+                                    deadline=time.monotonic() + SENT_WAIT)
+        if sent in ("unsent", "no goal"):
+            return sent == "unsent"
         seat_write(held, safety_pause={"since": since, "tried": now})
     log(f"{held}: a safety check stopped it; continued it through its own server"
         + (", which did not confirm it" if sent == "uncertain" else ""))

@@ -277,21 +277,16 @@ class SideChat(MainResult):
              patch.multiple(watch, sync_title=QUIET, _announce_health=QUIET, seat_account=QUIET):
             self.assertEqual(look(), 0)     # the server up is still the launch's before it
             self.reopened("main", self.root)
-            self.goal = "paused"            # by its owner: left, and nothing is typed (`setUp`)
-            self.assertEqual((look(), self.queued), (0, []))
-            self.goal, line = "blocked", watch.HELD_LINE.format("terminal")
-            def reply(method, **request):   # reopened again as its server answers
-                if method == "thread/goal/get" and watch.marked_line("acme") != line:
-                    watch.relaunched("acme", "codex", line, 9999, launched=False)
-                return answer(method, **request)
-            self.answer, counted = reply, self.answer
-            self.assertEqual((look(), self.queued), (0, []))
-            self.answer = counted
-            self.assertEqual((look(), self.queued), (0, ["main"]))      # that line first
-            self.assertEqual(self.turns[0]["items"][0]["content"][0]["text"], line)
-            self.assertIsNone(watch.seat_read("acme").get("midturn"))
-            watch.time.time.return_value += watch.NUDGE_EVERY
-            self.assertEqual((look(), self.queued), (1, ["main"]))
+            for self.goal, sets, goes_on in (("paused", 0, True), (None, 0, False), ("blocked", 1, True)):
+                watch.seat_write("acme", safety_pause=None)     # no goal: only keys are left
+                self.assertIs(watch.safety_continued(cfg, self.seats[0], "codex", False, QUIET), goes_on)
+                self.assertEqual((asked.count("thread/goal/set"), self.queued), (sets, []))
+            # The goal's own turn runs: the line it was reopened with is still typed, once.
+            self.pane = "• Working (3s • esc to interrupt)\n\n› Ask Codex to do anything\n  Astra high · /acme"
+            with patch.object(watch, "type_into", return_value=True) as typed:
+                for _ in range(2):
+                    watch.continue_turns(cfg, QUIET)
+            self.assertEqual([call.args[1] for call in typed.call_args_list], [watch.MIDTURN_LINE])
 
     def test_a_line_goes_back_to_a_conversation_its_owner_edited(self):
         self.goes_on_in("next")
