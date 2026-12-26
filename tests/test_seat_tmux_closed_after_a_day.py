@@ -35,6 +35,33 @@ class FinishedTmux(SideSessions):
             self.assertIn(f"  last screen {pane}  \n\n", screens)
         self.assertTrue(all(path.stat().st_mode & 0o777 == 0o600 for path in saved))
 
+    def test_open_seats_recent_panes_need_no_individual_owner_probe(self):
+        for i in range(25):
+            self.add(f"$1{i}", f"build-{i}", (None, 3600))
+        self.add("$2", "recent", (3600,))
+        self.add("$3", "finished")
+        self.add("$4", "forgotten", (None,), owner="absent")
+        self.add("$5", "untagged", owner="")
+        with patch.object(orch.subprocess, "run", side_effect=self.capture):
+            orch.sweep_finished({"acme": {}}, self.messages.append)
+        self.assertEqual(self.closed, ["$3", "$4"])
+        probes = {c.args[2] for c in orch.tmux_out.call_args_list if c.args[0] == "show-environment"}
+        self.assertEqual(probes, {"$3", "$4", "$5"})
+
+    def test_a_failed_owner_listing_does_not_hide_a_forgotten_session(self):
+        self.add("$0", "acme", mark="1")
+        self.add("$1", "abandoned", (None,), owner="absent")
+
+        def failed(*args, **kw):
+            if args[0] == "list-sessions" and guard.TMUX_OWNER in args[-1]:
+                return 1, "$1 acme"
+            return self.tmux(*args, **kw)
+
+        with patch.object(orch, "tmux_out", side_effect=failed), \
+                patch.object(orch.subprocess, "run", side_effect=self.capture):
+            orch.sweep_finished({"acme": {}}, self.messages.append)
+        self.assertEqual(self.closed, ["$1"])
+
     def test_failed_capture_or_exclusive_creation_never_authorizes_closing(self):
         self.add("$1", "old")
         self.capture_error = True
