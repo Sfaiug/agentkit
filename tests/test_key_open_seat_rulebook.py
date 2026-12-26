@@ -243,10 +243,15 @@ class OwnWork(unittest.TestCase):
             rig.git("config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
             rig.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
             rig.git("branch", "origin/HEAD", stale)
-            _, *args = shlex.split(command.replace("<branch>", "fix-api"))
-            rig.git(*args)
-            rig.git("worktree", "add", "-q", str(home.path / ".agentkit/wt/fix-api"), "fix-api")
-            self.assertEqual(rig.head("fix-api", remote=False), tip)
+            for branch in ("fix-api", "tags/search"):   # the second, short, would be a tag
+                with self.subTest(branch):
+                    _, *args = shlex.split(command.replace("<branch>", branch))
+                    rig.git(*args)
+                    wt = home.path / ".agentkit/wt" / branch
+                    rig.git("worktree", "add", "-q", str(wt), branch)
+                    head = home.run("git", "-C", str(wt), "symbolic-ref", "HEAD").out.strip()
+                    self.assertEqual(head, f"refs/heads/{branch}")
+                    self.assertEqual(rig.head(head, remote=False), tip)
 
 
 if __name__ == "__main__":
