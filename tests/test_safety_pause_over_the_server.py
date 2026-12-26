@@ -62,6 +62,37 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual(sum(self.name in line and "through its own server" in line
                              for line in self.lines), len(self.tries))
 
+    def test_its_owner_is_asked_only_once_a_try_brings_nothing(self):
+        asked = lambda: bool(self.state["stalls"].get(self.name, {}).get("told"))
+
+        def hour(late=bool):
+            for after in 3 * watch.GIVE_UP, 60, watch.GIVE_UP - 61:     # the first look comes late
+                self.look(after)
+                self.assertFalse(asked())
+            self.look(61, dry=True)
+            self.assertIn("would notify", self.lines[-2])
+            self.meanwhile = late       # what lands while that look goes on
+            self.look()
+            self.meanwhile = bool
+            return asked()
+        self.seat_refused()
+        for after in [60, 60, 2 * watch.GIVE_UP] * 8:   # until its tries go an hour apart
+            if self.look(after):
+                self.now += 4
+                self.refuse_again()
+            self.assertFalse(asked())
+        self.look(60)
+        with patch.object(harness.Harness, "queues_on", return_value=None):     # its receipt is held
+            self.look(2 * watch.GIVE_UP)
+        self.assertEqual((asked(), self.typed), (False, []))
+        self.look(60)
+        self.refuse_again()
+        self.assertEqual([hour(self.refuse_again), hour()], [False, True])
+        undated = [{**entry, "timestamp": None} for entry in self.refused()]
+        for self.answer, turn in ("unsent", self.refused()), ("uncertain", undated):
+            self.name = self.record("codex", turn, "› half a line")
+            self.assertTrue(hour())
+
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()
         # Lines went in as the refused turn ended: two were done within its window of two seconds.

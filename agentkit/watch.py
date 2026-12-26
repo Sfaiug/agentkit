@@ -8477,6 +8477,7 @@ def safety_continued(cfg, session, harness, dry_run, log):
     Its record and its server decide, never its screen.  The seat's `safety_pause` says when ak's
     tries at this pause began and when the last one went.  A refusal later than the wait after
     that try begins a new pause, so a seat refused seconds into every turn stays in one.
+    "answered" while the refusal of that try has the next one wait: the seat does not stand still.
     """
     try:
         if session.get("legacy") or session.get("exited") or not config.continue_safety_pause(cfg):
@@ -8502,7 +8503,7 @@ def safety_continued(cfg, session, harness, dry_run, log):
         due = pause["tried"] + min(GIVE_UP, max(NUDGE_EVERY, (pause["tried"] - pause["since"]) / 10))
         if found[1] is None or found[1] <= due:
             if now < due:
-                return True
+                return "answered" if (found[1] or 0) > pause["tried"] else True
             since = pause["since"]
     if dry_run:
         log(f"would continue {name} through its own server: a safety check stopped it")
@@ -8746,6 +8747,9 @@ def health(cfg, state, dry_run, log, names=None):
                 continue        # an unanswered owner decision is never a reason to type a resume
             if entry.get("told"):
                 continue
+            if continued == "answered":
+                stalls.pop(name, None)
+                continue
             # Its harness's own login words, that login asked this pass and passing: a login that
             # failed and came back is a passing error, typed past once while the words stand,
             # however the screen around them is redrawn.
@@ -8852,6 +8856,10 @@ def health(cfg, state, dry_run, log, names=None):
                     continue
                 now = time.time()
                 stood = now - entry["since"]
+                error, when = recorded_error_at(harness, name) if continued else (None, None)
+                if error == "" or (when or 0) > entry["since"]:
+                    stalls.pop(name)    # a try was answered since this stall began
+                    continue
                 if stood >= GIVE_UP and not after_reset:
                     # asked at its prompt too: an error that ends a turn leaves the harness at
                     # its composer, which says nothing of anyone having opened the seat
