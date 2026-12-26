@@ -1565,7 +1565,8 @@ def record_decision(run_dir, state, reason, merged=False):
     from . import deliver  # here, not at the top: it imports this module
     state["merge_note"] = note = " ".join(reason.split())
     if merged:
-        deliver.mark_merged(state, state.get("worktree"), state.get("delivery_sha"))
+        deliver.mark_merged(state, state.get("worktree"), state.get("delivery_sha"),
+                            log=gitcall.logger(run_dir))
     run_record.save_state(run_dir, state)
     if merged:
         transitions.history_finish(state)

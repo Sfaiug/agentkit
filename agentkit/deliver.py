@@ -660,6 +660,8 @@ NOT_MERGEABLE = re.compile(r"Pull Request is not mergeable", re.I)
 
 
 _COMMIT_OID = re.compile(r"(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})")
+# `git revert` writes "This reverts commit <full id>." (or ", reversing ..." on a merge commit).
+REVERT_COMMIT = re.compile(r"\bThis reverts commit ((?:[0-9a-f]{40}|[0-9a-f]{64}))(?![0-9a-fA-F])")
 # Never trigger a partial-clone promisor fetch when probing whether a commit is local.
 _LOCAL_OBJECT_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 
@@ -818,12 +820,131 @@ def owe_suite(state, repo):
         behind.owe(turn, tip, state["run_id"])
 
 
-def mark_merged(state, repo, sha):
+def _reverted_commits(git_dir, bases, out):
+    """Target commits named by reverts in `git log -z --topo-order --format=%H%n%B` that stay undone.
+
+    A rebase rewrites branch commit IDs without rewriting `This reverts commit <old id>` in a
+    later reapply commit, so a target outside `bases` is followed through its own commit message
+    (or matched by `Reapply "..."` subject if the old object is gone) to cancel its revert.
+    """
+    commits = [(oid.strip(), msg) for entry in out.split("\0")
+               if "\n" in entry for oid, _, msg in (entry.partition("\n"),)
+               if _COMMIT_OID.fullmatch(oid.strip())]
+    messages = dict(commits)
+    positions = {oid: i for i, (oid, _) in enumerate(commits)}
+    ancestor_cache, body_cache = {}, {}
+
+    def on_target(oid):
+        if oid not in ancestor_cache:
+            ancestor_cache[oid] = any(
+                gitcall.git_out(git_dir, "merge-base", "--is-ancestor", oid, base,
+                                timeout=10, env=_LOCAL_OBJECT_ENV)[0] == 0
+                for base in bases)
+        return ancestor_cache[oid]
+
+    def commit_msg(oid):
+        if oid in messages:
+            return messages[oid]
+        if oid not in body_cache:
+            rc, text = gitcall.git_out(git_dir, "show", "-s", "--format=%B", f"{oid}^{{commit}}",
+                                       timeout=10, env=_LOCAL_OBJECT_ENV)
+            body_cache[oid] = text if rc == 0 else None
+        return body_cache[oid]
+
+    def reapply_match(msg, after_index):
+        first = msg.splitlines()[0].strip() if msg else ""
+        if first.startswith('Reapply "') and first.endswith('"'):
+            wanted = f'Revert "{first[9:-1]}"'
+        elif first.startswith('Revert "') and first.endswith('"'):
+            wanted = first[8:-1].replace('\\"', '"')
+        else:
+            return None
+        return next(((i, oid) for i, (oid, earlier) in enumerate(commits[after_index + 1:], after_index + 1)
+                     if earlier and earlier.splitlines()[0].strip() == wanted), None)
+
+    net = {}
+
+    def apply(target, sign, seen, src_msg=None, index=-1):
+        if not target.strip("0") or target in seen:
+            return
+        if target not in messages and on_target(target):
+            net[target] = net.get(target, 0) + sign
+            return
+        body = commit_msg(target)
+        if body is None and index >= 0 and (matched := reapply_match(src_msg, index)):
+            apply(matched[1], sign, seen | {target}, messages[matched[1]], matched[0])
+            return
+        nested = REVERT_COMMIT.findall(body) if body else []
+        if nested:
+            for inner in nested:
+                apply(inner, -sign, seen | {target}, body, positions.get(target, -1))
+        elif target not in messages:
+            net[target] = net.get(target, 0) + sign
+
+    for idx, (oid, msg) in enumerate(commits):
+        for target in REVERT_COMMIT.findall(msg):
+            apply(target, -1, {oid}, msg, idx)
+    return [commit for commit, count in net.items() if count < 0]
+
+
+def _mark_reverted(state, repo, sha, target, log=None):
+    """Record who took out any earlier run whose merge commit `sha` reverts; never fails a merge."""
+    if not isinstance(sha, str) or not sha or sha.startswith("-"):
+        return
+    run_id = state.get("run_id")
+    emit = (log if log is not None else
+            gitcall.logger(config.RUNS / run_id) if isinstance(run_id, str) and run_id
+            and (config.RUNS / run_id).is_dir() else gitcall.say)
+    label = run_id or sha[:12]
+
+    def warn(text):
+        try:
+            emit(f"WARN revert notice: {text}")
+        except OSError:
+            pass
+
+    git_dir = repo if repo and Path(repo).is_dir() else state.get("repo")
+    bases = [ref for ref in dict.fromkeys((state.get("base_sha"), state.get("target_sha")))
+             if isinstance(ref, str) and ref and not ref.startswith("-")]
+    if not bases and isinstance(ref := state.get("target") or state.get("base"), str) and ref and not ref.startswith("-"):
+        bases = [ref]
+    if not git_dir or not Path(git_dir).is_dir() or not bases:
+        why = "checkout is unavailable" if not git_dir or not Path(git_dir).is_dir() else "no base commit recorded"
+        return warn(f"cannot read commits for {label}: {why}")
+    try:
+        rc, out = gitcall.git_out(git_dir, "log", "-z", "--topo-order", "--format=%H%n%B",
+                                  sha, "--not", *bases, "--", timeout=10, env=_LOCAL_OBJECT_ENV)
+        if rc != 0:
+            return warn(f"cannot read commits for {label}: {out[-200:]}")
+        reverted = _reverted_commits(git_dir, bases, out)
+    except (config.Error, OSError) as exc:
+        return warn(f"cannot read commits for {label}: {exc}")
+    if not reverted or not isinstance(run_id, str) or not run_id:
+        return
+    by_title = " ".join((state.get("title") or "").split())
+    for commit, undone_id in history.merged_runs(reverted, log=emit):
+        undone_dir = config.RUNS / undone_id
+        if (undone_id == run_id or Path(undone_id).name != undone_id or undone_id in (".", "..")
+                or not (undone_dir / "run.json").is_file()):
+            continue
+        try:
+            with handback.delivery_lock(undone_dir):
+                undone = run_record.read_state(undone_dir)
+                if undone and not undone.get("undone"):
+                    handback.mark_delivery(undone_dir, undone, undone={
+                        "by": run_id, "title": by_title, "commit": commit, "target": target,
+                        "typed": None, "notified": None})
+        except (config.Error, OSError, TypeError, ValueError) as exc:
+            warn(f"cannot mark reverted run {undone_id}: {exc}")
+
+
+def mark_merged(state, repo, sha, log=None):
     """Put on `state`, for the caller to save, that its delivery of `sha` merged, with what proving
     it live stands on; what the merge owes is kept before that, so a crash loses nothing."""
     from . import watch  # here, not at the top: it reaches run
     owe_suite(state, repo)
     state.update(merged=True, **watch.merge_record(repo, sha))
+    _mark_reverted(state, repo, sha, watch.after_merge_target(state), log=log)
 
 
 def merged(lp, url, method, upstream, current=None):
@@ -834,7 +955,7 @@ def merged(lp, url, method, upstream, current=None):
     Without it, this run's own merge call made the merge: GitHub is asked for the PR, and the
     PR told how to revert it.  Every call after the merge is tried `once`: a failure is
     logged, never waited out or retried, as the merge stands whatever they answer."""
-    mark_merged(lp.state, lp.wt, lp.state.get("delivery_sha"))
+    mark_merged(lp.state, lp.wt, lp.state.get("delivery_sha"), log=lp.log)
     lp.write()
     lp.log(f"--- merge: merged {url} with --{method}")
     own, origin, why = current is None, None, ""
@@ -1709,7 +1830,7 @@ def merge_own_pr(lp, url):
         ours = (remote["sha"] in expected
                 and (current.get("base") or {}).get("ref") == upstream.removeprefix("origin/"))
         if current.get("merged") and ours:
-            mark_merged(lp.state, lp.wt, remote["sha"])
+            mark_merged(lp.state, lp.wt, remote["sha"], log=lp.log)
             lp.write()
             return True
         if current.get("state") != "open" or not ours:
