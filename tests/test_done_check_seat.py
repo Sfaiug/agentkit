@@ -200,11 +200,13 @@ class ManualSeat(Seats):
         asks = done_check.asks
         owner = {"owner/1.md": "Email the following:\nBuyer\nEmail the following:\nSeller"}
 
-        def gap(line, what, quote="", path="owner/1.md"):
-            return {"path": path, "line": line, "what": what, "why": "asked for", "evidence": {"quote": quote}}
+        def gap(line, what, quote="", path="owner/1.md", **also):
+            return {"path": path, "line": line, "what": what, "why": "asked for", "evidence": {"quote": quote},
+                    **also}
         # Two gaps on no line get one each, though their quotes share their longest line.
         old, new = {"acme": "abc"}, {"acme": "def"}
-        left = asks.answered(["a", "b", "c"], [(1, "ran it")], [
+        # The gap b goes with was dropped, and of d nothing was said.
+        left = asks.answered(["a", "b", "c", "d"], [(1, "ran it"), (2, "gap at line 1")], [
             gap(3, "no c", path=asks.FILE), gap(2, "no email", "Email the following:\nBuyer"),
             gap(4, "no email", "Email the following:\nSeller")], owner, None, old)
         buyer, seller = [line for line in left["gaps"] if line.startswith("owner/")]
@@ -212,10 +214,10 @@ class ManualSeat(Seats):
         self.assertIn("Seller", seller)
         self.assertEqual(left, {"held": {"a": "ran it"}, "gaps": {
             "b": [], "c": [["no c", "asked for", old]], buyer: [["no email", "asked for", old]],
-            seller: [["no email", "asked for", old]]}})
+            seller: [["no email", "asked for", old]], "d": []}})
         # the turn that had the last three came to nothing: they stay as they were
-        self.assertEqual(asks.answered(["a", "b", "c", buyer, seller], [(2, "gap at line 1")],
-                                       [gap(1, "a broke", path=asks.FILE)], owner, left, new),
+        self.assertEqual(asks.answered(["a", "b", "c", "d", buyer, seller], [(2, "gap at line 1")],
+                                       [gap(1, "a broke", path=asks.FILE, also=[2])], owner, left, new),
                          {"held": {}, "gaps": {**left["gaps"], "a": [["a broke", "asked for", new]],
                                                "b": [["a broke", "asked for", new]]}})
 

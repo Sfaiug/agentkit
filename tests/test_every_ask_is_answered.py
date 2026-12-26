@@ -205,6 +205,30 @@ class EveryAskIsAnswered(unittest.TestCase):
             self.assertEqual(db.execute("SELECT gaps, checker FROM done_checks").fetchall(),
                              [(2, "astra, opus, sol"), (1, "astra, opus, sol"), (0, "astra, opus"), (0, "opus")])
 
+    def test_a_turn_sees_no_others_answers_and_points_to_its_own_gap_alone(self):
+        # outside /tmp, which a turn's box shows empty in any case
+        self.home = Home(outside_tmp=True)
+        self.addCleanup(self.home.close)
+        akconfig.write(self.home, {"opus": "claude", "astra": "codex", "sol": "codex"},
+                       orchestrator="opus", workers=["opus"])
+        self.seat = Seat(self.home, "acme", alive=False, record={"reviewers": ["opus", "astra", "sol"]})
+        opus, self.fake = fakeadapter.install(self.home, claude="pass", codex="pass").values()
+        self.dir = self.fake.dir
+        # astra answers and comes to nothing; then sol, standing in, and opus look for what it wrote
+        look = f"""for _ in $(seq 300); do [ -e {self.dir}/left ] && break; sleep 0.1; done
+            grep -rl 'seen by' .. >> {self.dir}/found; echo looked >> {self.dir}/found"""
+        opus.behave({"sh": f"""{TOLD}{look}; {HAND_IN} finding asks.md:1 'no subject' 'asked for'
+            echo '2 | printed' > "$holds"; {HAND_IN} done"""})
+        done = self.check("Email a receipt. Print it.", [("Email a receipt.", "mail"), ("Print it.", "print")],
+                          f"""mkdir {self.dir}/first && echo '1 | seen by astra' > "$holds" && touch {self.dir}/left && exit
+                          {look}; {HAND_IN} finding asks.md:1 'no total' 'asked for'
+                          echo '2 | gap at line 1' > "$holds"; {HAND_IN} done""")
+        self.assertEqual(done.code, 1, done.out + done.err)
+        self.assertEqual((self.dir / "found").read_text(), "looked\n" * 2)
+        gaps = json.loads((self.home.path / ".agentkit/state/answers-acme.json").read_text())["gaps"]
+        self.assertEqual([sorted(what for what, *_ in rows) for rows in gaps.values()],
+                         [["no subject", "no total"], ["no total"]])
+
     def shared(self, sh, **step):
         """A check of 41 lines, `sh` run by each turn once two are there at the same moment."""
         asks = [(f"Ask {n}.", f"thing {n}") for n in range(1, 42)]

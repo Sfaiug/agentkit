@@ -137,6 +137,10 @@ class DoneCheckMeasurements(unittest.TestCase):
             self.cfg["models"][name] = {"harness": "claude", "provider": "muse", "model": model, "effort": "high"}
         config.update_session("lagoon", reviewers=["mist", "nova"])
         self.assertEqual(done_check.checkers(self.cfg, "lagoon"), [["mist", "nova"]])
+        # marked before models of two labs that its harness runs, it leaves both their look
+        self.cfg["models"]["rune"] = {**self.cfg["models"]["nova"], "model": "gpt-5"}
+        config.update_session("lagoon", reviewers=["mist", "rune", "nova"])
+        self.assertEqual(done_check.checkers(self.cfg, "lagoon"), [["rune", "mist"], ["nova", "mist"]])
 
         self.append(fixture.prompt(20, ASK))
         for first, second in ((config.DEFAULT_MODEL, "acme-5-5"), ("acme-5-5", config.DEFAULT_MODEL),

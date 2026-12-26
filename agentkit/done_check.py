@@ -388,13 +388,14 @@ def checkers(cfg, name):
             team.append(more[0])
         return team
 
-    first = line(marks.get("orchestrator")) or line()
-    if not first:
+    order = [*dict.fromkeys([*line(marks.get("orchestrator")), *line()])]
+    if not order:
         raise config.Error(f"none of {name}'s reviewers can run now")
-    other = line(first[0])
-    teams = [line(other[0], first[:1]), other] if other else [first]
-    # a default model may be of the lab of any other its harness runs: it only stands in
-    rest = [m for m in line() if not any(m in team for team in teams)]
+    # a default model may be of the lab of any other its harness runs: where two others can look, it
+    # only stands in, wherever it is marked
+    first, other = next(((m, far) for m in order if (far := line(m))), (order[0], []))
+    teams = [line(other[0], [first]), other] if other else [order]
+    rest = [m for m in order if not any(m in team for team in teams)]
     return [team + rest for team in teams]
 
 
@@ -606,9 +607,9 @@ def gaps(cfg, name, launch):
             marker = (f"{os.environ.get(worker.RUN_MARKER) or worker.run_marker('worker')}/"
                       f"{Path(tmp).name}")
             pictures_text, outs = "\n".join(shown) or "  none kept", []
-            fresh = map(Path(tmp).joinpath, map("turn-{}".format, itertools.count(1)))
+            names = map("turn-{}".format, itertools.count(1))
 
-            def run_turn(model, out, prompt, asked, places=(), **checks):
+            def run_turn(model, out, prompt, asked, places=(), hidden=(), **checks):
                 """What a turn handed in.  What it was `asked` goes in a file: one variable
                 holds 128 KB, and a log the owner pasted can be longer."""
                 # an existing role: the reviewer's of a workspace, whose hand-in takes findings
@@ -626,7 +627,7 @@ def gaps(cfg, name, launch):
                 try:
                     worker.turn(cfg, model, f"{prompt}\n{shell_foreground_note()}\n", workspace, out,
                                 role="reviewer-scratch", env=env, limit=60 * record.SILENCE_MINUTES,
-                                places=places)
+                                places=places, hidden=hidden)
                 except worker.LoginExpired:     # a login can end once the turn has closed too
                     if not ((review := hand_in.read(out / hand_in.FILE)) and review.done):
                         raise
@@ -635,11 +636,14 @@ def gaps(cfg, name, launch):
                         outs.append((model, out))
                 return hand_in.read(out / hand_in.FILE)
 
-            def check_lines(ask, lines, places, model):
-                """The gaps of a turn that ended in its `done`, and what it says of the lines."""
-                out = next(fresh)
-                asked = {**lines, "holds": str(out / "holds.md")}   # its own: none left there, no peer's seen
-                review = run_turn(model, out, ask(holds=asked["holds"]), asked, places,
+            def check_lines(ask, lines, places, look, model):
+                """The gaps of a turn that ended in its `done`, each with the lines it says go with
+                it, and what it says of the lines."""
+                # hidden: what each other look, and a model this one stands in for, wrote
+                peers = [path for path in (*look.parent.iterdir(), *look.iterdir()) if path != look]
+                out = look / next(names)
+                asked = {**lines, "holds": str(out / "holds.md")}
+                review = run_turn(model, out, ask(holds=asked["holds"]), asked, places, peers,
                                   shared_quote_dir=hand_in.OWNER_DIR)
                 if not review or not review.done:
                     raise config.Error(f"could not check {name}: its turn did not end in "
@@ -649,10 +653,14 @@ def gaps(cfg, name, launch):
                        for row in rows):
                     raise config.Error(f"could not check {name}: each gap must be a "
                                        "finding with an owner quote")
-                return rows, asks.said(asked).items()
+                replies = asks.said(asked)
+                for row in rows:
+                    if row["path"] == asks.FILE:    # settled here, as another turn has gaps on that line too
+                        row["also"] = [n for n, at in asks.goes_with(replies).items() if at == row["line"]]
+                return rows, replies.items()
 
             ask_lines = first_of(itertools.chain(*teams), lambda model: asks.listed(
-                name, launch, owner, workspace, pictures_text, partial(run_turn, model, next(fresh))))
+                name, launch, owner, workspace, pictures_text, partial(run_turn, model, Path(tmp, next(names)))))
             before, ask_lines, left = asks.again(name, ask_lines, said)
             todo = left or list(range(1, len(ask_lines) + 1))
             held = [n for n in range(1, len(ask_lines) + 1) if n not in todo]
@@ -661,8 +669,11 @@ def gaps(cfg, name, launch):
                    **{k: v for k, v in files.items() if k not in list_keys}})
             count, turns = max(1, math.ceil(len(todo) / LINES)), []
             looks = [(team, n) for n in range(count) for team in teams]     # each lab takes every line
+            folders = [Path(tmp, "looks", str(look)) for look in range(len(looks))]
+            for folder in folders:      # all before the first turn, whose box hides only what is there
+                folder.mkdir(parents=True)
             fetched, given = finished_code([runs[run] for run in merged], checkouts, len(looks))
-            for (team, n), (code, trees) in zip(looks, given):
+            for (team, n), look, (code, trees) in zip(looks, folders, given):
                 mine, checked = (numbers[len(numbers) * n // count:len(numbers) * (n + 1) // count]
                                  for numbers in (todo, held))
                 opening, beyond = AGAIN if left else FIRST
@@ -683,7 +694,7 @@ def gaps(cfg, name, launch):
                     partial(ASK.format, name=name, workspace=workspace, code=code, pictures=pictures_text,
                             mine=asks.spans(mine), opening=opening, beyond=beyond,
                             others=OTHERS if count > 1 else ""),
-                    {"lines": quotes, "mine": mine}, trees)))
+                    {"lines": quotes, "mine": mine}, trees, look)))
             ended = at_once(turns, lambda: worker.kill_marked(marker))
             ran = {model: config.model(cfg, model) for model in dict(sorted(outs))}
             models = [config.model_id(entry) for entry in ran.values()]

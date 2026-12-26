@@ -122,6 +122,11 @@ def said(asked):
     return {}
 
 
+def goes_with(replies):
+    """`{N: M}` for each line N that `replies` (`said`) say goes with the gap at line M, 0 for none named."""
+    return {n: int(at[1] or 0) for n, reply in replies.items() if (at := GAP_AT.match(reply))}
+
+
 def spans(numbers):
     """Ascending `numbers` as a turn is told them: `1 to 4, 7, 9 to 41`."""
     rows = []
@@ -139,7 +144,7 @@ def unanswered(asked, records):
     among them: what another turn at work finds or drops changes nothing this one said."""
     found = {row["line"] for row in records if row["kind"] == "finding" and row["path"] == FILE}
     replies = said(asked)
-    at = {n: int(ref[1] or 0) for n, reply in replies.items() if (ref := GAP_AT.match(reply))}
+    at = goes_with(replies)
     left = [f"{FILE}:{n}" for n in sorted({*asked["mine"], *at})
             if at.get(n, n) not in found and (n in at or n not in replies)]
     return (f"no answer for {', '.join(left)}\nLook at each in the finished code, then add "
@@ -176,9 +181,9 @@ def listed(name, launch, owner, workspace, pictures, run_turn):
 
 def answered(lines, replies, found, owner, before, commits):
     """What a check leaves the next of `lines` (`again`): {"held": {line: what was run or seen},
-    "gaps": {line: [[what, why, commits], …]}}, each line in one of them.  A gap outweighs an answer, one
-    that stood on no line gets a line of its own, and a line nobody came to an answer on stays
-    as `before`, the check before, left it."""
+    "gaps": {line: [[what, why, commits], …]}}, each line in one of them.  A gap outweighs an answer, is
+    one on each line its turn said goes with it too (`also`), gets a line of its own where it stood on
+    none, and a line nobody came to an answer on stays as `before`, the check before, left it."""
     lines, on, was = [*lines], {}, before or {"held": {}, "gaps": {}}
     for row in found:
         n = row["line"]
@@ -192,12 +197,12 @@ def answered(lines, replies, found, owner, before, commits):
             if line not in lines:
                 lines.append(line)
             n = lines.index(line) + 1
-        on.setdefault(n, []).append([row["what"], row["why"], commits])
+        for m in dict.fromkeys((n, *row.get("also", ()))):
+            on.setdefault(m, []).append([row["what"], row["why"], commits])
     held, gaps = {}, {}
     for n, line in enumerate(lines, 1):
         own = [reply for m, reply in replies if m == n]
-        at = [int(m[1] or 0) for reply in own if (m := GAP_AT.match(reply))]
-        new = [gap for m in dict.fromkeys((n, *at)) for gap in on.get(m, ())]
+        at, new = any(map(GAP_AT.match, own)), on.get(n)
         if (saw := "\n".join(own) or was["held"].get(line)) and not at and not new:
             held[line] = saw
         else:
