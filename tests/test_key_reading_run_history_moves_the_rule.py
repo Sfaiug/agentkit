@@ -91,7 +91,7 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
     def config(self, home, clock=None):
         env = {"COLORTERM": "truecolor", **OFFLINE}
         if clock is not None:
-            self.at(clock, 1000.0)
+            self.at(clock, 1001.0)
             env["AK_MOTION_CLOCK"] = str(clock)
         term = Terminal(home, size=(100, 30), env=env)
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400", server=SERVER)
