@@ -335,25 +335,26 @@ class OneHighlight(unittest.TestCase):
     def test_a_mark_a_resize_moves_under_the_still_pointer_is_not_what_space_sets(self):
         akconfig.write(self.home, {**MODELS, "echo": {**MODELS["echo"], "label": "Echo Model"}},
                        orchestrator="nova", workers=["bolt"], reviewers=["crux"])
-        self.term = measured_menu(self, self.home, size=(70, 40),
-                                  env={"COLORTERM": "truecolor"}, ready=None)
-        self.rest(lambda shown: any(MAIN_KEYS in plain(line) for line in shown))
+        self.main(COLORTERM="truecolor")
         self.term.keys("c")
-        shown = self.rest(lambda shown: starts(shown, "› Acme Nova"))
-        _, row = self.row(shown, "Echo Model")
-        at = [at for at, char in enumerate(plain(shown[row - 1]), 1) if char in MARKS][2] - 1
-        self.term.type(point(at, row))                  # on Echo's reviewer mark
-        self.calm(lambda shown: at in lit_rows(shown).get(row, []))
-        self.term.resize(110, 40)                       # its builder mark comes under the pointer
-        shown = self.calm(lambda shown: len(plain(shown[1]).rstrip()) == 110)
-        lit = lit_rows(shown)[row]
-        self.assertNotIn(at, lit)
-        self.assertEqual(lit, list(range(lit[0], lit[0] + len(lit))))      # one cell, as it was
+        self.calm(lambda shown: starts(shown, "› Acme Nova"))
+        self.term.keys("Down", "Down", "Down")
+        self.calm(lambda shown: starts(shown, "› Echo Model"))
+        # so narrow that a model's marks stand under each other, in one column whatever its width
+        self.term.resize(30, 24)
+        shown = self.calm(lambda shown: starts(shown, "    reviews"))
+        row = self.row(shown, "› Echo Model")[1] + 2
+        self.assertTrue(starts(shown, "    builds", row))
+        at = next(at for at, char in enumerate(plain(shown[row - 1]), 1) if char in MARKS)
+        self.term.type(point(at, row))                  # on Echo's builder mark
+        lit = lit_rows(self.calm(lambda shown: at in lit_rows(shown).get(row, [])))[row]
+        self.term.resize(30, 23)                        # its reviewer mark comes under the pointer
+        shown = self.calm(lambda shown: starts(shown, "    reviews", row))
+        self.assertIn(plain(shown[row - 1])[at - 1], MARKS)
+        self.assertEqual(lit_rows(shown), {row - 1: lit})                  # one cell, as it was
         self.term.keys("Space")
-        self.rest(lambda shown: "echo" in akconfig.read(self.home)["defaults"]["reviewers"])
-        self.assertEqual(akconfig.read(self.home)["defaults"]["workers"], ["bolt"])
-        self.term.type(click(at, row))                  # that was its builder mark: a click sets it
         self.rest(lambda shown: "echo" in akconfig.read(self.home)["defaults"]["workers"])
+        self.assertEqual(akconfig.read(self.home)["defaults"]["reviewers"], ["crux"])
 
     def test_a_meter_a_resize_moves_under_the_still_pointer_leaves_the_act_lit(self):
         self.chatgpt()
