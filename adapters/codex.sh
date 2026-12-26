@@ -310,6 +310,11 @@ run)
         || printf '\n' >>"$out/stderr.log"
       printf '%s\n' "$failed" >>"$out/stderr.log"
     fi
+    # Neither names the error's kind: the conversation's record does, in the home this turn ran on.
+    tail -q -n 20 "$LOGIN"/sessions/*/*/*/rollout-*-"$sid".jsonl 2>/dev/null | jq -nrR '
+        last(inputs | fromjson? | objects | .payload | objects
+             | select(.type == "task_started" or .type == "task_complete"))
+        | .error | objects | .codex_error_info | strings' >"$out/error_kind" 2>/dev/null
   fi
   exit $rc ;;
 interactive)
