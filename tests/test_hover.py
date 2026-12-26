@@ -261,6 +261,8 @@ class Screens(Sandbox):
     def test_the_highlighted_model_opens_no_line_and_nothing_moves(self):
         self.stack.enter_context(patch.object(terminal, "height", return_value=40))  # one page
         self.seat = None
+        # git's answer waited for, so each opening draws the same page
+        self.stack.enter_context(patch.object(menu.Fetch, "is_alive", return_value=False))
         first = self.matrix()[0]
         # each model by its full name (config.model_name)
         names = [config.model_name(self.cfg, name) for name in menu.config_models(self.cfg)]
