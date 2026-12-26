@@ -51,7 +51,7 @@ class RecordStamp(Sandbox):
         stat = initial or self.path.stat()
         with patch.object(os, "stat", side_effect=[stat, OSError()]) as lookup, parses() as names:
             state = record.read_state(self.directory, shared=True)
-        lookup.assert_called_once_with(self.path)
+        lookup.assert_called_once_with(os.fspath(self.path))
         self.assertEqual(names, [self.directory.name] * opens)
         return state
 
