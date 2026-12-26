@@ -89,7 +89,9 @@ class OwnerWordsForgotten(unittest.TestCase):
 
         directory = config.RUNS / "20261018-fix-api"
         directory.mkdir(parents=True)
-        with patch.object(fcntl, "flock", no_wait), \
+        # room on the disk: the words go at every start, not only where a collection is due
+        with patch.object(gc, "disk_pressure", return_value=None), \
+                patch.object(fcntl, "flock", no_wait), \
                 patch.object(run, "history_start"), \
                 patch.object(run, "task_repo", side_effect=StopIteration("work starts")):
             with self.assertRaisesRegex(StopIteration, "work starts"):
