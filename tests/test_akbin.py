@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -68,6 +69,13 @@ class Runner(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "still running after 1 s"):
             self.home.run("sh", "-c", "setsid sleep 60 & sleep 60", timeout=1)
         self.assertTrue(_strays(self.home.root, self.home.tmux_dir))
+
+    def test_a_home_put_in_a_folder_leaves_what_else_is_there(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kept = Path(tmp, "notes.md")
+            kept.write_text("mine")
+            Home(at=tmp).close()
+            self.assertEqual([*Path(tmp).iterdir()], [kept])
 
     @unittest.skipUnless(Path("/proc/self/environ").exists(), "no /proc to find strays in")
     def test_a_process_the_program_detached_ends_with_the_home(self):

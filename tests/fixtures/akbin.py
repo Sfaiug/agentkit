@@ -448,7 +448,7 @@ STUCK = 30
 
 def _clear(root, tmux_dir, at):
     """End the tmux servers the Home at `root` started, and its strays, and remove it, and `at`,
-    the folder its commands found it at, once that holds no other Home's root."""
+    the folder of a fixture its commands found it at, once that holds no other Home's root."""
     servers = Path(tmux_dir, f"tmux-{os.getuid()}")
     for socket in servers.iterdir() if servers.is_dir() else ():
         ask = [REAL_TMUX, "-S", str(socket)]
@@ -469,7 +469,9 @@ def _clear(root, tmux_dir, at):
         _wait_gone(pid)
     shutil.rmtree(root, ignore_errors=True)
     shutil.rmtree(tmux_dir, ignore_errors=True)
-    if not any(Path(at).glob("akbin-*")):     # the machines' origin with the last of them
+    # the machines' origin with the last of them, but never a folder no fixture made: a model's
+    # Home at its own turn's folder took that along, and its hand-in with it
+    if Path(at).name.startswith("akbin-") and not any(Path(at).glob("akbin-*")):
         shutil.rmtree(at, ignore_errors=True)
 
 
