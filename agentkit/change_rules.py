@@ -63,8 +63,7 @@ def files_scope(wt, base_sha, specs=(), scratch=False, *, head="HEAD"):
 
 
 def rules_check(wt, base_sha, scratch=False, *, head="HEAD", env=None, at_ceiling=False):
-    """Refuse a branch that grows prose (`prose_grown`), or a suite the caller found `at_ceiling`
-    (`tests_grown`), or changes
+    """Refuse a branch that grows prose (`prose_grown`) or, `at_ceiling`, its suite (`tests_grown`), or changes
     AGENTS.md so workers would not get it as written: a link, a Git filter, more than a harness
     reads of it, or a front matter line ak does not read; or grows its body past `BODY_WORDS` and
     past what the base holds.  A branch
@@ -142,13 +141,13 @@ def tests_grown(wt, base_sha, head="HEAD"):
     """A case sharing a file's setup costs 3% to 15% of a file of its own (5,500 files,
     Dec 2026). A move counts once each way. A new suffix has nowhere to put its cases."""
     from . import prompts
-    fields = gitcall.git_bytes(wt, "diff", "--name-status", "--no-renames", "--diff-filter=AD",
-                               "-z", *_diff_refs(wt, base_sha, head)).split("\0")
-    changes = {"A": set(), "D": set()}
-    for kind, path in zip(fields[::2], fields[1::2]):
-        if prompts.test_named(path):
-            changes[kind].add(path)
-    added, removed = changes["A"], changes["D"]
+
+    def changed(kind):
+        paths = gitcall.git_bytes(wt, "diff", "--name-only", "--no-renames", f"--diff-filter={kind}",
+                                  "-z", *_diff_refs(wt, base_sha, head)).split("\0")
+        return {path for path in paths if prompts.test_named(path)}
+
+    added, removed = changed("A"), changed("D")
     if len(added) <= len(removed):
         return ""
     new, existing = {}, {}

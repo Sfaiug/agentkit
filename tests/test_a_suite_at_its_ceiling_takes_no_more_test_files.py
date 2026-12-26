@@ -15,7 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_lander as lander
 import test_prose_only_shrinks as fixture
-from agentkit import config, hand_in, host, land, prompts, roundloop, run, suite_times, transitions, turns
+from agentkit import config, hand_in, host, land, prompts, record, roundloop, run, suite_times, transitions, turns
 
 CART = "tests/test_cart.py"
 LOGIN = "tests/test_login.py"
@@ -151,6 +151,18 @@ class ASuiteAtItsCeiling(unittest.TestCase):
                       {"review_pr": "acme/1", "own_pr": True, "landing_fix": True}):
             self.assertEqual(self.rules(**state), "", state)
         self.assertNotEqual(self.rules(round_summaries=[{**passed, "verdict": "FAIL"}]), "")
+
+    def test_a_review_that_passed_on_any_run_of_the_change_counts(self):
+        self.check(self.base, {NEW: CASES})
+        url = "https://github.com/acme/widget/pull/1"
+        first = config.RUNS / "first"
+        first.mkdir(parents=True)
+        # a pull request's review runs no check first
+        record.save_state(first, {"run_id": "first", "review_pr": url,
+                                  "round_summaries": [{"round": 1, "verdict": "PASS", "done_when": None}]})
+        for state, refused in (({"review_pr": url, "own_pr": True}, False), ({"change": "first"}, False),
+                               ({"review_pr": url[:-1] + "2", "own_pr": True}, True)):
+            self.assertEqual(bool(self.rules(**state)), refused, state)
 
 
 class AStackAtItsCeiling(lander.LanderFixture, unittest.TestCase):
