@@ -2,8 +2,8 @@
 
 Runs `tests/probe_seat.py` in an answer-key Home against fake seats, covering the happy path with
 a second line typed on the working screen, broken composers (steps 2 and 4, no Enter), never
-working (step 3), step 1/5 timeouts, a line put off at first, setup/adapter/send errors, and
-shorter adapter cutoffs.
+working (step 3), step 1/5 timeouts, a line put off at first or in a turn, setup/adapter/send
+errors, and shorter adapter cutoffs.
 """
 
 import json
@@ -19,6 +19,7 @@ REPO, PROBE = TESTS.parent, TESTS / "probe_seat.py"
 PROMPT, WORKING = "claude-prompt-pane.txt", "claude-working-pane.txt"
 
 sys.path.insert(0, str(TESTS))
+from fixtures import fakeadapter  # noqa: E402
 from fixtures.akbin import REAL_TMUX, Home  # noqa: E402
 from fixtures.akseat import Seat  # noqa: E402
 
@@ -95,14 +96,34 @@ class ASeatProvesItTakesAksLine(unittest.TestCase):
             self.assertProbeLine(lines[0], longest())
             self.assertSecondLine(seat.typed().removeprefix(lines[0] + "\r"), longest())
 
-        with self.subTest("no composer to read while working"), Home() as home:
-            seat = Seat(home, "acme", screen=PROMPT)
-            bare = (TESTS / "fixtures" / WORKING).read_text(encoding="utf-8").replace("❯", " ")
-            # Retrying for --wait would outlast drive_probe's own bound.
-            done, _ = self.drive_probe(home, "acme", 120,
-                                       lambda _t: (seat.wait_lines(1), seat.show(bare)))
-            self.assertEqual((done.code, len(seat.lines())), (1, 1), done.out + done.err)
-            self.assertIn("step 4: type_checked returned None", done.err)
+    def test_a_line_put_off_in_a_turn_is_tried_again_only_while_the_turn_runs(self):
+        def frame(kind):      # room above for the probe's longest line, wrapped
+            return "\n" * 20 + (TESTS / f"fixtures/muse-{kind}-pane.txt").read_text("utf-8")
+
+        prompt, working = frame("prompt"), frame("working")
+        bare = "".join(working.rsplit("❯", 1))      # a frame read before its composer is drawn
+        for case, then, taken in (("its composer is drawn", working, 2), ("it ends", prompt, 1)):
+            with self.subTest(case), Home() as home:
+                fakeadapter.install(home, muse="pass")
+                seat = Seat(home, "acme", model="spark", screen=prompt)
+
+                def drive(thread):
+                    seat.wait_lines(1, bound=30)
+                    seat.show(bare)
+                    home.tmux("set-hook", "-g", "after-capture-pane", "set-option -ga @reads .")
+                    # Read by step 3, by step 4 and by its later tries, or by a probe that ended.
+                    while thread.is_alive() and len(
+                            home.tmux("show-options", "-gqv", "@reads").out) < 8:
+                        time.sleep(0.05)
+                    seat.show(then)
+                    if taken == 2:
+                        seat.wait_lines(2, bound=30)
+                        seat.show(prompt)
+
+                done, _ = self.drive_probe(home, "acme", 60, drive)
+                self.assertEqual((done.code, len(seat.lines())), (2 - taken, taken),
+                                 done.out + done.err)
+                self.assertEqual("step 4: type_checked returned None" in done.err, taken == 1)
 
     def test_composer_never_reads_as_line_fails_step_2_without_enter(self):
         with Home() as home:

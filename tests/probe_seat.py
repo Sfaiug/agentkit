@@ -140,22 +140,33 @@ def probe(name, wait):
         shown = draft[:60] + "..." if isinstance(draft, str) and len(draft) > 60 else draft
         return fail(step, f"did not read {label} (state={state!r}, rule={rule!r}, draft={shown!r})", pane)
 
-    def send_step(step, heads=None, *, line=None, patience=0):
+    def send_step(step, heads=None, *, line=None, patience=0, turn=False):
         logs = []
         try:
             if heads:
                 line = probe_line(watch.longest(), heads)
             deadline = time.monotonic() + patience
-            # None is a line put off before any of it went in, so it is safe to try again.
+            # None is a line put off before any of it went in, so it is safe to try again: in a
+            # `turn`, only once a read shows it still running, as a try landing after it would
+            # hide that a working seat takes none.
             while ((sent := watch.type_checked(session, line, logs.append, harness=harness)) is None
                    and time.monotonic() < deadline):
                 time.sleep(POLL)
+                if turn and not takes_in_turn(deadline - time.monotonic()):
+                    break
         except ERRORS as exc:
             return fail(step, str(exc), fresh_pane(), logs)
         return None if sent is True else fail(step, f"type_checked returned {sent!r}", fresh_pane(), logs)
 
     def working(pane):
         return watch.screen_state(harness, pane)[0] == "working"
+
+    def takes_in_turn(seconds):
+        """Whether one read shows the turn running over an empty composer before it ends."""
+        ok, pane = wait_for(seconds, lambda pane: watch.composer_draft(harness, pane) == ""
+                            and watch.screen_state(harness, pane)[0] in ("working", "at_prompt"),
+                            read_pane)
+        return ok and working(pane)
 
     def asking(pane, found):
         # A hook can precede the card, and a permission dialog also reads asking.
@@ -175,8 +186,7 @@ def probe(name, wait):
              # Unjudged whether the turn still runs as this goes in: the first line's `sleep 20`
              # keeps a real seat's running, while a composer holding text hides Claude's working
              # hint and a turn may end between the text and its Enter, which fails nothing.
-             # Tried once: a later try could land after the turn and hide that a working seat takes none.
-             lambda: send_step(4, WORD),
+             lambda: send_step(4, WORD, patience=wait, turn=True),
              lambda: wait_step(5, at_empty, "at_prompt with an empty composer again", live=claude))
     if claude:
         steps += (lambda: send_step(6, line=QUESTION),
