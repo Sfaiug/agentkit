@@ -41,17 +41,6 @@ def check(name, action, *, run_id=None, cancel=None):
             worker.kill_marked(marker)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        def stop():
-            if result is None or result.done():
-                return
-            if cancel:
-                cancel()
-            result.cancel()
-            # A command may be starting as its predecessor dies.
-            while not result.done():
-                worker.kill_marked(marker)
-                wait((result,), timeout=0.1)
-
         def start():
             nonlocal result
             result = pool.submit(run)
@@ -65,12 +54,20 @@ def check(name, action, *, run_id=None, cancel=None):
 
             return joined
 
+        def stop():
+            if result is not None and not result.done():
+                if cancel:
+                    cancel()
+                result.cancel()
+                # A command may be starting as its predecessor dies.
+                while not result.done():
+                    worker.kill_marked(marker)
+                    wait((result,), timeout=0.1)
+
         other = _CHECK.get()
         token = _CHECK.set(lambda: result is None or not result.done() or (other is not None and other()))
         try:
             yield start
-        except BaseException:
-            stop()
-            raise
         finally:
             _CHECK.reset(token)
+            stop()

@@ -667,9 +667,10 @@ class _QuickTests:
         self.lp, self.named, self.head = copy.copy(lp), named, head
         self.lp.quick, self.lp.artifacts = self, None
         self.cancelled, self.reds = False, {}
-        self.group = None
+        self.group, self.ready = None, threading.Event()
 
     def run(self):
+        self.ready.wait()
         lp = self.lp
         with run_record.scratch(lp.run_dir) as tmp:
             checkout = Path(tmp) / "checkout"
@@ -683,6 +684,7 @@ class _QuickTests:
 
     def cancel(self):
         self.cancelled = True
+        self.ready.set()
 
     def yield_cpu(self):
         # Runs themselves are idle against landing. Yield to their entire slice, otherwise
@@ -690,6 +692,7 @@ class _QuickTests:
         from . import host, orch
         self.home = host.cgroup_path(host.process_cgroup() or "")
         if self.home.parent != orch.run_slice_cgroup():
+            self.ready.set()
             return
         group = self.home.parent.parent / f"chosen-{secrets.token_hex(12)}"
         try:
@@ -699,7 +702,9 @@ class _QuickTests:
             for name in ("memory.max", "memory.swap.max"):
                 (group / name).write_text((self.home / name).read_text())
         except OSError:
-            self.promote()
+            if self.lp.state.get("scope"):
+                return    # cannot yield on this run's host: wait for approval
+        self.ready.set()
 
     def launch(self, argv):
         if self.cancelled:
@@ -714,6 +719,7 @@ class _QuickTests:
         # Put running tests back with the run's ordinary checks. A fork or launch racing
         # the move keeps rmdir busy until its child too has moved.
         group, self.group = self.group, None
+        self.ready.set()
         while group:
             for pid in (group / "cgroup.procs").read_text().split():
                 try:
@@ -2058,7 +2064,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         overridden = "; ".join(["the reviewer said PASS while done-when is failing", *checks])
         lp.log(f"WARN {overridden}; overriding to FAIL")
     checkout_changed = checkout_changed or moved()
-    # ak stands behind the PASS here, before any test it runs behind one may still turn it: the
+    # ak stands behind the PASS here, before joining tests that may still turn it: the
     # moment kept with the review, of a reviewer that exited 0 on checks that did not fail, on
     # the commit it was given, verified and still in the checkout, clean even where a PR's
     # verdict lets tracked edits by (`restore_review_checkout` puts them back).  The files and
@@ -2075,24 +2081,8 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     # and with the run at once: those tests may run long, and a run stopped meanwhile writes no review
     if approved_at is not None:
         history.approved(lp.state.get("run_id"), approved_at, at, log=lp.log)
-    failed_log = None
-    if quick:
-        if verdict == "PASS" and not checkout_changed:
-            quick.promote()
-            passed, more = join()
-            dw_log = f"{dw_log}\n\n{more}"
-            (lp.round_dir / "donewhen.log").write_text(dw_log)
-            if lp.state.get("review_pr"):
-                restore_review_checkout(lp, "tests")
-            if passed is False:
-                failed_log = more
-        else:
-            join(discard=True)
-            if quick.reds and not checkout_changed:
-                path = lp.round_dir / "chosen.log"
-                path.write_text("\n\n".join(quick.reds[i] for i in sorted(quick.reds)))
-                overridden_log = str(path)
     if verdict == "PASS" and not checkout_changed:
+        failed_log = None
         if lp.state.get("review_pr") and not lp.state.get("own_pr") and getattr(lp, "cmds", None):
             # Another author's PR has no landing line; its whole suite runs only behind a PASS.
             # The owner kept it so, 26 Nov 2026, asked whether it should be the chosen tests and
@@ -2103,6 +2093,15 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
             restore_review_checkout(lp, "tests")
             if not ok:
                 failed_log = dw_log
+        elif quick:
+            quick.promote()
+            passed, more = join()
+            dw_log = f"{dw_log}\n\n{more}"
+            (lp.round_dir / "donewhen.log").write_text(dw_log)
+            if lp.state.get("review_pr"):
+                restore_review_checkout(lp, "tests")
+            if passed is False:
+                failed_log = more
         if failed_log is not None:
             verdict = "FAIL"
             overridden = ("the reviewer said PASS but the project's tests failed: "
@@ -2110,6 +2109,12 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
             overridden_log = str(lp.round_dir / "donewhen.log")
             lp.log(f"WARN {overridden}; overriding to FAIL")
         checkout_changed = moved()      # weighed again once they are chosen, and once they end
+    elif quick:
+        join(discard=True)
+        if quick.reds and not checkout_changed:
+            path = lp.round_dir / "chosen.log"
+            path.write_text("\n\n".join(quick.reds[i] for i in sorted(quick.reds)))
+            overridden_log = str(path)
     if checkout_changed:
         verdict = "FAIL"
         overridden = "the checkout changed after verification"
