@@ -9,6 +9,8 @@ import test_seat_error_record as seats
 from agentkit import config, harness, orch, watch
 from agentkit.harness import codex
 
+SHAPED = watch.notify.shaped
+
 
 def load_tests(loader, tests, pattern):
     return unittest.TestSuite(Health(n) for n in vars(Health) if n.startswith("test_"))
@@ -114,23 +116,76 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual([self.look(), self.look(watch.STALL_WAIT)], [0, 0])
         self.assertEqual(self.typed, [watch.SAFETY_LINE])
 
-    def test_an_older_launch_is_typed_into_all_night_too(self):
+    def older(self, pane="■ Declined.\n› "):
         self.seat_refused()
         config.update_session(self.name, codex_queues=None)     # an older launch
-        minutes, asked = [], watch.notify.shaped
-        for minute in range(0, 8 * 60, 3):
+        self.enterContext(patch.object(watch, "sync_title"))
+        self.pane = pane
+
+    def tries_at(self, minutes, redraws=False):
+        """The minutes, from now, at which a look types; each try is refused at once."""
+        start, tried = self.now, []
+        for minute in minutes:
             self.typed.clear()
-            self.look(180 if minute else 0)
+            self.look(start + minute * 60 - self.now)
             watch.save_state(self.state)        # each look starts from what the last one left
             self.state = watch.load_state()
             if self.typed:
-                minutes.append(minute)
+                tried.append(minute)
                 self.refuse_again()
-                self.pane = "Declined.\n" * asked.call_count * len(minutes) + self.pane
-        # Every three minutes until its owner is asked, then an hour after the last one, once the
-        # screen that one changed has stood.
-        self.assertEqual(minutes, [*range(3, 60, 3), *range(117, 8 * 60, 63)])
-        self.assertEqual(asked.call_count, 1)
+                self.pane = "■ Declined.\n" * redraws + self.pane
+        return tried
+
+    def test_an_older_launch_is_typed_into_all_night_too(self):
+        self.older()
+        # Every three minutes in the first hour, then an hour after the last one.
+        self.assertEqual(self.tries_at(range(0, 8 * 60, 3)),
+                         [*range(3, 60, 3), *range(117, 8 * 60, 60)])
+        self.assertEqual(watch.notify.shaped.call_count, 1)
+
+    def test_a_screen_showing_each_try_restarts_no_first_hour(self):
+        self.older()
+        self.assertEqual(self.tries_at(range(0, 4 * 60, 3), redraws=True),
+                         [*range(3, 60, 6), 117, 177, 237])
+
+    def test_an_untold_owner_holds_back_no_hourly_try(self):
+        self.older()
+        watch.notify.shaped.return_value = 1
+        self.assertEqual(self.tries_at(range(0, 180, 3)), [*range(3, 60, 3), 117, 177])
+
+    def test_a_rename_keeps_the_hour(self):
+        self.older()
+        self.tries_at((*range(0, 117, 3),))
+        self.look(180)      # typed at minute 117, and renamed before the tick saves
+        self.refuse_again()
+        self.name = self.seat["name"] = orch.rename(self.name, "api-v2")
+        watch.save_state(self.state)
+        self.state = watch.load_state()
+        self.assertEqual(self.tries_at((1, 57, 60)), [60])
+
+    def test_a_refusal_waits_three_minutes_on_a_screen_the_last_one_left_too(self):
+        self.older("■ Declined.\nGoal stalled\n› ")
+        self.tries_at(range(0, 117, 3))
+        self.now += 119     # its goal went on by itself, and was refused a second ago
+        self.refuse_again()
+        self.assertEqual(self.tries_at((1 / 60, 2, 3 + 1 / 60)), [3 + 1 / 60])
+
+    def test_a_turn_that_went_through_ends_the_pause_and_its_alert(self):
+        self.enterContext(patch.object(watch.notify, "shaped", SHAPED))
+        self.older()
+        self.tries_at(range(0, 120, 3))
+        word = lambda: watch.session_state(self.name, stalls=self.state["stalls"])["word"]
+        self.assertEqual(word(), "needs you")
+        with self.rollout.open("a") as out:
+            out.writelines(json.dumps({**entry, "timestamp": self.refused()[0]["timestamp"]}) + "\n"
+                           for entry in seats.answered("codex", "Finished."))
+        self.pane = "• Finished.\n› "
+        self.look(180)
+        self.assertNotEqual(word(), "needs you")
+        self.now += 2 * watch.GIVE_UP
+        self.refuse_again()
+        self.pane = "• Finished.\n■ Declined.\n› "
+        self.assertEqual(self.tries_at((0, 3, 6, 9)), [3, 6, 9])
 
     def test_an_open_question_holds_back_no_try_and_is_not_answered(self, type_into=watch.type_into):
         typing = lambda _seat, text, *_a, veto, **_kw: not (veto(self.name) or self.typed.append(text))
@@ -144,7 +199,7 @@ class Health(seats.SeatErrorRecord):
             watch.notify.record(self.name, "needs", "Which port?")
             self.assertEqual((self.look(watch.STALL_WAIT), self.tries[1:]), (tries, self.tries[:1]))
             config.update_session(self.name, codex_queues=None)     # an older launch
-            self.assertEqual((self.look(), self.typed), (0, typed))
+            self.assertEqual((self.look(watch.STALL_WAIT), self.typed), (0, typed))
             self.assertEqual(watch.notify.last(self.name)["text"], "Which port?")
             self.tries.clear()
 
