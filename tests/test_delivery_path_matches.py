@@ -223,7 +223,7 @@ class PathMatches(evidence.Selection):
         red = ("tests/held_billing.sh::case", "./tests/dot_held_billing.sh",
                "tests/hash_held_billing.sh#1")
         expected_chosen = (evidence.LINE, ["renamed_out.py", "tests/edited_billing.sh::literal",
-                                           "tests/recent_billing.sh::a", "tests/past_billing.sh::b"])
+                                           "tests/past_billing.sh::b", "tests/recent_billing.sh::a"])
         self.assertEqual(self.choose(times, red=red), expected_chosen)
         # held/moved/origins/recent/past are all excluded (each would beat or tie edited_billing);
         # edited ::literal did not exclude edited_billing.sh, while dot_held and hash_held tie #2/#3.

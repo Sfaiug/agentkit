@@ -58,7 +58,7 @@ class RenamedTestFileInQuickSet(unittest.TestCase):
         tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="ak-renamed-"))
         wt, base = _repo(tmp, {
             "tests/test_old.py": BODY,
-            "tests/test_other.py": "def test_x():\n    pass\n",
+            "tests/test_other.py": "unrelated\n",
         })
         _git(wt, "mv", "tests/test_old.py", "tests/test_new.py")
         if edit:

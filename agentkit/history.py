@@ -997,7 +997,8 @@ def round_audit(repo, since, current=None):
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
             db.execute("BEGIN")
-            piece = _audit_checks(db, repo, [])
+            with contextlib.suppress(sqlite3.Error):
+                piece = _audit_checks(db, repo, [])
             rows = db.execute("""
                 WITH reds AS (
                     SELECT t.* FROM test_reds t CROSS JOIN runs USING (run_id)

@@ -20,7 +20,9 @@ class LearnedTests(Selection):
 
         chosen("other.py")
         self.landed("edit", "limit.py", at=BEFORE)
-        self.landed("old", "part.py::a", "untimed", "another")
+        # Only three of four checks naming five tests count: (3/5)/2 trails other.py's 1/3.
+        for i in range(4):
+            self.landed(f"old-{i}", "part.py::a", "a", "b", "c", "d")
         history.start_run("early", repo=self.repo, task_files='["api.py"]')
         history.test_reds(("early", 1, "chosen", "tree"), {"suite": ["linked.py"]}, ["limit.py"])
         chosen("linked.py", "other.py", "part.py")
