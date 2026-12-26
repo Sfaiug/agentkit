@@ -82,24 +82,26 @@ class Terminal:
         self._ask("send-keys", "-t", self.pane, "-l", text)
 
     def open(self, page):
-        """Open `page` from the main screen by its row on `c`: down as many rows as a terminal with room
-        for every row whole shows it below the lit one, then Enter.  By the wheel, whose notches
-        ak takes in one draw, where a long list takes seconds to draw for each ↓."""
-        def downs(screen):
-            """How many rows below: to the last of its name, as a model, above, may have it too."""
-            _, *lit = re.split(r"^[›>]", screen, maxsplit=1, flags=re.M)
-            names = re.findall(r"^ {1,2}(\S.*?)(?:  |$)", *lit, re.M) if lit else []
-            named = [at for at, name in enumerate(names) if name == page]
-            return named[-1] if "esc back" in screen and named else None
+        """Open `page` from the main screen by its row on `c`: pointed at until it is the lit one,
+        on a terminal with room for every row, then Enter, which leaves no pointer on the page."""
+        def lit(screen):
+            """The last row of its name, as a model, above the pages, may have it too."""
+            rows = [(at, row) for at, row in enumerate(screen.splitlines(), 1)
+                    if row[2:].split("  ")[0] == page]
+            if "esc back" not in screen or not rows:
+                return False
+            at, row = rows[-1]
+            if row[0] == " ":
+                self.type(f"\033[<35;4;{at}M")
+            return row[0] != " "
 
         self.wait("esc leave")
         width, height = map(int, self._ask("display-message", "-p", "-t", self.pane,
                                            "#{pane_width} #{pane_height}").split())
         self.resize(200, 1000)
         self.keys("c")
-        down = downs(self.wait(lambda screen: downs(screen) is not None))
+        self.wait(lit)
         self.resize(width, height)
-        self.type("\033[<65;1;1M" * down)
         self.keys("Enter")
 
     def press(self, seat, option):
