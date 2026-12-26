@@ -17,11 +17,12 @@ with a fresh virtualenv, runs its install and migrate commands, switches the `cu
 runs its restart command, then its health command until that passes within its time. A
 failure before the switch changes nothing live, and the next tick tries again. A failure
 after it switches the link back, runs the live release's restart and health again, and
-remembers the commit as failed: it waits for a newer one. Either way the tick exits 1, two
-minutes later, so that no look builds and alerts more often, and the timer's OnFailure= alert
-fires. A restore that fails, or a tick cut off mid-release, is
-finished by the next tick, and every tick first prunes old release directories. Main must
-keep containing the live release: a rewritten one is refused until someone releases by hand.
+remembers the commit as failed: it waits for a newer one. Any failed tick exits 1, which
+fires the service's OnFailure= alert, and two minutes late, so that no look builds and alerts
+more often; only one whose restore failed exits at once. A restore that fails, or a tick cut
+off mid-release, is finished by the next tick, and every tick first prunes old release
+directories. Main must keep containing the live release: a rewritten one is refused until
+someone releases by hand.
 
 The kit holds no privileges and installs nothing outside ROOT: the project's units point at
 ROOT/current and its own installer puts them in place; its restart command may use a sudo
@@ -72,8 +73,8 @@ class Failed(Exception):
     """A tick that must end red, with the line that says why."""
 
 
-class Restored(Failed):
-    """The live release is back, though its attempt could not be closed."""
+class Unrestored(Failed):
+    """The live release could not be put back: the next tick must not wait to try again."""
 
 
 def say(line):
@@ -265,20 +266,16 @@ def finish_attempt(root, failure):
     if not restoring and os.readlink(root / "current") != f"releases/{sha}":
         (root / "attempt").unlink()     # the next tick tries it again
         raise Failed(f"{sha[:12]} not released, nothing live changed: {failure}")
-    write(root / "attempt", f"{sha} {previous} restoring\n")
     try:
+        write(root / "attempt", f"{sha} {previous} restoring\n")
         switch(root, previous)
         start(root, previous)
     except Exception as exc:  # noqa: BLE001 - the next tick tries again
-        raise Failed(f"{sha[:12]} failed ({failure}); restoring {previous[:12]} failed too, "
-                     f"the next tick tries again: {why(exc)}") from exc
-    back = f"{sha[:12]} failed and {previous[:12]} is back live: {failure}"
-    try:
-        git(root / "repo", "update-ref", FAILED + sha, sha)
-        (root / "attempt").unlink()
-    except Exception as exc:  # noqa: BLE001 - the next tick tries again
-        raise Restored(f"{back}; recording that failed: {why(exc)}") from exc
-    raise Failed(back)
+        raise Unrestored(f"{sha[:12]} failed ({failure}); restoring {previous[:12]} failed "
+                         f"too, the next tick tries again: {why(exc)}") from exc
+    git(root / "repo", "update-ref", FAILED + sha, sha)
+    (root / "attempt").unlink()
+    raise Failed(f"{sha[:12]} failed and {previous[:12]} is back live: {failure}")
 
 
 def prune(root):
@@ -353,8 +350,8 @@ def main(argv):
             return adopt(root) if len(argv) == 3 else tick(root)
     except Exception as exc:  # noqa: BLE001 - a full disk pauses as a red build does
         say(why(exc))
-        put_back = isinstance(exc, Restored) or not (root / "attempt").exists()
-        if len(argv) == 2 and put_back:     # the lock is free by now: an --adopt never waits
+        # The lock is free by now, so an --adopt never waits for this pause.
+        if len(argv) == 2 and not isinstance(exc, Unrestored):
             time.sleep(RED_PAUSE_SECONDS)
         return 1
 
