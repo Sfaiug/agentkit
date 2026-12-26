@@ -3512,15 +3512,6 @@ def fault(prov):
     return ("? " + reason).strip() if prov.get("error") else ""
 
 
-def note_room(note):
-    """The cells to keep for `note`, any text: its own, and one more for each character terminals
-    may draw wider or narrower than `terminal.cells` counts, as a symbol new to Unicode, an
-    invisible one or a byte read with surrogateescape.  So a line holding one neither runs over
-    its end nor is taken to reach it, which would leave its tail uncleared (terminal.cleared)."""
-    return terminal.cells(note) + sum(
-        not c.isascii() and unicodedata.category(c) not in ("Lu", "Ll", "Po") for c in note)
-
-
 def fitting(notes, room):
     """Which of these notes fit in `room` cells, drawn in the order the row reads them.
 
@@ -3533,7 +3524,7 @@ def fitting(notes, room):
     """
     kept, used = set(), 0
     for index in sorted(range(len(notes)), key=lambda i: notes[i][0]):
-        needs = note_room(notes[index][1]) + (3 if kept else 0)
+        needs = terminal.cells(notes[index][1]) + (3 if kept else 0)
         if used + needs <= room:
             kept.add(index)
             used += needs
@@ -3913,8 +3904,8 @@ def usage_lines(cfg, width, lit=None, rows=None, ending=None, columns=None, cell
 def login_notes(rows, now=None):
     """Of each of `rows`' (`usage_rows`') login, in one read of the logins, so all three are
     always one login's: when it ends while that is within logins.WARN_WITHIN or past, `ends Mon
-    26 Oct 04:47 (in 2 days)` (logins.ending), its meter amber meanwhile, else None; its email on
-    one line, None where what is kept is no text or only spaces; and its plan (usage.plan_on)."""
+    26 Oct 04:47 (in 2 days)` (logins.ending), its meter amber meanwhile, else None; its email as
+    kept, None where that is no text, only spaces or not one line; and its plan (usage.plan_on)."""
     now = time.time() if now is None else now
     found = logins.read()
     notes = []
@@ -3924,7 +3915,8 @@ def login_notes(rows, now=None):
         login = login if isinstance(login, dict) else {}
         email = logins.email(login)
         notes.append((logins.ending(login, now),
-                      isinstance(email, str) and terminal.keyed(email).strip() or None,
+                      email if isinstance(email, str) and email.strip()
+                      and email.splitlines() == [email] else None,
                       usage.plan_on(prov, login.get("plan"), login.get("replaced_at"))))
     return notes
 
@@ -4013,7 +4005,7 @@ def usage_notes(cfg, number, room, now, rows, ending=None):
               for worth, part in limit_notes(cfg, name, prov, now)]
     # a login ending is kept before the label, which the lit cell above already shows; a label
     # too long for the line gives way, as in its cell
-    held = note_room(login or asked or "")
+    held = terminal.cells(login or asked or "")
     return terminal.cut(label, room - (held if held <= room else 0)), told, limits
 
 

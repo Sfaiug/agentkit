@@ -65,11 +65,11 @@ def login(email, ends=60 * DAY):
 class AHoveredMeterNamesItsAccount(unittest.TestCase):
     def open(self, ends=60 * DAY, size=(120, 40), others=60 * DAY):
         """The menu over Claude I to VI, each holding a reset and a week resetting in two days:
-        Claude I's login `EMAIL`'s, kept with a line break at its end, ending `ends` seconds from
-        now; Claude II's email kept as a number, Claude III's as spaces, nothing kept of Claude
-        IV's, Claude V's holding a lone surrogate, which JSON keeps and UTF-8 cannot write, and
-        Claude VI's kept as an adapter's UTF-8 bytes read with surrogateescape, which the menu's
-        stream writes back, those of Claude II, III, V and VI ending `others` seconds from now."""
+        Claude I's login `EMAIL`'s, ending `ends` seconds from now; Claude II's email kept as a
+        number, Claude III's as spaces, nothing kept of Claude IV's, Claude V's holding a lone
+        surrogate, which JSON keeps and UTF-8 cannot write, and Claude VI's kept as an adapter's
+        UTF-8 bytes read with surrogateescape, which the menu's stream writes back, those of
+        Claude II, III, V and VI ending `others` seconds from now."""
         self.home = Home()
         self.addCleanup(self.home.close)
         akconfig.write(self.home, {"fable": "claude"}, providers={
@@ -82,7 +82,7 @@ class AHoveredMeterNamesItsAccount(unittest.TestCase):
         self.home.write(".agentkit/state/usage.json", {"fetched_at": now, "providers": {
             "anthropic": {**reading, "accounts": {name: reading for name in LOGINS}}}})
         self.home.write(".agentkit/state/logins.json", {"anthropic": {
-            "default": login(EMAIL + "\n", ends), "second": login(5, others),
+            "default": login(EMAIL, ends), "second": login(5, others),
             "third": login(" \t ", others), "fifth": login("ops\ud800@acme.test", others),
             "sixth": login("zoë@acme.test".encode().decode("ascii", "surrogateescape"), others)}})
         self.term = measured_menu(self, self.home, size=size,
