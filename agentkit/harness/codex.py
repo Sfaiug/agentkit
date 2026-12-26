@@ -1905,8 +1905,9 @@ def continue_submission(name, expected, *args, refused=False, **kwargs):
         client, expected, refused and target.rollout), **kwargs)
 
 
-def goal_stopped(record):
-    return _asked(record, lambda client, thread: _goal_on(client, thread) is False)
+def goal_stopped(record, refused=False):
+    return _asked(record, lambda client, thread: _goal_on(
+        client, thread, refused and transcript(record, record.get("cwd"), thread)) is False)
 
 
 def goal_goes_on(path, thread, log):

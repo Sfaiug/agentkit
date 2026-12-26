@@ -168,13 +168,18 @@ class SideChat(MainResult):
 
     def test_a_line_after_a_refused_turn_asks_for_that_turn_too(self):
         said = lambda: self.turns[-1]["items"][0]["content"][0]["text"]
-        for kind, on, self.goal, tail in (("cyber_policy", True, "blocked", watch.REFUSED_TOO),
-                                          ("cyber_policy", True, "paused", ""),     # by its owner
-                                          ("cyber_policy", False, "blocked", ""),
-                                          ("cyber_policy", "yes", "blocked", ""),
-                                          ("server_overloaded", True, "blocked", "")):
+        for kind, on, self.goal, at, tail in (("cyber_policy", True, "blocked", 0, watch.REFUSED_TOO),
+                                              ("cyber_policy", True, "paused", 0, watch.REFUSED_TOO),
+                                              ("cyber_policy", True, "paused", 3, ""),      # in its very turn
+                                              ("cyber_policy", False, "blocked", 0, ""),
+                                              ("cyber_policy", "yes", "blocked", 0, ""),
+                                              ("server_overloaded", True, "blocked", 0, "")):
+            turn = failed("codex", kind, None, "Declined.")
+            turn.insert(at, codex_event("thread_goal_updated", goal={"status": self.goal}))
             with self.path.open("a") as out:
-                out.writelines(json.dumps(entry) + "\n" for entry in failed("codex", kind, None, "Declined."))
+                out.writelines(json.dumps(entry) + "\n" for entry in turn)
+            # no `/goal resume` is typed at one paused, whenever that was
+            self.assertIs(orch.harness_plugin("codex").goal_stopped(config.session_record("acme")), self.goal == "paused")
             self.starts = False     # looked for by the line it was, once sent
             with patch.object(config, "load", return_value=self.cfg | {"continue_safety_pause": on}):
                 send, _mark, told = self.owed()

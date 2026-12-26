@@ -146,9 +146,10 @@ class Health(seats.SeatErrorRecord):
         for self.meanwhile in (lambda: self.switch.write_text("continue_safety_pause = false\n"),
                                lambda: config.set_seat_paused(self.name, True),
                                lambda: orch.mark_owner_closed(self.name),
-                               lambda: setattr(stopped, "return_value", True), ask):
+                               # paused before that message: `/goal resume` would set it going
+                               lambda: setattr(stopped, "side_effect", lambda _record, refused: not refused), ask):
             self.switch.write_text("continue_safety_pause = true\n")
-            stopped.return_value = False
+            stopped.side_effect = None
             self.seat_refused()
             config.update_session(self.name, codex_queues=None)     # an older launch
             self.look()
