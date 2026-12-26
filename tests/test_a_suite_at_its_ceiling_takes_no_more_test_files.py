@@ -57,6 +57,20 @@ class ASuiteAtItsCeiling(unittest.TestCase):
         self.commit(files)
         return self.rules(base)
 
+    def turn(self, base, **held):
+        """A builder's turn on a machine without the times, holding what the loop hands it."""
+        state = {"base": "main", "base_sha": base, "executor": "opus", "reviewer": "astra",
+                 "rounds": 2, "round_summaries": [], **held}
+        lp = roundloop.Loop(config.load(), self.root, state, {}, lambda _: None, self.repo, "", [], "")
+        with (patch.object(lp, "save"), patch.object(lp, "step"),
+              patch.object(transitions, "history_role_tokens"),
+              patch.object(turns, "call_retrying", side_effect=InterruptedError) as turn,
+              self.assertRaises(InterruptedError)):
+            roundloop.execute(lp, "executor", "Fix acme.", "executor")
+        self.times.clear()
+        return self.root / hand_in.FILE, [{"kind": "turn", "workspace": str(self.repo), "role": "executor",
+                                           "checks": turn.call_args.kwargs["checks"]}]
+
     def test_only_test_files_on_the_base_count_whole_or_in_parts(self):
         self.times.clear()
         self.assertEqual(self.check(self.base, {NEW: CASES}), "")
@@ -77,18 +91,7 @@ class ASuiteAtItsCeiling(unittest.TestCase):
         self.assertTrue(suite_times.at_ceiling(self.repo, self.base))
 
     def test_hand_in_away_refuses_until_the_cases_join_an_existing_file(self):
-        state = {"base": "main", "base_sha": self.base, "executor": "opus", "reviewer": "astra",
-                 "rounds": 2, "round_summaries": []}
-        lp = roundloop.Loop(config.load(), self.root, state, {}, lambda _: None, self.repo, "", [], "")
-        with (patch.object(lp, "save"), patch.object(lp, "step"),
-              patch.object(transitions, "history_role_tokens"),
-              patch.object(turns, "call_retrying", side_effect=InterruptedError) as turn,
-              self.assertRaises(InterruptedError)):
-            roundloop.execute(lp, "executor", "Fix acme.", "executor")
-        self.times.clear()
-        rows = [{"kind": "turn", "workspace": str(self.repo), "role": "executor",
-                 "checks": turn.call_args.kwargs["checks"]}]
-        channel = self.root / hand_in.FILE
+        channel, rows = self.turn(self.base)
         (self.repo / NEW).write_text(CASES)
         with self.assertRaises(config.Error) as refused:
             hand_in.check_workspace(channel, rows)
@@ -130,12 +133,45 @@ class ASuiteAtItsCeiling(unittest.TestCase):
         for path in ("a.test.js", "b.test.js"):
             self.assertIn(f"{path} into web/login.spec.js from the base", note)
 
-    def test_an_automatic_revert_can_restore_a_folded_file(self):
-        folded = (self.repo / CART).read_text() + (self.repo / RECEIPT).read_text()
-        broken = self.commit({CART: folded, RECEIPT: None})
-        self.git("revert", "--no-edit", broken)
-        self.assertIn("adds 1 and takes out 0", self.rules(broken, repair={"target": "main"}))
-        self.assertEqual(self.rules(broken, repair={"target": "main", "revert": broken}), "")
+    def test_a_branch_behind_its_base_is_counted_as_it_would_merge(self):
+        shared = {"tests/test_shared.py": CASES}
+        base = self.commit({LOGIN: None, **shared})
+        self.check(self.base, {LOGIN: None, NEW: CASES})
+        note = self.rules(base)
+        self.assertIn("adds 1 and takes out 0", note)
+        self.assertNotIn("tests/test_shared.py", note)    # not in this checkout to put a case into
+        self.check(self.base, shared)
+        self.assertEqual(self.rules(base), "")
+
+    def test_an_automatic_revert_restores_a_folded_file_and_adds_no_other(self):
+        for release in ({RECEIPT: None}, {RECEIPT: None, "tests/test_till.py": CASES}):
+            with self.subTest(release):
+                self.times[CART] = 4800
+                self.git("checkout", "-q", "-B", "fix-api", self.base)
+                broken = self.commit(release)
+                self.git("revert", "--no-edit", broken)
+                repair = {"target": "main", "revert": broken}
+                self.assertEqual(self.rules(broken, repair=repair), "")
+                channel, rows = self.turn(broken, repair=repair)
+                hand_in.check_workspace(channel, rows)
+                (self.repo / NEW).write_text(CASES)
+                with self.assertRaises(config.Error) as refused:
+                    hand_in.check_workspace(channel, rows)
+                self.assertIn(f"{NEW} into {CART}", str(refused.exception))
+                self.assertNotIn(f"{RECEIPT} into", str(refused.exception))
+                (self.repo / NEW).unlink()
+
+    def test_a_saved_gate_is_run_again_once_its_log_says_another_answer(self):
+        note = self.check(self.base, {NEW: CASES})
+        lp = SimpleNamespace(wt=self.repo, base_sha=self.base, scratch=False, state={"step": "reviewer"},
+                             run_dir=self.root, round_dir=self.root, every=["true"])
+        passed = f"Commit: {self.git('rev-parse', 'HEAD')}\nTree: {self.base}\n\n$ true\n[exit 0]\n"
+        refused = f"{passed}\n\n{note}"
+        for seconds, log, settled in ((4800, passed, None), (4800, refused, (False, refused)),
+                                      (4700, refused, None), (4700, passed, (True, passed))):
+            self.times[CART] = seconds
+            (self.root / "donewhen.log").write_text(log)
+            self.assertEqual(roundloop.settled_gate(lp), settled, (seconds, log))
 
     def test_a_change_from_outside_ak_is_refused_nothing(self):
         self.check(self.base, {NEW: CASES})

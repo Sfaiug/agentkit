@@ -62,7 +62,8 @@ def files_scope(wt, base_sha, specs=(), scratch=False, *, head="HEAD"):
     return "outside files: " + ", ".join(outside) if outside else ""
 
 
-def rules_check(wt, base_sha, scratch=False, *, head="HEAD", env=None, at_ceiling=False):
+def rules_check(wt, base_sha, scratch=False, *, head="HEAD", env=None, at_ceiling=False,
+                reverts=None):
     """Refuse a branch that grows prose (`prose_grown`) or, `at_ceiling`, its suite (`tests_grown`), or changes
     AGENTS.md so workers would not get it as written: a link, a Git filter, more than a harness
     reads of it, or a front matter line ak does not read; or grows its body past `BODY_WORDS` and
@@ -70,7 +71,8 @@ def rules_check(wt, base_sha, scratch=False, *, head="HEAD", env=None, at_ceilin
     that leaves the file alone, or deletes it, passes that part."""
     if scratch:
         return ""
-    failure = prose_grown(wt, base_sha, head) or (tests_grown(wt, base_sha, head) if at_ceiling else "")
+    failure = prose_grown(wt, base_sha, head) or (
+        tests_grown(wt, base_sha, head, reverts) if at_ceiling else "")
     if failure:
         # a name `git_bytes` keeps whole can hold bytes no log or prompt written as UTF-8 takes
         return failure.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
@@ -137,42 +139,50 @@ def prose_grown(wt, base_sha, head="HEAD"):
     return ""
 
 
-def tests_grown(wt, base_sha, head="HEAD"):
+def tests_grown(wt, base_sha, head="HEAD", reverts=None):
     """A case sharing a file's setup costs 3% to 15% of a file of its own (5,500 files,
     Dec 2026). A move counts once each way. A new suffix has nowhere to put its cases."""
     from . import prompts
 
-    def changed(kind):
-        paths = gitcall.git_bytes(wt, "diff", "--name-only", "--no-renames", f"--diff-filter={kind}",
-                                  "-z", *_diff_refs(wt, base_sha, head)).split("\0")
-        return {path for path in paths if prompts.test_named(path)}
+    def listed(ref):
+        return set(gitcall.git_bytes(wt, "ls-tree", "-r", "--name-only", "-z", ref).split("\0"))
 
-    added, removed = changed("A"), changed("D")
+    def tests(paths):
+        return set(filter(prompts.test_named, paths))
+
+    held, here = listed(base_sha), listed(head)
+    fork = listed(gitcall.git(wt, "merge-base", base_sha, "HEAD"))
+    # What merging leaves on the base, which may have gone on since the fork.
+    added, removed = tests(here - fork - held), tests((fork & held) - here)
     if len(added) <= len(removed):
         return ""
-    new, existing = {}, {}
-    for path in sorted(added):
-        new.setdefault(PurePosixPath(path).suffix, []).append(path)
-    for path in gitcall.git_bytes(wt, "ls-tree", "-r", "--name-only", "-z", base_sha).split("\0"):
-        suffix = PurePosixPath(path).suffix
-        if suffix in new and prompts.test_named(path):
-            existing.setdefault(suffix, set()).add(path)
-    count = sum(len(new[suffix]) for suffix in existing)
-    if count <= len(removed):
+    existing = {}
+    for path in tests(held):
+        existing.setdefault(PurePosixPath(path).suffix, set()).add(path)
+    added = {path for path in added if PurePosixPath(path).suffix in existing}
+    restored, room = set(), len(removed)
+    if reverts:
+        # watch.after_merge_revert requires the exact reverted tree, so the files its release took
+        # out come back; whatever else the branch adds counts as in any change.
+        before, after = listed(f"{reverts}^"), listed(reverts)
+        restored = added & (before - after)
+        room += max(0, len(restored) - len(removed & (after - before)))
+    if len(added) <= room:
         return ""
 
     def shown(path):
         return path if path.isprintable() else repr(path)    # keep the refusal one loop note
 
     into = []
-    for suffix, paths in existing.items():
+    for suffix, paths in sorted(existing.items()):
+        new = sorted(path for path in added - restored if PurePosixPath(path).suffix == suffix)
         # If the last file of its kind is being split, keep it and extend it.
-        held = paths - removed
-        for path, alike in alike_tests.nearest(wt, base_sha, head, held or paths, new[suffix]):
+        kept = paths & here
+        for path, alike in alike_tests.nearest(wt, base_sha, head, kept or paths, new) if new else ():
             targets = " or ".join(map(shown, alike))
-            into.append(f"Put the cases from {shown(path)} into {targets}{'' if held else ' from the base'}.")
+            into.append(f"Put the cases from {shown(path)} into {targets}{'' if kept else ' from the base'}.")
     return ("The suite is at its ceiling. A change adds no more test files than it takes out. "
-            f"This one adds {count} and takes out {len(removed)}. "
+            f"This one adds {len(added)} and takes out {len(removed)}. "
             f"{' '.join(into)} Or take out a file the new cases make needless.")
 
 
