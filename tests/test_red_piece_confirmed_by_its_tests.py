@@ -156,9 +156,9 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
     def test_a_red_confirmed_beside_it_ends_a_pieces_repeats(self):
         total, tax = NAMED
         # a red the target has too (`known`) leaves the check able to pass: the repeats go on
-        for known, goes in ((), 2), ((total,), 4):
-            with self.subTest(known=known):
-                calls, confirmed = Counter(), {}
+        for known, confirmed, goes in ((), {}, 2), ((), None, 2), ((total,), {}, 4):
+            with self.subTest(known=known, confirmed=confirmed):
+                calls = Counter()
 
                 def piece(shard, only, failed):
                     test = only[0] if only else total if shard == "1/2" else tax
@@ -169,7 +169,9 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                     return 1
 
                 code, _, killed, _ = self.suite(piece, confirmed=confirmed, known=known)
-                self.assertEqual((code, killed, confirmed), (1, False, {"1/2": [total]}))
+                self.assertEqual((code, killed), (1, False))
+                if confirmed is not None:    # who asks for none gets the same goes
+                    self.assertEqual(confirmed, {"1/2": [total]})
                 self.assertEqual(calls, {"1/2": 2, total: 2, "2/2": goes, tax: min(goes, 3)})
 
     def test_interrupted_whole_retry_keeps_passed_alone_note(self):

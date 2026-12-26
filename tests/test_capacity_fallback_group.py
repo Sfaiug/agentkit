@@ -164,7 +164,7 @@ class FallbackGroup(unittest.TestCase):
                         None, log, None, SUITE, self.root, context={"repo": str(self.root)}):
                     with self.assertRaises(StopIteration):
                         gate._run_suite(SUITE, 5, cwd=self.root, activity=log, output=BytesIO(),
-                                        project=None, times=None)
+                                        project=None, times=None, confirmed={})
                     self.assertEqual(len(deal.call_args.args[0]), 2 * (places + 1))
 
     def test_unresolved_groups_and_legacy_prices(self):
