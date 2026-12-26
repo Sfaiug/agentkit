@@ -4139,6 +4139,7 @@ CONFIG_ORDER = (0, 3, 1, 4, 2, 5)
 APPLY_KEY = "a apply to current sessions"     # new seats' `c` alone: a seat's marks are its own
 CONTINUE_KEY = "w {} continue with"     # `c`'s on a model, not the born row's: `▒`'s legend
 ROLE_MARKS = ("●○■□▒—", "*.x.%-")     # `c`'s (orch.role_texts), then without UTF-8; last is barred
+KEEP_ORCHESTRATOR = "Keep an orchestrator selected."     # `c`'s of a press taking out one that stays
 SWITCH_ASK = "Move {} to {}?"
 SWITCH_MEANS = "Its conversation goes on."
 MOVE_ASK = "Restart {} on {}?"
@@ -4641,7 +4642,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     happens to be called `Notifications` is still a model; `at` is the highlighted one and `column`
     the cell on it the keys act on.  `cells` are a model row's (first, last, column), for a
     click, counted from 1 as the terminal counts: every mark and effort a press acts on
-    (cell_acts), never its label, which a click acts on nothing of. Where the bars and fixed columns do not fit beside every whole
+    (cell_acts) or says why not (flip_mark), never its label, which a click acts on nothing of. Where the bars and fixed columns do not fit beside every whole
     name the bars give way, then the fixed columns, then the label, and where cutting the labels
     to what is left leaves no room, loses a name to `…` alone, or makes distinct names identical,
     each role folds onto a line of its own under the label, its head before it instead of over it.
@@ -4763,10 +4764,10 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                 if number < 3 and moves is not None:
                     moves.append((len(lines) + len(parts), ("mark", name, number), text,
                                   motion.toggled(text, width[number], kind, at == row, first)))
-                # a mark is its whole column, an effort its own text: only cells a press acts on
+                # a mark is its whole column, an effort its own text: only cells a press answers on
                 last = first - 1 + (width[number] if number < 3 else terminal.cells(text))
-                if cell_acts(cfg, selected, selected, name, number, "space", levels[name],
-                             chosen[number % 3], pool=pool):
+                if pool and number == 0 or cell_acts(cfg, selected, selected, name, number, "space",
+                                                     levels[name], chosen[number % 3], pool=pool):
                     cells.append((first, last, number))
                 if number >= 3 and moves is not None and len(levels[name]) > 1:
                     moves.append((len(lines) + len(parts), ("effort", name, number),
@@ -5509,8 +5510,8 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     as does a click on the effort's words, which folds them again, and Space where several are
     ticked; not the orchestrator's of one seat, which runs at one effort, and not by Enter on
     `born`'s screen.  The list is one row to ↑/↓, ←/→ move along it, and Space or a click ticks
-    or unticks one effort, saved at once (tick_effort).  It stays open until Esc, another opens
-    or its model is unmarked.
+    or unticks one effort, saved at once, the last one taking the model out of the role
+    (tick_effort).  It stays open until Esc, another opens or its model is unmarked.
     A model's label takes no click: only its marks and efforts do.  Enter or a
     click on `Models` opens its page (models_page), on `Subscriptions` its page
     (config_subscriptions), on `Limits` its page (config_limits), and on `Your runs` the
@@ -5581,7 +5582,9 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
             here = choice if here[0] == "effort" else here
             rows.insert(rows.index(("model", opened[0])) + 1, choice)    # one row to ↑/↓
         elif opened:       # its model unmarked since, here or by another screen
-            here, opened = ("model", opened[0]) if here[0] == "effort" else here, None
+            if here[0] == "effort":     # onto the mark emptied: `▒` still shows an effort beside it
+                here, column = ("model", opened[0]), opened[1] % 3
+            opened = None
         # the highlight is the row itself; Apply's panel knows its own (lay)
         here = here if here in rows or sheet and here[0] not in GRID else models[0]
         columns = shows[here[1]] if here[0] == "model" else ()
@@ -5600,7 +5603,8 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
             at = here[0] == "model" and (pool or column % 3) and (cfg, as_drawn, here[1], column)
             return ticked_efforts(*at) if at and len(effort_list(*at)[2]) > 1 else []
         words = listing() if not sheet or column >= 3 else []    # on a mark there Enter applies
-        ticks = here == SAFETY_PAUSE or here[0] == "effort" and ticked != [here[1]]
+        ticks = here == SAFETY_PAUSE or here[0] == "effort" and (ticked != [here[1]] or cell_acts(
+            cfg, as_drawn, selected, opened[0], opened[1] % 3, pool=pool))
         several = column >= 3 and len(words) > 1
         steps = acts and not several
 
@@ -5738,10 +5742,13 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
                     at = targets.index(here) + (1 if act == "right" else -1)
                     here = targets[min(max(at, 0), len(targets) - 1)]
                 elif act == "space":
-                    note = tick_effort(cfg, session, selected, held, *opened, here[1], save)
+                    screen = terminal.on_screen()
+                    note = tick_effort(cfg, session, selected, held, *opened, here[1], providers,
+                                       ask, born, save)
                     if not note and not isinstance(note, Unchanged):
                         worked = opened[1] % 3
-                        blink(held_cells(places, here))
+                        if terminal.on_screen() == screen:
+                            blink(held_cells(places, here))
             elif act == "enter" and on_page and words:
                 # the first ticked, as drawn
                 here, opened, worked = ("effort", None), (here[1], column), column % 3
@@ -8079,16 +8086,18 @@ def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=
     (defaults_mark).  A pick applies what the seat's page holds, `held`, first, as closing
     does, asking on `ask` (apply_held), what that could not do refusing it, and flips the marks
     as drawn (held_over): a model they use is taken out, one they do not put in, either left as
-    it is if so already; on the orchestrator they draw, or the one in use now, it does nothing
-    and says nothing but on a moved seat's (cell_acts), and where it would add a main mark to a
+    it is if so already; new seats' last orchestrator stays, saying so (KEEP_ORCHESTRATOR); on
+    the one a seat draws, or the one in use now, it does nothing and says nothing but on a
+    moved seat's (cell_acts), and where it would add a main mark to a
     release with a newer one it says so (_superseded_note).  What to say under the rows, "", or
     Unchanged where it changed nothing."""
     # A mark is made at once and never held for the close: holding one failed review four times
     # over a config, login or record changing under the page, and the owner, 21 Nov 2026, asked
     # whether to drop it: "Keep marks instant".
     drawn = held_over(cfg, selected, held)
-    if not cell_acts(cfg, drawn, selected, model, column, pool=not (session or born)):
-        return Unchanged()
+    pool = not (session or born)
+    if not cell_acts(cfg, drawn, selected, model, column, pool=pool):
+        return KEEP_ORCHESTRATOR if pool else Unchanged()
     cfg, note = _check_mark(cfg, drawn, model, column)
     if note:
         return note
@@ -8176,17 +8185,23 @@ def continue_mark(cfg, session, selected, model, column, providers, save=None):
     return note if note != "" else save(changed) if save else defaults_saved(cfg, selected, changed)
 
 
-def tick_effort(cfg, session, selected, held, model, column, word, save):
-    """Tick or untick `word` for `model` in the role of `c`'s `column`, as drawn, the last one
-    ticked staying (role_draft.toggle): saved at once on seat `session`'s record as it stands
-    (roles_saved), else by the page's `save`.  A step the page holds on that cell, in `held`, is
+def tick_effort(cfg, session, selected, held, model, column, word, providers, ask, born, save):
+    """Tick or untick `word` for `model` in the role of `c`'s `column`, as drawn
+    (role_draft.toggle): saved at once on seat `session`'s record as it stands (roles_saved),
+    else by the page's `save`.  The last one unticked is Space on the model's mark (flip_mark),
+    but the orchestrator a seat runs stays, saying so (KEEP_ORCHESTRATOR).  A step the page holds on that cell, in `held`, is
     ticked with it and held no more.  What to say under the rows, "", or Unchanged where it
     changed nothing."""
     role = list(config.ROLE_EFFORTS)[column % 3]
     cell = model, config.ROLE_EFFORTS[role]
     step = {cell: held[cell]} if cell in held else {}
     levels = effort_levels(cfg["models"][model], cfg)
-    on = word in ticked_efforts(cfg, held_over(cfg, selected, step), model, column)
+    ticked = ticked_efforts(cfg, held_over(cfg, selected, step), model, column)
+    on = word in ticked
+    if ticked == [word]:
+        if (session or born) and column % 3 == 0:
+            return KEEP_ORCHESTRATOR
+        return flip_mark(cfg, session, selected, held, model, column % 3, providers, ask, born, save)
 
     def change(record, now):
         drawn = held_over(now, record, step)
