@@ -1,6 +1,6 @@
 """The walk for a red target's first red commit checks the oldest commit of its window first:
-red there, the red is older than the window and one check ends the walk; green there, halving
-names the first red commit as before.
+red there, the red is older than the window and one check ends the walk; green there, it goes
+back from the tip, one by one, to the newest green.
 
 Offline: a local Git history, with each check faked by the commit it runs on.
 """
@@ -63,10 +63,9 @@ class TheWalkAsksTheOldestFirst(unittest.TestCase):
         self.assertEqual(self.said, [f"red before {self.commits[0][:12]}: nobody is blamed"])
         blame.assert_not_called()
 
-    def test_a_green_oldest_halves_to_the_first_red_commit(self):
+    def test_a_green_oldest_walks_back_from_the_tip_to_the_newest_green(self):
         blame = self.walk(3)
-        self.assertEqual(self.checked[0], self.commits[0])
-        self.assertEqual(self.checked[-1], self.commits[3])
+        self.assertEqual(self.checked, [self.commits[n] for n in (0, 4, 3, 2)])
         blame.assert_called_once_with(self.commits[3], "tip", log=self.said.append)
         self.assertEqual(self.first, (self.commits[3], "acme-run"))
         self.assertEqual(self.said, [f"{self.commits[3][:12]} first turned the target red: "
@@ -74,7 +73,7 @@ class TheWalkAsksTheOldestFirst(unittest.TestCase):
 
     def test_an_interruption_then_one_named_failure_ends_the_walk_without_blame(self):
         blame = self.walk(2, first_exit=143)
-        self.assertEqual(self.checked, [self.commits[0], self.commits[2]])
+        self.assertEqual(self.checked, [self.commits[0], self.commits[4]])
         blame.assert_not_called()
 
 

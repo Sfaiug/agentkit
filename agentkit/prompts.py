@@ -945,22 +945,25 @@ def excused(failure):
                    for tests in [failure.get("excused")] if tests)
 
 
-def red_target_text(cmd, upstream, tip, output, where, piece=None, first=None):
+def red_target_text(cmd, upstream, tip, output, where, piece=None):
     """What a red target's repair is told: the command (its red `piece`, `AK_SHARD=k/N`, named
     where the suite ran in pieces), where it fails, and what it printed there, read as a fixer
     reads a failed check -- indented, so nothing it printed reads as a heading or a fence of
-    the task.  Where the `first` commit that fails it is known, with the run that merged it or
-    None, it is told that too, and to take it out once a mend has failed: a red target is
-    everybody's, and the change can come back."""
+    the task."""
     printed = "\n".join("    " + line for line in failing_blocks(output, where).splitlines())
     what = f"`{cmd}`" + (f", its piece AK_SHARD={piece}," if piece else "")
-    told = "" if not first else (
-        f" The tests that fail there first fail at commit {first[0]}"
-        + (f", merged by run {first[1]}" if first[1] else "") + ". Mend what it broke. Once a "
-        "review has failed your mend, take that commit out instead with `git revert`, unless it "
-        "changed a database schema.")
     return (f"{what} fails on {upstream} at {tip}, the target's own tip, whichever branch runs "
-            f"it.{told} What it printed there:\n\n{printed}")
+            f"it. What it printed there:\n\n{printed}")
+
+
+def first_red_text(sha, name):
+    """What a red target's repair is told after what it printed, where the commit `sha` that
+    broke it is known, merged by the run `name` or None: to take it out once a mend has failed,
+    as a red target is everybody's, and the change can come back."""
+    return (f"\n\nThe tests that fail there first fail at commit {sha}"
+            + (f", merged by run {name}" if name else "") + ". Mend what it broke. Once a review "
+            "has failed your mend, take that commit out instead with `git revert`, unless it "
+            "changed a database schema.")
 
 
 def flaky_test_text(file, repo, upstream, seen):

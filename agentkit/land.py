@@ -540,7 +540,8 @@ def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece,
                      "text": prompts.red_target_text(suite, upstream, tip, probe, directory,
                                                      piece=piece)},
            "at": time.time(), "probes": probes,
-           **({"tests": sorted({*held.get("tests", ()), *again})} if again else {})}
+           # `walk`: its first red commit is still to be looked for, by these (`_repair`)
+           **({"tests": sorted({*held.get("tests", ()), *again}), "walk": again} if again else {})}
     # A stack found red on this tip may have been red in nothing but the tip's own red.
     note(turn, [], directory.name, red={tree: red}, red_stacks={})
     what = f"its piece AK_SHARD={piece}" if piece else "its suite"
@@ -552,11 +553,7 @@ def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece,
         # other tests, and a walk of whole suites is not worth a history row.
         if again:
             _excuse(turn, red["tests"], suite)
-            if first := _blame_tip(directory, state, scratch, tip, suite, piece, again, log):
-                red["probe"]["text"] = prompts.red_target_text(
-                    suite, upstream, tip, probe, directory, piece=piece, first=first)
-                note(turn, [], directory.name, red={tree: red})     # for a later repair too
-        _repair(turn, directory, state, tree, red, log)
+        _repair(turn, directory, state, tree, red, log, scratch)
     else:
         log(f"{upstream} at {tip[:12]} fails {what} alone: the line waits, nobody is blamed; "
             f"probed again in {turns.transient_delay(probes) // 60} min")
@@ -585,14 +582,15 @@ def _excuse(turn, tests, command):
 
 
 def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log):
-    """The first red first-parent commit, with the run history says merged it or None, by just the
-    `tests` of `suite`'s `piece` that failed again alone on the tip; None where none can be named.
-    Within 64 commits and KEEP, and the one before, which alone shows that a quiet project's only
-    merge in a day broke it: the oldest first, then halving.
+    """The first-parent commit every one since is red from, with the run history says merged it or
+    None, by just the `tests` of `suite`'s `piece` that failed again alone on the tip; None where
+    none can be named.  Within 64 commits and KEEP, and the one before, which alone shows that a
+    quiet project's only merge in a day broke it: the oldest first, then back from the tip.
 
     A red the clock or the host made (a fixture's date passed) fails on every commit, and the
-    pass, and so the line, waits for each check: the oldest red ends the walk at one check
-    where halving takes six, at the price of one more for a commit's red.
+    pass, and so the line, waits for each check: the oldest red ends the walk at one check.
+    Then one by one to the newest green: halving could name a merge whose red was mended since,
+    and the suite follows the merges, so the one that broke the tip is near it.
 
     The tip already failed twice, and its repair waits for the walk, to be told the commit: a
     check took 12 s at the median (Dec 2026), a repair half an hour. A commit that does not hold
@@ -602,15 +600,14 @@ def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log):
     from . import gate, history, run
     try:
         commits = []
-        for made in run.git(scratch, "log", "--first-parent", "--max-count=64", "--format=%H %ct",
+        for made in run.git(scratch, "rev-list", "--first-parent", "--max-count=64", "--timestamp",
                             tip).splitlines():
-            commits.insert(0, made.split()[0])
-            if int(made.split()[1]) < time.time() - KEEP:
+            at, sha = made.split()
+            commits.append(sha)
+            if int(at) < time.time() - KEEP:
                 break
-        low, high = -1, len(commits) - 1
-        while high - low > 1:
-            mid = (low + high) // 2 if low >= 0 else 0
-            sha = commits[mid]
+        first, oldest = tip, commits[-1]
+        for sha in (oldest, *commits[1:-1]) if oldest != tip else ():
             _put_back(scratch, sha)
             exits, flaky, absent = [], [], []
             ok, _, red = _check(directory, state, scratch, [suite], directory / f"tip-{sha}.log",
@@ -626,44 +623,56 @@ def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log):
             if not exits or red.get("short") or not (ok or repeated and red.get("tests")):
                 log(f"{sha[:12]} has no repeated red: nobody is blamed")
                 return
-            if ok:
-                low = mid
-            else:
-                high = mid
-        if not commits:
+            if not ok:
+                first = sha
+            if ok != (sha == oldest):   # red at the oldest, or green after it
+                break
+        if first == oldest:
+            log(f"red before {oldest[:12]}: nobody is blamed")
             return
-        if high == 0:
-            log(f"red before {commits[0][:12]}: nobody is blamed")
-            return
-        sha = commits[high]
-        name = history.blame_merge(sha, "tip", log=log)
-        log(f"{sha[:12]} first turned the target red: {name}" if name else
-            f"{sha[:12]} merged outside ak: no history row to blame")
-        return sha, name
+        name = history.blame_merge(first, "tip", log=log)
+        log(f"{first[:12]} first turned the target red: {name}" if name else
+            f"{first[:12]} merged outside ak: no history row to blame")
+        return first, name
     except (OSError, config.Error) as exc:
         log(f"WARN could not find the target's first red commit: {exc}")
     finally:
         _put_back(scratch, tip)
 
 
-def _repair(turn, directory, state, tree, red, log):
+def _repair(turn, directory, state, tree, red, log, scratch=None):
     """Keep the probe before launch: a crash can reuse its repair receipt without a suite.
+    A walk for the first red commit still owed (`walk`), as after a pass cut off during it, comes
+    first, in `scratch`, the red tip's checkout, or its own.
 
     A PR's own seat is its fixer, as for its review findings: a PR never gets a repair run,
     and is handed the red target as its own landing finding -- its next head is checked on
     its own merits, so one that repairs the target lands (see `check_line`).
     """
+    probe = red["probe"]
+    if "walk" in red:
+        with ExitStack() as opened:
+            if scratch is None:
+                scratch, text = _scratch(Path(state["repo"]), probe["sha"], opened)
+                if scratch is None:
+                    return log(f"WARN {text.splitlines()[-1]}")
+            first = _blame_tip(directory, state, scratch, probe["sha"], probe["command"],
+                               probe["piece"], red["walk"], log)
+        del red["walk"]
+        if first:
+            probe["text"] += prompts.first_red_text(*first)
+        note(turn, [], directory.name, red={tree: red})
     if state.get("review_pr"):
         path = directory / "target-red.log"
-        path.write_text(red["probe"]["text"] + "\n")
+        path.write_text(probe["text"] + "\n")
         with record.recovery_lock(directory):
             if record.read_state(directory) != state or record.process_active(state):
                 return None
             with record.record(directory) as current:
                 current["waiting_on"] = {**current["waiting_on"], "fix": {
-                    "line": red["probe"]["text"].splitlines()[0], "log": str(path)}}
+                    "line": probe["text"].splitlines()[0], "log": str(path)}}
         return None     # the pass wakes it (`_waking`)
-    name = _start_repair(state, directory, red["probe"], log)
+    name = _start_repair(state, directory, probe, log)
     if name:
         note(turn, [], directory.name, red={tree: {**red, "run": name}})
     return name
