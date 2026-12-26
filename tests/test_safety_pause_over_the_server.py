@@ -138,6 +138,7 @@ class Health(seats.SeatErrorRecord):
         stopped = self.enterContext(patch.object(harness.Harness, "goal_stopped", return_value=False))
         ask = lambda: watch.notify.record(self.name, "needs", "Should I go on?")
         for self.meanwhile in (lambda: self.switch.write_text("continue_safety_pause = false\n"),
+                               lambda: config.set_seat_paused(self.name, True),
                                lambda: orch.mark_owner_closed(self.name),
                                lambda: setattr(stopped, "return_value", True), ask):
             self.switch.write_text("continue_safety_pause = true\n")
@@ -187,10 +188,13 @@ class Health(seats.SeatErrorRecord):
                 out.write(json.dumps(seats.started("turn-2")) + "\n")
 
         for self.meanwhile in (new_turn, lambda: config.update_session(self.name, codex_queues=None),
+                               lambda: config.set_seat_paused(self.name, True),
                                lambda: orch.mark_owner_closed(self.name),
                                lambda: self.switch.write_text("continue_safety_pause = false\n")):
             self.seat_refused()
             self.assertEqual((self.look(), watch.seat_read(self.name).get("safety_pause")), (1, None))
+            if config.paused(self.name):
+                self.assertNotIn(self.name, self.state["stalls"])
 
 
 if __name__ == "__main__":
