@@ -8397,15 +8397,16 @@ def safety_refusal(plugin, name, queues=False):
     return (main, at) if at else None
 
 
-def refused_goes_on(plugin, name, cfg=None):
+def refused_goes_on(plugin, name, cfg=None, beside=False):
     """Whether that seat's last turn is one its provider's safety check refused and ak is to go on
     with: not with the switch off, nor where its owner paused or closed the seat or stopped its
-    goal."""
+    goal.  One they paused before that turn's message keeps back no line that goes in `beside` it,
+    only its own command (`keystroke`)."""
     with suppress(OSError, config.Error):       # unread, or the switch mistyped: off
         return bool(config.continue_safety_pause(config.load() if cfg is None else cfg)
                     and not (config.paused(name) or seat_closed_by_owner(name))
                     and safety_refusal(plugin, name)
-                    and not plugin.goal_stopped(config.session_record(name) or {}))
+                    and not plugin.goal_stopped(config.session_record(name) or {}, beside))
     return False
 
 
@@ -8415,7 +8416,7 @@ def refused_too(plugin, name, line, cfg):
     own turn has ended: its record ends on the refusal no more.  Not on a line that itself starts
     the seat again: a command or a relaunch's own."""
     if (line not in (keystroke(plugin.name, line), marked_line(name), safety_line(name))
-            and refused_goes_on(plugin, name, cfg)):
+            and refused_goes_on(plugin, name, cfg, beside=True)):
         return line + REFUSED_TOO
     return line
 
