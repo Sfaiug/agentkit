@@ -106,8 +106,11 @@ class DoneCheckSeat(Seats):
         clock = self.enterContext(patch.object(orch, "time"))
 
         late = self.start()
+        asks = config.seat_file("asks", SEAT)
+        asks.write_text("owner/1.md | old | old\n")
         clock.time.return_value = 1
         orch.create(self.cfg, SEAT, self.root, prompting=False)
+        self.assertFalse(asks.exists())
         self.plan.write_text(STEP + "\n")     # same words and plan, different launch
         late()
         self.assertFalse(self.checked.exists())
@@ -214,8 +217,8 @@ class ManualSeat(Seats):
         def lists(*_):
             (ws / asks.FILE).write_text("owner/1.md | Retry. | a button\n")
             return SimpleNamespace(done=True)
-        self.assertEqual(asks.listed(SEAT, config.session_record(SEAT), [(1, "Retry.", "Retry.")], {}, ws, "",
-                                     lists), ["owner/1.md | Retry. | a button"])
+        self.assertEqual(asks.listed(SEAT, config.session_record(SEAT), [(1, "Retry.", "Retry.")], [], {}, ws,
+                                     "", lists), ["owner/1.md | Retry. | a button"])
 
     def test_a_line_nobody_came_to_an_answer_on_stays_open(self):
         asks = done_check.asks

@@ -1,8 +1,8 @@
 """What the owner of a seat asked for, listed one checkable line each before a done check.
 Hides `asks.md`'s form (`owner/M.md | their words | what has to hold`), what makes a list whole
 (`refusal`), what answers a line of it (`unanswered`) and which lines the next check looks at
-(`answered`, `again`), where it is kept (`config.SEAT_FILES["asks"]`) and when a kept list still
-stands (its messages match a prefix of this seat's words and no new copy arrived for them)."""
+(`answered`, `again`), where it is kept (`config.SEAT_FILES["asks"]`) and what a kept list was
+not made from yet (`since`)."""
 
 from contextlib import suppress
 import hashlib
@@ -17,13 +17,15 @@ LINE = re.compile(rf"({hand_in.OWNER_DIR}/[1-9][0-9]*\.md) \| (.+)")
 HOLDS = re.compile(r"\s*([0-9]{1,9})\s*\|\s*(\S.*)")     # `N | what you ran or saw`
 GAP_AT = re.compile(r"gap\s+at\s+line\b(?:\s+([0-9]{1,9})\b)?", re.IGNORECASE)
 MENDED = " | mended: "      # in the line made for a gap that stood on none
-FOOTER = re.compile(r"# ([1-9][0-9]*) messages? ([0-9a-f]{64})((?: \S+)*)")
+# One from before 28 Dec 2026 counts no pictures: its list is brought up to date with each.
+FOOTER = re.compile(r"# ([1-9][0-9]*) messages?(?:, ([0-9]+) pictures?)? ([0-9a-f]{64})((?: \S+)*)")
 PROMPT = """\
 # What did the owner of seat {name} ask for?
 
 {workspace} holds:
 - owner/: each message its owner wrote to it, and each answer they gave on its question
-  cards after the question and choices it wrote, a file each, oldest first from 1.md.
+  cards after the question and choices it wrote, a file each, oldest first from 1.md. A line
+  starting `ak: sent/` at its end is ak's: a file they named, as ak could fetch it.
 - conversation.md: each conversation it had as its harness keeps it, oldest first. The user side
   holds ak's lines as well as the owner's: only owner/ says which words are the owner's.
 - pictures/: each picture it kept with `ak orch look`, the drawings the owner picked from among them:
@@ -44,7 +46,8 @@ seat proposed just before, all of it. A drawing, draft or proposal they picked i
 its parts: open it, in pictures/ or where the conversation says it is, go through it from top to
 bottom, and give each element its own line with its words, its place and what it does. One that is
 nowhere to open gets a single line: that it is kept with `ak orch look`. For an owner's missing
-screenshot, list only what the owner wrote about it and what was already listed from it.
+screenshot, list only what the owner wrote about it and what was already listed from it. Every
+session shares one browser: open a tab of your own in it, never the page already there, and close it.
 Only the owner can drop or revise an ask: list what stands now, and where a later message changed
 something, only the changed form. A question or a request for an explanation is a line too: that it
 is answered. A message that asks for nothing that still stands gets `owner/M.md | nothing | why`.
@@ -53,9 +56,16 @@ Do not look at the code and do not judge what was done.
 Finish with `ak hand-in done`.
 """
 SINCE = """\
-asks.md holds your previous list. Update it from owner/{new}.md on, where the first new message
-or file appears. Open the files even for messages already listed. Keep each line that still
-stands letter for letter, change or take out what they changed, and add what they ask for."""
+asks.md holds your previous list. Update it from {new}. Open each file named here, even where its
+message is listed already, and read each message that names it again. Keep each line that still
+stands letter for letter and add what they ask for. Only a new message changes a line or takes it
+out: a picture or a file adds what it shows, as a picked drawing's parts."""
+
+
+def picture_path(n, picture):
+    # numbered, never named: a name the filesystem took leaves no room for more;
+    # its type stays for the reader, the name itself in the list
+    return f"pictures/{n}{Path(picture['name']).suffix[:16]}"
 
 
 def _digest(owner):
@@ -93,13 +103,16 @@ def _problems(lines, said):
                        if len(seen) < len(said) else [])
 
 
-def refusal(workspace, said):
-    """Why `asks.md` in `workspace` is not a whole list for `said`, or None when it is."""
+def refusal(workspace, said, keep=()):
+    """Why `asks.md` in `workspace` is not a whole list for `said`, or None when it is: each line of
+    `keep`, the asks of the previous list where the owner said nothing since, is in it."""
     path = Path(workspace, FILE)
     try:
         if path.is_symlink() or not path.is_file():
             return f"{FILE} must be a regular file" if path.is_symlink() else f"{FILE} is missing"
-        return "\n".join(_problems(path.read_text(encoding="utf-8").splitlines(), said)) or None
+        lines = path.read_text(encoding="utf-8").splitlines()
+        return "\n".join(_problems(lines, said) + [f"put back, as they said nothing new: {line}"
+                                                   for line in keep if line not in lines]) or None
     except (OSError, UnicodeDecodeError) as exc:
         return f"cannot read {FILE}: {exc}"
 
@@ -152,34 +165,56 @@ def unanswered(asked, records):
             f'`ak hand-in finding {FILE}:N "what is missing" "why it matters"`.') if left else None
 
 
-def listed(name, launch, owner, first_mention, workspace, pictures, run_turn):
+def since(name, owner, pictures, sent):
+    """`(lines, messages, files)` of `name`'s kept list where the messages it was made from still open
+    `owner`: its lines, and by name each message and each file that came after it.  `sent` is the
+    copies ak has of the owner's files (`done_check.owner_files`)."""
+    said = {f"{hand_in.OWNER_DIR}/{n}.md": words for n, (_, words, *_) in enumerate(owner, 1)}
+    with suppress(OSError, UnicodeDecodeError, config.Error):
+        raw = config.seat_file("asks", config.resolve_session(name)).read_text(encoding="utf-8").splitlines()
+        if (raw and (m := FOOTER.fullmatch(raw[-1])) and 1 <= (n := int(m[1])) <= len(owner)
+                and _digest(owner[:n]) == m[3] and not _problems(raw[:-1], dict(list(said.items())[:n]))):
+            files = [picture_path(at, picture) for at, picture in enumerate(pictures, 1) if at > int(m[2] or 0)]
+            # the lines on a copy seen before stay: they may be all that is left of what it showed
+            return raw[:-1], list(said)[n:], files + [
+                f"{hand_in.OWNER_DIR}/{at}.md for sent/{copy}" for copy, at in sent.items() if copy not in m[4].split()]
+    return None
+
+
+def pointer(name, looking):
+    """What `ak plan` says of `name`'s kept list, None where there is none and ak is not `looking`
+    for what its owner asked since."""
+    from . import done_check
+    path = config.seat_file("asks", config.resolve_session(name))
+    asked = "Finished work is checked against each thing your owner asked for"
+    with suppress(OSError):
+        written = done_check.stamp(path.stat().st_mtime) + ("; what came since follows" if looking else "")
+        return f"{asked}, as listed in {config.tilde(path)} (written {written}): plan each, or have your owner drop it."
+    return f"{asked}: `ak plan` names the list of them once a model has written it." if looking else None
+
+
+def listed(name, launch, owner, pictures, sent, workspace, pictures_text, run_turn):
     """The owner's asks as checkable lines (`nothing` left out), keeping the full list."""
     from . import done_check
     said = {f"{hand_in.OWNER_DIR}/{n}.md": words for n, (_, words, *_) in enumerate(owner, 1)}
-    kept = None
-    with suppress(OSError, UnicodeDecodeError):
-        raw = config.seat_file("asks", name).read_text(encoding="utf-8").splitlines()
-        if (raw and (m := FOOTER.fullmatch(raw[-1])) and 1 <= (n := int(m[1])) <= len(owner)
-                and _digest(owner[:n]) == m[2] and not _problems(raw[:-1], dict(list(said.items())[:n]))):
-            # A new copy calls for another look from its first mention. Keep the whole list:
-            # it may be the only record of what an expired copy showed.
-            for copy in first_mention.keys() - set(m[3].split()):
-                n = min(n, first_mention[copy] - 1)
-            kept = raw[:-1], n
-    if kept and kept[1] == len(owner):
-        return [line for line in kept[0] if quote(line, said) != NOTHING]
-    extra, asks_file = "", Path(workspace) / FILE
+    kept, messages, files = since(name, owner, pictures, sent) or ([], [True], [])
+    keep = [line for line in kept if quote(line, said) != NOTHING]
+    if not messages and not files:
+        return keep
+    extra, asks_file, keep = "", Path(workspace) / FILE, [] if messages else keep
     asks_file.unlink(missing_ok=True)       # a model this one stands in for may have begun it
     if kept:
-        asks_file.write_text("\n".join(kept[0]) + "\n", encoding="utf-8")
-        extra = "\n" + SINCE.format(new=kept[1] + 1) + "\n"
-    review = run_turn(PROMPT.format(name=name, workspace=workspace, pictures=pictures, since=extra), {"said": said})
+        asks_file.write_text("\n".join(kept) + "\n", encoding="utf-8")
+        extra = "\n" + SINCE.format(new=", ".join(messages + files)) + "\n"
+    review = run_turn(PROMPT.format(name=name, workspace=workspace, pictures=pictures_text, since=extra),
+                      {"said": said, "keep": keep})
     if why := ("turn did not end in `ak hand-in done`" if not review or not review.done
-               else refusal(workspace, said)):
+               else refusal(workspace, said, keep)):
         raise config.Error(f"could not list {name}'s asks: {why}")
     lines = asks_file.read_text(encoding="utf-8").splitlines()
-    footer = f"# {len(owner)} message{'s' if len(owner) != 1 else ''} {_digest(owner)}"
-    footer += "".join(f" {copy}" for copy in first_mention)
+    footer = (f"# {len(owner)} message{'s' if len(owner) != 1 else ''}, "
+              f"{len(pictures)} picture{'s' if len(pictures) != 1 else ''} {_digest(owner)}"
+              + "".join(f" {copy}" for copy in sent))
     done_check.keep(name, "\n".join([*lines, footer]), launch, "asks")
     return [line for line in lines if quote(line, said) != NOTHING]
 
