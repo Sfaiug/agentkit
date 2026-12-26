@@ -37,7 +37,7 @@ class YourRunsIsARowOfC(unittest.TestCase):
         at = shown.index("  Your runs")
         self.assertTrue(shown[at - 1].startswith("  Money "), shown)
         self.assertEqual(shown[at + 1], "", shown)
-        self.assertTrue(shown[at + 2].startswith("  Version "), shown)
+        self.assertTrue(shown[at + 2].startswith("  Version"), shown)
         self.assertNotIn("r your runs", last_line(shown))
         # `r` on `c` does nothing: the following `Down` still moves the highlight on `c`
         first = next(line for line in shown if line.startswith("› "))

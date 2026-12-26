@@ -135,6 +135,7 @@ class OneHighlight(unittest.TestCase):
         """`c` over acme, from the ak screen, the keys on Fable's first mark."""
         self.main(COLORTERM="truecolor")
         self.term.keys("c")
+        self.term.wait("Version ")      # git's answer landed: whole screens are compared
         return self.calm(lambda shown: starts(shown, "› Fable 5.1")
                          and any("esc back" in plain(line) for line in shown))
 

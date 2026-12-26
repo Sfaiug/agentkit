@@ -875,6 +875,7 @@ def moving(clock, wake=None, timeout=TICK, going=None, rest=True):
         due = clock.wait()
         if due is None and going is not None:
             due = motion.FRAME      # nothing moves, and what is waited on is looked at as often
+        look = time.monotonic() + (due or 0)
         key = wait_key("> ", left if due is None else max(0, min(due, left)), wake)
         if key is None and terminal.asked_again():
             clock.clear()
@@ -886,7 +887,8 @@ def moving(clock, wake=None, timeout=TICK, going=None, rest=True):
             return key
         if going is not None and not going():
             return None
-        if (clock.wait() or 0) > 0:
+        # `wake`'s word with nothing moving ends the wait too, its reader's to take, never spun on
+        if (clock.wait() or 0) > 0 or wake is not None and time.monotonic() < look:
             clock.clear()
             return None
         terminal.over(clock.frame())
@@ -3058,8 +3060,8 @@ def born_models(born, keyboard):
     """Tab on the born row: its models and efforts on `c`'s screen (config_matrix), changed on
     the row alone; true where Enter there starts the seat, false where Esc brings them to the
     row."""
-    return config_matrix(born["cfg"], keyboard, update.agentkit_version(),
-                         selected=born["selected"], providers=born["providers"], born=True)
+    return config_matrix(born["cfg"], keyboard, selected=born["selected"],
+                         providers=born["providers"], born=True)
 
 
 def start_born(born, dry_run, keyboard):
@@ -5423,7 +5425,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     before reading it, so one landing since is never missed; while `going()`, the rule under the
     header glides (`motion.fetching`), `doing`, given with `began`, says last what it waits on
     as `waited` does, where the screen holds it and every line of `body`, and the read ends,
-    None, once it lands.
+    None, once it lands.  `going` without `began` ends the read so too, nothing gliding.
     `clock` moves what `moves` -- (line, key, value, start) -- says is news (`motion.Clock.look`)
     on the lines shown, `over`'s counted back from the page's first, -1 its last, each by `start(clock, row, since, before)`, its frames drawn while the
     key is waited for; a key or acting click, not the pointer, ends them on their last frames.  When `placed` is
@@ -5467,7 +5469,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         clock.start([(first + len(shown) + len(below) - 1, 3)], motion.spinning(began))
     terminal.asked_again()    # a draw asked for before the one just made is answered
     waited = time.monotonic()
-    if clock is None or clock.wait() is None and began is None:    # nothing moves or lands
+    if clock is None or clock.wait() is None and began is going is None:    # nothing moves or lands
         key = terminal.read_key(timeout) if wake is None else terminal.read_key(timeout, wake)
     elif wake is None:
         key = moving(clock, timeout=timeout or TICK, going=going)
@@ -5515,7 +5517,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
 
 
 @terminal.clicks_its_own
-def config_matrix(cfg, keyboard, version, session=None, selected=None, providers=None, born=False):
+def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, born=False):
     """The `c` screen read with the keys until Esc; the config as it left it, each
     subscription's meter over its page (config_meters).  Seat `session`'s is its matrix alone,
     no row under it, no `a` and no build.  `born`, it is a new session's models
@@ -5563,8 +5565,8 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     ↑ past the first model, and the pointer, reach, and ←/→ go along,
     the meters over the page: one is lit as the main screen lights it, and Enter or a click
     opens its row on `Subscriptions` (config_subscriptions); `Notifications` opens
-    notifications_page.show.  agentkit's build, `version`, is read
-    under `c`'s rows, dim, on every page of them.
+    notifications_page.show.  agentkit's build is read under `c`'s rows, dim, on every page of
+    them: `Version` alone until git, asked once a visit off the drawing thread, has answered.
     On a screen too short for every row the part the highlight is on is shown under the column
     names, the rows out of view counted (page_said), and what the last key could not do -- a pair that cannot run, a switch, a save or a failed catalog -- has
     lines of its own under it, whatever the height, until the next key.  The worker token's date
@@ -5576,12 +5578,12 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
         _held = cfg, NOT_READ
     try:
         with _HubWake() as hub:
-            return _config_matrix(cfg, keyboard, version, session, selected or {}, providers, born, hub)
+            return _config_matrix(cfg, keyboard, session, selected or {}, providers, born, hub)
     finally:
         _held = outer
 
 
-def _config_matrix(cfg, keyboard, version, session, selected, providers, born, hub, sheet=None):
+def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet=None):
     """config_matrix's screen, drawn again on `hub`'s word and each STIR, a new seat's too:
     a meter that comes back shows without a key.  With `sheet` it is Apply's (apply_defaults):
     `selected` is its draft of new seats' roles, which no press takes further, and its panel
@@ -5591,6 +5593,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
     title, under = ("new session", ()) if born else ("config", ()) if sheet else config_face(session)
     seat = (session, selected) if session or born else None     # whose efforts a step changes
     pool = not seat                                             # new seats' page: any number of orchs
+    build = None if seat or sheet else Fetch(update.agentkit_version)     # `c`'s own last line
     note, held = "", {}     # what the last key said; what it holds till it closes (held_over)
     here, column, top = sheet and sheet.here, 0, 0
     clock = sheet and sheet.clock or motion.Clock(page=True)
@@ -5682,9 +5685,11 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
                     return
 
         # agentkit's build, read under the page so every page shows it, and what was said under it
-        version_line = "" if session else f"Version {version or '?'}"
+        going = build.is_alive if build and build.is_alive() else None
+        version_line = ("" if not build else "Version" if going else
+                        f"Version {build.answer() or '?'}")
         shown_note = (note.fit(terminal.layout_width() - 2,
-                               max(1, page_room(note_lines(version_line), keys)))
+                               max(1, page_room(note_lines(version_line) or [""], keys)))
                       if isinstance(note, orch.RoleRefusal) else note) or standing
         told = said_once("\n".join(filter(None, (version_line, shown_note))),
                          refused, page_room((), keys, over) - len(body))
@@ -5706,7 +5711,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
                 keys, room_keys = make_keys(False, apply), keys
         act, here, clicked, top = matrix_key(title, body, places, rows, here, top,
                                             told, keys, marks=3, under=below,
-                                            timeout=STIR,
+                                            timeout=STIR, going=going,
                                             clock=clock, moves=moves, over=over,
                                             over_places=meters,
                                             keyed=keyed,
@@ -5733,7 +5738,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
             return framed(clock, title, [*shown, *card], len(shown), card, keys, {**meters, **spots})
 
         def grid(draft, sheet):     # new seats' models over the sessions `a` lists, as `c` has them
-            _config_matrix(cfg, keyboard, version, None, draft, providers, False, hub, sheet)
+            _config_matrix(cfg, keyboard, None, draft, providers, False, hub, sheet)
         ask = asking(clock, around)
         if act == "back" and opened:
             here, column, opened = ("model", opened[0]), opened[1], None
@@ -8052,18 +8057,17 @@ def show_config(dry_run=False, keyboard=None, session=None):
         pause(f"{session or 'config'}: {exc}")
         return None
     providers = usage.held(cfg) if session else {}     # what a flip is refused on
-    # git asked once a visit, not each draw; nothing about a harness and nothing over the network
-    version = update.agentkit_version()
     if dry_run or keyboard is None or not keyboard.take():
         title, under = config_face(session)
         terminal.frame(title,
                        [*config_meters(cfg)[0],
                         *config_body(cfg, selected=selected, providers=providers,
                                      rows=under)[0],
-                        *([] if session else note_lines(f"Version {version or '?'}"))],
+                        *([] if session else note_lines(
+                           f"Version {update.agentkit_version() or '?'}"))],
                        "esc back")
         return cfg
-    return config_matrix(cfg, keyboard, version, session, selected, providers)
+    return config_matrix(cfg, keyboard, session, selected, providers)
 
 
 def config_face(session):
@@ -8950,7 +8954,8 @@ def _features(checkout, dry_run, hub):
                 else terminal.keys("esc back", space=None, enter=None))
         act, here, clicked, top = matrix_key(checkout.name, body, places, rows, here, top,
                                              "\n".join(said), keys, STIR, began=glides,
-                                             going=lambda: fetched() == began,
+                                             going=None if glides is None else
+                                             lambda: fetched() == began,
                                              clock=clock, moves=moves, placed=placed,
                                              room_keys=full, wake=hub.fd)
         column = column if clicked is None else clicked

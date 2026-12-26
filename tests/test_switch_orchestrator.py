@@ -479,8 +479,7 @@ class Switch(Sandbox):
                 if any(char in terminal.plain(line) for char in "●○■□")}
         self.assertEqual(rows["Opus 5.5"], "●■□")
         self.assertEqual(rows["6 Astra"], "○■■")
-        with patch.object(menu.update, "agentkit_version", return_value="fixture"), \
-                patch.object(menu.usage, "collect", return_value={}), \
+        with patch.object(menu.usage, "collect", return_value={}), \
                 patch.object(terminal, "layout_width", return_value=100), \
                 redirect_stdout(io.StringIO()) as out:
             menu.show_config(dry_run=True, session="fix-api")

@@ -130,7 +130,9 @@ class NoteScreen(unittest.TestCase):
         screen = Screen(self)
         screen.frame()
         screen.send(b"c")
-        screen.screen("config")
+        # git's answer landed: whole screens are compared
+        screen.screen("config", where=lambda lines: any(
+            line.startswith("  Version ") for line in lines))
         mark = len(screen.text())
         # Notifications, above Machines, Limits, the switch, Money, Your runs; then opened
         screen.send(DOWN * 30 + b"\x1b[A" * 5 + ENTER)

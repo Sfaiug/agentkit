@@ -70,7 +70,7 @@ class BarredReviewerOnC(Sandbox):
         if born:
             born_row = {"cfg": cfg, "selected": selected, "providers": {}}
             return lambda: menu.born_models(born_row, None)
-        return lambda: menu.config_matrix(cfg, None, "test", session, selected, {})
+        return lambda: menu.config_matrix(cfg, None, session, selected, {})
 
     def test_a_harness_naming_what_it_loads_is_marked_and_drawn(self):
         self.manifests["beacon"]["instructions"] = {"workspace": ["AGENTS.md"]}

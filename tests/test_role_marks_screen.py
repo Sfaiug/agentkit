@@ -207,7 +207,7 @@ class RoleMarks(Sandbox):
                     with self.subTest(column=column, col=col), \
                             patch.object(terminal, "read_key", side_effect=keys), \
                             redirect_stdout(io.StringIO()):
-                        self.assertFalse(menu.config_matrix(self.cfg, None, "abc1234",
+                        self.assertFalse(menu.config_matrix(self.cfg, None,
                                                             selected=picked, born=True))
                     self.assertEqual(tuple(picked[role] for role in selected), expected)
 

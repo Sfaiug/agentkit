@@ -64,7 +64,7 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
     def open_c(self):
         term = self.open_term()
         term.keys("c")
-        term.wait("Your runs")
+        term.wait("Version ")       # git's answer landed: whole screens are compared
         return term
 
     def open_born(self):
