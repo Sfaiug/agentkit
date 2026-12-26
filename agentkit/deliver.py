@@ -1184,6 +1184,10 @@ def join_line(lp, upstream, deliver):
         except _Reintegrate as why:
             lp.log(f"integrating again: {why}")
             tip = why.tip
+            # Our own merge may have moved the target. Retry the green delivery with
+            # its behind mark intact so land_from_line records the suite it owes.
+            if tip is None and landing.green_delivery(lp.state["waiting_on"]):
+                continue
             lp.state.pop("waiting_on")
             lp.write()
 

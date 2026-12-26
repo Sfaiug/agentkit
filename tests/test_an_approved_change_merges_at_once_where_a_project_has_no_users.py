@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 import test_key_every_change_lands_through_the_whole_suite as whole
 import test_merge_step as step
-from agentkit import config, deliver, land, record, roundloop, run
+from agentkit import behind, config, deliver, gitcall, land, record, roundloop, run
 
 RULES = whole.RULES.replace("health:", "users: none\nhealth:")
 
@@ -88,6 +88,33 @@ class Join(unittest.TestCase):
         lp.state.update(repair={"command": "true"}, repair_tip=lp.base_sha)
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
+
+    def test_a_merge_that_finishes_during_the_retry_still_owes_its_suite(self):
+        lp = self.passed()
+        merges = []
+
+        def gh(cwd, *args, **_kw):
+            if args[:2] == ("pr", "merge"):
+                merges.append(args)
+                return 1, step.IN_PROGRESS
+            if "graphql" in args:
+                return 0, json.dumps("Work")
+            # GitHub read the PR as open, then finished merging before git read main.
+            run.git(self.owner, "fetch", "origin")
+            run.git(self.owner, "merge", "--squash", "origin/ak/test")
+            self.advance()
+            return 0, step.on_github(self.root / "origin.git")
+
+        def merge():
+            return deliver.push(lp) and deliver.do_merge(lp, step.URL, lp.upstream)
+
+        with patch.object(gitcall, "gh", side_effect=gh), patch.object(deliver.time, "sleep"):
+            deliver.join_line(lp, lp.upstream, merge)
+        self.assertEqual(len(merges), 1)
+        self.assertTrue(lp.state["on_target"])
+        owed = behind.owed(deliver.turn_path(lp, lp.upstream))
+        self.assertEqual([(m["run"], m["commit"]) for m in owed],
+                         [(lp.state["run_id"], run.git(self.owner, "rev-parse", "HEAD"))])
 
     def test_a_saved_delivery_resolves_a_new_conflict_outside_the_lock_then_delivers_once(self):
         lp = self.passed(shared="branch intent\n")
