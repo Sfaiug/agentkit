@@ -97,6 +97,17 @@ class Chosen(Cards):
         self.assertEqual(self.api.pages()[-1], "✅ Done · acme-api <@42>")
         self.assertEqual(self.event()["status"], "delivered")
 
+    def test_marks_apply_to_new_cards_and_retries(self):
+        channels.choose("needs")
+        self.send("needs")
+        notify.terminal_notice.assert_not_called()
+        self.api.script(REFUSED)
+        self.send("done")
+        channels.choose("done")
+        channels.choose("discord")
+        notify.retry_pending()
+        self.assertEqual([r.json["text"] for r in self.api.requests], ["✅ Done · acme-api"])
+
     def test_an_exception_quoting_the_bot_url_stays_private(self):
         with patch("urllib.request.urlopen", side_effect=OSError(f"/bot{TOKEN}/getMe")):
             self.assertEqual(notify.main(["--check"]), 1)
@@ -120,6 +131,7 @@ class Chosen(Cards):
     def test_a_broken_choice_keeps_the_card_until_repaired(self):
         self.choose(chat=True)
         self.assertEqual(self.send(), 1)
+        notify.terminal_notice.assert_called_once()
         for bad in ("null", "{", "{}", '{"on":"telegram"}', '{"on":"other"}'):
             self.path.write_text(bad)
             notify.retry_pending()
@@ -129,6 +141,12 @@ class Chosen(Cards):
         self.api.script(OK)
         notify.retry_pending()
         self.assertEqual(self.event()["status"], "delivered")
+
+    def test_a_sample_reports_failure_only_to_the_page(self):
+        self.api.script(REFUSED, 403)
+        for name in ("telegram", "discord"):
+            self.assertIn("403", channels.sample(name))
+        self.assertEqual(self.err.getvalue(), "")
 
     def test_check_proves_both_bot_and_chat_without_posting_a_card(self):
         self.api.script(BOT, OK, BOT, REFUSED)

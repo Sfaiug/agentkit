@@ -132,21 +132,25 @@ class NoteScreen(unittest.TestCase):
         screen.send(b"c")
         screen.screen("config")
         mark = len(screen.text())
-        # Discord, above Machines, Limits, the switch, Money, Your runs; then opened
+        # Notifications, above Machines, Limits, the switch, Money, Your runs; then opened
         screen.send(DOWN * 30 + b"\x1b[A" * 5 + ENTER)
+        screen.screen("config · notifications", after=mark)
+        screen.send(ENTER)
         screen.screen("config · discord", after=mark)
         # The screen as Enter left it, which ends what moves first (motion.Clock.rest): the way
-        # down drew Discord lit too, its row above still fading.
+        # down drew Notifications lit too, its row above still fading.
         before = screen.screen("config", after=mark,
-                               where=lambda lines: any(line.startswith("›") and "Discord" in line
+                               where=lambda lines: any(line.startswith("›") and "Notifications" in line
                                                        for line in lines))
-        self.assertIn("Discord", screen.highlighted(before))
+        self.assertIn("Notifications", screen.highlighted(before))
         mark = len(screen.text())
         screen.send(DOWN + ENTER + b"https://acme.invalid/hook\r")     # typed under Webhook
         screen.screen("config · discord", after=mark, where=lambda lines: any(
             line.strip().startswith("discord: ") for line in lines[2:-2]))
         self.assertNotIn("\x1b[?1049l", screen.text()[mark:])
         mark = len(screen.text())
+        screen.send(ESC)
+        screen.screen("config · notifications", after=mark)
         screen.send(ESC)
         self.assertEqual(screen.screen("config", after=mark)[1:], before[1:])
         mark = len(screen.text())
