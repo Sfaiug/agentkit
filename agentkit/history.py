@@ -694,6 +694,25 @@ def blame_merge(sha, source, *, log=None):
     return _write(blame, log)
 
 
+def merged_runs(shas, *, log=None):
+    """Each `(merge_sha, run_id)` in `runs` for the commits named in `shas`."""
+    wanted = list(dict.fromkeys(shas))
+    if not wanted:
+        return []
+    try:
+        with contextlib.closing(_connect(readonly=True)) as connection:
+            rows = [row for start in range(0, len(wanted), 500)
+                    for chunk in (wanted[start:start + 500],)
+                    for row in connection.execute(
+                        f"SELECT merge_sha, run_id FROM runs WHERE merge_sha IN ({','.join('?' * len(chunk))})",
+                        chunk).fetchall()]
+        return [(sha, run_id) for sha, run_id in rows if sha and run_id]
+    except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
+        if log is not None:
+            log(f"WARN history: could not look up reverted commits: {exc}")
+        return []
+
+
 def rewrote(seats, plan_line, *, log=None):
     """Stamp `check_rewritten_at`, once, on each run `seats` launched for `plan_line` (`plan.link`)
     that went live within `REWRITE_WINDOW` before now.  Where no history stands no run went live,

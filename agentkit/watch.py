@@ -11444,6 +11444,50 @@ def after_merge_revert(statuses, probes, key, now, dry_run, log):
     return None
 
 
+def undone_line(run_dir, run_state, mark, *, save=True):
+    """One line for a reverted run's seat: which change, and which run took it back out."""
+    title = " ".join((run_state.get("title") or "").split())
+    short, run_id = str(mark.get("commit") or "")[:12], run_state.get("run_id") or run_dir.name
+    what = f"{title} ({short}, run {run_id})" if title else f"Commit {short} (run {run_id})"
+    target, by = mark.get("target") or after_merge_target(run_state), str(mark.get("by") or "")
+    by_title = " ".join((mark.get("title") or "").split()).rstrip(".")
+    who = f"run {by}, {by_title}" if by_title else f"run {by}"
+    line = f"{what} was taken back out of {target} by {who}. Decide the next step."
+    brief = f"Commit {short} (run {run_id}) was taken back out of {target} by run {by}."
+    return handback.seat_notice(line, {}, run_dir, brief, save=save)
+
+
+def _tell_undone(run_dir, st, dry_run, log, now):
+    """Tell a reverted run's seat once, at its prompt, falling back as after-merge breaks do."""
+    def pending(mark):
+        return (isinstance(mark, dict) and mark.get("notified") in (None, False, "")
+                and isinstance(mark.get("by"), str) and bool(mark["by"])
+                and isinstance(mark.get("commit"), str) and bool(mark["commit"]))
+
+    mark = st.get("undone")
+    if not pending(mark):
+        return
+    if dry_run:
+        log(f"would tell {run_dir.name}'s seat: {undone_line(run_dir, st, mark, save=False)}")
+        return
+    if not (run_dir / "run.json").is_file():
+        return
+    with handback.delivery_lock(run_dir):
+        current = run_record.read_state(run_dir)
+        if not current or not handback.same_attempt(st, current) or not pending(mark := current.get("undone")):
+            return
+        line = undone_line(run_dir, current, mark)
+        repo_key = (after_merge_repo(current.get("pr")) or (None,) * 4)[3]
+        seat = after_merge_deliver(
+            None, current, repo_key, line, log, typed=mark.get("typed"),
+            receipt=lambda m: handback.mark_delivery(run_dir, current, undone={**mark, "typed": m}))
+        if seat:
+            handback.mark_delivery(run_dir, current, undone={**mark, "notified": now, "typed": None})
+            log(f"told the {seat} seat: {line}")
+        st.clear()
+        st.update(current)
+
+
 def after_merge_checks(state, dry_run, log, now=None):
     """Follow live health, and hand one break per repository back to fix.
 
@@ -11488,6 +11532,11 @@ def after_merge_checks(state, dry_run, log, now=None):
     for run_dir in directories:
         st = run_record.read_state(run_dir)
         records.append((run_dir, st or {}))
+        if st and isinstance(st.get("undone"), dict):
+            try:
+                _tell_undone(run_dir, st, dry_run, log, now)
+            except PASS_ERRORS as exc:
+                log(f"WARN run {run_dir.name}'s revert notice could not be delivered: {exc}")
         if not st or not st.get("merged"):
             continue
         finished = st.get("finished_at")

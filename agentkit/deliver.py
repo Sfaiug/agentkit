@@ -660,6 +660,8 @@ NOT_MERGEABLE = re.compile(r"Pull Request is not mergeable", re.I)
 
 
 _COMMIT_OID = re.compile(r"(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})")
+# `git revert` writes "This reverts commit <full id>." (or ", reversing ..." on a merge commit).
+REVERT_COMMIT = re.compile(r"\bThis reverts commit ((?:[0-9a-f]{40}|[0-9a-f]{64}))(?![0-9a-fA-F])")
 # Never trigger a partial-clone promisor fetch when probing whether a commit is local.
 _LOCAL_OBJECT_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 
@@ -818,12 +820,64 @@ def owe_suite(state, repo):
         behind.owe(turn, tip, state["run_id"])
 
 
-def mark_merged(state, repo, sha):
+def _mark_reverted(state, repo, sha, target, log=None):
+    """Record who took out any earlier run whose merge commit `sha` reverts; never fails a merge."""
+    if not isinstance(sha, str) or not sha or sha.startswith("-"):
+        return
+    run_id = state.get("run_id")
+    emit = (log if log is not None else
+            gitcall.logger(config.RUNS / run_id) if isinstance(run_id, str) and run_id
+            and (config.RUNS / run_id).is_dir() else gitcall.say)
+    label = run_id or sha[:12]
+
+    def warn(text):
+        try:
+            emit(f"WARN revert notice: {text}")
+        except OSError:
+            pass
+
+    git_dir = repo if repo and Path(repo).is_dir() else state.get("repo")
+    bases = [ref for ref in dict.fromkeys((state.get("base_sha"), state.get("target_sha")))
+             if isinstance(ref, str) and ref and not ref.startswith("-")]
+    if not bases and isinstance(ref := state.get("target") or state.get("base"), str) and ref and not ref.startswith("-"):
+        bases = [ref]
+    if not git_dir or not Path(git_dir).is_dir() or not bases:
+        why = "checkout is unavailable" if not git_dir or not Path(git_dir).is_dir() else "no base commit recorded"
+        return warn(f"cannot read commits for {label}: {why}")
+    try:
+        rc, out = gitcall.git_out(git_dir, "log", "--format=%B", sha, "--not", *bases, "--",
+                                  timeout=10, env=_LOCAL_OBJECT_ENV)
+    except (config.Error, OSError) as exc:
+        return warn(f"cannot read commits for {label}: {exc}")
+    if rc != 0:
+        return warn(f"cannot read commits for {label}: {out[-200:]}")
+    reverted = [commit for commit in dict.fromkeys(REVERT_COMMIT.findall(out)) if commit.strip("0")]
+    if not reverted or not isinstance(run_id, str) or not run_id:
+        return
+    by_title = " ".join((state.get("title") or "").split())
+    for commit, undone_id in history.merged_runs(reverted, log=emit):
+        undone_dir = config.RUNS / undone_id
+        if (undone_id == run_id or Path(undone_id).name != undone_id or undone_id in (".", "..")
+                or not (undone_dir / "run.json").is_file()):
+            continue
+        try:
+            with handback.delivery_lock(undone_dir):
+                undone = run_record.read_state(undone_dir)
+                if undone and not undone.get("undone"):
+                    handback.mark_delivery(undone_dir, undone, undone={
+                        "by": run_id, "title": by_title, "commit": commit, "target": target,
+                        "typed": None, "notified": None})
+        except (config.Error, OSError, TypeError, ValueError) as exc:
+            warn(f"cannot mark reverted run {undone_id}: {exc}")
+
+
+def mark_merged(state, repo, sha, log=None):
     """Put on `state`, for the caller to save, that its delivery of `sha` merged, with what proving
     it live stands on; what the merge owes is kept before that, so a crash loses nothing."""
     from . import watch  # here, not at the top: it reaches run
     owe_suite(state, repo)
     state.update(merged=True, **watch.merge_record(repo, sha))
+    _mark_reverted(state, repo, sha, watch.after_merge_target(state), log=log)
 
 
 def merged(lp, url, method, upstream, current=None):
@@ -834,7 +888,7 @@ def merged(lp, url, method, upstream, current=None):
     Without it, this run's own merge call made the merge: GitHub is asked for the PR, and the
     PR told how to revert it.  Every call after the merge is tried `once`: a failure is
     logged, never waited out or retried, as the merge stands whatever they answer."""
-    mark_merged(lp.state, lp.wt, lp.state.get("delivery_sha"))
+    mark_merged(lp.state, lp.wt, lp.state.get("delivery_sha"), log=lp.log)
     lp.write()
     lp.log(f"--- merge: merged {url} with --{method}")
     own, origin, why = current is None, None, ""
@@ -1709,7 +1763,7 @@ def merge_own_pr(lp, url):
         ours = (remote["sha"] in expected
                 and (current.get("base") or {}).get("ref") == upstream.removeprefix("origin/"))
         if current.get("merged") and ours:
-            mark_merged(lp.state, lp.wt, remote["sha"])
+            mark_merged(lp.state, lp.wt, remote["sha"], log=lp.log)
             lp.write()
             return True
         if current.get("state") != "open" or not ours:

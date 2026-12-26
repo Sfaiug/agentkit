@@ -2114,7 +2114,7 @@ def cmd_merge(argv):
             elif info.get("state") == "MERGED":
                 # a delivery whose merge went through before its record did: what proving
                 # it live stands on is recorded here as on every merge path
-                mark_merged(state, lp.wt, head)
+                mark_merged(state, lp.wt, head, log=log)
             elif info.get("state") != "OPEN":
                 note(lp, "PR is closed without a merge", failed=True)
         if not state.get("merged") and not state.get("merge_failed"):
