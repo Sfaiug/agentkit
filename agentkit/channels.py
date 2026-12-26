@@ -87,7 +87,6 @@ def _save(change):
             data = change(_saved())
             if data is not None:
                 orch.replace_file(path, (json.dumps(data, indent=2) + "\n").encode())
-            return data
     except OSError as exc:
         raise config.Error(f"cannot write notify.json: {exc.strerror or type(exc).__name__}") from None
 
@@ -113,15 +112,16 @@ def destination(data, name):
 def configured():
     def subscribed(saved):
         data = _settings(saved)
-        if data["on"] == "push" and "push" not in data:
-            groups = ("".join(secrets.choice(TOPIC_CHARS) for _ in range(4)) for _ in range(3))
-            data["push"] = {"topic": "ak-" + "-".join(groups)}
-        return data
+        if data["on"] != "push" or "push" in data:
+            return None     # another process was first, and its choice needs no second write
+        groups = ("".join(secrets.choice(TOPIC_CHARS) for _ in range(4)) for _ in range(3))
+        return {**data, "push": {"topic": "ak-" + "-".join(groups)}}
 
     data = settings()
     # A check and the first card must agree on one subscription.
     if data["on"] == "push" and "push" not in data:
-        data = _save(subscribed)
+        _save(subscribed)
+        return configured()
     return destination(data, data["on"])
 
 

@@ -153,18 +153,21 @@ class Connected(Sandbox):
             self.fails("cannot read notify.json", channels.configured)
         self.assertTrue(self.path.is_symlink())
 
-    def test_a_phone_s_first_topic_never_undoes_a_bot_connected_meanwhile(self):
-        self.path.write_text('{"on":"push"}')
+    def test_a_phone_s_first_topic_writes_nothing_once_another_process_was_first(self):
         self.api.waiting = [message(1, "/start c0de")]
         save = channels._save
+        for first in (lambda: channels.telegram_chat(TOKEN, "c0de"), channels.configured):
+            self.path.write_text('{"on":"push"}')
 
-        def connected_first(change):
-            with patch.object(channels, "_save", save):
-                channels.telegram_chat(TOKEN, "c0de")
-            return save(change)
+            def after_another(change):
+                with patch.object(channels, "_save", save):
+                    first()
+                    self.chosen = channels.configured()
+                with patch("os.replace", side_effect=OSError(28, "No space left on device")):
+                    save(change)
 
-        with patch.object(channels, "_save", connected_first):
-            self.assertEqual(channels.configured(), channels.Telegram(TOKEN, 5))
+            with patch.object(channels, "_save", after_another):
+                self.assertEqual(channels.configured(), self.chosen)
 
     def test_a_write_that_fails_changes_nothing_and_can_be_asked_again(self):
         self.api.waiting = [message(n) for n in range(1, 101)] + [message(101, "/start c0de")]
