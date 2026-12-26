@@ -434,13 +434,14 @@ def changed_paths(lp, head, *only, env=None):
                                          f"{lp.base_sha}...{head}", env=env).split("\0") if p]
 
 
-def changed_test_paths(lp, head="HEAD", named=True, changed=None):
+def changed_test_paths(lp, head="HEAD", named=True, changed=None, cited=None):
     """The branch's changed tests among `changed`, by default `changed_paths(lp, head)`:
-    test-shaped paths, and with `named` every file a done-when command names."""
+    test-shaped paths, and with `named` every file a done-when command names, save the one a
+    finding `cited`: the product itself, whose fault laid over the old code merged as an old one."""
     # Include removed paths too: renaming a test out of discovery must remain visible.
     return [p for p in (changed_paths(lp, head) if changed is None else changed) if (
         any(part in TEST_DIRS for part in Path(p).parts[:-1]) or test_named(p)
-        or (named and any(p in cmd for cmd in getattr(lp, "cmds", []))))]
+        or (named and p != cited and any(p in cmd for cmd in getattr(lp, "cmds", []))))]
 
 
 def test_named(path):
@@ -550,14 +551,14 @@ def at_commit(commit, source=None, paths=()):
 def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, cited=None):
     """Replay evidence at `revision` with the changed tests of `tests_from` laid over, in a throwaway
     copy of the run's checkout, leaving the round's `replay` row in history. `env` changes the
-    command's environment, None dropping a variable. `cited` asks whether that exact path was
-    among those laid over."""
+    command's environment, None dropping a variable. `cited` is the path a finding is about, and
+    asks whether it was among those laid over."""
     # The owner, 23 Dec 2026, in place of their 18 Nov "this stays as it is" about the clean-up
     # after a proof: it runs in a copy that goes with it, so there is nothing to undo.
     from . import gate  # here, not at the top: gate reaches run
     asked = time.time()
     run_record.stop_check(lp.run_dir)
-    paths, first = changed_test_paths(lp, tests_from) if tests_from and not lp.scratch else [], None
+    paths, first = changed_test_paths(lp, tests_from, cited=cited) if tests_from and not lp.scratch else [], None
     lp.log(f"--- review proof: checking {revision or 'workspace'}")
     env = {key: value for key, value in {**gate.suite_env(), **(env or {})}.items()
            if value is not None and key not in (hand_in.ENV, hand_in.CONTINUE)}
@@ -786,7 +787,8 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
         if kind == "follow-up":
             if not lp.scratch and "run" in evidence:
                 command = evidence["run"]
-                base = proof_on(lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head)
+                base = proof_on(lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head,
+                                cited=row["path"] if deferred else None)
                 evidence = {"run": command, "commit": lp.base_sha, **base}
                 if deferred:
                     evidence = {"run": command, "commit": head, **proof_on(
@@ -826,7 +828,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
         if outside:
             # a proof that cannot run or finish there shows no break, as on base above
             on_since = proof_on(lp, evidence["run"], lp.round_dir / f"proof-{index}-since.log",
-                                since, head)
+                                since, head, cited=row["path"])
             outside = on_since["returncode"] != 0 or on_since["killed"]
         if outside:
             # too late to hold the change up, yet proven: a fix run of its own mends it once merged
