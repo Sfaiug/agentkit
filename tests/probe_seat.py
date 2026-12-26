@@ -4,10 +4,12 @@
 
 At an empty prompt send a line of `watch.longest()` characters, send another while working
 and wait for the empty prompt again. On Claude Code also ask for one question, answer it
-and wait for the turn to end. Exit 1 naming the first unmet step and the pane's last rows.
+and wait for the turn to end. Exit 1 naming the first unmet step and the pane's last rows,
+or os.EX_TEMPFAIL where ak put that step's line off before any of it went in.
 """
 
 import argparse
+import os
 from pathlib import Path
 import re
 import sys
@@ -152,7 +154,9 @@ def probe(name, wait):
                 time.sleep(POLL)
         except ERRORS as exc:
             return fail(step, str(exc), fresh_pane(), logs)
-        return None if sent is True else fail(step, f"type_checked returned {sent!r}", fresh_pane(), logs)
+        if sent is not True:
+            fail(step, f"type_checked returned {sent!r}", fresh_pane(), logs)
+            return os.EX_TEMPFAIL if sent is None else 1
 
     def working(pane):
         return watch.screen_state(harness, pane)[0] == "working"

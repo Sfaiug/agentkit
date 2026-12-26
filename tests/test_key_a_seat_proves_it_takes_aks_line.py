@@ -101,7 +101,7 @@ class ASeatProvesItTakesAksLine(unittest.TestCase):
             # Retrying for --wait would outlast drive_probe's own bound.
             done, _ = self.drive_probe(home, "acme", 120,
                                        lambda _t: (seat.wait_lines(1), seat.show(bare)))
-            self.assertEqual((done.code, len(seat.lines())), (1, 1), done.out + done.err)
+            self.assertEqual((done.code, len(seat.lines())), (75, 1), done.out + done.err)
             self.assertIn("step 4: type_checked returned None", done.err)
 
     def test_composer_never_reads_as_line_fails_step_2_without_enter(self):

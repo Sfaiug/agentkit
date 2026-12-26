@@ -2096,11 +2096,16 @@ for harness, names in offered.items():
 while IFS= read -r -d '' -u 3 HARNESS && IFS= read -r -d '' -u 3 MODEL &&
       IFS= read -r -d '' -u 3 SEAT; do
   SMOKE_LOGIN=seat skip_spent "6h $HARNESS" "$MODEL" && continue
-  newseat "$MODEL" "$SEAT" >"$WORK/seat-6h-$HARNESS.log" 2>&1
-  python3 "$REPO/tests/probe_seat.py" "$SEAT" >"$WORK/probe-$HARNESS.log" 2>&1
-  PROBERC=$? WHY=""
-  ak orch stop "$SEAT" >>"$WORK/seat-6h-$HARNESS.log" 2>&1
-  ak orch stop "$SEAT" >>"$WORK/seat-6h-$HARNESS.log" 2>&1
+  # A line ak puts off waits for its next pass; here one more seat, a new one, is asked instead.
+  for _ in 1 2; do
+    newseat "$MODEL" "$SEAT" >"$WORK/seat-6h-$HARNESS.log" 2>&1
+    python3 "$REPO/tests/probe_seat.py" "$SEAT" >"$WORK/probe-$HARNESS.log" 2>&1
+    PROBERC=$? WHY=""
+    ak orch stop "$SEAT" >>"$WORK/seat-6h-$HARNESS.log" 2>&1
+    ak orch stop "$SEAT" >>"$WORK/seat-6h-$HARNESS.log" 2>&1
+    [ "$PROBERC" = 75 ] && ! tm has-session -t "=$SEAT" 2>/dev/null &&
+      [ ! -e "$HOME/.agentkit/state/session-$SEAT.json" ] || break
+  done
   [ "$PROBERC" = 0 ] || WHY="$(head -1 "$WORK/probe-$HARNESS.log") (exit $PROBERC)"
   if tm has-session -t "=$SEAT" 2>/dev/null || [ -e "$HOME/.agentkit/state/session-$SEAT.json" ]; then
     WHY="${WHY:+$WHY; }seat $SEAT or its record is still there after two stops"
