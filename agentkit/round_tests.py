@@ -1,21 +1,18 @@
 """The project's own tests a round runs once its reviewer passed it (`roundloop.chosen_tests`):
-those its change edits, those that stopped the most landings, up to one linked by a past edit,
+those its change edits, then those most likely to catch what it breaks in the time allowed,
 and on a landing repair, alerts from the failed batch that fit the time left.
 
 It hides which they are.  First each file the change adds or edits (`suite_times.origins`) that
 the project's time record (`suite_times`) times, whole or in parts, handed whole as the record
 spells it -- or by its new path as git names it for a renamed file whose old path the record
 names as git does; a test file the change adds has no time yet: the task's own check names it,
-and landing runs it.  Then those landing checks of the last WINDOW were red on, flakes aside
-(`history.test_audit`), each as the name the record times it by: its own, else its file's, for a
-runner that reports a file's seconds and names the test that failed (`tests/a.py::test_b`).  A
-name stands once, by the distinct runs its reds stopped, the most first, then quickest by
-recorded time, then by name, as many as their recorded times fit in one piece of the suite, at
+and landing runs it. Failures count for the name the record times, else its file's for a
+runner that times a file and names the test that failed (`tests/a.py::test_b`). The highest
+scores go first, quickest then by name on ties, as many as fit in one piece of the suite, at
 most LONGEST: the median piece of the latest landing check that ran it whole, or its slowest
 entry's time for a suite that runs uncut or no landing ran whole in pieces yet.  A test taken by
 its own name whose file is taken too is not handed, as the file runs it; its time goes to no
-other.  With the time left, one more can run from the preceding WINDOW, ranked the same way
-by distinct merges sharing a changed path outside the known tests (`landing_history.past_edits`).
+other.
 Left out are one the record times by neither name, one whose file is gone, and one the
 target is red on now by its landing line's record (`land.red_tests`), a file by a test of it,
 which no round can fix, an edited one too (a renamed one by its old name): the change's own edits
@@ -41,11 +38,9 @@ import stat
 import tempfile
 import time
 
-from . import (batch_replay, config, delivery_latency, gitcall, history, landing_history, record,
-               suite_times, verification_delta, verification_patterns, verification_repair)
+from . import (alike_tests, batch_replay, config, delivery_latency, gitcall, history, landing_history,
+               record, suite_times, verification_delta, verification_patterns, verification_repair)
 
-# The landings looked back over: a ceiling on what a round spends, never a target, so a project
-# whose landings were red on fewer tests runs fewer.
 WINDOW = batch_replay.WINDOW
 # The most recorded seconds of them a round runs, however long a piece of the suite takes.  A piece
 # takes longer the busier the host is, so sets as long as one made a busy host busier: on 25 Dec
@@ -285,6 +280,36 @@ def _publish(context, decided_at, repository_id, line, budget, proposals, path_m
                 os.unlink(tmp)
 
 
+def _ranked(times, likeness, files, reds, past):
+    def timed(test):
+        return test if test in times else test.partition("::")[0]
+
+    stops = {}
+    for test, ids in reds.items():
+        if (name := timed(test)) in times:
+            stops.setdefault(name, set()).update(ids)
+
+    counts = Counter(f for _, _, paths, _ in past for f in paths & files)
+    rare = alike_tests.rarity(len(past), counts)
+    shares = {}
+    for run, test, paths, named in past:
+        if (name := timed(test)) in times and (common := paths & files):
+            share = math.fsum(rare[f] for f in common) / math.sqrt(1 + len(paths)) / named
+            by_run = shares.setdefault(name, {})
+            by_run[run] = max(by_run.get(run, 0), share)
+    caught = {name: sum(sorted(runs.values())[-3:]) for name, runs in shares.items()}
+
+    # Owner, 25 Dec 2026: "the longer a user uses AK with a repositories, like the better
+    # it gets, like the system should learn what test to run". This replaces most landings
+    # stopped first (4 Dec 2026, "Keep as built"). Runners still declare no quick checks.
+    scores = Counter()
+    for part in (likeness, caught, {name: len(ids) for name, ids in stops.items()}):
+        if peak := max(part.values(), default=0):
+            for name, value in part.items():
+                scores[name] += value / peak
+    return sorted(scores, key=lambda n: (-scores[n] / (1 + times[n]), times[n], n))
+
+
 def chosen(lp):
     """(the target's `tests:` line, the tests of it the round runs), or None where the round has
     none to run or does not answer for this change: it answers for a task run and for the review
@@ -318,7 +343,8 @@ def chosen(lp):
     # History knows a project by the name its writer records, none for a folder with no UTF-8
     # spelling: such a one reads no history, never the rows of another recorded without a name.
     repo, since = history._repo_name(lp.state["repo"]), decided_at - WINDOW
-    reds, piece, _ = history.test_audit(repo, since) if repo is not None else ({}, None, 0)
+    reds, piece, past = (history.round_audit(repo, since, lp.state.get("run_id"))
+                         if repo is not None else ({}, None, []))
     # A run in the repository itself may aim at a branch origin has none of, which the line holds
     # red on nothing: it holds a target red only by a tree origin has.  `show-ref --verify` reads
     # that exact ref, never a tag however named; a git that stopped raises all the same.
@@ -348,57 +374,35 @@ def chosen(lp):
     same = {new for new, old in origins.items() if old in (None, new)}
     renamed = {new: old for new, old in origins.items() if old not in (None, new)}
     moved = set(renamed.values())
-    edited = {file: path for file in timed if (path := os.path.normpath(file)) in same}
-    edited_in_place = edited.keys() - held
-    edited_renamed = {new for new, old in renamed.items() if old in timed and old not in held}
+    edited_in_place = {file for file in timed - held if os.path.normpath(file) in same}
+    renamed_tests = {new for new, old in renamed.items() if old in timed}
+    edited_renamed = {new for new in renamed_tests if renamed[new] not in held}
     tests = sorted(edited_in_place | edited_renamed)
     proposals = [(name, "edited", None if name in edited_renamed else times.get(name))
                  for name in tests]
-    # One piece of the suite, a ceiling as WINDOW is: a suite cut finer runs fewer.  One the
+    # One piece of the suite: a suite cut finer runs fewer.  One the
     # target runs uncut, whatever it ran as before, or no landing ran whole in pieces yet, its
-    # slowest entry's time: the finest piece it could be cut into, so the top red fits if any may.
+    # slowest entry's time: the finest piece it could be cut into, so the top score fits if any may.
     # Decimal keeps decimal-second times (e.g. 10.1 + 30.2 in 40.3) from dropping an exact fit.
     sharded = gate.names_shard(line)
     budget = Decimal(str(min(LONGEST, piece if piece is not None and sharded
                              else max(times.values()))))
 
-    def candidates(failures):
-        stops = {}
-        for test, ids in failures:
-            name = test if test in times else test.partition("::")[0]
-            if ids and name in times:
-                stops.setdefault(name, set()).update(ids)
-        for name in sorted(stops, key=lambda name: (-len(stops[name]), times[name], name)):
-            file = name.partition("::")[0]
-            cost = Decimal(str(times[name]))
-            # A compatibility symlink can leave a renamed file's old path on disk.
-            if (spent + cost <= budget and name not in held and renamed.get(file) not in held
-                    and file not in tests and file not in moved
-                    and os.path.isfile(os.path.join(lp.wt, file))):
-                yield name, cost
-
+    files = alike_tests.changed_files(lp.wt, lp.base_sha)
+    likeness = alike_tests.scores(lp.wt, lp.base_sha, times, files, renamed_tests)
     spent, taken = Decimal(0), {}
-    for name, cost in candidates((test, red["landings"]) for test, red in reds.items()):
-        taken[name] = cost
-        spent += cost
-    recent = [name for name in taken if not ("::" in name and name.partition("::")[0] in taken)]
-    tests += recent
-    proposals += [(name, "recent_landing_stop", times[name]) for name in recent]
-    # Failures can identify tests before the runner has timed them.
-    known = timed | red_files | _files(reds)
-    paths = {new for new, old in origins.items() if new not in known and old not in known}
-    paths.difference_update(edited.values())
-    past = (landing_history.past_edits(repo, paths, since - WINDOW, since)
-            if repo is not None else {})
-    # Don't replace a chosen case with its file. Only runner names split at ::, since
-    # a renamed test's literal Git path can also contain ::.
-    covered = set(tests) | _files(taken)
-    for name, cost in candidates(past.items()):
-        if name not in covered:
+    for name in _ranked(times, likeness, files, reds, past):
+        file = name.partition("::")[0]
+        cost = Decimal(str(times[name]))
+        # A compatibility symlink can leave a renamed file's old path on disk.
+        if (spent + cost <= budget and name not in held and renamed.get(file) not in held
+                and file not in tests and file not in moved
+                and os.path.isfile(os.path.join(lp.wt, file))):
             taken[name] = cost
-            tests.append(name)
-            proposals.append((name, "past_shared_edit", times[name]))
-            break
+            spent += cost
+    ranked = [name for name in taken if not ("::" in name and name.partition("::")[0] in taken)]
+    tests += ranked
+    proposals += [(name, "ranked", times[name]) for name in ranked]
     extra = []
     if sharded and lp.state.get("waiting_on") and len(times) <= verification_patterns.MAX_TESTS:
         try:

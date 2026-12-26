@@ -897,7 +897,7 @@ def check_passed(run_id, kind, tree):
 def test_reds(checked, confirmed, flaky, known=()):
     """Keep a suite's named outcomes with its check's identity; a run with no row keeps none,
     and a check none of `known`, the target's own red it let fail (`land.red_part`).  A landing's
-    reds are those its verdict blames on a change (`test_audit`'s `landings`), kept once, as
+    reds are those its verdict blames on a change (`round_audit`), kept once, as
     that verdict is written (`land.check_line`): its checks keep their flakes alone
     (`gate.run_done_when`'s `blamed`), as a check red before the pass finds the test the
     target's own blames nobody, and no row is ever taken out again."""
@@ -988,10 +988,52 @@ def _audit_checks(db, repo, moments):
     return median(end - start for start, end in best[2]) if best else None
 
 
-def test_audit(repo, since=0):
+def round_audit(repo, since, current=None):
+    """Recent landing stops, piece seconds and past failures with their changed files.
+    Count a run once per test, using the narrowest check that named it. A check stopped
+    for silence can name its whole set. Only the file evidence ages out after 2,000 runs.
+    """
+    stops, piece, past = {}, None, []
+    try:
+        with contextlib.closing(_connect(readonly=True)) as db:
+            db.execute("BEGIN")
+            with contextlib.suppress(sqlite3.Error):
+                piece = _audit_checks(db, repo, [])
+            rows = db.execute("""
+                WITH reds AS (
+                    SELECT t.* FROM test_reds t CROSS JOIN runs USING (run_id)
+                    WHERE repo=? AND run_id IS NOT ? AND flaky=0 AND t.kind IN ('landing','chosen')
+                ), latest AS (
+                    SELECT run_id, task_files FROM reds JOIN runs USING (run_id)
+                    WHERE task_files IS NOT NULL GROUP BY run_id
+                    ORDER BY MAX(at) DESC, run_id DESC LIMIT 2000
+                ), checks AS (
+                    SELECT reds.*, task_files,
+                           COUNT(*) OVER (PARTITION BY run_id, round, kind, tree, at) AS named
+                    FROM reds LEFT JOIN latest USING (run_id)
+                    WHERE task_files IS NOT NULL OR (kind='landing' AND at>=?)
+                )
+                SELECT run_id, test, MAX(kind='landing' AND at>=?), MIN(named), task_files
+                FROM checks GROUP BY run_id, test
+            """, (repo, current, since, since))
+            for run, test, stopped, named, raw in rows:
+                if stopped:
+                    stops.setdefault(test, set()).add(run)
+                if raw:
+                    try:
+                        paths = json.loads(raw)
+                    except (ValueError, TypeError, RecursionError):
+                        continue
+                    if isinstance(paths, list) and all(isinstance(p, str) for p in paths):
+                        past.append((run, test, set(paths), named))
+    except (OSError, sqlite3.Error, UnicodeEncodeError):
+        pass
+    return stops, piece, past
+
+
+def test_audit(repo):
     """Per-file outcomes, the median seconds of a piece of the latest landing check that ran the
-    suite whole, and the span in days of retained repo rows; `landings` is the set of runs whose
-    landing check a test stopped from `since` on.  Whole is every one of its more than one
+    suite whole, and the span in days of retained repo rows. Whole is every one of its more than one
     pieces run to its end as first run on one tree (`gate.ran_to_end`): a piece run again and a
     narrowing's tests take seconds, and the pieces of every row retained, mostly a week older
     and cut finer, read a fifth of what a landing's took (17 Nov 2026)."""
@@ -1005,7 +1047,7 @@ def test_audit(repo, since=0):
             if "test_reds" in tables:
                 # With stale statistics, starting from runs can rescan every red per run.
                 _, _, runs = _check_tables(connection)
-                reds = {row["test"]: {**row, "landings": set()} for row in connection.execute(
+                reds = {row["test"]: dict(row) for row in connection.execute(
                     "SELECT test, SUM(CASE WHEN flaky=1 THEN 1 ELSE 0 END) AS flakes, "
                     "COUNT(DISTINCT CASE WHEN flaky=0 AND t.kind IN "
                     "('done-when','chosen','rules','landing') THEN t.run_id END) AS catches, "
@@ -1015,12 +1057,6 @@ def test_audit(repo, since=0):
                     "AND abs(at)<9e999 THEN at END) AS last "
                     f"FROM test_reds t CROSS JOIN {runs} USING (run_id) WHERE runs.repo=? GROUP BY test",
                     (repo,))}
-                for test, run_id in connection.execute(
-                        "SELECT DISTINCT t.test, t.run_id "
-                        f"FROM test_reds t CROSS JOIN {runs} USING (run_id) "
-                        "WHERE runs.repo=? AND t.flaky=0 AND t.kind='landing' AND t.at>=?",
-                        (repo, since)):
-                    reds[test]["landings"].add(run_id)
             if "checks" in tables:
                 budget = _audit_checks(connection, repo, moments)
     except (OSError, sqlite3.Error, UnicodeEncodeError):
