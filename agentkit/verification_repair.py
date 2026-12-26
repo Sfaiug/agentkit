@@ -27,8 +27,9 @@ def labels(line, run_id, command, now):
     return overlap(line, (run_id,), command, now)
 
 
-def overlap(line, runs, command, now):
-    """`labels` of the latest batch on `line` that decided any of `runs`, or () unless it failed."""
+def overlap(line, runs, command, now, *, files=False):
+    """`labels` of the latest batch on `line` that decided any of `runs`, or () unless it failed.
+    With `files`, project each nonflaky case label to its recorded file digest, counting each once."""
     try:
         if not (all(type(t) is str and t.strip() and "\0" not in t and t.encode()
                     for t in (line, command, *runs))
@@ -64,9 +65,13 @@ def overlap(line, runs, command, now):
                         if (outcome == "fail" and all(map(verification_result._moment, (started, finished)))
                                 and batch_replay._in_order(now - batch_replay.WINDOW, started, finished, now)
                                 and landing_history.shadow_digest(seal, line, tree, head) == want
-                                and (evidence := verification_result._alert(alert, outcome)) is not None):
+                                and (evidence := verification_result._alert(alert, outcome, with_files=files)) is not None):
                             flaky = set(evidence["flaky"])
-                            return tuple(h for h in evidence["labels"] if h not in flaky)
+                            kept = (h for h in evidence["labels"] if h not in flaky)
+                            if files:
+                                projected = evidence["files"]
+                                return tuple(sorted({projected.get(h, h) for h in kept}))
+                            return tuple(kept)
                         return ()
     except (gitcall.Stopped, record.StopRequested):
         raise
