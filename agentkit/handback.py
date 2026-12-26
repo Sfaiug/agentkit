@@ -1497,6 +1497,7 @@ def start_followups(state, run_dir, log, cfg=None, repair=None, split=None):
                     # reviewer's for a follow-up, and the run makes it pass: one task for both
                     task += (
                         f"{taskfile.FIX_THE_COMMAND}\n\n"
+                        + (f"{taskfile.TAKE_IT_OUT}\n\n" if repair else "") +
                         f"## Done when\n```bash\n{repair['check'] if repair else checks[item]}\n```\n")
                 else:
                     task += (
