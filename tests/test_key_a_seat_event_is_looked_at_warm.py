@@ -30,19 +30,18 @@ from test_key_a_turn_s_end_is_looked_at_warm import AUDIT, WarmAudit
 
 NAME = "acme"
 BOUND = 120       # seconds a look may take on a loaded host
-# The looker's fork showing a step, its first listing of the runs since they were read failing
+# The looker's fork showing a step, its first listing of the runs failing
 FAILED_LISTING = """
 import errno, os, sys
 sys.path.insert(0, sys.argv[1])
 from agentkit import config, looker, menu
-records, scan, failed = menu.run_records(cache=False, rest_may_lag=True), os.scandir, []
+records, scan, failed = menu.run_records(cache=False), os.scandir, []
 def flaky(path):
     if not failed and os.path.samefile(path, config.RUNS):
         failed.append(path)
         raise OSError(errno.EIO, "listing failed")
     return scan(path)
 os.scandir = flaky
-os.utime(config.RUNS, (1, 1))       # the listing held is no longer the runs'
 looker.take(sys.argv[2], "", "publish", "", (), None, None, records)
 assert records and failed
 """

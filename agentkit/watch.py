@@ -3896,14 +3896,19 @@ def announce_state(session, cfg=None, look=False, **facts):
     All of it happens under `announcing`, and `look` has the seat's screen and hooks read
     there too (`look_at`), so the record and the bar always carry the same word, and it is
     the one the newest facts say.  `held` says the caller holds the seat's lock, under which
-    that look asks a question the seat kept back (`look_at`).
+    that look asks a question the seat kept back (`look_at`).  `read` reads the runs there too, so
+    a run a draw before this one saw is in them; where it fails, the decision reads them itself.
     """
     name = session["name"]
+    read = facts.pop("read", None)
     on_look = facts.pop("on_look", None)
     looked = facts.pop("looked", False)
     dismissed = facts.pop("dismissed", None)
     held = facts.pop("held", False)
     with announcing(name):
+        if read:
+            with suppress(config.Error, OSError, ValueError):
+                facts["records"] = read()
         if look:
             facts["harness"], facts["live"] = look_at(session, cfg=cfg, held=held, **({"saw": on_look} if on_look is not None else {}))
             if dismissed:

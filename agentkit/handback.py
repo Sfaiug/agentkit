@@ -570,11 +570,11 @@ def redress_seat(session):
         config.runs_moved_path().touch()
     except OSError:
         pass   # the next draw's own read, or the menu's timer, catches up
-    # the live install's, whichever version the run is on: its looker is the one up, and no other
-    # code writes a bar (`update.publishes`)
-    publish = shlex.join([sys.executable, str(versions.live() / "agentkit/looker.py"), session, "",
-                          "publish"])
     try:
+        # the live install's, whichever version the run is on: its looker is the one up, and no
+        # other code writes a bar (`update.publishes`)
+        publish = shlex.join([sys.executable, str(versions.live() / "agentkit/looker.py"), session,
+                              "", "publish"])
         # silent and always 0: tmux shows a job's output, or its failure, in the seat's pane
         orch.tmux_out("run-shell", "-b", "-t", f"={session}:",
                       orch.tmux_text(f"{publish} </dev/null >/dev/null 2>&1; true"),
@@ -583,7 +583,7 @@ def redress_seat(session):
         pass
 
 
-def publish_seat(session, read=lambda: None):
+def publish_seat(session, read=None):
     """`redress_seat`'s job: that seat's bar, if tmux still holds it on agentkit's own server.
     The warm looker hands over how it `read`s the runs (`looker.take`): a fresh Python takes
     seconds and half a gigabyte to read them all, and every step of every run sends one here.
@@ -628,7 +628,7 @@ def publish_seat(session, read=lambda: None):
         # that seat alone: `find` falls back to the name's slug, another seat's lock
         if (seat is not None and config.normalize_session(seat["name"]) == session
                 and orch.on_own_server(seat)):
-            watch.announce_state(seat, records=read())     # in its turn: with every move before it
+            watch.announce_state(seat, read=read)
 
 
 def seat_tallies(records, now=None):
