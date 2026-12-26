@@ -15,7 +15,6 @@ from unittest.mock import Mock, call, patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import gate, host  # noqa: E402
-from agentkit.run import RUN_CPU_WEIGHT  # noqa: E402
 
 MS = 1_000_000
 ROW = "avg10=0.00 avg60=0.00 avg300=0.00 total={0}\n"
@@ -37,7 +36,7 @@ class CounterTime(unittest.TestCase):
         self.slice, self.membership = self.root / "cg/acme.slice", self.root / "cgroup"
         self.runs = self.slice / "runs.slice"
         check, fix, api = (self.runs / f"{name}.scope" for name in ("check", "fix", "api"))
-        for scope, weight in ((check, host.CPU_WEIGHT_MAX), (fix, 1), (api, RUN_CPU_WEIGHT)):
+        for scope, weight in ((check, host.CPU_WEIGHT_MAX), (fix, 1), (api, 1)):
             scope.mkdir(parents=True)
             (scope / "cpu.weight").write_text(f"{weight}\n")
         (self.root / "pressure").mkdir()
