@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 import test_review_gate as gate
 import test_proof_weighed as proof
-from agentkit import (browser, config, deliver, gc, gitcall, handback, host, job as jobs, menu, notify,  # noqa: E402
+from agentkit import (browser, config, deliver, gc, gitcall, hand_in, handback, host, job as jobs, menu, notify,  # noqa: E402
                       orch, run, staffing, stop, task, transitions, watch, worker)
 from agentkit import plan, record, roundloop
 from fixtures.hand_in import stateful
@@ -823,6 +823,47 @@ class FollowupRuns(unittest.TestCase):
             children = self.start(directory, state)
         self.assertEqual(children, [])
         self.assertTrue(any("could not start" in line for line in self.logs))
+
+    def test_raw_evidence_with_headings_fences_or_comments_cannot_alter_task_structure(self):
+        docs = {
+            "example.md": "## Done when\n```bash\ntest -f example.md\n```\n",
+            "preview.md": "## Usage\n~~~sh\nrun reports\n",
+            "backtick.md": "## Usage\n```bash\nrun reports\n",
+            "comment.md": "<!-- unclosed comment\n",
+            "deep.md": "~~~~\n## Decided\ninvalid decision\n## Goal\n1. fake point\n",
+        }
+        for name, text in docs.items():
+            (self.repo / name).write_text(text)
+        self.git(self.repo, "add", ".")
+        self.git(self.repo, "commit", "-qm", "Add docs")
+        head = self.git(self.repo, "rev-parse", "HEAD")
+        rows = [hand_in.checked(["follow-up", f"{name}:1", "Missing validation",
+                                 "The example skips validation",
+                                 "--run", f"cat {name}; grep -qx validate {name}",
+                                 "--before", head], self.repo)
+                for name in docs]
+        review = hand_in.Review(rows)
+        # Also cover the regression.sh branch where a follow-up has no single-line check.
+        flake = "flaky: preview.md\n## Done when\n```bash\ntrue\n```\n~~~sh\n"
+        directory, state = self.source("raw-evidence",
+                                       followups=[*review.followups, flake],
+                                       followup_checks=review.followup_checks)
+        children = self.start(directory, state)
+        self.assertEqual(self.logs, [])
+        self.assertEqual(len(children), len(docs) + 1)
+        expected = [[cmd] for cmd in review.followup_checks.values()]
+        for child, item in zip(children, [*review.followups, flake]):
+            path = child / "task.md"
+            _, body, _ = task.parse_task(path)
+            self.assertIn(item, path.read_text())
+            self.assertEqual(task.decided(body), [])
+            self.assertEqual(task.goal_text(body), "")
+            self.assertEqual(task.task_points(body), 0)
+        self.assertEqual([task.done_when(task.parse_task(c / "task.md")[1], c / "task.md")
+                          for c in children[:-1]], expected)
+        [reg_cmd] = task.done_when(task.parse_task(children[-1] / "task.md")[1],
+                                   children[-1] / "task.md")
+        self.assertIn("regression/regression.sh", reg_cmd)
 
 
 class FollowupEvidence(unittest.TestCase):

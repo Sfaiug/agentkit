@@ -88,6 +88,13 @@ def goal_text(body):
     return next(_sections(body, "Goal"), "")
 
 
+def fenced(text):
+    """Wrap raw text in a tilde fence longer than any tilde run it holds, so nothing
+    inside reads as a task heading, fence or HTML comment (`_lines`)."""
+    fence = "~" * (max((len(run) for run in re.findall(r"~{3,}", text)), default=2) + 1)
+    return f"{fence}\n{text}" + ("" if text.endswith("\n") else "\n") + fence
+
+
 def _lines(text):
     """(offset, line, quoted, opens) per line, quoted inside a fence or HTML comment opened
     above it, where a heading or command block is an example's text; opens, the marker of
@@ -223,10 +230,7 @@ def done_when_groups(body, path):
 
 def task_points(body):
     """Numbered points in the task's `## Goal` section: `1.` or `1)` with text after it."""
-    section = re.search(r"^##\s+Goal\s*$(.*?)(?=^##\s|\Z)", body, re.S | re.M | re.I)
-    if not section:
-        return 0
-    return len(re.findall(r"^[ \t]*\d+[.)][ \t]+\S", section.group(1), re.M))
+    return len(re.findall(r"^[ \t]*\d+[.)][ \t]+\S", goal_text(body), re.M))
 
 
 def task_words(body):
