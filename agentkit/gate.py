@@ -54,6 +54,8 @@ ASKING = "ak-asks-the-suite-helper"    # a suite's late question to it, which no
 OUT_OF_MEMORY = "ran out of memory"   # `run_suite(pieces=)`: no exit tells it (`_SuiteMeasure.starved`)
 NEEDS_BEFORE = "its failed tests passed run alone: the failure needs the tests that ran before them"
 PASSED_ALONE = "an earlier go's failed tests passed run alone"
+WHOLE_AGAIN = 3       # whole goes of a red piece whose failed tests pass run alone each time, before
+                      # a line searches its members for the culprit with whole checks (`goes`)
 PASSED_WITH_UNRUN = "its failed and unrun tests passed without the rest"
 QUIET_RUNS = 20       # a suite's pace: the longest any of its last runs went without output;
 QUIET_TIMES = 3       # three times that stops it, room for a slower host than those runs had,
@@ -3754,7 +3756,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 code, piece, killed, tests, ran = results[index]
                 shard = f"{index + 1}/{count}"
                 failed = only = alone = passed = hung = None
-                how = "failed"
+                how, left = "failed", WHOLE_AGAIN
                 if shard in silenced and not cancel.is_set():
                     # stopped at its suite's pace: once more alone, with the rest of the limit
                     piece.seek(0)
@@ -3779,7 +3781,12 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         # red in a fraction of its time; one the shell or a signal ended confirms
                         # nothing; passing, the whole piece decides, as a failure can need the
                         # tests that ran before it, and a runner that stops at its first failure
-                        # names none of those it never reached.
+                        # names none of those it never reached.  Red again by tests that pass
+                        # alone too, it goes whole again, `WHOLE_AGAIN` times in all, while no
+                        # other piece's red is confirmed: 10 of 11 such pieces were red by tests
+                        # that failed, then passed, on other trees as well, and the search each
+                        # started, by whole checks of 40 minutes, held 47 approved changes for
+                        # ten hours (25 Dec 2026).
                         if code:
                             if killed or ran_to_end(code):
                                 alone = "its failed tests failed again, run alone"
@@ -3800,16 +3807,17 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             flakes.append(flaky_record(f"{command} (AK_SHARD={shard})", failed,
                                                        piece.read(), activity, run_dir, log, how))
                             if flaky is not None:
-                                flaky.extend(ran_alone)
+                                flaky.extend(test for test in ran_alone if test not in flaky)
                             passed = ran_alone
-                        only = None
+                        only, left = None, left - 1
                     elif killed:
                         if not tests:
                             break   # it names no test it had not ended
                         hung, only = (code, piece, killed, tests, ran), tests
                     elif not code:
                         break
-                    elif failed is None:
+                    elif failed is None or (passed and left and tests and ran_to_end(code)
+                                            and not any((confirmed or {}).values())):
                         piece.seek(0)
                         failed = piece.read()
                         # Only a piece whose runner ended it (`ran_to_end`) may narrow to its

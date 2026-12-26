@@ -82,32 +82,34 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
         needs_before = ("its failed tests passed run alone: "
                         "the failure needs the tests that ran before them")
         passed_alone = "an earlier go's failed tests passed run alone"
+        one, other = NAMED[:1], NAMED[1:]
+        # what each whole go names as failed, None for a green one; each named test passes alone
         cases = [
-            (0, [], None),
-            (1, NAMED[:1], needs_before),
-            (1, [NAMED[1], NAMED[0]], needs_before),
-            (1, NAMED[1:], passed_alone),
-            (1, [], passed_alone),
+            ([one, None], None),
+            ([one, other, one, None], None),            # red by what passes alone: whole again
+            ([one, one, one, one], needs_before),       # three times at most
+            ([one, other, other, [*other, *one]], needs_before),
+            ([one, other, other, one], passed_alone),
+            ([one, []], passed_alone),                  # it names none: decided
         ]
-        for second, last_failed, note in cases:
-            with self.subTest(second=second, last_failed=last_failed):
-                whole = Counter()
+        for wholes, note in cases:
+            with self.subTest(wholes=wholes):
+                left = iter(wholes)
 
                 def piece(shard, only, failed):
                     if only is not None or shard == "2/2":
                         return 0
-                    whole[shard] += 1
-                    if whole[shard] == 1:
-                        failed.append(NAMED[0])
-                        return 1
-                    failed.extend(last_failed)
-                    return second
+                    names = next(left)
+                    failed.extend(names or [])
+                    return int(names is not None)
 
                 flaky = []
                 code, text, killed, retries = self.suite(piece, flaky=flaky)
-                self.assertEqual((code, killed), (second, False))
-                self.assertEqual(retries, [("1/1", NAMED[:1]), ("1/2", None)])
-                self.assertEqual(flaky, NAMED[:1])   # failed, then passed alone, whatever after
+                self.assertEqual((code, killed), (int(wholes[-1] is not None), False))
+                self.assertEqual(retries, [go for names in wholes[:-1]
+                                           for go in (("1/1", names), ("1/2", None))])
+                # failed, then passed alone, whatever after
+                self.assertEqual(flaky, list(dict.fromkeys(sum(wholes[:-1], []))))
                 if note is not None:
                     self.assertIn(f"--- AK_SHARD=1/2 ---\n[exit 1]\n{note}\npiece 1/2", text)
                 self.assertEqual(needs_before in text, note == needs_before)
