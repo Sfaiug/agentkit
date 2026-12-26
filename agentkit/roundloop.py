@@ -719,8 +719,8 @@ class _QuickTests:
             group.mkdir()
             self.group = group
             (group / "cpu.idle").write_text("1")
-            for name in ("memory.max", "memory.swap.max"):
-                (group / name).write_text((self.home / name).read_text())
+            for name, cap in host.memory_caps(self.home).items():
+                (group / name).write_text(cap)
         except OSError:
             if self.lp.state.get("scope"):
                 return    # cannot yield on this run's host: wait for approval

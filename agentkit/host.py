@@ -2079,6 +2079,11 @@ def _oom_kill_count(cgroup):
     return memory_events(cgroup_path(cgroup)).get("oom_kill", 0) if cgroup else 0
 
 
+def memory_caps(group):
+    """The group's memory and swap limits as written, including an unbounded 'max'."""
+    return {name: (group / name).read_text() for name in ("memory.max", "memory.swap.max")}
+
+
 def memory_capped():
     """Whether this process's own cgroup, whose kills `_oom_kill_count` reads, has a memory cap."""
     group = process_cgroup()

@@ -25,8 +25,8 @@ class QuickTests(Approving):
         runs = self.root / "runs.slice"
         home = runs / "acme.scope"
         home.mkdir(parents=True)
-        for name in ("memory.max", "memory.swap.max"):
-            (home / name).write_text("1000")
+        (home / "memory.max").write_text("1000")
+        (home / "memory.swap.max").write_text("max")
         quick = roundloop._QuickTests(self.lp, named, self.head)
         with patch.object(host, "cgroup_path", return_value=home), \
                 patch.object(orch, "run_slice_cgroup", return_value=runs):
@@ -37,6 +37,8 @@ class QuickTests(Approving):
         quick, home = self.idle()
         self.assertEqual(quick.group.parent, self.root)
         self.assertEqual((quick.group / "cpu.idle").read_text(), "1")
+        self.assertEqual((quick.group / "memory.max").read_text(), "1000")
+        self.assertEqual((quick.group / "memory.swap.max").read_text(), "max")
         subprocess.run(quick.launch(["true"]), check=True)
         self.assertEqual((quick.group / "cgroup.procs").read_text().strip(), "0")
         (quick.group / "cgroup.procs").write_text("123")
