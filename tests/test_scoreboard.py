@@ -224,7 +224,8 @@ class Scoreboard(unittest.TestCase):
                                  "parks": [None, None], "conflicts": [None, None],
                                  "sunk": [None, None], "broke": [None, None], "rewritten": [None, None],
                                  "pairs": [None, None], "findings": [None, None], "size": [None, None]})
-        text = self.status("--history")
+        with patch.object(terminal, "content_width", return_value=100):
+            text = self.status("--history")
         self.assertIn("no runs ended", text)
         self.assertIn("size unavailable", text)
         self.assertNotIn("0 runs ended", text)
@@ -452,7 +453,7 @@ class Scoreboard(unittest.TestCase):
             self.assertEqual(json.loads(self.status("--history", "--json")), [])
             board.assert_not_called()
             for args in (("--history",), ("--history", "--plain")):
-                text = self.status(*args)
+                text = " ".join(self.status(*args).split())
                 self.assertIn("Scoreboard", text)
                 self.assertIn("last 7 days", text)
                 self.assertIn("7 days before", text)
