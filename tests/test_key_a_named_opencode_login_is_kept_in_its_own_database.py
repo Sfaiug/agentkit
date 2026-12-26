@@ -111,6 +111,22 @@ class NamedOpencodeLoginDatabase(unittest.TestCase):
                           self.run_adapter("auth", env={"AGENTKIT_ACCOUNT": "second"}).returncode, self.run_adapter("auth").returncode), (0, 1, 0))
         self.assert_no_shared_account_call()
 
+    def test_a_login_is_known_by_the_end_of_its_key(self):
+        self.data.mkdir(parents=True); self.cfg.parent.mkdir(parents=True)
+        for db, cred in (("opencode.db", "mine"), ("opencode-second.db", "mine"), ("opencode-third.db", "other")):
+            (self.data / db).write_text(json.dumps({"mimo": [cred]}), encoding="utf-8")
+        whose = lambda **env: self.run_adapter("login-end", env={f"AGENTKIT_{k}": v for k, v in env.items()})
+        said = [json.loads(whose(ACCOUNT=account).stdout) for account in ("", "second", "third")]
+        self.assertEqual(said, [{"email": f"key …{end}", "ends": None, "plan": None} for end in ("mine", "mine", "ther")])
+        self.cfg.write_text(json.dumps({"provider": {"acme": {"options": {"apiKey": "key_conf"}}}}), encoding="utf-8")
+        self.assertEqual(json.loads(whose(PROVIDER="acme").stdout)["email"], "key …conf")
+        # a named account sends no key of the config's, and a sign-in names nobody
+        self.assertEqual(whose(PROVIDER="acme", ACCOUNT="second").returncode, 1)
+        signed_in = [{"integrationID": "acme", "active": True, "value": {"type": "oauth", "methodID": "browser"}}]
+        self.assertEqual(self.run_adapter("login-end", env={"AGENTKIT_PROVIDER": "acme", "AGENTKIT_ACCOUNT": "second",
+                                                            "FAKE_EXPORT_ROWS": json.dumps(signed_in)}).returncode, 1)
+        self.assert_no_shared_account_call()
+
     def test_empty_blank_or_inactive_stored_credentials_are_not_logged_in(self):
         self.data.mkdir(parents=True); db = self.data / "opencode-second.db"
         db.write_text(json.dumps({"acme": ["cred_acme"]}), encoding="utf-8")
