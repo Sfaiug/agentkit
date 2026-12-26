@@ -945,15 +945,17 @@ def excused(failure):
                    for tests in [failure.get("excused")] if tests)
 
 
-def red_target_text(cmd, upstream, tip, output, where, piece=None):
+def red_target_text(cmd, upstream, tip, output, where, piece=None, first_red=None, blamed=None):
     """What a red target's repair is told: the command (its red `piece`, `AK_SHARD=k/N`, named
     where the suite ran in pieces), where it fails, and what it printed there, read as a fixer
     reads a failed check -- indented, so nothing it printed reads as a heading or a fence of
     the task."""
     printed = "\n".join("    " + line for line in failing_blocks(output, where).splitlines())
     what = f"`{cmd}`" + (f", its piece AK_SHARD={piece}," if piece else "")
+    culprit = (f" Commit {first_red}" + (f" (run {blamed})" if blamed else "")
+               + " first fails them." if first_red else "")
     return (f"{what} fails on {upstream} at {tip}, the target's own tip, whichever branch runs "
-            f"it. What it printed there:\n\n{printed}")
+            f"it.{culprit} What it printed there:\n\n{printed}")
 
 
 def flaky_test_text(file, repo, upstream, seen):

@@ -1645,7 +1645,7 @@ def extra_round(state, rnd):
     run that recorded fewer -- a relaunch, a `--rounds` below the budget, a change two runs
     shared -- ends as ever; a review of somebody else's pull request has none, nor has a seat's
     own past a round that passed: what its seat pushed since goes back to it."""
-    if run_record.review_off(state):
+    if run_record.review_off(state) or state.get("undo"):
         return False
     numbers = run_record.policy_of(state)
     before = (state.get("round_summaries") or [])[:rnd - 1]

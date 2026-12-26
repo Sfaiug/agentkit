@@ -231,7 +231,7 @@ class RedOnTheTip(unittest.TestCase):
         blame_tip = land._blame_tip
 
         def after_launch(*args, **kw):
-            self.assertEqual(len(self.prepared), 1)     # no repair waits on the walk
+            self.assertEqual(len(self.prepared), 0)     # the walk runs before the repair starts
             return blame_tip(*args, **kw)
 
         with (patch.object(gate, "derived_heavy_limit", return_value=2),

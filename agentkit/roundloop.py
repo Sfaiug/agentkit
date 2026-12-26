@@ -29,7 +29,7 @@ from pathlib import Path
 
 from . import (beside_review, care_probe, change_rules, config, gitcall, hand_in, handback, history,
                prompts, record as run_record, round_tests, staffing, suite_times, task as taskfile,
-               transitions, turns, worker)
+               transitions, turns, undo, worker)
 
 
 BLOCKED_SAME = ("the same checks fail the same way after a fix round: "
@@ -1408,8 +1408,10 @@ def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
     # settled each time a round would go to review, from every file the change touches then: a
     # task's change touching only paths its target marks checks-only lands once its checks pass;
     # a test-maintenance care follow-up keeps independent review even on marked paths
-    if ok and not (lp.scratch or lp.state.get("review_pr") or care) and transitions.checks_only(
-            lp.wt, lp.state.get("target_sha") or lp.upstream):
+    if ok and not (lp.scratch or lp.state.get("review_pr") or care) and (
+            transitions.checks_only(lp.wt, lp.state.get("target_sha") or lp.upstream)
+            or undo.is_revert_tree(lp.wt, lp.state.get("target_sha") or base or lp.upstream,
+                                   (lp.state.get("undo") or {}).get("commit"), head or "HEAD")):
         lp.state["checks_only"] = True
     elif lp.state.pop("checks_only", None) is not None:
         lp.save()

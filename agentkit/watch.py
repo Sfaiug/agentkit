@@ -54,7 +54,7 @@ from . import (aside_editor, box, browser, change_rules, command_help, config, f
                hand_back, handback, history, host, lease, login_refusals, logins, look,
                machine_turn, notify, orch, owner, parsed, pause, questions, release_history,
                role_choices, seat_pass, seat_switch, seat_tokens, staffing,
-               standby, statusbar, step_down, transitions, turns, update, usage, versions, worker)
+               standby, statusbar, step_down, transitions, turns, undo, update, usage, versions, worker)
 from . import record as run_record
 from . import terminal as terminal_mod
 from .harness import LIMITED, SPENT, _plugins, entries, input_receipt, load as harness_load, says
@@ -11452,6 +11452,15 @@ def after_merge_checks(state, dry_run, log, now=None):
     for run_dir in directories:
         st = run_record.read_state(run_dir)
         records.append((run_dir, st or {}))
+        if st and isinstance(mark := st.get("undone"), dict) and not mark.get("notified"):
+            line = undo.undone_line(st, mark)
+            if dry_run:
+                log(f"would tell {run_dir.name}'s seat: {line}")
+            elif after_merge_deliver(
+                    run_dir, st, (after_merge_repo(st.get("pr")) or (None,) * 4)[3], line, log,
+                    typed=mark.get("typed"),
+                    receipt=lambda m, d=run_dir, s=st, u=mark: handback.mark_delivery(d, s, undone={**u, "typed": m})):
+                handback.mark_delivery(run_dir, st, undone={**mark, "notified": now, "typed": None})
         if not st or not st.get("merged"):
             continue
         finished = st.get("finished_at")

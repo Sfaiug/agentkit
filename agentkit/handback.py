@@ -22,7 +22,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 
-from . import config, gitcall, hand_in, host, look, notify, orch, plan, prompts, record as run_record, task as taskfile, terminal, transitions, turns
+from . import config, gitcall, hand_in, host, look, notify, orch, plan, prompts, record as run_record, task as taskfile, terminal, transitions, turns, undo
 
 
 DECISION_MOST = 399     # under 400 characters: one read tells a seat what it decides
@@ -363,8 +363,12 @@ def write_result(run_dir, state, cmds, log=None, cfg=None, relaunch=None):
         if retry:
             parts.append(f"retry delivery: {retry}")
         parts += [f"worktree: {state['worktree']}",
-                  f"executor: {state['executor'] or '-'}   reviewer: {reviewer}",
-                  "", "## Diff stat", "```", stat, "```"]
+                  f"executor: {state['executor'] or '-'}   reviewer: {reviewer}"]
+        if undone := undo.note(state):
+            parts.append(f"undo: {undone}")
+            if mend := state["undo"].get("mend_sha"):
+                parts.append(f"last mend commit: {mend}")
+        parts += ["", "## Diff stat", "```", stat, "```"]
     if state.get("blocked"):
         parts += ["", state["blocked"], ""]
     parts += ["", "## Done-when", "```", "\n".join(result_done_when(cmds, state)), "```", ""]
@@ -1528,6 +1532,7 @@ def start_followups(state, run_dir, log, cfg=None, repair=None, split=None):
                     # not pass, and no round has a check of its own to replay on base
                     **({"repair": key, "repair_tip": repair["sha"],
                         "base_proof": "at landing"} if repair else {}),
+                    **({"undo": repair["undo"]} if repair and repair.get("undo") else {}),
                     **({"split_suite": split["command"]} if split else {}),
                     # a fix run with no check of the reviewer's is proven by its own
                     # regression.sh (`regression_fails_before`), not by its checks on base

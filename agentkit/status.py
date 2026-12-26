@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import config, gate, gc, gitcall, handback, history, host, look, orch, scoreboard, staffing, stop, transitions
+from . import config, gate, gc, gitcall, handback, history, host, look, orch, scoreboard, staffing, stop, transitions, undo
 from . import job as jobs
 from . import land as landing
 from . import record as run_record
@@ -447,7 +447,8 @@ def status_rows(found, width, index=None, cfg=None, owed=()):
         rounds = "no review" if run_record.no_review(state) else f"round {rnd}/{total or '?'}"
         if state.get("extended"):
             rounds += f" (+{state['extended']})"
-        worker = f"{state.get('executor', '?')}/{state.get('reviewer', '?')}"
+        worker = (f"{state.get('executor') or '-'}/no review" if undo.note(state)
+                  else f"{state.get('executor', '?')}/{state.get('reviewer', '?')}")
         if staffing.self_reviewed(state, cfg):
             worker += " self-reviewed"
         rows.append([directory.name, state.get("title") or directory.name,
@@ -598,6 +599,8 @@ def status_details(directory, state, providers=None, cfg=None, index=None, owed=
         lines.append(f"  {checked}")
     if state.get("first"):
         lines.append("  first")
+    if undone := undo.note(state):
+        lines.append(f"  {undone}")
     stalled = transitions.stall_summary(state)
     if stalled:
         lines.append(f"  {stalled}")
@@ -844,9 +847,10 @@ def cmd_status(argv):
                 # the run waits for a provider window or a login; both lift by themselves,
                 # and the drill-down keeps the state word
                 word = staffing.waiting_word(state, providers=plain_providers, cfg=plain_cfg)
+            pair = (f"{state.get('executor') or '-'}/no review" if undo.note(state)
+                    else f"{executor_line(state)}/{state.get('reviewer', '?')}")
             line = (f"{d.name:<40} {word:<11} {str(state.get('verdict')):<5} "
-                    f"{executor_line(state)}/{state.get('reviewer', '?')}  "
-                    f"{state.get('branch') or 'scratch'}")
+                    f"{pair}  {state.get('branch') or 'scratch'}")
             if run_record.no_review(state):
                 line += "  no review"
             outcome, step = status_word(state, plain_cfg), step_word(state)
@@ -886,6 +890,8 @@ def cmd_status(argv):
                 print(f"  {gate.gate_turn_note(state)}")
             if state.get("first"):
                 print("  first")
+            if undone := undo.note(state):
+                print(f"  {undone}")
             living, ended = alive_line(state), stop_note(state)
             if living or ended:
                 from . import terminal as _terminal
@@ -959,6 +965,8 @@ def cmd_status(argv):
                     print("  " + terminal.styled(parked, "dim"))
                 if state.get("first"):
                     print("  first")
+                if undone := undo.note(state):
+                    print(f"  {undone}")
                 living, ended = alive_line(state), stop_note(state)
                 if living:
                     print("  " + terminal.styled(living, "dim"))

@@ -26,7 +26,7 @@ from pathlib import Path
 
 from . import (box, command_help, config, gate, gc, gitcall, history, host, job as jobs,
                land as landing, orch, plan, record as run_record, status, stop, task as taskfile,
-               transitions, turns, usage, versions, waiter, watch, worker, worktrees)
+               transitions, turns, undo, usage, versions, waiter, watch, worker, worktrees)
 from .deliver import (GITHUB_RETRIES, MERGE_METHODS, do_merge, end_on_dependency,
     finish_blocked, join_line, land, merge, merge_own_pr, observe_delivery, own_pr_heads, pr_head,
     mark_merged, push_pr_branch, release_line)
@@ -300,7 +300,8 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
             repo = run_repo(receipt, task_path, meta, inherit_cwd=False)  # no preflight settled it: skipped, or its read failed
         bind_policy(run_dir, receipt, repo)
         scratch = repo is None
-        raw_rounds = opts["--rounds"] or meta.get("rounds") or run_record.policy_of(receipt)["review_rounds"]
+        raw_rounds = (1 if receipt.get("undo") and not run_record.review_off(receipt) else
+                      opts["--rounds"] or meta.get("rounds") or run_record.policy_of(receipt)["review_rounds"])
         try:
             n_rounds = int(raw_rounds)
         except (TypeError, ValueError):
@@ -474,20 +475,26 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
         review_providers(cfg, opts["--exec"], opts["--review"])
     # A green delivery whose saved pair stands runs no model: it reads no usage and asks no
     # harness, as `usage.readiness` alone took 20 s beside a line's check (14 Nov 2026).
-    delivering = (prior and state["executor"] and review_pass(state, cfg)
+    delivering = (prior and review_pass(state, cfg)
                   and landing.green_delivery(state.get("waiting_on") or {}))
     providers = None if delivering else collect_usage(cfg)
     order = ([] if delivering or run_record.review_off(state) else
              ready_order(cfg, providers, reviewers if reviewers is not None else workers,
                          role="reviewer", repo=repo))
     want_review = False if run_record.review_off(state) else opts["--review"]
-    handed = None               # the model this resume took the work away from, if any
-    if prior and state["executor"]:
+    handed, picked_error = None, None   # the model this resume took the work away from, if any
+    if prior and (state["executor"] or delivering):
         executor, reviewer = state["executor"], state.get("reviewer")
         backoff = refusal_backoff(state, time.time())
         if not review_pass(state, cfg):
             saved = executor
-            executor, reviewer = resume_models(cfg, providers, state, log, repo=repo, skip=backoff)
+            try:
+                executor, reviewer = resume_models(cfg, providers, state, log, repo=repo, skip=backoff)
+            except QuotaDry as exc:
+                if not undo.pending(state):
+                    raise
+                picked_error = exc
+        if not review_pass(state, cfg) and picked_error is None:
             if executor != saved:
                 if saved in backoff:
                     # its refusal is why, read off no meter: the config may have dropped it since
@@ -583,12 +590,14 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
         try:
             executor, reviewer = pick_models(cfg, providers, opts["--exec"], want_review,
                                              log, repo=repo, workers=workers, reviewers=reviewers)
-        except QuotaDry:
+        except QuotaDry as exc:
             refusal = run_refusal(cfg, providers, workers, opts["--exec"], want_review,
                                   reviewers)
             if refusal:
                 raise config.Error(refusal) from None
-            raise
+            if not undo.pending(state):
+                raise
+            picked_error, executor, reviewer = exc, state.get("executor"), state.get("reviewer")
     log(f"executor={executor} no review" if run_record.review_off(state) else
         f"executor={executor} reviewer={reviewer} rounds={state['rounds']}")
     config.sync_role(cfg, state, "executor", executor)
@@ -603,7 +612,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
         # A --bg child stays silent -- its stdout is the log, and the parent, which
         # picked first, already printed it on the terminal.
         print(launch_line(run_dir.name, title, executor, reviewer,
-                          self_review=same_model(cfg, executor, reviewer)))
+                          self_review=bool(executor and reviewer and same_model(cfg, executor, reviewer))))
 
     # Recover an interrupted probe before reading the checkout's suite and worker rules.
     lp = Loop(cfg, run_dir, state, opts, log, wt, body, cmds, "", handed=handed)
@@ -629,7 +638,15 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
     try:
         if prior is None and fetched:
             check_fix_on_tip(lp)
-        rounds(lp)
+        ended = picked_error
+        if ended is None:
+            try:
+                rounds(lp)
+            except (Blocked, Exhausted, Dead, worker.LoginExpired) as exc:
+                ended = exc
+        if ((ended is not None or not (review_pass(state, cfg) or (state.get("waiting_on") or {}).get("line")))
+                and not undo.take_out(lp) and ended is not None):
+            raise ended
         if (not state.get("no_merge")
                 and (review_pass(state, cfg) or (state.get("waiting_on") or {}).get("line"))):
             try:

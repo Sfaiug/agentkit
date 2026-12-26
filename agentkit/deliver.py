@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from . import (behind, config, gitcall, handback, history, land as landing, local_clone, prompts,
-               record as run_record, roundloop, task as taskfile, transitions, turns)
+               record as run_record, roundloop, task as taskfile, transitions, turns, undo)
 
 
 GITHUB_BODY_CAP = 60_000         # below GitHub's 65,536-character body limit, including UTF-8
@@ -174,6 +174,14 @@ def github_body(text, run_id, tail=""):
 
 
 def pr_body(state):
+    if undone := undo.note(state):
+        info = state["undo"]
+        return github_body("\n".join([
+            "## Goal", "", undone, "", "## Testing", "",
+            f"Named tests (`{', '.join(info['tests'])}`) passed after reverting `{info['commit']}`.",
+            "", "---", "", f"- verdict: {state['verdict']}", "- no review",
+            f"- executor: {state.get('executor') or '-'}, reviewer: no review",
+            f"- run: {state['run_id']}", f"- {handback.final_check_line(state, [info['command']])}", ""]), state["run_id"])
     latest = state["round_summaries"][-1] if state["round_summaries"] else {}
     last = latest.get("summary", "").strip()
     goal, cmds, accepted = "No task goal recorded.", [], []
@@ -816,6 +824,7 @@ def mark_merged(state, repo, sha):
     from . import watch  # here, not at the top: it reaches run
     owe_suite(state, repo)
     state.update(merged=True, **watch.merge_record(repo, sha))
+    undo.mark_undone(state)
 
 
 def merged(lp, url, method, upstream, current=None):
