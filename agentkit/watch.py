@@ -9484,10 +9484,9 @@ def resume_dead_loops(cfg=None, dry_run=False, log=print, now=None):
     this pass resumes, so no per-run card is sent for them.
     """
     now = time.time() if now is None else now
-    for run_dir in run_record.run_dirs():
+    for run_dir, state in run_record.matching(run_record.not_ended):
         try:
-            state = run_record.read_state(run_dir)
-            plan = state and dead_loop(state, run_dir, now)
+            plan = dead_loop(state, run_dir, now)
             if not plan:
                 continue
             if dry_run:
@@ -9607,11 +9606,8 @@ def recover_runs(cfg=None, dry_run=False, log=print, now=None):
     from . import run as run_mod
     now = time.time() if now is None else now
     cfg = config.load() if cfg is None else cfg
-    for run_dir in run_record.run_dirs():
+    for run_dir, state in run_record.matching(run_record.not_ended):
         try:
-            state = run_record.read_state(run_dir)
-            if not state:
-                continue
             if state.get("state") == "queued" and state.get("slot_waiting"):
                 # A waiter the dead-loop pass holds for its backoff -- on the record, or about
                 # to be this tick, which a dry run never writes -- waits the quiet minutes out.
@@ -9771,10 +9767,9 @@ def resume_waiting_login(dry_run=False, log=print, now=None):
     from . import run as run_mod
     now = time.time() if now is None else now
     answers = {}
-    for run_dir in run_record.run_dirs():
+    for run_dir, state in run_record.matching(run_record.not_ended):
         try:
-            state = run_record.read_state(run_dir)
-            if not state or state.get("state") != "waiting_login":
+            if state.get("state") != "waiting_login":
                 continue
             harness = state.get("waiting_for")
             if harness not in answers:
