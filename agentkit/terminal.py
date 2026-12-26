@@ -1463,6 +1463,8 @@ def read_key(timeout=None, wake=None):
         if _POINTER:
             _point(key)
         return key
+    if _UNSEEN and isinstance(_PRESSED, tuple) and under(_PRESSED[0], _SPOTS).cell in ACTS:
+        _PRESSED = True            # its release could only do what this key does: bring it back
     _AWAY, _POINTER, _POINTED = False, key if key.name == "click" and not _UNSEEN else None, spot
     if _UNSEEN and (key.name in ("enter", "space") or spot.what is None
                     and spot.cell in ACTS):
@@ -1766,8 +1768,8 @@ def key_spans(line, enter_identity=None):
     never past the layout's last column, where it would wrap onto the row under it.  The words
     for what the arrows do (MOVING) and the page's place between its arrows press nothing.
     With `enter_identity`, what Enter and space act on, each has an identity across draws
-    (`under`): theirs that and their words, every other's its key, so a press on none is no
-    click on one a draw moves under it, nor on theirs once it acts on something else."""
+    (`under`), a tuple as no row's name is: its words, and theirs that too, so a press on none
+    is no click on one a draw moves under it, nor on one that does something else by then."""
     text, spans = ANSI.sub("", line), []
     for item in re.finditer(r"\S+(?: \S+)*", text):
         key = key_parts(item.group())[0][0]
@@ -1775,7 +1777,7 @@ def key_spans(line, enter_identity=None):
             continue
         span = (cells(text[:item.start()]), min(cells(text[:item.end()]) + 1, layout_width()), key)
         if enter_identity is not None:
-            span = (*span, None, (item.group(), enter_identity) if key in ACTS else key)
+            span = (*span, None, (item.group(), key in ACTS and enter_identity))
         spans.append(span)
     return spans
 
