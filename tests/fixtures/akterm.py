@@ -13,6 +13,7 @@ terminal a person started it from.
         menu.keys("q")
 """
 
+import os
 import re
 import shlex
 import sys
@@ -81,33 +82,26 @@ class Terminal:
         self._ask("send-keys", "-t", self.pane, "-l", text)
 
     def open(self, page):
-        """Open `page` from the main screen by its row on `c`: ↓ to the last row, then ↑ until
-        its name is the lit one, as the models above the pages may have any name."""
-        def view(screen):
-            """The lit row's name, or the lines of a row that goes on past the screen."""
-            row = re.search(r"^[›>] (.+?)(?:  |$)", screen, re.M)
-            return row[1] if row else screen.partition("\n")[2]
+        """Open `page` from the main screen by its row on `c`: ↓ until it is the lit one, on a
+        terminal tall enough to show every row whole."""
+        def below(screen):
+            """How many lines under the lit row the page's is: the last of its name, as a model,
+            above the pages, may have it too."""
+            lines = screen.splitlines()
+            lit = [at for at, line in enumerate(lines) if line[:1] in ("›", ">")]
+            named = [at for at, line in enumerate(lines) if line[2:].split("  ")[0] == page]
+            return named[-1] - lit[0] if "esc back" in screen and lit and named else None
 
-        def still(screen):
-            """Alike in two looks: a draw read part way through may have no row lit."""
-            nonlocal look
-            same, look = screen == look, screen
-            return same and "esc back" in screen
-
-        def last(screen):
-            """On the last row, where a ↓ too many does nothing."""
-            end = re.search(r"^[›>] Your runs\s+Version ", screen, re.M)
-            if still(screen) and not end:
-                self.keys("Down")
-            return end
-
-        look = None
         self.wait("esc leave")
+        width, height = map(int, self._ask("display-message", "-p", "-t", self.pane,
+                                           "#{pane_width} #{pane_height}").split())
+        self.resize(width, 200)
         self.keys("c")
-        lit = view(self.wait(last))
-        while lit != page:
-            self.keys("Up")
-            lit = view(self.wait(lambda screen: still(screen) and view(screen) != lit))
+        left = below(self.wait(lambda screen: below(screen) is not None))
+        while left:
+            self.keys("Down")
+            left = below(self.wait(lambda screen: below(screen) not in (None, left)))
+        self.resize(width, height)
         self.keys("Enter")
 
     def press(self, seat, option):
@@ -125,7 +119,10 @@ class Terminal:
         self.type(f"\033[<0;{place}M\033[<0;{place}m")
 
     def resize(self, width, height):
+        """tmux tells the program a moment later: wait, or it draws its next screen at the old."""
         self._ask("resize-window", "-t", self.pane, "-x", str(width), "-y", str(height))
+        with open(self._ask("display-message", "-p", "-t", self.pane, "#{pane_tty}").strip()) as tty:
+            self.wait(lambda _: os.get_terminal_size(tty.fileno()) == (width, height))
 
     def screen(self, colours=False, copied=False, blank=False):
         """What the terminal shows now; `colours` keeps the escape sequences that draw them,
