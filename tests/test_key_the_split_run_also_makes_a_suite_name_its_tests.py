@@ -1,10 +1,12 @@
 """The split run also makes a suite name its tests: the check its task hands out (`ak pieces`)
 passes a branch whose `tests:` line, run as three pieces at once, names what each ran (`AK_RAN`),
-run whole as one piece (`AK_SHARD=1/1`) names those too, and, given a test a piece named and one
-none did (`AK_ONLY`), runs just the first and names the second as not there (`AK_NOT_THERE`),
-whichever piece holds its tests and however it spells them; it fails one naming nothing, run
-whole naming nothing or failing, ignoring AK_ONLY, naming no test as not there or the one it
-ran too, as it fails one whose pieces can run only one after another or whose piece fails.
+run whole as one piece (`AK_SHARD=1/1`) names those too, given just a test a piece named
+(`AK_ONLY`) passes and names just it, and given that test beside one none did runs just the first
+and names the second as not there (`AK_NOT_THERE`), whichever piece holds its tests and however
+it spells them; it fails one naming nothing, run whole naming nothing or failing, ignoring
+AK_ONLY, failing on a selected test or naming it failed, ending off its runner on the combined
+run, naming no test as not there or the one it ran too, as it fails one whose pieces can run only
+one after another or whose piece fails.
 
 Black-box: `AK_BIN` runs the check in a project folder whose AGENTS.md declares a shell suite,
 so no suite has to run two minutes for a task to hand the check out.
@@ -41,8 +43,8 @@ done
 # reads.
 VERBATIM = """names() { printf 'parses a space \\n  keeps its indent\\n'; }
 if [ -n "${AK_ONLY:-}" ]; then
-  names | grep -Fxf /dev/stdin "$AK_ONLY" >"$AK_RAN"
-  names | grep -vFxf /dev/stdin "$AK_ONLY" >"$AK_NOT_THERE"
+  names | grep -Fxf /dev/stdin "$AK_ONLY" >"$AK_RAN" || true
+  names | grep -vFxf /dev/stdin "$AK_ONLY" >"$AK_NOT_THERE" || true
 else case $AK_SHARD in 2/3|1/1) names >"$AK_RAN" ;; esac; fi
 """
 
@@ -89,6 +91,27 @@ class TheSplitRunAlsoMakesASuiteNameItsTests(unittest.TestCase):
         shared = NAMING.replace('touch "started-$k";', 'touch "started-$k"; mkdir held || exit 1;')
         self.assertNotEqual(self.check(shared).code, 0)
         self.assertNotEqual(self.check(NAMING + '[ "$AK_SHARD" != 2/3 ] || exit 1\n').code, 0)
+
+    def test_a_selected_test_must_pass_and_report_no_failure(self):
+        # An absent test may make the runner exit non-zero and name it in AK_FAILED, as long as
+        # the present test alone passes and the combined run ends by its runner.
+        absent_red = NAMING.replace(
+            '*) echo "$t" >>"${AK_NOT_THERE:-/dev/null}" ;;',
+            '*) echo "$t" >>"${AK_NOT_THERE:-/dev/null}"; '
+            'echo "$t" >>"${AK_FAILED:-/dev/null}"; code=1 ;;') + 'exit "${code:-0}"\n'
+        done = self.check(absent_red)
+        self.assertEqual(done.code, 0, done.err)
+        for bad in (
+                # Fails under AK_ONLY without naming AK_FAILED (e.g. broken import setup).
+                NAMING + '[ -z "${AK_ONLY:-}" ] || exit 1\n',
+                # Names the selected test in AK_FAILED, alone or beside an absent one.
+                NAMING + '[ -z "${AK_ONLY:-}" ] || echo a >>"${AK_FAILED:-/dev/null}"\n',
+                NAMING + '[ ! -s "${AK_NOT_THERE:-/dev/null}" ] || '
+                         'echo a >>"${AK_FAILED:-/dev/null}"\n',
+                # Shell/signal ending on the combined AK_ONLY run.
+                NAMING + '[ ! -s "${AK_NOT_THERE:-/dev/null}" ] || exit 127\n'):
+            with self.subTest(bad=bad):
+                self.assertNotEqual(self.check(bad).code, 0)
 
 
 if __name__ == "__main__":

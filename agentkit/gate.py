@@ -2767,10 +2767,12 @@ def check_suite_pieces(_argv=()):
     the target's fallback, as pieces 1/3, 2/3 and 3/3 at once, each naming what it ran in a file
     of its own (`AK_RAN`), then as one piece (1/1), passing and naming its tests in another: each
     test once there and once among the pieces (`unlike`), so a split proves itself against its
-    own whole run.  Then as one piece given a test they named and one none of them did
-    (`AK_ONLY`), to name just the first as run and just the second as not there
-    (`AK_NOT_THERE`): ak retries a red piece's tests so, and narrows a red line by them.  That
-    run's exit is not read, as a runner may fail there (`passes_what_it_holds`)."""
+    own whole run.  Then as one piece given just a test they named (`AK_ONLY`), which must pass
+    and name just that test as run (`AK_RAN`) with none failed (`AK_FAILED`) or not there
+    (`AK_NOT_THERE`), and given that test beside one none of them named, ended by its runner
+    (`ran_to_end`), naming just the first as run, just the second as not there, and nothing else
+    as failed: ak retries a red piece's tests so, and narrows a red line by them
+    (`passes_what_it_holds`)."""
     command = gitcall.declared(Path.cwd(), "tests")
     if not command or not names_shard(command):
         raise SystemExit("The branch's tests: line must name AK_SHARD")
@@ -2787,8 +2789,7 @@ def check_suite_pieces(_argv=()):
             errors="surrogateescape")) if line.strip()]
 
     with tempfile.TemporaryDirectory() as scratch:
-        files = {name: Path(scratch, name) for name in
-                 ("1", "2", "3", "whole", "AK_ONLY", "AK_RAN", "AK_NOT_THERE")}
+        files = {name: Path(scratch, name) for name in ("1", "2", "3", "whole")}
         pieces = [subprocess.Popen(["bash", "-c", command], env={
             **env, "AK_SHARD": f"{index}/3", "AK_RAN": str(files[str(index)])})
             for index in range(1, 4)]
@@ -2805,16 +2806,31 @@ def check_suite_pieces(_argv=()):
             raise SystemExit("Pieces 1/3, 2/3 and 3/3 together, and the line run as one piece "
                              "(1/1), must each name every test once in AK_RAN; times named by "
                              "the pieces/the whole: " + off)
+
+        def only(label, tests):
+            box = {key: Path(scratch, f"{label}-{key}")
+                   for key in ("AK_ONLY", "AK_RAN", "AK_FAILED", "AK_NOT_THERE")}
+            box["AK_ONLY"].write_bytes(
+                "".join(f"{test}\n" for test in tests).encode(errors="surrogateescape"))
+            code = subprocess.run(["bash", "-c", command], env={
+                **env, "AK_SHARD": "1/1", **{key: str(path) for key, path in box.items()}
+            }).returncode
+            return code, {key: set(reported(box[key]))
+                          for key in ("AK_RAN", "AK_FAILED", "AK_NOT_THERE")}
+
         asked, lacked = named[0], max(named, key=len) + "-not-there"   # longer than any named
-        files["AK_ONLY"].write_bytes(f"{asked}\n{lacked}\n".encode(errors="surrogateescape"))
-        subprocess.run(["bash", "-c", command], env={
-            **env, "AK_SHARD": "1/1", **{key: str(files[key]) for key in
-                                         ("AK_ONLY", "AK_RAN", "AK_NOT_THERE")}})
         # which tests, not how often: a suite of parts may name an absent test once in each
-        if [set(reported(files[key])) for key in ("AK_RAN", "AK_NOT_THERE")] != [{asked}, {lacked}]:
+        code, got = only("one", [asked])
+        if code or got["AK_RAN"] != {asked} or got["AK_FAILED"] or got["AK_NOT_THERE"]:
+            raise SystemExit(f"Given AK_ONLY listing {asked!r}, the line must pass, running just "
+                             f"{asked!r} and naming it in AK_RAN (none in AK_FAILED or "
+                             "AK_NOT_THERE)")
+        code, got = only("both", [asked, lacked])
+        if (not ran_to_end(code) or got["AK_RAN"] != {asked}
+                or got["AK_NOT_THERE"] != {lacked} or got["AK_FAILED"] - {lacked}):
             raise SystemExit(f"Given AK_ONLY listing {asked!r} and {lacked!r}, the line must run "
                              f"just {asked!r}, naming it in AK_RAN, and name just {lacked!r} in "
-                             "AK_NOT_THERE")
+                             "AK_NOT_THERE (ending by its runner, with nothing else in AK_FAILED)")
     return 0
 
 
@@ -2856,8 +2872,8 @@ def split_suite_run(lp, command):
             "Keep the check below: it reads this branch's own `tests:` line and runs pieces "
             "1/3, 2/3 and 3/3 at the same time, then the whole line as one piece, "
             "`AK_SHARD=1/1`, which must pass and name each of its tests once: the pieces "
-            "together must name just those, each once. Last, the line as one piece given a test they named and "
-            "one none of them did.\n")
+            "together must name just those, each once. Last, the line as one piece given just a "
+            "test they named, which must pass, and given it beside one none of them did.\n")
     try:
         handback.start_followups(lp.state, lp.run_dir, lp.log, lp.cfg,
                             split={"command": command, "text": text, "check": check,
