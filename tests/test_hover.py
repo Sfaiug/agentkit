@@ -212,7 +212,7 @@ class Screens(Sandbox):
 
     def matrix(self, *keys):
         """The models page of the seat, `c` with none: each screen it drew."""
-        return run(lambda: menu.config_matrix(self.cfg, None, "abc1234", self.seat,
+        return run(lambda: menu.config_matrix(self.cfg, None, self.seat,
                                               self.selected, {}), *(keys or [ESC]))[1]
 
     def assertOneHighlight(self, grid, text):
@@ -348,7 +348,7 @@ class Screens(Sandbox):
                 patch.object(menu, "config_meters", return_value=([], {})), \
                 patch.object(menu, "switch_waited", side_effect=switch), \
                 patch.object(menu, "framed", side_effect=draw):
-            screen = lambda: menu.config_matrix(self.cfg, None, "abc1234", "fix-api",
+            screen = lambda: menu.config_matrix(self.cfg, None, "fix-api",
                                                 self.selected, {})
             shown = texts(run(screen, ESC, cols=30, rows=18, depth=0)[1][0])
             target = shown.index("  Opus 5.5") + 1
@@ -476,7 +476,7 @@ class Screens(Sandbox):
 
     def test_the_new_session_screen_lights_a_model_and_its_mark(self):
         def picking(keys):
-            return run(lambda: menu.config_matrix(self.cfg, None, "abc1234",
+            return run(lambda: menu.config_matrix(self.cfg, None,
                                                   selected=dict(self.selected), providers={},
                                                   born=True), keys)
 

@@ -221,6 +221,12 @@ class Spins(unittest.TestCase):
             terminal.drop_keys()
         self.assertEqual(calls, 0)
 
+    def test_a_word_while_a_still_page_waits_on_a_fetch_ends_its_wait_once(self):
+        looks = iter([True] * 3)
+        with patch.object(menu, "wait_key", return_value=None) as waited:    # its wake is readable
+            self.assertIsNone(menu.moving(motion.Clock(), wake=0, going=lambda: next(looks, False)))
+        self.assertEqual(waited.call_count, 1)
+
     def test_default_after_reads_current_motion_frame(self):
         joins, drawn = [], []
         real_join = menu.Fetch.join

@@ -50,7 +50,7 @@ class SubscriptionActs(Sandbox):
         return drawn
 
     def test_enter_on_a_meter_on_c_opens_its_row_on_subscriptions(self):
-        drawn = self.keyed(lambda: menu.config_matrix(self.cfg, None, "abc1234"),
+        drawn = self.keyed(lambda: menu.config_matrix(self.cfg, None),
                            [*(act for whose in map(menu.subscription, menu.usage_rows(self.cfg))
                               for act in [("enter", ("usage", whose)), ("back", None)]),
                             ("back", None)])

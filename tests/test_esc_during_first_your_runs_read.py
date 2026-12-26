@@ -81,7 +81,7 @@ class FirstYourRunsRead(Sandbox):
                 self.held_count(fail), patch.object(menu, "blink"), \
                 patch.object(terminal, "taken", return_value=True), \
                 patch.object(terminal, "read_key", side_effect=keys()):
-            menu.config_matrix(self.cfg, None, "abc1234", None, selected)
+            menu.config_matrix(self.cfg, None, None, selected)
         self.assertEqual(self.seen, [before])
 
     def test_esc_returns_to_config_before_the_read_finishes(self):

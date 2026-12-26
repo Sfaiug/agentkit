@@ -165,7 +165,7 @@ class CardsHighlight(test_breathing.MainScreen):
             asked(False)
         with patch.object(orch, "switch_orchestrator", switch):
             return self.answered([*first, by, *script], lambda: menu.config_matrix(
-                self.cfg, Mock(), "abc1234", "fix-api", config.load_session(self.cfg, "fix-api"),
+                self.cfg, Mock(), "fix-api", config.load_session(self.cfg, "fix-api"),
                 {}))
 
     def mark(self):

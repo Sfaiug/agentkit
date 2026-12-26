@@ -318,6 +318,11 @@ def highlighted(lines):
     return next(line for line in lines if line.startswith("›"))
 
 
+def versioned(lines):
+    """Whether git's answer has landed on `c`'s last line, drawn as `Version` alone before."""
+    return "  Version 2816 · 2026-09-29" in lines
+
+
 def headings(lines):
     """Where the column headings are: under the meters, over the models."""
     return next(number for number, line in enumerate(lines) if line.split()[:1] == ["orch"])
@@ -326,7 +331,7 @@ def headings(lines):
 class Matrix(unittest.TestCase):
     def test_the_screen_is_the_models_under_their_providers_then_four_rows(self):
         screen = Screen(self, session=None)
-        lines = screen.frame()
+        lines = screen.frame(versioned)
         self.assertTrue(lines[0].startswith("agentkit · config "), lines[0])
         self.assertEqual(lines[headings(lines)].split(), ["orch", "builds", "reviews"])
         # each subscription's meter over the models, as on the main screen, once
@@ -610,16 +615,15 @@ class Matrix(unittest.TestCase):
         lines = screen.press(DOWN, lambda lines: highlighted(lines).startswith("› Machines"))
         self.assertEqual(lines[-1], OPEN_KEYS)
         # the last stop: the build under the page is read, and never highlighted
-        lines = screen.press(DOWN * 4, lambda lines: highlighted(lines) == "› Your runs")
-        self.assertIn("Version 2816 · 2026-09-29", [line.strip() for line in lines])
+        lines = screen.press(DOWN * 4, lambda lines: highlighted(lines) == "› Your runs"
+                     and versioned(lines))
         screen.leave()
         self.assertEqual(screen.text().count("<notifications step>"), 1)
 
     def test_a_phone_draws_it_in_forty_columns(self):
         screen = Screen(self, rows=24, cols=40, session=None, child=down("astra"))
-        lines = screen.frame()
+        lines = screen.frame(versioned)      # on the first page
         self.assertLessEqual(len(lines), 23)
-        self.assertIn("Version 2816 · 2026-09-29", [line.strip() for line in lines])      # on the first page
         for line in lines:
             self.assertLessEqual(terminal.cells(line), 40, line)
         self.assertEqual(lines[headings(lines)].split(), ["orch", "builds", "reviews"])
