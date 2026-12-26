@@ -78,6 +78,26 @@ class CodexRevokedLogin(unittest.TestCase):
         self.assertEqual(stderr, "ERROR without newline\nfirst line second line\n")
         self.assertIsNone(matched)
 
+    def test_a_failed_turns_error_kind_is_read_in_the_home_it_ran_on(self):
+        event = '{"type": "event_msg", "payload": {"type": "task_%s", "error": %s}}\n'
+        refused = event % ("complete", '{"codex_error_info": "cyber_policy"}')
+        continued = '{"type": "session_meta", "payload": {"id": "sess-a"}}\n' + refused
+        with Home() as home:
+            home.fake("codex", """#!/bin/bash
+                day=${CODEX_HOME:-$HOME/.codex}/sessions/2026/12/21; mkdir -p "$day"
+                cat >>"$day/rollout-2026-12-21T10-00-00-sess-a$SUFFIX.jsonl"
+                echo '{"type": "thread.started", "thread_id": "sess-a"}'; exit 1""")
+            (home.path / ".codex-second/sessions").mkdir(parents=True)
+            for env, wrote, kind in (({}, refused, "cyber_policy"), ({}, event % ("started", "null"), ""),
+                                     ({"SUFFIX": "_b"}, continued, "cyber_policy"),
+                                     ({"SUFFIX": "_b", "CODEX_HOME": f"{home.path}/original-archived"},
+                                      continued, "cyber_policy"),
+                                     ({"AGENTKIT_ACCOUNT": "second"}, refused, "cyber_policy"),
+                                     ({"CODEX_HOME": f"{home.path}/own"}, refused, "cyber_policy")):
+                home.run(str(ROOT / "adapters/codex.sh"), "run", "m-1", "high", str(home.path),
+                         str(home.write("prompt.md", wrote)), str(home.path / "out"), env=env)
+                self.assertEqual((home.path / "out/error_kind").read_text().strip(), kind, env)
+
 
 if __name__ == "__main__":
     unittest.main()
