@@ -4,7 +4,8 @@ a round's checks do, under the run they are about.
 The lander's check of a member's tree leaves a `landing` row for each command and each piece of
 the suite, its round none and its tree the commit checked; its probe of the target's tip, for a
 member red on its piece, a `tip` row on the tip under that member; each probe of a merged run's
-`health:` a `health` row on the merge commit with the probe's exit, none where it timed out.
+`health:` a `health` row on the merge commit with the probe's exit, none where it timed out, of
+equal ones in a row the first and the last.
 Black-box: the program `AK_BIN` names checks a landing line from outside through
 tests/fixtures/akline.py and runs the tick's health pass as tests/test_key_health_pass.py does,
 in a Home whose history.db holds each run's row (a run with none keeps no checks), the rows read

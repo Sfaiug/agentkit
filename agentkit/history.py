@@ -824,12 +824,10 @@ def check(checked, command, requested_at, place=None, narrow=False):
         yield ended
     finally:
         if row:
-            _write(lambda connection: connection.execute(
-                "UPDATE checks SET exit=?, cpu_seconds=?, peak_mb=?, prepare_seconds=?, "
-                "repository_id=?, split_id=?, box_cpu_seconds=?, finished_at=? WHERE rowid=?",
-                (*map(ended.get, ("exit", "cpu_seconds", "peak_mb", "prepare_seconds",
-                                  "repository_id", "split_id", "box_cpu_seconds")),
-                 time.time(), row)))
+            _write(lambda connection: _ended(connection, row, (
+                *map(ended.get, ("exit", "cpu_seconds", "peak_mb", "prepare_seconds",
+                                 "repository_id", "split_id", "box_cpu_seconds")),
+                time.time(), row)))
 
 
 def _started(connection, values):
@@ -843,6 +841,23 @@ def _started(connection, values):
         "FROM runs WHERE run_id=?1", values)
     # an insert of no row leaves the connection's last rowid, another table's
     return cursor.lastrowid if cursor.rowcount else None
+
+
+def _ended(connection, row, values):
+    """The end of check `row`.  A merge's live probes ask again and again until it is live and well,
+    370,000 rows a week (25 Dec 2026): of equal answers in a row since the run's end the first and
+    the last stay, as readers take the first pass or the last answer.  The one between goes as the
+    next ends, never the newest row, whose id SQLite would give out again."""
+    connection.execute(
+        "UPDATE checks SET exit=?, cpu_seconds=?, peak_mb=?, prepare_seconds=?, "
+        "repository_id=?, split_id=?, box_cpu_seconds=?, finished_at=? WHERE rowid=?", values)
+    connection.execute(
+        "DELETE FROM checks WHERE rowid = (SELECT CASE WHEN COUNT(*)=2 AND MIN(alike) THEN MAX(id) END "
+        "FROM (SELECT p.rowid AS id, p.command IS c.command AND p.exit IS c.exit AS alike "
+        "FROM checks c JOIN runs r USING (run_id) CROSS JOIN checks p INDEXED BY checks_run_id "
+        "WHERE c.rowid=? AND c.kind IN ('health', 'deployed') AND p.run_id=c.run_id AND p.kind=c.kind "
+        "AND p.tree IS c.tree AND p.rowid<c.rowid AND p.started_at BETWEEN r.finished_at AND p.finished_at "
+        "AND p.finished_at<=c.finished_at ORDER BY p.rowid DESC LIMIT 2))", (row,))
 
 
 def check_passed(run_id, kind, tree):

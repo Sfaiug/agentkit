@@ -37,6 +37,33 @@ class HistoryTests(unittest.TestCase):
         with sqlite3.connect(history.path()) as db:
             return db.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
 
+    def test_of_a_live_probe_s_equal_answers_in_a_row_the_first_and_the_last_stay(self):
+        history.start_run("r1", repo="acme", started_at=1)
+        history.update_run("r1", finished_at=20)
+
+        def left(kind):
+            with closing(sqlite3.connect(history.path())) as db:
+                return [at for at, in db.execute(
+                    "SELECT started_at FROM checks WHERE kind=? ORDER BY rowid", (kind,))]
+
+        def probe(kind, begin, code, command="probe", end=None):
+            with (patch.object(history.time, "time", side_effect=[begin, end or begin + 1]),
+                  history.check(("r1", None, kind, "a" * 40), command, begin) as ended):
+                ended["exit"] = code
+                self.assertEqual(left(kind)[-1], begin)     # its row is open while it runs
+            return left(kind)
+
+        for kind in ("health", "deployed"):
+            with self.subTest(kind):
+                self.assertEqual([probe(kind, at, 0) for at in (10, 30, 40, 50, 60)], [
+                    [10], [10, 30], [10, 30, 40], [10, 30, 50], [10, 30, 60]])
+                for at in (70, 80, 90):     # one that times out has no exit
+                    rows = probe(kind, at, None)
+                self.assertEqual(rows, [10, 30, 60, 70, 90])
+                probe(kind, 100, 0)
+                self.assertEqual(probe(kind, 110, 0, "other"), [10, 30, 60, 70, 90, 100, 110])
+        self.assertEqual([probe("landing", at, 0) for at in (30, 40, 50)][-1], [30, 40, 50])
+
     def test_run_writes_and_updates_its_row(self):
         history.start_run("r1", repo="/tmp/project", executor="opus", reviewer="astra",
                           started_at=10, session="seat")
