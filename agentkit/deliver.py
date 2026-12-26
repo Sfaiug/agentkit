@@ -1286,6 +1286,13 @@ def _suite_follows(wt, tip):
     return grep("Suite-Follows-Tree") == 0 or grep("Suite-Passed-Tree") == 1
 
 
+def merges_ahead(run_dir, state, wt, tip):
+    """Whether an approved change merges onto `tip` at once, its whole suite behind it."""
+    suite = gitcall.declared_suite(wt, ref=tip)
+    return _suite_follows(wt, tip) and all(
+        cmd == suite for cmd in landing.once_commands(run_dir, state, wt, tip))
+
+
 class _Reintegrate(Exception):
     """Leave the merge lock before running any conflict rounds."""
 
@@ -1335,10 +1342,8 @@ def _join(lp, upstream, tip):
     # With users: none, merge after approval and chosen tests. Only the line runs task # once checks.
     tip = lp.state.get("target_sha") or upstream
     wait = {"line": line, "joined": time.time()}
-    if _suite_follows(lp.wt, tip):
-        suite = gitcall.declared_suite(lp.wt, ref=tip)
-        if all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip)):
-            wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
+    if merges_ahead(lp.run_dir, lp.state, lp.wt, tip):
+        wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
     lp.state["waiting_on"] = wait
     if not wait.get("behind"):
         lp.state.update(state="waiting", error="waiting for the lander", finished_at=None)

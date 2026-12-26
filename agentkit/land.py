@@ -866,7 +866,7 @@ def check_line(turn, log=lambda _: None):
         _clear_left()
         # Checks may return after their first group; no saved red waits for that walk to reach it.
         wake = waking.enter_context(_waking(turn, log))
-        target, prefix, tip_green = None, [], set()    # the pieces the tip passed on this pass
+        target, prefix, tip_green = _go_ahead(turn), [], set()  # the pieces the tip passed on this pass
         # In the line's order, and no member lands ahead of the suite: whatever files a change
         # names, only the whole suite's verdict on its stack lands it, as a path's suffix does not
         # say what a product does with a file (a stylesheet can hide a login control, prose can
@@ -1063,7 +1063,29 @@ def check_line(turn, log=lambda _: None):
         _prove_tip(turn, held, log)
 
 
-def _fetch_target(state, *, merged=False):
+def _go_ahead(turn):
+    """A change that joined while its project waited for its suite goes as the next will, once the
+    project merges ahead of it (`deliver.merges_ahead`).  The target it asked, if any."""
+    from . import deliver
+    target = None
+    for directory, state in line(turn):
+        if (state.get("state") != "waiting" or not unchecked(state["waiting_on"])
+                or (state.get("review") or {}).get("verdict") != "PASS"):
+            continue
+        target = target or _fetch_target(state)
+        wt, tip = Path(state.get("worktree") or target[0]), target[2]
+        # It was parked a while: what its checkout holds by now need not be what was approved.
+        if (wt.is_dir() and gitcall.commit_identity(wt).items() <= state["review"].items()
+                and deliver.merges_ahead(directory, state, wt, tip)):
+            with record.recovery_lock(directory):
+                if record.read_state(directory) == state and not record.process_active(state):
+                    with record.record(directory) as current:
+                        current["waiting_on"].update(
+                            land=state["review"]["tree_sha"], behind=True, tip=tip)
+    return target
+
+
+def _fetch_target(state):
     """`state`'s project, the branch it lands on, and that branch's commit and tree, fetched now."""
     from . import run
     # The project's checkout, not the member's: a member delivers as soon as it
@@ -1073,12 +1095,9 @@ def _fetch_target(state, *, merged=False):
     # The repository's machine-side settings, as a run's own checks get them.
     os.environ.update(config.repo_env(repo))
     upstream = _upstream(state)
-    if merged:
-        # A narrow clone's ordinary fetch can leave this branch before the merges we owe.
-        branch = upstream.removeprefix("origin/")
-        run.fetch(repo, "origin", f"+refs/heads/{branch}:refs/remotes/{upstream}", check=True)
-    else:
-        run.fetch(repo, "origin", "--prune", check=True)
+    # A narrow clone's ordinary fetch can leave this branch before the merges we owe.
+    branch = upstream.removeprefix("origin/")
+    run.fetch(repo, "origin", f"+refs/heads/{branch}:refs/remotes/{upstream}", check=True)
     tip = run.git(repo, "rev-parse", f"{upstream}^{{commit}}")
     return repo, upstream, tip, run.git(repo, "rev-parse", f"{tip}^{{tree}}")
 
@@ -1155,7 +1174,7 @@ def _prove_tip(turn, held, log):
     if not runs:
         return owed and log(f"WARN {turn.name} owes a suite with no run left to check it under")
     directory, state = runs[0]
-    repo, upstream, tip, tree = _fetch_target(state, merged=True)
+    repo, upstream, tip, tree = _fetch_target(state)
     kept, (root, red) = _answering(turn, "trees").get(tree, {}), _red(turn, tree)
     if red and kept.get("tested") != tree:
         repair = red.get("run") and record.read_state(config.RUNS / red["run"])

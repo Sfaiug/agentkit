@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import test_key_every_change_lands_through_the_whole_suite as whole
+import test_lander as lander
 import test_merge_step as step
 from agentkit import behind, config, deliver, gitcall, land, record, roundloop, run
 
@@ -143,6 +144,22 @@ class Join(unittest.TestCase):
         self.assertTrue(roundloop.current_review(lp))
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
         self.assertNotIn("waiting_on", lp.state)
+
+
+class Waiting(lander.LanderFixture, unittest.TestCase):
+    def test_one_goes_at_once_as_soon_as_its_project_does(self):
+        own, plain = self.member("fix-a"), self.member("fix-b", joined=2, once=lander.SUITE)
+        # An ordinary fetch of this clone never moves origin/main.
+        run.git(self.repo, "config", "remote.origin.fetch", "+refs/heads/ak/*:refs/remotes/origin/ak/*")
+        self.enterContext(patch.object(land, "_check_members", return_value={}))
+        for users, checkout in (("real", "ak/fix-b"), ("none", "main"), ("none", "ak/fix-b")):
+            self.assertTrue(land.unchecked(self.wait(plain)))
+            self.advance(**{"tip.txt": users + checkout,
+                            "AGENTS.md": f"---\nusers: {users}\ntests: {lander.SUITE}\n---\n"})
+            run.git(self.repo, "checkout", checkout)
+            land.check_line(self.turn)
+        self.assertTrue(land.unchecked(self.wait(own)))
+        self.assertTrue(land.green_delivery(self.wait(plain)) and self.wait(plain)["behind"])
 
 
 if __name__ == "__main__":
