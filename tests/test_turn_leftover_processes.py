@@ -128,7 +128,7 @@ class TurnLeftoverProcesses(unittest.TestCase):
     def test_non_claude_nohup_is_stopped_without_another_call(self):
         code, text, session, dead = self.launch()
         self.assertEqual(worker.marked_pids(self.marker), [], "turn left its nohup child running")
-        self.assertTrue(any("sleep(300)" in line for line in self.logs), self.logs)
+        self.assertTrue(any(" ".join(SLEEPER) in line for line in self.logs), self.logs)
         calls = self.calls()
         self.assertEqual(len(calls), 1, calls)
         self.assertEqual((code, text, session, dead),
@@ -163,7 +163,7 @@ class TurnLeftoverProcesses(unittest.TestCase):
             self.launch()
         self.assertEqual(len(self.calls()), 1)
         self.assertEqual(worker.marked_pids(self.marker), [])
-        self.assertEqual(sum("sleep(300)" in line for line in self.logs), 1)
+        self.assertEqual(sum(" ".join(SLEEPER) in line for line in self.logs), 1)
 
     def test_failed_auth_turn_still_ends_its_processes(self):
         helper = self.spawn(self.marker)
@@ -176,7 +176,7 @@ class TurnLeftoverProcesses(unittest.TestCase):
                 self.assertRaises(worker.LoginExpired):
             self.launch()
         self.assertEqual(worker.marked_pids(self.marker), [helper.pid])
-        self.assertTrue(any("sleep(300)" in line for line in self.logs))
+        self.assertTrue(any(" ".join(SLEEPER) in line for line in self.logs))
 
 
 if __name__ == "__main__":
