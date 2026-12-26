@@ -270,6 +270,13 @@ class StopBehind(Sandbox):
         subprocess.run(menu.teardown(SEAT, False), cwd=REPO, env=config.owner_env(), check=True,
                        timeout=60)
         self.assertIn(SEAT, orch.records())
+        # opened again on another screen as the past one asked, it is running, and stays as it is
+        with patch.object(orch, "find", return_value={"name": SEAT}), \
+                patch.object(orch, "tmux_out", side_effect=AssertionError("Remove stopped it")), \
+                patch.object(menu, "pause") as refused:
+            menu.close_seat(SEAT, False, forget=True)
+        refused.assert_called_once_with(f"stop: {SEAT} was opened again, so it stays")
+        self.assertIn(SEAT, orch.records())
         menu.remove_seat(SEAT, False)
         self.assertNotIn(SEAT, orch.records())
 
