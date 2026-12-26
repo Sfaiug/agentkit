@@ -14,6 +14,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, gate, host  # noqa: E402
+from agentkit.run import RUN_CPU_WEIGHT  # noqa: E402
 
 MAX = host.CPU_WEIGHT_MAX
 ROW = "avg10=0.00 avg60=0.00 avg300=0.00 total={0}\n"
@@ -38,7 +39,7 @@ class PrioritySample(unittest.TestCase):
         shutil.rmtree(self.cg, ignore_errors=True)
         self.runs = self.slice / runs
         self.check, self.peer, self.run = (self.runs / f"{n}.scope" for n in ("check", "acme", "fix"))
-        for path, weight in ((self.check, MAX), (self.peer, MAX), (self.run, 1)):
+        for path, weight in ((self.check, MAX), (self.peer, MAX), (self.run, RUN_CPU_WEIGHT)):
             self.weigh(path, weight)
         self.join(self.check)
         self.stalls = self.run / "cpu.pressure"
@@ -236,7 +237,7 @@ class PrioritySample(unittest.TestCase):
 
         self.enterContext(patch.object(host, "_sample_cpu", after_counters))
         for weight, rename, expected in ((MAX, False, (1.5, 1)), (MAX, True, (1.5, 1)),
-                                         (1, True, (0.5, 3)), (2, False, (0.5, 3))):
+                                         (1, True, (0.5, 3)), (RUN_CPU_WEIGHT + 1, False, (0.5, 3))):
             with self.subTest(weight=weight, rename=rename):
                 self.tree()
                 self.rates.update({self.cg: 1.5, self.slice: 1.5, self.runs: 1.5, self.run: 1})
@@ -361,7 +362,7 @@ class PrioritySample(unittest.TestCase):
         os.mkfifo(pipe)
         for change in (
                 lambda: self.join(self.peer), lambda: self.weigh(self.check, 10),
-                lambda: self.weigh(self.run, 2), lambda: self.weigh(self.runs / "new", MAX),
+                lambda: self.weigh(self.run, RUN_CPU_WEIGHT + 1), lambda: self.weigh(self.runs / "new", MAX),
                 lambda: link(self.run / "cpu.stat"), lambda: link(self.stalls),
                 lambda: link(self.check / "cpu.weight"), lambda: shutil.rmtree(self.peer),
                 lambda: (self.cg / "cpu.stat").write_text("usage_usec 0\n"),
