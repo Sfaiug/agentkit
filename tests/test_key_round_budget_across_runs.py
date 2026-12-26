@@ -84,6 +84,12 @@ class FromABranch(unittest.TestCase):
         self.assertEqual([summary["verdict"] for summary in self.again["round_summaries"]],
                          ["FAIL"])
 
+    def test_its_first_review_hears_what_the_earlier_run_left(self):
+        first, second = ((run / "round-1/reviewer/prompt.md").read_text()
+                         for run in (self.first, self.second))
+        self.assertRegex(second, r"\n- fake defect \(stood at retry\.txt:1 on \w{40}\)\n  proof: false\nHand each in")
+        self.assertNotIn("Found by an earlier run", first)
+
     def test_the_run_it_took_a_round_from_ends_blocked_before_its_third(self):
         self.assertEqual({key: self.state.get(key) for key in ("state", "verdict", "rounds")},
                          {"state": "blocked", "verdict": "BLOCKED", "rounds": 3})
@@ -104,6 +110,31 @@ class FromABranch(unittest.TestCase):
         self.assertEqual(self.resumed.code, 2, self.resumed.out + self.resumed.err)
         self.assertIn(SPENT.format("this change"), self.resumed.err)
         self.assertEqual(self.fakes["claude"].n + self.fakes["codex"].n, self.turns)
+
+
+class AfterUnfinishedReviews(unittest.TestCase):
+    def test_what_the_last_finished_review_left_is_heard(self):
+        """Its run's next review never answered, nor did the next run's only one."""
+        with Home() as home:
+            rig = Rig(home, "widgets", files={"README.md": "widgets\n"})
+            akconfig.write(home, ["opus", "astra"], workers=["opus"], reviewers=["astra"],
+                           settings={"extra_rounds": 0})
+            fakes, branch = fakeadapter.install(home, claude="work", codex="pass"), None
+            for title, builds, reviews, ended in (
+                    ("Add retry file", ["work", "dispute"], ["fail", "silent"], ("exhausted", 1)),
+                    ("Redo retry file", ["pass"], ["silent"], ("exhausted", 0)),
+                    ("Finish retry file", ["pass"], ["pass"], ("pass", 1))):
+                fakes["claude"].behave(*builds)
+                fakes["codex"].behave(*reviews)
+                front = {"rounds": len(builds), **({"from": branch} if branch else {})}
+                before = set(taskfile.runs(home))
+                home.ak("run", str(taskfile.write(home, rig.path, title, front=front)), "--no-merge",
+                        timeout=300)
+                run, = set(taskfile.runs(home)) - before
+                state = json.loads((run / "run.json").read_text())
+                self.assertEqual((state["state"], len(state["round_summaries"])), ended, title)
+                branch = state["branch"]
+            self.assertIn("\n- fixture defect (stood at", (run / "round-1/reviewer/prompt.md").read_text())
 
 
 class OwnPullRequest(unittest.TestCase):

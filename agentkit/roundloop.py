@@ -1548,7 +1548,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check, proof_commits
     # the commit the last review judged (`delta_from`, written by every review) and its findings,
     # what a later round replays, kept on the pending record so no dying attempt overwrites them
     delta_from = lp.state.get("delta_from")
-    earlier = prompts.earlier_findings(lp)
+    earlier = prompts.earlier_findings(lp.state)
     findings_by = lp.state.pop("findings_by", None)
     # who could not finish this round's review, and whether another reviewer took it over
     # (`staffing.replace_reviewer`), kept across parks as `since` is: none is asked again in
@@ -1613,6 +1613,9 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check, proof_commits
                         f"last review)\n```diff\n{changed}\n```\n\n{prompts.replay_section(shown, told, delta)}")
             else:
                 work = f"{whole}\n\n{prompts.replay_section(shown, told, None)}"
+        elif lp.state.get("left"):
+            work += prompts.left_section([row for row, _, failing in prompts.replay_findings(
+                lp, lp.state["left"], at) if failing])
         paths = prompts.changed_test_paths(lp, head)
         if paths:
             # Leave room for full names, including git's quoted non-ASCII paths.
@@ -2063,6 +2066,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check, proof_commits
                           **({"overridden": overridden} if overridden else {}),
                           **({"overridden_log": overridden_log} if overridden_log else {})}
     lp.state.pop("review_pending", None)
+    lp.state.pop("left", None)      # heard: from here this run's own reviews say what is left
     transitions.drop_error_retry(lp.state, episode=True)
     fixed_from = lp.state.get("reviewed_sha") if lp.rnd > 1 else None     # round 1 judges a build, not a fix
     if validation.get("head_sha"):

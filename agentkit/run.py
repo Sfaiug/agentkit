@@ -42,13 +42,13 @@ from .staffing import (best_pair, better_reviewer, collect_usage, handed_from,
     head_writers, note_handover, pick_models, ready_order, refuse_outside_group,
     refuse_unready, replace_reviewer, resume_models, reviewer_order, run_refusal, run_workers,
     refusal_backoff, same_model, started_round)
-from .transitions import (change_budget, change_on, replacement_refusal,
+from .transitions import (branch_run, change_budget, change_of, change_on, replacement_refusal,
     change_reviewed, delivery, drop_error_retry, extra_round, failed_at_budget, failed_in_integration,
     history_finish, history_start, integration_note, interrupt,
     invalidate_saved_pass, judged_in_integration, landing_line, launched_session, leaves_line, needs_recovery, over_lineage, park_error, park_exhausted, PR_PARTS,
     queued, report_config, rescope, rescoped, review_pass, review_providers, round_budget, run_kind, run_session, seat_lines, settled,
     stands_on_dependency)
-from .prompts import (done_when_block, fix_body, fixer_words, linked_outcome, overridden_section,
+from .prompts import (done_when_block, earlier_findings, fix_body, fixer_words, linked_outcome, overridden_section,
     placed, plan_context, saved_findings, without_followups)
 from .turns import (Blocked, Dead, Exhausted, Killed, NotNeeded, QuotaDry, _scope_units,
     answered, scope_is_real,
@@ -364,7 +364,8 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
             if from_branch:
                 # the change continues on that branch: the run the branch belongs to names it,
                 # and the rounds earlier runs spent on it are spent
-                change = change_on(from_branch, repo, exclude=run_dir)
+                before = branch_run(from_branch, repo, exclude=run_dir)
+                change = change_of(before) if before else None
                 if not run_record.review_off(receipt):
                     n_rounds, why = round_budget(n_rounds, run_record.policy_of(receipt)["review_rounds"],
                                                  change=change, exclude=run_dir,
@@ -400,6 +401,10 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
             state["from"] = from_branch
         if change:
             state["change"] = change
+            # what its last finished review left, for this run's first (`prompts.left_section`): what
+            # it was given itself while none of its own has finished
+            state["left"] = before.get("left") or [row for row in earlier_findings(before)
+                                                   if "commit" in (row.get("evidence") or {})]
         if scratch:
             log(f"scratch workspace {wt}: no repository, so no branch, no PR and no merge")
         elif not opts["--no-worktree"]:

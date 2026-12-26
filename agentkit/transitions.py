@@ -1516,12 +1516,18 @@ def change_name(state):
 
 
 def change_on(branch, repo, exclude=None):
-    """The change a launch `from:` that branch continues: the change of the newest run of that
-    repository that ak cut the branch for and whose branch is still there, or None when the
-    name is free and the launch is a new change.  A branch name is not a change: a merge, a
-    stop without `--keep` or a session's end takes the branch (`record.branch_gone`) and the
-    next task of that title gets the name back, and a run working in the repository itself
-    (`--no-worktree`) is on whatever branch was checked out and owns none."""
+    """The change a launch `from:` that branch continues (`branch_run`), or None when the name is
+    free and the launch is a new change."""
+    owner = branch_run(branch, repo, exclude)
+    return change_of(owner) if owner else None
+
+
+def branch_run(branch, repo, exclude=None):
+    """The record of the newest run of that repository that ak cut the branch for and whose branch
+    is still there, or None.  A branch name is not a change: a merge, a stop without `--keep` or a
+    session's end takes the branch (`record.branch_gone`) and the next task of that title gets the
+    name back, and a run working in the repository itself (`--no-worktree`) is on whatever branch
+    was checked out and owns none."""
     owner = None
     for run_dir in run_record.run_dirs():
         if exclude is not None and run_dir.name == Path(exclude).name:
@@ -1532,7 +1538,7 @@ def change_on(branch, repo, exclude=None):
                 and not run_record.branch_gone(state)
                 and (owner is None or run_dir.name > owner["run_id"])):
             owner = {**state, "run_id": run_dir.name}
-    return change_of(owner) if owner else None
+    return owner
 
 
 def rounds_spent(state, reserved=True):

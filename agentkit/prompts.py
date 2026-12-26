@@ -622,13 +622,13 @@ def reviewed_before(lp, before, head):
     return before if before and not lp.scratch and before != head else None
 
 
-def earlier_findings(lp):
+def earlier_findings(state):
     """The blocking findings the last review handed in, as weighed then: the copy this review
     took when it started (`review_pending`), which no dying attempt overwrites, else the records."""
-    pending = lp.state.get("review_pending")
+    pending = state.get("review_pending")
     if isinstance(pending, dict) and isinstance(pending.get("earlier"), list):
         return [row for row in pending["earlier"] if isinstance(row, dict)]
-    return [row for row in (lp.state.get("review_records") or [])
+    return [row for row in (state.get("review_records") or [])
             if isinstance(row, dict) and row.get("kind") == "finding"]
 
 
@@ -704,7 +704,7 @@ def earlier_sites(lp, head, since):
     """Where the last review's blocking findings can stand on `head` (`moved_lines`: moved, or
     any of the lines the fix put in their place): a finding handed in again there upholds an
     earlier one, in whatever words, inside the fix delta or not."""
-    return {(row["path"], at) for row in earlier_findings(lp)
+    return {(row["path"], at) for row in earlier_findings(lp.state)
             for at in moved_lines(lp, row["path"], row["line"], since, head)[0]}
 
 
@@ -754,6 +754,17 @@ def replay_section(replayed, left, since):
                "proof that passes on that commit or on base: the change broke it. Any other is "
                "a follow-up." if since else
                "A new finding blocks wherever it is in the change."))
+
+
+def left_section(rows):
+    """What an earlier run of the change left broken, for the first review of the run going on from its
+    branch: 9 of 31 such proofs still failed in what merged, at least 3 of them real (Dec 2026).  The
+    task may have dropped one since, so it blocks only once this reviewer hands it in."""
+    return ("\n\n## Found by an earlier run of this change, each proof still failing here\n"
+            + "\n".join(f"- {row['what']} (stood at {row['path']}:{row['line']} on {row['evidence']['commit']})\n"
+                        f"  proof: {row['evidence']['run']}" for row in rows)
+            + "\nHand each in again, with its proof and where it stands now, unless the task leaves it out."
+            if rows else "")
 
 
 def weigh_review(lp, submitted, head=None, since=None, replayed=()):
