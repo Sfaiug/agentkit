@@ -83,7 +83,7 @@ class Terminal:
 
     def open(self, page):
         """Open `page` from the main screen by its row on `c`: ↓ until it is the lit one, on a
-        terminal tall enough to show every row whole."""
+        terminal with room for every row whole."""
         def below(screen):
             """How many lines under the lit row the page's is: the last of its name, as a model,
             above the pages, may have it too."""
@@ -95,7 +95,7 @@ class Terminal:
         self.wait("esc leave")
         width, height = map(int, self._ask("display-message", "-p", "-t", self.pane,
                                            "#{pane_width} #{pane_height}").split())
-        self.resize(width, 200)
+        self.resize(200, 1000)
         self.keys("c")
         left = below(self.wait(lambda screen: below(screen) is not None))
         while left:
