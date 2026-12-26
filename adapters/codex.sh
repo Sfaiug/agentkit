@@ -155,7 +155,8 @@ refused() {
 # Has codex renew the login and prints the access token it then holds: a new one, none where its
 # sign-in server refused, the old one where that server could not be asked.  Only codex's app
 # server tells these apart (`codex debug models` exits 0 without a word, 0.179.0, 26 Dec 2026),
-# and it answers only while its input is open.
+# and it answers only while its input is open.  Exits 124 if our deadline passes while it is
+# still waiting on the sign-in server, distinct from an error or exit without an answer.
 renew() {
   [ -z "$ACCOUNT" ] || set -- -c "$STORE"
   python3 -I -c 'import json, os, select, subprocess, sys, time
@@ -171,7 +172,7 @@ try:
     while (left := end - time.monotonic()) > 0 and select.select([codex.stdout], [], [], left)[0]:
         chunk = os.read(codex.stdout.fileno(), 65536)
         if not chunk:
-            break
+            raise SystemExit(1)
         buf += chunk
         while b"\n" in buf:
             line, buf = buf.split(b"\n", 1)
@@ -179,6 +180,7 @@ try:
             if said.get("id") == "renewed":
                 print(said["result"]["authToken"] or "")
                 raise SystemExit(0)
+    raise SystemExit(124)
 finally:
     for pipe in (codex.stdin, codex.stdout):
         try:
@@ -392,8 +394,8 @@ usage)
         rev=1
         if mkdir -p -- "${REFUSED%/*}"; then printf '%s' "$old" | digest >"$REFUSED"; fi
       fi
-      new=$(renew) || :
-      over=$rev; [ "$new" = "$old" ] || over=1
+      rrc=0; new=$(renew) || rrc=$?
+      over=$rev; [ "$rrc" -eq 124 ] || [ "$new" = "$old" ] || over=1
       [ -r "$AUTH" ] || err "no $AUTH after codex renewal; run 'codex login' once"
       ask
       case "$code" in 401|403)

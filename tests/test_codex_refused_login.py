@@ -173,7 +173,7 @@ class CodexRefusedLogin(CodexAdapterCase):
         for renew, answers, ended in (("", [lapsed] * 2, True), (auth_doc("tok-new"), [lapsed] * 2, True),
                                       (auth_doc("tok-new", sid="first", auth_time=1_700_000_000), [lapsed] * 2, True),
                                       ("silent", [lapsed] * 2, True), ("error", [lapsed] * 2, True),
-                                      ("stall", [lapsed] * 2, True),
+                                      ("stall", [lapsed] * 2, False),
                                       ("down", [lapsed] * 2, False), ("lands", [lapsed] * 2, False),
                                       ("early", [lapsed] * 2, False),
                                       ("down", [revoked, lapsed], True), ("down", [lapsed, revoked], True),
