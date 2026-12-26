@@ -52,6 +52,15 @@ class SafetyPauseSetting(unittest.TestCase):
                                seats.failed("codex", code, None, "Declined."))
             self.assertEqual(row(), word)
 
+    def test_on_its_row_says_so_once_nothing_has_come_of_the_tries_for_an_hour(self):
+        self.taken.return_value = "unsent"
+        self.refused()
+        refused = watch.recorded_error_at("codex", self.name)[1]
+        config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": refused - 1})
+        words = [(self.look(after, on=True), watch.session_state(self.name, stalls=self.state["stalls"])["word"])[1]
+                 for after in (0, watch.GIVE_UP - 60, 60)]
+        self.assertEqual(words, ["working", "working", "needs you"])
+
     def test_switched_on_it_goes_on_and_the_notice_goes_until_it_is_off_again(self):
         for sent in "accepted", "unsent":
             self.taken.return_value = sent
