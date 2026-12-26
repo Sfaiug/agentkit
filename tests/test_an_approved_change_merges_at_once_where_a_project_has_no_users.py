@@ -174,6 +174,37 @@ class Join(unittest.TestCase):
         owed, = behind.owed(deliver.turn_path(lp, lp.upstream))
         self.assertEqual(owed["run"], lp.state["run_id"])
 
+    def test_one_the_line_passed_keeps_that_check_where_only_its_rebase_makes_the_same_tree(self):
+        """The target took the branch's first commit, which a rebase skips and a merge conflicts on."""
+        lp = self.passed(users="real", **{"work.txt": "work plus more\n"})
+        self.parked(lp)
+        (self.owner / "AGENTS.md").write_text("---\nusers: none\ntests: true\n---\n")
+        (self.owner / "work.txt").write_text("work\n")
+        self.advance()
+        head = run.git(lp.wt, "rev-parse", "HEAD")
+        run.git(lp.wt, "fetch", "origin")
+        run.git(lp.wt, "rebase", "origin/main")
+        lp.state["waiting_on"]["land"] = run.git(lp.wt, "rev-parse", "HEAD^{tree}")
+        run.git(lp.wt, "reset", "--hard", head)
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"]["where"], "landing")
+
+    def test_a_file_lying_in_the_checkout_joins_no_reviewed_pr(self):
+        lp = self.passed_by_the_line()
+        lp.state.update(review_pr=step.URL, head_sha=lp.state["delivery_sha"])
+        (lp.wt / "draft.txt").write_text("unreviewed\n")
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+        self.assertNotIn("draft.txt", run.git(lp.wt, "ls-tree", "--name-only", "HEAD").splitlines())
+
+    def test_one_the_line_passed_names_the_suite_its_target_has_since_renamed(self):
+        lp = self.passed_by_the_line()
+        (self.owner / "AGENTS.md").write_text("---\nusers: none\ntests: test -d .\n---\n")
+        self.advance()
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+        self.assertEqual(land.once_commands(lp.run_dir, lp.state, lp.wt, "origin/main"), ["test -d ."])
+
     def test_one_the_line_passed_goes_back_where_its_project_waits_for_the_suite(self):
         self.parked(self.passed_by_the_line("real"))
 

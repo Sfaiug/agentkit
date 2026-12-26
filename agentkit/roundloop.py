@@ -972,18 +972,29 @@ def rebase_for_review(lp):
 def set_base(lp, tip):
     """Keep the integrated tip for the diff and suite, even if another fetch moves the ref."""
     tip = gitcall.git(lp.wt, "rev-parse", f"{tip}^{{commit}}")
+    # The task may still name the suite as the base left behind declared it (`land.once_commands`).
+    suite = gitcall.declared_at(lp.wt, lp.base_sha, "tests")
+    if suite and suite != gitcall.declared_at(lp.wt, tip, "tests"):
+        lp.state.setdefault("earlier_suites", []).append(suite)
     lp.state.update(base_sha=tip, target_sha=tip)
     lp.write()
-    pin_checkout(lp)
+    pin_head(lp)
 
 
 def pin_checkout(lp):
-    """A review run reviews the commit its own rebase, merge or landing fixer left, until the
-    PR head moves (`pinned_head`); a rebase or merge still stopped has made nothing yet.  What a
-    fixer left uncommitted is committed first: the review's `restore_review_checkout` would
-    otherwise put it away as the tests' and judge the commit it fixed again."""
+    """Pin what a fixer left, committing first what it left uncommitted: the review's
+    `restore_review_checkout` would otherwise put it away as the tests' and judge the commit it
+    fixed again."""
     if lp.state.get("review_pr") and not gitcall.in_progress(lp.wt, "rebase", "merge"):
         gitcall.commit_leftovers(lp.wt, lp.log, lp.artifacts, lp.state)
+    pin_head(lp)
+
+
+def pin_head(lp):
+    """A review run reviews the commit its own rebase, merge or landing fixer left, until the
+    PR head moves (`pinned_head`); a rebase or merge still stopped has made nothing yet.  It
+    commits nothing: a file lying in the checkout is no part of the change a review passed."""
+    if lp.state.get("review_pr") and not gitcall.in_progress(lp.wt, "rebase", "merge"):
         lp.state["integrated"] = {"from": lp.state["head_sha"],
                                   "to": gitcall.git(lp.wt, "rev-parse", "HEAD")}
         lp.write()

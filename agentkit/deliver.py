@@ -1537,12 +1537,9 @@ def land_from_line(lp, upstream, deliver):
                 tip = _fetch_target_tip(lp, upstream, turn)
                 if tip is None:
                     return False
-                if (not wait.get("behind")
-                        and gitcall.git_out(lp.wt, "merge-tree", "--write-tree", tip, "HEAD")[1].strip()
-                        != wait["land"] and _merges_ahead(lp, tip) and roundloop.current_review(lp)):
-                    # Where merges go ahead of the suite, every approval moves the target: another
-                    # whole check would end as this one did. `_join` asks what it asks of a new change.
-                    raise _Reintegrate(f"{upstream} moved to {tip[:12]} since the lander checked it", tip)
+                # Where merges go ahead of the suite, every approval moves the target: another whole
+                # check would end as this one did. `_join` asks what it asks of a new change.
+                anew = wait.get("behind") or (_merges_ahead(lp, tip) and roundloop.current_review(lp))
                 how = roundloop.how_to_integrate(lp)
                 saved = dict(lp.state["review"])
                 try:
@@ -1554,14 +1551,18 @@ def land_from_line(lp, upstream, deliver):
                 if code:
                     roundloop.abort_integration(lp, how)
                     reason = f"its {how} onto {upstream} at {tip[:12]} stopped on a conflict"
-                    if wait.get("behind"):
+                    if anew:
                         if not on_checked_line(lp, upstream, turn):
                             return False
                         raise _Reintegrate(reason, tip)
                     return rejoin_line(lp, upstream, reason + "; the lander checks it again",
                                        checked_turn=turn)
-                roundloop.set_base(lp, tip)
                 identity = gitcall.commit_identity(lp.wt)
+                if anew and not wait.get("behind") and identity["tree_sha"] != wait["land"]:
+                    # Back on the reviewed commit, `_join` integrates it with its checks.
+                    gitcall.git(lp.wt, "reset", "--keep", saved["head_sha"])
+                    raise _Reintegrate(f"{upstream} moved to {tip[:12]} since the lander checked it", tip)
+                roundloop.set_base(lp, tip)
                 lp.state["review"] = {**saved, **identity,
                                       "passed_head_sha": roundloop.passed_review_head(lp.state),
                                       "rebased_from": saved["head_sha"]}
