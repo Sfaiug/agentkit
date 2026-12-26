@@ -227,6 +227,26 @@ def record_findings(lp, review_dir, submitted, verdict=None):
     lp.state["review_records"] = submitted.records
 
 
+TARGET_RED = "target red on "
+_TARGET_RED_TAILS = ("not held against this change",
+                     "the target fails these without this change; leave them alone")
+
+
+def target_red_record(commit, tests, *, excused_all=False):
+    return "\n".join([f"{TARGET_RED}{commit}: {_TARGET_RED_TAILS[not excused_all]}",
+                      *(f"  {test}" for test in tests)])
+
+
+def target_red(text):
+    """`{"commit": sha, "tests": [...]}` from `target_red_record` at the end of `text`, else None."""
+    lines = (text or "").rstrip().rsplit("\n\n", 1)[-1].splitlines()
+    if not lines or not lines[0].startswith(TARGET_RED):
+        return None
+    commit, sep, tail = lines[0].removeprefix(TARGET_RED).partition(": ")
+    tests = [line[2:] for line in lines[1:] if line.startswith("  ") and line[2:].strip()]
+    return {"commit": commit, "tests": tests} if sep and tail in _TARGET_RED_TAILS and commit_sha(commit) and tests else None
+
+
 def overridden_section(state, *, with_log=False):
     """Why the loop failed what the reviewer passed, to lead wherever that review is shown.
 
@@ -240,11 +260,16 @@ def overridden_section(state, *, with_log=False):
     why = review.get("overridden")
     log = review.get("overridden_log") if with_log else None
     text = turns.read_answer(log) if isinstance(log, str) and log else None
+    excuse = ""
+    if with_log and isinstance(tr := review.get("target_red"), dict) and tr.get("tests"):
+        commit = f" on {tr['commit']}" if tr.get("commit") else ""
+        excuse = (f"\n\nThe target itself fails {', '.join(tr['tests'])}{commit} "
+                  "without this change: leave them alone.")
     if not why:
-        return f"## Failing project tests\n```\n{text.strip()}\n```\n\n" if text else ""
+        return f"## Failing project tests{excuse}\n```\n{text.strip()}\n```\n\n" if text else ""
     if text and text.strip():
-        return f"## Overridden to FAIL\n{why}\n\n```\n{text.strip()}\n```\n\n"
-    return f"## Overridden to FAIL\n{why}\n\n"
+        return f"## Overridden to FAIL\n{why}{excuse}\n\n```\n{text.strip()}\n```\n\n"
+    return f"## Overridden to FAIL\n{why}{excuse}\n\n"
 
 
 def saved_findings(run_dir, state):
@@ -363,7 +388,7 @@ def failing_checks(dw_log):
     """
     found, failing = [], None
     for record in (dw_log or "").split("\n\n"):
-        if record.startswith("flaky: "):
+        if record.startswith(("flaky: ", TARGET_RED)):
             continue
         match = re.match(r"\$ ([^\n]*)\n\[([^\]\n]*)\]", record)
         if match:
@@ -398,7 +423,7 @@ def first_failure(dw_log):
     failing, stopped, named, last, note = None, False, None, None, None
     records = (dw_log or "").split("\n\n")
     for record in records:
-        if record.startswith("flaky: "):
+        if record.startswith(("flaky: ", TARGET_RED)):
             continue
         match = re.match(r"\$ ([^\n]*)\n\[([^\]\n]*)\]", record)
         if match:

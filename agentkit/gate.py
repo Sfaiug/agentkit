@@ -3115,7 +3115,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
               confirmed, flaky=None, named=None, checked=None, asked=None,
               raw=None, absent=None, lacked=None, seen=None, missing=None, failures=None,
               replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
-              inventory_seconds=None, commit=None, **kwargs):
+              inventory_seconds=None, commit=None, clashed=None, **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -3219,6 +3219,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             output.write(f"[named as not there (AK_NOT_THERE) though run (AK_RAN): "
                          f"{' '.join(clash)}]\n".encode())
             code = code or 1
+            if clashed is not None:
+                clashed.extend(clash)
         lost = gone and [test for test in gone if test not in ran]
         live = replayed is not None and [test for test in failed if not _in_tests(
             test, lost)] + _shown_run(only, replayed + ran, failed)
@@ -4173,7 +4175,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                   run_dir=None, heavy=False, marks=None, shard=None, pieces=None, only=None,
                   confirmed=None, flaky=None, checked=None, exits=None, timings=None,
                   took=None, absent=None, known=(), blamed=False, chosen=False,
-                  clean_timings=None, inventory_seconds=None, fill=()):
+                  clean_timings=None, inventory_seconds=None, fill=(), deciding=None):
     """Run commands while they produce output, with a ceiling on the whole list.
 
     Each command gets its own silence window. The list's ceiling never resets,
@@ -4319,6 +4321,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             flake = True        # a red go then a green one
             raw = {} if exits is not None or timings is not None or fill_only else None
             first_attempt = True
+            last_go = None
 
             def record_flake(rerun_span, tests):
                 # blank lines dropped: a record is what lies between two, and these are one
@@ -4352,6 +4355,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                                     and counts[cmd] == 1 and split(cmd)
                                     and reds is not None and flakes is not None else None)
                     first_attempt = False
+                    clashed = [] if deciding is not None else None
                     code, piece_text, killed = run_suite(
                         cmd, left, activity=log_path, later=window and rest,
                         silence=rest if first_span is not None else window or silence,
@@ -4366,7 +4370,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         absent=held, lacked=lacked, seen=seen, missing=missing,
                         failures=failures, replayed=replayed, used=ended,
                         known=known, blamed=blamed, clean_timings=sample_clean,
-                        inventory_seconds=inventory_seconds)
+                        inventory_seconds=inventory_seconds, clashed=clashed)
                     ended["exit"] = None if killed else code
                     end = progress.tell()
                 go = left - (deadline - clock())
@@ -4382,6 +4386,11 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     del named[:]
                     continue
                 asked = time.time()
+                if deciding is not None and chosen:
+                    clean = bool(code and not killed and ran_to_end(code))
+                    go_failed = [test for test in failures if test not in missing] if clean else []
+                    unrun = [test for test in handed if test not in seen and test not in lacked]
+                    last_go = (go_failed, bool(clean and go_failed and not unrun and not clashed))
                 if code == 0 and whole is not None:
                     # passing narrowed, they failed, then passed, whatever the whole set does next;
                     # write now so a stop or kill during the whole go still keeps the flaky row
@@ -4463,6 +4472,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 held_none = True
             else:
                 ok &= code == 0
+                if deciding is not None and chosen and code != 0:
+                    go_failed, explained = last_go or ([], False)
+                    deciding["failed"], deciding["explained"] = go_failed, explained
             if timings is not None and code == 0 and not killed:
                 timings[cmd] = suite_times.measured(log_path, offset), max(1, len(raw))
             if took is not None and code == 0 and not killed:

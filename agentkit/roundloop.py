@@ -484,18 +484,22 @@ def fails_on_base(lp, head=None):
 
 
 @contextmanager
-def replay_checkout(lp, head, paths):
+def replay_checkout(lp, head=None, paths=(), *, base=None):
     """A checkout of its own for one replay of the base proof, made from git alone and removed
     after with whatever its checks started: a clone sharing the run's objects, at base with
     `paths` of `head` laid over, committed the same way for every replay (one author, base's
     date, one message, no hooks or signature, no git author of the host's needed).  It has
     its own config and refs, nothing the run's checkout holds outside git reaches it, and
-    nothing its checks write there reaches another replay or the run's checkout."""
+    nothing its checks write there reaches another replay or the run's checkout.
+    With `head=None`, yields `base` (default `lp.base_sha`) detached with no overlay."""
     with run_record.scratch(lp.run_dir) as tmp:
         checkout = Path(tmp) / "checkout"
         gitcall.clone_borrowing(lp.wt, checkout, "--no-checkout")
         try:
-            gitcall.git(checkout, "checkout", "--quiet", "--detach", lp.base_sha)
+            gitcall.git(checkout, "checkout", "--quiet", "--detach", lp.base_sha if base is None else base)
+            if head is None:
+                yield checkout
+                return
             # what the branch deleted goes first, so a file or submodule it put where a
             # folder was takes that place; the paths come from a file, as a branch can change
             # more of them than one command line holds
@@ -757,6 +761,101 @@ class _QuickTests:
         self.ready.set()
 
 
+def _target_reds(lp, command, tests, base, deadline, log_fn):
+    """Of `tests`, those red once more on `base` alone inside `deadline`: named both as run and
+    as failed by a run that ended by itself."""
+    from . import gate  # here, not at the top: it reaches run
+    quick = getattr(lp, "quick", None)
+    clock = quick.monotonic if quick else time.monotonic
+    run_record.stop_check(lp.run_dir)
+    if quick and quick.cancelled:
+        raise run_record.StopRequested("review ended")
+    if deadline - clock() <= 0:
+        return []
+    ctx = gitcall._RUN_CONTEXT
+    saved = {a: getattr(ctx, a) for a in ("state", "process_suffix", "check") if hasattr(ctx, a)}
+    state = getattr(lp, "state", None)
+    run_id = ((saved.get("state") or {}).get("run_id") or (isinstance(state, dict) and state.get("run_id"))
+              or (lp.run_dir and Path(lp.run_dir).name))
+    def aborted():
+        if quick and quick.cancelled:
+            return True
+        try:
+            return bool(run_record.stop_check(lp.run_dir))
+        except run_record.StopRequested:
+            return True
+    try:
+        ctx.state = {**(saved.get("state") or {}), **({"run_id": run_id} if run_id else {})}
+        ctx.process_suffix = f"{saved.get('process_suffix') or ''}/chosen-base-{secrets.token_hex(8)}"
+        if quick:
+            ctx.check = quick
+        with replay_checkout(lp, base=base) as checkout:
+            run_record.stop_check(lp.run_dir)
+            if quick and quick.cancelled:
+                raise run_record.StopRequested("review ended")
+            if (left := deadline - clock()) <= 0:
+                return []
+            if log_fn is not None:
+                log_fn(f"chosen tests: checking {', '.join(tests)} on base {base}")
+            log_path, seen, failures, raw = checkout.parent / "chosen-base.log", [], [], {}
+            with log_path.open("wb") as out, history.check((lp.run_dir, lp.rnd, "chosen-base", base),
+                                                           command, time.time()) as ended:
+                code, _, killed = gate.run_suite(
+                    command, left, cwd=checkout, activity=log_path, output=out, run_dir=lp.run_dir,
+                    log=log_fn, shard="1/1", only=list(tests), chosen=(), seen=seen,
+                    failures=failures, raw=raw, silence=lp.turn_limit, abort=aborted, used=ended,
+                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+                ended["exit"] = None if killed else code
+            if log_fn is not None and lp.run_dir is not None:
+                turns.memory_cap_note(lp.run_dir, log_fn)
+            run_record.stop_check(lp.run_dir)
+            if quick and quick.cancelled:
+                raise run_record.StopRequested("review ended")
+            rc = raw.get("1/1", [None])[-1]
+            return ([t for t in tests if t in seen and t in failures]
+                    if not killed and isinstance(rc, int) and gate.ran_to_end(rc) else [])
+    finally:
+        for a in ("state", "process_suffix", "check"):
+            setattr(ctx, a, saved[a]) if a in saved else (delattr(ctx, a) if hasattr(ctx, a) else None)
+
+
+def _finish_chosen(lp, command, checked, log_path, results, decidings, confirmed_dicts,
+                   text, deadline, log_fn, confirmed=None):
+    """Decide `chosen_tests` from its groups' outcomes, checking red deciding tests on base."""
+    quick = getattr(lp, "quick", None)
+    check_base = checked[2] == "chosen"
+    ok = False if any(g is False for g, _ in results) else None if all(g is None for g, _ in results) else True
+    target_failed = []
+    if ok is False and check_base:
+        reds = [dec for (g, _), dec in zip(results, decidings) if g is False]
+        failed = list(dict.fromkeys(t for dec in reds for t in dec.get("failed", ())))
+        base = None if getattr(lp, "scratch", False) else (
+            getattr(lp, "base_sha", None) if hasattr(lp, "base_sha")
+            else lp.state.get("base_sha") if isinstance(getattr(lp, "state", None), dict) else None)
+        if failed and prompts.commit_sha(base) and gitcall.git(lp.wt, "cat-file", "-t", base, check=False) == "commit":
+            target_failed = _target_reds(lp, command, failed, base, deadline, log_fn)
+            if target_failed:
+                excused_all = all(dec.get("explained") for dec in reds) and set(failed) <= set(target_failed)
+                ok = True if excused_all else ok
+                if log_fn is not None:
+                    log_fn(f"chosen tests: {', '.join(target_failed)} also failed on base {base}; "
+                           + ("keeping PASS" if excused_all else "failing for the rest"))
+                note = prompts.target_red_record(base, target_failed, excused_all=excused_all)
+                text = f"{text}\n\n{note}" if text else note
+                if not quick:
+                    log_path.write_text(text)
+    if quick and ok is not False:
+        quick.reds.clear()
+    seen = list(dict.fromkeys(
+        t for (g, _), item in zip(results, confirmed_dicts) if g is False
+        for names in item.get(command, {}).values() for t in names if t not in target_failed))
+    if confirmed is not None:
+        confirmed[command] = {"1/1": seen}
+    if check_base:
+        history.test_reds(checked, {"1/1": seen}, [], known=target_failed)
+    return ok, text
+
+
 def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
                  confirmed=None, flaky=None):
     """`(ok, log)` of the target's `tests:` line on the tests `round_tests` chose (`named`), run on
@@ -768,23 +867,33 @@ def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
     `gate.places`/`gate._piece_fits` groups (at least one), each via `gate.run_done_when`
     (`shard="1/1"`, `checks` kind `chosen`, keeping no times).  Red lets siblings end; `None`
     only when every group answers `None`; logs follow dealt order; a stop reaches every group.
+    After a red, tests its deciding go named failed run once on `lp.base_sha` inside the same
+    limit; any named run and failed by a clean failing run there are the target's.
     """
     from . import gate  # here, not at the top: it reaches run
     command, tests = named
+    limit = 3600 * run_record.CEILING_HOURS if lp.done_when_limit is None else lp.done_when_limit
+    quick = getattr(lp, "quick", None)
+    clock = quick.monotonic if quick else time.monotonic
+    deadline = clock() + limit
     times = suite_times.read(suite_times.handed(lp.wt)) if len(tests) > 1 else {}
     cost = gate.suite_cost(command, lp.wt, lp.run_dir)[1:] if len(tests) > 1 else None
     groups = _deal_chosen(tests, times, lambda: gate.places(*cost))
-    quick = getattr(lp, "quick", None)
     log_path = log_path or lp.round_dir / "donewhen.log"
     checked = checked or (lp.run_dir, lp.rnd, "chosen", head)
+    check_base = checked[2] == "chosen"
     common = dict(silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", chosen=True,
-                  fill=getattr(tests, "fill", ()), **({"heavy": True} if heavy else {}))
+                  fill=getattr(tests, "fill", ()),
+                  **({"heavy": True} if heavy else {}), **({"blamed": True} if check_base else {}))
+    confirmed_dicts, decidings = [{} for _ in groups], [{} for _ in groups]
     if len(groups) == 1 and not quick:
-        extra = {key: value for key, value in (("confirmed", confirmed), ("flaky", flaky))
-                 if value is not None}
-        return gate.run_done_when(
-            [command], lp.wt, log_path, lp.artifacts, lp.done_when_limit,
-            lp.log, only=groups[0], checked=checked, **common, **extra)
+        extra = {"flaky": flaky} if flaky is not None else {}
+        res = gate.run_done_when(
+            [command], lp.wt, log_path, lp.artifacts, limit, lp.log,
+            only=groups[0], confirmed=confirmed_dicts[0], deciding=decidings[0],
+            checked=checked, **common, **extra)
+        return _finish_chosen(lp, command, checked, log_path, [res], decidings, confirmed_dicts,
+                              res[1], deadline, lp.log, confirmed=confirmed)
     token = secrets.token_hex(12)
     parent = getattr(gitcall._RUN_CONTEXT, "state", {})
     run_id = parent.get("run_id") or lp.state.get("run_id") or (lp.run_dir and Path(lp.run_dir).name)
@@ -797,22 +906,20 @@ def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
             lp.log(message)
     log_fn = safe_log if lp.log is not None else None
     logs = [log_path.parent / f"chosen-{token[:8]}-{i + 1}.log" for i in range(len(groups))]
-    group_confirmed = [{} if confirmed is not None else None for _ in groups]
     group_flaky = [[] if flaky is not None else None for _ in groups]
     def run_group(index):
         gitcall._RUN_CONTEXT.state = state
         gitcall._RUN_CONTEXT.process_suffix = f"{root_suffix}/{index}"
         if quick:
             gitcall._RUN_CONTEXT.check = quick
-        extra = {key: value for key, value in (
-            ("confirmed", group_confirmed[index]), ("flaky", group_flaky[index]))
-            if value is not None}
+        extra = {"flaky": group_flaky[index]} if group_flaky[index] is not None else {}
         group_checked = checked
         if len(groups) > 1:
             group_checked += (f"{token}:{index + 1}/{len(groups)}",)
         result = gate.run_done_when(
-            [command], lp.wt, logs[index], None, lp.done_when_limit, log_fn,
-            only=groups[index], checked=group_checked, **common, **extra)
+            [command], lp.wt, logs[index], None, max(0.0, deadline - clock()), log_fn,
+            only=groups[index], confirmed=confirmed_dicts[index], deciding=decidings[index],
+            checked=group_checked, **common, **extra)
         if quick and result[0] is False and not quick.cancelled:
             quick.reds[index] = result[1]
         return result
@@ -856,15 +963,11 @@ def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
         text = "\n\n".join(part for _, part in results if part)
         if not quick:
             log_path.write_text(text)
-    if confirmed is not None:
-        seen = [test for index, (ok, _) in enumerate(results) if ok is False
-                for names in group_confirmed[index].get(command, {}).values() for test in names]
-        confirmed[command] = {"1/1": list(dict.fromkeys(seen))}
     if flaky is not None:
         flaky.extend(t for t in dict.fromkeys(t for names in group_flaky for t in names)
                      if t not in flaky)
-    return (False if any(ok is False for ok, _ in results)
-            else None if all(ok is None for ok, _ in results) else True), text
+    return _finish_chosen(lp, command, checked, log_path, results, decidings, confirmed_dicts,
+                          text, deadline, log_fn, confirmed=confirmed)
 
 
 def passed_review_head(state):
@@ -2077,6 +2180,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     verdict = submitted.verdict
     overridden = None       # why the loop failed what the reviewer passed, for the hand-back
     overridden_log = None
+    target_red = None
     if code != 0 and verdict == "PASS":
         verdict = "FAIL"
         overridden = f"the reviewer said PASS but {turns.killed_word(code) or f'exited {code}'}"
@@ -2120,6 +2224,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         elif quick:
             quick.promote()
             passed, more = join()
+            target_red = prompts.target_red(more)
             dw_log = f"{dw_log}\n\n{more}"
             (lp.round_dir / "donewhen.log").write_text(dw_log)
             if lp.state.get("review_pr"):
@@ -2169,7 +2274,8 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
             "round": lp.rnd, "verdict": verdict, "done_when": ok,
             "finding_count": len(findings),
             "files": dict(Counter(row["path"] for row in findings)),
-            "summary": summary.strip(), **validation, **passed})
+            "summary": summary.strip(), **validation, **passed,
+            **({"target_red": target_red} if target_red else {})})
     else:
         # no round of its own, but the last review after round `rnd`: `extra_round` counts it
         lp.state["landing_review"] = {"round": lp.rnd, "finding_count": len(submitted.findings)}
@@ -2185,7 +2291,8 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
                           "returncode": code, "verdict": verdict, "done_when": ok,
                           **validation, **passed, **reviewed_head,
                           **({"overridden": overridden} if overridden else {}),
-                          **({"overridden_log": overridden_log} if overridden_log else {})}
+                          **({"overridden_log": overridden_log} if overridden_log else {}),
+                          **({"target_red": target_red} if target_red else {})}
     lp.state.pop("review_pending", None)
     transitions.drop_error_retry(lp.state, episode=True)
     fixed_from = lp.state.get("reviewed_sha") if lp.rnd > 1 else None     # round 1 judges a build, not a fix
