@@ -168,6 +168,31 @@ class CodexRefusedLogin(CodexAdapterCase):
                 self.assertEqual(self.run_adapter("auth")[0].returncode, 0)
                 self.assertFalse((self.state / "codex-refused").exists())
 
+    def test_a_revocation_counts_at_once_whichever_answer_names_it(self):
+        lapsed, revoked = ({"code": 401, "body": {"error": {"code": c}}} for c in ("token_expired", "token_revoked"))
+        for label, answers in (("during the wait", [lapsed, lapsed, revoked]), ("before the renewal", [revoked, lapsed])):
+            with self.subTest(label):
+                (self.state / "codex-refused").unlink(missing_ok=True)
+                (self.fake / "queue").write_text(json.dumps(answers))
+                while (self.fake / "queue").exists():
+                    self.run_adapter("usage")
+                self.assertEqual([self.run_adapter(*v)[0].returncode for v in (("auth",), ("auth", "seat"))], [1, 1])
+                # Being told again does not put off the next renewal.
+                (self.fake / "queue").write_text(json.dumps([revoked] * 2))
+                self.assertEqual(len(self.usage_ten_minutes_on()[2]), 1)
+                self.assertFalse((self.state / "codex-lasted").exists())
+
+    def test_login_signs_in_afresh_over_an_expired_token(self):
+        (self.fake / "login").write_text(auth_doc("tok-fresh"))
+        for env in ({}, {"AGENTKIT_FORBID_EMAILS": "other@example.test\tmain"}):
+            with self.subTest(env=env):
+                doc = json.loads(auth_doc("tok-usual")); doc["tokens"]["expires_at"] = 1
+                (self.usual / "auth.json").write_text(json.dumps(doc))
+                self.respond(401, '{"error":{"code":"token_expired"}}')
+                self.run_adapter("usage")
+                self.assertEqual(self.run_adapter("login", tty=True, extra_env=env)[0].returncode, 0)
+                self.assertEqual(self.run_adapter("auth", "seat")[0].returncode, 0)
+
     def test_curl_failure_and_500_record_nothing(self):
         refused = self.state / "codex-refused"
         for label, spec in (("curl empty", {"code": None, "exit": 7}), ("curl 000", {"code": "000", "exit": 7}),

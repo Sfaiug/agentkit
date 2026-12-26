@@ -13,7 +13,7 @@
 #                                  has no flag for one, so a Codex seat is given no id at all
 #                     install      -> npm i -g @openai/codex, unless codex is already here
 #                     login [again] -> the device-code login, unless already logged in; `again`
-#                                  or a recorded refusal signs in afresh over a login that stands
+#                                  or one `auth` says no to signs in afresh over a login that stands
 #                     logout       -> `codex logout` of this login alone and its refusal; 0 at
 #                                  once where an account's home holds no login
 #                     forget       -> a named account's own files removed, its Codex home,
@@ -67,8 +67,8 @@ BACKGROUND_COMPACTION='features.async_compaction={enabled=true,model_async_compa
 # subscription, or read its meters as this one's.  A seat on an account hands its Codex home
 # to everything it starts, so a call that names no account drops one for the same reason.
 case ${CODEX_HOME:-} in "$HOME"/.codex-*) unset CODEX_HOME ;; esac
-# The access token ChatGPT refused even after codex's own renewal, written down by `usage` as
-# its SHA-256 digest -- never the token itself -- and read by `auth` and `login`: that token is
+# The access token ChatGPT called revoked, or refused even after codex's renewal, written down by `usage` as
+# its SHA-256 digest -- never the token itself -- and read by `auth`: that token is
 # a logout until auth.json holds another or /usage answers 200.  The digest is of the very token
 # that was sent, so a login saved while the request was out is never taken for it.
 # With ` tried` after it, one renewal of that token failed, which is no logout yet.
@@ -138,10 +138,9 @@ SAVED_KEY='(.OPENAI_API_KEY | strings | select(test("[^[:space:]]")))'
 ACCESS_TOKEN='(.tokens.access_token? // .access_token? | strings | select(length > 0))'
 digest() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
 refused() {
-  local rec tok=${1:-}
-  rec=$(cat -- "$REFUSED" 2>/dev/null || true); [ -n "$rec" ] || return 1
-  [ -n "$tok" ] || tok=$(jq -r "$ACCESS_TOKEN" "$AUTH" 2>/dev/null)
-  [ -n "$tok" ] && [ "$rec" = "$(printf '%s' "$tok" | digest)" ]
+  local rec
+  rec=$(cat -- "$REFUSED" 2>/dev/null || true)
+  [ -n "$rec" ] && [ "$rec" = "$(printf '%s' "$1" | digest)" ]
 }
 
 # jq is the tool most likely to be missing, so build the error object with printf
@@ -331,14 +330,19 @@ usage)
   # A 401/403 may be a lapsed access token codex has not refreshed yet.  Let codex renew once
   # (`codex debug models`, the cheapest renewing command; never write auth.json here) and ask
   # once more.  Codex 0.179.0 exits 0 without a word whether ChatGPT refused the renewal or its
-  # sign-in server was down (26 Dec 2026).  So unless ChatGPT says `token_revoked`, only one that
-  # fails again ten minutes on is a logout: $REFUSED then has `auth` answer no and `login` sign
-  # in afresh, and $LASTED how long this login lasted from `auth_time`.  A token on record is
+  # sign-in server was down (26 Dec 2026).  So unless ChatGPT says `token_revoked`, which counts
+  # at once and stays, only one that fails again ten minutes on is a logout: $REFUSED then has
+  # `auth` answer no, and $LASTED how long this login lasted from `auth_time`.  A token on record is
   # renewed every ten minutes too, so a login that was good all along comes back by itself.
   case "$code" in 401|403)
     was=$(cat -- "$REFUSED" 2>/dev/null || true)
-    if { [ "${was%% *}" != "$(printf '%s' "$TOK" | digest)" ] ||
-         [ -n "$(find "$REFUSED" -mmin +10)" ]; } && program codex; then
+    now=$(printf '%s' "$TOK" | digest) due=
+    if [ "${was%% *}" != "$now" ] || [ -n "$(find "$REFUSED" -mmin +10)" ]; then due=1; fi
+    # Written only when new: the file's age is what the ten minutes are counted from.
+    if revoked "$body" && [ "$was" != "$now" ]; then
+      mkdir -p -- "${REFUSED%/*}" && printf '%s\n' "$now" >"$REFUSED" && was=$now
+    fi
+    if [ -n "$due" ] && program codex; then
       set -- debug models
       [ -z "$ACCOUNT" ] || set -- -c "$STORE" "$@"
       codex "$@" </dev/null >/dev/null 2>&1
@@ -447,7 +451,8 @@ install)
   npm i -g @openai/codex ;;
 login)
   program codex || { echo "codex.sh login: codex is not installed" >&2; exit 2; }
-  [ "${1:-}" = again ] || { refused && set -- again; }   # a refused login signs in afresh as `again` does
+  # A login `auth` says no to signs in afresh as `again` does; 2 is no answer.
+  auth >/dev/null 2>&1; [ $? -ne 1 ] || set -- again
   if [ -n "${AGENTKIT_FORBID_EMAILS:-}" ]; then
     stage_py=$(python3 -I -c 'import os,sys; print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))),"tools","stage_login.py"))' "${BASH_SOURCE[0]}") || exit 1
     if [ "${1:-}" != again ] && [ -s "$AUTH" ]; then
