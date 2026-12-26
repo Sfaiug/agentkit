@@ -41,20 +41,22 @@ class TheWalkAsksTheOldestFirst(unittest.TestCase):
         return subprocess.run(["git", *args], check=True, capture_output=True,
                               text=True).stdout.strip()
 
-    def walk(self, first_red, first_exit=1):
-        """From `first_red` on, the runner exits `first_exit`, then fails TESTS by name."""
-        red = set(self.commits[first_red:])
+    def walk(self, first_red, first_exit=1, later=None):
+        """From `first_red` on, the runner exits `first_exit`, then fails TESTS by name; each
+        test of `later` fails from its own commit on."""
+        starts = {**dict.fromkeys(TESTS, first_red), **(later or {})}
 
-        def check(directory, state, scratch, cmds, log_path, log, *, exits, **_kw):
+        def check(directory, state, scratch, cmds, log_path, log, *, only, exits, **_kw):
             sha = self.git("-C", str(scratch), "rev-parse", "HEAD")
             self.checked.append(sha)
-            exits.append([first_exit, 1] if sha in red else [0])
-            return sha not in red, "", {"tests": TESTS} if sha in red else {}
+            red = [test for test in only if self.commits.index(sha) >= starts[test]]
+            exits.append([first_exit, 1] if red else [0])
+            return not red, "", {"tests": red} if red else {}
 
         with (patch.object(land, "_check", side_effect=check),
               patch.object(history, "blame_merge", return_value="acme-run") as blame):
             land._blame_tip(self.root, {}, self.scratch, self.commits[-1], "sh suite.sh", "2/2",
-                            TESTS, self.said.append)
+                            list(starts), self.said.append)
         self.assertEqual(self.git("-C", str(self.scratch), "rev-parse", "HEAD"), self.commits[-1])
         return blame
 
@@ -76,6 +78,12 @@ class TheWalkAsksTheOldestFirst(unittest.TestCase):
         for run in ("acme-run", "acme-next"):
             history.start_run(run, repo="acme", task_files='["api.py"]')
         self.walk(3)
+        self.assertEqual(history.round_audit("acme", 0)[::2],
+                         ({"t/bad.sh": {"acme-run"}}, [("acme-run", "t/bad.sh", {"api.py"}, 1)]))
+
+    def test_a_test_a_later_merge_broke_does_not_count_against_the_first(self):
+        history.start_run("acme-run", repo="acme", task_files='["api.py"]')
+        self.walk(3, later={"t/web.sh": 5})
         self.assertEqual(history.round_audit("acme", 0)[::2],
                          ({"t/bad.sh": {"acme-run"}}, [("acme-run", "t/bad.sh", {"api.py"}, 1)]))
 

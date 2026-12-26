@@ -620,7 +620,8 @@ def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log):
             if ok:
                 low = mid
             else:
-                high = mid
+                # Another of the tip's tests, green here, is a later merge's.
+                high, tests = mid, red["tests"]
         if not commits:
             return
         if high == 0:
