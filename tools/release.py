@@ -10,7 +10,9 @@ systemd timer, as the project's own user, never root:
 
 One tick fetches the branch ak lands on (what the clone's origin/HEAD names) and takes the
 newest first-parent commit that descends from the live
-release, carries ak's `Suite-Passed-Tree:` stamp for its own tree, and is no ancestor of a
+release, carries one stamp of ak's for its own tree (`Suite-Passed-Tree:`, its whole suite passed;
+`Suite-Follows-Tree:`, in a project without users: ak approved it, the tests ak chose for it
+passed, and the whole suite follows the merge), and is no ancestor of a
 commit that failed after its switch here. It builds that commit in its own release directory
 with a fresh virtualenv, runs its install and migrate commands, switches the `current` link,
 runs its restart command, then its health command until that passes within its time. A
@@ -57,7 +59,7 @@ import tempfile
 import time
 import tomllib
 
-STAMP = "Suite-Passed-Tree"
+STAMPS = "Suite-Passed-Tree", "Suite-Follows-Tree"
 CONFIG = "deploy/release.toml"
 GIT_SECONDS = 300
 COMMAND_SECONDS = 1800
@@ -91,9 +93,10 @@ def git_ok(repo, *args):
 
 
 def stamped(repo, sha):
-    """Whether `sha` carries ak's one stamp naming its own tree."""
+    """Whether `sha` carries just one of ak's stamps, once, naming its own tree."""
     tree = git(repo, "rev-parse", f"{sha}^{{tree}}")
-    values = git(repo, "show", "-s", f"--format=%(trailers:key={STAMP},valueonly)", sha).split()
+    keys = "".join(f"key={stamp}," for stamp in STAMPS)
+    values = git(repo, "show", "-s", f"--format=%(trailers:{keys}valueonly)", sha).split()
     return len(values) == 1 and values[0].lower() == tree
 
 

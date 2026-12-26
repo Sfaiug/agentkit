@@ -56,7 +56,7 @@ class ReleaseKit(unittest.TestCase):
         return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True,
                               text=True, env=GIT_ENV).stdout.strip()
 
-    def commit(self, healthy=True, stamp=True, migrate="true", keep=5, files=None, extra="",
+    def commit(self, healthy=True, stamp=release.STAMPS[:1], migrate="true", keep=5, files=None, extra="",
                health="test -f healthy", merge=None, health_seconds=1):
         work = self.work
         restart = (f"n=${{PWD##*/}}; if [ -f {self.failing}/$n ]; then rm {self.failing}/$n; "
@@ -75,7 +75,7 @@ class ReleaseKit(unittest.TestCase):
             (work / name).write_text(text)
         self.git(work, "add", "-A")
         tree = self.git(work, "write-tree")
-        message = f"acme change\n\n{release.STAMP}: {tree}\n" if stamp else "acme change\n"
+        message = "acme change\n\n" + "".join(f"{name}: {tree}\n" for name in stamp or ())
         has_head = subprocess.run(["git", "-C", str(work), "rev-parse", "-q", "--verify", "HEAD"],
                                   capture_output=True, env=GIT_ENV).returncode == 0
         parents = (["-p", "HEAD"] if has_head else []) + (["-p", merge] if merge else [])
@@ -122,6 +122,13 @@ class ReleaseKit(unittest.TestCase):
         self.assertEqual(self.current(), f"releases/{stamped}")
         self.assertEqual(self.restarted(), [stamped])
         self.assertEqual(self.tick(), (0, ""))        # nothing newer: a quiet tick
+
+    def test_a_commit_its_suite_follows_is_released_and_one_with_both_stamps_is_not(self):
+        self.tick("--adopt")
+        followed = self.commit(stamp=["Suite-Follows-Tree"])
+        self.commit(stamp=release.STAMPS)
+        code, out = self.tick()
+        self.assertEqual((code, self.live()), (0, followed), out)
 
     def test_a_failing_health_puts_the_live_release_back(self):
         self.tick("--adopt")
