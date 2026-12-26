@@ -110,6 +110,9 @@ def _groups(cfg, records):
 
 def _only(groups, checked, labels, room):
     models = groups.keys() - {None}
+    if len(models) < 2:
+        return None
+
     model = next((name for name in models if groups[name] == checked), None)
     if model is None:
         return None
