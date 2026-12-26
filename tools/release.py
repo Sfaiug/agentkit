@@ -195,11 +195,10 @@ def prepare(root, sha, migrate=True):
         # On every processor at once, where pip compiles a file at a time (26 Dec 2026: 2 s for
         # 10); what that leaves, as on a host out of processes or open files, one at a time.
         # Like pip it passes over a file that is no Python of this version, and runs no code of
-        # the release: -m looks in the working directory first, and -S skips packages' .pth.
-        venv = str(release / ".venv")
+        # the release: a safe path leaves out the working directory, and -S packages' .pth.
         for jobs in ("0", "1"):
-            if run(release.parent, [f"{venv}/bin/python", "-S", "-m", "compileall", "-qq",
-                                    "-j", jobs, venv])[0] == 0:
+            if run(release, ["env", "PYTHONSAFEPATH=1", ".venv/bin/python", "-S", "-m",
+                             "compileall", "-qq", "-j", jobs, str(release / ".venv")])[0] == 0:
                 break
     if config.get("install"):
         must(release, "install", ["bash", "-c", config["install"]])
