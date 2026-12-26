@@ -1349,6 +1349,10 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
         # Green only here: a suite's pieces end on a helper, in retries or at the deadline after
         # the gate's own measure, and a suite that passed is refused above.
         gate.checked_green(scratch, lengths)
+        # The line as this tree declares it: a change that itself cuts the suite starts no run.
+        own = gitcall.declared(scratch, "tests")
+        if own in lengths:
+            gate.split_suite_run(directory, state, scratch, own, lengths[own][0], log)
     text = f"Commit: {identity['head_sha']}\nTree: {identity['tree_sha']}\n\n{text}"
     log_path.write_text(text)
     if not moved:

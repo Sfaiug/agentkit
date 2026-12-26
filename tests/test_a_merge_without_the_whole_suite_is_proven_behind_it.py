@@ -95,6 +95,22 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             land.check_line(self.turn)
         self.assertEqual(self.owed(), [])
 
+    def test_a_slow_green_tip_starts_its_suites_split_for_the_run_it_was_checked_under(self):
+        self.merge("fix-a")
+        self.merge("fix-b")
+        check = self.gate_run
+
+        def slow(*args, took, **kw):
+            answer = check(*args, took=took, **kw)
+            took[SUITE] = 240, 0
+            return answer
+        with patch.object(self, "gate_run", slow):
+            land.check_line(self.turn)
+        [(directory, _)] = self.prepared
+        split = record.read_state(directory)
+        self.assertEqual((split["split_suite"], split["followup"]["run"]), (SUITE, "fix-b"))
+        self.assertEqual(self.owed(), [])
+
     def test_a_member_to_check_goes_first_and_the_newest_run_left_carries_the_tips_check(self):
         self.merge("fix-a")
         shutil.rmtree(self.merge("fix-b"))

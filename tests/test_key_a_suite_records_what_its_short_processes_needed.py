@@ -6,7 +6,7 @@ is one command, no pieces, on this host's own readings: injected ones (`AK_HOST_
 would stand in for what its box counts.  The command keeps four chains of short processes going
 on one core, so they ask for about four times what they get, and writes what they spent.  The
 cost the check leaves in ak's state, CPU seconds a second its box ran, holds at least twice what
-they spent a second of the check (`wall_seconds`), which outlasts the box.  A busier host only
+they spent a second of the check (`green_seconds`), which outlasts the box.  A busier host only
 widens the gap.
 """
 
@@ -52,7 +52,7 @@ class ASuiteRecordsWhatItsShortProcessesNeeded(unittest.TestCase):
         self.assertGreater(spent, 0)
         [cost] = (json.loads(path.read_text())
                   for path in (line.home.path / ".agentkit" / "state").glob("suite-*.json"))
-        self.assertGreaterEqual(cost["cpus"], 2 * spent / cost["wall_seconds"], cost)
+        self.assertGreaterEqual(cost["cpus"], 2 * spent / cost["green_seconds"], cost)
 
 
 if __name__ == "__main__":

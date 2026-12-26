@@ -2919,7 +2919,6 @@ def final_check(lp, upstream):
             cmds_once, lp.wt, log_path, lp.artifacts, max(0, left), lp.log,
             silence=lp.turn_limit, run_dir=lp.run_dir, heavy=True,
             timings=timings) if cmds_once else (True, "")
-        gate.split_suite_run(lp, suite)
         ok = ok_every and ok_once
         text = "\n\n".join(part.strip() for part in (text_every, text_once) if part.strip())
         if ok and (failure := suite_times.refusal(

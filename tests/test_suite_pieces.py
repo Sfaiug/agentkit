@@ -692,15 +692,13 @@ class SuitePieces(unittest.TestCase):
         state = record.read_state(self.run_dir)
         record.save_state(self.run_dir, {**state, "scope": "acme"})
         with patch.object(host, "process_cgroup", return_value="/fixture/acme.scope"), \
-                patch.object(host, "held_mb", side_effect=[100, 2100]), \
-                patch.object(gate.time, "monotonic", side_effect=[0, 10]):
+                patch.object(host, "held_mb", side_effect=[100, 2100]):
             measured = gate._SuiteMeasure(self.run_dir)
             measured.sample()
             measured.cpu.extend([(15, 10), (25, 10)])     # what each piece's box reported
             path, _, _ = gate.suite_cost(SUITE, self.root, self.run_dir)
             measured.save(path, 2, 2, True)
-        self.assertEqual(json.loads(path.read_text()),
-                         {"cpus": 2, "mem_mb": 1000, "wall_seconds": 10, "run_id": "fixture"})
+        self.assertEqual(json.loads(path.read_text()), {"cpus": 2, "mem_mb": 1000})
         record.save_state(self.run_dir, state)
         with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps({
                 **ROOM, "slice_memory_high_mb": 4000})}):
