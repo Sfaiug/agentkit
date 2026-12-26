@@ -167,9 +167,10 @@ def read_state(run_dir, shared=False, strict=False):
     """The run's record, None for none or an unreadable one; `shared` is what it held when last
     parsed while it has not changed since (`parsed`), every reader's, so its caller only reads it.
     With `strict`, one that a retry may read raises."""
-    path = run_dir / "run.json"
     try:
-        return parsed.read(path, _state, from_text=_parsed) if shared else _state(path)
+        if shared:
+            return parsed.read(os.path.join(run_dir, "run.json"), _state, from_text=_parsed)
+        return _state(run_dir / "run.json")
     except (OSError, ValueError, RecursionError) as error:
         if strict and isinstance(error, OSError) and error.errno not in GONE:
             raise
@@ -286,7 +287,7 @@ def run_dirs(strict=False):
 def sweep_records():
     """A read-only pass, reusing whole records the tick already has without retaining any more."""
     for directory in run_dirs():
-        state = parsed.current(directory / "run.json", _state) or read_state(directory)
+        state = parsed.current(os.path.join(directory, "run.json"), _state) or read_state(directory)
         if state:
             yield directory, state
 
