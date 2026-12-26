@@ -1873,18 +1873,21 @@ def on_screen():
 def lights():
     """What the screen up has lit (`on_screen`), each run of a row's cells on the theme's
     selection by what it is and which of its lines (`held`), {what: [(row, first, last, line)]},
-    rows and columns from 1: the one place every screen's highlight is read, so its clock moves
-    it with no screen saying where it is (`motion.Clock.light`)."""
-    back, found = ink(colour("selection"), "48"), {}
+    rows and columns from 1; and in the same form the cells on the accent inside a row lit itself
+    (`selected`): the one place every screen's highlight is read, so its clock moves it with no
+    screen saying where it is (`motion.Clock.light`)."""
+    back, accent = (ink(colour(role), "48") for role in ("selection", "accent"))
+    found, inside = {}, {}
     for row, line in enumerate(_PAINTED, 1):
         at, whole = 1, _grounds(line)[:1] == (back,)    # a row's own light, on past a cell of it
-        for on, run in groupby(_grounds(line), key=back.__eq__):
+        for ground, run in groupby(_grounds(line)):
             size = len(list(run))
-            if on:
-                what, which = held(row, 1 if whole else at)
-                found.setdefault(what, []).append((row, at, at + size - 1, which))
+            if ground == back or whole and ground == accent:
+                what, which = held(row, 1 if whole and ground == back else at)
+                (found if ground == back else inside).setdefault(what, []).append(
+                    (row, at, at + size - 1, which))
             at += size
-    return found
+    return found, inside
 
 
 def held(row, column):
