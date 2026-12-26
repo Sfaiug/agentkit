@@ -316,15 +316,18 @@ def look(argv):
 
 
 def checker(cfg, name):
-    """The first of that seat's reviewers, as marked, that can run now, or its orchestrator
-    when its record leaves reviewers empty: the check is no run, so it has no draw
-    (`usage.pick_order`)."""
+    """The first of that seat's reviewers, as marked, that can run now, one of another lab than
+    its orchestrator before one of its own as for any review (`staffing.ready_order`), or its
+    orchestrator when its record leaves reviewers empty: the check is no run, so it has no draw
+    (`usage.pick_order`).  Taken as marked alone, a seat with its orchestrator's own model marked
+    first was checked by that model, whatever usage another lab's had (26 Dec 2026)."""
     marks = config.selection(cfg, name)
     reviewers = marks.get("reviewers", marks["workers"])
     if not reviewers:
         return marks["orchestrator"]
     order = staffing.ready_order(cfg, staffing.collect_usage(cfg),
-                                 reviewers, role="reviewer", quiet=True)
+                                 reviewers, writers=marks.get("orchestrator"),
+                                 role="reviewer", quiet=True)
     if not order:
         raise config.Error(f"none of {name}'s reviewers can run now")
     return order[0]

@@ -2,7 +2,8 @@
 orchestrator model.
 
 A seat with a reviewer marked still refuses with `none of <seat>'s reviewers can run now` when
-none of its reviewers can run.  Black-box: `AK_BIN` runs from outside through
+none of its reviewers can run.  With several marked, one of another lab than its orchestrator
+makes the check, its orchestrator's own only while none of those can run.  Black-box: `AK_BIN` runs from outside through
 tests/fixtures/akbin.py on a seat of tests/fixtures/akseat.py whose transcript the test writes,
 with fake harnesses of tests/fixtures/fakeadapter.py, one for each model.  Fails against
 `/bin/false`.
@@ -55,6 +56,12 @@ class DoneCheckWithoutReviewer(unittest.TestCase):
                 self.stage(workers=workers, reviewers=())
                 _, used = self.check(code=0)
                 self.assertEqual(used, {"claude"})
+
+    def test_a_reviewer_of_another_lab_checks_it_while_one_can_run(self):
+        self.stage(reviewers=("fable", "astra"))
+        self.assertEqual(self.check()[1], {"codex"})
+        self.fakes["codex"].answer("auth", "not logged in", code=1)
+        self.assertEqual(self.check()[1], {"claude"})
 
     def test_seat_with_unready_reviewer_still_refuses_without_falling_back(self):
         self.stage(workers=("fable",), reviewers=("astra",))
