@@ -248,6 +248,7 @@ out = pathlib.Path(sys.argv[6])
         self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode and add a probe")
         self.assertEqual(self.review(finding("api.py:2", "flag is wrong", "bash probe.sh")), "PASS")
         self.assertEqual(self.records("finding"), [])
+        self.assertEqual(self.records("note"), [("api.py", 1, "fixed; its proof passes now")])
         self.assertEqual(self.records("follow-up"), [
             ("api.py", 2, f"the fix delta since {judged[:12]}; judged in an earlier round")])
         self.assertTrue((self.directory / "round-2/proof-1-since.log").read_text().endswith("[exit 127]\n"))
