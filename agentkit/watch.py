@@ -2173,8 +2173,8 @@ def recorded_error(harness, name, words=False):
 def recorded_error_at(harness, name):
     """(error, when) from the same error entry `recorded_error` reads: `when` is None where no
     error ends the record, the record names no moment, or the harness keeps no record to read.
-    A safety check's refusal is `SAFETY_STOP`, known by its kind: its words may name a rate limit
-    or a 403, and it is neither a spent login nor an expired one."""
+    A safety check's refusal is `SAFETY_STOP`, known by its kind: whatever its words name, it is
+    neither a spent login nor an expired one."""
     record = config.session_record(name) if name else None
     plugin = orch.harness_plugin(harness)
     if not record or not plugin.keeps_errors:
