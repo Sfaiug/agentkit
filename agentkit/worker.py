@@ -895,7 +895,7 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
             preamble = preamble.replace(GATE, f"{GATE}\n{REAL_USERS}")
     prompt = out_dir / "prompt.md"
     line = where(workspace)
-    prompt.write_text(f"{preamble}\n\n{line}\n\n{body}" if line else f"{preamble}\n\n{body}")
+    prompt.write_text(f"{preamble}\n\n{line}\n\n{body}" if line else f"{preamble}\n\n{body}", encoding="utf-8")
     cmd = [str(adapter), "run", entry["model"], effort, str(workspace), str(prompt), str(out_dir)]
     if session:
         cmd.append(session)

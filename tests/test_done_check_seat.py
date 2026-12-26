@@ -38,8 +38,12 @@ class DoneCheckSeat(Seats):
         self.plan = config.seat_file("plan", SEAT)
         self.plan.write_text(STEP + "\n")
 
-    def turn(self, _cfg, _model, _ask, _workspace, out, limit, **_kw):
+    def turn(self, _cfg, _model, ask, _workspace, out, limit, **_kw):
         self.assertEqual(limit, 60 * done_check.record.SILENCE_MINUTES)
+        if ask.startswith("# Which of these"):      # the gap is weighed, and stands
+            out.mkdir()
+            return hand_in.write(out / hand_in.FILE, [{"kind": "turn", "role": "reviewer-scratch"},
+                                                      {"kind": "done"}])
         begun, release, gap = self.turns.pop(0)
         begun.set()
         self.assertTrue(release.wait(10))

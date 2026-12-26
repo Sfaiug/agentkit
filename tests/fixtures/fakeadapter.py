@@ -131,9 +131,9 @@ class Adapter:
         self.script = directory / f"{harness}.sh"
         self.manifest = directory / f"{harness}.toml"
 
-    def behave(self, *steps, asks=False):
+    def behave(self, *steps, asks=False, weighs=False):
         """Script the turns from the next `run` call on."""
-        self._put("beh", json.dumps({"from": self.n, "steps": list(steps), "asks": asks}))
+        self._put("beh", json.dumps({"from": self.n, "steps": list(steps), "asks": asks, "weighs": weighs}))
 
     def lasts(self, seconds):
         self._put("lasts", json.dumps(seconds))
@@ -256,7 +256,7 @@ def hand_in(ak, argv, workspace, prompt):
     def once():
         return subprocess.run([ak, "hand-in", *argv], cwd=workspace, capture_output=True, text=True)
     done = once()
-    holds = re.search(r"`N \| what you ran or saw` to (\S+),", Path(prompt).read_text())
+    holds = re.search(r"(?:saw` to|for each to) (\S+)[,:]", Path(prompt).read_text())
     if argv == ["done"] and done.returncode and holds:
         with open(holds[1], "a") as answers:
             answers.writelines(f"{n} | fixture\n" for n in re.findall(r"asks\.md:(\d+)", done.stderr))
@@ -265,8 +265,12 @@ def hand_in(ak, argv, workspace, prompt):
 
 
 def turn(fake, ak, call, model, effort, workspace, prompt, out, session=None):
-    listing = "\n# What did the owner of seat " in "\n" + Path(prompt).read_text()
-    if listing and not fake._json("beh").get("asks"):
+    script, question = fake._json("beh"), "\n" + Path(prompt).read_text()
+    if "\n# Which of these would the owner of seat " in question and not script.get("weighs"):
+        call["verb"] = "weigh"
+        return hand_in(ak, ["done"], workspace, prompt).returncode      # each gap it was shown stands
+    listing = "\n# What did the owner of seat " in question
+    if listing and not script.get("asks"):
         Path(out).mkdir(parents=True, exist_ok=True)
         (Path(out) / "final.md").write_text("Listed.\n")
         files = sorted(Path(workspace, "owner").glob("*.md"), key=lambda p: int(p.stem))
@@ -278,10 +282,9 @@ def turn(fake, ak, call, model, effort, workspace, prompt, out, session=None):
         fcntl.flock(lock, fcntl.LOCK_EX)
         n = fake.n + 1
         fake._put("n", str(n))
-    first = Path(prompt).read_text().split("\n", 1)[0]
+    first = question.split("\n", 2)[1]
     role = ("asks" if listing else "reviewer" if first.startswith("You are the reviewer") else
             "fixer" if first.startswith("You are the executor, continuing") else "executor")
-    script = fake._json("beh")
     step = script["steps"][min(n - script["from"], len(script["steps"])) - 1]
     todo = WORDS[step]["reviewer" if role == "asks" else role] if isinstance(step, str) else step
     out = Path(out)

@@ -79,7 +79,7 @@ class DeliveryIntentUsage(Sandbox):
         self.check("fix-api", 180, {"lead": (500, 0, 0, 0)})
         self.ended("built", owner="receipts", started_at=190, merged=True)
         self.done(200)
-        self.assertEqual(self.usage(), [(None, None), (1000, 900)])
+        self.assertEqual(self.usage(), [(None, None), (1000, 1300)])     # its gap was weighed too
 
     def test_a_usage_row_that_grows_keeps_the_seat_it_was_first_filed_under(self):
         self.used("a", 15, 200)

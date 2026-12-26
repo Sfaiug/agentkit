@@ -35,7 +35,7 @@ class EveryAskIsAnswered(unittest.TestCase):
         akconfig.write(home, ["opus"])
         self.seat = Seat(home, "acme", alive=False)
 
-    def check(self, message, asks, sh, **step):
+    def check(self, message, asks, sh, weighs=False, **step):
         """`ak orch check acme` over `asks`, (their words, what has to hold) each, its owner's one
         message `message`; every checking turn runs `sh`."""
         self.home.write(conversation(self.home, self.seat), json.dumps(
@@ -45,7 +45,7 @@ class EveryAskIsAnswered(unittest.TestCase):
         listed = self.dir / "listed"
         listed.write_text("".join(f"owner/1.md | {words} | {holds}\n" for words, holds in asks))
         self.fake.behave({"sh": f"cp {listed} asks.md", "events": USED, "hand_in": [["done"]]},
-                         {"sh": TOLD + sh, **step}, asks=True)
+                         {"sh": TOLD + sh, **step}, asks=True, weighs=weighs)
         return self.home.ak("orch", "check", "acme")
 
     def tokens(self):
@@ -89,6 +89,30 @@ class EveryAskIsAnswered(unittest.TestCase):
         linked_list = self.home.ak("orch", "check", "acme")
         self.assertEqual(linked_list.code, 2, linked_list.out + linked_list.err)
         self.assertIn("regular file", self.fake.runs()[-1]["hand_ins"][0]["err"])
+
+    def test_a_gap_stands_unless_the_model_shown_it_says_it_is_none(self):
+        asks = [("Add a retry button.", "a button"), ("Email me a receipt.", "an email")]
+        look = f"""
+            {HAND_IN} finding asks.md:1 'no button' 'asked for'
+            {HAND_IN} finding asks.md:2 'no email' 'asked for'
+            {HAND_IN} finding owner/1.md:1 'the page | is slow' 'I timed it' --quote 'Add a retry'
+            {HAND_IN} done"""
+        for weigh, gaps in (("exit", ["no button", "no email", "the page | is slow"]),
+                            (f"""printf '1 | no gap: they chose a link\n2 | stands: none came\n' > "$3"
+                             echo '3 | No gap: never named' >> "$3"; {HAND_IN} done""", ["no email"])):
+            (self.home.path / ".agentkit/state/answers-acme.json").unlink(missing_ok=True)   # look anew
+            done = self.check(" ".join(words for words, _ in asks), asks, f"""
+                set -- "$1" "$2" "$(sed -n 's/^Add a line for each to \\(.*\\): `N.*/\\1/p' "$1")"
+                if [ "$3" ]; then cp "$1" {self.dir}/shown; {weigh}; exit; fi{look}""", weighs=True)
+            self.assertEqual((done.code, [line[2:] for line in done.out.splitlines() if line[:2] == "- "]),
+                             (1, gaps), done.out + done.err)
+            self.assertEqual("could not check acme" in done.err, weigh == "exit", done.err)
+        shown = (self.dir / "shown").read_text()
+        for line in ("1 | owner/1.md | Add a retry button. | a button | no button | asked for",
+                     "3 | owner/1.md | Add a retry | that | the page | is slow | I timed it"):
+            self.assertIn(f"\n{line}\n", shown)
+        kept = json.loads((self.home.path / ".agentkit/state/answers-acme.json").read_text())
+        self.assertEqual([*kept["held"].values()], ["no gap: they chose a link"])
 
     def again(self, sh):
         """The next check, its owner having said nothing more; what its turn was told."""
@@ -186,6 +210,8 @@ class EveryAskIsAnswered(unittest.TestCase):
         self.assertEqual(done.out, "acme: 2 things its owner asked not in its work\n"
                          '- no button\n  the owner: "Add a retry button."\n'
                          '- no email\n  the owner: "Email me a receipt."\n', done.err)
+        # what opus found is weighed by the first of the other lab, also where that was refused a look
+        self.assertEqual([call["argv"][0] for call in self.fake.calls("weigh")], ["gpt-6-astra"])
         # the next check has both lines open, each for both; with none left of a lab the other's word
         # stands, and so does what it leaves open
         for sh, code, lines in (('echo "1 | gap at line 2" > "$holds"; exit', 1, "1 to 2"),

@@ -68,7 +68,7 @@ class DoneCheckMeasurements(unittest.TestCase):
             config.update_session("lagoon", reviewers=["opus"])
             planned.write_text(STEP + " by email")
 
-        self.assertEqual(self.check(gap=True, meanwhile=change), ["astra"])
+        self.assertEqual(self.check(gap=True, meanwhile=change), ["astra"] * 2)     # its gap weighed
         self.assertFalse(checked.exists())
         self.assertEqual(self.check(), ["opus"])
         second = checked.read_text().strip()
@@ -86,7 +86,7 @@ class DoneCheckMeasurements(unittest.TestCase):
         self.assertEqual(rows, [
             ("acme", "lead", "low", 1, 3, None, None, None, None, None),
             (*seat, 0, *astra, 2.75, first),
-            (*seat, 1, *astra, 2.75, first),
+            (*seat, 1, *astra, 5.5, first),
             (*seat, 0, *opus, 2.75, second),
             (*seat, 0, *opus, 2.75, third)])
         saved = "\n".join(self.db.iterdump())
