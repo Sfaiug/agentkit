@@ -8399,11 +8399,13 @@ def safety_refusal(plugin, name, queues=False):
 
 def refused_goes_on(plugin, name, cfg=None):
     """Whether that seat's last turn is one its provider's safety check refused and ak is to go on
-    with: not with the switch off, nor where its owner paused or closed the seat."""
+    with: not with the switch off, nor where its owner paused or closed the seat or ak leaves its
+    goal."""
     with suppress(OSError, config.Error):       # unread, or the switch mistyped: off
         return bool(config.continue_safety_pause(config.load() if cfg is None else cfg)
                     and not (config.paused(name) or seat_closed_by_owner(name))
-                    and safety_refusal(plugin, name))
+                    and safety_refusal(plugin, name)
+                    and not plugin.goal_left(config.session_record(name) or {}))
     return False
 
 
@@ -8419,7 +8421,7 @@ def refused_too(plugin, name, line, cfg):
 
 
 def safety_line(name):
-    """What starts that seat again after a safety check cut its turn off, where it has no goal."""
+    """What starts that seat again after a safety check cut its turn off, but for its goal."""
     asked = seat_read(name).get("unasked") or owner_question(notify.last(name))
     return SAFETY_LINE + (STILL_ASKED if asked else "")
 
@@ -8816,9 +8818,10 @@ def health(cfg, state, dry_run, log, names=None):
                 log(f"{name}: {mark} for {orch.span(quiet)}; nothing is typed until it has stood "
                     f"for {STALL_WAIT // 60} minutes")
                 continue
-            keys = keystroke(harness, tail)
-            if continued is False and keys == CONTINUE_LINE:
-                keys = safety_line(name)
+            # A refused seat's goal is its server's to set going, never a key's: its screen names
+            # `/goal` beside one its owner paused too.  One left `blocked` keeps its `updatedAt`
+            # reopened and after that line's turn (Codex 0.179.0, 26 Dec 2026): `goal_refused`.
+            keys = safety_line(name) if continued is False else keystroke(harness, tail)
             ends = entry.get("resets_at")
             throttled = (now - entry.get("nudged_at", 0) < NUDGE_EVERY or
                          bool(entry.get("reset_nudged_at")))
@@ -8874,7 +8877,7 @@ def health(cfg, state, dry_run, log, names=None):
                 # asked again as it goes in: its owner may have stopped it since, or been asked
                 elif type_into(session, keys, log, lambda held: continued is False and not (
                         refused_goes_on(orch.harness_plugin(harness), held)
-                        and keys in (keystroke(harness, tail), safety_line(held))),
+                        and keys == safety_line(held)),
                         asked=continued is False):
                     entry["nudged_at"] = time.time()
                     if after_reset:

@@ -170,6 +170,7 @@ class SideChat(MainResult):
         said = lambda: self.turns[-1]["items"][0]["content"][0]["text"]
         for kind, on, self.goal, tail in (("cyber_policy", True, "blocked", watch.REFUSED_TOO),
                                           ("cyber_policy", True, "paused", watch.REFUSED_TOO),
+                                          ("cyber_policy", True, "unheard of", ""),
                                           ("cyber_policy", False, "blocked", ""),
                                           ("cyber_policy", "yes", "blocked", ""),
                                           ("server_overloaded", True, "blocked", "")):

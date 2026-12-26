@@ -110,6 +110,7 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual([self.look(), self.look(watch.STALL_WAIT)], [1, 1])
         self.assertEqual(self.typed, [])
         self.seat_refused()
+        self.pane = "› half a line\n  Goal paused (/goal resume)"      # by its owner: it stays so
         config.update_session(self.name, codex_queues=None)     # an older launch
         self.assertEqual([self.look(), self.look(watch.STALL_WAIT)], [0, 0])
         self.assertEqual(self.typed, [watch.SAFETY_LINE])
@@ -135,11 +136,14 @@ class Health(seats.SeatErrorRecord):
             self.meanwhile(), not (veto(self.name) or self.typed.append(text)))[1]
         self.enterContext(patch.multiple(watch, type_into=type_into, type_checked=typing,
                                          sync_title=lambda *_a, **_kw: None))
+        left = self.enterContext(patch.object(harness.Harness, "goal_left", return_value=False))
         ask = lambda: watch.notify.record(self.name, "needs", "Should I go on?")
         for self.meanwhile in (lambda: self.switch.write_text("continue_safety_pause = false\n"),
                                lambda: config.set_seat_paused(self.name, True),
-                               lambda: orch.mark_owner_closed(self.name), ask):
+                               lambda: orch.mark_owner_closed(self.name),
+                               lambda: setattr(left, "return_value", True), ask):
             self.switch.write_text("continue_safety_pause = true\n")
+            left.return_value = False
             self.seat_refused()
             config.update_session(self.name, codex_queues=None)     # an older launch
             self.look()

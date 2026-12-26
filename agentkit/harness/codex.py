@@ -1798,14 +1798,18 @@ def _result_content(line):
 
 def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None, goal=None):
     """Queue `line` on the idle main thread, or write what `goal`, asked first and again after
-    `allow`, gives instead (method and params, or None for `line`)."""
+    `allow`, gives instead: how it stands, which must not change, and method and params, None for
+    `line` or False for nothing."""
     outcome = "unsent"
     accepted = _result_content(line)
     params = {"threadId": expected, "clientUserMessageId": message_id, "input": accepted[0]}
 
     def offer(client, target):
         nonlocal outcome
-        instead = goal(client) if goal else None
+        found = goal(client) if goal else (None, None)
+        instead = found[1]
+        if instead is False:
+            return
         # A dead server can leave its socket pathname behind.
         peer = select.poll()
         peer.register(client.socket, select.POLLRDHUP)
@@ -1814,7 +1818,7 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
             if current != target or peer.poll(0):
                 return False
             _remaining(client.deadline)
-            return allow() is True and (not goal or (not peer.poll(0) and goal(client) == instead))
+            return allow() is True and (not goal or (not peer.poll(0) and goal(client) == found))
 
         @contextlib.contextmanager
         def write_window():
@@ -1855,8 +1859,9 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
 
 
 def _goal_on(client, thread):
-    """What sets that thread's goal going again (method and params): None where it has none
-    unfinished, or one its owner paused, which stays so beside the turn of a line of theirs."""
+    """How that thread's goal stands, and what sets it going again (method and params): None where
+    a line goes on beside it, as it has none unfinished or one its owner paused, which stays so;
+    False where ak leaves it, its budget spent or its state unknown."""
     # Measured on Codex 0.179.0, 22 Dec 2026: a safety refusal leaves a goal `blocked`, a queued
     # line then runs one turn and leaves it so, and setting it `active` goes on turn after turn.
     try:
@@ -1866,16 +1871,21 @@ def _goal_on(client, thread):
         # -32600, is an unknown thread's too (0.179.0, 26 Dec 2026): only these words tell.
         if str(exc) != "goals feature is disabled":
             raise
-        return None
+        return "complete", None
+    status = "complete" if found is None else found["status"]
+    if status in ("blocked", "usageLimited", "active"):
+        return status, ("thread/goal/set", {"threadId": thread, "status": "active", "origin": "automatic"})
     # A pause since the refusal is a message in the conversation, whose record then ends on that
     # refusal no more, so nothing is tried (seen 16 to 26 Dec 2026, on 0.180.0 too).
-    if found is not None and found["status"] in ("blocked", "usageLimited", "active"):
-        return "thread/goal/set", {"threadId": thread, "status": "active", "origin": "automatic"}
-    return None
+    return status, None if status in ("complete", "paused") else False
 
 
 def continue_submission(name, expected, *args, **kwargs):
     return queue_submission(name, expected, *args, goal=lambda client: _goal_on(client, expected), **kwargs)
+
+
+def goal_left(record):
+    return _asked(record, lambda client, thread: _goal_on(client, thread)[1] is False)
 
 
 def goal_goes_on(path, thread, log):

@@ -54,8 +54,9 @@ class OverTheServer(wire.MainResult):
             self.assertEqual(self.offer("accepted", goal, RECHECK, ADD, again=goal, reply=reply), [wire.MESSAGE])
             self.allow.assert_called_once_with()
 
-    def test_a_goal_none_can_read_is_left(self):
-        for goal in ({"goal": {}}, {}, refusal("thread not found: main")):
+    def test_a_goal_out_of_budget_or_none_can_read_is_left(self):
+        for goal in ({"goal": {"status": "budgetLimited"}}, {"goal": {"status": None}}, {"goal": {}}, {},
+                     refusal("thread not found: main")):
             self.assertEqual(self.offer("unsent", goal), [])
             self.allow.assert_not_called()
 
@@ -65,7 +66,7 @@ class OverTheServer(wire.MainResult):
         blocked, paused, none = {"goal": {"status": "blocked"}}, {"goal": {"status": "paused"}}, {"goal": None}
         for first, changed in (
                 *((blocked, c) for c in (paused, {"goal": {"status": "complete"}}, none, {}, None)),
-                (none, blocked), (paused, blocked)):
+                (none, paused), (none, blocked), (paused, blocked)):
             self.assertEqual(self.offer("unsent", first, RECHECK, again=changed), [])
             self.allow.assert_called_once_with()
         receive = codex.Client.receive
