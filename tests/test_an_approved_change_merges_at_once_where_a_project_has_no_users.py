@@ -147,6 +147,13 @@ class Join(unittest.TestCase):
 
 
 class Waiting(lander.LanderFixture, unittest.TestCase):
+    def moves(self, users, **files):
+        self.advance(**{"AGENTS.md": f"---\nusers: {users}\ntests: {lander.SUITE}\n---\n", **files})
+
+    def goes(self, directory):
+        wait = self.wait(directory)
+        return land.green_delivery(wait) and wait.get("behind")
+
     def test_one_goes_at_once_as_soon_as_its_project_does(self):
         own, plain = self.member("fix-a"), self.member("fix-b", joined=2, once=lander.SUITE)
         # An ordinary fetch of this clone never moves origin/main.
@@ -154,12 +161,56 @@ class Waiting(lander.LanderFixture, unittest.TestCase):
         self.enterContext(patch.object(land, "_check_members", return_value={}))
         for users, checkout in (("real", "ak/fix-b"), ("none", "main"), ("none", "ak/fix-b")):
             self.assertTrue(land.unchecked(self.wait(plain)))
-            self.advance(**{"tip.txt": users + checkout,
-                            "AGENTS.md": f"---\nusers: {users}\ntests: {lander.SUITE}\n---\n"})
+            self.moves(users, **{"tip.txt": users + checkout})
             run.git(self.repo, "checkout", checkout)
             land.check_line(self.turn)
         self.assertTrue(land.unchecked(self.wait(own)))
-        self.assertTrue(land.green_delivery(self.wait(plain)) and self.wait(plain)["behind"])
+        self.assertTrue(self.goes(plain))
+        self.assertEqual([call.args[0] for call in self.wake.call_args_list], [plain.name])
+
+    def test_one_in_another_clone_goes_too_and_one_without_its_checkout_holds_up_nobody(self):
+        lost, plain = (self.member(name, joined, once=lander.SUITE)
+                       for joined, name in enumerate(("fix-a", "fix-b"), 1))
+        clone, gone = self.root / "clone", self.root / "gone"
+        run.git(self.root, "clone", "--branch", "ak/fix-b", str(self.repo), str(clone))
+        gone.mkdir()
+        (gone / ".git").write_text("gitdir: ../acme/.git/worktrees/gone\n")
+        for directory, places in ((lost, {"worktree": str(gone)}),
+                                  (plain, {"repo": str(clone), "worktree": str(clone)})):
+            with record.record(directory) as state:
+                state.update(places)
+        self.moves("none")
+        land.check_line(self.turn)
+        self.assertTrue(self.goes(plain))
+        self.assertTrue(land.unchecked(self.wait(lost)))
+
+    def test_a_tag_named_as_the_target_does_not_answer_for_it(self):
+        plain = self.member(once=lander.SUITE)
+        self.moves("none")
+        run.git(self.repo, "tag", "origin/main")
+        self.moves("real")
+        run.git(self.repo, "checkout", "ak/fix-api")
+        land.check_line(self.turn)
+        self.assertEqual(len(self.checks), 1)
+        self.assertNotIn("behind", self.wait(plain))
+
+    def test_one_that_changes_as_the_pass_begins_waits_for_the_next(self):
+        plain, own = self.member("fix-a", once=lander.SUITE), self.member("fix-b", joined=2)
+        self.moves("none")
+        run.git(self.repo, "checkout", "ak/fix-a")
+        fetch = run.fetch
+
+        def parks(*args, **kw):
+            with record.record(plain) as state:
+                state.update(pid=None, process_identity=None)
+            return fetch(*args, **kw)
+
+        with patch.object(run, "fetch", side_effect=parks):
+            land.check_line(self.turn)
+        self.assertTrue(land.unchecked(self.wait(plain)))
+        self.assertTrue(land.green_delivery(self.wait(own)))
+        land.check_line(self.turn)
+        self.assertTrue(self.goes(plain))
 
 
 if __name__ == "__main__":

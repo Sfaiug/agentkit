@@ -866,7 +866,7 @@ def check_line(turn, log=lambda _: None):
         _clear_left()
         # Checks may return after their first group; no saved red waits for that walk to reach it.
         wake = waking.enter_context(_waking(turn, log))
-        target, prefix, tip_green = _go_ahead(turn), [], set()  # the pieces the tip passed on this pass
+        prefix, tip_green = [], set()    # the pieces the tip passed on this pass
         # In the line's order, and no member lands ahead of the suite: whatever files a change
         # names, only the whole suite's verdict on its stack lands it, as a path's suffix does not
         # say what a product does with a file (a stylesheet can hide a login control, prose can
@@ -880,6 +880,7 @@ def check_line(turn, log=lambda _: None):
         # Read once, as each stack is built on those ahead of it: a name marked first, or a
         # change that joins, during the pass orders the next one.
         members = copy.deepcopy(line(turn))     # its own: it writes its answers into them
+        target = _go_ahead(members)
         for index, (directory, state) in enumerate(members):
             with record.recovery_lock(directory):
                 if record.read_state(directory) != state or record.process_active(state):
@@ -891,8 +892,6 @@ def check_line(turn, log=lambda _: None):
             if state.get("state") != "waiting":
                 prefix.append((directory, state))
                 continue
-            if target is None:
-                target = _fetch_target(state)
             repo, upstream, tip, target_tree = target
             root, red = _red(turn, target_tree)
             name = over = None
@@ -1063,25 +1062,29 @@ def check_line(turn, log=lambda _: None):
         _prove_tip(turn, held, log)
 
 
-def _go_ahead(turn):
-    """A change that joined while its project waited for its suite goes as the next will, once the
-    project merges ahead of it (`deliver.merges_ahead`).  The target it asked, if any."""
+def _go_ahead(members):
+    """The target the waiting `members` land on, fetched now, or None where none waits.  One that
+    joined while its project waited for its suite goes as the next will, once the project merges
+    ahead of it (`deliver.merges_ahead`): marked so here and in its record, and moved up."""
     from . import deliver
     target = None
-    for directory, state in line(turn):
-        if (state.get("state") != "waiting" or not unchecked(state["waiting_on"])
-                or (state.get("review") or {}).get("verdict") != "PASS"):
+    for directory, state in members:
+        wait, review = state["waiting_on"], state.get("review") or {}
+        if state.get("state") != "waiting" or "fix" in wait:
             continue
-        target = target or _fetch_target(state)
-        wt, tip = Path(state.get("worktree") or target[0]), target[2]
-        # It was parked a while: what its checkout holds by now need not be what was approved.
-        if (wt.is_dir() and gitcall.commit_identity(wt).items() <= state["review"].items()
-                and deliver.merges_ahead(directory, state, wt, tip)):
+        # Its rules are read where it was fetched: a member's own clone may not hold that commit.
+        repo, _, tip, _ = target = target or _fetch_target(state)
+        # It was parked a while: its checkout may hold another commit than was approved, or none.
+        if (unchecked(wait) and review.get("verdict") == "PASS"
+                and deliver.merges_ahead(directory, state, repo, tip)
+                and gitcall.git(state.get("worktree"), "rev-parse", "HEAD", check=False)
+                == review["head_sha"]):
             with record.recovery_lock(directory):
                 if record.read_state(directory) == state and not record.process_active(state):
                     with record.record(directory) as current:
-                        current["waiting_on"].update(
-                            land=state["review"]["tree_sha"], behind=True, tip=tip)
+                        wait.update(land=review["tree_sha"], behind=True, tip=tip)
+                        current["waiting_on"] = dict(wait)
+    members.sort(key=lambda member: not green_delivery(member[1]["waiting_on"]))    # as `line` does
     return target
 
 
@@ -1095,10 +1098,11 @@ def _fetch_target(state):
     # The repository's machine-side settings, as a run's own checks get them.
     os.environ.update(config.repo_env(repo))
     upstream = _upstream(state)
-    # A narrow clone's ordinary fetch can leave this branch before the merges we owe.
-    branch = upstream.removeprefix("origin/")
-    run.fetch(repo, "origin", f"+refs/heads/{branch}:refs/remotes/{upstream}", check=True)
-    tip = run.git(repo, "rev-parse", f"{upstream}^{{commit}}")
+    # A narrow clone's ordinary fetch can leave this branch before the merges we owe, and a tag
+    # can take its short name.
+    branch, ref = upstream.removeprefix("origin/"), f"refs/remotes/{upstream}"
+    run.fetch(repo, "origin", f"+refs/heads/{branch}:{ref}", check=True)
+    tip = run.git(repo, "rev-parse", f"{ref}^{{commit}}")
     return repo, upstream, tip, run.git(repo, "rev-parse", f"{tip}^{{tree}}")
 
 
