@@ -1061,7 +1061,7 @@ def check_line(turn, log=lambda _: None):
         _prove_tip(turn, held, log)
 
 
-def _fetch_target(state):
+def _fetch_target(state, *, merged=False):
     """`state`'s project, the branch it lands on, and that branch's commit and tree, fetched now."""
     from . import run
     # The project's checkout, not the member's: a member delivers as soon as it
@@ -1071,7 +1071,12 @@ def _fetch_target(state):
     # The repository's machine-side settings, as a run's own checks get them.
     os.environ.update(config.repo_env(repo))
     upstream = _upstream(state)
-    run.fetch(repo, "origin", "--prune", check=True)
+    if merged:
+        # A narrow clone's ordinary fetch can leave this branch before the merges we owe.
+        branch = upstream.removeprefix("origin/")
+        run.fetch(repo, "origin", f"+refs/heads/{branch}:refs/remotes/{upstream}", check=True)
+    else:
+        run.fetch(repo, "origin", "--prune", check=True)
     tip = run.git(repo, "rev-parse", f"{upstream}^{{commit}}")
     return repo, upstream, tip, run.git(repo, "rev-parse", f"{tip}^{{tree}}")
 
@@ -1088,7 +1093,7 @@ def _prove_tip(turn, held, log):
     if not runs:
         return owed and log(f"WARN {turn.name} owes a suite with no run left to check it under")
     directory, state = runs[0]
-    repo, upstream, tip, tree = _fetch_target(state)
+    repo, upstream, tip, tree = _fetch_target(state, merged=True)
     kept, (root, red) = _answering(turn, "trees").get(tree, {}), _red(turn, tree)
     if red and kept.get("tested") != tree:
         repair = red.get("run") and record.read_state(config.RUNS / red["run"])
@@ -1351,15 +1356,9 @@ def _stack_member(repo, state, top, upstream, opened, scratch=None):
     return scratch, text
 
 
-def _landing_checks(directory, state, scratch, tip):
-    """The member's own landing checks on `scratch`: its `# once` commands and the suite.
-
-    The target's suite judges the change, and a `tests:` line the change rewrites must pass
-    too: once on the target it is the only suite every later change lands through, and one
-    that cannot run there would refuse them all (owner rule, 21 Oct 2026: "landing also runs a
-    branch's changed tests: line, besides main's, and refuses the branch if that new line
-    fails")."""
-    from . import gate, task
+def once_commands(directory, state, scratch, tip):
+    """The task's landing commands, including the target suite even if the task omitted it."""
+    from . import task
     _, body, _ = task.parse_task(directory / "task.md")
     # A review PR owes the target's suite, never an earlier head's suite too.
     cmds = [] if state.get("review_pr") else task.done_when(body, directory / "task.md")
@@ -1370,7 +1369,19 @@ def _landing_checks(directory, state, scratch, tip):
     earlier = [(gitcall.declared_at(scratch, state[commit], "tests"), True)
                for commit in ("base_sha", "repair_tip") if state.get(commit)]
     cmds = [cmd for cmd in cmds if task.split_once(cmd) not in earlier]
-    once = task.group_commands(gitcall.with_suite(cmds, scratch, ref=tip))[1]
+    return task.group_commands(gitcall.with_suite(cmds, scratch, ref=tip))[1]
+
+
+def _landing_checks(directory, state, scratch, tip):
+    """The member's own landing checks on `scratch`: its `# once` commands and the suite.
+
+    The target's suite judges the change, and a `tests:` line the change rewrites must pass
+    too: once on the target it is the only suite every later change lands through, and one
+    that cannot run there would refuse them all (owner rule, 21 Oct 2026: "landing also runs a
+    branch's changed tests: line, besides main's, and refuses the branch if that new line
+    fails")."""
+    from . import gate
+    once = once_commands(directory, state, scratch, tip)
     # Added after grouping: a shell line with an odd quote would hide a `# once` marker.
     own = gitcall.declared(scratch, "tests")
     suite = gitcall.declared_suite(scratch, ref=tip)

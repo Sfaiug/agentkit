@@ -122,7 +122,7 @@ class RepoSuiteFixture:
 
 class RepoSuite(RepoSuiteFixture, unittest.TestCase):
     def test_declared_suite_runs_at_landing(self):
-        self.commit(f"---\nusers: none\ntests: {SUITE}\n---\n# acme\n")
+        self.commit(f"---\nusers: real\ntests: {SUITE}\n---\n# acme\n")
         state = self.launch("declared", ["true"])
         self.assertTrue(self.rounds())
         self.assertTrue(all(SUITE not in cmds for cmds in self.rounds()), self.gates)

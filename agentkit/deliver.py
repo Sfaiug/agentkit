@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from . import (behind, config, gitcall, handback, history, land as landing, local_clone, prompts,
-               record as run_record, roundloop, task as taskfile, transitions, turns)
+               record as run_record, roundloop, task as taskfile, transitions, turns, worker)
 
 
 GITHUB_BODY_CAP = 60_000         # below GitHub's 65,536-character body limit, including UTF-8
@@ -91,11 +91,8 @@ def push(lp):
         # Rebase merges preserve the branch's messages, ignoring a merge commit body.
         # Change only the message: staged or untracked files cannot become checked code.
         old = gitcall.git(lp.wt, "show", "-s", "--format=%B", head)
-        # a merge an older ak made, still on targets, may end in its lane of looks alone's trailer
-        message = re.sub(r"(?m)^(Suite-Passed-Tree|Looks-Alone-Tree):.*\n?", "", old).rstrip()
         body = merge_body(lp, head)
-        if body:
-            message = add_suite_trailer(lp, message, body[-1])
+        message = add_suite_trailer(lp, old, body[-1] if body else None)
         if message != old.rstrip():
             gitcall.git(lp.wt, "-c", f"core.hooksPath={os.devnull}", "commit", "--amend", "--only",
                 "-m", message)
@@ -549,6 +546,11 @@ def fork_and_pr(lp, target_branch, upstream_repo, permission):
 
 
 def add_suite_trailer(lp, message, trailer):
+    # Older merges can also carry a stamp from the retired lane of looks alone.
+    message = re.sub(r"(?im)^(Suite-(Passed|Follows)-Tree|Looks-Alone-Tree)[ \t]*:.*\n?", "",
+                     message).rstrip()
+    if not trailer:
+        return message
     # Keep existing attribution in the trailer block Git and GitHub recognize.
     path = lp.run_dir / "merge-body.txt"
     path.write_text(message)
@@ -556,9 +558,10 @@ def add_suite_trailer(lp, message, trailer):
                "--if-exists", "replace", "--trailer", trailer, str(path))
 
 
-def merge_body(lp, head, url=None):
-    """`gh pr merge`'s body for `head`, ending in a trailer naming its tree the suite passed, or
-    [] for none."""
+def _suite_trailer(lp, head):
+    if (lp.state.get("waiting_on") or {}).get("behind"):
+        tree = gitcall.git(lp.wt, "rev-parse", f"{head}^{{tree}}")
+        return f"Suite-Follows-Tree: {tree}"
     checked = lp.state.get("final_check") or {}
     tree = checked.get("tree_sha")
     suite = gitcall.declared_suite(lp.wt, lp.target, ref=lp.state.get("target_sha"))
@@ -567,7 +570,12 @@ def merge_body(lp, head, url=None):
             and checked.get("tested", tree) == tree and checked.get("outcome") == "passed"
             and checked.get("sha") == head and tree
             and tree == gitcall.git(lp.wt, "rev-parse", f"{head}^{{tree}}")):
-        body = f"Suite-Passed-Tree: {tree}"
+        return f"Suite-Passed-Tree: {tree}"
+
+
+def merge_body(lp, head, url=None):
+    """GitHub's body with the suite's stamp for `head`, or [] to leave it to GitHub."""
+    if body := _suite_trailer(lp, head):
         if url:
             # An explicit body replaces GitHub's defaults, including co-author credit.
             parts = pr_parts(url)
@@ -585,7 +593,7 @@ def merge_body(lp, head, url=None):
                     "-f", f"method={(lp.state.get('merge_method') or 'squash').upper()}",
                     "-q", ".data.repository.pullRequest.viewerMergeBodyText | tojson")
             except gitcall.Stopped as exc:
-                # Only the CI shortcut needs this read; the reviewed head stays pinned.
+                # A failed body query loses only the stamp. The reviewed head stays pinned.
                 default, why = None, str(exc)
             if not isinstance(default, str):
                 lp.log(f"WARN could not read the merge commit body for {url}: "
@@ -1146,16 +1154,50 @@ def forget_landing_counts(state):
         state.pop(key, None)
 
 
+def _suite_follows(wt, tip):
+    if worker.users_declared(wt, tip) != "none":
+        return False
+
+    # A host running the old release kit would never take these merges.
+    def grep(stamp):
+        return gitcall.git_out(wt, "grep", "-qFi", stamp, tip, "--")[0]
+
+    return grep("Suite-Follows-Tree") == 0 or grep("Suite-Passed-Tree") == 1
+
+
+class _Reintegrate(Exception):
+    """Leave the merge lock before running any conflict rounds."""
+
+    def __init__(self, reason, tip=None):
+        super().__init__(reason)
+        self.tip = tip
+
+
 def join_line(lp, upstream, deliver):
-    """Leave a passed run's place on disk, rebased onto the target; a fresh process consumes
-    the lander's verdict.  The line's check is the one check of its tree before it merges."""
-    if (lp.state.get("waiting_on") or {}).get("line"):
-        return land_from_line(lp, upstream, deliver)
+    """Integrate, then deliver in this process or park for the lander."""
+    tip = None
+    while True:
+        if not (lp.state.get("waiting_on") or {}).get("line") and not _join(lp, upstream, tip):
+            return False
+        try:
+            return land_from_line(lp, upstream, deliver)
+        except _Reintegrate as why:
+            lp.log(f"integrating again: {why}")
+            tip = why.tip
+            # Our own merge may have moved the target. Retry the green delivery with
+            # its behind mark intact so land_from_line records the suite it owes.
+            if tip is None and landing.green_delivery(lp.state["waiting_on"]):
+                continue
+            lp.state.pop("waiting_on")
+            lp.write()
+
+
+def _join(lp, upstream, tip):
     require_review_pass(lp)
     if not _origin_ready(lp, fetch_only=True):
         return False
     with landing_mark(lp):
-        if not roundloop.integrate(lp, upstream):
+        if not roundloop.integrate(lp, upstream, tip=tip):
             return False
     require_review_pass(lp)
     digest = fetch_digest = None
@@ -1168,11 +1210,20 @@ def join_line(lp, upstream, deliver):
     if digest is not None:
         lp.state["delivery_origin_digest"] = digest
         lp.state["delivery_fetch_digest"] = fetch_digest
-    lp.state.update(state="waiting", waiting_on={"line": line, "joined": time.time()},
-                    error="waiting for the lander", finished_at=None)
+    # Owner, 25 Dec 2026: every new project gets the fastest deployment automatically.
+    # With users: none, merge after approval and chosen tests. Only the line runs task # once checks.
+    tip = lp.state.get("target_sha") or upstream
+    wait = {"line": line, "joined": time.time()}
+    if _suite_follows(lp.wt, tip):
+        suite = gitcall.declared_suite(lp.wt, ref=tip)
+        if all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip)):
+            wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
+    lp.state["waiting_on"] = wait
+    if not wait.get("behind"):
+        lp.state.update(state="waiting", error="waiting for the lander", finished_at=None)
     lp.state.pop("recovery_pending", None)
     lp.write()
-    return False
+    return landing.green_delivery(wait)
 
 
 @contextmanager
@@ -1233,6 +1284,8 @@ def rejoin_line(lp, upstream, reason, *, checked_turn=None):
         return False
     turn = checked_turn or turn_path(lp, upstream)
     wait = lp.state["waiting_on"]
+    if wait.get("behind"):
+        raise _Reintegrate(reason)
     back = ("fix" in wait and landing_count(wait["fix"]) == "landing_reds"
             and lp.state.get("landing_reds", 0) > 1)
     lp.log(f"rejoins the line{' at the back' if back else ''}: {reason}")
@@ -1350,9 +1403,13 @@ def land_from_line(lp, upstream, deliver):
                     raise
                 if code:
                     roundloop.abort_integration(lp, how)
-                    reason = (f"its {how} onto {upstream} at {tip[:12]} stopped on a conflict; "
-                              "the lander checks it again")
-                    return rejoin_line(lp, upstream, reason, checked_turn=turn)
+                    reason = f"its {how} onto {upstream} at {tip[:12]} stopped on a conflict"
+                    if wait.get("behind"):
+                        if not on_checked_line(lp, upstream, turn):
+                            return False
+                        raise _Reintegrate(reason, tip)
+                    return rejoin_line(lp, upstream, reason + "; the lander checks it again",
+                                       checked_turn=turn)
                 roundloop.set_base(lp, tip)
                 identity = gitcall.commit_identity(lp.wt)
                 lp.state["review"] = {**saved, **identity,
@@ -1374,6 +1431,11 @@ def land_from_line(lp, upstream, deliver):
                     lp.state.pop("waiting_on", None)
                     forget_landing_counts(lp.state)
                     return roundloop.note(lp, f"its work is already on {upstream.removeprefix('origin/')}")
+                # set_base has already saved the new target, even on a retry after a crash.
+                if wait.get("behind") and wait.get("tip", tip) != tip and not _suite_follows(lp.wt, tip):
+                    wait.pop("behind")
+                    return rejoin_line(lp, upstream, "the target now requires the suite before merging",
+                                       checked_turn=turn)
                 final_check = {"where": "behind"} if wait.get("behind") else {
                     "outcome": "passed", "where": "landing",
                     "sha": identity["head_sha"], "tree_sha": identity["tree_sha"],
@@ -1450,7 +1512,7 @@ def land(lp, upstream, verify, deliver):
     Only delivery holds the repository lock; checks and fixers run outside it.
     """
     if (lp.state.get("waiting_on") or {}).get("line"):
-        return land_from_line(lp, upstream, deliver)
+        return join_line(lp, upstream, deliver)
     with landing_mark(lp):
         if not verify():
             return False
@@ -1634,7 +1696,7 @@ def own_pr_heads(state):
 
 
 def merge_own_pr(lp, url):
-    """Join the same line as task runs; deliver only the lander's tested PR tree."""
+    """Deliver a reviewed PR through the same checks as a task run."""
     if lp.state.get("own_pr") and not lp.state.get("own_orchestrator"):
         return roundloop.note(lp, "no recorded writer for this PR; refusing the automatic merge",
                               failed=True)

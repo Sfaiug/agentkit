@@ -35,7 +35,8 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
 
         def merge():
             head = lp.state["delivery_sha"] = run.git(self.repo, "rev-parse", "HEAD")
-            self.assertEqual(deliver.merge_body(lp, head), [])      # names no tree as passed
+            tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+            self.assertEqual(deliver.merge_body(lp, head), ["--body", f"Suite-Follows-Tree: {tree}"])
             run.git(self.repo, "push", "origin", "HEAD:main")
             return deliver.merged(lp, "https://github.com/acme/widget/pull/7", "squash", "origin/main")
         if upstreamed:      # its merge went through and its record did not
