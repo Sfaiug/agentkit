@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 import test_key_every_change_lands_through_the_whole_suite as whole
 import test_merge_step as step
-from agentkit import behind, config, deliver, gitcall, history, land, record, roundloop, run
+from agentkit import behind, config, deliver, gitcall, history, land, record, roundloop, run, watch
 from fixtures.clock import Clock
 
 RULES = whole.RULES.replace("health:", "users: none\nhealth:")
@@ -60,7 +60,7 @@ class Join(unittest.TestCase):
         if files:
             run.git(wt, "add", ".")
             run.git(wt, "commit", "-m", "change")
-        lp, directory, _ = step.make_loop(self.root, wt)
+        lp, directory, _ = step.make_loop(config.RUNS, wt)
         (directory / "task.md").write_text(
             f"# Work\n\n## Done when\n```bash\ntest -f work.txt\n{once}  # once\n```\n")
         return lp
@@ -146,6 +146,28 @@ class Join(unittest.TestCase):
         self.assertTrue(lp.state["merge_failed"])
         self.assertIn(lp.state["waiting_on"]["line"], lp.state["merge_note"])
         self.assertNotEqual(gitcall.git_out(lp.wt, "cat-file", "-e", tip)[0], 0)
+
+    def next_pass(self, lp):
+        """Whether the pass after `lp` parked and users went has it (join anew, checked)."""
+        self.parked(lp)
+        (self.owner / "AGENTS.md").write_text("---\nusers: none\ntests: true\n---\n" + str(lp.state))
+        self.advance()
+        with patch.object(watch, "launch_resume") as woken, \
+                patch.object(land, "_check_members", return_value={}) as checked:
+            land.check_line(config.RUNS / lp.state["waiting_on"]["line"])
+        lp.state = record.read_state(lp.run_dir)
+        return woken.called, checked.called
+
+    def test_a_waiting_one_goes_at_once_as_soon_as_its_project_does(self):
+        lp = self.passed(users="real")
+        self.assertEqual(self.next_pass(lp), (True, False))
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+
+    def test_a_waiting_one_with_its_own_check_is_asked_once(self):
+        lp = self.passed(users="real", once="test -f work.txt")
+        self.assertEqual(self.next_pass(lp), (True, False))
+        self.assertEqual(self.next_pass(lp), (False, True))
 
     def test_own_once_still_needs_the_line(self):
         self.parked(self.passed(once="test -f work.txt"))

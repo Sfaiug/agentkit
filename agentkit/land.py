@@ -866,7 +866,7 @@ def check_line(turn, log=lambda _: None):
         _clear_left()
         # Checks may return after their first group; no saved red waits for that walk to reach it.
         wake = waking.enter_context(_waking(turn, log))
-        target, prefix, tip_green = None, [], set()    # the pieces the tip passed on this pass
+        prefix, tip_green = [], set()   # the pieces the tip passed on this pass
         # In the line's order, and no member lands ahead of the suite: whatever files a change
         # names, only the whole suite's verdict on its stack lands it, as a path's suffix does not
         # say what a product does with a file (a stylesheet can hide a login control, prose can
@@ -880,6 +880,7 @@ def check_line(turn, log=lambda _: None):
         # Read once, as each stack is built on those ahead of it: a name marked first, or a
         # change that joins, during the pass orders the next one.
         members = copy.deepcopy(line(turn))     # its own: it writes its answers into them
+        target = _join_anew(members)
         for index, (directory, state) in enumerate(members):
             with record.recovery_lock(directory):
                 if record.read_state(directory) != state or record.process_active(state):
@@ -1063,6 +1064,25 @@ def check_line(turn, log=lambda _: None):
         _prove_tip(turn, held, log)
 
 
+def _join_anew(members):
+    """Once their project merges changes ahead of its suite, have `members` waiting for it join
+    anew: each one's run then decides on its own checkout, as for a new change (`deliver._join`,
+    which leaves `own` on one held by checks of its own)."""
+    from . import deliver
+    waiting = [(directory, state) for directory, state in members
+               if state.get("state") == "waiting" and unchecked(state["waiting_on"])
+               and "own" not in state["waiting_on"] and not record.process_active(state)]
+    target = _fetch_target(waiting[0][1], merged=True) if waiting else None
+    if target and deliver._suite_follows(target[0], target[2]):
+        for directory, state in waiting:
+            with record.recovery_lock(directory):
+                if record.read_state(directory) == state and not record.process_active(state):
+                    with record.record(directory) as current:
+                        current["waiting_on"]["fix"] = state["waiting_on"]["fix"] = {
+                            "line": "its project now merges ahead of the suite", "anew": True}
+    return target
+
+
 def _fetch_target(state, *, merged=False):
     """`state`'s project, the branch it lands on, and that branch's commit and tree, fetched now."""
     from . import run
@@ -1079,7 +1099,7 @@ def _fetch_target(state, *, merged=False):
         run.fetch(repo, "origin", f"+refs/heads/{branch}:refs/remotes/{upstream}", check=True)
     else:
         run.fetch(repo, "origin", "--prune", check=True)
-    tip = run.git(repo, "rev-parse", f"{upstream}^{{commit}}")
+    tip = run.git(repo, "rev-parse", f"refs/remotes/{upstream}^{{commit}}")   # no tag so named
     return repo, upstream, tip, run.git(repo, "rev-parse", f"{tip}^{{tree}}")
 
 
