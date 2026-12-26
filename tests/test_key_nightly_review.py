@@ -180,6 +180,14 @@ class NightReview(unittest.TestCase):
         self.assertEqual({state(d)["launched_session"] for d in directories}, {"last-merge", "web"})
         self.assertEqual(self.tick(), directories)
 
+    def test_a_project_whose_default_branch_has_another_name_is_reviewed_on_it(self):
+        self.seed()
+        self.rig.git("push", "-q", "origin", "main:trunk")
+        self.rig.origin("symbolic-ref", "HEAD", "refs/heads/trunk")
+        self.rig.git("push", "-q", "origin", ":main")
+        self.assertEqual(len(self.tick()), 1)
+        self.assertIn("base: refs/remotes/origin/trunk\ntarget: trunk\n", self.task.read_text())
+
     def test_an_unavailable_origin_leaves_no_claim_and_the_next_tick_retries(self):
         self.seed()
         self.stop("last-merge")
