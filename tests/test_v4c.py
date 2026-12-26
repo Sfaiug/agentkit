@@ -540,6 +540,7 @@ sys.exit(item.get("rc", 0))
                 run, "push", side_effect=AssertionError("push")), patch.object(run, "announce"), patch.object(
                 run, "git", return_value=SHA), patch.object(gitcall, "git", return_value=SHA), \
                 patch.object(gitcall, "fetch", return_value=(0, "")), \
+                patch.object(deliver, "merge_body", return_value=[]), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(run.main(["merge", "passed"]), 1)
             lines = (d / "result.md").read_text().splitlines()

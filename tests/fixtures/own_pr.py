@@ -104,6 +104,8 @@ class OwnPr(unittest.TestCase):
         self.stack.enter_context(patch.object(run, "gh_json", side_effect=self.gh_json))
         self.stack.enter_context(patch.object(deliver, "gh_json", side_effect=self.gh_json))
         self.stack.enter_context(patch.object(deliver, "checks", return_value=(True, "")))
+        # a merge's last word is the head it lands; test_merge_trailer.py holds its body
+        self.stack.enter_context(patch.object(deliver, "merge_body", return_value=[]))
         self.stack.enter_context(patch.object(gitcall, "gh", side_effect=self.gh))
         self.stack.enter_context(patch.object(deliver, "join_line", side_effect=lambda lp, _upstream, deliver:
                                              landing(lp, deliver=deliver)))
@@ -142,8 +144,6 @@ class OwnPr(unittest.TestCase):
         return 0, ""
 
     def gh_json(self, _cwd, *args, **_kw):
-        if "graphql" in args:
-            return self.pr["body"], ""      # what the merge would say
         if args[:4] == ("api", "--hostname", "github.com", "repos/acme/widget/pulls/7"):
             return {"state": self.pr["state"].lower(), "merged": self.pr["state"] == "MERGED",
                     "body": self.pr["body"],
