@@ -100,6 +100,8 @@ class WaitHistory(unittest.TestCase):
             raise AssertionError(("unexpected git call", args))
 
         def git_out(wt, *args, **_kw):
+            if args[0] == "merge-tree":
+                return 0, "checked-tree"        # its target stood still
             if args[0] == "rebase":
                 return 0, ""
             if args[:2] == ("diff", "--quiet"):
