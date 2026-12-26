@@ -37,6 +37,7 @@ import re
 import stat
 import tempfile
 import time
+from types import SimpleNamespace
 
 from . import (alike_tests, batch_replay, config, delivery_latency, gitcall, history, landing_history,
                record, suite_times, verification_delta, verification_patterns, verification_repair)
@@ -48,6 +49,7 @@ WINDOW = batch_replay.WINDOW
 # that met a red in the 21 days before, 78% had within 5 recorded minutes, 91% within 10; what a
 # set leaves out, the whole suite runs.
 LONGEST = 300
+BEHIND_SHARE = 8    # first step of a suite behind merges fits an eighth of recorded time
 _HEX_SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 _HINT_PATH = re.compile(r"[A-Za-z0-9_./-]+")
 _WORD_RUN = re.compile(r"\w+")
@@ -310,7 +312,17 @@ def _ranked(times, likeness, files, reds, past):
     return sorted(scores, key=lambda n: (-scores[n] / (1 + times[n]), times[n], n))
 
 
-def chosen(lp):
+def behind(wt, base_sha, repo, upstream, tip):
+    """The likeliest tests for `base_sha...HEAD` in `wt`, as a round would choose (`chosen`),
+    fitting an eighth of the suite's recorded time; `[]` where none fit or `suite_times.unreported`."""
+    if not base_sha or suite_times.unreported(repo):
+        return []
+    lp = SimpleNamespace(wt=wt, base_sha=base_sha, upstream=upstream, scratch=False,
+                         state={"repo": str(repo), "target_sha": tip})
+    return (chosen(lp, share=BEHIND_SHARE) or (None, []))[1]
+
+
+def chosen(lp, *, share=None):
     """(the target's `tests:` line, the tests of it the round runs), or None where the round has
     none to run or does not answer for this change: it answers for a task run and for the review
     of a seat's own PR (`own_pr`) with a checkout of its own (`worktrees.checkout_removable`),
@@ -385,8 +397,9 @@ def chosen(lp):
     # slowest entry's time: the finest piece it could be cut into, so the top score fits if any may.
     # Decimal keeps decimal-second times (e.g. 10.1 + 30.2 in 40.3) from dropping an exact fit.
     sharded = gate.names_shard(line)
-    budget = Decimal(str(min(LONGEST, piece if piece is not None and sharded
-                             else max(times.values()))))
+    budget = (sum((Decimal(str(s)) for s in times.values() if math.isfinite(s)), Decimal(0)) / share
+              if share else Decimal(str(min(LONGEST, piece if piece is not None and sharded
+                                            else max(times.values())))))
 
     files = alike_tests.changed_files(lp.wt, lp.base_sha)
     likeness = alike_tests.scores(lp.wt, lp.base_sha, times, files, renamed_tests)
@@ -419,7 +432,7 @@ def chosen(lp):
             pass
         tests += extra
         proposals += [(name, "repair_batch_alert", times[name]) for name in extra]
-    if context is not None:
+    if context is not None and not share:
         try:
             excluded = (held | moved | origins.keys() | set(tests)
                         | _files(name for name, why, _ in proposals if why != "edited"))
