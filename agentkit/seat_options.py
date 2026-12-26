@@ -17,14 +17,14 @@ from . import config, terminal
 # 21 Dec 2026: "should be like a button the user can press either with mouse and coursor or arrow
 # keys and then space or enter to select".
 OPTIONS = {
-    "pause": ("▌▌ pause", "▸ play", "␣ {}", lambda row: row.get("paused")),
+    "pause": ("║ pause", "▸ play", "␣ {}", lambda row: row.get("paused")),
     "models": ("models", "models", "⏎ open", lambda row: False),
     "first": ("□ first", "■ first", "␣ {}", lambda row: row.get("first")),
     "stop": ("stop", "close", "⏎ {}", lambda row: row["word"] == "done"),
 }
 ALONG = None, *OPTIONS       # the row itself, then each option
 BAR = 120    # the narrowest client whose bar has them: the widest that screen is (layout_width)
-_ASCII = str.maketrans({"■": "#", "□": "-", "▌": "|", "▸": ">", "␣": "space", "⏎": "enter"})
+_ASCII = str.maketrans({"■": "#", "□": "-", "║": "|", "▸": ">", "␣": "space", "⏎": "enter"})
 
 
 def _said(option, edge):

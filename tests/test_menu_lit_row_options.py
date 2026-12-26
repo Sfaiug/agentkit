@@ -71,7 +71,7 @@ class FirstOption(LitRow):
             for said in "␣ pause", "⏎ open", "␣ first", "⏎ stop":
                 self.menu.send(RIGHT)
                 self.menu.frame(lambda lines: lines[-2].rstrip().endswith(keys.format(said))
-                                and any("▌▌  models  □  stop" in line for line in lines))
+                                and any("║  models  □  stop" in line for line in lines))
 
     def test_of_more_pages_than_one_the_options_come_first_once_the_row_is_pointed_at(self):
         self.open([f"seat-{n:02}" for n in range(30)], rows=14)
@@ -137,8 +137,8 @@ class Drawn(Sandbox):
                     self.assertEqual((lit_at, self.row(width, name, names=names)[1]), (at, at))
                     self.assertTrue(rest.strip("› "))       # no line is kept for them at rest
                     self.assertEqual(terminal.cells(lit), min(width, 120))
-                    options = (f"▌▌ pause  models  {mark} first  stop  " if width > 59 else
-                               f"▌▌  models  {mark}  stop  ")
+                    options = (f"║ pause  models  {mark} first  stop  " if width > 59 else
+                               f"║  models  {mark}  stop  ")
                     left, edge, right = lit.rpartition(options)
                     self.assertEqual((edge, right), (options, ""))
                     line = re.search("[━╸─]|$", rest.rstrip()).start()      # where it starts
@@ -150,7 +150,7 @@ class Drawn(Sandbox):
                     for whole, now, end in (words, kept, len(words)), (said, count, line + len(said)):
                         self.assertTrue(now == whole or end > len(left) - 2, lit)
         self.assertEqual(self.row(34, "acme-web"), self.row(34, "acme-web", pointing=False))
-        self.assertTrue(self.row(80, "acme-api", utf8=False)[0].endswith("  || pause  models  - first  stop  "))
+        self.assertTrue(self.row(80, "acme-api", utf8=False)[0].endswith("  | pause  models  - first  stop  "))
 
 
 if __name__ == "__main__":
