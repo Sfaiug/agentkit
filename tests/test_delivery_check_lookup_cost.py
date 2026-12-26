@@ -72,6 +72,17 @@ class CheckLookup(Sandbox):
     def pace(self):
         self.assertEqual(history.suite_pace("acme", SUITE, 4), ({"host": 10}, {"host": 2}))
 
+    def test_a_whole_suite_behind_its_merges_counts_like_one_before_them(self):
+        runs = ("fix-api", "fix-web", "fix-app")
+        with closing(history._connect()) as db, db:
+            old_history(db)
+            db.executemany("INSERT INTO runs (run_id, repo, final_state) VALUES (?, 'acme', 'pass')",
+                           [(run,) for run in runs[1:]])
+            splits(db, [(run, run, 20, 2) for run in runs])
+            db.execute("UPDATE checks SET kind='tip'")
+        self.pace()
+        self.assertEqual(history.test_audit("acme")[1], 20)
+
     def test_first_go_ignores_the_same_command_in_other_runs(self):
         history.start_run("fix-web", repo="acme")
         self.assert_bounded(self.first)
