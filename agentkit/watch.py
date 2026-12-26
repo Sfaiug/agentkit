@@ -11919,6 +11919,13 @@ def offer_endings(log):
     ended, records = [], []     # `records`: this pass's census, each seat's question answered from it
     for run_dir in run_record.run_dirs():
         try:
+            # The retry passes have read this archive. Only a reap needs a private copy.
+            saved = run_record.read_state(run_dir, shared=True)
+            if not saved:
+                continue
+            if handback.settled_ending(saved):
+                records.append((run_dir, saved))
+                continue
             receipt = run_record.read_state(run_dir)
             if receipt:
                 receipt = handback.reap(run_dir, receipt)

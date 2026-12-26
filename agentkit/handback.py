@@ -921,6 +921,10 @@ def waits(state):
     return undelivered(state) and not state.get("handback_typed")
 
 
+def _heard(state):
+    return state.get("state") == "stopped" or already_handed_back(state) or state.get("reported")
+
+
 def owes_ending(state):
     """Whether this ending still has to be said, and nothing has said it.
 
@@ -945,12 +949,9 @@ def owes_ending(state):
     person being needed when they are not.  The stamp going away -- the worktree
     gone, the task unparsable -- is what starts the telling again.
     """
-    if state.get("state") == "stopped":
-        return False
     if state.get("state") == "error" and transitions.going(state):
         return False
-    return (state.get("state") in run_record.ENDED and not already_handed_back(state)
-            and not state.get("reported"))
+    return state.get("state") in run_record.ENDED and not _heard(state)
 
 
 def clear_delivery(state):
@@ -2240,6 +2241,18 @@ def launch_grace(state, now):
     return started is not None and now - started < QUEUED_GRACE
 
 
+def _tree_stamp(state):
+    return [state.get("pid"), state.get("process_identity")]
+
+
+def settled_ending(state):
+    """The tick still counts this run beside its seat's other work. Nothing needs reaping or sending."""
+    status = state.get("state")
+    return (status in run_record.ENDED and not transitions.needs_recovery(state)
+            and not state.get("pending_inbox") and _heard(state)
+            and (status in ("stopped", "not_needed") or state.get("tree_stopped") == _tree_stamp(state)))
+
+
 def reap(run_dir, state, memory_probe=None, dead=None):
     """Keep dead loops and abandoned launch receipts as unfinished, explicitly recoverable work.
 
@@ -2306,7 +2319,7 @@ def reap(run_dir, state, memory_probe=None, dead=None):
             run_record.save_state(run_dir, state)
         if status in ("pass", *run_record.FAILED, "exhausted", "waiting_login",
                       "interrupted") and not run_record.process_active(state):
-            swept = [state.get("pid"), state.get("process_identity")]
+            swept = _tree_stamp(state)
             if state.get("tree_stopped") != swept:
                 # The loop recorded its ending and died before its final cleanup, so the
                 # reaper ends what it left behind. Stamped with the loop it swept for:
