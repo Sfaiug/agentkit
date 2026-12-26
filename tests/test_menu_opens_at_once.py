@@ -2,7 +2,8 @@
 
 `menu.main` in-process on a keyboard it has taken, every seat's look a fake taking two seconds:
 the first frame is out within 100 ms of starting, its rows from the saved census of the runs: no
-run.json unchanged since is opened for it or behind it, and no dead loop reaped.  Esc leaves within 100 ms with a 600 ms read of the seats still going.
+run.json is read back for it or behind it, only one changed since is opened, once, for its row, and
+no dead loop is reaped.  Esc leaves within 100 ms with a 600 ms read of the seats still going.
 Offline, in a throwaway HOME: the update, the Mac bridge and the boot resume do nothing, the
 probe is never started, and every thread the menu leaves behind is waited for before the fakes
 go.
@@ -10,6 +11,7 @@ go.
 
 from contextlib import redirect_stdout
 import io
+import json
 import os
 import select
 import threading
@@ -103,25 +105,28 @@ class OpensAtOnce(Sandbox):
                 redirect_stdout(io.StringIO()):
             return menu.main([])
 
-    def test_the_first_frame_comes_at_once_and_opens_no_unchanged_run_record(self):
+    def test_the_first_frame_comes_at_once_and_no_run_record_is_read(self):
         self.ended("rested", owner="fix-api")
+        changed = self.ended("changed", owner="fix-api")
         dead = self.ended("dead", owner="fix-api", state="running", verdict=None,
                           finished_at=None, pid=99999999)
         before = (dead / "run.json").read_bytes()
         waits = []
         with patch.object(parsed, "FRESH", 0), patch.object(parsed, "_KEPT", {}), \
                 patch.object(menu, "_RUN_RECORDS", None):
-            self.assertEqual(len(menu.run_records()), 2)     # the census an earlier `ak` saved
+            self.assertEqual(len(menu.run_records()), 3)     # the census an earlier `ak` saved
             menu._RUN_RECORDS.close()
             menu._RUN_RECORDS = None                         # and this one a new process
+            record.save_state(changed, {**record.read_state(changed), "reported": True})
             parsed._KEPT.clear()
             with patch.object(record, "_parsed", wraps=record._parsed) as opened:
                 self.assertEqual(self.menu(lambda: waits.append(time.monotonic()) or Key("esc")), 0)
-                self.settle()                 # what it left behind has ended, and opened none either
-            self.assertEqual(len(menu.run_records()), 2)
+                self.settle()                 # what it left behind has ended, and opened none again
+            self.assertEqual(len(menu.run_records()), 3)
             menu._RUN_RECORDS.close()
         self.assertLess(waits[0] - self.began, FRAME, "the first frame")
-        opened.assert_not_called()
+        self.assertEqual([json.loads(call.args[0])["run_id"] for call in opened.call_args_list],
+                         ["changed"])         # news since the census, which its row shows
         self.assertEqual((dead / "run.json").read_bytes(), before)    # the tick alone reaps it
 
     def test_esc_leaves_at_once_with_a_read_going(self):

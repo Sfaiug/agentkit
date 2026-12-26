@@ -4455,6 +4455,7 @@ def cmd_list(argv):
     # the same tally each seat's menu row carries, from the one pass over the records every
     # seat's word, bar and `--why` block read too
     records = menu.run_records()
+    file_projectless(found, [state for _, state in records])
     tallies = handback.seat_tallies(state for _, state in records)
     # each seat's record is read once here and carried into the table, which
     # would otherwise read every seat again for the same rows

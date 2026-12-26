@@ -274,7 +274,7 @@ class Projects(Sandbox):
             orch.cmd_list([])
         self.assertRegex(out.getvalue(), r"atoll-fix\s+ATOLL\s+")
 
-    def test_f_an_old_record_is_listed_reading_no_run_and_filed_from_the_runs_the_menu_reads(self):
+    def test_f_an_old_record_is_listed_reading_no_run_and_filed_by_the_menu_and_the_list(self):
         config.save_session(self.cfg, "legacy", "fable", ["opus"], {"cwd": str(self.root)})
         self.running("old-a", "ATOLL", "legacy")
         self.running("old-b", "ATOLL", "legacy")
@@ -286,6 +286,10 @@ class Projects(Sandbox):
                 found = {seat["name"]: seat["repo"] for seat in orch.listing()}
                 self.assertIn("legacy", orch.alias_names())    # as a seat opened by name asks
             self.assertIsNone(found["renamed"])
+            with redirect_stdout(io.StringIO()) as out:
+                orch.cmd_list([])
+            self.assertRegex(out.getvalue(), r"renamed\s+ATOLL\s+")
+            config.update_session("renamed", repo=None)
             menu.rows(self.cfg)
         self.assertEqual(config.load_session(self.cfg, "renamed")["repo"], str(config.CODE / "ATOLL"))
 
