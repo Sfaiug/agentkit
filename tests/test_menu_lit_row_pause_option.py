@@ -67,6 +67,7 @@ class PauseOption(LitRow):
 
 
 class PauseSign(unittest.TestCase):
+    @patch.object(terminal, "utf8", lambda: True)
     def test_it_takes_one_cell_like_every_sign_and_pausing_moves_no_word(self):
         for width in range(40, 121):
             working, paused = ([terminal.plain(line, spaced=True) for line in (
