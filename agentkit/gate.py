@@ -3037,18 +3037,17 @@ def unfinished(given, activity, failed, start=0):
 
 def passes_what_it_holds(code, only, ran, failed, absent):
     """Whether a run of just the tests `only` lists, exiting `code`, passed each one its tree
-    holds: it named each as run (`AK_RAN`) but those it named as not there (`AK_NOT_THERE`), as
-    a test file names a part only a later change adds, and failing, it named one at least as not
-    there and none of the others, nor a part of one that is there, as failed (`AK_FAILED`), and
-    its runner ended it (`ran_to_end`): one the shell or a signal ended names what it reached,
-    not what the tree lacks.  One named both as run and as failed was there, whatever else the
-    run named it.  A narrowing step counts that stack as passing them (land._check_tests,
-    land._probe); to a person and every other check the run exited as it did."""
-    there = [test for test in only if test not in absent or test in ran and test in failed]
-    lost = set(absent) - set(ran)
-    return all(test in ran for test in there) and (
-        code == 0 or ran_to_end(code) and len(there) < len(only)
-        and not any(_in_tests(test, there) for test in set(failed) - lost))
+    holds: it named each as run (`AK_RAN`) or as not there (`AK_NOT_THERE`), as a test file names
+    a part only a later change adds, and failing, it named one at least as not there and, but for
+    what its tree lacks, none of them nor a part of one as failed (`AK_FAILED`), and its runner
+    ended it (`ran_to_end`): one the shell or a signal ended names what it reached, not what the
+    tree lacks.  One named as run, or a part of it, was there, whatever else the run named it.
+    A narrowing step counts that stack as passing them (land._check_tests, land._probe); to a
+    person and every other check the run exited as it did."""
+    lost = [test for test in absent if not any(_in_tests(name, [test]) for name in ran)]
+    return all(test in ran or test in absent for test in only) and (
+        code == 0 or ran_to_end(code) and any(test in absent for test in only)
+        and not any(_in_tests(test, only) and not _in_tests(test, lost) for test in failed))
 
 
 def _landing_clean_eligible(checked, blamed, chosen, shard, only, known):

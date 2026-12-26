@@ -257,14 +257,18 @@ class AProbePassesOnlyOnWhatItsHelperHandsBack(test_lander.LanderFixture, unitte
         self.assertEqual(land._check_tests(self.directory, self.state, self.scratch, "tree", red,
                                            "1/1", tests, lambda _: None), {})
 
-    def test_a_part_named_not_there_and_failed_is_no_failure_of_its_test(self):
+    def test_a_part_named_not_there_and_failed_is_a_failure_only_where_it_or_a_part_of_it_ran(self):
         for part in ("t_tax::rate", "t_tax#rate"):
-            with self.subTest(part=part):
-                gone = (f'echo t_tax >> "$AK_RAN"; echo "{part}" | tee -a "$AK_NOT_THERE" '
-                        '>> "$AK_FAILED"; ')
-                self.assertIs(self.probe(gone + "exit 1", ("t_tax", part)), True)
-                ran = f'echo "{part}" >> "$AK_RAN"; '
-                self.assertIs(self.probe(gone + ran + "exit 1", ("t_tax", part)), False)
+            gone = (f'echo t_tax >> "$AK_RAN"; echo "{part}" | tee -a "$AK_NOT_THERE" '
+                    '>> "$AK_FAILED"; ')
+            for named, tests, probed in (
+                    ("", ("t_tax", part), True),
+                    (f'echo "{part}::eu" >> "$AK_FAILED"; ', ("t_tax", part), True),
+                    (f'echo "{part}" >> "$AK_RAN"; ', ("t_tax", part), False),
+                    (f'echo "{part}::eu" >> "$AK_RAN"; ', ("t_tax", part), None),
+                    (f'echo "{part}::eu" >> "$AK_RAN"; ', (part,), None)):
+                with self.subTest(named=named, tests=tests):
+                    self.assertIs(self.probe(gone + named + "exit 1", tests), probed)
 
     def test_names_the_helper_does_not_hand_back_prove_nothing(self):
         red = 'echo t_tax >> "$AK_RAN"; echo t_tax >> "$AK_FAILED"; ' + GONE + "exit 1"
