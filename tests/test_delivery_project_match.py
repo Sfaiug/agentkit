@@ -367,8 +367,12 @@ class DeliveryProjectMatch(ProjectMatchFixture):
             with self.subTest(env=setting), patch.dict(os.environ, {setting: "1"}), self.assertRaisesRegex(run.Refused, missing):
                 run.require_project_contract(self.beta)
         failures.append((None, "", "git show timed out"))
-        with self.assertRaisesRegex(run.Refused, missing):
+        with self.assertRaisesRegex(run.Refused, missing) as refused:
             run.require_project_contract(self.beta)
+        # a new project's session hears here of ak's release kit, by a path that is there
+        kit = config.REPO / "tools" / "release.py"
+        self.assertIn(f"copy {kit}: ", str(refused.exception))
+        self.assertIn("ak's release kit", kit.read_text())
         set_rules(tip)
         # A refusal before the launch saved its limits still applies at rejudgment and at startup.
         self.clear()
