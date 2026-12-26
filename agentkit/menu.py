@@ -2531,8 +2531,14 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                                          - _room(meters, paged, compact, 0))
         meters, compact = next(form for form in ((meters, compact), (summary, False), (summary, True))
                                if form[1] or lacks(*form) <= 0)
-        if (over := lacks(meters, compact)) > 0:
-            kept = max(0, len(meters) - over)
+        if 1 + len(asked) > _room(meters, paged, compact, 0):
+            # too short even for its row's name alone: the lines under the usage go and the line
+            # to spare is taken, then the usage is cut, its last line after the blank above the keys
+            notice, standing = [], ""
+            kept = height - 2 - len(key_lines) - len(asked)
+            if kept < 1:
+                asked.pop()
+                kept = max(0, kept + 1)
             meters = usage_summary(cfg, layout, max(1, kept), rows, cells=cells)[:kept]
     # The layout is min(terminal width, 120); beyond that the margin grows, never the text.
     out = []
@@ -2566,8 +2572,9 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
             asked = [indent + terminal.styled(line, "amber")
                      for line in terminal.wrap(refusal.fit(said_room, fits), said_room)]
         left = max(1, lines - len(asked[:fits]))
-        at = min(at, left + next(n for n, (_, name) in enumerate(body) if name == asking))  # its name
         gone = max(0, at - left)
+        if gone and body[gone][1]:      # a row that loses a line keeps the one with its name
+            body[gone] = next(pair for pair in body if pair[1] == body[gone][1])
         body = (body[gone:at] + [(line, None) for line in asked[:fits]] + body[at:gone + left])
         at -= gone
     else:

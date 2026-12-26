@@ -179,7 +179,7 @@ class ComingUp(test_breathing.MainScreen):
         for still in (patch.dict(os.environ, {"NO_COLOR": "1"}),
                       patch.object(terminal, "height", side_effect=lambda: rows[0])):  # it scrolls
             with self.subTest(still), still:
-                rows[:] = [8]
+                rows[:] = [7]
                 waits, asked = self.ask(*[None] * 4)
                 # the terminal grown as the first is read: drawn again where it can move, up
                 removing = self.remove(None, Key("esc"), at=0, news=lambda: rows.__setitem__(0, 24))
@@ -187,7 +187,7 @@ class ComingUp(test_breathing.MainScreen):
                 for _, _, written in waits[asked:-1] + removing:      # Esc read last
                     self.assertNotRegex(written.rpartition("\033[J")[2], r"\x1b\[\d+;\d+H")
         self.assertEqual([ink(waits[asked][2], word) for word in ("✓ Keep", "× Stop")],
-                         [light("text"), light("amber")])       # on 8 rows, at rest at once
+                         [light("text"), light("amber")])       # on 7 rows, at rest at once
         # a page's, as `c`'s whose `a` asks: drawn first where nothing moves, it is up, and stays
         # up drawn again where it can
         page = motion.Clock(page=True)
@@ -196,7 +196,7 @@ class ComingUp(test_breathing.MainScreen):
 
     def test_where_nothing_moves_a_card_its_count_still_pending_is_drawn_once(self):
         frames = [None] * (int(menu.TICK / motion.FRAME) + 1)      # past the whole screen's TICK
-        with patch.object(terminal, "height", return_value=8):     # it scrolls: nothing moves
+        with patch.object(terminal, "height", return_value=7):     # it scrolls: nothing moves
             waits, _ = self.ask(*frames, lands=len(frames) + 1)    # once the menu is left
         self.assertEqual(sum(QUESTION in terminal.ANSI.sub("", written)
                              for _, _, written in waits), 1)
