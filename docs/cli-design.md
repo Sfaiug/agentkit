@@ -1,8 +1,6 @@
 # CLI design
 
-Every screen speaks this page's one design language.
-`menu.py` draws each with `terminal.py`'s helpers, never its own; what each does lives in its
-code and tests.
+Every screen uses `terminal.py`'s drawing helpers. Code and tests define behaviour.
 
 ## Frame
 
@@ -53,7 +51,8 @@ Nothing explains itself on hover. The lit row's models sit under usage so none m
 ## Characters
 
 A screen draws only Windows-1252, `−≈≤≥`, `●○■□✓▸◂←↑→↓⏎␣`, Box Drawing and Block Elements
-(`tests/test_boundaries.py`).
+(`tests/test_boundaries.py`). Only the Notifications preview keeps 🙋 or ✅. Without UTF-8,
+only the words remain.
 
 ## States
 

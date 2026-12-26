@@ -1,11 +1,13 @@
 """Notification channels: each hides a service's address, login, message shape and answers."""
 
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import hashlib
 import json
 import math
 import os
 import re
+import secrets
 import sys
 import time
 import urllib.error
@@ -15,41 +17,128 @@ from . import config, waiter
 
 UA = "agentkit/1 (+https://github.com)"
 TELEGRAM_API = "https://api.telegram.org"
+NTFY_API = "https://ntfy.sh"
+TOPIC_CHARS = "abcdefghjkmnpqrstuvwxyz23456789"
 WEBHOOK_ENV = "AGENTKIT_DISCORD_WEBHOOK"
 USER_ID_ENV = "AGENTKIT_DISCORD_USER_ID"
 ENV_NAMES = (WEBHOOK_ENV, USER_ID_ENV)
+MARKS = {"needs": True, "done": True}
+_SILENT = ContextVar("silent_post", default=False)
 
 
-def _telegram():
+def report(line):
+    if not _SILENT.get():
+        print(f"notify: {line}", file=sys.stderr)
+
+
+def settings():
     """Only absence chooses the default. A damaged choice must never page someone else."""
     path = config.SECRETS / "notify.json"
     try:
         path.lstat()
-        data = waiter._load(path, parse_int=None, nofollow=True, object_pairs_hook=waiter._strict)
     except FileNotFoundError:
-        return None
+        return {"on": "discord", **MARKS}
     except OSError:
-        data = None
-    if data == {"on": "discord"}:
-        return None
+        raise config.Error("cannot read notify.json") from None
+    return _choice(path)
+
+
+def _choice(path):
+    data = waiter._load(path, parse_int=None, nofollow=True, object_pairs_hook=waiter._strict)
+    saved = set()
     match data:
-        case {"on": on, "telegram": {"token": str(token), "chat": chat} as login}:
-            if (len(data) == len(login) == 2 and type(chat) is int and chat
+        case {"telegram": {"token": str(token), "chat": chat} as login}:
+            if (len(login) == 2 and type(chat) is int and chat
                     and re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token)):
-                if on == "telegram":
-                    return Telegram(token, chat)
-                if on == "discord":
-                    return None
-    raise config.Error("cannot read notify.json")
+                saved.add("telegram")
+    match data:
+        case {"push": {"topic": str(topic)} as push}:
+            if len(push) == 1 and re.fullmatch(rf"ak(-[{TOPIC_CHARS}]{{4}}){{3}}", topic):
+                saved.add("push")
+    if (not isinstance(data, dict) or data.keys() - MARKS.keys() != {"on", *saved}
+            or any(type(data.get(key, True)) is not bool for key in MARKS)
+            or data["on"] not in ("discord", "push", *saved)):
+        raise config.Error("cannot read notify.json")
+    return {**MARKS, **data}
+
+
+def _save(path, data):
+    from . import orch
+    orch.replace_file(path, (json.dumps(data, indent=2) + "\n").encode())
+
+
+def destination(data, name):
+    if name == "telegram" and name in data:
+        return Telegram(**data[name])
+    if name == "push" and name in data:
+        return Push(**data[name])
+    if name == "discord":
+        return configured_webhook()
 
 
 def configured():
-    return _telegram() or configured_webhook()
+    data = settings()
+    # A check and the first card must agree on one subscription.
+    if data["on"] == "push" and "push" not in data:
+        path = config.SECRETS / "notify.json"
+        try:
+            with config._record_lock(path):
+                data = _choice(path)
+                if data["on"] == "push" and "push" not in data:
+                    groups = ("".join(secrets.choice(TOPIC_CHARS) for _ in range(4)) for _ in range(3))
+                    data["push"] = {"topic": "ak-" + "-".join(groups)}
+                    _save(path, data)
+        except OSError:
+            raise config.Error("cannot save notify.json") from None
+    return destination(data, data["on"])
+
+
+def choose(key):
+    config.ensure_dirs()
+    path = config.SECRETS / "notify.json"
+    with config._record_lock(path):
+        data = settings()
+        if key in MARKS:
+            data[key] = not data[key]
+        elif connected(data, key):
+            data["on"] = key
+        else:
+            return
+        _save(path, data)
+
+
+def connected(data, name):
+    try:
+        place = destination(data, name)
+    except config.Error:
+        return None
+    return None if isinstance(place, str) and place.lower() == "off" else place
+
+
+def sample(name):
+    from . import notify
+    place = connected(settings(), name)
+    if not place:
+        return "This service is not connected yet."
+    line, receipt = notify.title("needs", None), {}
+    # The page owns the terminal even after Esc. Redirecting stderr would affect other threads.
+    token = _SILENT.set(True)
+    try:
+        notify.post(card_payload(line), notify.webhook() if notify.sink() else place, line, receipt)
+    finally:
+        _SILENT.reset(token)
+    if receipt["status"] == "disabled":
+        return f"Sending is disabled by {notify.SINK_ENV}."
+    if receipt["status"] != "delivered":
+        return f"Could not send the message ({receipt['error']})."
+    return ""
 
 
 def fingerprint(place):
+    # No UTF-8 webhook, even a malformed one, can start with either byte.
+    if isinstance(place, Push):
+        return hashlib.sha256(b"\xfe" + place.topic.encode()).hexdigest()
     if isinstance(place, Telegram):
-        # No UTF-8 webhook, even a malformed one, can start with this byte.
         return hashlib.sha256(b"\xff" + f"{place.token}:{place.chat}".encode()).hexdigest()
     return hashlib.sha256(place.encode()).hexdigest()
 
@@ -62,6 +151,49 @@ def _bounded(delay):
     from . import notify
     bounds = notify.RETRY_BACKOFF
     return min(bounds[-1], max(bounds[0], delay)) if math.isfinite(delay) else bounds[-1]
+
+
+@dataclass(frozen=True)
+class Push:
+    topic: str = field(repr=False)
+
+    def _call(self, path, body=None):
+        from . import notify
+        if notify.sink():
+            return {"status": "pending", "error": f"{notify.SINK_ENV} is set"}
+        from http.client import HTTPException
+        import urllib.request
+
+        # A redirect can turn the POST into a successful GET without delivering the card.
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args):
+                return None
+
+        try:
+            headers = {"Content-Type": "text/plain; charset=utf-8", "User-Agent": UA}
+            req = urllib.request.Request(f"{NTFY_API}/{path}", data=body, headers=headers)
+            with urllib.request.build_opener(NoRedirect).open(req, timeout=15) as response:
+                if body is not None:
+                    return {}
+                match response.status, json.load(response):
+                    case 200, {"healthy": True}:
+                        return {}
+                return {"error": "ntfy is unhealthy"}
+        except urllib.error.HTTPError as exc:
+            return _http_failure(exc)
+        except (OSError, ValueError, HTTPException, RecursionError) as exc:
+            return {"status": "pending", "error": f"no response ({type(exc).__name__})"}
+
+    def send(self, line):
+        return self._call(self.topic, line.encode())
+
+    def check(self):
+        answer = self._call("v1/health")
+        if "error" in answer:
+            print(f"notify: fail ({answer['error']})", file=sys.stderr)
+            return 1
+        print("notify: ok (ntfy answered, phone subscription unknown)")
+        return 0
 
 
 @dataclass(frozen=True)
@@ -103,17 +235,8 @@ class Telegram:
                 return failure
         return {"status": "pending", "error": f"{method}: no response"}
 
-    def post(self, payload, receipt):
-        line = payload["content"]
-        for user in payload.get("allowed_mentions", {}).get("users", []):
-            line = line.removesuffix(f" <@{user}>")
-        answer = self._call("sendMessage", chat_id=self.chat, text=line)
-        if "error" in answer:
-            receipt.update(answer)
-            print(f"notify: Telegram failed ({answer['error']})", file=sys.stderr)
-            return 1
-        receipt["status"] = "delivered"
-        return 0
+    def send(self, line):
+        return self._call("sendMessage", chat_id=self.chat, text=line)
 
     def check(self):
         answer = self._call("getMe")
@@ -141,7 +264,7 @@ def _secret(env_var, filename):
     except (OSError, UnicodeError) as exc:
         if filename == "discord_webhook":
             raise config.Error("notify: cannot read the configured webhook") from None
-        print(f"notify: cannot read {path} ({exc})", file=sys.stderr)
+        report(f"cannot read {path} ({exc})")
         return None
 
 
@@ -196,22 +319,31 @@ def _check_url(url):
 def post(url, payload, message, receipt=None):
     """POST; optionally collect a message id without putting the webhook secret in state."""
     result = receipt if receipt is not None else {}
-    if isinstance(url, Telegram):
-        return url.post(payload, result)
+    if isinstance(url, (Telegram, Push)):
+        line = payload["content"]
+        for user in payload.get("allowed_mentions", {}).get("users", []):
+            line = line.removesuffix(f" <@{user}>")
+        answer = url.send(line)
+        if "error" in answer:
+            result.update(answer)
+            report(f"{type(url).__name__} failed ({answer['error']})")
+            return 1
+        result["status"] = "delivered"
+        return 0
     if not url or url.lower() == "off":
         result["status"] = "disabled"
-        print(f"notify: no webhook configured; message: {message}", file=sys.stderr)
+        report(f"no webhook configured; message: {message}")
         return 0
     if not url.startswith(("https://", "http://")):
         result.update(status="blocked", error="webhook is not an http(s) URL")
-        print("notify: the configured webhook is not an http(s) URL", file=sys.stderr)
+        report("the configured webhook is not an http(s) URL")
         return 1
     try:
         _check_url(url)
         target = webhook_url(url) if receipt is not None else url
     except ValueError as exc:
         result.update(status="blocked", error=type(exc).__name__)
-        print(f"notify: webhook POST failed ({type(exc).__name__})", file=sys.stderr)
+        report(f"webhook POST failed ({type(exc).__name__})")
         return 1
     # Load the HTTP client only when a post goes out; short-lived commands pay none.
     from http.client import HTTPException
@@ -234,18 +366,23 @@ def post(url, payload, message, receipt=None):
             if isinstance(data, dict) and isinstance(data.get("mentions"), list):
                 _learn(data["mentions"])
     except urllib.error.HTTPError as exc:
-        result.update(status=_refusal(exc.code), error=f"HTTP {exc.code}")
-        if exc.code == 429:
-            result["retry_after"] = retry_after(exc)
-        print(f"notify: webhook POST failed (HTTP {exc.code})", file=sys.stderr)
+        result.update(_http_failure(exc))
+        report(f"webhook POST failed (HTTP {exc.code})")
         return 1
     except (urllib.error.URLError, OSError, ValueError, HTTPException) as exc:
         # Exception text can contain tokens or query parameters even without the full URL.
         result.update(status="blocked" if isinstance(exc, ValueError) else "pending",
                       error=type(exc).__name__)
-        print(f"notify: webhook POST failed ({type(exc).__name__})", file=sys.stderr)
+        report(f"webhook POST failed ({type(exc).__name__})")
         return 1
     return 0
+
+
+def _http_failure(exc):
+    failure = {"status": _refusal(exc.code), "error": f"HTTP {exc.code}"}
+    if exc.code == 429:
+        failure["retry_after"] = retry_after(exc)
+    return failure
 
 
 def _learn(mentions):
@@ -291,7 +428,7 @@ def retry_after(exc):
         body = json.loads(exc.read())
         if isinstance(body, dict):
             delay = max(delay, float(body.get("retry_after", 0)))
-    except (OSError, ValueError, TypeError, HTTPException):
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError, HTTPException):
         pass
     return _bounded(delay)
 
@@ -299,13 +436,12 @@ def retry_after(exc):
 def check():
     """Prove the chosen channel is live without posting."""
     try:
-        bot = _telegram()
+        url = configured()
     except config.Error as exc:
         print(f"notify: fail ({exc})", file=sys.stderr)
         return 1
-    if bot:
-        return bot.check()
-    url = configured_webhook()
+    if isinstance(url, (Telegram, Push)):
+        return url.check()
     if not url:
         raise config.Error("--check: no webhook configured; put one in "
                            f"{config.SECRETS / 'discord_webhook'} or ${WEBHOOK_ENV}")
@@ -345,7 +481,9 @@ def discord_shown():
     """Who a card pings and where it goes, as `Discord` shows them: `@acme-owner` -- the name a
     delivered card's receipt gave this user id (pinged), the id's last 4 digits until
     one has -- and `…a1B2c3`, the only part of the webhook ever shown; "" for one not set."""
+    from . import terminal
+    dots = "…" if terminal.utf8() else "..."
     hook, user = saved_secret("discord_webhook"), saved_secret("discord_user_id")
     name = pinged(user) if user else None
-    return (f"@{name}" if name else f"id …{user[-4:]}" if user else "",
-            f"…{hook[-6:]}" if hook else "")
+    return (f"@{name}" if name else f"id {dots}{user[-4:]}" if user else "",
+            f"{dots}{hook[-6:]}" if hook else "")

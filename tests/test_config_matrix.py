@@ -6,7 +6,7 @@ Each test runs `menu.show_config` with a real `terminal.Keyboard` in a child pro
 its own, the way tests/test_close_and_info.py runs the menu, in a temporary HOME whose
 config.toml is the shipped default plus a Haiku, for the seat `fix-api` whose record the child
 writes first.  The harness catalog is faked -- Haiku takes only `none`, Opus low to max -- and
-so are agentkit's build under the rows, the Discord step itself, the meters, and the
+so are agentkit's build under the rows, the Notifications step itself, the meters, and the
 orchestrator switch, which only writes the record, asking nothing; a harness's version is never
 asked.
 Nothing here reads or writes the owner's ~/.agentkit, and the only process signalled is the
@@ -49,7 +49,7 @@ config.catalog = lambda harness, cfg=None: [{"id": model, "label": model, "effor
                                   for model, efforts in EFFORTS.items() if harness == "claude"]
 update.version = lambda harness: print("<harness version>", flush=True)
 update.agentkit_version = lambda: "2816 · 2026-09-29"
-menu.config_discord = lambda: print("<discord step>", flush=True)
+menu.notifications_page.show = lambda: print("<notifications step>", flush=True)
 session = os.environ["MATRIX_SESSION"] or None
 if session:     # the seat whose roles the marks are, with no reviewers of its own
     config.save_session(config.load(), session, "opus", json.loads(os.environ["MATRIX_WORKERS"]),
@@ -344,7 +344,7 @@ class Matrix(unittest.TestCase):
         tail = [line.strip() for line in lines]
         self.assertIn("Models", tail)
         self.assertIn("Subscriptions", tail)          # each subscription is its meter, above
-        self.assertTrue(any(line.startswith("Discord") and line.endswith("not connected")
+        self.assertTrue(any(line.startswith("Notifications") and line.endswith("not connected")
                             for line in tail), tail)
         # the build under the last row, nothing said of the highlighted model
         version = tail.index("Version 2816 · 2026-09-29")
@@ -594,26 +594,26 @@ class Matrix(unittest.TestCase):
                      and not any(line.startswith("›") for line in lines), after=mark)
         screen.leave()
 
-    def test_enter_on_discord_runs_its_step_and_version_is_no_stop(self):
+    def test_enter_on_notifications_runs_its_step_and_version_is_no_stop(self):
         screen = Screen(self, session=None)
         lines = screen.frame()
         # past every model, `Models` and `Subscriptions`
         models = lines[headings(lines) + 1:next(n for n, line in enumerate(lines)
                                                 if line.strip() == "Models")]
         down = sum(1 for line in models if line.startswith(("  ", "›"))) + 2
-        lines = screen.press(DOWN * down, lambda lines: highlighted(lines).startswith("› Discord"))
+        lines = screen.press(DOWN * down, lambda lines: highlighted(lines).startswith("› Notifications"))
         self.assertEqual(lines[-1], OPEN_KEYS)
         mark = len(screen.text())
         screen.through(ENTER)                             # the step, then the screen again
-        screen.saw("<discord step>", after=mark)
+        screen.saw("<notifications step>", after=mark)
         self.assertNotIn("\x1b[?1049l", screen.text()[mark:])   # typed on the matrix's keys
         lines = screen.press(DOWN, lambda lines: highlighted(lines).startswith("› Machines"))
-        self.assertEqual(lines[-1], OPEN_KEYS)   # its step, like Discord's
+        self.assertEqual(lines[-1], OPEN_KEYS)
         # the last stop: the build under the page is read, and never highlighted
         lines = screen.press(DOWN * 4, lambda lines: highlighted(lines) == "› Your runs")
         self.assertIn("Version 2816 · 2026-09-29", [line.strip() for line in lines])
         screen.leave()
-        self.assertEqual(screen.text().count("<discord step>"), 1)
+        self.assertEqual(screen.text().count("<notifications step>"), 1)
 
     def test_a_phone_draws_it_in_forty_columns(self):
         screen = Screen(self, rows=24, cols=40, session=None, child=down("astra"))
