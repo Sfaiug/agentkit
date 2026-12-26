@@ -4940,9 +4940,13 @@ def _held_steps(cfg, held):
 
 def _wait_job(work, job, doing, after=None, back=False):
     """Run `work` under `waited`, no key leaving it unless `back`, the screen's name
-    (terminal.named) and `job` in the header and `doing` beside the spinner."""
-    return waited(work, " · ".join(filter(None, (terminal.named(), job))),
-                  doing=doing, back=back, after=after)
+    (terminal.named) and `job` in the header and `doing` beside the spinner.  No key typed at it
+    goes on to what follows its answer, such as a login's own prompt."""
+    answer = waited(work, " · ".join(filter(None, (terminal.named(), job))),
+                    doing=doing, back=back, after=after, handoff=back)
+    if back and terminal.taken():
+        terminal.drop_keys()
+    return answer
 
 
 def _saving(work, doing):

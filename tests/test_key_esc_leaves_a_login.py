@@ -60,13 +60,21 @@ class EscLeavesALogin(unittest.TestCase):
                          *keys, shown=shown, **more)
 
     def test_esc_while_the_other_logins_are_asked_is_back_too(self):
-        self.claude.script.write_text(self.claude.script.read_text().replace(
-            "exec ", '[ "$1" = login-end ] && sleep 5\nexec ', 1))
+        self.claude.script.write_text(self.claude.script.read_text().replace("exec ", f"""\
+[ "$1" = login-end ] && {{ until [ -e "{self.d}/release" ]; do sleep .05; done; : >"{self.d}/answered"; }}
+exec """, 1))
         back = self.subscriptions(waits="'s subscriptions", providers={"anthropic": {
             "mode": "subscription", "accounts": ["default", "work"]}})
         self.term.keys("Escape")
         self.assertNotIn("did not finish", back())
-        time.sleep(6)       # past the answer nobody waits for: it opens no login
+        # the answer nobody waits for opens no login: the page still takes the keys after it
+        (self.d / "release").touch()
+        until = time.monotonic() + 30
+        while not (self.d / "answered").exists() and time.monotonic() < until:
+            time.sleep(.05)
+        self.term.keys("Down", "Down", "Down")
+        self.term.wait("› + add a subscription")
+        self.assertTrue((self.d / "answered").exists())
         self.assertFalse((self.d / "account").exists())
 
     def test_esc_at_log_in_again_is_back_on_subscriptions_at_once(self):
