@@ -141,21 +141,38 @@ class TransientHandover(unittest.TestCase):
 
     def test_a_turn_a_safety_check_refused_keeps_its_model(self):
         self.cfg["models"]["alpha"]["harness"] = "codex"
-        rollout = self.root / ".codex/sessions/2026/12/21/rollout-2026-12-21T10-00-00-sess-r.jsonl"
-        rollout.parent.mkdir(parents=True)
-        for kind, who in (("cyber_policy", "alpha"), ("server_overloaded", "bravo")):
+        scan = os.scandir
+
+        def cleanup(path):    # an empty day goes away as the scan reaches it
+            if not isinstance(path, int) and Path(path) == empty and empty.exists():
+                empty.rmdir()
+            return scan(path)
+
+        # the usual login's home, an account's with sessions of its own, `$CODEX_HOME`
+        for home, kind, who in ((".codex", "cyber_policy", "alpha"),
+                                (".codex", "server_overloaded", "bravo"),
+                                (".codex-second", "cyber_policy", "alpha"),
+                                ("custom", "cyber_policy", "alpha")):
+            month = self.root / home / "sessions/2026/12"
+            for day in ("21", "22"):
+                (month / day).mkdir(parents=True, exist_ok=True)
+            empty, day = month.iterdir()    # the scan's own order: the empty one first
+            rollout = day / f"rollout-2026-12-{day.name}T10-00-00-sess-r.jsonl"
             rollout.write_text(json.dumps({"type": "event_msg", "payload": {
                 "type": "task_complete", "error": {"message": "No.", "codex_error_info": kind}}}) + "\n")
             lp = self.loop(executor="charlie", reviewer="alpha", reviewers=["alpha", "bravo"])
             calls, fake = self.worker([(1, "", "sess-r"), (1, "", "sess-r"),
                                        (0, "VERDICT: PASS\n\n## Findings\n- none\n", "sess-r")])
-            with self.subTest(kind=kind), patch.object(run.time, "sleep"), \
+            with self.subTest(home=home, kind=kind), patch.object(run.time, "sleep"), \
+                    patch.dict(os.environ, {"CODEX_HOME": str(self.root / "custom")}), \
+                    patch.object(os, "scandir", cleanup), \
                     patch.object(run.worker, "call", side_effect=submitting(fake)), \
                     patch.object(staffing, "collect_usage", return_value=self.providers):
                 self.assertEqual(run.review(lp, "Work done.", True, "$ true\n[exit 0]"), "PASS")
                 self.assertEqual([(args[1], args[6]) for args in calls], [
                     ("alpha", None), ("alpha", "sess-r"),
                     (who, "sess-r" if who == "alpha" else None)])
+            rollout.unlink()
 
     def test_no_other_worker_retries_the_same_session_with_the_growing_waits(self):
         lp = self.loop(executor="alpha", reviewer="bravo", reviewers=["bravo"])
