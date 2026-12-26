@@ -364,9 +364,9 @@ class SuitePieces(unittest.TestCase):
         return code, text
 
     def test_repeat_failure_takes_the_next_turn_and_decides_the_piece(self):
-        for asks, first in ((None, 1), ("helper busy", 2)):
-            with self.subTest(asks=asks, first=first):
-                code, text = self.local_split(asks=asks, first=first)
+        for asks, first, known in ((None, 1, ()), ("helper busy", 2, ["other"])):
+            with self.subTest(asks=asks, first=first, known=known):
+                code, text = self.local_split(asks=asks, first=first, known=known)
                 self.assertEqual(self.calls[2], "alone")
                 self.assertEqual(self.raw["1/4"], [first, 1])
                 self.assertEqual(code, 1)
@@ -382,6 +382,18 @@ class SuitePieces(unittest.TestCase):
         # nor, waiting alone, a reason to ask one
         self.assertEqual([left.next(lambda: False, there)[0] for _ in range(2)], [1, 2])
         self.assertEqual((left.waiting, left.sendable(), left.useful("m", {}, {})), ([0], [], False))
+
+    def test_the_first_red_s_repeat_goes_before_a_piece_a_machine_gives_back(self):
+        for count in (4, 3):    # one piece waits as it ends red, or none until one is given back
+            with self.subTest(count=count):
+                left, there = gate._Pieces(range(count)), object()
+                left.there = 3
+                for index in range(3):
+                    self.assertEqual(left.next(lambda: False, there)[0], index)
+                left.done(1, False, True, there, repeat=True)
+                left.done(0, False, True, there, repeat=True)
+                left.done(2, helper.FULL, True, there)
+                self.assertEqual(left.mine(None), [1, 2, 3][:count - 1])
 
     def test_a_piece_a_machine_gives_back_after_the_red_is_confirmed_starts_no_more(self):
         for back in (helper.LOST, helper.FULL):
@@ -504,8 +516,8 @@ class SuitePieces(unittest.TestCase):
         self.assertEqual(calls, ["1", "alone 1", "2", "3", "4", "alone 2"])
         self.assertEqual(confirmed, {"1/4": ["1"], "2/4": ["2"]})
 
-    def test_only_a_named_red_its_runner_ended_with_work_waiting_and_no_known_red(self):
-        for options in (dict(known=["other"]), dict(last=True), dict(names=False),
+    def test_only_a_new_named_red_its_runner_ended_with_work_waiting(self):
+        for options in (dict(known=["a"]), dict(last=True), dict(names=False),
                         dict(first=-15)):
             with self.subTest(options=options):
                 code, text = self.local_split(0, **options)

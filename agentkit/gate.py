@@ -1378,7 +1378,7 @@ class _Pieces:
     def __init__(self, which, defer=False):
         self.waiting, self.lost, self.out, self.there, self.defer = list(which), {}, {}, 0, defer
         self.cond, self.hold = threading.Condition(), None
-        self.early, self.stopped = None, False
+        self.red, self.early, self.stopped = None, None, False
 
     def sendable(self):
         """Those a machine asked now may take: an early repeat runs here alone (`repeat`)."""
@@ -1386,8 +1386,9 @@ class _Pieces:
 
     def mine(self, there):
         if not there:
-            return [index for index in self.waiting
-                    if index == self.early or not (self.defer and self.there)]
+            return sorted((index for index in self.waiting
+                           if index == self.early or not (self.defer and self.there)),
+                          key=lambda index: index != self.early)
         return [index for index in self.sendable() if there not in self.lost.get(index, ())]
 
     def useful(self, alias, times, preparations):
@@ -1466,16 +1467,19 @@ class _Pieces:
         """`back`, the exit of a piece `there` gave back, ends that place there."""
         with self.cond:
             del self.out[index]
-            # Reserve at most one repeat, before giving the turn back wakes its taker.
-            if repeat and self.early is None and self.waiting:
-                self.early = index
-                self.waiting.insert(0, index)
+            if repeat and self.red is None:
+                self.red = index
             if back:
                 if not self.stopped:
                     self.waiting.insert(0, index)
                 if back in helper.GONE:    # lost, not turned away before its VM started
                     self.lost.setdefault(index, []).append(there)
                 self.there -= 1
+            # Reserve at most one repeat, the first red's, once another piece waits, before giving
+            # the turn back wakes its taker.
+            if self.early is None and self.red is not None and self.waiting:
+                self.early = self.red
+                self.waiting.insert(0, self.red)
             self.cond.notify_all()
         self.give(turn)
 
@@ -3173,7 +3177,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     go asked for at `asked`, a later one as the go before it ended: a turn it waits for is wait.
     `used`, a dict, gets what a command run as one piece used (`worker.boxed`), and a split
     one's `cpu_seconds`, its pieces' rows' together.
-    A helper red that repeats naming only tests in `known`, failures known before it (the
+    A red that repeats naming only tests in `known`, failures known before it (the
     target's own red, `land.red_part`), settles nothing: the next one is confirmed too.
     With `blamed`, a landing's check, the first red piece's named tests, wherever it ran, failing
     again alone on the turn here a waiting piece would take, its runner ending them, settle the
@@ -3508,17 +3512,6 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             def useful(alias):
                 return pieces_left.useful(alias, *pace())   # read history with the queue free
 
-            def settle(shard, tests):
-                """The first red piece's named `tests` failed again alone, their runner ending them.
-                Irreversible: the piece is red whatever its siblings end in, so this landing check
-                cannot pass and no piece waiting starts, its confirmed tests kept whatever stops
-                its later goes; a round's check runs them all, for its fixer to see every failure.
-                Not once the suite's cgroup ran short of memory, as a runner may name a test the
-                kernel killed, nor once cancelled, asked last."""
-                if blamed and not measure.short() and not cancel.is_set():
-                    confirmed[shard] = tests
-                    pieces_left.stop()
-
             def pull(here):
                 """`here` places on this host and `away`'s VMs each take the next waiting piece
                 as they free; while one waits, the helper is asked again each GATE_POLL (`ask`),
@@ -3526,7 +3519,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 take the waiting pieces.  With none here, while a piece has waited a poll for one,
                 the suite waits for a turn here too, as any suite does, a place here for each
                 piece."""
-                nonlocal hold, env
+                nonlocal hold, env, early
                 pieces_left.hold, futures = hold, []
 
                 def stops_all(go):    # one raising stops its siblings, else awaited before it
@@ -3543,8 +3536,17 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 def repeat(shard, tests, turn):
                     try:
                         result = attempt(shard, tests, turn=turn, speculative=True)
-                        if result and result[0] and ran_to_end(result[0]):
-                            settle(shard, result[3])
+                        # Irreversible: the piece is red whatever its siblings end in, so this
+                        # landing check cannot pass and no piece waiting starts, its confirmed
+                        # tests kept whatever stops its later goes; a round's check runs them
+                        # all, for its fixer to see every failure.  Not once the suite's cgroup
+                        # ran short of memory, as a runner may name a test the kernel killed,
+                        # nor once cancelled, asked last.
+                        if (blamed and result and result[0] and ran_to_end(result[0])
+                                and set(result[3]) - set(known)
+                                and not measure.short() and not cancel.is_set()):
+                            confirmed[shard] = result[3]
+                            pieces_left.stop()
                         return result
                     finally:
                         pieces_left.give(turn)
@@ -3567,8 +3569,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 back = code
                             else:
                                 results[index], where[index] = result, there
-                                reserve = ((hold or there) and not known and code
-                                           and ran_to_end(code) and not killed and bool(tests))
+                                reserve = ((hold or there) and code and ran_to_end(code)
+                                           and not killed and bool(set(tests) - set(known)))
                         finally:
                             pieces_left.done(index, back, turn, there, reserve)
                         if there and not back and flaky is not None:
@@ -3676,9 +3678,14 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     cancel.set()
                     raise
                 if early is None and pieces_left.early in pieces_left.waiting:
-                    # No turn came free for its repeat: due now, below, as any other red piece's.
+                    # No turn came free for its repeat: due now, on none, while pieces wait on it,
+                    # else in its order among the red ones, below.
                     pieces_left.waiting.remove(pieces_left.early)
-                    pieces_left.early = None
+                    if pieces_left.waiting:
+                        early = pool.submit(repeat, f"{pieces_left.early + 1}/{count}",
+                                            results[pieces_left.early][3], True)
+                    else:
+                        pieces_left.early = None
 
             home = _home_tests()
             count += joining if home else 0
@@ -3766,9 +3773,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         break
                     retried.add(index)
                     shard, result = f"{index + 1}/{count}", None
-                    if pieces_left.early is None:
-                        pieces_left.early = index
-                    elif early and index == pieces_left.early:
+                    if early and index == pieces_left.early:
                         result, early = early.result(), None
                     while True:
                         results[index] = result or attempt(shard, named[index][1])
@@ -3779,8 +3784,6 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         wait_busy()
                     if code and ran_to_end(code) and not killed and set(tests) - set(known):
                         settled = True
-                        if index == pieces_left.early and not known:
-                            settle(shard, tests)
                 if hold is not None or not (
                         set(again) - set(named) or pieces_left.waiting) or over():
                     break
