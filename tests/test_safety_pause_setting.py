@@ -35,13 +35,13 @@ class SafetyPauseSetting(unittest.TestCase):
         self.assertEqual((self.typed, self.taken.called, row["word"]), ([], False, "needs you"))
 
     def test_switched_on_it_goes_on_and_the_notice_goes_until_it_is_off_again(self):
-        for sent, typed in ("accepted", []), ("unsent", ["/goal resume"]):
+        for sent in "accepted", "unsent":
             self.taken.return_value = sent
             self.refused()
             self.look()
             self.assertIsNone(self.look(60, on=True))
             self.look(watch.STALL_WAIT, on=True)
-            self.assertEqual((self.taken.called, self.typed), (True, typed))
+            self.assertEqual((self.taken.called, self.typed), (True, []))
             self.assertIn("for an hour", self.look(watch.GIVE_UP, on=True)["text"])
             watch.save_state(self.state)
             self.assertIn("safety check", self.look(60)["text"])

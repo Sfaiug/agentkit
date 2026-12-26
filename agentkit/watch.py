@@ -8383,17 +8383,24 @@ def safety_refusal(plugin, name, queues=False):
     return (main, at) if at else None
 
 
+def refused_goes_on(plugin, name, cfg=None):
+    """Whether that seat's last turn is one its provider's safety check refused and ak is to go on
+    with: not with the switch off, nor where its owner closed the seat or stopped its goal."""
+    with suppress(OSError, config.Error):       # unread, or the switch mistyped: off
+        return bool(config.continue_safety_pause(config.load() if cfg is None else cfg)
+                    and not seat_closed_by_owner(name) and safety_refusal(plugin, name)
+                    and not plugin.goal_stopped(config.session_record(name) or {}))
+    return False
+
+
 def refused_too(plugin, name, line, cfg):
     """`line` as that seat is handed it: asking for its last turn too (`REFUSED_TOO`) where its
     provider's safety check refused that one and it is to go on.  Nothing else does once the line's
-    own turn has ended: its record ends on the refusal no more.  Not where its owner stopped its
-    goal, nor on a line that itself starts the seat again: a command or a relaunch's own."""
-    with suppress(OSError, config.Error):       # unread, or the switch mistyped: off
-        if (line not in (keystroke(plugin.name, line), marked_line(name), safety_line(name))
-                and config.continue_safety_pause(config.load() if cfg is None else cfg)
-                and safety_refusal(plugin, name)
-                and not plugin.goal_stopped(config.session_record(name) or {})):
-            return line + REFUSED_TOO
+    own turn has ended: its record ends on the refusal no more.  Not on a line that itself starts
+    the seat again: a command or a relaunch's own."""
+    if (line not in (keystroke(plugin.name, line), marked_line(name), safety_line(name))
+            and refused_goes_on(plugin, name, cfg)):
+        return line + REFUSED_TOO
     return line
 
 
@@ -8445,8 +8452,9 @@ def safety_held(cfg, session, harness, state, dry_run, log):
 
 def safety_continued(cfg, session, harness, dry_run, log):
     """Whether that seat, stopped by its provider's safety check, goes on through its own server
-    (`Harness.continue_main`), so nothing is typed into it; None where no check stopped it or it
-    is to stay so.  The owner, 21 Dec 2026: "I want an automatic system inside of AK, which always
+    (`Harness.continue_main`), so nothing is typed into it: what that server did not take is
+    tried there again.  False where its launch takes only keys, None where no check stopped it or
+    it is to stay so.  The owner, 21 Dec 2026: "I want an automatic system inside of AK, which always
     when when this happens, the sessions get continued"; and of how long: "every hour or so just
     send again".  A question the seat asked them never stopped that turn, so it holds back no try.
 
@@ -8490,7 +8498,7 @@ def safety_continued(cfg, session, harness, dry_run, log):
                                     and refusal(held) == found,
                                     deadline=time.monotonic() + SENT_WAIT)
         if sent == "unsent":
-            return False
+            return True
         seat_write(held, safety_pause={"since": since, "tried": now})
     log(f"{held}: a safety check stopped it; continued it through its own server"
         + (", which did not confirm it" if sent == "uncertain" else ""))
@@ -8846,7 +8854,11 @@ def health(cfg, state, dry_run, log, names=None):
                 if dry_run:
                     note = f" once the {provider} window has passed" if quota else ""
                     log(f"would resume {name}, stalled on {mark}, with {keys!r}{note}")
-                elif type_into(session, keys, log, asked=continued is False):
+                # asked again as it goes in: its owner may have stopped it since, or been asked
+                elif type_into(session, keys, log, lambda held: continued is False and not (
+                        refused_goes_on(orch.harness_plugin(harness), held)
+                        and keys in (keystroke(harness, tail), safety_line(held))),
+                        asked=continued is False):
                     entry["nudged_at"] = time.time()
                     if after_reset:
                         entry.update(since=now, reset_nudged_at=ends)
