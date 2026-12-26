@@ -9,6 +9,7 @@ seats back through the same log; a log that cannot take a line leaves it for the
 and the boot resume goes on.
 """
 
+import os
 import re
 import sys
 import time
@@ -38,10 +39,18 @@ def seats(home):
     return home.path / ".agentkit" / "state" / "session-acme.json"
 
 
-@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+def require(case, ok, reason):
+    """Under AGENTKIT_ACCEPTANCE_REQUIRED=1, a missing prerequisite fails rather than skipping."""
+    if not ok:
+        if os.environ.get("AGENTKIT_ACCEPTANCE_REQUIRED") == "1":
+            case.fail(f"{reason} under AGENTKIT_ACCEPTANCE_REQUIRED=1")
+        case.skipTest(reason)
+
+
 class TidyingIsLogged(unittest.TestCase):
-    @unittest.skipUnless(boxable(), "no bwrap able to box a tick here")
     def test_a_seat_forgotten_by_a_tick_is_logged_and_the_open_menu_stays(self):
+        require(self, REAL_TMUX, "no tmux installed")
+        require(self, boxable(), "no bwrap able to box a tick here")
         with Home() as home:
             akconfig.write(home, ["opus"])
             home.write(".agentkit/state/gc.json", {"started_at": time.time()})
@@ -61,8 +70,9 @@ class TidyingIsLogged(unittest.TestCase):
             menu.keys("Escape")
             self.assertEqual(menu.exit_code(), 0)
 
-    @unittest.skipUnless(BOOT, "no kernel boot id")
     def test_a_line_the_log_cannot_take_is_the_owners_and_boot_resume_goes_on(self):
+        require(self, REAL_TMUX, "no tmux installed")
+        require(self, BOOT, "no kernel boot id")
         with Home() as home:
             akconfig.write(home, ["opus"])
             made = int(time.time()) - 600
