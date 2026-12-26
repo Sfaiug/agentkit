@@ -3749,6 +3749,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             if hold is not None:
                 hold.alone()
             chunks, red, flakes, alones = [], [], [], {}
+            repeated = {}    # by index, the last red of a piece that already went whole again
+
+            def sure():    # a piece's own red is confirmed: the check cannot pass any more
+                return any(set(tests) - set(known) for tests in (confirmed or {}).values())
 
             def goes(index):
                 """Piece `index`'s goes after its first, as `go_again` runs them: it yields what
@@ -3809,7 +3813,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             if flaky is not None:
                                 flaky.extend(test for test in ran_alone if test not in flaky)
                             passed = ran_alone
-                        only, left = None, left - 1
+                        # one it did not run alone may fail there too: no go after the next
+                        only, left = None, left - 1 if set(only) <= set(ran) else 0
                     elif killed:
                         if not tests:
                             break   # it names no test it had not ended
@@ -3817,7 +3822,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     elif not code:
                         break
                     elif failed is None or (passed and left and tests and ran_to_end(code)
-                                            and not any((confirmed or {}).values())):
+                                            and not sure()):
+                        if passed:
+                            repeated[index] = code, piece, killed, tests, ran
                         piece.seek(0)
                         failed = piece.read()
                         # Only a piece whose runner ended it (`ran_to_end`) may narrow to its
@@ -3888,6 +3895,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     answer(index)
                 while going or running:
                     side_by_side()
+                    if sure():    # maybe only now, by a sibling's tests: these reds stand
+                        for index in repeated.keys() & going.keys():
+                            answer(index, repeated[index])
                     if not going:
                         break
                     if hold is None and not over():
