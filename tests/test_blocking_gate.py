@@ -212,10 +212,10 @@ out = pathlib.Path(sys.argv[6])
     def test_a_line_the_fix_broke_blocks_outside_the_fix_delta(self):
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
         # the fix mends the mode and clobbers lines 2 (the change's) and 3 (never touched) below:
-        # both proofs pass on the commit round one judged, and fail now
+        # both proofs pass on the commit round one judged and fail now, the first failing on base too
         self.write('mode = "fixed"\nflag = "branch"\nextra = 1\nflag = None\ndel extra\n', "Fix the mode")
         self.assertEqual(self.review(finding("api.py:2", "the fix makes flag None",
-                                             probe("isinstance(api.flag, str)")),
+                                             probe('api.flag == "branch"')),
                                      finding("api.py:3", "the fix deletes extra",
                                              probe('getattr(api, "extra", None) == 1'))), "FAIL")
         self.assertEqual(self.records("finding"), [("api.py", 2, ""), ("api.py", 3, "")])
