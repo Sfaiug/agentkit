@@ -60,7 +60,7 @@ class MeterRefreshDuringClick(unittest.TestCase):
         self.draw(ACME, DEMO)
         self.assertIsNone(terminal.pointer_spot(self.spots).what)
 
-    def test_a_click_read_while_a_digit_waits_follows_the_login_after_the_seat_closes(self):
+    def test_a_click_that_ends_a_digit_s_wait_opens_no_meter_once_the_seat_closes(self):
         seats = [{"name": f"fix-api-{i}"} for i in range(1, 11)]
         live = Mock()
         live.heard.return_value = []
@@ -87,13 +87,13 @@ class MeterRefreshDuringClick(unittest.TestCase):
                             moving=lambda *a, **k: self.read()), \
                 patch.multiple(terminal, Keyboard=Mock, sense=lambda: None, follow=lambda **k: False), \
                 patch.object(menu.orch, "job_notices", return_value=[]):
-            for after, expected in [([ACME, DEMO], []), ([ACME, DEMO, EXAMPLE], [EXAMPLE])]:
+            for after in [ACME, DEMO], [ACME, DEMO, EXAMPLE]:
                 with self.subTest(after=after):
                     opened = []
                     live.cfg = {"rows": [ACME, EXAMPLE, DEMO]}
                     os.write(self.write, b"1" + PRESS + RELEASE + test_menu_keys.ESC)
                     self.assertEqual(menu.loop(live.cfg, dry_run=True), 0)
-                    self.assertEqual(opened, expected)
+                    self.assertEqual((live.cfg["rows"], opened), (after, []))
 
     def test_the_provider_matters_even_with_the_same_login_and_label(self):
         self.assertIsNone(self.read(PRESS))
