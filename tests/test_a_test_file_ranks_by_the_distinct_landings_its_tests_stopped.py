@@ -66,14 +66,14 @@ class TestFileDistinctLandingRanking(Sandbox):
                       ["t/f.py::test_b"], ["t/f.py::test_b"],
                       ["t/g.py::test_c"], ["t/g.py::test_c"], ["t/g.py::test_c"]):
             self._record("acme", tests)
-        self.assertEqual(self._handed("acme", {"t/f.py": 10.0, "t/g.py": 10.0}), ["t/f.py"])
+        self.assertEqual(self._handed("acme", {"t/f.py": 10.0, "t/g.py": 10.0}), ["t/f.py", "t/g.py"])
 
         # Two tests of t/h.py failed together in the same two runs: 2 < 3 for t/k.py.
         for tests in (["t/h.py::test_d", "t/h.py::test_e"],
                       ["t/h.py::test_d", "t/h.py::test_e"],
                       ["t/k.py::test_f"], ["t/k.py::test_f"], ["t/k.py::test_f"]):
             self._record("beta", tests)
-        self.assertEqual(self._handed("beta", {"t/h.py": 10.0, "t/k.py": 10.0}), ["t/k.py"])
+        self.assertEqual(self._handed("beta", {"t/h.py": 10.0, "t/k.py": 10.0}), ["t/k.py", "t/h.py"])
 
     def test_partial_overlap_and_whole_file_failures_union_distinct_runs(self):
         # t/f.py: test_a in {r1, r2}, test_b in {r2, r3}, whole file in {r1, r4} -> 4 distinct runs.
@@ -83,11 +83,11 @@ class TestFileDistinctLandingRanking(Sandbox):
         r4 = self._record("overlap", ["t/f.py"])
         for _ in range(3):
             self._record("overlap", ["t/g.py::test_c"])
-        reds, _, _ = history.round_audit("overlap", NOW - round_tests.WINDOW)
+        reds, _ = history.round_audit("overlap", NOW - round_tests.WINDOW)
         self.assertEqual(reds["t/f.py::test_a"], {r1, r2})
         self.assertEqual(reds["t/f.py::test_b"], {r2, r3})
         self.assertEqual(reds["t/f.py"], {r1, r4})
-        self.assertEqual(self._handed("overlap", {"t/f.py": 10.0, "t/g.py": 10.0}), ["t/f.py"])
+        self.assertEqual(self._handed("overlap", {"t/f.py": 10.0, "t/g.py": 10.0}), ["t/f.py", "t/g.py"])
 
     def test_window_flaky_and_non_landing_rows_are_excluded(self):
         # Old rows before WINDOW, flaky rows, and non-landing rows must not add to t/f.py's count.
@@ -103,10 +103,10 @@ class TestFileDistinctLandingRanking(Sandbox):
         self._record("filt", ["t/f.py::test_b"], run_id=shared, at=edge)
         for _ in range(2):
             self._record("filt", ["t/g.py::test_c"])
-        reds, _, _ = history.round_audit("filt", edge)
+        reds, _ = history.round_audit("filt", edge)
         self.assertNotIn("t/f.py::test_a", reds)
         self.assertEqual(reds["t/f.py::test_b"], {shared})
-        self.assertEqual(self._handed("filt", {"t/f.py": 10.0, "t/g.py": 10.0}), ["t/g.py"])
+        self.assertEqual(self._handed("filt", {"t/f.py": 10.0, "t/g.py": 10.0}), ["t/g.py", "t/f.py"])
 
     def test_timed_subtest_counts_for_itself_and_unmatched_spellings_stay_uncounted(self):
         # t/f.py::test_a is timed by its own name, so its 3 stops count for t/f.py::test_a alone,
@@ -116,12 +116,8 @@ class TestFileDistinctLandingRanking(Sandbox):
         self._record("own", ["t/f.py::test_b"])
         for _ in range(2):
             self._record("own", ["t/g.py::test_c"])
-        # Budget is max(times) = 10.0: t/f.py::test_a (3 stops, 1s) fits, leaving 9s; t/g.py
-        # (2 stops, 8s) outranks t/f.py (1 stop, 8s) and takes the remaining room.
-        self.assertEqual(
-            self._handed("own", {"t/f.py::test_a": 1.0, "t/f.py": 8.0, "t/g.py": 8.0,
-                                 "t/pad.py": 10.0}),
-            ["t/f.py::test_a", "t/g.py"])
+        times = {"t/f.py::test_a": 1, "t/f.py": 150, "t/g.py": 150}
+        self.assertEqual(self._handed("own", times), ["t/f.py::test_a", "t/g.py"])
 
         # Unmatched spellings (# blocks, ./ prefix mismatch) do not count toward the file.
         for _ in range(3):

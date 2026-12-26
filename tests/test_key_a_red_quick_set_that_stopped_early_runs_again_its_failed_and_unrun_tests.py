@@ -5,8 +5,8 @@ of them as failed (`AK_FAILED`), and exits non-zero before running the rest, as 
 at its first failure does, its re-run is handed the failed test and those it never reached.
 
 Black-box, on the fixtures of tests/test_key_every_change_lands_through_the_whole_suite.py: in a
-project whose time record times `t/a.sh`, `t/b.sh` and `t/c.sh` at 1 s and `t/slow.sh` at 5 s, a
-landing on record red on the first three, a change of prose alone is reviewed PASS on an idle host
+project whose time record times `t/a.sh`, `t/b.sh` and `t/c.sh` at 1 s, a landing on record
+red on all three, a change of prose alone is reviewed PASS on an idle host
 (AK_HOST_READINGS); its runner logs the tests each go is handed, names `t/a.sh` and `t/b.sh` as
 run and `t/b.sh` as failed on its first chosen go, exiting 1 before `t/c.sh`, passes its second,
 and the change merges.
@@ -38,8 +38,7 @@ class ARedQuickSetThatStoppedEarlyRunsAgainItsFailedAndUnrunTests(unittest.TestC
     def test_a_red_chosen_go_that_stopped_early_hands_on_its_failed_and_unrun_tests(self):
         line = self.line(A, **{"suite.sh": STOPS, **dict.fromkeys(TESTS, "true\n")})
         line.home.env["AK_HOST_READINGS"] = json.dumps(every.BUSY)
-        line.home.write(".agentkit/state/test-times-0123456789ab.json",
-                        {**dict.fromkeys(TESTS, 1), "t/slow.sh": 5})
+        line.home.write(".agentkit/state/test-times-0123456789ab.json", dict.fromkeys(TESTS, 1))
         with contextlib.closing(sqlite3.connect(line.home.path / ".agentkit/history.db")) as db, db:
             db.executemany("INSERT INTO test_reds (run_id, kind, tree, test, flaky, at) "
                            "VALUES ('fix-0', 'landing', 'tree', ?, 0, ?)",

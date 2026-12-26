@@ -3,7 +3,7 @@ times it by: its own, else its file, for a runner that reports a file's seconds 
 name the test that failed (`./tests/often.sh::stays_v1`).  A name runs once, at its time, placed by
 the most runs one red of it stopped, and its failing exit fails the round.  A file holding a test
 the target is red on now is left out.  A file and a test of it the record times both are judged
-apart: a file too long for the piece leaves its test running by its own name, and a test taken by
+apart: a file too long for the budget leaves its test running by its own name, and a test taken by
 its own name is not handed beside its file.
 
 Live since 17 Nov 2026 the choice asked the record of the red's whole name: on one project whose
@@ -12,7 +12,7 @@ runner times files, 305 tests were red at a landing in 14 days and no round ran 
 Black-box, as tests/test_key_a_round_runs_the_tests_that_fail_most_at_landing.py and on its
 fixtures: the program `AK_BIN` names runs three tasks in turn.  The first leaves ak's history and
 its landing line's record; before the second the test writes the time record of files alone, the
-rows of earlier landings red on tests of them, one that ran the suite in two pieces among them,
+rows of earlier landings red on tests of them,
 and the line's record of its target red on a test of held.sh now, its repair failed a moment ago.
 The second's change breaks often.sh.  Before the third, the target's `tests:` line is cut in
 pieces and the record times often.sh and quick.sh both whole and by a test of each.
@@ -53,13 +53,10 @@ WORK = [
      "hand_in": [["done"]]},
 ]
 CUT = ': "$AK_SHARD"; python3 suite.py'
-# Files alone, 62 s in all.  often.sh spent twice would leave other.sh no room, and placed by its
-# fewest runs it would follow other.sh; held.sh, first by its runs, holds the test the target is
-# red on now.
-TIMES = {"./tests/often.sh": 30, "./tests/quick.sh": 1, "./tests/other.sh": 30,
-         "./tests/held.sh": 1, "./tests/slow.sh": 70}
-# In a piece of 45 s: often.sh whole is too long for it, quick.sh whole fits.
-BOTH = {"./tests/held.sh": 1, "./tests/often.sh::stays_v1": 1, "./tests/often.sh": 60,
+# Counting often.sh twice would leave other.sh no room.
+TIMES = {"./tests/often.sh": 140, "./tests/quick.sh": 1, "./tests/other.sh": 140,
+         "./tests/held.sh": 1}
+BOTH = {"./tests/held.sh": 1, "./tests/often.sh::stays_v1": 1, "./tests/often.sh": 301,
         "./tests/quick.sh::passes": 1, "./tests/quick.sh": 2}
 RUNS = ("fix-a", "fix-b", "fix-c", "fix-d", "fix-e", "fix-f")
 # test: the runs whose landing it was red in
@@ -108,8 +105,7 @@ class ThreeRuns(unittest.TestCase):
 
     @classmethod
     def landed_before(cls):
-        """The record of files alone, the rows earlier runs' landings left, one that ran the suite
-        in two pieces of 45 s among them, and the line's record of the target red on
+        """The record of files alone, the rows earlier runs' landings left, and the target red on
         held.sh::fails now, its repair failed a moment ago."""
         cls.home.write(".agentkit/state/test-times-0123456789ab.json", TIMES)
         with sqlite3.connect(cls.home.path / ".agentkit/history.db") as connection:
@@ -121,10 +117,6 @@ class ThreeRuns(unittest.TestCase):
                 "INSERT INTO test_reds (run_id, round, kind, tree, test, flaky, at) "
                 "VALUES (?, NULL, 'landing', 'tree', ?, 0, ?)",
                 [(run, test, NOW - DAY) for test, landed in REDS.items() for run in landed])
-            connection.executemany(
-                "INSERT INTO checks (run_id, kind, command, started_at, finished_at, rerun, "
-                "exit) VALUES ('fix-a', 'landing', ?, ?, ?, 0, 0)",
-                [(f"AK_SHARD={share}/2 {CUT}", NOW - DAY, NOW - DAY + 45) for share in (1, 2)])
         tip = cls.rig.head()
         cls.home.write(".agentkit/runs/repair/run.json", {
             "run_id": "repair", "state": "fail", "repair_tip": tip, "finished_at": time.time()})

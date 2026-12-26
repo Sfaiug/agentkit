@@ -8,11 +8,9 @@ spells it -- or by its new path as git names it for a renamed file whose old pat
 names as git does; a test file the change adds has no time yet: the task's own check names it,
 and landing runs it. Failures count for the name the record times, else its file's for a
 runner that times a file and names the test that failed (`tests/a.py::test_b`). The highest
-scores go first, quickest then by name on ties, as many as fit in one piece of the suite, at
-most LONGEST: the median piece of the latest landing check that ran it whole, or its slowest
-entry's time for a suite that runs uncut or no landing ran whole in pieces yet.  A test taken by
-its own name whose file is taken too is not handed, as the file runs it; its time goes to no
-other.
+scores go first, quickest then by name on ties, as many as fit in LONGEST recorded seconds.
+A test taken by its own name whose file is taken too is not handed, as the file runs it; its
+time goes to no other.
 Left out are one the record times by neither name, one whose file is gone, and one the
 target is red on now by its landing line's record (`land.red_tests`), a file by a test of it,
 which no round can fix, an edited one too (a renamed one by its old name): the change's own edits
@@ -228,11 +226,11 @@ def _path_matches(times, edited_paths, excluded):
     return picked
 
 
-def _publish(context, decided_at, repository_id, line, budget, proposals, path_matches=(), pattern_matches=()):
+def _publish(context, decided_at, repository_id, line, proposals, path_matches=(), pattern_matches=()):
     """Keep the first proposal unless a retry adds repair alerts missing from its receipt."""
     round_dir, run_id, rnd, pending_rnd, head_sha = context
-    at, budget_seconds = _finite(decided_at), _finite(budget, non_negative=True)
-    if (at is None or budget_seconds is None
+    at = _finite(decided_at)
+    if (at is None
             or not isinstance(head_sha, str) or not _HEX_SHA.fullmatch(head_sha)
             or not isinstance(run_id, str) or not run_id
             or type(rnd) is not int or rnd < 1
@@ -258,7 +256,7 @@ def _publish(context, decided_at, repository_id, line, budget, proposals, path_m
             "run_id": run_id, "round": rnd, "head_sha": head_sha, "decided_at": at,
             "repository_id": repository_id if isinstance(repository_id, str) and repository_id else None,
             "command_fingerprint": hashlib.sha256(line.encode()).hexdigest(),
-            "budget_seconds": budget_seconds, "tests": items,
+            "budget_seconds": LONGEST, "tests": items,
         }
         if path_matches:
             payload["path_matches"] = list(path_matches)
@@ -362,8 +360,8 @@ def chosen(lp, *, share=None):
     # History knows a project by the name its writer records, none for a folder with no UTF-8
     # spelling: such a one reads no history, never the rows of another recorded without a name.
     repo, since = history._repo_name(lp.state["repo"]), decided_at - WINDOW
-    reds, piece, past = (history.round_audit(repo, since, lp.state.get("run_id"))
-                         if repo is not None else ({}, None, []))
+    reds, past = (history.round_audit(repo, since, lp.state.get("run_id"))
+                  if repo is not None else ({}, []))
     # A run in the repository itself may aim at a branch origin has none of, which the line holds
     # red on nothing: it holds a target red only by a tree origin has.  `show-ref --verify` reads
     # that exact ref, never a tag however named; a git that stopped raises all the same.
@@ -396,26 +394,20 @@ def chosen(lp, *, share=None):
     edited_in_place = {file for file in timed - held if os.path.normpath(file) in same}
     renamed_tests = {new for new, old in renamed.items() if old in timed}
     edited_renamed = {new for new in renamed_tests if renamed[new] not in held}
-    # One piece of the suite: a suite cut finer runs fewer.  One the
-    # target runs uncut, whatever it ran as before, or no landing ran whole in pieces yet, its
-    # slowest entry's time: the finest piece it could be cut into, so the top score fits if any may.
-    # Decimal keeps decimal-second times (e.g. 10.1 + 30.2 in 40.3) from dropping an exact fit.
-    sharded = gate.names_shard(line)
-    budget = (sum((Decimal(str(s)) for s in times.values() if math.isfinite(s)), Decimal(0)) / share
-              if share else Decimal(str(min(LONGEST, piece if piece is not None and sharded
-                                            else max(times.values())))))
-    spent = Decimal(0)
     if share:
+        remaining = sum((Decimal(str(s)) for s in times.values() if math.isfinite(s)),
+                        Decimal(0)) / share
         tests = []
         # Behind merges, edited tests share the eighth budget so edits across merges never grow
         # the first step toward the whole suite.
         for name in sorted(edited_in_place | edited_renamed, key=lambda n: (
                 _file_cost(times, renamed[n] if n in edited_renamed else n), n)):
             cost = _file_cost(times, renamed[name] if name in edited_renamed else name)
-            if spent + cost <= budget:
+            if cost <= remaining:
                 tests.append(name)
-                spent += cost
+                remaining -= cost
     else:
+        remaining = Decimal(LONGEST)
         tests = sorted(edited_in_place | edited_renamed)
     proposals = [(name, "edited", None if name in edited_renamed else times.get(name))
                  for name in tests]
@@ -423,27 +415,28 @@ def chosen(lp, *, share=None):
     files = alike_tests.changed_files(lp.wt, lp.base_sha)
     likeness = alike_tests.scores(lp.wt, lp.base_sha, times, files, renamed_tests)
     taken = {}
-    for name in _ranked(times, likeness, files, reds, past):
-        file = name.partition("::")[0]
-        cost = Decimal(str(times[name]))
-        # A compatibility symlink can leave a renamed file's old path on disk.
-        if (spent + cost <= budget and name not in held and renamed.get(file) not in held
-                and file not in tests and file not in moved
-                and os.path.isfile(os.path.join(lp.wt, file))):
-            taken[name] = cost
-            spent += cost
+    # Keep exact fits and even the smallest fractional second spent before a long test.
+    with localcontext(prec=650):
+        for name in _ranked(times, likeness, files, reds, past):
+            file = name.partition("::")[0]
+            cost = Decimal(str(times[name]))
+            # A compatibility symlink can leave a renamed file's old path on disk.
+            if (cost <= remaining and name not in held and renamed.get(file) not in held
+                    and file not in tests and file not in moved
+                    and os.path.isfile(os.path.join(lp.wt, file))):
+                taken[name] = times[name]
+                remaining -= cost
     ranked = [name for name in taken if not ("::" in name and name.partition("::")[0] in taken)]
     tests += ranked
-    proposals += [(name, "ranked", times[name]) for name in ranked]
+    proposals += [(name, "ranked", taken[name]) for name in ranked]
     extra = []
-    if sharded and lp.state.get("waiting_on") and len(times) <= verification_patterns.MAX_TESTS:
+    if (lp.state.get("waiting_on") and gate.names_shard(line)
+            and len(times) <= verification_patterns.MAX_TESTS):
         try:
             root = Path(lp.wt).resolve(strict=True)
             covered_paths = {os.path.relpath((root / name).resolve(strict=True), root)
                              for name in _files(taken)}
-            # Keep even the smallest float price when subtracting from the largest (1e-324 to 1e308).
             with localcontext(prec=650):
-                remaining = budget - sum(taken.values())
                 extra = _repair_alerts(lp, line, decided_at, times, held | covered_paths, remaining)
         except (gitcall.Stopped, record.StopRequested):
             raise
@@ -471,5 +464,5 @@ def chosen(lp, *, share=None):
             raise
         except Exception:
             patterns = ()
-        _publish(context, decided_at, repository_id, line, budget, proposals, matches, patterns)
+        _publish(context, decided_at, repository_id, line, proposals, matches, patterns)
     return (line, tests) if tests else None

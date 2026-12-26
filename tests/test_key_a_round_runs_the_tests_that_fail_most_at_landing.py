@@ -1,9 +1,7 @@
 """During review a round runs, beside the tests its change edits, the project's tests
-that landing checks of the last 14 days were red on, flakes aside: those that stopped the most runs
-first, as many as the time record's times fit in one piece of the suite, at the median its pieces
-took, or the whole record for a suite the target runs uncut, whatever it ran as before.  They are
-handed in the same run, named as
-the record spells them, and its failing exit fails the round.  Left out are a test red only
+that landing checks of the last 14 days were red on, flakes aside, as many as fit in five
+recorded minutes. They are handed in the same run, named as the record spells them, and its
+failing exit fails the round.  Left out are a test red only
 before then, one the record times not, one whose file is gone and one the target is red on now by
 its landing line's record; one the target was red on and repaired runs, as that one does once the
 target has moved past its red.  A part the record times and its file no longer holds is handed, as
@@ -58,7 +56,7 @@ WORK = [
 CUT = ': "$AK_SHARD"; python3 suite.py'
 TIMES = {"./tests/often.sh": 30, "./tests/sometimes.sh": 30, "./tests/held.sh": 1,
          "./tests/repaired.sh": 1, "./tests/flaky.sh": 1, "./tests/old.sh": 1, "./tests/gone.sh": 1,
-         "./tests/parts.sh::removed": 1, "./tests/slow.sh": 70}
+         "./tests/parts.sh::removed": 1}
 EVERY = ("fix-a", "fix-b", "fix-c", "fix-d", "fix-e")
 # test: (the runs whose landing it was red in, days back, flaky)
 REDS = {"./tests/held.sh": (EVERY[:4], 1, 0),
@@ -181,11 +179,12 @@ class ThreeRuns(unittest.TestCase):
         self.assertEqual([summary["verdict"] for summary in state["round_summaries"]],
                          ["FAIL", "PASS"])
 
-    def test_of_more_than_fit_one_piece_the_most_often_red_run(self):
-        # held.sh too, the target moved past its red; landing then runs the suite's pieces
+    def test_the_round_runs_more_than_fits_in_one_piece(self):
+        # held.sh too, the target moved past its red.
         (got,) = handed(self.notes["three"])
-        self.assertEqual((set(got), got.count("./tests/parts.sh::removed")), (
-            {"./tests/parts.sh::removed", "./tests/held.sh", "./tests/often.sh", "./tests/repaired.sh"}, 1))
+        want = {"./tests/parts.sh::removed", "./tests/held.sh", "./tests/often.sh",
+                "./tests/sometimes.sh", "./tests/repaired.sh"}
+        self.assertEqual((set(got), got.count("./tests/parts.sh::removed")), (want, 1))
 
     def test_a_part_its_file_no_longer_holds_is_no_flake_and_keeps_its_time(self):
         for name in ("two", "three"):

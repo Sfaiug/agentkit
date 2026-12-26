@@ -4,7 +4,7 @@ Tests tied on how many landings they stopped are ordered quickest first by recor
 name, so a slow test whose name sorts earlier does not crowd out a quick one on a tight allowance.
 
 Black-box, on the fixtures of tests/test_key_every_change_lands_through_the_whole_suite.py: in a
-project whose `tests:` line names no `AK_SHARD`, with two timed tests `t/a.sh` (30 s) and `t/b.sh`
+project whose `tests:` line names no `AK_SHARD`, with two timed tests `t/a.sh` (300 s) and `t/b.sh`
 (2 s) each red on one landing, a change of prose alone is reviewed PASS on an idle host
 (AK_HOST_READINGS) and merges, its runner logging the tests each go of it is handed.
 """
@@ -22,7 +22,7 @@ import test_key_every_change_lands_through_the_whole_suite as every
 RULES = every.RULES.replace(every.SUITE, "sh suite.sh")
 # each go handed tests names them on one line, in the order handed
 HANDED = every.NAMED.replace('echo "alone $*"', 'echo alone $(cat "$AK_ONLY")')
-TIMES = {"t/a.sh": 30, "t/b.sh": 2}
+TIMES = {"t/a.sh": 300, "t/b.sh": 2}
 
 
 class AQuickSetTakesTheQuickestOfEquallyRedTestsFirst(unittest.TestCase):

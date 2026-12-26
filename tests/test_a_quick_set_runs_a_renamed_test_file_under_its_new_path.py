@@ -47,7 +47,7 @@ def _chosen(wt, base, record, red=(), reds=None):
                          state={"repo": "/acme", "worktree": str(wt), "target_sha": base})
     with (patch.object(gitcall, "declared_suite", return_value=LINE),
           patch.object(suite_times, "snapshot", return_value=("acme", json.dumps(record))),
-          patch.object(history, "round_audit", return_value=(reds or {}, None, [])),
+          patch.object(history, "round_audit", return_value=(reds or {}, [])),
           patch.object(deliver, "turn_path", return_value=wt / "turn"),
           patch.object(land, "red_tests", return_value=list(red))):
         return round_tests.chosen(lp)
