@@ -23,7 +23,7 @@ class Health(seats.SeatErrorRecord):
         self.switch, self.meanwhile = config.HOME / config.CONFIG_NAME, bool
         self.switch.write_text("continue_safety_pause = true\n")
 
-    def continue_main(self, name, expected, line, message_id, allow, deadline=None):
+    def continue_main(self, name, expected, line, message_id, allow, deadline=None, **_kw):
         self.tries.append((name, line))     # asked at all, whatever `allow` then says
         self.meanwhile()
         return self.answer if allow() else "unsent"
@@ -75,7 +75,7 @@ class Health(seats.SeatErrorRecord):
             for status, at, tries in (("active", refused, 0), ("paused", refused, 0),
                                       ("blocked", refused + 30, 0),     # by its model, in that turn
                                       ("blocked", refused, 1), ("blocked", refused, 0)):
-                client.call.return_value = {"goal": {"status": status, "updatedAt": at, "objective": "Fix it"}}
+                client.call.return_value = {"goal": {"status": status, "updatedAt": at}}
                 self.assertEqual(self.look(1), tries, (status, at))
         self.assertEqual((self.look(watch.GIVE_UP), self.typed), (0, []))   # its server cannot say
 

@@ -8504,18 +8504,15 @@ def safety_continued(cfg, session, harness, dry_run, log):
             if now < due:
                 return True
             since = pause["since"]
-    # A goal its owner paused stays so, and the line goes in beside it.  They paused it before the
-    # refused turn: a pause is a message in the conversation, so a later one ends the refusal.
-    paused = (plugin.goal(config.session_record(name) or {}) or "").startswith("paused:")
-    go_on = plugin.queue_result if paused else plugin.continue_main
     if dry_run:
         log(f"would continue {name} through its own server: a safety check stopped it")
         return True
     with notify.session_lock(name) as held, look.aside():
-        sent = go_on(held, found[0], safety_line(held), str(uuid.uuid4()),
-                     # the switch and seat as they stand now: this pass read them earlier
-                     lambda: config.continue_safety_pause(config.load()) and refusal(held) == found,
-                     deadline=time.monotonic() + SENT_WAIT)
+        sent = plugin.continue_main(held, found[0], safety_line(held), str(uuid.uuid4()),
+                                    # the switch and seat as they stand now: this pass read them earlier
+                                    lambda: config.continue_safety_pause(config.load())
+                                    and refusal(held) == found,
+                                    deadline=time.monotonic() + SENT_WAIT, refused=True)
         if sent == "unsent":
             return True
         seat_write(held, safety_pause={"since": since, "tried": now})

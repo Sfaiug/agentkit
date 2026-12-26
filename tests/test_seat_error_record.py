@@ -136,6 +136,8 @@ def failed(harness, kind, status, text):
     if harness == "claude":
         return [prompt("Fix the API."), api_error(kind, status, text), *BOOKKEEPING]
     return [started("turn-1"), item("user", "Fix the API."),
+            codex_event("item_completed", item={"type": "UserMessage", "id": "item-1", "content": [
+                {"type": "text", "text": "Fix the API."}]}),
             completed("turn-1", error={"message": text, "codex_error_info": kind})]
 
 

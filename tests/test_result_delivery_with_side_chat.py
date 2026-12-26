@@ -9,7 +9,7 @@ from unittest.mock import patch
 from fixtures.sandbox import REPO
 from fixtures.seats import SEAT, Seats
 from test_codex_main_result import MainResult, frame, unframe
-from test_seat_error_record import failed, item, started
+from test_seat_error_record import codex_event, failed, item, started
 from agentkit import config, handback, job as jobs, looker, notify, orch, record, watch
 from agentkit.harness import codex
 
@@ -56,7 +56,7 @@ class SideChat(MainResult):
         if method == "thread/turns/list":
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
-            return {"goal": None if self.goal is None else {"status": self.goal, "objective": "Fix the API"}}
+            return {"goal": None if self.goal is None else {"status": self.goal}}
         if method == "thread/queue/add":
             self.queued.append(params["threadId"])
             self.turns.append({"id": str(len(self.turns)), "startedAt": 10000, "items": [{
@@ -234,7 +234,7 @@ class SideChat(MainResult):
         day.mkdir(parents=True, exist_ok=True)
         path = (self.path if thread == "main" else
                 day / f"rollout-2026-12-17T17-1{len(edit)}-00-{thread}{edit}.jsonl")
-        header = json.loads(self.path.read_text())
+        header = json.loads(self.path.read_text().splitlines()[0])
         header["payload"] |= {"id": thread, "cwd": cwd}
         path.write_text(json.dumps(header) + "\n")
         os.utime(path, (10 + len(edit),) * 2)
@@ -337,27 +337,46 @@ class SideChat(MainResult):
             self.assertEqual(self.queued, ["main"] if self.goal is None else [])
             self.assertIsNotNone(watch.seat_read("acme").get("safety_pause"))
 
-    def test_beside_a_goal_paused_before_the_refused_turn_the_line_is_queued(self):
+    def test_beside_a_goal_paused_before_the_refused_message_the_line_is_queued(self):
         cfg, answer, asked = self.cfg | {"continue_safety_pause": True}, self.answer, []
 
         def write(*entries):
             with self.path.open("a") as out:
                 out.writelines(json.dumps(entry) + "\n" for entry in entries)
 
-        def meanwhile(method, **kw):
-            asked.append(method)
-            if method == "thread/goal/get":
-                write(*said)
-            return answer(method, **kw)
+        def refused(*turn, change=QUIET):
+            """What is queued once `turn` ended there, `change` coming as the goal is first asked for."""
+            def meanwhile(method, **kw):
+                asked.append(method)
+                found = answer(method, **kw)
+                if asked.count("thread/goal/get") == 1 and method == "thread/goal/get":
+                    change()
+                return found
 
-        pause = item("user", 'User set goal status: "paused".')      # as Codex writes one down
-        for self.goal, said, queued in (("paused", (pause,), []), ("budgetLimited", (), []),
-                                        ("paused", (started("2"), item("user", "Stop that.")), []),
-                                        ("paused", (), ["main"])):
-            write(pause, *failed("codex", "cyber_policy", None, "Declined."))
+            self.goal = "paused"
+            asked.clear()
+            self.queued.clear()
+            watch.seat_write("acme", safety_pause=None)
+            write(*turn)
             with patch.object(self, "answer", meanwhile), patch.object(config, "load", return_value=cfg):
-                watch.safety_continued(cfg, self.seats[0], "codex", False, QUIET)
-            self.assertEqual((self.queued, "thread/goal/set" in asked), (queued, False))
+                self.assertTrue(watch.safety_continued(cfg, self.seats[0], "codex", False, QUIET))
+            self.assertNotIn("thread/goal/set", asked)
+            return self.queued
+
+        pause = codex_event("thread_goal_updated", goal={"status": "paused"})   # after its message
+        *message, refusal = failed("codex", "cyber_policy", None, "Declined.")
+        for change in (lambda: write(pause), lambda: write(started("2"), item("user", "Stop that.")),
+                       lambda: setattr(self, "goal", "budgetLimited")):
+            self.assertEqual(refused(pause, *message, refusal, change=change), [])
+        self.assertEqual(refused(*message, pause, refusal), [])     # paused in that very turn
+        self.assertEqual(refused(*message, refusal), ["main"])      # as ak's own line, refused too
+        self.goes_on_in("next")
+        first = self.paths["next"]
+        self.goes_on_in("main")
+        self.goes_on_in("next", edit="_edit")
+        first.unlink()      # archived: the seat's record names it still
+        self.path = self.paths["next"]
+        self.assertEqual(refused(pause, *message, refusal), ["next"])
 
 
 class Keyboard(Seats):
