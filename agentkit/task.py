@@ -26,19 +26,15 @@ OLD_FIX_THE_COMMAND = (
     "fix and passing afterwards in your summary. If only the owner can decide, "
     'run `ak hand-in blocked "<question>"`.')
 # A red target's repair is told this too: the target is everybody's, a change can come back.  Five
-# of the last eight passed their first review with a fix (Dec 2026).  Only a revert on the tip
-# shows what causes the red there: the commit where it began may have failed for another reason.
-# A tip mended meanwhile passes with any commit reverted, and a red check passes once the commit
-# that added it is gone.  `-m 1` reverts a merge and an ordinary commit alike.
+# of the last eight passed their first review with a fix (Dec 2026).  It says what proves the commit
+# and never how to look for it: every search written here missed or misnamed it in some history.
+# `-m 1` reverts a merge and an ordinary commit alike.
 TAKE_IT_OUT = (
-    "Once a review has failed your fix, look for the commit that broke the target. Run what "
-    "fails on the target's untouched tip: the tests named above, else the command below, even "
-    "if that is the whole suite. If it still fails there, go through the target's "
-    "`git log --first-parent` from the tip back to where it last passed, and "
-    "`git revert --no-edit -m 1` each commit alone on the tip, until a revert makes it pass by "
-    "bringing back what it checks, not by taking the check away. Replace your fix with that "
-    "revert, unless the commit changed a database schema. If you find no such commit, keep "
-    "mending.")
+    "Once a review has failed your fix, run the command below on the target's untouched tip, even "
+    "if it is the whole suite. If it fails there, find the commit that broke what it checks. If "
+    "`git revert --no-edit -m 1` of that commit alone, on that tip, makes the command pass with "
+    "every check kept, replace your fix with that revert, unless the commit changed a database "
+    "schema. Otherwise keep mending.")
 # One behaviour a reviewer holds in one read; past it, split the task.
 MAX_CHECKS = 3
 # A command or comment may hold ```, so only a line of backticks closes the block, at any
