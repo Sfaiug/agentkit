@@ -3223,7 +3223,7 @@ class _RunRecords:
         it: those `went` names, or with None every one the census holds that is not among them."""
         names, changed = set(), []
         for run_dir in run_dirs:
-            stamp, state = parsed.kept(run_dir / "run.json", self.parse) or (None, None)
+            stamp, state = parsed.kept(os.path.join(run_dir, "run.json"), self.parse) or (None, None)
             if state is None:
                 continue
             names.add(run_dir.name)
