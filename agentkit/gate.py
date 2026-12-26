@@ -51,6 +51,8 @@ GATE_POLL = 15      # seconds between a waiting gate's tries for a turn; each re
 # as it was taken (`_more`); a look since counts whatever anyone on the host has ready, and in the
 # night of 26 December 2026 found no core free 160 times of 173: 11 turns were held and 6 ran a piece.
 CORE_WAIT = 30
+# The seconds of it kept for the last look, which takes one, and more on a crowded host.
+LAST_LOOK = 5
 HEAVY_CPUS = 0.7      # initial measured estimates; a repository's pieces may cost more
 HEAVY_MEM_MB = 410
 SUITE_BUSY = 75       # sysexits' EX_TEMPFAIL: a heavy suite's own host-wide lock is another copy's
@@ -1560,8 +1562,7 @@ class _GateHold:
                     return None
             slot = None
             try:
-                fits = running_at_check = busy = core_by = waited = None
-                last_look = math.inf
+                fits = running_at_check = busy = begun = core_by = None
                 while not stopped():
                     if busy:    # waited for out of `self.lock`, then all is looked at afresh
                         busy()
@@ -1601,8 +1602,8 @@ class _GateHold:
                             self.shown = False
                             # A sibling finishing during the look already sent its wakeup.
                             if running == running_at_check:
-                                self.lock.wait(GATE_POLL if waited else max(
-                                    0, min(GATE_POLL, last_look - time.monotonic())))
+                                self.lock.wait(GATE_POLL if begun >= core_by else max(
+                                    0, min(GATE_POLL, core_by - time.monotonic())))
                             continue
                         if not idle:
                             if self.queued and not self.shown:
@@ -1611,11 +1612,8 @@ class _GateHold:
                     if idle:
                         running_at_check = running
                         begun = time.monotonic()
-                        core_by, waited = core_by or begun + CORE_WAIT, begun >= last_look
-                        fits = _piece_fits(*cost, self.landing_since, waited)
-                        # A look takes a while itself: one begun just before this still leaves
-                        # time for another, which needs no free core, to end by `core_by`.
-                        last_look = core_by - 2 * (time.monotonic() - begun)
+                        core_by = core_by or begun + CORE_WAIT - LAST_LOOK
+                        fits = _piece_fits(*cost, self.landing_since, core_by)
                         continue
                     if cost:
                         freed = self.more(self.slots, len(self.idle), cost)[0]
@@ -1913,16 +1911,18 @@ def _memory_candidates(memory, cost):
     return [_fits(room, cost) for room in rooms if run_record.finite_number(room)]
 
 
-def _piece_fits(cpus, mem_mb, landing_since, waited=False):
+def _piece_fits(cpus, mem_mb, landing_since, core_by=math.inf):
     """An idle turn is already reserved. Only live room can have gone away: memory, the line's
-    share of the CPU beside a waiting run, and a free core, unless it has `waited` for one."""
+    share of the CPU beside a waiting run, and a free core, unless the look for one ends past
+    `core_by`."""
     if landing_since is None:
         room, shared = host.cpu_room(), None
     else:
         room, usage = host.cpu_room_with_usage(orch.slice_cgroup, orch.run_slice_cgroup)
         shared = _shared_cpu_free(usage, _effective_cpu(usage), landing_since)
-    if any(free is not None and _fits(free, cpus) < 1
-           for free in ((shared,) if waited else (room, shared))):
+    if time.monotonic() >= core_by:
+        room = None
+    if any(free is not None and _fits(free, cpus) < 1 for free in (room, shared)):
         return False
     readings = host.host_readings(slice_dir=orch.slice_cgroup, check=True, memory_only=True)
     if _memory_pressure_reason(readings)[0]:
