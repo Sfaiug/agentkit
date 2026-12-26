@@ -53,7 +53,7 @@ import time
 import uuid
 from collections import Counter, deque
 from collections.abc import Mapping
-from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout, suppress
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout, suppress
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -3038,8 +3038,7 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
     # the seat's lock, so a rename going on keeps its record; a launch whose harness never
     # starts puts the record back, since the harness that read the old one is still there.
     kept = ("rulebook_sha", "rulebook_told", "rulebook_read")
-    with notify.session_lock(name) as current, \
-            (gitcall.repository_lock(cwd) if repository else nullcontext()):
+    with notify.session_lock(name) as current:
         if repository:
             gitcall.no_auto_gc(cwd)
         name_receipts(current)

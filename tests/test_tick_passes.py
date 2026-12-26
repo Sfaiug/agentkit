@@ -51,7 +51,6 @@ PASSES = (
     (watch, "tell_audit", "weekly audit", False),
     (notify, "tick_cards", "card transitions", False),
     (watch, "revive_seats", "seat revival", False),
-    (gc, "git_housekeeping", "git housekeeping", False),
     (gc, "schedule_gc", "collection", False),
     (kept_count, "schedule", "kept count", False),
     (orch, "stamp", "exit clocks", False),

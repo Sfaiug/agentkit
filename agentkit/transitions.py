@@ -753,14 +753,15 @@ def _rejected_rebased_review(state, run_dir=None):
     if wt == repo:
         return False
     try:
-        with gitcall.repository_lock(wt, blocking=False) as (env, common):
-            if (os.path.samefile(wt, repo)
-                    or not os.path.samefile(common, gitcall.common_dir(repo, gitcall.project_env(repo)))
-                    or os.path.samefile(gitcall.git_dir(wt, env=env), common)):
-                return False
-            return (gitcall.git(wt, "symbolic-ref", "--quiet", "HEAD", env=env) == f"refs/heads/{branch}"
-                    and gitcall.git(wt, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", env=env) == head)
-    except (gitcall.RepositoryBusy, gitcall.Stopped, config.Error, OSError):
+        env = gitcall.project_env(wt)
+        common = gitcall.common_dir(wt, env)
+        if (os.path.samefile(wt, repo)
+                or not os.path.samefile(common, gitcall.common_dir(repo, gitcall.project_env(repo)))
+                or os.path.samefile(gitcall.git_dir(wt, env=env), common)):
+            return False
+        return (gitcall.git(wt, "symbolic-ref", "--quiet", "HEAD", env=env) == f"refs/heads/{branch}"
+                and gitcall.git(wt, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", env=env) == head)
+    except (gitcall.Stopped, config.Error, OSError):
         return False
 
 
