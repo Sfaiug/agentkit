@@ -5230,9 +5230,9 @@ def asking(name, harness, pane):
 # should work the same way with ak."  So `hook_look` also records `looked_from`, and a pane is
 # unseen where its reading differs from either `word_from` or `looked_from`.
 def unseen(launched, harness, pane):
-    """Does that pane read otherwise than what the seat's published word was decided from
-    (`word_from`) or what the seat's own look last acted on (`looked_from`)?  Read as a look reads
-    it (`observed`), writing nothing."""
+    """How that pane reads, what the seat's published word was decided from (`word_from`) and what
+    the seat's own look last acted on (`looked_from`), where it reads otherwise than one of these;
+    None where it does not.  Read as a look reads it (`observed`), writing nothing."""
     try:
         name = config.resolve_session(launched)
         previous = seat_read(name)
@@ -5247,9 +5247,9 @@ def unseen(launched, harness, pane):
             found["clipped_questions"] = _clipped_queue(name, harness, {"name": name}, pane, found, previous,
                                                         frame=frame)
     except (config.Error, OSError):
-        return False
-    reading = word_from(found, asks)
-    return reading != previous.get("word_from") or reading != previous.get("looked_from")
+        return None
+    news = word_from(found, asks), previous.get("word_from"), previous.get("looked_from")
+    return None if news[0] == news[1] == news[2] else news
 
 
 def _decided_state(name, harness, pane):

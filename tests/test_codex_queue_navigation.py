@@ -174,7 +174,7 @@ class CodexQueueNavigation(CodexLiveQuestions):
         def seen():
             with patch.object(watch, "pane_text", return_value=drawn):
                 watch.announce_state(seat, cfg=self.cfg, look=True, looked=True, auth_out={}, gh_out={}, token_out={})
-            return watch.unseen(SEAT, "codex", drawn)
+            return bool(watch.unseen(SEAT, "codex", drawn))
 
         def state():
             card = watch.session_state(SEAT, now=self.now, session=seat, cfg=self.cfg,
@@ -186,11 +186,11 @@ class CodexQueueNavigation(CodexLiveQuestions):
                 patch.object(watch, "hook_facts", side_effect=lambda _n: self.fact):
             self.assertEqual((look(), seen()), ("working", False))
             self.assertIsNone(ask(CALL["tool_use_id"]))
-            self.assertEqual((watch.unseen(SEAT, "codex", drawn), look(), look(), self.posts, self.card_event()["question_ids"]),
+            self.assertEqual((bool(watch.unseen(SEAT, "codex", drawn)), look(), look(), self.posts, self.card_event()["question_ids"]),
                              (True, "needs you", "needs you", ["🙋 Needs you · " + SEAT], ids))
             self.assertFalse(seen())
             reply(ids[0])
-            self.assertEqual((state(), watch.unseen(SEAT, "codex", drawn), seen()), (("needs you", ids[1:]), True, False))
+            self.assertEqual((state(), bool(watch.unseen(SEAT, "codex", drawn)), seen()), (("needs you", ids[1:]), True, False))
             reply(ids[1])
             rows = ["", "  \x1b[38;5;75m" + asks[2]["title"] + "\x1b[39m", "  \x1b[1;7m› 1. Small\x1b[0m", ""]
             decide, skip = watch.session_state, codex.skip_observer(SEAT, lambda: "\n".join(rows) + "\n", receipt)
@@ -208,7 +208,7 @@ class CodexQueueNavigation(CodexLiveQuestions):
             later = [codex.question_id("call-later", n) for n in range(3)]
             self.assertEqual((seen(), ask("call-later")), (False, None))
             frame.return_value = (9, "\n".join(COMPOSER))
-            self.assertEqual((watch.unseen(SEAT, "codex", drawn), watch._first_asks(SEAT, watch.seat_read(SEAT))),
+            self.assertEqual((bool(watch.unseen(SEAT, "codex", drawn)), watch._first_asks(SEAT, watch.seat_read(SEAT))),
                              (True, [["acme", "first"], later]))
             self.assertEqual((look(COMPOSER), watch.AskOrigins(SEAT).active()), ("working", []))
             frame.return_value = short

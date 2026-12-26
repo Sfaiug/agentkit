@@ -34,6 +34,10 @@ SETTLE = 0.5    # output stopped this long is a screen at rest: the seat is look
 # rechecking the screen: a harness that exited while a process it started still holds its
 # terminal, a resize, or a dialog opened mid-burst is seen by then
 WAKE = 5.0
+# how long a look that left the same news waits to be made again.  A wrapper reads the screen by
+# the code it began with, for days: from an update that reads one more thing on, no look settled
+# its news, and three seats kept a processor busy looking at each redraw (26 Dec 2026)
+AGAIN = 60.0
 
 
 def parse_args(argv):
@@ -80,7 +84,7 @@ class Looks:
     def __init__(self, seat, harness, socket, pane, look=None):
         self.seat, self.harness, self.socket, self.pane = seat, harness, socket, pane
         self.look = look or self.start
-        self.move = None
+        self.move, self.news, self.again = None, None, 0.0
         self.wake = threading.Event()
         threading.Thread(target=self.follow, daemon=True).start()
 
@@ -110,11 +114,13 @@ class Looks:
 
     def check(self):
         """Read the pane, and look at the seat where its reading differs from the published or
-        looked one (`watch.unseen`)."""
+        looked one (`watch.unseen`), once for the same news and then `AGAIN` seconds apart."""
         if self.move and not self.move.advance():
             self.move = None
         pane = self.read()
-        if pane is not None and watch.unseen(self.seat, self.harness, pane):
+        news = None if pane is None else watch.unseen(self.seat, self.harness, pane)
+        if news and (news != self.news or time.monotonic() >= self.again):
+            self.news, self.again = news, time.monotonic() + AGAIN
             self.look()
 
 

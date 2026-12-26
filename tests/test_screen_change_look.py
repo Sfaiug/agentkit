@@ -191,6 +191,30 @@ class Check(unittest.TestCase):
         self.assertEqual(made, [True, True])
         self.assertEqual(watch.seat_read("herdr")["word"], "idle")
 
+    def test_news_its_look_cannot_settle_is_looked_at_once_a_minute_not_at_each_redraw(self):
+        # a wrapper begun before an update that reads one more thing on the screen
+        now, clock = watch.word_from, [100.0]
+        looks, made = self.looks()
+
+        def look():
+            with patch.object(watch, "word_from", now):
+                made.append(True)
+                watch.hook_look("herdr")
+        looks.look = look
+
+        def redraws(name):
+            self.show(name)
+            with patch.object(watch, "word_from", lambda *read: now(*read)[:2]), \
+                    patch.object(idle_compact.time, "monotonic", lambda: clock[0]):
+                for _ in range(5):
+                    looks.check()
+            return len(made)
+        self.assertEqual(redraws("claude-working-pane.txt"), 2)     # the word it moved, and that one
+        clock[0] += idle_compact.AGAIN
+        self.assertEqual(redraws("claude-working-pane.txt"), 3)
+        self.assertGreater(redraws("claude-question-pane.txt"), 3)
+        self.assertEqual(watch.seat_read("herdr")["word"], "needs you")
+
     def test_a_pane_that_cannot_be_read_is_not_a_change(self):
         looks, made = self.looks()
         looks.read = lambda: None

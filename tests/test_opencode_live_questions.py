@@ -820,7 +820,7 @@ class OpencodeLiveQuestions(Sandbox):
             if pane == finished:
                 with patch.object(watch.time, "time", return_value=self.now):
                     self.assertEqual((watch.seat_read(SEAT)["state"], watch.at_prompt(seat, cfg=self.cfg, pane=finished),
-                                      watch.asking(SEAT, "opencode", finished), watch.unseen(SEAT, "opencode", finished)),
+                                      watch.asking(SEAT, "opencode", finished), bool(watch.unseen(SEAT, "opencode", finished))),
                                      ("at_prompt", False, False, False))
             self.assertEqual(self.card_pass(), [CARD])
         set_forms()
@@ -829,7 +829,7 @@ class OpencodeLiveQuestions(Sandbox):
         set_forms(("frm_2", "Which size?", self.now + 0.5))
         self.assertEqual((self.look(CLIPPED)["word"], self.look(finished, looked=True)["reason"]), ("needs you", "Which size?"))
         set_forms()
-        self.assertEqual((watch.unseen(SEAT, "opencode", finished), state()["word"],
+        self.assertEqual((bool(watch.unseen(SEAT, "opencode", finished)), state()["word"],
                           self.card_pass(), self.look(finished)["word"]), (True, "working", [CARD], "working"))
         # The leading form can close between the look and the card poll, in either tab.
         shape = ("frm_3", "Which shape?", self.now + 0.2)
@@ -841,7 +841,7 @@ class OpencodeLiveQuestions(Sandbox):
         self.assertEqual(self.look(finished, looked=True)["reason"], "Which shape?")
         set_forms(("frm_new", "Which shade?", self.now + 0.7), edge)
         self.assertEqual(state(True)["question_ids"], ["frm_4"])
-        self.assertEqual((watch.unseen(SEAT, "opencode", finished), state()["reason"], self.card_pass()),
+        self.assertEqual((bool(watch.unseen(SEAT, "opencode", finished)), state()["reason"], self.card_pass()),
                          (True, "Which edge?", [CARD, CARD]))
         self.assertEqual(notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))["text"], "Which edge?")
         set_forms(edge)
