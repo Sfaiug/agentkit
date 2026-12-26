@@ -1317,15 +1317,17 @@ def cpu_room():
     """The cores one more piece may take beside this process's own, or None where nothing says.
 
     Every core while its cgroup's threads stand ready without one less than half of a second
-    (`cpu.pressure`, which heeds every weight, mask and quota), else none: on four cores, alone or
+    (`cpu.pressure`, which heeds every weight, mask and ceiling), else none: on four cores, alone or
     beside runs and sessions, pieces kept 98% of their speed below that and 67% above (42 looks).
     Rivals' threads counted one by one held 13 pieces five minutes, checks on 2 of 18 cores (26
     Dec 2026).  Where the kernel keeps no such count, the cores less the host's threads that want
-    one (`procs_running`), the mean of five looks.  None below the top CPU weight, where this
-    process yields itself, or where the cgroups cannot be read, but where every thread counts
-    (`_counts_every_thread`).  Injected readings give the threads as `cpu_wanted`, with no look;
-    without it, as their `procs_running` where every thread counts for an injected membership
-    (AK_CGROUP_FILE), as an injected snapshot never reads the real machine's.
+    one (`procs_running`) but those yielding (`_yielding_threads`), the mean of five looks.  Below
+    the top CPU weight, less all of them where every thread counts (`_counts_every_thread`), as
+    such a cgroup, the root one say, may hold sessions' threads too, else None, as this process
+    yields itself.  None too where it leaves that weight or its cgroup during the look.
+    Injected readings give the threads as `cpu_wanted`, with no look; without it, as their
+    `procs_running` where every thread counts for an injected membership (AK_CGROUP_FILE), as an
+    injected snapshot never reads the real machine's.
     """
     readings = _injected()
     if readings is not None:
@@ -1335,19 +1337,42 @@ def cpu_room():
         wanted = _reading(readings, name)
         return None if wanted is None else (_reading(readings, "cpus", "nproc") or 1) - wanted
     own = _usable_cgroup(process_cgroup())
-    rivals = not own or _counts_every_thread()
-    if not rivals and _cpu_weight(cgroup_path(own)) != CPU_WEIGHT_MAX:
+
+    def outweighs():
+        return (own is not None and process_cgroup() == own
+                and _cpu_weight(cgroup_path(own)) == CPU_WEIGHT_MAX)
+
+    if top := outweighs():
+        waited = _cpu_pressure([cgroup_path(own) / "cpu.pressure"], 1)
+        if waited is not None:
+            return (cpu_count() if waited < 50 else 0) if outweighs() else None
+    elif own and not _counts_every_thread():
         return None
-    if own and (waited := _cpu_pressure([cgroup_path(own) / "cpu.pressure"], 1)) is not None:
-        return cpu_count() if waited < 50 else 0
     wanted = []
     for look in range(5):
         if look:
             time.sleep(0.25)
-        if not rivals or (running := _procs_running()) is None:
+        running = _procs_running()
+        yielding = _yielding_threads() if top else set()
+        if running is None or yielding is None:
             return None
-        wanted.append(running)
+        wanted.append(max(0, running - len(yielding)))
+    if top and not outweighs():
+        return None
     return (cpu_count() * len(wanted) - sum(wanted)) / len(wanted)
+
+
+def _yielding_threads():
+    """The threads that want a core now in the scopes yielding to this process (`_yielding`), or
+    None where it outweighs none."""
+    if (scopes := _yielding()) is None:
+        return None
+    threads = set()
+    for scope in scopes:
+        for directory, _, _ in os.walk(scope):
+            threads.update((_read_counter(Path(directory) / "cgroup.threads") or "").split())
+    return {thread for thread in threads
+            if (stat := proc_stat(thread, PROC / thread / "task")) is not None and stat.state == "R"}
 
 
 def _counts_every_thread():

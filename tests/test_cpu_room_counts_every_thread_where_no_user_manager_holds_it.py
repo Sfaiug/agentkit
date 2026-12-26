@@ -2,7 +2,8 @@
 weight lets a scope yield to it, `host.cpu_room` is the cores less `/proc/stat`'s `procs_running`,
 the mean of five looks: no thread is left out.  Injected readings stand in for that count with
 their `procs_running` only where they hold no `cpu_wanted`.
-A cgroup that says how long its threads wait for a core (`cpu.pressure`) decides by that alone.
+A cgroup at the top weight that says how long its threads wait for a core
+(`cpu.pressure`) decides by that alone; one that does not leaves out the threads yielding to it.
 
 Offline: a stand-in /proc (`host.PROC`) whose count each look's sleep moves on, an injected
 membership (AK_CGROUP_FILE) and a cgroup tree (AK_CGROUP_ROOT) showing no weight but `weight`.
@@ -24,14 +25,15 @@ MANAGER = f"user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service"
 
 
 class CpuRoomCountsEveryThreadWhereNoUserManagerHoldsIt(unittest.TestCase):
-    def room(self, membership, *counts, weight=None, waits=None):
+    def room(self, membership, *counts, weight=None, waits=None, during=None):
         """`cpu_room` on 8 cores for a process in `membership`, its cgroup showing `weight`, each
-        look reading the next of `counts`, None for a /proc/stat without the line."""
+        look reading the next of `counts`, None for a /proc/stat without the line; it waits for a
+        core `waits` of the time, and `during(root)` runs within each look."""
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root)
         (root / "cgroup").write_text(f"0::/{membership}\n")
+        (root / membership).mkdir(parents=True, exist_ok=True)
         if weight is not None:
-            (root / membership).mkdir(parents=True)
             (root / membership / "cpu.weight").write_text(f"{weight}\n")
         counts, clock = iter(counts), [0]
 
@@ -42,6 +44,8 @@ class CpuRoomCountsEveryThreadWhereNoUserManagerHoldsIt(unittest.TestCase):
                     f"some total={clock[0] * waits / 1000:.0f}\n")
             count = next(counts)
             (root / "stat").write_text("" if count is None else f"procs_running {count}\n")
+            if during and seconds:
+                during(root)
 
         look()
         with patch.dict(os.environ, {"AK_CGROUP_FILE": str(root / "cgroup"),
@@ -68,6 +72,42 @@ class CpuRoomCountsEveryThreadWhereNoUserManagerHoldsIt(unittest.TestCase):
         for waits, room in ((0.4, 8), (0.6, 0)):
             self.assertEqual(self.room(f"{MANAGER}/acme.slice/acme.scope", *[60] * 5, waits=waits,
                                        weight=host.CPU_WEIGHT_MAX), room, waits)
+
+    def test_the_root_cgroup_s_wait_says_nothing_of_this_process(self):
+        self.assertEqual(self.room("", 3, 3, 3, 3, 3, waits=0.75), 5)
+
+    def test_none_once_the_top_weight_or_the_cgroup_is_left_during_the_look(self):
+        scope = f"{MANAGER}/acme.slice/acme.scope"
+
+        def demote(root):
+            (root / scope / "cpu.weight").write_text("1\n")
+
+        def move(root):
+            (root / "cgroup").write_text(f"0::/{MANAGER}/acme.slice/other.scope\n")
+
+        for during in (demote, move):
+            for waits in (0.75, None):
+                with self.subTest(during=during.__name__, waits=waits):
+                    self.assertIsNone(self.room(scope, *[8] * 6, waits=waits, during=during,
+                                                weight=host.CPU_WEIGHT_MAX))
+
+    def test_without_a_count_of_its_wait_only_threads_yielding_to_it_are_left_out(self):
+        def sibling(weight):
+            def add(root):
+                worker = root / MANAGER / "acme.slice/build.scope/worker"
+                worker.mkdir(parents=True, exist_ok=True)
+                (worker.parent / "cpu.weight").write_text(f"{weight}\n")
+                (worker / "cgroup.threads").write_text("42\n43\n")
+                for thread, state in ((42, "R"), (43, "S")):
+                    task = root / f"{thread}/task/{thread}"
+                    task.mkdir(parents=True, exist_ok=True)
+                    (task / "stat").write_text(f"{thread} (build) {state} 1 " + "0 " * 25)
+            return add
+
+        # The sibling comes after the first of the five looks.
+        for weight, room in ((1, 0.8), (host.CPU_WEIGHT_MAX, 0)):
+            self.assertEqual(self.room(f"{MANAGER}/acme.slice/acme.scope", *[8] * 6,
+                                       weight=host.CPU_WEIGHT_MAX, during=sibling(weight)), room)
 
     def test_injected_readings_give_procs_running_only_where_they_hold_no_cpu_wanted(self):
         for given, room in (({}, 1), ({"cpu_wanted": None}, None), ({"cpu_wanted": 1}, 2)):
