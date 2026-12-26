@@ -456,6 +456,31 @@ class HandBack(Sandbox):
         self.assertEqual(len(self.typed), 1)
         self.assertTrue(record.read_state(other)["handback_pending"])
 
+    def test_endings_reuse_unchanged_history_and_reread_a_new_attempt(self):
+        old = self.ended("old", state="stopped", reported=True)
+        other = self.ended("other", state="fail", verdict="FAIL", reported=True, tree_stopped=[None, None])
+        with patch("agentkit.parsed.FRESH", 0):
+            before = dict(record.runs_now())  # the previous tick pass
+            fresh = {**before[other], "state": "pass", "verdict": "PASS", "reported": False,
+                     "finished_at": 10050}
+            record.save_state(other, fresh)
+            parsed = record._parsed
+            opened = []
+
+            def read(text):
+                value = parsed(text)
+                if value:
+                    opened.append(value["run_id"])
+                return value
+
+            with patch.object(record, "_parsed", read), patch.object(handback, "announce") as sent:
+                watch.offer_endings(self.logs.append)
+        self.assertNotIn(old.name, opened)
+        sent.assert_called_once()
+        self.assertEqual(sent.call_args.args[1], other)
+        self.assertEqual(dict(sent.call_args.kwargs["records"])[old], before[old])
+        self.assertEqual(before[other]["state"], "fail")
+
     def test_endings_read_a_swept_and_delivered_run_once_and_still_count_it(self):
         stamp = [901, {"boot": "host", "ticks": 5}]
 
