@@ -182,6 +182,29 @@ class GitStoresPackedEveryDay(nbg.NoBackgroundGit):
             self.collect(4 * DAY)
             self.assertEqual(len(calls), 3)
 
+    def test_day_old_killed_lock_and_tmp_pack_are_cleared_while_fresh_ones_stay(self):
+        now = time.clock_gettime(time.CLOCK_REALTIME)
+        info = self.repo / ".git/objects/info"
+        packs = self.repo / ".git/objects/pack"
+        info.mkdir(exist_ok=True)
+        packs.mkdir(exist_ok=True)
+        lock = info / "commit-graph.lock"
+        tmp = packs / ".tmp-99999999-pack-deadbeef.pack"
+        lock.write_bytes(b"")
+        tmp.write_bytes(b"partial")
+        # Fresh (< 1 day old) leftovers from an active writer stay untouched.
+        logs = self.collect(now)
+        self.assertTrue(lock.exists() and tmp.exists())
+        self.assertTrue(any("WARN" in line and "commit-graph" in line for line in logs), logs)
+        # Once older than a day, collection clears both and writes the commit-graph cleanly.
+        for path in (lock, tmp):
+            os.utime(path, (now - 2 * DAY, now - 2 * DAY))
+        logs = self.collect(now + DAY + 1)
+        self.assertEqual([line for line in logs if "WARN" in line], [])
+        self.assertFalse(lock.exists() or tmp.exists())
+        self.assertTrue((info / "commit-graph").is_file())
+        self.git(self.repo, "commit-graph", "verify")
+
 
 def load_tests(_loader, _tests, _pattern):
     return unittest.TestSuite(GitStoresPackedEveryDay(n) for n in GitStoresPackedEveryDay.__dict__

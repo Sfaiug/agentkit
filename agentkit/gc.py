@@ -1079,7 +1079,7 @@ def gc_due():
 
 
 def known_repos():
-    """One checkout per Git store ak knows: ~/code, ~/agentkit, seats and runs."""
+    """(checkout, common git dir) per Git store ak knows: ~/code, ~/agentkit, seats and runs."""
     base = sorted(orch.checkouts())
     extra = {Path(path) for path in (
         *(rec.get("repo") for rec in config.session_records().values()),
@@ -1092,8 +1092,39 @@ def known_repos():
         dirs = orch.git_dirs(repo)
         if dirs and dirs[0] not in seen:
             seen.add(dirs[0])
-            found.append(repo)
+            found.append((repo, dirs[0]))
     return found
+
+
+def _clear_pack_leftovers(common):
+    """Remove day-old leftovers a SIGKILLed repack or commit-graph write leaves behind."""
+    cutoff = time.time() - GC_INTERVAL
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        objects = os.open(common / "objects", flags)
+    except OSError:
+        return
+    try:
+        for sub, match in (("info", lambda n: n == "commit-graph.lock"),
+                           ("pack", lambda n: n.startswith(".tmp-"))):
+            try:
+                fd = os.open(sub, flags, dir_fd=objects)
+            except OSError:
+                continue
+            try:
+                for name in os.listdir(fd):
+                    if not match(name):
+                        continue
+                    try:
+                        st = os.lstat(name, dir_fd=fd)
+                        if stat.S_ISREG(st.st_mode) and st.st_mtime <= cutoff:
+                            os.unlink(name, dir_fd=fd)
+                    except OSError:
+                        continue
+            finally:
+                os.close(fd)
+    finally:
+        os.close(objects)
 
 
 def _record_unlocked(message, caller):
@@ -1111,9 +1142,10 @@ def pack_repositories(report):
     """Pack every Git store ak knows at the lowest priority, in use or not."""
     clean = {key: value for key, value in config.child_env().items()
              if not key.startswith("GIT_")}
-    for repo in known_repos():
+    for repo, common in known_repos():
         try:
             gitcall.no_auto_gc(repo)
+            _clear_pack_leftovers(common)
             env = {**clean,
                    "GIT_CEILING_DIRECTORIES": os.fsdecode(os.path.dirname(os.path.abspath(repo)))}
             for args in PACK_COMMANDS:
