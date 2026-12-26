@@ -51,6 +51,9 @@ from pathlib import Path
 from . import (asks, command_help, config, hand_in, harness, history, notify, owner, plan,
                record, staffing, transitions, usage, worker)
 
+# A fault a turn brought about is no gap: over three asks of one live monitor the strictest model's
+# finds fell so from ten, seven of them replies it had slowed, refused or put out of step itself, to
+# three, each on record as happening (26 Dec 2026).
 ASK = """\
 # Does seat {name}'s work hold everything its owner asked of it?
 
@@ -116,10 +119,10 @@ of the project's that passes shows nothing, as all of them passed before you cam
 - They dropped it, or never asked for it: add `N | dropped: their words` to {holds}.
 A line you did not look at has no answer, and `ak hand-in done` is refused while one has none.
 {others}{beyond}
-A gap is what they themselves would call missing or wrong as they use it: a fault that only
-something rare brings out (a race, an odd state, a service elsewhere failing) is none, as each
-change's own review looks for those, and an aim ("as fast as can be") holds once all that was agreed
-for it is there and works.
+A gap is what they themselves would call missing or wrong as they use it. A fault you had to bring
+about (a reply you slowed or refused, a race, an odd state) is none unless the record or the live
+product shows it happening, as each change's own review looks for those. An aim ("as fast as can be")
+holds once all that was agreed for it is there and works.
 
 Hand in each gap separately, even when one quote covers several requests. For one that stands on
 no line use
