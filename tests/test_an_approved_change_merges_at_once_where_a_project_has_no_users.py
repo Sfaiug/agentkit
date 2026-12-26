@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 import test_key_every_change_lands_through_the_whole_suite as whole
 import test_merge_step as step
-from agentkit import behind, config, deliver, gitcall, history, land, record, roundloop, run, turns
+from agentkit import behind, change_rules, config, deliver, gitcall, history, land, record, roundloop, run, turns
 from fixtures.clock import Clock
 
 RULES = whole.RULES.replace("health:", "users: none\nhealth:")
@@ -48,9 +48,9 @@ class Join(unittest.TestCase):
     setUp = step.MergeStep.setUp
     review_call = step.MergeStep.review_call
 
-    def passed(self, users="none", kit="", once="true", **files):
+    def passed(self, users="none", kit="", once="true", body="", **files):
         _, self.owner, wt = step.make_repos(self.root)
-        (self.owner / "AGENTS.md").write_text(f"---\nusers: {users}\ntests: true\n---\n")
+        (self.owner / "AGENTS.md").write_text(f"---\nusers: {users}\ntests: true\n---\n{body}")
         (self.owner / "release.py").write_text(kit)
         self.advance()
         run.git(wt, "fetch", "origin")
@@ -216,14 +216,14 @@ class Join(unittest.TestCase):
         self.parked(lp)
 
     def test_one_the_line_passed_goes_back_where_its_rules_outgrow_their_limit_with_the_targets(self):
-        lp = self.passed(users="real", **{"AGENTS.md": "---\nusers: real\ntests: true\n---\n" + "\n" * 9
-                                          + "word " * 200})
+        rules, body = "---\nusers: {}\ntests: true\n---\n", "word\n" * 299
+        lp = self.passed(users="real", body=body, **{"AGENTS.md": rules.format("real") + body + "more\n"})
         self.parked(lp)
         lp.state["waiting_on"]["land"] = lp.state["review"]["tree_sha"]
-        (self.owner / "AGENTS.md").write_text(
-            "---\nusers: none\ntests: true\n---\n" + "word " * 200 + "\n" * 9)
+        (self.owner / "AGENTS.md").write_text(rules.format("none") + "one " + body)
         self.advance()
         self.parked(lp)
+        self.assertIn("301 words", change_rules.rules_check(lp.wt, lp.base_sha))
 
     def test_one_the_line_passed_goes_back_where_its_rebase_drops_a_commit_the_target_reverted(self):
         lp = self.passed_by_the_line()

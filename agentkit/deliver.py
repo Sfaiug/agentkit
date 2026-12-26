@@ -20,7 +20,8 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from . import (behind, change_rules, config, gitcall, handback, history, land as landing,
-               local_clone, prompts, record as run_record, roundloop, task as taskfile, transitions, turns, worker)
+               local_clone, prompts, record as run_record, roundloop, task as taskfile,
+               transitions, turns, worker)
 
 
 GITHUB_BODY_CAP = 60_000         # below GitHub's 65,536-character body limit, including UTF-8

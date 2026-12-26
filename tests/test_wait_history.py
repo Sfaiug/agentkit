@@ -97,6 +97,8 @@ class WaitHistory(unittest.TestCase):
                 return str(repo)
             if args[0] == "rev-parse":
                 return "target-tree" if args[-1].endswith("^{tree}") else "1" * 40
+            if args[0] == "rev-list":
+                return "1"
             raise AssertionError(("unexpected git call", args))
 
         def git_out(wt, *args, **_kw):
