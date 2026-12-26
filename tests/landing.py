@@ -27,7 +27,7 @@ if only is not None:
     # A file no part here runs, as a helper made of a test file, reads as red in every round
     # until ak is told that it is not there (gate.run_done_when).
     mine = {SMOKE, CONTRACT, "tests/every_file.py", *map(str, Path("tests").glob("test_*.py"))}
-    name_failed([test for test in only if test.split("#")[0] not in mine], "AK_NOT_THERE")
+    name_failed([test for test in only - mine if not test.startswith(f"{SMOKE}#")], "AK_NOT_THERE")
 # smoke.sh names in these the block each of its parts starts (suite_shares.smoke_source) and the
 # block of each check that fails (acceptance.sh's `no`).
 started = tempfile.NamedTemporaryFile(prefix="ak-smoke-started-")

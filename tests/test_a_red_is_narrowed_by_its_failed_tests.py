@@ -249,6 +249,14 @@ class AProbePassesOnlyOnWhatItsHelperHandsBack(test_lander.LanderFixture, unitte
                                    ["test_new.sh"], lambda _: None)
         self.assertEqual(answer["fix"]["tests"], ["test_new.sh"])
 
+    def test_a_test_failed_in_a_part_beside_one_not_there_proves_nothing(self):
+        # As tests/smoke.sh, handed whole, names the block that failed.
+        red = 'echo t_tax >> "$AK_RAN"; echo "t_tax#rate" >> "$AK_FAILED"; ' + GONE + "exit 1"
+        tests = ["t_tax", "test_new.sh"]
+        self.assertIsNone(self.probe(red, tests))
+        self.assertEqual(land._check_tests(self.directory, self.state, self.scratch, "tree", red,
+                                           "1/1", tests, lambda _: None), {})
+
     def test_names_the_helper_does_not_hand_back_prove_nothing(self):
         red = 'echo t_tax >> "$AK_RAN"; echo t_tax >> "$AK_FAILED"; ' + GONE + "exit 1"
         self.assertIs(self.probe(red, ("t_tax", "test_new.sh")), False)

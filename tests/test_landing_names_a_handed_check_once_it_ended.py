@@ -11,7 +11,7 @@ class LandingNamesAHandedCheckOnceItEnded(unittest.TestCase):
     def landing(self, bodies=None, only=HANDED, stdout=subprocess.PIPE, smoke=""):
         root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix=".ak-test-ran-", dir=REPO)))
         (root / "tests").mkdir()
-        for name in (*STATIC_CHECKS, "every_file", "gate_contract"):
+        for name in (*STATIC_CHECKS, "every_file", "gate_contract", *(bodies or {})):
             (root / "tests" / f"{name}.py").write_text(({STATIC_CHECKS[0]: COPY, "gate_contract": COPY} | (bodies or {})).get(name, ""))
         (root / "tests/smoke.sh").write_text('[ -f "$AK_RAN" ] && cp "$AK_RAN" seen-smoke.sh || : >seen-smoke.sh\n' + smoke)
         (root / "only").write_text("\n".join(only) + "\n")
@@ -38,11 +38,12 @@ class LandingNamesAHandedCheckOnceItEnded(unittest.TestCase):
         # A change made a helper of tests/test_cart.py: its rounds were red for good, as the suite
         # said neither that it ran nor that it has no such test.
         helper, lost = "tests/fixtures/cart.py", "tests/test_gone.py"
-        own = [*HANDED, "tests/every_file.py", "tests/smoke.sh#31a"]
-        proc, _, ran, _ = self.landing(only=[helper, *own, lost])
+        own = [*HANDED, "tests/every_file.py", "tests/smoke.sh#31a", "tests/test_issue_#42.py"]
+        there = {"test_issue_#42": ""}
+        proc, _, ran, _ = self.landing(there, [helper, *own, lost])
         self.assertEqual((proc.returncode, sorted(self.gone)), (0, [helper, lost]), proc.stderr)
         self.assertFalse(set(ran) & {helper, lost})
-        self.landing(only=own)
+        self.landing(there, own)
         self.assertEqual(self.gone, [])
 
 if __name__ == "__main__": unittest.main()
