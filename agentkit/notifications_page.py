@@ -115,7 +115,7 @@ def show():
         elif act == "space":
             try:
                 channels.choose(here)
-            except OSError:
-                said = "Could not save notify.json."
+            except config.Error as exc:
+                said = str(exc)
         elif act == "enter" and here == "discord":
             menu.config_discord()
