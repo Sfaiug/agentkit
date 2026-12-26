@@ -47,6 +47,11 @@ STARTING = 6 * SLOT_POLL    # seconds past launching a worker that a run counts 
 
 
 GATE_POLL = 15      # seconds between a waiting gate's tries for a turn; each rewrites its log line
+# Seconds after which a piece that has a turn asks for no free core at its next look.  The turn's
+# cores were counted as it was taken (`_more`); a look since counts whatever anyone on the host has
+# ready, and in the night of 26 December 2026 found no core free 160 times of 173: 11 turns were
+# held and 6 ran a piece.
+CORE_WAIT = 30
 HEAVY_CPUS = 0.7      # initial measured estimates; a repository's pieces may cost more
 HEAVY_MEM_MB = 410
 SUITE_BUSY = 75       # sysexits' EX_TEMPFAIL: a heavy suite's own host-wide lock is another copy's
@@ -1528,9 +1533,9 @@ class _GateHold:
         the `wanted()` pieces that wait for one, its own among them: the others go at once to
         the next holder in rank.
         Beside a piece of its own it takes an idle turn only while CPU and memory still fit
-        one more piece (`_piece_fits`). It waits for room without joining the host's line,
-        since it already holds a turn. The next piece looks once this one has its
-        turn, as a piece shows its threads only in a later look.  A turn joining mid-suite, or
+        one more piece (`_piece_fits`), a free core only until `CORE_WAIT`. It waits for room without
+        joining the host's line, since it already holds a turn. The next piece looks once this one
+        has its turn, as a piece shows its threads only in a later look.  A turn joining mid-suite, or
         one left idle for room, leaves the suite's pieces at once `uneven`.  A taker that exits
         without claiming a turn sheds any idle surplus before releasing `taking`, retaining one
         turn for the suite.
@@ -1545,7 +1550,7 @@ class _GateHold:
                     return None
             slot = None
             try:
-                fits = running_at_check = busy = None
+                fits = running_at_check = busy = since = None
                 while not stopped():
                     if busy:    # waited for out of `self.lock`, then all is looked at afresh
                         busy()
@@ -1593,7 +1598,11 @@ class _GateHold:
                                 self.shown = True
                     if idle:
                         running_at_check = running
-                        fits = _piece_fits(*cost, self.landing_since)
+                        now = time.monotonic()
+                        if since is None:
+                            since = now
+                        fits = _piece_fits(*cost, self.landing_since,
+                                           waited=now - since >= CORE_WAIT)
                         continue
                     if cost:
                         freed = self.more(self.slots, len(self.idle), cost)[0]
@@ -1891,12 +1900,14 @@ def _memory_candidates(memory, cost):
     return [_fits(room, cost) for room in rooms if run_record.finite_number(room)]
 
 
-def _piece_fits(cpus, mem_mb, landing_since):
-    """An idle turn is already reserved. Only live room can have gone away."""
+def _piece_fits(cpus, mem_mb, landing_since, waited=False):
+    """An idle turn is already reserved. Only live room can have gone away: memory, the line's
+    share of the CPU beside a waiting run, and a free core, unless it has `waited` for one."""
     if landing_since is None:
-        room, shared = host.cpu_room(), None
+        room, shared = (None if waited else host.cpu_room()), None
     else:
-        room, usage = host.cpu_room_with_usage(orch.slice_cgroup, orch.run_slice_cgroup)
+        room, usage = host.cpu_room_with_usage(orch.slice_cgroup, orch.run_slice_cgroup,
+                                               room=not waited)
         shared = _shared_cpu_free(usage, _effective_cpu(usage), landing_since)
     if any(free is not None and _fits(free, cpus) < 1 for free in (room, shared)):
         return False

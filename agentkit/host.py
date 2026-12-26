@@ -1782,25 +1782,27 @@ def _cpu_limits(slice_dir, cpu_dir, cgroup_root=None, *, cgroup_file=None, rates
     return readings
 
 
-def cpu_room_with_usage(slice_dir, cpu_dir):
-    """Measure use during the runnable counts and take the limits in force at their end."""
+def cpu_room_with_usage(slice_dir, cpu_dir, *, room=True):
+    """Measure use during the runnable counts (or a 0.75 s window without them) and take the
+    limits in force at their end."""
     injected = _injected()
     if injected is not None:
-        return cpu_room(), injected
-    room = None
+        return (cpu_room() if room else None), injected
+    found = None
 
     def look():
-        nonlocal room
-        room = cpu_room()
+        nonlocal found
+        found = cpu_room()
 
     slice_dir, cpu_dir = slice_dir(), cpu_dir()
-    readings = _cpu_usage(None, None, slice_dir, cpu_dir, True, during=look)
+    readings = _cpu_usage(None, None, slice_dir, cpu_dir, True,
+                          during=look if room else None, delay=0.75)
     readings.update(_cpu_limits(slice_dir, cpu_dir))
-    return room, readings
+    return found, readings
 
 
 def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_window=None,
-               during=None, background=False):
+               during=None, background=False, delay=0.1):
     pressure_paths = ()
     if pressure_window is not None:
         pressure_paths = {PROC / "pressure/cpu"}
@@ -1837,7 +1839,7 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
             rates, cpu_pressure = _sample_cpu(targets, pressure_paths, pressure_window, identities, lower)
         else:
             try:
-                rates = _cpu_rates(targets, 0.1, identities, lower)
+                rates = _cpu_rates(targets, delay, identities, lower)
             except (OSError, ValueError, OverflowError):
                 rates = {}
         # A sum missing a scope it holds is no sum: the one left out may be the one waiting.
