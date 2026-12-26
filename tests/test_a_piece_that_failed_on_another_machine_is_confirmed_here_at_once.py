@@ -157,10 +157,11 @@ class AMachinesRedIsConfirmedHereAtOnce(unittest.TestCase):
                               "again alone: " + " ".join(unrun), text)
 
     def test_an_inconclusive_repeat_is_due_again_only_once_no_piece_waits(self):
-        for options in ({"runs": ("b",)}, {"repeat": 143}):    # another test ran, or it was stopped
+        # another test ran, or it was stopped
+        for exit_, options in ((1, {"runs": ("b",)}), (143, {"repeat": 143})):
             with self.subTest(**options):
                 code, text = self.check(turn=False, waits=False, then=helper.FULL, **options)
-                self.assertNotEqual(code, 0, text)
+                self.assertEqual(code, exit_, text)
                 here = [shard for place, shard in self.calls if place == "here"]
                 self.assertEqual((here[0], here[-1]), ("alone", "alone"))
                 self.assertEqual(sorted(here[1:-1]),
