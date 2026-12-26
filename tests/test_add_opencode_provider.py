@@ -33,6 +33,7 @@ rows=("opencode"$'\t'"OpenCode Console"$'\t'"free" "zeta"$'\t'"Zeta Cloud"$'\t'"
 case $1 in
   install) : > "$HOME/bin/opencode" && chmod +x "$HOME/bin/opencode" ;;
   login) [ -t 0 ] && echo "<opencode login on the terminal>" && : > "$HOME/in-$AGENTKIT_PROVIDER" ;;
+  login-end) echo '{}' ;;
   providers)
     for row in "${rows[@]}"; do [ -e "$HOME/in-${row%%$'\t'*}" ] && printf '%s\n' "$row"; done
     for row in "${rows[@]}"; do

@@ -26,6 +26,7 @@ from agentkit import config, menu
 
 FAKE = r"""#!/usr/bin/env bash
 echo "%s $1 ${AGENTKIT_ACCOUNT-unset}" >> "$HOME/verbs.log"
+[ "$1" != login-end ] || echo "{}"
 if [ "$1" = login ]; then
   [ -e "$HOME/refuse" ] && { echo "<refused>"; exit 1; }
   [ -t 0 ] && [ -t 1 ] && echo "<%s login on the terminal>"
