@@ -134,6 +134,15 @@ class RedNarrowedByItsFailedTests(NarrowFixture, unittest.TestCase):
                          [on(1, 2, 3, 4), on(1, 2), on(1, 2, 4)])
         self.assertEqual(fix["tests"], ["t_tax"])
 
+    def test_a_deeper_pass_in_the_same_round_outweighs_a_hint(self):
+        suite = ('if [ -n "$AK_ONLY" ] && [ ! -f member-4.txt ]; '
+                 'then echo t_tax >> "$AK_FAILED"; exit 1; fi; ' + NAMED)
+        with patch.object(helper, "places", return_value=0), patch.object(gate, "places", return_value=2):
+            checked, fix = self.narrow(suite, {}, 8, 7, {"broken.txt": "broken\n"}, waits=True)
+        self.assertIn("unconfirmed failure up to member-2, passes up to member-5", "\n".join(self.log))
+        self.assertEqual([len(m) for m, tests in checked if tests is None], [8, 7])
+        self.assertEqual(fix["tests"], ["t_tax"])
+
     def test_a_bad_fourth_of_six_is_found_by_its_failed_tests_alone(self):
         checked, fix = self.narrow(NAMED, {}, 6, 4, {"broken.txt": "broken\n"})
         self.assertEqual(checked, [

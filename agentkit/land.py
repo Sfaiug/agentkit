@@ -1601,8 +1601,12 @@ def _round(stacks, floor, high, command, tests, log, batch):
         log(f"{' '.join(tests)} {'on the suite helpers' if away else 'on this host'}: " +
             ", ".join(f"{said[answer]} up to {stacks[index][0].name}"
                       for index, answer in answers.items()))
-    # Like silence, a hint bounds the search only until the deciding step runs here.
-    return {index: False if answer == "hint" else answer for index, answer in answers.items()}
+    # A hint can shorten the search only beyond the deepest pass in this round.
+    passed = max((index for index, answer in answers.items() if answer is True), default=floor)
+    for index, answer in answers.items():
+        if answer == "hint":
+            answers[index] = False if index > passed else None
+    return answers
 
 
 def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), batch=None,
