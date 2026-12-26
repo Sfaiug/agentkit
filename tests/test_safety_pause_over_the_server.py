@@ -1,5 +1,6 @@
 """With "Continue after safety pause" on, health resumes the main conversation through its
 server regardless of the screen. Only a launch whose server takes no line is typed into."""
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import json
 import unittest
@@ -84,6 +85,105 @@ class Health(seats.SeatErrorRecord):
         then(*seats.failed("codex", "server_overloaded", None, "Busy."))    # typed past, as any is
         self.assertEqual([alert(0), alert(watch.STALL_WAIT)], [False, False])
         self.assertEqual(self.typed, [watch.CONTINUE_LINE])
+
+    def alerted(self, **told):
+        """A seat refused for an hour, its owner told; `told` fails in `notify` meanwhile."""
+        self.enterContext(patch.object(watch.notify, "shaped", SHAPED))
+        self.seat_refused()
+        self.look()
+        with patch.multiple(watch.notify, **told) if told else nullcontext():
+            self.look(watch.GIVE_UP + 1)
+        self.assertTrue(self.alert())
+
+    def alert(self):
+        return watch.notify.last(self.name)
+
+    def turn(self, *entries):
+        with self.rollout.open("a") as out:
+            out.writelines(json.dumps(entry) + "\n" for entry in entries)
+
+    def test_its_alert_stands_while_the_stop_does(self):
+        unread = lambda: patch.object(harness.Harness, "safety_paused", side_effect=OSError)
+        self.alerted()
+        config.update_session(self.name, codex_queues=None)     # an older launch
+        with unread():
+            self.look(watch.STALL_WAIT)
+        self.assertTrue(self.alert())
+        self.turn(seats.started("turn-2"))
+        read = watch.safety_continued
+
+        def refused_since(*args):
+            found = read(*args)
+            self.refuse_again()
+            return found
+        with patch.object(watch, "safety_continued", refused_since):
+            self.look(watch.STALL_WAIT)
+        self.assertTrue(self.alert())
+
+    def test_an_overload_told_over_a_refused_goal_stands_while_the_goal_is_unread(self):
+        self.enterContext(patch.object(watch.notify, "shaped", SHAPED))
+        self.seat_refused()
+        refused, self.now = self.now, self.now + 60
+        stamp = self.refused()[0]["timestamp"]
+        self.turn(*({**entry, "timestamp": stamp}
+                    for entry in seats.failed("codex", "server_overloaded", None, "Busy.")))
+        client = Mock()
+        client.call.return_value = {"goal": {"status": "blocked", "updatedAt": refused}}
+        with patch.object(codex, "_asked", lambda record, read: read(client, "main")):
+            self.look()
+            self.look(watch.GIVE_UP + 1)
+        self.assertIn("Busy.", self.alert()["text"])
+        self.look(watch.STALL_WAIT)
+        self.assertTrue(self.alert())
+        self.turn(*seats.answered("codex", "Done."))
+        self.look(watch.STALL_WAIT)
+        self.assertIsNone(self.alert())
+
+    def test_its_alert_goes_whatever_the_screen_or_the_meters_say(self):
+        for pane, account in (("", None), ("› half a line", "waiting")):
+            self.alerted()
+            self.turn(*seats.answered("codex", "Fixed."))
+            self.pane = pane
+            with patch.object(watch, "seat_account", return_value=account):
+                self.look(watch.STALL_WAIT)
+            self.assertIsNone(self.alert())
+            self.assertNotIn("told", self.state["stalls"].get(self.name, {}))
+
+    def test_its_alert_goes_though_its_delivery_failed_or_the_tick_died(self):
+        for told in ({"webhook": Mock(side_effect=config.Error("unreadable"))},
+                     {"_write_event": Mock(side_effect=OSError("disk full"))}, {}):
+            self.alerted(**told)
+            if not told:
+                self.state = watch.load_state()     # nothing saved since
+            self.assertNotIn("told", self.state["stalls"][self.name])
+            self.turn(*seats.answered("codex", "Fixed."))
+            self.look(60)
+            self.look(watch.STALL_WAIT)
+            self.assertIsNone(self.alert())
+
+    def test_an_alert_told_while_the_refusal_was_unread_goes_too(self):
+        self.enterContext(patch.object(watch.notify, "shaped", SHAPED))
+        self.seat_refused()
+        config.update_session(self.name, codex_queues=None)     # an older launch
+        with patch.object(harness.Harness, "safety_paused", side_effect=OSError):
+            self.look()
+            self.look(watch.GIVE_UP + 1)
+        self.assertTrue(self.alert())
+        self.turn(*seats.answered("codex", "Fixed."))
+        self.look(watch.STALL_WAIT)
+        self.assertIsNone(self.alert())
+
+    def test_a_new_pause_has_an_hour_of_its_own(self):
+        self.alerted()
+        self.turn(*seats.answered("codex", "Fixed."))
+        self.now += 610
+        self.refuse_again()
+        self.look()
+        self.assertIsNone(self.alert())
+        self.look(watch.STALL_WAIT)
+        self.assertIsNone(self.alert())
+        self.look(watch.GIVE_UP)
+        self.assertTrue(self.alert())
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()

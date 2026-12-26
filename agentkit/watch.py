@@ -8383,6 +8383,27 @@ def safety_refusal(plugin, name, queues=False):
     return (main, at) if at else None
 
 
+def safety_stopped(plugin, name):
+    """Whether a safety check's refusal stops that seat, its goal too, or None where unread."""
+    try:
+        return any(safety_refusal(plugin, name, queues=queues) for queues in (True, False))
+    except OSError:
+        return None
+
+
+def safety_stall_over(harness, name, entry, now):
+    """Whether the stop that stall's alert told of (`notice`) is over, by the seat's record alone.
+    A later pause (`safety_continued`) says so; else the seat ends on another error, or on none
+    once ak's last try has had three minutes to be refused as well.  What cannot be read is not."""
+    pause = seat_read(name).get("safety_pause") or {}
+    if (pause.get("refused") or 0) > entry.get("told", entry["since"]):
+        return True
+    error = recorded_error(harness, name)   # before the refusal: one landing between them is seen
+    return (error is not None and safety_stopped(orch.harness_plugin(harness), name) is False
+            and stalled_on(harness, "", name, lambda _: None, recorded=error) != entry["signature"]
+            and bool(error or now - pause.get("tried", 0) >= STALL_WAIT))
+
+
 def refused_goes_on(plugin, name, cfg=None):
     """Whether that seat's last turn is one its provider's safety check refused and ak is to go on
     with: not with the switch off, nor where its owner closed the seat or stopped its goal."""
@@ -8459,8 +8480,9 @@ def safety_continued(cfg, session, harness, dry_run, log):
     send again".  A question the seat asked them never stopped that turn, so it holds back no try.
 
     Its record and its server decide, never its screen.  The seat's `safety_pause` says when ak's
-    tries at this pause began and when the last one went.  A refusal later than the wait after
-    that try begins a new pause, so a seat refused seconds into every turn stays in one.
+    tries at this pause began, when the last one went and when the refusal that began it came.  A
+    refusal later than the wait after that try begins a new pause, so a seat refused seconds into
+    every turn stays in one.
     """
     try:
         if session.get("legacy") or session.get("exited") or not config.continue_safety_pause(cfg):
@@ -8481,13 +8503,13 @@ def safety_continued(cfg, session, harness, dry_run, log):
     found = refusal(name)
     if not found:
         return False if refusal(name, queues=False) else None      # an older launch
-    since = now
+    since, began = now, found[1]
     if pause := seat_read(name).get("safety_pause"):
         due = pause["tried"] + min(GIVE_UP, max(NUDGE_EVERY, (pause["tried"] - pause["since"]) / 10))
         if found[1] is None or found[1] <= due:
             if now < due:
                 return True
-            since = pause["since"]
+            since, began = pause["since"], pause.get("refused")
     if dry_run:
         log(f"would continue {name} through its own server: a safety check stopped it")
         return True
@@ -8499,7 +8521,7 @@ def safety_continued(cfg, session, harness, dry_run, log):
                                     deadline=time.monotonic() + SENT_WAIT)
         if sent == "unsent":
             return True
-        seat_write(held, safety_pause={"since": since, "tried": now})
+        seat_write(held, safety_pause={"since": since, "tried": now, "refused": began})
     log(f"{held}: a safety check stopped it; continued it through its own server"
         + (", which did not confirm it" if sent == "uncertain" else ""))
     return True
@@ -8555,7 +8577,7 @@ def health(cfg, state, dry_run, log, names=None):
     asked = {}      # each harness's listings, which this pass asks once at most (follow_model)
 
     def clear_stall(who, entry):
-        if entry.get("told") and not dry_run:
+        if (entry.get("told") or entry.get("notice")) and not dry_run:
             forget(who, acknowledge=False, notice=entry.get("notice"))
             sync_seen(state, load_state())
         else:
@@ -8620,6 +8642,10 @@ def health(cfg, state, dry_run, log, names=None):
             if safety_held(cfg, session, harness, state, dry_run, log):
                 continue
             continued = safety_continued(cfg, session, harness, dry_run, log)
+            entry = stalls.get(name, {})
+            if (entry.get("notice") and not entry.get("kind")
+                    and safety_stall_over(harness, name, entry, now)):
+                clear_stall(name, entry)
             at_prompt = (live or seat_read(name)).get("state") == "at_prompt"
             # Whether a login is expired is the `auth` verb's answer and never the pane's: a
             # pane showing that harness's own logout words is a trigger, and makes the verb
@@ -8721,13 +8747,6 @@ def health(cfg, state, dry_run, log, names=None):
                 entry = {}
             if session.get("legacy") or session.get("exited"):
                 continue        # auth is read-only on these seats; no catch-all or capacity recovery
-            # A safety stop's alert goes once the seat goes on: ak's last try has had three minutes to
-            # be refused as well.
-            if (entry.get("notice") and not entry.get("kind") and continued is None
-                    and now - (seat_read(name).get("safety_pause") or {}).get("tried", 0) >= STALL_WAIT
-                    and recorded_error(harness, name) is not None):
-                clear_stall(name, entry)
-                entry = {}
             notice = notify.last(name)
             if owner_question(notice) and continued is None:
                 stop_nudge(session, harness, pane, notice, records, dry_run, log)   # its words
@@ -8758,6 +8777,8 @@ def health(cfg, state, dry_run, log, names=None):
             # known nor unknown logout wording can receive a capacity nudge.
             mark = stall_mark(harness, pane, name, log)
             if not mark:
+                if entry.get("notice") and not entry.get("kind"):
+                    continue        # its delivery failed: `safety_stall_over` ends it all the same
                 if entry.get("signature"):
                     log(f"{name}: moving again")
                 if not stuck_on(harness, tail, name):
@@ -8848,13 +8869,15 @@ def health(cfg, state, dry_run, log, names=None):
                     if dry_run:
                         log(f"would notify needs: {text}")
                     else:
+                        if (continued is not None
+                                or safety_stopped(orch.harness_plugin(harness), name) is not False):
+                            entry["notice"] = text      # taken back once that stop is over
+                            _write_state(state)     # before it is told: a tick may die in between
                         event_id = f"stall:{name}:{entry['since']}"
                         if notify.shaped("needs", text, session=name, event_id=event_id) != 0:
                             log(f"WARN {name}: notification was not accepted; retry required")
                             continue
                         entry["told"] = now
-                        if continued is not None:
-                            entry["notice"] = text      # taken back once the seat goes on
                     log(f"{name}: stalled on {mark} for {orch.span(stood)}; asked the user")
                     continue
                 if (continued or (entry.get("reset_nudged_at") and not after_reset) or
