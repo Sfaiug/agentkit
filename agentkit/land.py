@@ -1079,7 +1079,7 @@ def _join_anew(members):
                and not record.process_active(state)]
     target = _fetch_target(waiting[0][1], merged=True) if waiting else None
     if target and deliver._suite_follows(target[0], target[2]):
-        suite, heads = gitcall.declared_at(target[0], target[2], "tests"), {}
+        suite, heads, told = gitcall.declared_at(target[0], target[2], "tests"), {}, []
         for directory, state in waiting:
             # A PR pushed to since its review goes back to be reviewed (`_check_members`).
             if state["waiting_on"].get("own", False) == suite or _pr_moved(directory, state, heads):
@@ -1089,6 +1089,9 @@ def _join_anew(members):
                     with record.record(directory) as current:
                         current["waiting_on"]["fix"] = state["waiting_on"]["fix"] = {
                             "line": "its project now merges ahead of the suite", "anew": True}
+                    told.append(directory)
+        if told:    # whoever waits behind the first is checked behind it, in a pass after this one
+            del members[[directory for directory, _ in members].index(told[0]):]
     return target
 
 

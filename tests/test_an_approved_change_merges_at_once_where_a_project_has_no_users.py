@@ -271,6 +271,17 @@ class Waiting(unittest.TestCase):
         self.assertEqual(lp.state["waiting_on"], wait)
         self.goes_at_once(lp, suite="test -f work.txt")
 
+    def test_nobody_behind_one_is_checked_ahead_of_it(self):
+        lp = self.passed(users="real", once="test -f work.txt")
+        self.parked(lp)
+        later = config.RUNS / "later"
+        later.mkdir()
+        record.save_state(later, {**lp.state, "run_id": later.name, "waiting_on": {
+            **lp.state["waiting_on"], "joined": lp.state["waiting_on"]["joined"] + 1, "own": "true"}})
+        self.assertEqual(self.next_pass(lp), (True, False))
+        self.assertEqual([directory for directory, _ in land.line(
+            config.RUNS / lp.state["waiting_on"]["line"])], [lp.run_dir, later])
+
 
 if __name__ == "__main__":
     unittest.main()
