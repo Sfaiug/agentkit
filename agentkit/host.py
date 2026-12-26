@@ -1329,11 +1329,12 @@ def cpu_room():
     The threads on a CPU or ready for one on the whole host (`/proc/stat`'s `procs_running`),
     less those yielding (`_yielding_now`) or outweighed (`_outweighed`) on both sides of each
     look, the mean of five looks over a second: work waiting for a core costs more CPU, and
-    fails more, the more threads wait, while CPU used never passes the cores.  None below the top CPU weight, where this
-    process yields itself, or where the cgroups cannot be read, but where every thread counts
-    (`_counts_every_thread`).  Injected readings give the threads as `cpu_wanted`, with no look;
-    without it, as their `procs_running` where every thread counts for an injected membership
-    (AK_CGROUP_FILE), as an injected snapshot never reads the real machine's.
+    fails more, the more threads wait, while CPU used never passes the cores.  None below the
+    top CPU weight, where this process yields itself, or where the cgroups cannot be read, but
+    where every thread counts (`_counts_every_thread`).  Injected readings give the threads as
+    `cpu_wanted`, with no look; without it, as their `procs_running` where every thread counts
+    for an injected membership (AK_CGROUP_FILE), as an injected snapshot never reads the real
+    machine's.
     """
     readings = _injected()
     if readings is not None:
@@ -1349,6 +1350,7 @@ def cpu_room():
         if (before := _yielding_now()) is None:
             return None
         behind = _outweighed()
+        waited = {group: _ready(group, state[1]) for group, (state, _) in behind.items()}
         if (running := _procs_running()) is None:
             return None
         threads = {scope: _ready(scope, identity) for scope, (_, identity) in before.items()}
@@ -1357,39 +1359,58 @@ def cpu_room():
         # A thread can appear in two siblings during migration. Either can still yield.
         steady = before.items() & after.items()
         ready = set().union(*(threads[scope] for scope, _ in steady))
-        lent = len(ready)
-        for group, (state, waiting, kept) in _outweighed().items():
-            was, waited, _ = behind.get(group, (None, set(), 0))
-            if state == was:
-                lent += max(0, len(waited & waiting - ready) - kept)
+        waiting = {group: waited[group] & _ready(group, state[1]) - ready
+                   for group, (state, _) in behind.items()}
+        # Last, so that a weight changed while the threads were read lends none.
+        steady = behind.items() & _outweighed().items()
+        lent = len(ready) + _without_core(
+            [(len(waiting[group]), *states) for group, states in steady])
         wanted.append(max(0, running - lent))
     return (cpu_count() * len(wanted) - sum(wanted)) / len(wanted)
 
 
 def _outweighed():
     """Map each group that waits behind this process's parent group, whatever starts in it, to its
-    state, its ready threads and the cores its weight still gets it: those beside the parent that
-    weigh less and may use the same CPUs, as others lend it none.
+    state and the parent's, each a weight, an identity and the cores it may use: those beside the
+    parent that weigh less.  None wait where the parent may not use every core, as a core they
+    wait for may be one it cannot have.
     install.sh weighs the sessions' slice under the runs' slice, a line's check in the latter, yet
     a session's own tests, 15 threads on 4 cores, held 13 pieces of a check for 5 minutes on 18
     cores, 2 of them taken by checks (26 Dec 2026)."""
+    root, cpus = cgroup_path(), cpu_count()
+
     def state(group):
         weights = {}
-        _cpu_weight(group, weights, root=cgroup_path())
-        return weights[group] and (*weights[group], _read_counter(group / "cpuset.cpus.effective"))
+        _cpu_weight(group, weights, root=root)
+        return weights[group] and (*weights[group], _cpu_path_limit(
+            _cpu_path(root, group.relative_to(root).parts), cpus, None) or cpus)
 
     own = _usable_cgroup(process_cgroup())
     parent = cgroup_path(own).parent if own else None
-    if not parent or not (over := state(parent)):
+    if not parent or not (over := state(parent)) or over[2] < cpus:
         return {}
     try:
         beside = [group for group in parent.parent.iterdir() if group != parent and group.is_dir()]
     except OSError:
         return {}
-    return {group: ((over, under), _ready(group, under[1]),
-                    cpu_count() * under[0] / (under[0] + over[0]))
-            for group in beside
-            if (under := state(group)) and under[0] < over[0] and under[2] == over[2]}
+    lower = {group: (under, over) for group in beside
+             if (under := state(group)) and under[0] < over[0]}
+    # Weights read one after another held together only if the first still holds.
+    return lower if state(parent) == over else {}
+
+
+def _without_core(groups):
+    """How many ready threads of the `_outweighed` groups, each given as their number and both
+    states, get no core while the parent wants every one.  The kernel shares the cores by weight,
+    and those a group leaves of its share go to the others by theirs."""
+    cores, waiting = cpu_count(), 0
+    weights = sum(under[0] for _, under, _ in groups) + (groups[0][2][0] if groups else 0)
+    shares = [(min(ready, cpus), weight, ready) for ready, (weight, _, cpus), _ in groups]
+    # Those wanting least for their weight first: what they leave is known before the next share.
+    for wants, weight, ready in sorted(shares, key=lambda s: s[0] / s[1] if s[1] else math.inf):
+        gets = min(wants, cores * weight / weights)
+        cores, weights, waiting = cores - gets, weights - weight, waiting + ready - gets
+    return waiting
 
 
 def _yielding_now():

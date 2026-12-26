@@ -50,7 +50,7 @@ class RunnablePriority(unittest.TestCase):
                 patch.object(host, "PROC", self.proc), patch.object(host, "cpu_count", return_value=8), \
                 patch.object(host, "_procs_running", count), \
                 patch.object(host, "_ready", lambda scope, *a: step(
-                    "ready" if scope.name == "peer.scope" else None, ready(scope, *a))), \
+                    {"peer": "ready", "seats": "waiting"}.get(scope.stem), ready(scope, *a))), \
                 patch.object(host, "_cpu_weight", lambda g, *a, **kw: step(g.stem, weight(g, *a, **kw))), \
                 patch.object(host, "_cgroup_text", lambda *a, **kw: step("member", member(*a, **kw))), \
                 patch.object(Path, "iterdir", lambda path: step("list") or iter(sorted(iterdir(path)))), \
@@ -100,15 +100,37 @@ class RunnablePriority(unittest.TestCase):
             with self.subTest(weight=weight):
                 self.assertAlmostEqual(self.room(setup=lambda acme: self.beside(acme, weight)), room)
 
-    def test_a_group_on_other_cpus_lends_none(self):
-        def on(acme, cpus):
+    def test_outweighed_groups_share_the_cores_by_weight(self):
+        def batch(acme, weight, threads):
             self.beside(acme)
-            (acme / "cpuset.cpus.effective").write_text("0-3\n")
-            (acme.parent / "seats.slice/cpuset.cpus.effective").write_text(cpus)
+            self.group(acme.parent / "batch.slice", weight)
+            for thread in range(5101, 5101 + threads):
+                self.group(acme.parent / f"batch.slice/{thread}.scope", 100, thread)
 
-        for cpus, room in (("0-3\n", 4.4), ("4-7\n", 1)):
-            with self.subTest(cpus=cpus):
-                self.assertAlmostEqual(self.room(setup=lambda acme: on(acme, cpus)), room)
+        # One of the other two threads yields. What batch leaves of its share the others split.
+        for weight, threads, room in ((35, 5, 8 * 40 / 85 - 1), (35, 1, 7 * 40 / 50 - 1),
+                                      (0, 5, 8 * 40 / 50 - 1)):
+            with self.subTest(weight=weight, threads=threads):
+                self.assertAlmostEqual(self.room(
+                    running=7 + threads, setup=lambda acme: batch(acme, weight, threads)), room)
+
+    def test_an_outweighed_group_lends_within_the_cpus_each_may_use(self):
+        def limit(acme, name, runs, seats):
+            self.beside(acme)
+            (acme / name).write_text(runs)
+            (acme.parent / "seats.slice" / name).write_text(seats)
+
+        # Eight threads: one yields, five are the seats'. Runs short of a CPU are lent none.
+        for name, runs, seats, room in (
+                ("cpuset.cpus.effective", "0-7\n", "0-7\n", 4.4),
+                ("cpuset.cpus.effective", "0-7\n", "7\n", 5),
+                ("cpuset.cpus.effective", "0-3\n", "0-3\n", 1),
+                ("cpuset.cpus.effective", "0-3\n", "4-7\n", 1),
+                ("cpu.max", "max 100000\n", "100000 100000\n", 5),
+                ("cpu.max", "400000 100000\n", "max 100000\n", 1)):
+            with self.subTest(name=name, runs=runs, seats=seats):
+                self.assertAlmostEqual(
+                    self.room(setup=lambda acme: limit(acme, name, runs, seats)), room)
 
     def test_an_outweighed_group_lends_only_what_it_holds_on_both_sides_of_a_look(self):
         def replace(acme):
@@ -124,6 +146,10 @@ class RunnablePriority(unittest.TestCase):
                 ("weight", {"last_count": lambda acme: self.beside(acme, 40)}, 3.72),
                 ("parent", {"last_count": lambda acme: (acme / "cpu.weight").write_text("10\n")}, 3.72),
                 ("replaced", {"last_count": replace}, 3.72),
+                ("closing", {"last_waiting": lambda acme: self.beside(acme, 40)}, 3.72),
+                ("torn", {"last_count": lambda acme: self.beside(acme, 40),
+                          "last_acme": lambda acme: (self.beside(acme),
+                                                     (acme / "cpu.weight").write_text("10\n"))}, 3.72),
                 ("migrated", {"last_ready": migrate}, 4.4)):
             with self.subTest(name):
                 self.assertAlmostEqual(self.room(setup=self.beside, **change), room)
