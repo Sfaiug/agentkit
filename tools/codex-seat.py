@@ -24,7 +24,8 @@ from agentkit import config, lifecycle
 from agentkit.harness.codex import (CAPTURE_ENV, SEAT_STATE, STOP_RULE, Client, claimed,
                                     connection_file, conversation, drop_closed_seat, first_prompt,
                                     goal_goes_on, in_flight, main, pairing_home,
-                                    prove_connection, remote_home, seat_conversations, side)
+                                    prove_connection, remote_home, seat_conversations, side,
+                                    upgrades_seen)
 
 
 CONVERSATIONS = ("sessions", "archived_sessions")
@@ -306,7 +307,8 @@ def connected(cmd, home, alive, launch):
             # holds the seat's permissions; since 0.160 a remote resume whose TUI asks for
             # its own is refused.
             tui = subprocess.Popen([cmd[0], "--remote", "unix://" + str(path),
-                                    *(word for word in cmd[1:] if word != "--yolo"), *prompt],
+                                    *(word for word in cmd[1:] if word != "--yolo"),
+                                    *upgrades_seen(str(path), log), *prompt],
                                    env=env)
             threading.Thread(target=settings_changed, args=(path, stopped), daemon=True).start()
             check_at = 0
