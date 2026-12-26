@@ -114,6 +114,24 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual([self.look(), self.look(watch.STALL_WAIT)], [0, 0])
         self.assertEqual(self.typed, [watch.SAFETY_LINE])
 
+    def test_an_older_launch_is_typed_into_all_night_too(self):
+        self.seat_refused()
+        config.update_session(self.name, codex_queues=None)     # an older launch
+        minutes, asked = [], watch.notify.shaped
+        for minute in range(0, 8 * 60, 3):
+            self.typed.clear()
+            self.look(180 if minute else 0)
+            watch.save_state(self.state)        # each look starts from what the last one left
+            self.state = watch.load_state()
+            if self.typed:
+                minutes.append(minute)
+                self.refuse_again()
+                self.pane = "Declined.\n" * asked.call_count * len(minutes) + self.pane
+        # Every three minutes until its owner is asked, then an hour after the last one, once the
+        # screen that one changed has stood.
+        self.assertEqual(minutes, [*range(3, 60, 3), *range(117, 8 * 60, 63)])
+        self.assertEqual(asked.call_count, 1)
+
     def test_an_open_question_holds_back_no_try_and_is_not_answered(self, type_into=watch.type_into):
         typing = lambda _seat, text, *_a, veto, **_kw: not (veto(self.name) or self.typed.append(text))
         self.enterContext(patch.multiple(watch, type_into=type_into, type_checked=typing))

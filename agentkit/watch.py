@@ -663,7 +663,8 @@ def state_lock():
 
 
 def sync_seen(data, current):
-    """A newer lifecycle generation wins over any stall record a tick kept in memory."""
+    """A newer lifecycle generation wins over any stall record a tick kept in memory, and so does
+    a told one, unless it is the very one the tick holds."""
     seen = data["seen_at"] = {name: generation(stamp)
                               for name, stamp in data.get("seen_at", {}).items()}
     changed = set()
@@ -676,7 +677,7 @@ def sync_seen(data, current):
                 data["stalls"][name] = dict(current["stalls"][name])
             seen[name] = stamp
     for name, entry in current["stalls"].items():
-        if entry.get("told"):
+        if entry.get("told") and entry["told"] != data["stalls"].get(name, {}).get("told"):
             data["stalls"][name] = dict(entry)
     return changed
 
@@ -1671,7 +1672,8 @@ SGR_ALL = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[ -/]*[@-
 PANE_LINES = 15         # how much of a pane's tail says what it is doing
 STALL_WAIT = 180        # how long a stall line has to stand before anything is typed at all
 NUDGE_EVERY = 180       # and at most one keystroke per seat in that many seconds
-GIVE_UP = 3600          # an hour of it: the user is asked, once, and the nudging stops
+GIVE_UP = 3600          # an hour of it: the user is asked, once, and the nudging stops, or goes
+                        # on once an hour where a safety check refused the turn
 PARKED_NUDGES = 2       # the stop hook's LIMIT: nudges for the same parked run, then a stop stands
 # Unknown logout wording is still a reason to ask, never a reason to type `continue`.
 LOGIN_HINT = re.compile(r"/login\b|\b(?:log[ -]?in|sign[ -]in|logged out|expired|revoked|"
@@ -8725,7 +8727,8 @@ def health(cfg, state, dry_run, log, names=None):
             if owner_question(notice) and continued is None:
                 stop_nudge(session, harness, pane, notice, records, dry_run, log)   # its words
                 continue        # an unanswered owner decision is never a reason to type a resume
-            if entry.get("told"):
+            if entry.get("told") and (continued is not False
+                                      or now - entry.get("nudged_at", 0) < GIVE_UP):
                 continue
             # Its harness's own login words, that login asked this pass and passing: a login that
             # failed and came back is a passing error, typed past once while the words stand,
@@ -8822,7 +8825,7 @@ def health(cfg, state, dry_run, log, names=None):
             # The same lock keeps a resolved stall from being recreated by a stale tick.
             with nullcontext() if dry_run else state_lock():
                 if (name in sync_seen(state, load_state()) or not _same_pane(session)
-                        or stalls.get(name, {}).get("told")):
+                        or stalls.get(name) is not entry):      # told meanwhile
                     continue
                 notice = notify.last(name)
                 if owner_question(notice) and continued is None:
@@ -8833,7 +8836,7 @@ def health(cfg, state, dry_run, log, names=None):
                     continue
                 now = time.time()
                 stood = now - entry["since"]
-                if stood >= GIVE_UP and not after_reset:
+                if stood >= GIVE_UP and not after_reset and not entry.get("told"):
                     # asked at its prompt too: an error that ends a turn leaves the harness at
                     # its composer, which says nothing of anyone having opened the seat
                     text = (f"{name} is stalled on {mark} for an hour and typing has not moved it; "
