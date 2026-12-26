@@ -8454,11 +8454,11 @@ def safety_continued(cfg, session, harness, state, dry_run, log, pane=None):
     """Whether that seat, stopped by its provider's safety check, goes on from here: through its own
     server (`Harness.continue_main`), so nothing is typed into it, or by keys where its launch takes
     only those, `STALL_WAIT` after a pause's first refusal.  Keys wait on the seat's login and
-    screen: None until the pass is past both and hands its `pane`.  What did not go in is tried
-    again, as often either way.  The owner, 21 Dec 2026: "I want an automatic system inside of AK,
-    which always when when this happens, the sessions get continued"; and of how long: "every hour
-    or so just send again".  A question the seat asked them never stopped that turn, so it holds
-    back no try.
+    screen: None until the pass is past both and hands its `pane`.  "tried" where a try went just
+    now.  What did not go in is tried again, as often either way.  The owner, 21 Dec 2026: "I want
+    an automatic system inside of AK, which always when when this happens, the sessions get
+    continued"; and of how long: "every hour or so just send again".  A question the seat asked
+    them never stopped that turn, so it holds back no try.
 
     Its record and its server decide, never what its screen says.  The seat's `safety_pause` says
     when ak's tries at this pause began and when the last one went.  A refusal later than the wait
@@ -8512,6 +8512,7 @@ def safety_continued(cfg, session, harness, state, dry_run, log, pane=None):
                                   or not refused_goes_on(plugin, held), asked=True)):
                 seat_write(name, safety_pause={"since": since, "tried": now})
                 log(f"{name}: a safety check stopped it; typed {said!r}")
+                return "tried"
         return True
     with notify.session_lock(name) as held:
         sent = plugin.continue_main(held, found[0], safety_line(held), str(uuid.uuid4()),
@@ -8525,7 +8526,7 @@ def safety_continued(cfg, session, harness, state, dry_run, log, pane=None):
         seat_write(held, safety_pause={"since": since, "tried": now})
     log(f"{held}: a safety check stopped it; continued it through its own server"
         + (", which did not confirm it" if sent == "uncertain" else ""))
-    return True
+    return "tried"
 
 
 def health(cfg, state, dry_run, log, names=None):
@@ -8852,8 +8853,8 @@ def health(cfg, state, dry_run, log, names=None):
                     continue    # a question may have arrived during slow meter I/O
                 current = pane_text(session)
                 if content_lines(harness, current) != content_lines(harness, pane):
-                    # a try just made redraws it too: the next pass sees whether that moved it
-                    if not continued:
+                    # a try just made redraws it: the next pass sees whether that moved it
+                    if continued != "tried":
                         observe(entry, current, harness, time.time())
                     continue
                 now = time.time()

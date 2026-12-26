@@ -149,7 +149,7 @@ class Health(seats.SeatErrorRecord):
             self.assertEqual(bool(self.state["stalls"][self.name].get("told")),
                              minute >= 63, minute)      # at 60 one goes in: the next look sees it moved nothing
 
-    def test_no_owner_who_resumed_during_the_look_is_told_it_stalled(self):
+    def test_an_owner_who_resumed_during_the_look_starts_the_hour_anew(self):
         observe = watch.observe
 
         def resumed(*args):
@@ -170,7 +170,8 @@ class Health(seats.SeatErrorRecord):
                 with patch.object(watch, "observe", resumed):
                     self.assertEqual(self.look(watch.STALL_WAIT), 0)
             self.assertIn("Working", self.pane)
-            self.assertFalse(self.state["stalls"][self.name].get("told"), (kind, queues))
+            stall = self.state["stalls"][self.name]
+            self.assertEqual((stall.get("told"), stall["since"]), (None, self.now), (kind, queues))
 
     def test_a_blank_or_asking_screen_holds_up_no_try(self):
         for pane in ("", "Would you like to run the following command?\n› 1. Yes, proceed (y)"):
