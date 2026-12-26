@@ -61,13 +61,13 @@ def running(*paths):
         for entry in entries:
             try:
                 env = _proc(entry, "environ")
-                cmd = None if env is None else _proc(entry, "cmdline")
+                cmd = _proc(entry, "cmdline")
             except OSError:      # gone meanwhile, or not ours to read
                 continue
-            if env is None or cmd is None:
-                execing.append(entry)
-            elif any(mark in cmd + env for mark in marks):
+            if any(mark in (cmd or b"") + (env or b"") for mark in marks):
                 found.add(int(entry.name))
+            elif env is None or cmd is None:
+                execing.append(entry)
         if not execing or time.monotonic() >= deadline:
             return found
         entries = execing
@@ -151,13 +151,15 @@ class KilledTest(unittest.TestCase):
             Exec(7, cmdline=[b"sh\0"], environ=[b"", b"", b"HOME=/tmp/h/home\0"], stat=[execing]),
             Exec(8, cmdline=[b"", b"", b"/bin/sh\0/tmp/h\0"], environ=[b"PATH=/bin\0"],
                  stat=[execing]),
+            # cmdline already names the Home while environ stays empty mid-exec
+            Exec(9, cmdline=[b"python3\0/tmp/h\0"], environ=[b""], stat=[execing]),
         ]
         slept = []
         clock = Clock(slept.append)
         clock.monotonic = lambda: len(slept)
         with patch.object(Path, "glob", return_value=entries), \
                 patch.object(sys.modules[__name__], "time", clock):
-            self.assertEqual(running("/tmp/h"), {7, 8})
+            self.assertEqual(running("/tmp/h"), {7, 8, 9})
 
 
 if __name__ == "__main__":
