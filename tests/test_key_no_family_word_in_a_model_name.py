@@ -21,6 +21,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
+from fixtures.akscreen import words
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
 
@@ -40,7 +41,7 @@ def lines(screen):
 
 def row(screen, seat):
     """The menu row of `seat`, highlighted or not, or None."""
-    return next((line for line in lines(screen) if re.match(rf"[› ] \d+  {seat} ", line)), None)
+    return next((line for line in lines(screen) if re.match(rf"[› ] +\d+ +{seat} ", line)), None)
 
 
 def offered(screen):
@@ -66,9 +67,9 @@ class NoFamilyWord(unittest.TestCase):
         term = Terminal(self.home, size=(110, 40), env={"NO_COLOR": "1"})
         screen = term.wait(lambda screen: all(row(screen, seat) for seat in
                                               ("fix-api", "acme-ask", "acme-web")), bound=OPENS)
-        self.assertRegex(row(screen, "fix-api"), r"^[› ] \d+  fix-api +6\.1 Sol max  ")
-        self.assertRegex(row(screen, "acme-ask"), r"^[› ] \d+  acme-ask +4 Argon high  ")
-        self.assertRegex(row(screen, "acme-web"), r"^[› ] \d+  acme-web +Opus 5\.5 xhigh  ")
+        self.assertRegex(words(row(screen, "fix-api")), r"^›? \d+ fix-api 6\.1 Sol max ")
+        self.assertRegex(words(row(screen, "acme-ask")), r"^›? \d+ acme-ask 4 Argon high ")
+        self.assertRegex(words(row(screen, "acme-web")), r"^›? \d+ acme-web Opus 5\.5 xhigh ")
 
     def models_screen(self):
         """Codex's and Antigravity's models as the models screen offers them, after taking in

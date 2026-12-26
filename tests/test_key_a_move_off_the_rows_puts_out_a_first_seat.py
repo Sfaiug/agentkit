@@ -42,7 +42,7 @@ class FirstSeat(unittest.TestCase):
         term.type(point(8, 1))                      # the header, of a screen with no row
         settled(term, "no sessions", bound=25)
         Seat(home, "acme", model="fable")
-        term.wait(lambda screen: "› 1  acme" in screen, bound=45)
+        term.wait(lambda screen: "›  1   acme" in screen, bound=45)
         term.type(point(9, 1))                      # on along the header
         rows = [plain(line) for line in settled(term, "acme", bound=25) if "acme" in plain(line)]
         self.assertEqual([row for row in rows if row.startswith("›")], [], rows)

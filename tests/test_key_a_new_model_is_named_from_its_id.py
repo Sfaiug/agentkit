@@ -22,6 +22,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
+from fixtures.akscreen import words
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
 
@@ -46,7 +47,7 @@ def lines(screen):
 
 def row(screen, seat):
     """The menu row of `seat`, highlighted or not, or None."""
-    return next((line for line in lines(screen) if re.match(rf"[› ] \d+  {seat} ", line)), None)
+    return next((line for line in lines(screen) if re.match(rf"[› ] +\d+ +{seat} ", line)), None)
 
 
 def c_names(screen):
@@ -76,8 +77,8 @@ class NamedFromItsId(unittest.TestCase):
         term = Terminal(self.home, size=(110, 40), env={"NO_COLOR": "1"})
         screen = term.wait(lambda screen: row(screen, "fix-api") and row(screen, "acme-ask"),
                            bound=OPENS)
-        self.assertRegex(row(screen, "fix-api"), r"^[› ] \d+  fix-api +Nova 7\.1 max  ")
-        self.assertRegex(row(screen, "acme-ask"), r"^[› ] \d+  acme-ask +Opus 5\.5 xhigh  ")
+        self.assertRegex(words(row(screen, "fix-api")), r"^›? \d+ fix-api Nova 7\.1 max ")
+        self.assertRegex(words(row(screen, "acme-ask")), r"^›? \d+ acme-ask Opus 5\.5 xhigh ")
         term.keys("c")
         screen = term.wait(lambda screen: "  Models" in lines(screen))
         self.assertEqual(c_names(screen), [name for harness, models in NAMED.items()
@@ -115,8 +116,8 @@ class NamedFromItsId(unittest.TestCase):
         Seat(self.home, "acme-vega", model=name)
         term = Terminal(self.home, size=(100, 30), env={"NO_COLOR": "1"})
         screen = term.wait(lambda screen: row(screen, "acme-vega"), bound=OPENS)
-        self.assertRegex(row(screen, "acme-vega"),
-                         rf"^[› ] \d+  acme-vega +7\.2 Vega {entry['effort']}  ")
+        self.assertRegex(words(row(screen, "acme-vega")),
+                         rf"^›? \d+ acme-vega 7\.2 Vega {entry['effort']} ")
 
 
 if __name__ == "__main__":

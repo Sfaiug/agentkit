@@ -19,13 +19,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akscreen import seat_line
+from fixtures.akscreen import seat_line, words
 from fixtures.akterm import Terminal
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
 ROW_KEYS = "  ⏎ start   tab models   esc back"
 UNFILED = "not assigned yet"
-CREW = "     build and review: Fable 5.1 xhigh, 6 Astra xhigh"
+CREW = "       build and review: Fable 5.1 xhigh, 6 Astra xhigh"
 SHIPPED = 'orchestrator = "opus"\nworkers = ["opus", "astra"]'
 DEFAULTS = 'orchestrator = "fable"\nworkers = ["fable", "astra"]'
 
@@ -87,7 +87,7 @@ class NewRow(unittest.TestCase):
         self.assertNotIn(UNFILED, menu.screen().splitlines())
         screen = self.new_row(menu)
         row, under = highlighted(screen)
-        self.assertRegex(row, r"^› 3  ▏[a-z-]+ +Fable 5.1 xhigh  new$")
+        self.assertRegex(words(row), r"^› 3 ▏[a-z-]+ Fable 5.1 xhigh new$")
         self.assertEqual(under, CREW)
         rows = screen.splitlines()
         headings = [line for line in rows[:rows.index(row)] if line[:1].isalpha()]
@@ -98,10 +98,10 @@ class NewRow(unittest.TestCase):
         self.new_row(menu)
         menu.type("My Seat!")            # `!` can be no part of a name
         screen = menu.wait(lambda screen: "my-seat▏" in screen)
-        self.assertRegex(highlighted(screen)[0], r"^› 3  my-seat▏ +Fable 5.1 xhigh  new$")
+        self.assertRegex(words(highlighted(screen)[0]), r"^› 3 my-seat▏ Fable 5.1 xhigh new$")
         menu.keys("BSpace")
         screen = menu.wait(lambda screen: "my-sea▏" in screen)
-        self.assertRegex(highlighted(screen)[0], r"^› 3  my-sea▏ +Fable 5.1 xhigh  new$")
+        self.assertRegex(words(highlighted(screen)[0]), r"^› 3 my-sea▏ Fable 5.1 xhigh new$")
         menu.keys("Escape")
         rows = menu.wait(shown(MAIN_KEYS)).splitlines()
         self.assertNotIn(UNFILED, rows)
@@ -116,10 +116,10 @@ class NewRow(unittest.TestCase):
         for name in ("atoll-fix", "acme-watch"):
             with self.subTest(name):
                 menu.type(name)
-                refusal = f"     a seat is called {name} already"
+                refusal = f"       a seat is called {name} already"
                 screen = menu.wait(shown(refusal))
                 row, crew = highlighted(screen)
-                self.assertRegex(row, rf"^› 3  {name}▏ +Fable 5.1 xhigh  new$")
+                self.assertRegex(words(row), rf"^› 3 {name}▏ Fable 5.1 xhigh new$")
                 self.assertEqual(crew, "")
                 lines = screen.splitlines()
                 self.assertEqual(lines[lines.index(row) + 1], refusal)
@@ -135,7 +135,7 @@ class NewRow(unittest.TestCase):
                 self.assertEqual(sorted(path.name for path in state.glob("session-*.json")),
                                  records)
                 menu.keys(*["BSpace"] * (len(name) - 1))
-                menu.wait(lambda screen: highlighted(screen)[0].startswith("› 3  ▏"))
+                menu.wait(lambda screen: highlighted(screen)[0].startswith("›  3   ▏"))
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")

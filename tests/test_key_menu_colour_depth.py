@@ -18,6 +18,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.aklooks import colours, ink, look, looks, plain, settled
+from fixtures.akscreen import words
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 
@@ -65,7 +66,7 @@ class ColourDepth(unittest.TestCase):
         self.assertEqual(colours(screen), set())
         rows = [plain(line).rstrip() for line in screen]
         self.assertEqual(rows[1], "─" * 100)
-        self.assertIn("› 1  acme  Opus 5.5 xhigh  ! needs you", rows)
+        self.assertIn("› 1 acme Opus 5.5 xhigh ! needs you", list(map(words, rows)))
         self.assertIn(KEYS, rows)
 
     def test_no_color_leaves_the_help_without_a_mark_of_style(self):

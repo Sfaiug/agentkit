@@ -1,4 +1,5 @@
-"""An uncut suite's quick set fits in its slowest entry's time, not the whole record.
+"""An uncut suite's quick set fits in its slowest entry's time, not the whole record, and no set
+outgrows five minutes.
 
 In-process against `round_tests.chosen`: the time record, history and target are stubbed, with
 real files in a temporary directory for the checkout's tests.
@@ -51,6 +52,12 @@ class UncutQuickSetAllowance(unittest.TestCase):
 
     def test_a_cut_suite_with_a_landing_piece_keeps_its_piece_allowance(self):
         self.assertEqual(self.chosen(CUT, 1000), (CUT, ["t/a.sh", "t/b.sh", "t/c.sh"]))
+
+    def test_no_quick_set_outgrows_five_minutes_however_long_a_piece_takes(self):
+        times = {"t/a.sh": 250, "t/b.sh": 400, "t/c.sh": 60}
+        for line, piece in ((CUT, 1800), (CUT, None), (UNCUT, None)):
+            with self.subTest(line=line, piece=piece):
+                self.assertEqual(self.chosen(line, piece, times), (line, ["t/a.sh"]))
 
 
 if __name__ == "__main__":

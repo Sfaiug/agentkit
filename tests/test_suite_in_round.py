@@ -214,6 +214,7 @@ class SuiteInRound(unittest.TestCase):
         self.assertIn(f"runs once at landing on the commit to be merged: {SUITE}", prompt)
         self.assertIn("These run at landing; their absence here is by design "
                       "and is never a finding.", prompt)
+        self.assertIn("ak runs the project's own tests itself once you pass the change", prompt)
         self.assertNotIn(SUITE + "\n[exit", prompt)
         clause = "the repository's `tests:` suite, and checks marked deferred"
         self.assertIn(clause, worker.PREAMBLES["reviewer"])

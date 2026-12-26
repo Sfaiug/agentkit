@@ -29,7 +29,7 @@ from . import (box, command_help, config, gate, gc, gitcall, history, host, job 
                transitions, turns, usage, versions, waiter, watch, worker, worktrees)
 from .deliver import (GITHUB_RETRIES, MERGE_METHODS, do_merge, end_on_dependency,
     finish_blocked, join_line, land, merge, merge_own_pr, observe_delivery, own_pr_heads, pr_head,
-    push_pr_branch, release_line)
+    mark_merged, push_pr_branch, release_line)
 from .deliver import (LANDING_COUNTS, PUSH_RIGHTS, checks, gh_json, github_body,
     push, require_review_pass, rights, wait_checks)
 from .roundloop import execute, final_check, integrate, review, rounds
@@ -2112,7 +2112,7 @@ def cmd_merge(argv):
             elif info.get("state") == "MERGED":
                 # a delivery whose merge went through before its record did: what proving
                 # it live stands on is recorded here as on every merge path
-                state.update(merged=True, **watch.merge_record(lp.wt, head))
+                mark_merged(state, lp.wt, head)
             elif info.get("state") != "OPEN":
                 note(lp, "PR is closed without a merge", failed=True)
         if not state.get("merged") and not state.get("merge_failed"):
@@ -3292,8 +3292,8 @@ def fix_own_pr(cfg, run_dir, url, state, opts, log):
                 f"{lp.executor} (findings on PR #{number})")
             lp.context = (fix_body(state, current.get("body"), lp.cmds, number)
                           + repo_rules(lp.wt, state["base_sha"]))
-            fix = (f"{lp.context}\n\n{overridden_section(lp.state)}## Reviewer findings to fix\n"
-                   f"{without_followups(lp.findings)}")
+            fix = (f"{lp.context}\n\n{overridden_section(lp.state, with_log=True)}"
+                   f"## Reviewer findings to fix\n{without_followups(lp.findings)}")
             try:
                 # what the fixer says stays in its turn's directory, where the next round's
                 # record reads it (`fixer_words`), resumed after a cut or not

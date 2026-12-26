@@ -25,7 +25,7 @@ from fixtures.akscreen import seat_line
 from fixtures.akterm import Terminal
 
 OPENS = 60      # the first draw looks at every seat, which a loaded host makes slow
-UNDER = " " * 5     # an open line starts under the row's name
+UNDER = " " * 7     # an open line starts under the row's name
 COLOURS = re.compile(r"\x1b\[[0-9;]*m")
 LIVE = Path("/proc/sys/kernel/random/boot_id")
 
@@ -44,7 +44,7 @@ def alive(pid):
 def opened(screen, name):
     """The row of `name` while highlighted and the line above the keys, or None."""
     lines = [line.rstrip() for line in COLOURS.sub("", screen).splitlines()] + [""]
-    at = next((n for n, line in enumerate(lines) if re.match(rf"› \d+  {name} ", line)), None)
+    at = next((n for n, line in enumerate(lines) if re.match(rf"› +\d+ +{name} ", line)), None)
     return None if at is None else (lines[at], seat_line(lines))
 
 
@@ -85,7 +85,7 @@ class OpenLine(unittest.TestCase):
                            ("0904-eeee", {"state": "pass", "step": "merge"})):
             home.write(f".agentkit/runs/20261020-{run}/run.json",
                        {**state, "launched_session": "fix-api"})
-        menu = Terminal(home, size=(100, 30), env={"TERM": "xterm"})
+        menu = Terminal(home, size=(102, 30), env={"TERM": "xterm"})     # room for every row's line
         cls.addClassCleanup(menu.exit_code)
         cls.addClassCleanup(menu.keys, "Escape")
         menu.wait(lambda screen: all(word in screen for word in ("✓ done", "● working",

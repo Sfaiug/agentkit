@@ -27,6 +27,8 @@ class LandingReviewSpendsNoRound(Sandbox):
         _, owner, self.wt = make_repos(self.root)
         self.lp, self.run_dir, _ = make_loop(self.root, self.wt, rounds=3, spent=3)
         self.lp.state["merge_method"] = "merge"
+        for row in self.lp.state["round_summaries"]:
+            row["finding_count"] = 0        # as every recorded PASS says
         self.lp.save()
         (owner / "base.txt").write_text("target moved\n")
         run.git(owner, "add", ".")
@@ -36,6 +38,7 @@ class LandingReviewSpendsNoRound(Sandbox):
         self.tip = run.git(self.wt, "rev-parse", "origin/main")
         self.events = []
         self.verdicts = iter(["PASS"])
+        self.left = 1       # the findings a failed review leaves
         self.stack.enter_context(patch.object(gate, "run_done_when",
                                               return_value=(True, "$ true\n[exit 0]\n")))
         self.stack.enter_context(patch.object(turns, "call_retrying", side_effect=submitting(self.reviewer)))
@@ -47,7 +50,9 @@ class LandingReviewSpendsNoRound(Sandbox):
         self.assertEqual(role, "reviewer")
         self.events.append(("reviewer", out.parent.name))
         verdict = next(self.verdicts)
-        finding = "- work.txt:1 - the merged tree breaks\n" if verdict == "FAIL" else "- none\n"
+        finding = ("- work.txt:1 - the merged tree breaks\n" + "".join(
+            f"- work.txt:1 - and breaks {n} more\n" for n in range(1, self.left))
+            if verdict == "FAIL" else "- none\n")
         answer = f"VERDICT: {verdict}\n\n## Findings\n{finding}"
         out.mkdir(parents=True)
         (out / "final.md").write_text(answer)
@@ -122,8 +127,18 @@ class LandingReviewSpendsNoRound(Sandbox):
         self.assertEqual(state["round_summaries"][:1], self.history)
         self.assertTrue(state["merged"])
 
-    def test_fail_at_the_budget_is_reviewed_and_keeps_its_findings(self):
+    def test_two_findings_left_at_the_budget_get_an_extra_round(self):
         self.pending_merge()
+        self.left = 2
+        self.verdicts = iter(["FAIL", "PASS"])
+        self.assertTrue(self.land())
+        self.assertEqual(self.events, [("reviewer", "round-3"), ("fixer", 4),
+                                       ("reviewer", "round-4")])
+        self.assertTrue(record.read_state(self.run_dir)["merged"])
+
+    def test_three_findings_left_at_the_budget_are_kept_and_get_no_extra_round(self):
+        self.pending_merge()
+        self.left = 3
         self.verdicts = iter(["FAIL"])
         self.assertFalse(self.land())
         self.assertEqual(self.events, [("reviewer", "round-3")])
@@ -169,6 +184,7 @@ class LandingReviewSpendsNoRound(Sandbox):
 
     def test_legacy_landing_review_fail_at_the_budget_keeps_its_findings(self):
         resumed = self.legacy_merge()
+        self.left = 3
         self.verdicts = iter(["FAIL"])
         run.rounds(resumed)
         self.assertEqual(self.events, [("reviewer", "round-3")])

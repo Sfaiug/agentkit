@@ -45,7 +45,7 @@ class TurnInTheLoop(unittest.TestCase):
         first = child.highlighted(lines)
         self.assertNotIn("seat-01", first)
         # the first seat of the page turned to is the first row under its heading
-        self.assertEqual(first, next(line for line in lines if re.match(r"[›> ] +\d+  ", line)))
+        self.assertEqual(first, next(line for line in lines if re.match(r"[›> ] +\d+ +", line)))
         child.send(LEFT)
         lines = child.frame(lambda lines: page_of(lines).startswith("1 / "))
         self.assertIn("seat-01", child.highlighted(lines))

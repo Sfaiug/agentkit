@@ -35,7 +35,7 @@ ROWS = [seat(1, "fix-api"), seat(2, "acme-web", unsent="Merge PR #7 by bob")] + 
 def blocks(infos, width, most=None):
     """The seats' blocks as a pipe draws them: every row opens its lines (`menu.detail`)."""
     widths = menu.v5o_column_widths(infos, width)
-    room = widths["room"] - (2 + widths["num"] + 2)
+    room = widths["room"] - widths["names"]
     details = {info["name"]: menu.detail(info, room) for info in infos}
     return menu.v5o_seat_blocks(infos, width, widths, most, details)
 
@@ -105,7 +105,7 @@ class UnsentTextWhole(Sandbox):
         self.assertNotIn(TEXT, screen)
         # its lines above the keys are half the screen at most, the last ending in `…`,
         # and the rows after it stay on the page
-        self.assertIn("the legacy fields the importer needs. Reason… ←", screen)
+        self.assertIn("the legacy fields the importer needs.… ←", screen)
         self.assertIn("2 acme-web opus ! needs you", screen)
         self.assertTrue(screen.endswith("← 1 / 3 → n new c config esc leave"), screen)
 

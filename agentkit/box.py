@@ -111,6 +111,23 @@ def _go_cache(env):
         return None
 
 
+def _holds_go(clean, cwd):
+    """Whether the checkout at `cwd` tracks a Go module; yes for a folder that is no checkout, and
+    where git cannot tell.
+
+    A box shown the cache (`_warm`) waits until all the host has to write is on its disk, as it
+    starts and again as it ends: 13 to 19 s each on a host whose disk was busy half the time, and
+    6 ms without. One test of a run's turns took over 100 s, not 31 (25 Dec 2026)."""
+    if cwd is None or not (Path(cwd) / ".git").exists():
+        return True
+    env = {key: value for key, value in clean.items() if not key.startswith("GIT_")}
+    try:
+        listed = _git(["ls-files", "--", ":(glob)**/go.mod"], env, cwd)
+    except subprocess.TimeoutExpired:
+        return True
+    return listed.returncode != 0 or bool(listed.stdout)
+
+
 def _warm(cache, scratch, hidden):
     """bwrap's words showing a turn the account's Go build cache at /var/tmp/go-build, what the
     turn writes there kept in scratch; none where the cache is missing, holds or lies in a hidden
@@ -213,7 +230,7 @@ def _devices():
     """The host's device nodes a box binds: those whose mode gives the account read or write
     access. None is opened to find out, and no link or directory is copied."""
     for device in sorted(Path("/dev").rglob("*")):
-        # The box gets disk-backed shm; do not bind the host's transient files.
+        # The box gets a shm of its own; do not bind the host's transient files.
         if device.is_relative_to("/dev/shm"):
             continue
         # ptmx needs its devpts mount; binding one inode breaks terminal allocation.
@@ -344,9 +361,19 @@ def _copy_run(source, destination, hidden):
                                 copied.write(content)
 
 
-def _own(scratch, clean, cwd, writable, hidden):
-    """A copy of /run without services, and empty temporary and runtime directories."""
-    from . import config
+def spilled(cwd):
+    """The note that the kernel killed a check of this repository for memory, which its temporary
+    files may have filled: for a day its checks keep them on disk."""
+    from . import config, gitcall
+    return config.STATE / f"checks-on-disk-{gitcall.repository_id(cwd)}"
+
+
+def _own(scratch, clean, cwd, writable, hidden, check=False):
+    """A copy of /run without services, and empty temporary and runtime directories: each in
+    scratch, but /dev/shm and a capped check's temporary ones (None) in memory, counted against
+    the cap. On disk, tests' short-lived files made one host write 9 TB a day and four files of
+    database tests take 204 seconds, not 114 (25 Dec 2026)."""
+    from . import config, host
     own = {path.resolve() for path in TRANSIENT}
     for path in config.manifest_paths(("$XDG_RUNTIME_DIR",), clean, cwd):
         if path.is_dir():
@@ -358,8 +385,13 @@ def _own(scratch, clean, cwd, writable, hidden):
                 own.add(real)
     # Bubblewrap's /dev has a shm directory even where the host's links into /run.
     own.add(Path("/dev/shm"))
-    binds = {path: Path(scratch, str(i)) for i, path in enumerate(sorted(own))}
-    for source in binds.values():
+    memory, note = {Path("/dev/shm")}, check and spilled(cwd)
+    # Without a cap no kill would end files that outgrow the memory: the host would run out.
+    if check and host.memory_capped() and not (note.exists() and time.time() - note.stat().st_mtime < 86400):
+        memory.update((Path("/tmp").resolve(), Path("/var/tmp").resolve()))
+    binds = {path: None if path in memory else Path(scratch, str(i))
+             for i, path in enumerate(sorted(own))}
+    for source in filter(None, binds.values()):
         source.mkdir(parents=True, exist_ok=True)
     run = Path("/run").resolve()
     _copy_run(run, binds[run], hidden)
@@ -405,7 +437,13 @@ def _bind(own, writable, homes=(), thrown=()):
         parent = next((parent for parent in path.parents if parent in binds), None)
         if path in overlays:
             args.extend(["--overlay-src", str(path), "--tmp-overlay", str(path)])
+        elif binds[path] is None:
+            # A tmpfs stops at half the host's memory, which a cap may exceed, and a full one kills
+            # nothing, so `spilled` would never hear of it. 4 TiB leaves the end to the cap.
+            args.extend([*(() if path == Path("/dev/shm") else ("--size", str(4 << 40))),
+                         "--tmpfs", str(path)])
         elif (parent is None or parent in overlays or (parent in readonly and path in writable)
+              or binds[parent] is None
               or binds[parent] / path.relative_to(parent) != binds[path]):
             args.extend(["--ro-bind" if path in readonly - writable else "--bind",
                          str(binds[path]), str(path)])
@@ -650,7 +688,7 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
         read, write = os.pipe()
         try:
             # Short aliases allow Unix sockets even when out has a long run id.
-            own = _own(scratch, clean, cwd, writable, targets)
+            own = _own(scratch, clean, cwd, writable, targets, home_overlay)
             mounts, overlaid, placed = _bind(own, writable, homes, tree)
             if worktree_view:
                 mounts += _shown(view, {*placed, *homes}, writable, targets, scratch)
@@ -658,7 +696,8 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
             clean["TMPDIR"] = "/var/tmp"
             if not home_overlay:
                 # Go caches builds under HOME, read-only here: a turn's build failed (5 Nov 2026).
-                mounts += _warm(_go_cache(clean), Path(scratch), targets)
+                if _holds_go(clean, cwd):
+                    mounts += _warm(_go_cache(clean), Path(scratch), targets)
                 clean["GOCACHE"] = "/var/tmp/go-build"
             elif "GOCACHE" not in clean:
                 # A check's throwaway HOME shows the account's warm cache, but a command moving

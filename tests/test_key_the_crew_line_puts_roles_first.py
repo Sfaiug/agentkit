@@ -72,7 +72,7 @@ class TheCrewLinePutsRolesFirst(unittest.TestCase):
     def under(self, menu, name):
         """The line under `name`'s row on that menu."""
         lines = [line.rstrip() for line in self.menus[menu].splitlines()] + [""]
-        at = next((n for n, line in enumerate(lines) if re.match(rf"[›> ] \d+  {name} ", line)),
+        at = next((n for n, line in enumerate(lines) if re.match(rf"[›> ] +\d+ +{name} ", line)),
                   None)
         self.assertIsNotNone(at, "\n".join(lines))
         return lines[at + 1]
@@ -88,7 +88,7 @@ class TheCrewLinePutsRolesFirst(unittest.TestCase):
 
     def test_a_seat_with_nobody_beside_its_orchestrator_opens_no_crew_line(self):
         for menu in self.menus:
-            self.assertRegex(self.under(menu, "calm"), r"^$|^[›> ] \d+  ")   # the gap, or a row
+            self.assertRegex(self.under(menu, "calm"), r"^$|^[›> ] +\d+ +")   # the gap, or a row
 
 
 if __name__ == "__main__":

@@ -10,10 +10,10 @@ and landing runs it.  Then those landing checks of the last WINDOW were red on, 
 (`history.test_audit`), each as the name the record times it by: its own, else its file's, for a
 runner that reports a file's seconds and names the test that failed (`tests/a.py::test_b`).  A
 name stands once, by the distinct runs its reds stopped, the most first, then quickest by
-recorded time, then by name, as many as their recorded times fit in one piece of the suite: the
-median piece of the latest landing check that ran it whole, or its slowest entry's time for a
-suite that runs uncut or no landing ran whole in pieces yet.  A test taken by its own name whose
-file is taken too is not handed, as the file runs it; the piece a ceiling, its time goes to no
+recorded time, then by name, as many as their recorded times fit in one piece of the suite, at
+most LONGEST: the median piece of the latest landing check that ran it whole, or its slowest
+entry's time for a suite that runs uncut or no landing ran whole in pieces yet.  A test taken by
+its own name whose file is taken too is not handed, as the file runs it; its time goes to no
 other.  With the time left, one more can run from the preceding WINDOW, ranked the same way
 by distinct merges sharing a changed path outside the known tests (`landing_history.past_edits`).
 Left out are one the record times by neither name, one whose file is gone, and one the
@@ -47,6 +47,12 @@ from . import (batch_replay, config, delivery_latency, gitcall, history, landing
 # The landings looked back over: a ceiling on what a round spends, never a target, so a project
 # whose landings were red on fewer tests runs fewer.
 WINDOW = batch_replay.WINDOW
+# The most recorded seconds of them a round runs, however long a piece of the suite takes.  A piece
+# takes longer the busier the host is, so sets as long as one made a busy host busier: on 25 Dec
+# 2026 a piece took half an hour, and 9 of 14 working runs stood in their sets.  Of the 145 sets
+# that met a red in the 21 days before, 78% had within 5 recorded minutes, 91% within 10; what a
+# set leaves out, the whole suite runs.
+LONGEST = 300
 _HEX_SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 _HINT_PATH = re.compile(r"[A-Za-z0-9_./-]+")
 _WORD_RUN = re.compile(r"\w+")
@@ -350,10 +356,11 @@ def chosen(lp):
                  for name in tests]
     # One piece of the suite, a ceiling as WINDOW is: a suite cut finer runs fewer.  One the
     # target runs uncut, whatever it ran as before, or no landing ran whole in pieces yet, its
-    # slowest entry's time: the finest piece it could be cut into, so the top red always fits.
+    # slowest entry's time: the finest piece it could be cut into, so the top red fits if any may.
     # Decimal keeps decimal-second times (e.g. 10.1 + 30.2 in 40.3) from dropping an exact fit.
     sharded = gate.names_shard(line)
-    budget = Decimal(str(piece if piece is not None and sharded else max(times.values())))
+    budget = Decimal(str(min(LONGEST, piece if piece is not None and sharded
+                             else max(times.values()))))
 
     def candidates(failures):
         stops = {}

@@ -25,7 +25,7 @@ from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 from fixtures.notes import Notes
 from test_key_a_round_runs_its_changes_tests import SUITE
-from test_key_a_round_runs_the_tests_that_fail_most_at_landing import CUT, DAY, NOW
+from test_key_a_round_runs_the_tests_that_fail_most_at_landing import CUT, DAY, NOW, handed
 
 TASKS = ("one", "two", "three")
 TIMES = {"./tests/first.sh": 20, "./tests/second.sh": 20, "./tests/third.sh": 20}
@@ -111,8 +111,8 @@ class ThreeRuns(unittest.TestCase):
             self.assertEqual(done.code, 0, f"{name}: {done.out}{done.err}")
 
     def test_the_red_tests_fit_one_piece_of_the_latest_whole_run(self):
-        self.assertEqual(self.notes["two"][:2],
-                         ["review", "suite ./tests/first.sh ./tests/second.sh"])
+        self.assertEqual([sorted(r) for r in handed(self.notes["two"])],
+                         [["./tests/first.sh", "./tests/second.sh"]])
 
     def test_a_later_whole_run_cut_finer_fits_fewer(self):
         self.assertEqual(self.notes["three"][:2], ["review", "suite ./tests/first.sh"])

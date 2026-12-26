@@ -61,7 +61,7 @@ class TheFeaturesFirstRowsComeUp(list_comes_up.ComesUp, unittest.TestCase):
         self.held = None
 
     def test_the_rows_the_first_list_brings_come_up_where_they_land(self):
-        features_screen.steady(self.term, "› 1  acme-fix")
+        features_screen.steady(self.term, "›  1   acme-fix")
         self.term.keys("k")
         features_screen.steady(self.term, "› ACME")
         self.term.keys("Enter")

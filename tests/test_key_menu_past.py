@@ -20,6 +20,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, Home
+from fixtures.akscreen import words
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
 
@@ -101,7 +102,7 @@ class PastSessions(unittest.TestCase):
 
     def test_a_stopped_seat_has_no_row_on_the_main_screen_and_p_past_is_offered(self):
         self.assertNotIn("beta", self.main)
-        self.assertIn("1  fix-api  Opus 5.5", self.main)
+        self.assertIn("1 fix-api Opus 5.5", words(self.main))
         self.assertIn("p past", last_line(self.main))
 
     def test_p_lists_it_under_the_day_it_closed_numbered_from_1(self):

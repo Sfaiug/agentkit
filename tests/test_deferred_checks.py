@@ -92,6 +92,7 @@ class DeferredChecks(unittest.TestCase):
         self.assertIn(first, prompt)
         self.assertIn(second, prompt)
         self.assertIn(sentence, prompt)
+        self.assertNotIn("the project's own tests", prompt)     # it declares no `tests:` to run
         output = prompt.index("## Done-when output")
         self.assertLess(prompt.index(first), prompt.index("```", output))
         self.assertLess(prompt.index(second), prompt.index(sentence))

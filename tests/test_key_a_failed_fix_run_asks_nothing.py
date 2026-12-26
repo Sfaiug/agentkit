@@ -29,7 +29,7 @@ FOLLOW_UP = {"final": "One for later.", "hand_in": [
     ["follow-up", "retry.txt:1", "fixture defect", "the fixture says so", "--run",
      "test ! -f retry.txt || { wc -l < retry.txt; false; }"], ["done"]]}
 # The fix run's done-when, the follow-up's command, never passes: retry.txt stays.  Changing its
-# failure's output avoids the stop for identical failures before round 3.
+# failure's output avoids the stop for identical failures before its last round.
 ATTEMPT = {"sh": "printf 'attempt\\n' >> retry.txt", "commit": "try again", "final": "Tried.",
            "hand_in": [["done"]]}
 
@@ -89,7 +89,8 @@ class AFailedFixRunAsksNothing(unittest.TestCase):
         fix = state(self.fix)
         self.assertEqual(fix["followup"]["run"], self.parent.name)
         self.assertEqual((fix["state"], fix["merged"], fix["rounds"]), ("fail", False, 3))
-        self.assertEqual([done["verdict"] for done in fix["round_summaries"]], ["FAIL"] * 3)
+        # its three, and the two extra ones a change whose last review left nothing has
+        self.assertEqual([done["verdict"] for done in fix["round_summaries"]], ["FAIL"] * 5)
 
     def test_nothing_is_typed_into_the_seat_for_it(self):
         # Every line typed is the merge's or the task's, the task's typed after the fix ended.

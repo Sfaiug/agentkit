@@ -226,15 +226,21 @@ def record_findings(lp, review_dir, submitted, verdict=None):
     lp.state["review_records"] = submitted.records
 
 
-def overridden_section(state):
+def overridden_section(state, *, with_log=False):
     """Why the loop failed what the reviewer passed, to lead wherever that review is shown.
 
     It lives in the round's review record, never in the reviewer's text, whose kept tail
-    a long report would push it out of.
+    a long report would push it out of.  With `with_log`, the failing tests' output follows
+    so a fixer reads every failure, not only the first line.
     """
     review = state.get("review")
-    why = review.get("overridden") if isinstance(review, dict) else None
-    return f"## Overridden to FAIL\n{why}\n\n" if why else ""
+    if not isinstance(review, dict) or not (why := review.get("overridden")):
+        return ""
+    log = review.get("overridden_log") if with_log else None
+    text = turns.read_answer(log) if isinstance(log, str) and log else None
+    if text and text.strip():
+        return f"## Overridden to FAIL\n{why}\n\n```\n{text.strip()}\n```\n\n"
+    return f"## Overridden to FAIL\n{why}\n\n"
 
 
 def saved_findings(run_dir, state):

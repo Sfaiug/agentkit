@@ -49,14 +49,14 @@ def attached(home):
 def row(screen, name):
     """The seat's screen row, counted from 1, and its line above the keys."""
     lines = screen.splitlines()
-    at = next(i for i, line in enumerate(lines) if re.match(rf"[› ] \d  {name}  ", line))
+    at = next(i for i, line in enumerate(lines) if re.match(rf"[› ] +\d +{name}  ", line))
     return at + 1, seat_line(lines)
 
 
 def highlighted(number, name, line_open):
     """The menu with that seat highlighted and its line open or closed."""
     def test(screen):
-        return f"› {number}  {name}  " in screen and line_open == bool(row(screen, name)[1])
+        return f"›  {number}   {name}  " in screen and line_open == bool(row(screen, name)[1])
     return test
 
 
@@ -96,7 +96,7 @@ class OpensASeat(unittest.TestCase):
 
     def test_enter_opens_the_highlighted_seat_and_back_its_line_is_closed(self):
         self.menu.keys("j")
-        self.menu.wait("› 2  atoll-ask  ")
+        self.menu.wait("›  2   atoll-ask  ")
         self.menu.keys("k")
         self.menu.wait(highlighted(1, "atoll-fix", line_open=True))
         self.menu.keys("Enter")
@@ -108,7 +108,7 @@ class OpensASeat(unittest.TestCase):
         self.menu.type(f"\x1b[<0;8;{at}M")
         # a key after the button went down is answered on the menu: the press opened nothing
         self.menu.keys("j")
-        self.menu.wait("› 2  atoll-ask  ")
+        self.menu.wait("›  2   atoll-ask  ")
         self.assertEqual(attached(self.home), [])
         self.menu.type(f"\x1b[<0;8;{at}m")
         self.opened("atoll-fix")
@@ -123,12 +123,12 @@ class DryRun(unittest.TestCase):
             menu = Terminal(home, "--dry-run", size=(100, 30))
             menu.wait(KEYS)
             menu.keys("j")
-            menu.wait("› 2  ghost-a  ")
+            menu.wait("›  2   ghost-a  ")
             # each number brings the menu straight back: nothing was attached or started
             menu.keys("1")
-            menu.wait("› 1  atoll-ask  ")
+            menu.wait("›  1   atoll-ask  ")
             menu.keys("2")
-            menu.wait("› 2  ghost-a  ")
+            menu.wait("›  2   ghost-a  ")
             self.assertEqual(attached(home), [])
             menu.keys("Escape")
             self.assertEqual(menu.exit_code(), 0)

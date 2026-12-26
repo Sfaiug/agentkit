@@ -12,7 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox, parses
 from test_run_records_read_once import write
-from agentkit import config, look, menu, parsed, record, transitions, watch
+from agentkit import config, look, menu, orch, parsed, record, statusbar, transitions, watch
 
 
 def retained():
@@ -116,6 +116,16 @@ class SeatRecords(Sandbox):
         self.assertEqual(tasks, ["build"])
         self.assertLessEqual(set(opened), {"build"})
         self.assertEqual(kept, [])     # a seat reads its own whole, never keeps it
+
+    def test_a_press_on_its_bar_opens_no_peer_s_run(self):
+        write(config.RUNS / "peer", launched_session="web")
+        menu.seat_records("api")
+        config.save_session(config.load(), "api", "opus", ["opus"])
+        with patch.object(orch, "find", return_value={"name": "api"}), \
+                patch.object(statusbar, "_tell"), parses() as opened:
+            statusbar.press("api", "pause")
+        self.assertEqual(watch.seat_read("api")["word"], "paused")
+        self.assertNotIn("peer", opened)
 
     def test_without_sqlite_peers_stay_compact_and_the_full_read_stays_whole(self):
         peer = config.RUNS / "peer"

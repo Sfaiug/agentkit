@@ -448,11 +448,17 @@ def redress(session, answer, cfg=None, records=None, mine=None):
 def press(name, word):
     """A click on the seat's own `pause`, `play` or `first` (`_clicks`): its mark is turned from what
     that word said it was, whatever was marked elsewhere since, and its bar says so at once."""
-    from . import watch   # as in `seats`
+    from . import menu, watch   # as in `seats`
     said = {**config.marks(name), "paused": word == "play"}      # `first` is one word for both
     seat_options.press({"name": name, **said}, word if word == "first" else "pause", daemon=False)
     if session := orch.find(name):
-        watch.announce_state(session)
+        # its buttons first: what the seat is now is read from its runs, seconds on a busy host
+        _tell(name, [(f"={name}:", *_options(name, watch.seat_read(name).get("word")))])
+        watch.announce_state(session, records=menu.seat_records(name))
+
+
+def _options(name, word):
+    return OPTIONS, seat_options.on_bar({**config.marks(name), "word": word})
 
 
 def _write(name, model, word=None, lasts=None, cfg=None, versions=(), every=False):
@@ -479,6 +485,6 @@ def _write(name, model, word=None, lasts=None, cfg=None, versions=(), every=Fals
     _tell(None if every else name,
           [(f"={name}:", option, value)
            for option, value in (*layout(), *zip(TOPS, tops), *zip(WHYS, whys_drawn), (KEY, key),
-                                 (OPTIONS, seat_options.on_bar({**config.marks(name), "word": word})),
+                                 _options(name, word),
                                  *((move, _hint(text) + "  ") for move, text in MOVES.items()),
                                  ("set-titles-string", title))])

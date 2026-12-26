@@ -3,12 +3,14 @@
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import io
 import json
+import mmap
 import os
 from pathlib import Path
 import plistlib
 import select
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -48,12 +50,70 @@ class Sandbox(unittest.TestCase):
     def process(self, *args):
         return self.spawn([sys.executable, str(REPO / "bin/ak"), *args])
 
-    def serve(self, timeout=0.5):
-        # Assigning the timeout also works on the old module, where it is ignored.
-        return self.spawn([sys.executable, "-c",
-                           "from agentkit import macbridge; "
-                           f"macbridge.HEARTBEAT_TIMEOUT = {timeout!r}; "
-                           "raise SystemExit(macbridge.fetch_main(['--serve']))"])
+    def serve(self, timeout=macbridge.HEARTBEAT_TIMEOUT):
+        """Run `fetch --serve` on a test-controlled monotonic clock.
+
+        A 32-byte shared file holds `(now, beat_at, polls, reads)`: `now` is
+        written by the test, `polls` counts entries into `select.select`,
+        `reads` counts stdin reads whose loop iteration returned to `select`,
+        and `beat_at` is the `now` at which `serve` extended its deadline on a
+        complete heartbeat before returning to `select`. Because virtual time
+        advances only in steps under `timeout` after `serve` records the prior
+        beat, host load cannot expire a live session.
+        """
+        path = self.root / f"clock-{len(list(self.root.glob('clock-*.bin')))}.bin"
+        path.write_bytes(struct.pack("<dddd", 0.0, -1.0, 0.0, 0.0))
+        fh = path.open("r+b")
+        self.addCleanup(fh.close)
+        buf = mmap.mmap(fh.fileno(), 32)
+        self.addCleanup(buf.close)
+        code = (
+            "import mmap, os, select, struct, sys\n"
+            "from agentkit import macbridge\n"
+            f"fh = open({str(path)!r}, 'r+b')\n"
+            "buf = mmap.mmap(fh.fileno(), 32)\n"
+            "calls, first, polls, reads = [0], [0.0], [0.0], [0.0]\n"
+            "wait, raw_read = select.select, os.read\n"
+            "def now():\n"
+            "    value = struct.unpack_from('<d', buf, 0)[0]\n"
+            "    if calls[0] == 0:\n"
+            "        first[0] = value\n"
+            "    calls[0] += 1\n"
+            "    return value\n"
+            "def on_read(fd, n):\n"
+            "    data = raw_read(fd, n)\n"
+            "    if fd == sys.stdin.fileno() and data:\n"
+            "        reads[0] += 1\n"
+            "    return data\n"
+            "def on_select(*args):\n"
+            "    if calls[0] == 3:\n"
+            "        struct.pack_into('<d', buf, 8, first[0])\n"
+            "    calls[0] = 0\n"
+            "    polls[0] += 1\n"
+            "    struct.pack_into('<dd', buf, 16, polls[0], reads[0])\n"
+            "    return wait(*args)\n"
+            f"macbridge.HEARTBEAT_TIMEOUT = {timeout!r}\n"
+            "macbridge.time.monotonic = now\n"
+            "macbridge.os.read = on_read\n"
+            "macbridge.select.select = on_select\n"
+            "raise SystemExit(macbridge.fetch_main(['--serve']))\n"
+        )
+        server = self.spawn([sys.executable, "-c", code])
+
+        def advance(to):
+            struct.pack_into("<d", buf, 0, float(to))
+
+        def wait_slot(offset, target):
+            while (seen := struct.unpack_from("<d", buf, offset)[0]) < target:
+                if server.poll() is not None:
+                    return False
+                time.sleep(0.01)
+            return seen
+
+        return (server, advance,
+                lambda at: wait_slot(8, at) is not False,
+                lambda count: wait_slot(16, count),
+                lambda count: wait_slot(24, count))
 
     def spawn(self, args):
         proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -80,8 +140,13 @@ class Sandbox(unittest.TestCase):
         self.fail(f"the fetch ended before it queued {count} requests")
 
     def line(self, proc):
-        self.assertTrue(select.select([proc.stdout], [], [], 3)[0], "server did not flush")
-        return proc.stdout.readline().rstrip("\n").split("\t", 1)
+        while True:
+            if select.select([proc.stdout], [], [], 0.05)[0]:
+                line = proc.stdout.readline()
+                self.assertTrue(line, "server closed stdout before flushing")
+                return line.rstrip("\n").split("\t", 1)
+            if proc.poll() is not None:
+                self.fail("server exited before flushing")
 
     def request(self, path="/Users/me/logo.png", ident="0123456789abcdef", **fields):
         request = macbridge.directories() / "requests" / ident
@@ -98,64 +163,70 @@ class Sandbox(unittest.TestCase):
 class Fetch(Sandbox):
     def test_serve_exits_when_sshd_holds_stdin_open_without_heartbeats(self):
         request = self.request()
-        server = self.serve()
+        server, advance, _, wait_poll, _ = self.serve()
+        self.assertTrue(wait_poll(1))
+        advance(macbridge.HEARTBEAT_TIMEOUT + 1)
         # Both pipe ends remain open, just as with a half-open sshd session. In
         # particular, communicate() would close stdin and hide the actual bug.
-        self.assertEqual(server.wait(timeout=2), 0)
+        self.assertEqual(server.wait(), 0)
         self.assertFalse(server.stdin.closed)
         self.assertFalse(server.stdout.closed)
         self.assertEqual(server.stdout.read(), "")
         self.assertTrue(request.exists())
 
     def test_heartbeats_keep_serve_alive_then_expire_and_release_the_lock(self):
-        server = self.serve()
-        for _ in range(8):
+        server, advance, wait_beat, _, _ = self.serve()
+        for step in (0.0, 10.0, 20.0):
+            advance(step)
             self.heartbeat(server)
-            time.sleep(0.1)
+            self.assertTrue(wait_beat(step))
             self.assertIsNone(server.poll())
-        self.assertEqual(server.wait(timeout=2), 0)
+        advance(20.0 + macbridge.HEARTBEAT_TIMEOUT + 1)
+        self.assertEqual(server.wait(), 0)
         # A new connection can take over after expiry and hand off queued work.
         request = self.request()
-        replacement = self.serve()
+        replacement, *_ = self.serve()
         self.heartbeat(replacement)
         self.assertEqual(self.line(replacement), [request.name, "/Users/me/logo.png"])
-        out, err = replacement.communicate(timeout=2)
+        out, err = replacement.communicate()
         self.assertEqual(replacement.returncode, 0, err)
         self.assertEqual(out, "")
         self.assertFalse(request.exists())
 
     def test_only_complete_heartbeat_lines_extend_the_deadline(self):
-        server = self.serve()
+        server, advance, wait_beat, wait_poll, wait_read = self.serve()
+        self.assertTrue(wait_poll(1))
         server.stdin.write("heart")
         server.stdin.flush()
-        time.sleep(0.15)
+        reads = wait_read(1)
+        self.assertTrue(reads)
+        advance(10.0)
         server.stdin.write("beat\nheartbeat\n")
         server.stdin.flush()
+        self.assertTrue(wait_beat(10.0))
         # Invalid traffic must not renew the peer lease, even with an oversized
         # partial line. The valid, fragmented beat above does enable delivery.
         request = self.request()
         self.assertEqual(self.line(server), [request.name, "/Users/me/logo.png"])
-        deadline = time.monotonic() + 2
-        while server.poll() is None and time.monotonic() < deadline:
-            try:
-                server.stdin.write("x" * 2048)
-                server.stdin.flush()
-            except BrokenPipeError:
-                break
-            time.sleep(0.1)
-        self.assertEqual(server.wait(timeout=1), 0)
+        reads = wait_read(reads + 1)
+        advance(20.0)
+        server.stdin.write("x" * 2048)
+        server.stdin.flush()
+        self.assertTrue(wait_read(reads + 1))
+        advance(10.0 + macbridge.HEARTBEAT_TIMEOUT + 1)
+        self.assertEqual(server.wait(), 0)
 
     def test_broken_stdout_keeps_request_for_the_next_serve(self):
         request = self.request()
-        server = self.serve()
+        server, *_ = self.serve()
         server.stdout.close()
         self.heartbeat(server)
-        self.assertEqual(server.wait(timeout=2), 0)
+        self.assertEqual(server.wait(), 0)
         self.assertTrue(request.exists())
-        replacement = self.serve()
+        replacement, *_ = self.serve()
         self.heartbeat(replacement)
         self.assertEqual(self.line(replacement), [request.name, "/Users/me/logo.png"])
-        out, err = replacement.communicate(timeout=2)
+        out, err = replacement.communicate()
         self.assertEqual(replacement.returncode, 0, err)
         self.assertEqual(out, "")
         self.assertFalse(request.exists())
@@ -164,21 +235,24 @@ class Fetch(Sandbox):
         # Larger than a pipe even on systems with dynamically growing buffers.
         path = "/Users/me/" + "x" * (2 * 1024 * 1024)
         request = self.request(path)
-        server = self.serve(timeout=0.8)
+        server, advance, wait_beat, _, _ = self.serve()
         self.heartbeat(server)
-        self.assertTrue(select.select([server.stdout], [], [], 2)[0])
+        self.assertTrue(wait_beat(0.0))
+        while not select.select([server.stdout], [], [], 0.05)[0]:
+            self.assertIsNone(server.poll(), "serve exited before writing partial request")
         self.assertTrue(request.exists(), "dequeued before the line was fully written")
         # Keep stdout's reader open but do not drain it: the writer must continue
         # checking its heartbeat while the pipe is full.
-        self.assertEqual(server.wait(timeout=2), 0)
+        advance(macbridge.HEARTBEAT_TIMEOUT + 1)
+        self.assertEqual(server.wait(), 0)
         partial = server.stdout.read()
         self.assertTrue(partial.startswith(request.name + "\t"))
         self.assertFalse(partial.endswith("\n"))
         self.assertTrue(request.exists())
-        replacement = self.serve(timeout=5)
+        replacement, *_ = self.serve()
         self.heartbeat(replacement)
         self.assertEqual(self.line(replacement), [request.name, path])
-        out, err = replacement.communicate(timeout=2)
+        out, err = replacement.communicate()
         self.assertEqual(replacement.returncode, 0, err)
         self.assertEqual(out, "")
         self.assertFalse(request.exists())
@@ -190,12 +264,12 @@ class Fetch(Sandbox):
         for n, ident in enumerate(ids):
             number = n % 2
             if n < 2:
-                servers.append(self.serve(timeout=10))
+                servers.append(self.serve()[0])
                 self.heartbeat(servers[number])
             self.request(f"/Users/me/{ident}.png", ident, connection=number)
             lines.append(self.line(servers[number]))
         for server in servers:
-            out, err = server.communicate(timeout=2)
+            out, err = server.communicate()
             self.assertEqual(server.returncode, 0, err)
             self.assertEqual(out, "")
         self.assertEqual(lines, [[ident, f"/Users/me/{ident}.png"] for ident in ids])
@@ -492,7 +566,7 @@ class Reader(Sandbox):
 
 class Mac(Sandbox):
     def test_bridge_heartbeats_continue_during_idle_reads_and_slow_transfers(self):
-        server = self.serve(timeout=0.3)
+        server, advance, wait_beat, _, _ = self.serve()
         sender_threads = []
         errors = []
         send_heartbeats = macbridge.send_heartbeats
@@ -503,9 +577,13 @@ class Mac(Sandbox):
 
         def publish_after_idle():
             # The bridge is blocked in stdout iteration until this arrives.
-            threading.Event().wait(0.7)
-            if server.poll() is not None:
-                errors.append("serve expired while bridge was idle")
+            for step in (0.0, 10.0, 20.0):
+                advance(step)
+                if not wait_beat(step):
+                    errors.append("serve expired while bridge was idle")
+                    if server.poll() is None:
+                        server.terminate()
+                    return
             self.request()
 
         publisher = threading.Thread(target=publish_after_idle)
@@ -513,13 +591,15 @@ class Mac(Sandbox):
         self.addCleanup(publisher.join)
 
         def slow_transfer(ident, path, options, log):
-            threading.Event().wait(0.7)
+            for step in (30.0, 40.0):
+                advance(step)
+                self.assertTrue(wait_beat(step), "serve expired during a slow transfer")
             self.assertIsNone(server.poll(), "serve expired during a slow transfer")
             self.assertEqual((ident, path), ("0123456789abcdef", "/Users/me/logo.png"))
             raise KeyboardInterrupt
 
         with patch.object(macbridge.subprocess, "Popen", return_value=server) as spawn, \
-                patch.object(macbridge, "HEARTBEAT_INTERVAL", 0.05), \
+                patch.object(macbridge, "HEARTBEAT_INTERVAL", 0.01), \
                 patch.object(macbridge, "send_heartbeats", side_effect=heartbeat), \
                 patch.object(macbridge, "transfer", side_effect=slow_transfer) as transfer, \
                 patch.object(macbridge, "time", wraps=time) as clock:

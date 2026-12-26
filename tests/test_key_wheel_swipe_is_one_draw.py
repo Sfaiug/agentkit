@@ -19,7 +19,7 @@ from fixtures.akterm import Terminal
 
 HOLD, LEAVE = b"\x1b[?2026h", b"\x1b[?1049l"
 STYLE = re.compile(r"\x1b\[[\d;]*m")
-HIGHLIGHT = re.compile(r"› +\d+  (atoll-\d+)  ")
+HIGHLIGHT = re.compile(r"› +\d+ +(atoll-\d+)  ")
 SEATS = [f"atoll-{number:02d}" for number in range(1, 14)]
 
 

@@ -20,7 +20,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home, in_account_home
-from agentkit import box, config, gate, gitcall, hand_in, prompts, record, worker
+from agentkit import box, config, gate, gitcall, hand_in, host, prompts, record, worker
 
 
 class ChecksBoxed(unittest.TestCase):
@@ -97,6 +97,41 @@ class ChecksBoxed(unittest.TestCase):
         self.assertIn("key:\n", text + "\n")
         self.assertNotIn("fixture-key", text)
         self.assertEqual(key.read_text(), "fixture-key")
+
+    def test_temporary_files_are_in_memory_until_the_kernel_kills_a_check_for_it(self):
+        config.STATE.mkdir()
+        (config.STATE / "checks-on-disk-acme").touch()      # another repository's
+        cap = self.root / "cgroup/run.scope/memory.max"
+        cap.parent.mkdir(parents=True)
+        cap.write_text("1073741824")
+        (self.root / "membership").write_text("0::/run.scope\n")
+        self.stack.enter_context(patch.dict(os.environ, {
+            "AK_CGROUP_ROOT": str(self.root / "cgroup"),
+            "AK_CGROUP_FILE": str(self.root / "membership")}))
+        # In memory, the cap must end a check before its files fill the place.
+        show = ("import os\nfor place in ('/tmp', '/var/tmp'):\n"
+                "    room = os.statvfs(place)\n"
+                "    print('on', os.stat(place).st_dev, room.f_blocks * room.f_frsize)")
+
+        def on_disk(killed=0):
+            with patch.object(host, "_oom_kill_count", side_effect=[3, 3 + killed]):
+                ok, text = self.check(self.command(show))
+            self.assertTrue(ok, text)
+            places = [line.split()[1:] for line in text.splitlines() if line.startswith("on ")]
+            self.assertEqual(len(places), 2, text)
+            disk = {int(device) == self.root.stat().st_dev for device, _ in places}
+            if disk == {False}:
+                memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+                self.assertTrue(all(int(size) > memory for _, size in places), text)
+            return disk
+
+        self.assertEqual(on_disk(killed=1), {False})
+        self.assertEqual(on_disk(), {True})
+        note = box.spilled(self.root)
+        os.utime(note, (note.stat().st_mtime - 86400,) * 2)
+        self.assertEqual(on_disk(), {False})
+        cap.write_text("max")       # nothing would end a check that fills the host's memory
+        self.assertEqual(on_disk(), {True})
 
     def alive(self):
         with (self.root / "alive.lock").open("a") as lock:

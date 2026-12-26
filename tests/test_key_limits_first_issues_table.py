@@ -89,7 +89,11 @@ class FirstIssuesTable(unittest.TestCase):
     def test_at_120_cells_a_mark_drops_the_bars_and_raising_past_it_brings_them_back(self):
         term = open_at(self, 6, size=(120, 40))
         term.wait(drawn(marked(unbarred(TABLE), AT, 3, 4), (f"{HEADING} · last 30 days",)))
-        term.keys("Right", "Right", "Right")      # 6 to 9: past every row's issues
+        # 6 to 9 (past every row's issues), one step at a time: a save past motion.WAIT drops
+        # keys queued over it (menu._saving).
+        for value in (7, 8, 9):
+            term.keys("Right")
+            term.wait(f"◂ {value} ▸")
         term.wait(drawn(TABLE, (f"{HEADING} · last 30 days",)))
 
     def test_at_120_cells_the_bars_stay_beside_a_mark_where_both_fit(self):

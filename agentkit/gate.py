@@ -24,7 +24,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from fractions import Fraction
 from pathlib import Path
 
-from . import config, cores, gitcall, handback, helper, history, host, look, machines, orch, stuck
+from . import behind, config, cores, gitcall, handback, helper, history, host, look, machines, orch, stuck
 from . import suite_times, terminal, transitions, turns
 from . import update
 from . import verification_admission
@@ -1243,7 +1243,9 @@ def _still_landing(context):
     if not line:
         return True
     return any(directory.name == context.get("run_id") or landing.unchecked(state["waiting_on"])
-               for directory, state in landing.line(config.RUNS / line))
+               for directory, state in landing.line(config.RUNS / line)) or any(
+        # merged ahead of the suite, which the line still owes it
+        merge["run"] == context.get("run_id") for merge in behind.owed(config.RUNS / line))
 
 
 def _landing_waiters():
@@ -1381,20 +1383,24 @@ class _Pieces:
     def __init__(self, which, defer=False):
         self.waiting, self.lost, self.out, self.there, self.defer = list(which), {}, {}, 0, defer
         self.cond, self.hold = threading.Condition(), None
-        self.early = None
+        self.early, self.stopped = None, False
+
+    def sendable(self):
+        """Those a machine asked now may take: an early repeat runs here alone (`repeat`)."""
+        return [index for index in self.waiting if index != self.early]
 
     def mine(self, there):
         if not there:
             return [] if self.defer and self.there else list(self.waiting)
-        return [index for index in self.waiting if there not in self.lost.get(index, ())]
+        return [index for index in self.sendable() if there not in self.lost.get(index, ())]
 
     def useful(self, alias, times, preparations):
         """Estimate the same pull on a snapshot. A reservation that lost a piece skips
         that one but can still take the next in queue order."""
         with self.cond:
-            if not self.waiting:
+            waiting = self.sendable()
+            if not waiting:
                 return False
-            waiting = self.waiting.copy()
             places = [(there, set(mine)) for there in self.out.values()
                       if (there or not self.defer) and (mine := self.mine(there))]
         try:
@@ -1469,7 +1475,8 @@ class _Pieces:
                 self.early = index
                 self.waiting.insert(0, index)
             if back:
-                self.waiting.insert(0, index)
+                if not self.stopped:
+                    self.waiting.insert(0, index)
                 if back in helper.GONE:    # lost, not turned away before its VM started
                     self.lost.setdefault(index, []).append(there)
                 self.there -= 1
@@ -1477,9 +1484,10 @@ class _Pieces:
         self.give(turn)
 
     def stop(self):
-        """Start none of those still waiting; those started end as they would (`done`)."""
+        """Start none of those still waiting, nor one a machine gives back later (`done`);
+        those started end as they would."""
         with self.cond:
-            self.waiting = []
+            self.waiting, self.stopped = [], True
             self.cond.notify_all()
 
 
@@ -2459,8 +2467,9 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, c
     running one piece at a time, and once its last piece has started gives back each one a piece
     ends on, but one (`_GateHold`, `_Pieces.spare`, `run_suite`).
     Such a suite runs here on a turn free now where this host's work marks hold `tests`, and
-    asks no helper: the home first, another machine only when it has no room (the owner, 24 Nov
-    2026), as a laptop's suites took 44 minutes to the home's 25 (4 Dec 2026).  Otherwise one
+    asks a helper only for pieces that wait for another: the home first, another machine only when
+    it has no room (the owner, 24 Nov 2026), and only for a piece it ends sooner, as a laptop's
+    suites took 44 minutes to the home's 25 (4 Dec 2026; `_Pieces.useful`).  Otherwise one
     the helper has room for (`helper.start`) takes no turn here; one that waits asks it again
     each poll, and goes there once it has room.
     """
@@ -3271,12 +3280,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         silenced = set()    # the pieces whose first go silence stopped, each to go again
         starved = set()     # those whose last go here the kernel killed for memory
         asked_at = {}       # by piece, when its last go ended: its next one is owed from then
-        # Only a suite whose turn asked the machines (`gate_turn`) asks them for its waiting
-        # pieces: one with a turn free here at once runs here as on a home with no other machine.
-        asks = away or getattr(_GATE_HELD, "here", None)
         home_reason = getattr(_GATE_HELD, "here", None) or (
-            "no place is left on the suite helper" if away else
-            "command is not sent to the suite helper (suite already holds a local turn)")
+            "no place is left on the suite helper" if away else "a turn here was free first")
         home_reasons = {}
         prepared = getattr(_GATE_HELD, "prepared", None)
         # Reprice the first look for this command. Sampling again spends the helper's deadline.
@@ -3476,7 +3481,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
             def pull(here):
                 """`here` places on this host and `away`'s VMs each take the next waiting piece
-                as they free; while one waits, the helper is asked again each GATE_POLL (`asks`),
+                as they free; while one waits, the helper is asked again each GATE_POLL (`ask`),
                 also while the suite runs VMs there, which its probe counts, and those it gives
                 take the waiting pieces.  With none here, while a piece has waited a poll for one,
                 the suite waits for a turn here too, as any suite does, a place here for each
@@ -3531,7 +3536,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 back = code
                             else:
                                 results[index], where[index] = result, there
-                                reserve = (hold and not asks and not known and not there
+                                reserve = (hold and not known and not there
                                            and code == 1 and not killed and bool(tests))
                         finally:
                             pieces_left.done(index, back, turn, there, reserve)
@@ -3544,8 +3549,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 f"memory: its next VMs get {least} MiB")
                         elif back == helper.LOST and log:
                             # Without this a suite the helper lost reads as one it ran.
-                            log(f"the suite helper {there.alias} lost AK_SHARD={shard}; it runs "
-                                "again on the first machine with room, this one included")
+                            log(f"the suite helper {there.alias} lost AK_SHARD={shard}; " + (
+                                "it starts no more, the check being red" if pieces_left.stopped else
+                                "it runs again on the first machine with room, this one included"))
 
                 def ended():    # no piece waits or runs, or no place is left to take one
                     return over() or not (pieces_left.waiting or pieces_left.out) or not (
@@ -3580,7 +3586,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             # A place ending wakes this, yet it asks once a poll at most.
                             left = asked + GATE_POLL - time.monotonic()
                             pieces_left.cond.wait(left if left > 0 else GATE_POLL)
-                            if ended() or not pieces_left.waiting or (
+                            if ended() or not pieces_left.sendable() or (
                                     time.monotonic() < asked + GATE_POLL):
                                 continue
                         asked = time.monotonic()
@@ -3618,8 +3624,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 futures.extend(pool.submit(place) for _ in range(here))
                 if away:
                     run_there(away)
-                if asks:
-                    futures.append(pool.submit(ask))
+                # Also for a suite with a turn free here at once: until 25 Dec 2026 it never asked,
+                # and 443 of 561 landing checks of 14 days ran here alone, nearly all with pieces
+                # waiting, the other machine idle two thirds of that time.
+                futures.append(pool.submit(ask))
                 try:
                     while not (here or hold or pieces_left.defer) and waited():
                         # Pieces there write the gate log meanwhile: the wait leaves it be.
@@ -3900,7 +3908,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
             # Later named reds keep their helper output.
             alones.update((f"{index + 1}/{count}", None) for index in named if index not in retried)
-            # never started, a red confirmed alone settling a landing's check (`repeat`)
+            # never started, or lost by a machine, once a red confirmed alone settled a landing's
+            # check (`repeat`)
             unrun = [index for index, result in enumerate(results) if result is None]
             ours = [index for index in range(count)
                     if index not in unrun and (index not in named or index in retried)]
@@ -3932,7 +3941,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 measure.paced(path, count)
             measure.overflowed(path, mem)
             if unrun:
-                chunks.append(f"not started, AK_SHARD={pieces_left.early + 1}/{count}'s failed "
+                chunks.append(f"not finished, AK_SHARD={pieces_left.early + 1}/{count}'s failed "
                               "tests having failed again alone: "
                               + " ".join(f"AK_SHARD={index + 1}/{count}" for index in unrun))
             text = "\n\n".join(chunks + red + flakes)
@@ -4082,6 +4091,31 @@ def _has_git_checkout(cwd):
     return False
 
 
+def _before_artifacts(cwd, artifacts):
+    # Only a complete checkout diff may mark paths as gate artifacts; None or a plain directory skips both reads.
+    return set(gitcall.dirty_paths(cwd, check=True)) if artifacts is not None and _has_git_checkout(cwd) else None
+
+
+def _update_artifacts(cwd, artifacts, before):
+    if before is None:
+        return
+    after = set(gitcall.dirty_paths(cwd, check=True))
+    # A nested repository over a draft the before read named is the executor's, however
+    # new its listing or old its label; a path an earlier gate generated is no draft.
+    drafts = before - artifacts
+    artifacts.difference_update([p for p in artifacts if gitcall.nested_holds(p, drafts)])
+    artifacts.update(p for p in after - before if not gitcall.nested_holds(p, drafts))
+
+
+@contextmanager
+def checkout_artifacts(cwd, artifacts):
+    """Record what a gate newly dirties in `cwd` once around concurrent `run_done_when` calls
+    (each passing `artifacts=None`), skipping both reads outside a Git checkout or on abort."""
+    before = _before_artifacts(cwd, artifacts)
+    yield
+    _update_artifacts(cwd, artifacts, before)
+
+
 def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=None,
                   run_dir=None, heavy=False, marks=None, shard=None, pieces=None, only=None,
                   confirmed=None, flaky=None, checked=None, exits=None, timings=None,
@@ -4178,8 +4212,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
         clean_timings.clear()
     limit = 3600 * run_record.CEILING_HOURS if limit is None else limit
     silence = 60 * run_record.SILENCE_MINUTES if silence is None else silence
-    # Only a complete checkout diff may mark paths as gate artifacts; a plain directory skips both reads.
-    before = set(gitcall.dirty_paths(cwd, check=True)) if _has_git_checkout(cwd) else None
+    before = _before_artifacts(cwd, artifacts)
     chunks, ok, held_none = [], True, False  # whether a chosen go's tree held none of its tests
     spent, killed, kept = None, False, ""   # the command the limit ran out on, whether it had
                                             # begun, and the output it had produced by then
@@ -4429,13 +4462,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     # The gate is over and its children are not the round's: a command that exited 0 may
     # still have left processes behind, and they die with the gate, however detached.
     worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=log)
-    if before is not None:
-        after = set(gitcall.dirty_paths(cwd, check=True))
-        # A nested repository over a draft the before read named is the executor's, however
-        # new its listing or old its label; a path an earlier gate generated is no draft.
-        drafts = before - artifacts
-        artifacts.difference_update([p for p in artifacts if gitcall.nested_holds(p, drafts)])
-        artifacts.update(p for p in after - before if not gitcall.nested_holds(p, drafts))
+    _update_artifacts(cwd, artifacts, before)
     if clean_timings is not None and clean and ok and not held_none:
         clean_timings.update(clean)
     return (None if held_none and ok else ok), text

@@ -33,9 +33,9 @@ KEPT = 3 * DAY      # the checks "always on" is judged on; older ones go
 # What the probe says, each read as its type; an answer missing one is no answer.
 READINGS = {"system": str, "processor": str, "cores": int, "memory_mb": int, "free_mb": int,
             "load": float, "disk_free_mb": int, "battery": int, "power": int}
-# What a probe may add, each read as its type: its host name, a Mac's lid, and where a Linux
-# kernel keeps them, the running totals of the microseconds some work stood waiting.
-MAY = {"name": str, "cpu_stall_us": int, "memory_stall_us": int, "io_stall_us": int, "lid_closed": int}
+# What a probe may add, each read as its type: its host name, file-system size, a Mac's lid, and
+# where a Linux kernel keeps them, the running totals of the microseconds some work stood waiting.
+MAY = {"name": str, "disk_mb": int, "cpu_stall_us": int, "memory_stall_us": int, "io_stall_us": int, "lid_closed": int}
 
 
 class Machine(namedtuple("Machine", "name checks said")):

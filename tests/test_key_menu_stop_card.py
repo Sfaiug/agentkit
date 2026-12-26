@@ -40,7 +40,7 @@ class StopCard(unittest.TestCase):
         Seat(self.home, "atoll-ask", screen="claude-prompt-pane.txt",
              record={"created": NOW - 600})
         self.menu = Terminal(self.home, size=(100, 30))
-        self.menu.wait(lambda screen: "› 1  atoll-fix  " in screen and "● working" in screen)
+        self.menu.wait(lambda screen: "›  1   atoll-fix  " in screen and "● working" in screen)
 
     def alive(self, name):
         return self.home.tmux("has-session", "-t", f"={name}").code == 0
@@ -62,15 +62,15 @@ class StopCard(unittest.TestCase):
         lines = self.asked()
         at = lines.index(CARD[0])
         self.assertEqual(lines[at:at + len(CARD)], CARD)
-        self.assertRegex(lines[at - 2], r"^  1  atoll-fix  ")
+        self.assertRegex(lines[at - 2], r"^   1   atoll-fix  ")
         self.assertEqual(lines[at - 1], "")
-        below = next(i for i, line in enumerate(lines) if line.startswith("  2  atoll-ask  "))
+        below = next(i for i, line in enumerate(lines) if line.startswith("   2   atoll-ask  "))
         self.assertGreater(below, at + len(CARD) - 1, "atoll-ask's row is not below the card")
 
         self.menu.keys("Escape")
         screen = self.menu.wait(KEYS)
         self.assertNotIn(CARD[0], screen)
-        self.assertIn("› 1  atoll-fix  ", screen)
+        self.assertIn("›  1   atoll-fix  ", screen)
         self.assertTrue(self.alive("atoll-fix"))
         self.assertNotIn("stopped_at", self.seat_file("atoll-fix"))
 
@@ -94,7 +94,7 @@ class StopCard(unittest.TestCase):
 
     def test_x_is_no_key_of_the_menu(self):
         self.menu.keys("x", "j")                  # x first: once j has moved, x was read
-        self.assertNotIn(CARD[0], self.menu.wait("› 2  atoll-ask  "))
+        self.assertNotIn(CARD[0], self.menu.wait("›  2   atoll-ask  "))
         said = self.home.ak(input="x\n\n\n").out     # nor from a pipe
         self.assertIn("not a key: 'x'", said)
         self.assertTrue(self.alive("atoll-fix"))

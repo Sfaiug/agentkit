@@ -61,8 +61,8 @@ LIMITS = {
         ["lines  changes       merged               fixing  reviewing  own tests  waiting  usage",
          "51–75        1  100% 21–100  ──━━━━━━━━•   1.7 h      0.8 h      0.4 h    1.7 h      -  over"]),
     "extra_rounds": (
-        "Extra rounds with one or two findings left", 2,
-        "The further review rounds a change has while its last review left one or two blocking "
+        "Extra rounds with two or fewer findings left", 2,
+        "The further review rounds a change has while its last review left two or fewer blocking "
         "findings.", "Time and usage per merged task, by extra review rounds",
         "Off: a change has no further round, however few findings are left.",
         ["rounds  tasks       merged  merged by then  building  reviewing  own tests  waiting  usage",

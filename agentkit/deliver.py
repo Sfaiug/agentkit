@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from . import (config, gitcall, handback, history, land as landing, local_clone, prompts,
+from . import (behind, config, gitcall, handback, history, land as landing, local_clone, prompts,
                record as run_record, roundloop, task as taskfile, transitions, turns)
 
 
@@ -797,6 +797,27 @@ def observe_delivery(lp):
     return observe
 
 
+def owe_suite(state, repo):
+    """Where `state`'s run lands ahead of the whole suite (`behind` beside its `land`), its line
+    owes the target's tip, as `repo`'s origin has it, that suite."""
+    wait = state.get("waiting_on") or {}
+    if wait.get("behind") and (turn := saved_turn_path(wait.get("line"))):
+        target = (state.get("target") or state["base"]).removeprefix("origin/")
+        try:
+            tip = remote_tip(repo, "origin", f"refs/heads/{target}")[1]
+        except (OSError, config.Error):
+            tip = None      # the merge stands and is owed whatever origin answers
+        behind.owe(turn, tip, state["run_id"])
+
+
+def mark_merged(state, repo, sha):
+    """Put on `state`, for the caller to save, that its delivery of `sha` merged, with what proving
+    it live stands on; what the merge owes is kept before that, so a crash loses nothing."""
+    from . import watch  # here, not at the top: it reaches run
+    owe_suite(state, repo)
+    state.update(merged=True, **watch.merge_record(repo, sha))
+
+
 def merged(lp, url, method, upstream, current=None):
     """Record the PR as merged, with what proving it live stands on, then delete its head
     branch; True, for the merge step to return.
@@ -805,8 +826,7 @@ def merged(lp, url, method, upstream, current=None):
     Without it, this run's own merge call made the merge: GitHub is asked for the PR, and the
     PR told how to revert it.  Every call after the merge is tried `once`: a failure is
     logged, never waited out or retried, as the merge stands whatever they answer."""
-    from . import watch  # here, not at the top: it reaches run
-    lp.state.update(merged=True, **watch.merge_record(lp.wt, lp.state.get("delivery_sha")))
+    mark_merged(lp.state, lp.wt, lp.state.get("delivery_sha"))
     lp.write()
     lp.log(f"--- merge: merged {url} with --{method}")
     own, origin, why = current is None, None, ""
@@ -1339,7 +1359,7 @@ def land_from_line(lp, upstream, deliver):
                                       "passed_head_sha": roundloop.passed_review_head(lp.state),
                                       "rebased_from": saved["head_sha"]}
                 lp.write()
-                if identity["tree_sha"] != wait["land"]:
+                if identity["tree_sha"] != wait["land"] and not wait.get("behind"):
                     # Its tree alone on the tip is not the stack the lander passed: a change
                     # stacked ahead of it has not landed yet, or the target moved.
                     reason = (f"on {upstream} at {tip[:12]} its tree is {identity['tree_sha'][:12]}, "
@@ -1349,11 +1369,12 @@ def land_from_line(lp, upstream, deliver):
                 if gitcall.git_out(lp.wt, "diff", "--quiet", tip, "HEAD")[0] == 0:
                     if not on_checked_line(lp, upstream, turn):
                         return False
+                    owe_suite(lp.state, lp.wt)      # perhaps by its own merge, cut off unrecorded
                     lp.state.update(on_target=True)
                     lp.state.pop("waiting_on", None)
                     forget_landing_counts(lp.state)
                     return roundloop.note(lp, f"its work is already on {upstream.removeprefix('origin/')}")
-                final_check = {
+                final_check = {"where": "behind"} if wait.get("behind") else {
                     "outcome": "passed", "where": "landing",
                     "sha": identity["head_sha"], "tree_sha": identity["tree_sha"],
                     "tested": wait.get("tested") or (landing.passed(turn, wait["land"]) or {}).get(
@@ -1626,8 +1647,7 @@ def merge_own_pr(lp, url):
         ours = (remote["sha"] in expected
                 and (current.get("base") or {}).get("ref") == upstream.removeprefix("origin/"))
         if current.get("merged") and ours:
-            from . import watch  # here, not at the top: it reaches run
-            lp.state.update(merged=True, **watch.merge_record(lp.wt, remote["sha"]))
+            mark_merged(lp.state, lp.wt, remote["sha"])
             lp.write()
             return True
         if current.get("state") != "open" or not ours:

@@ -24,7 +24,7 @@ from fixtures.akscreen import seat_line
 from fixtures.akterm import Terminal
 
 OPENS = 60      # a loaded host makes a first draw slow
-UNDER = " " * 5     # an open line starts under the row's name
+UNDER = " " * 7     # an open line starts under the row's name
 CREW = "build: Spark 1.3 Contributor xhigh   review: Opus 5.5 xhigh"
 KEY = "Ctrl-b m  menu"
 SQUARES = re.compile("[■□](?! first)")     # a task's, never the `first` option's of the lit row
@@ -34,7 +34,7 @@ COLOURS = re.compile(r"\x1b\[[0-9;]*m")
 def opened(screen, name):
     """The row of `name` and its detail, in the last draw on `screen`, or None."""
     lines = [line.rstrip() for line in COLOURS.sub("", screen).splitlines()] + [""]
-    at = [n for n, line in enumerate(lines) if re.match(rf"[›> ] \d+  {name} ", line)]
+    at = [n for n, line in enumerate(lines) if re.match(rf"[›> ] +\d+ +{name} ", line)]
     return (lines[at[-1]], seat_line(lines) or lines[at[-1] + 1]) if at else None
 
 

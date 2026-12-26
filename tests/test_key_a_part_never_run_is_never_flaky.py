@@ -12,6 +12,7 @@ second go passes, and the change merges.
 """
 
 import contextlib
+import json
 from pathlib import Path
 import sqlite3
 import sys
@@ -35,6 +36,7 @@ class APartNeverRunIsNeverFlaky(unittest.TestCase):
 
     def test_a_chosen_go_red_by_a_part_not_there_keeps_only_the_test_that_passed_after(self):
         line = self.line(OK, **{FLAKY: FAIL_ONCE, OK: GONE_ONCE})
+        line.home.env["AK_HOST_READINGS"] = json.dumps(every.BUSY)
         line.home.write(".agentkit/state/test-times-0123456789ab.json",
                         {FLAKY: 1, OK: 1, "t/slow.sh": 3})
         history = line.home.path / ".agentkit/history.db"

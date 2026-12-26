@@ -66,9 +66,9 @@ class ConfigScope(unittest.TestCase):
     def mark_builds(self, term, seat=None):
         """Move the highlight to atoll-ask, then flip Fable's builds mark on in `c`, or `seat`'s
         `models` option."""
-        term.wait(lambda screen: "› 1  atoll-fix" in screen and key_line(screen) == MAIN_KEYS)
+        term.wait(lambda screen: "›  1   atoll-fix" in screen and key_line(screen) == MAIN_KEYS)
         term.keys("j")
-        term.wait("› 2  atoll-ask")
+        term.wait("›  2   atoll-ask")
         term.press(seat, "models") if seat else term.keys("c")
         keys = MARK_KEYS if seat else NEW_KEYS
         screen = term.wait(lambda screen: key_line(screen) == keys and "› Fable 5.1" in screen)

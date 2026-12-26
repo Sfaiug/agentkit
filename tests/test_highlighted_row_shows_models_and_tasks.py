@@ -56,7 +56,7 @@ class RowOpens(Sandbox):
         rows = [next(n for n, line in enumerate(lines) if f" {name} " in line) for name in SAID]
         self.assertEqual(rows, list(range(rows[0], rows[0] + len(SAID))))
         keys = next(n for n, line in enumerate(lines) if "esc leave" in line)
-        return [line[5:] for line in lines[rows[-1] + 1:keys] if line]
+        return [line[7:] for line in lines[rows[-1] + 1:keys] if line]
 
     def test_a_seat_that_needs_you_opens_its_models_never_its_tasks_or_its_question(self):
         lines = self.screen("acme-plan")
@@ -95,7 +95,7 @@ class RowOpens(Sandbox):
         keys = next(n for n, line in enumerate(lines) if "esc leave" in line)
         self.assertEqual(lines[keys - 1], "")
         body = lines[first:keys - 1]
-        self.assertEqual(body[1::2], ["     " + CREW] * len(SAID))
+        self.assertEqual(body[1::2], ["       " + CREW] * len(SAID))
         self.assertEqual([line.split()[1] for line in body[::2]], list(SAID))
         self.assertNotIn("Which schema", "\n".join(lines))
 

@@ -100,6 +100,19 @@ class GoCache(unittest.TestCase):
         self.assertEqual((sorted(path.name for path in cache.iterdir()),
                           list(self.home.rglob("own"))), (["held"], []))
 
+    def test_a_turn_is_shown_the_cache_in_a_checkout_that_holds_go_alone(self):
+        cache, checkout = self.home / ".cache/go-build", self.home / "workspace"
+        cache.mkdir(parents=True)
+        (cache / "held").write_text(HELD)
+        module = checkout / "tools" / "go.mod"
+        module.parent.mkdir()
+        module.write_text("module acme\n")
+        subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
+        shown = ["sh", "-c", 'cat "$GOCACHE/held"']
+        self.assertNotEqual(self.turned(shown).returncode, 0)
+        subprocess.run(["git", "add", "."], cwd=checkout, check=True)
+        self.assertEqual(self.turned(shown).stdout, HELD)
+
     def test_a_turn_is_not_shown_a_cache_holding_a_hidden_place(self):
         # The overlay shows the cache as the host holds it, past the masks.
         cache = self.home / ".cache/go-build"

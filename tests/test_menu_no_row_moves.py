@@ -32,8 +32,8 @@ class NoRowMoves(unittest.TestCase):
         self.assertEqual([row(lines, seat) for seat in CREWS],
                          list(range(self.first, self.first + len(CREWS))))
         self.assertEqual((len(lines), lines[-1]), (len(self.start), self.start[-1]))
-        self.assertEqual(lines[-4:-2], ["     ¶ Deploy?" if name == "acme-api" else "",
-                                        f"     build and review: {CREWS[name]} xhigh"])
+        self.assertEqual(lines[-4:-2], ["       ¶ Deploy?" if name == "acme-api" else "",
+                                        f"       build and review: {CREWS[name]} xhigh"])
         self.assertEqual(sum("build" in line for line in lines), 1)
 
     def test_arrows(self):
@@ -75,22 +75,22 @@ class Compact(Sandbox):
             return [terminal.plain(line, spaced=True).rstrip() for line in terminal.on_screen()]
 
     def test_details_touching_another_seat_name_the_highlighted_one(self):
-        self.assertEqual(self.screen(62, 8, 2)[-2], f"     seat-01  {self.CREW}")
+        self.assertEqual(self.screen(62, 8, 2)[-2], f"       seat-01  {self.CREW}")
         self.assertEqual(self.screen(62, 9, 2, drafts=["Deploy?"])[-3:-1],
-                         ["     seat-01 ¶ Deploy?", f"     {self.CREW}"])
+                         ["       seat-01 ¶ Deploy?", f"       {self.CREW}"])
         # alone on its page, no other seat's
         self.assertEqual(self.screen(44, 11, 2, drafts=["Deploy?"])[-4:-2],
-                         ["     ¶ Deploy?", f"     {self.CREW}"])
+                         ["       ¶ Deploy?", f"       {self.CREW}"])
         names = ["billing-migration-reconcile-east", "billing-migration-reconcile-west"]
-        self.assertEqual(self.screen(66, 8, 2, names=names)[-2], f"     {names[0]}  {self.CREW}")
-        self.assertRegex(self.screen(62, 8, 2, names=names)[-2], f"^     1 .*…  {self.CREW}$")
+        self.assertEqual(self.screen(68, 8, 2, names=names)[-2], f"       {names[0]}  {self.CREW}")
+        self.assertRegex(self.screen(62, 8, 2, names=names)[-2], f"^       1 .*…  {self.CREW}$")
         # A name wrapping a draft leaves room for the crew, even on a full page.
         draft = "word " * 17 + "end"
         lines = self.screen(100, 30, 20, drafts=[draft])
         self.assertEqual(" ".join(line.strip() for line in lines[-5:-3]), f"seat-01 ¶ {draft}")
         self.assertEqual(lines[-3].strip(), self.CREW)
         lines = self.screen(62, 10, 3, drafts=["word " * 10, "", "more " * 80])
-        self.assertEqual(lines[-4:-2], ["     ¶" + " word" * 10, f"     {self.CREW}"])
+        self.assertEqual(lines[-4:-2], ["       ¶" + " word" * 10, f"       {self.CREW}"])
 
     def test_a_wider_page_count_moves_nothing_and_leaves_the_crew_its_line(self):
         nine, ten = [self.screen(66, 10, 30, n) for n in (27, 28)]

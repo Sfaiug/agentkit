@@ -53,7 +53,7 @@ if [ "${0##*/}" != mac.sh ]; then
   # its host name, by which a listed machine that is the one ak runs on is known
   echo "name $(hostname)"
   echo "processor $(uname -m)"
-  echo "disk_free_mb $(df -Pk "$HOME" | awk 'NR == 2 {print int($4 / 1024)}')"
+  df -Pk "$HOME" | awk 'NR == 2 {print "disk_mb", int($2 / 1024); print "disk_free_mb", int($4 / 1024)}'
   echo "battery $battery"
   echo "power $power"
 fi

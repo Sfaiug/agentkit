@@ -64,9 +64,10 @@ class TwoRuns(unittest.TestCase):
         for name, done in self.done.items():
             self.assertEqual(done.code, 0, f"{name}: {done.out}{done.err}")
         # old.sh, then the reds of landings, held.sh left out of both; landing runs the suite
-        self.assertEqual(self.notes["two"][:2] + self.notes["two"][-1:], [
-            "review", "suite ./tests/old.sh ./tests/parts.sh::removed ./tests/often.sh "
-            "./tests/sometimes.sh ./tests/repaired.sh", "suite whole"])
+        (got,) = most.handed(self.notes["two"])
+        self.assertEqual((set(got), self.notes["two"][-1]), (
+            {"./tests/old.sh", "./tests/parts.sh::removed", "./tests/often.sh",
+             "./tests/sometimes.sh", "./tests/repaired.sh"}, "suite whole"))
 
 
 if __name__ == "__main__":
