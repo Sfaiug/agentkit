@@ -21,7 +21,8 @@ UP = b"\x1b[A"
 
 def row(lines, name):
     """The screen row `name`'s row is on, counted from 1."""
-    return next(number for number, line in enumerate(lines, 1) if f" {name} " in f"{line} ")
+    return next(number for number, line in enumerate(lines, 1)
+                if f" {name} " in f"{line} " and line.lstrip("› ")[:1].isdigit())
 
 
 class OpensOnlyWhilePointed(unittest.TestCase):

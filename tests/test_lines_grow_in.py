@@ -50,7 +50,7 @@ class GrowIn(Sandbox):
         lines = self.draw()
         ends = {}
         for name in ("acme-api", "acme-docs"):
-            row = next(n for n, line in enumerate(lines, 1) if f" {name} " in line)
+            row = next(n for n, line in enumerate(lines, 1) if "━" in line and f" {name} " in line)
             text = terminal.ANSI.sub("", lines[row - 1])
             first = terminal.cells(text[:text.index("━")]) + 1
             cells = sorted(column for at, column in self.clock.cells if at == row)
@@ -117,7 +117,8 @@ class GrowIn(Sandbox):
                               {"word": words[s["name"]], "reason": "", "since": None}), \
                     patch.object(motion.time, "monotonic", return_value=now):
                 lines = [terminal.ANSI.sub("", line) for line in self.draw()]
-            rows = {name: next(n for n, line in enumerate(lines, 1) if f" {name} " in line)
+            rows = {name: next(n for n, line in enumerate(lines, 1)
+                               if f" {name} " in line and line.lstrip("› ")[:1].isdigit())
                     for name in words}
             return {name: {until for (at, column), (_, until) in self.clock.cells.items()
                            if at == row and column > terminal.cells(

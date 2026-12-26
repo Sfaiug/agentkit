@@ -203,16 +203,12 @@ class EveryScreenComesUp(Screens):
     def test_a_new_seats_row_comes_up(self):
         Seat(self.home, "acme", model="mid", screen="claude-working-pane.txt", planned=True)
         self.term.wait("0 of 1")      # its plan's line on screen, set up again on every draw
-        # the row `n` makes, on the highlight and its crew above the keys
-        for text in ("▏", "build and review"):
-            with self.subTest(text=text):
-                self.comes_up(["n"], text, "Down", lit=text == "▏")
-                since = self.raw.stat().st_size
-                self.term.keys("Escape")    # the row fades out, for `n` to make it again
-                # advance past its fade once Esc lands, so the next `n` is not dropped by it
-                self.term.wait(lambda screen: "esc leave" in screen or bool(self.at(self.now + 1)))
-                # the fade's writes all in the pane's file, none read as the next `n`'s
-                self.inks("leave", since)
+        # the row `n` makes comes up on the highlight; its models at the top are there at once
+        since = self.raw.stat().st_size
+        self.comes_up(["n"], "▏", "Down", lit=True)
+        shown = self.inks("Crux Flash 1 high", since)
+        self.assertGreaterEqual(len(shown), 2)
+        self.assertEqual(len(set(shown)), 1, shown)
 
 
 if __name__ == "__main__":

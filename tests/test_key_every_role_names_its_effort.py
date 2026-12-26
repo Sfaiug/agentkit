@@ -48,7 +48,7 @@ class EveryRoleNamesItsEffort(unittest.TestCase):
         menu.wait(lambda screen: "fix-api" in screen, bound=OPENS)
         menu.keys("j")          # the first row's line opens only once the highlight has moved
         cls.row, cls.under = opened(menu.wait(
-            lambda screen: (opened(screen, "fix-api") or ("", ""))[1].strip()), "fix-api")
+            lambda screen: any((opened(screen, "fix-api") or ("", ("", "")))[1])), "fix-api")
         menu.keys("Escape")
         menu.exit_code()
         bar = Terminal(home, "orch", "fix-api", size=(160, 30))
@@ -62,7 +62,9 @@ class EveryRoleNamesItsEffort(unittest.TestCase):
         self.assertRegex(words(self.row), r"^› \d+ fix-api Opus 5\.5 xhigh ")
 
     def test_the_line_above_the_keys_names_each_builder_and_reviewer_at_its_effort(self):
-        self.assertEqual(self.under.strip(), CREW)
+        self.assertEqual(self.under, (
+            "       fix-api         build   Opus 5.5 medium, Fable 5.1 low",
+            "       Opus 5.5 xhigh  review  Fable 5.1 low, Opus 5.5 low, Haiku 4.5"))
 
     def test_line_two_of_the_bar_names_each_builder_and_reviewer_at_its_effort(self):
         self.assertIn(" fix-api   Opus 5.5 xhigh   ", self.bar[0])
