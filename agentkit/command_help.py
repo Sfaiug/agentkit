@@ -141,7 +141,8 @@ Task fields: repo, base, target, from, merge (squash|merge|rebase), rounds.""",
                  "ak orch why parser-fix"),
     "orch check": ("usage: ak orch check SEAT",
                    "Ask one model whether a seat's work holds everything its owner asked of it.\n"
-                   "Exits 1 naming each gap in the owner's words, 0 with none, 2 if it could not check.",
+                   "Exits 1 naming each gap in the owner's words, 0 with none, 2 if it could not check.\n"
+                   "What it ran or saw for each stays in ~/.agentkit/state/answers-SEAT.json.",
                    "ak orch check parser-fix"),
     "orch look": ("usage: ak orch look FILE",
                   "Keep a picture, as it is now, of what this seat's done check cannot open itself,\n"
