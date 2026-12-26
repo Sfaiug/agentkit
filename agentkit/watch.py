@@ -11921,6 +11921,9 @@ def offer_endings(log):
         try:
             receipt = run_record.read_state(run_dir)
             if receipt:
+                if handback.settled_ending(receipt):
+                    records.append((run_dir, receipt))
+                    continue
                 receipt = handback.reap(run_dir, receipt)
                 records.append((run_dir, receipt))
                 if receipt.get("state") in run_record.ENDED:
