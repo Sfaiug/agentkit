@@ -2835,21 +2835,21 @@ def stop_means(runs):
     return f"{stop} with it; the session moves to past sessions, p, where it reopens where it stopped."
 
 
-def close_seat(name, dry_run, refused=None):
+def close_seat(name, dry_run, refused=None, forget=False):
     """End that seat and everything it runs, asking nothing: `close` on a done seat, or
     `Stop`, in a process of their own (`teardown`); on a stopped seat, `x` on the past screen,
-    take it off the list.
+    take it off the list (`forget`).
 
     `orch.cmd_stop` ends the tmux session and then its runs, takes their checkouts and keeps
-    the seat -- or, stopped already, takes it.  A refusal goes to `refused`, a notice waiting
-    for its Enter unless it says otherwise.
+    the seat -- or, stopped already, takes it only to `forget`.  A refusal goes to `refused`, a
+    notice waiting for its Enter unless it says otherwise.
     """
     if dry_run:
         would_stop(name)
         print(f"would stop {name}")
         return
     try:
-        orch.cmd_stop([name])
+        orch.cmd_stop([name], forget=forget)
     except config.Error as exc:
         (refused or pause)(f"stop: {exc}")
 
@@ -2871,14 +2871,15 @@ def stop_behind(name, dry_run):
         pause(f"stop: {exc}")
 
 
-def teardown(name, dry_run):
+def teardown(name, dry_run, forget=False):
     """The process `stop` stops a seat in (`stop_behind`, and the past screen's `x`
     removes a stopped one in), marked as its own: `close_seat`, leaving a refusal as a job's
     notice (`orch.job_notices`), since the menu it came from has gone on by then."""
     return [sys.executable, "-c", "import sys; from agentkit import menu, orch, owner; "
             "owner.mark('seat stop'); "
-            "menu.close_seat(sys.argv[1], sys.argv[2] == '1', refused=orch.leave_notice)",
-            name, "1" if dry_run else "0"]
+            "menu.close_seat(sys.argv[1], sys.argv[2] == '1', refused=orch.leave_notice, "
+            "forget=sys.argv[3] == '1')",
+            name, "1" if dry_run else "0", "1" if forget else "0"]
 
 
 def open_session(cfg, session, dry_run, keyboard=None, starting=None):
@@ -9178,7 +9179,7 @@ def remove_seat(name, dry_run):
     it did is printed where the screen is read a line at a time, never over one the keyboard
     holds."""
     said = subprocess.DEVNULL if terminal.taken() else None
-    subprocess.run(teardown(name, dry_run), cwd=config.REPO, env=config.owner_env(),
+    subprocess.run(teardown(name, dry_run, forget=True), cwd=config.REPO, env=config.owner_env(),
                    stdin=subprocess.DEVNULL, stdout=said, stderr=said)
 
 

@@ -4595,8 +4595,8 @@ def session_owned_files(name):
     return found
 
 
-def cmd_stop(argv):
-    """Stop a seat and everything it runs; stop it again and it is gone.
+def cmd_stop(argv, forget=True):
+    """Stop a seat and everything it runs; stop it again and it is gone, but not without `forget`.
 
     The first stop ends the seat and keeps it: the tmux session goes -- under the seat's own
     typing lock, so a line being typed into it finishes first -- and then every run it launched
@@ -4611,7 +4611,7 @@ def cmd_stop(argv):
     for stays, for the tick to close; browser tabs with no recorded opener are left to the
     idle rule.
 
-    A stop on a seat already stopped -- `Stop` on its row again, `ak orch stop` again -- is the
+    A stop on a seat already stopped -- `x` on the past screen, `ak orch stop` again -- is the
     other half, `forget_seat`, and so is the sweep a week after the stop.  A
     record is enough on its own to stop, whether or not tmux still has the session; a session
     with no record -- made by hand, or from before agentkit kept records -- has nothing to
@@ -4639,6 +4639,8 @@ def cmd_stop(argv):
                 known = ", ".join(s["name"] for s in listing()) or "none"
                 raise config.Error(f"no orchestrator session {name!r} (running: {known})")
             if not session and watch.seat_closed_by_owner(name):
+                if not forget:
+                    return 0         # from another screen, while this one still asked
                 # stopped already: off the list now rather than when the sweep comes
                 forget_seat(name, record, warn)
                 removed = True
