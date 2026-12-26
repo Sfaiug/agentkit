@@ -170,6 +170,10 @@ class GitStoresPackedEveryDay(nbg.NoBackgroundGit):
         sched.assert_called_once()
         calls = []
         with patch.object(gc, "pack_repositories", side_effect=lambda _: calls.append("packed")):
+            # If stamping gc.json fails (e.g. ENOSPC), packing does not run unstamped.
+            with patch.object(config, "_write_json", side_effect=OSError(28, "No space left")):
+                self.collect(2 * DAY)
+            self.assertEqual(calls, [])
             with patch.object(gc, "disk_pressure", return_value=None):
                 self.collect(2 * DAY)
             # Disk full from hour 1 to hour 23: collects hourly, never repacks early.

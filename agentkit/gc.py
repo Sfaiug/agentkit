@@ -1365,9 +1365,10 @@ def gc(report, automatic=False):
                 last = retention.read_json(stamp) or {}
                 now = time.time()
                 packed = last.get("packed_at")
-                pack_due = _stale(packed, now, GC_INTERVAL)
+                due = _stale(packed, now, GC_INTERVAL)
                 config._write_json(stamp, {"started_at": now,
-                                           "packed_at": now if pack_due else packed})
+                                           "packed_at": now if due else packed})
+                pack_due = due
                 forget_failed_units(report)
                 stop_test_units(report)
             jobs.forget_owner_words(report)
