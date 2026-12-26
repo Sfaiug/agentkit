@@ -1,9 +1,10 @@
 """`ak` draws its main screen at once and Esc leaves at once, however slow what is behind it.
 
-`menu.main` in-process on a keyboard it has taken, every seat's look a fake taking two seconds:
-the first frame is out within 100 ms of starting, its rows from the saved census of the runs: no
-run.json is read back for it or behind it, only one changed since is opened, once, for its row, and
-no dead loop is reaped.  Esc leaves within 100 ms with a 600 ms read of the seats still going.
+`menu.main` in-process on a keyboard it has taken, every seat's look and every read of the seats
+after the first a fake held until the menu has left, so nothing hangs on the host's speed: the first
+frame is out with no look landed, its rows from the saved census of the runs: no run.json is
+read back for it or behind it, only one changed since is opened, once, for its row, and no dead loop
+is reaped.  Esc leaves with a read of the seats still going.
 Offline, in a throwaway HOME: the update, the Mac bridge and the boot resume do nothing, the
 probe is never started, and every thread the menu leaves behind is waited for before the fakes
 go.
@@ -22,9 +23,7 @@ import unittest
 from fixtures.sandbox import Sandbox, menu_input
 from agentkit import config, macbridge, menu, orch, parsed, record, terminal, watch
 
-SLOW = 2.0        # what each seat's look takes
-READ = 0.6        # what a read of the seats takes once the first is drawn
-FRAME = 0.1       # what the first frame and Esc may take
+HELD = 60         # seconds a look or a read is held at most: a menu that waits on one fails, not hangs
 Key = terminal.Key
 
 
@@ -50,18 +49,20 @@ class OpensAtOnce(Sandbox):
         self.seats = [{"name": name, "repo": str(repo), "path": str(repo), "created": 0}
                       for name in ("fix-api", "tidy-docs", "web-portal")]
         self.gone = threading.Event()         # the test is over: every fake returns at once
-        self.reads = []
+        self.reads, self.landed = 0, []       # reads begun; held looks and reads that ended
         self.threads = set(threading.enumerate())
 
         def listing(*args, **kwargs):
-            self.reads.append(time.monotonic())
-            if len(self.reads) > 1:           # the first read is the records as they stand
-                self.gone.wait(READ)
+            self.reads += 1
+            if self.reads > 1:                # the first read is the records as they stand
+                self.gone.wait(HELD)
+                self.landed.append("read")
             return [dict(seat) for seat in self.seats]
 
         def row_state(cfg, session, look=True, **facts):
             if look:
-                self.gone.wait(SLOW)          # the seat's pane captured and its hooks read
+                self.gone.wait(HELD)          # the seat's pane captured and its hooks read
+                self.landed.append("look")
             return {"word": "working", "reason": "", "since": None}
 
         for target, name, fake in (
@@ -91,14 +92,13 @@ class OpensAtOnce(Sandbox):
 
     def menu(self, answer):
         """`ak`, each wait answered by `answer()`, or waited out on the wake pipe for a twentieth
-        of a second when it answers None; what main answered, and when it started (`began`)."""
+        of a second when it answers None; what main answered."""
         def wait_key(prompt, timeout=None, wake=None):
             key = answer()
             if key is None:
                 select.select([wake] if wake is not None else [], [], [], 0.05)
             return key
 
-        self.began = time.monotonic()
         self.live = menu.Live(self.cfg)
         with menu_input(wait=wait_key, return_value=""), \
                 patch.object(menu, "Live", return_value=self.live), \
@@ -111,7 +111,7 @@ class OpensAtOnce(Sandbox):
         dead = self.ended("dead", owner="fix-api", state="running", verdict=None,
                           finished_at=None, pid=99999999)
         before = (dead / "run.json").read_bytes()
-        waits = []
+        landed = []
         with patch.object(parsed, "FRESH", 0), patch.object(parsed, "_KEPT", {}), \
                 patch.object(menu, "_RUN_RECORDS", None):
             self.assertEqual(len(menu.run_records()), 3)     # the census an earlier `ak` saved
@@ -120,33 +120,30 @@ class OpensAtOnce(Sandbox):
             record.save_state(changed, {**record.read_state(changed), "reported": True})
             parsed._KEPT.clear()
             with patch.object(record, "_parsed", wraps=record._parsed) as opened:
-                self.assertEqual(self.menu(lambda: waits.append(time.monotonic()) or Key("esc")), 0)
+                self.assertEqual(self.menu(lambda: landed.extend(self.landed) or Key("esc")), 0)
                 self.settle()                 # what it left behind has ended, and opened none again
             self.assertEqual(len(menu.run_records()), 3)
             menu._RUN_RECORDS.close()
-        self.assertLess(waits[0] - self.began, FRAME, "the first frame")
+        self.assertEqual(landed, [], "the first frame waited")
         self.assertEqual([json.loads(call.args[0])["run_id"] for call in opened.call_args_list],
                          ["changed"])         # news since the census, which its row shows
         self.assertEqual((dead / "run.json").read_bytes(), before)    # the tick alone reaps it
 
     def test_esc_leaves_at_once_with_a_read_going(self):
-        pressed = []
+        waits = []
 
         def answer():
-            if not pressed:
-                pressed.append(None)        # the wait runs out: a read is asked
+            waits.append(None)
+            if len(waits) == 1:             # the wait runs out: a read is asked
                 return None
-            until = time.monotonic() + 1
-            while len(self.reads) < 2 and time.monotonic() < until:
+            until = time.monotonic() + 15
+            while self.reads < 2 and time.monotonic() < until:
                 time.sleep(0.005)
-            pressed.append(time.monotonic())
             return Key("esc")
 
         self.assertEqual(self.menu(answer), 0)
-        left = time.monotonic()
-        self.assertLess(left - pressed[-1], FRAME, "Esc")
-        self.assertEqual(len(self.reads), 2)
-        self.assertLess(left - self.reads[1], READ, "the read is still going as the menu leaves")
+        self.assertEqual(self.landed, [], "the read is still going as the menu leaves")
+        self.assertEqual(self.reads, 2)
 
     def test_a_mocked_live_cannot_request_a_restart(self):
         # Login and config tests stub Live without supplying any update messages.
