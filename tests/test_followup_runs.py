@@ -304,6 +304,7 @@ class FollowupRuns(unittest.TestCase):
         children = self.start(directory, state)
         self.assertEqual(len(children), 2)
         fix, other = (children[0] / "task.md").read_text(), (children[1] / "task.md").read_text()
+        self.assertNotIn("git revert", fix)     # what a review found is mended, only a red target undone
         self.assertIn(DEFECT, fix)
         self.assertIn(f"## Done when\n```bash\n{CHECK}\n```", fix)      # the reviewer's probe
         self.assertNotIn("regression.sh", fix)
