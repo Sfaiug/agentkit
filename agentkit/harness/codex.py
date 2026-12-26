@@ -1896,6 +1896,22 @@ def goal_goes_on(path, thread, log):
         print(f"Codex goal: {exc}", file=log, flush=True)
 
 
+def upgrades_seen(path, log):
+    """The options that keep a seat's screen on the model picked for it.  Where Codex has a successor
+    for a model it asks `Try new model` or `Use existing model` before its composer, at launch and
+    at resume, and no line of ak's gets in.  It leaves that out for a model whose very successor
+    `notice.model_migrations` names (Codex 0.179.0), so this names every one its server lists."""
+    try:
+        with contextlib.closing(Client(path)) as client:
+            models = client.call("model/list", {"includeHidden": True}).get("data") or []
+    except (OSError, ValueError, config.Error) as exc:
+        print(f"Codex models: {exc}", file=log, flush=True)
+        return []
+    seen = ",".join(f"{json.dumps(m['model'])}={json.dumps(m['upgrade'])}"
+                    for m in models if m.get("upgrade"))
+    return ["-c", f"notice.model_migrations={{{seen}}}"] if seen else []
+
+
 # How long an offer, its launch and its conversation have been still before a line neither the queue
 # nor any turn there has never arrived.  Measured on 23 Dec 2026: one left the queue up to 0.3 s
 # before its turn was listed, the conversation's `updatedAt` then 1.6 s old at most; and a seat
