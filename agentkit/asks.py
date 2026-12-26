@@ -46,8 +46,9 @@ bottom, and give each element its own line with its words, its place and what it
 nowhere to open gets a single line: that it is kept with `ak orch look`. A screenshot of the
 owner's that is gone gets none; what they wrote about it does.
 Only the owner can drop or revise an ask: list what stands now, and where a later message changed
-something, only the changed form. A question or a request for an explanation is a line too: that it
-is answered. A message that asks for nothing that still stands gets `owner/M.md | nothing | why`.
+something, only the changed form. A question or a request for an explanation is a line, that it is
+answered, only where the seat never came to it: an answer they had is theirs to ask on about.
+A message that asks for nothing that still stands gets `owner/M.md | nothing | why`.
 Do not look at the code and do not judge what was done.
 {since}
 Finish with `ak hand-in done`.
