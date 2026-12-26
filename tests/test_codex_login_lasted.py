@@ -35,7 +35,7 @@ class CodexLoginLasted(CodexAdapterCase):
                 data = json.loads(proc.stdout)
                 self.assertEqual((proc.returncode, data["meters"], bool(data["error"])), (0, [], True))
                 self.assertEqual(([c["token"] for c in curls], [c["args"] for c in codex]),
-                                 (["tok-aged", "tok-aged"], [["debug", "models"]]))
+                                 (["tok-aged", "tok-aged"], [["app-server"]]))
                 self.assertEqual(refused.read_text().strip(), sha256("tok-aged"))
                 recorded = int(lasted.read_text().strip())
                 self.assertGreaterEqual(recorded, before - auth_time)

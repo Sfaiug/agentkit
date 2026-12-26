@@ -9,15 +9,24 @@ ADAPTER = REPO / "adapters/codex.sh"
 OK = {"rate_limit": {"secondary_window": {"used_percent": 25, "reset_at": 4102444800,
                                           "limit_window_seconds": 604800}}}
 
-# Fake codex: logs args/CODEX_HOME; `debug models` copies `renew` over auth.json when present;
+# Fake codex: logs args/CODEX_HOME; `app-server` renews as `renew` says: a login document lands in
+# auth.json, `down` leaves the old token, `lands` refuses as another sign-in lands, no file refuses.
 # `login` drops auth.json first (as codex 0.163) and writes `login` unless FAKE_CUT_SHORT is set.
 FAKE_CODEX = r'''#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
 home, fake, args = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex"), Path(os.environ["FAKE_DIR"]), sys.argv[1:]
 open(fake / "codex.log", "a").write(json.dumps({"args": args, "home": os.environ.get("CODEX_HOME")}) + "\n")
-if args[-2:] == ["debug", "models"] and (fake / "renew").is_file():
-    (home / "auth.json").write_bytes((fake / "renew").read_bytes())
+if args[-1:] == ["app-server"]:
+    renew = (fake / "renew").read_text() if (fake / "renew").is_file() else ""
+    if renew.startswith("{"):
+        (home / "auth.json").write_text(renew)
+    held = json.loads((home / "auth.json").read_text())["tokens"]["access_token"] if renew[:1] in ("{", "d") else None
+    if renew == "lands":
+        (home / "auth.json").write_bytes((fake / "login").read_bytes())
+    for asked in map(json.loads, sys.stdin):
+        if asked["method"] == "getAuthStatus" and asked["params"] == {"includeToken": True, "refreshToken": True}:
+            print(json.dumps({"id": asked["id"], "result": {"authMethod": "chatgpt", "authToken": held}}), flush=True)
 elif args[-2:] == ["login", "status"]:
     sys.exit(0 if (home / "auth.json").is_file() else 1)
 elif args[-2:] == ["login", "--device-auth"]:
@@ -112,7 +121,7 @@ class CodexRefusedLogin(CodexAdapterCase):
                 data = json.loads(proc.stdout)
                 self.assertEqual((proc.returncode, data["meters"], bool(data["error"])), (0, [], True))
                 self.assertEqual(([c["token"] for c in curls], [c["args"] for c in codex]),
-                                 (["tok-revoked", "tok-revoked"], [["debug", "models"]]))
+                                 (["tok-revoked", "tok-revoked"], [["app-server"]]))
                 self.assertEqual(refused.read_text().strip(), sha256("tok-revoked"))
                 self.assertNotIn("tok-revoked", refused.read_text())
                 for verb in (("auth",), ("auth", "seat")):
@@ -138,7 +147,7 @@ class CodexRefusedLogin(CodexAdapterCase):
         proc, curls, codex = self.run_adapter("usage")
         self.assertIsNone(json.loads(proc.stdout)["error"])
         self.assertEqual(([c["token"] for c in curls], [c["args"] for c in codex], refused.exists()),
-                         (["tok-usual", "tok-renewed"], [["debug", "models"]], False))
+                         (["tok-usual", "tok-renewed"], [["app-server"]], False))
         # Renewed token refused while another login lands in flight: records the sent token only.
         self.write_login(self.usual, "tok-usual")
         self.respond(401, '{"code":"revoked"}', token="tok-renewed")
@@ -148,6 +157,31 @@ class CodexRefusedLogin(CodexAdapterCase):
                          (sha256("tok-renewed"), 0))
         self.write_login(self.usual, "tok-renewed")
         self.assertEqual(self.run_adapter("auth")[0].returncode, 1)
+
+    def test_only_a_renewal_that_was_made_or_refused_ends_a_login(self):
+        lapsed, revoked = ({"code": 401, "body": {"error": {"code": c}}} for c in ("token_expired", "token_revoked"))
+        (self.fake / "login").write_text(auth_doc("tok-other"))
+        for renew, answers, ended in (("", [lapsed] * 2, True), (auth_doc("tok-new"), [lapsed] * 2, True),
+                                      ("down", [lapsed] * 2, False), ("lands", [lapsed] * 2, False),
+                                      ("down", [revoked, lapsed], True), ("down", [lapsed, revoked], True)):
+            with self.subTest(renew=renew[:5], answers=answers):
+                (self.state / "codex-refused").unlink(missing_ok=True)
+                self.write_login(self.usual, "tok-usual"); (self.fake / "renew").write_text(renew)
+                (self.fake / "queue").write_text(json.dumps(answers))
+                proc, curls, codex = self.run_adapter("usage")
+                self.assertEqual((bool(json.loads(proc.stdout)["error"]), len(curls), len(codex)), (True, 2, 1))
+                self.assertEqual([self.run_adapter(*v)[0].returncode for v in (("auth",), ("auth", "seat"))], [ended] * 2)
+
+    def test_login_signs_in_afresh_over_an_expired_token(self):
+        # A padded expiry is no octal number, and a caller's errexit does not end the check.
+        (self.fake / "login").write_text(auth_doc("tok-fresh"))
+        for args, expiry, env in product((("login",), ("login", "again")), (1, "001780000000"), (
+                {}, {"AGENTKIT_FORBID_EMAILS": "other@example.test\tmain"}, {"SHELLOPTS": "errexit"})):
+            with self.subTest(args=args, expiry=expiry, env=env):
+                doc = json.loads(auth_doc("tok-usual")); doc["tokens"]["expires_at"] = expiry
+                (self.usual / "auth.json").write_text(json.dumps(doc))
+                self.assertEqual(self.run_adapter(*args, tty=True, extra_env=env)[0].returncode, 0)
+                self.assertEqual(self.run_adapter("auth", "seat")[0].returncode, 0)
 
     def test_curl_failure_and_500_record_nothing(self):
         refused = self.state / "codex-refused"
@@ -170,7 +204,7 @@ class CodexRefusedLogin(CodexAdapterCase):
         self.respond(401, "no")
         proc, _, codex = self.run_adapter("usage", account="second")
         self.assertTrue(json.loads(proc.stdout)["error"])
-        self.assertEqual(codex, [{"args": ["-c", 'cli_auth_credentials_store="file"', "debug", "models"],
+        self.assertEqual(codex, [{"args": ["-c", 'cli_auth_credentials_store="file"', "app-server"],
                                   "home": str(self.second)}])
         self.assertEqual((self.run_adapter("auth", account="second")[0].returncode,
                           self.run_adapter("auth")[0].returncode), (1, 0))
