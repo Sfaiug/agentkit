@@ -1857,6 +1857,10 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
                 and submission.get("input") in accepted):
             _remaining(deadline)
             outcome = "accepted"
+            if not instead:
+                # After its owner's Escape an idle thread leaves its queue standing (0.180.0, 27 Dec
+                # 2026), so this line is started by name; on any other it has begun, which is refused.
+                client.call("thread/queue/start", {"threadId": expected, "queuedSubmissionId": submission["id"]})
 
     _with_main(name, expected, deadline, offer)
     return outcome

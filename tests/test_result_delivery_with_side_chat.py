@@ -22,7 +22,7 @@ class SideChat(MainResult):
         super().setUp()
         self.queued, self.turns, self.pane = [], [], (REPO / "tests/fixtures/codex-draft-pane.txt").read_text()
         self.status, self.lost, self.starts, self.after_read = "idle", False, True, QUIET
-        self.goal = "usageLimited"
+        self.goal, self.escaped, self.standing = "usageLimited", False, []
         self.seats, self.paths = [{"name": "acme", "created": 9000}], {"main": self.path}
         codex.time.time = watch.time.time
         os.utime(self.receipt, (9000, 9000))
@@ -59,9 +59,14 @@ class SideChat(MainResult):
             return {"goal": None if self.goal is None else {"status": self.goal}}
         if method == "thread/queue/add":
             self.queued.append(params["threadId"])
-            self.turns.append({"id": str(len(self.turns)), "startedAt": 10000, "items": [{
-                "type": "userMessage", "clientId": params["clientUserMessageId"], "content": params["input"]}]})
-            return None if self.lost else {"queuedSubmission": {"id": "queued", **params}}
+            (self.standing if self.escaped else self.turns).append({
+                "id": str(len(self.queued)), "startedAt": 10000, "items": [{
+                    "type": "userMessage", "clientId": params["clientUserMessageId"], "content": params["input"]}]})
+            return None if self.lost else {"queuedSubmission": {"id": f"queued-{len(self.queued)}", **params}}
+        if method == "thread/queue/start":
+            if self.standing and params == {"threadId": "main", "queuedSubmissionId": f"queued-{len(self.queued)}"}:
+                self.turns.append(self.standing.pop())
+            return {"turn": {}}
 
     # Each caller: its pass, the mark it keeps and whether its seat was told.
     def run_ending(self):
@@ -103,6 +108,11 @@ class SideChat(MainResult):
 
     def test_told_once_main_is_idle(self):
         for caller in (self.run_ending, self.interruption, self.job_result, self.wait_end):
+            self.told_once(*caller())
+
+    def test_told_once_after_its_owners_escape(self):
+        self.escaped = True     # its thread idles and starts nothing it queues by itself
+        for caller in (self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed):
             self.told_once(*caller())
 
     def test_what_arrives_after_the_idle_read_holds_the_line(self):
