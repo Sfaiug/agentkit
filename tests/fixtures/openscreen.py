@@ -142,10 +142,10 @@ class OpenScreen(unittest.TestCase):
 
     @classmethod
     def held(cls):
-        """Bytes every seat's files and every run's hold.  A `.tmp` is a write the screen still
-        has in flight, renamed over the file it replaces, perhaps before its size is read: that
-        file holds the bytes."""
-        seat = re.compile(rf".+-(?:{'|'.join(SEATS)})\.\w+$")
+        """Bytes every seat's files, a gone one's too, and every run's hold, not what the screen
+        keeps of them.  A `.tmp` is a write the screen still has in flight, renamed over the file it
+        replaces, perhaps before its size is read: that file holds the bytes."""
+        seat = re.compile(rf".+-(?:{'|'.join([*SEATS, *GONE])})\.\w+$")
         state, runs = cls.home.path / ".agentkit/state", cls.home.path / ".agentkit/runs"
         files = ([path for path in state.iterdir() if seat.match(path.name)]
                  + [path for path in runs.rglob("*") if path.is_file()])
