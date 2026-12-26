@@ -410,10 +410,10 @@ class OnTmux(Sandbox):
         # a click beside the count leaves the client where it is; one on it moves it.  Each
         # after a middle click, which nothing binds there, as tmux reads a left press straight
         # after another within 300 ms, wherever it lands, as a second click, bound to nothing.
-        # At 140 the count is columns 81 to 104, the seat's own options after it
+        # At 140 the count is columns 82 to 105, the seat's own options after it
         for columns, column, session in ((106, 3, "fix-api"), (106, 49, "fix-api"),
                                          (106, 70, "fix-api"), (106, 91, "orbit-proxies"),
-                                         (140, 80, "fix-api"), (140, 81, "orbit-proxies")):
+                                         (140, 81, "fix-api"), (140, 82, "orbit-proxies")):
             self.tmux("switch-client", "-t", "=fix-api:")
             self.width(columns)
             os.write(self.pty, f"\x1b[<1;{column};19M\x1b[<1;{column};19m"

@@ -4471,7 +4471,7 @@ def list_table(found, cfg, tallies, width, selections=None, records=None):
                      terminal.format_age(time.time() - s["created"])])
         if s.get("legacy"):
             notes[s["name"]] = "legacy"
-    texts = [terminal.state_text(row[2]) for row in rows]
+    texts = [terminal.state_column(row[2]) for row in rows]
     fixed = [0, 1, 3, 4, 6]
     natural = [max([terminal.cells(row[i]) for row in rows] + [terminal.cells(LIST_HEADERS[i])])
                for i in fixed]

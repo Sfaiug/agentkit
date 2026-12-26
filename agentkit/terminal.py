@@ -39,7 +39,7 @@ STATE_STYLES = {
     # its subscriptions are spent: an error, as nothing moves until usage comes back or the owner
     # moves it, and idle's open circle says it comes back by itself
     "out of usage": ("○", "o", "error", "31", ""),
-    "paused": ("▌▌", "||", "dim", "2;37", ""),
+    "paused": ("║", "|", "dim", "2;37", ""),
     "FAIL": ("×", "x", "error", "31", ""),
     "dim": ("·", ".", "dim", "2", ""),
     # No session word: a run parked on something that lifts by itself says what it waits for
@@ -473,7 +473,7 @@ STATES = {
     "done": ("✓", "good"),
     "idle": ("○", "dim"),
     "out of usage": ("○", "spent"),
-    "paused": ("▌▌", "dim"),
+    "paused": ("║", "dim"),
 }
 
 
@@ -499,6 +499,11 @@ def state_text(word):
     if word in STATES:
         return f"{state_glyph(word)} {word}"
     return state_label(word)
+
+
+def state_column(word):
+    """`state_text` where anything stands beside it: `paused` has `working`'s cells, so pausing moves none."""
+    return state_text(word).ljust(cells(state_text("working")) if word == "paused" else 0)
 
 
 def state_cell(word):

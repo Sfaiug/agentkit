@@ -56,7 +56,7 @@ only the words remain.
 
 ## States
 
-Six words are a seat's whole vocabulary (`terminal.STATES`): `● working`, `▌▌ paused`,
+Six words are a seat's whole vocabulary (`terminal.STATES`): `● working`, `║ paused`,
 `! needs you`, `✓ done`, `○ idle` and `○ out of usage`. `watch.session_state` decides which a seat is, for
 every screen, its own bar included. A state never colours its row: the word
 carries the colour (`terminal.state_text`, `terminal.state_colour`).
