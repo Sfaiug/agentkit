@@ -4,7 +4,6 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
-import signal
 import subprocess
 import sys
 import tempfile
@@ -94,12 +93,8 @@ class TurnLeftoverProcesses(unittest.TestCase):
         return [proc.pid for proc in self.children]
 
     def reap(self):
-        for pid in self.pids():
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
         for proc in self.children:
+            proc.kill()  # not by PID: one that poll() reaped may be another process by now
             proc.wait()
 
     def launch(self, role="executor"):
