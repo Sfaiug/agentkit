@@ -1,5 +1,6 @@
-"""On `c`, the orchestrator mark drawn in use lights nothing under the pointer, and with the
-keys on it the key line names neither Space nor `w`.
+"""On a seat's `c`, the orchestrator mark drawn in use lights nothing under the pointer; new seats'
+last one lights, as a click on it says why it stays.  With the keys on either the key line names
+neither Space nor `w`.
 
 The owner, 10 Nov 2026: "when hoverign here, it looks and feels like you can press it, but you
 cant."  And 28 Nov 2026: "A press that changes nothing blinks nothing".  `docs/cli-design.md`:
@@ -81,7 +82,7 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
 
     calm, row_of = staticmethod(calm), staticmethod(row_of)
 
-    def check_c(self, term, tail, saved, opens="", marks=("■", "□")):
+    def check_c(self, term, tail, saved, opens="", marks=("■", "□"), says=""):
         on, off = marks
         no_press = f"  ↑↓←→ move   {opens}{tail}"
         mark_keys = f"  ↑↓←→ move   ␣ main   w ▒ continue with   {tail}"
@@ -126,17 +127,28 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
         blank = self.calm(term, lambda s: not starts(s, "›") and not lit_rows(s))
         self.assertLessEqual(grounds(blank), {BLACK})
 
-        # Pointer on the orchestrator mark in use (●): nothing lit, no highlight on any row.
+        # Pointer on the orchestrator mark in use: lit where a click `says` why it stays, else
+        # nothing lit, no highlight on any row.
         term.type(point(orch_col, astra_row))
         self.calm(term, lambda s: orch_col in lit_rows(s).get(astra_row, []))
         term.type(point(orch_col, fable_row))
-        hovered = self.calm(term, lambda s: not starts(s, "›") and not lit_rows(s))
-        self.assertEqual(unclocked(hovered), unclocked(blank))
+        if says:
+            self.calm(term, lambda s: orch_col in lit_rows(s).get(fable_row, [])
+                      and last_line(s) == no_press)
+        else:
+            hovered = self.calm(term, lambda s: not starts(s, "›") and not lit_rows(s))
+            self.assertEqual(unclocked(hovered), unclocked(blank))
 
-        # Clicking it changes nothing on screen or on disk.
+        # Clicking it changes nothing on disk, nor on screen but for what it says.
         term.type(click(orch_col, fable_row))
-        clicked = self.calm(term, lambda s: not starts(s, "›") and not lit_rows(s))
-        self.assertEqual(unclocked(clicked), unclocked(blank))
+        if says:
+            clicked = self.calm(term, lambda s: any(says in plain(line) for line in s)
+                                and plain(s[fable_row - 1])[orch_col - 1] == on)    # shaken, back
+            self.assertEqual(last_line(clicked), no_press)
+            term.keys("Down")       # off it, as a click that lights nothing leaves the keys
+        else:
+            clicked = self.calm(term, lambda s: not starts(s, "›") and not lit_rows(s))
+            self.assertEqual(unclocked(clicked), unclocked(blank))
         self.assertEqual([path.read_bytes() for path in saved], before)
 
         # Keys back on it: Space and `w` change nothing.
@@ -151,7 +163,9 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
         self.assertEqual([path.read_bytes() for path in saved], before)
 
     def test_new_seats_c_orchestrator_in_use_neither_lights_nor_offers_space_or_w(self):
-        self.check_c(self.open_c(), NEW_TAIL, (self.config,), opens="⏎ efforts   ")
+        """It lights now, as a click on it says why it stays; still no Space or `w` is offered."""
+        self.check_c(self.open_c(), NEW_TAIL, (self.config,), opens="⏎ efforts   ",
+                     says="Keep an orchestrator selected.")
 
     def test_seat_c_orchestrator_in_use_neither_lights_nor_offers_space_or_w(self):
         term = models_page(self, self.home, SEAT, env={"COLORTERM": "truecolor"})

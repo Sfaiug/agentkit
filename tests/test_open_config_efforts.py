@@ -69,7 +69,8 @@ class OpenConfigEfforts(Lists):
             self.assertEqual(listed(lines), f"{head} □ low □ medium ■ high □ xhigh")
             self.assertEqual(lines.lit, (row(lines, "opus")[0], "■"))    # right under its row
             # the last one ticked takes the model out, but the last orchestrator stays
-            self.assertEqual("␣ mark" in lines[-1], role != "orchestrator")
+            self.assertEqual(re.findall("␣ [a-z]+", lines[-1]),
+                             [] if role == "orchestrator" else ["␣ mark"])
             both = f"{head} □ low □ medium ■ high ■ xhigh"
             self.shows(screen, RIGHT + SPACE, both)
             lines = screen.through(ESC)
@@ -125,14 +126,14 @@ class OpenConfigEfforts(Lists):
         screen.through(ESC)
         screen.leave()
 
-    def test_the_last_orchestrators_tick_and_a_refused_save_leave_the_ticks(self):
+    def test_a_refused_save_leaves_the_ticks(self):
         screen = self.open()
         before = screen.path.read_bytes()
-        lines = screen.through(DOWN + RIGHT + ENTER + SPACE)
-        self.assertEqual(listed(lines), "orch □ low □ medium ■ high □ xhigh")
+        lines = screen.through(DOWN + RIGHT * 3 + ENTER)
+        self.assertEqual(listed(lines), "builds □ low □ medium ■ high □ xhigh")
         (screen.path.parent.parent / "refuse").touch()
         lines = screen.press(RIGHT + SPACE, lambda lines: "  config: refused" in lines)
-        self.assertEqual(listed(lines), "orch □ low □ medium ■ high □ xhigh")
+        self.assertEqual(listed(lines), "builds □ low □ medium ■ high □ xhigh")
         self.assertEqual(screen.path.read_bytes(), before)
         screen.through(ESC)
         screen.leave()
