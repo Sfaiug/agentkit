@@ -1074,9 +1074,10 @@ def _waits_for_login(key, what, seconds, log, now):
     """Whether `what` waits for a later tick: a login lent to it lapses within `seconds` of when
     it would start, failing all that needs it for no fault of the code, until it is renewed (by its
     harness on use, the tick's usage probes or `auth seat`) or lapsed and lends none.  The log hears
-    it once: `key` names the record of what it heard, gone when `what` starts."""
+    it once: `key` names the record of what it heard, gone when `what` starts.  With 0 `seconds`
+    it uses no login, and none is asked for: `auth seat` may renew one with a model turn."""
     said = config.STATE / f"{key}-check-held"
-    first = lend.first_lapse()
+    first = lend.first_lapse() if seconds else None
     # it starts once all asking ends, never before the tick's `now`: a release's lookup, `auth
     # seat` and lending can each take minutes of a login's life
     now = max(now, time.time())
@@ -1501,9 +1502,8 @@ def live_tick(log, now, fetched, pushes=None):
     if measured and (failed := _failed(strict=True)) is not None and tip not in failed:
         can_wait = release_batch.wait_budget(agentkit_dir(), "origin/main", tip, measured[1],
                                              config.WATCH_INTERVAL, now)
-    need_margin = margin("live")
-    # Without model calls a check uses no login, and asking can pay a turn: `auth seat` may renew.
-    if pushes and _waits_for_login("live", "tests/live.sh", need_margin, log, now):
+    need_margin = margin("live") if pushes else 0       # without model calls it uses no login
+    if _waits_for_login("live", "tests/live.sh", need_margin, log, now):
         return
     if can_wait and can_wait(time.monotonic() - began):
         checked, rescanned = (time.monotonic(), time.time()), False
@@ -1526,7 +1526,8 @@ def live_tick(log, now, fetched, pushes=None):
          str(int(now) + LIVE_CAP), str(worker.MARK_KILL_GRACE), str(config.HOME / versions.VERSIONS)],
         f"agentkit-live-{check.name}",
         {**config.child_env(), **PINS, "AGENTKIT_ACCEPTANCE_REQUIRED": "1",
-         **({} if pushes else {"AK_LIVE_NO_MODEL_CALLS": "1"}),
+         # set either way: a caller's export must leave no check out of a pass origin's `live` gets
+         "AK_LIVE_NO_MODEL_CALLS": "" if pushes else "1",
          worker.RUN_MARKER: str(check)}, os.devnull, log, target_slice=orch.slice_name())
 
 

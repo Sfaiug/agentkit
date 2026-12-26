@@ -159,11 +159,18 @@ class WaitsForLastingLogins(unittest.TestCase):
         self.assertEqual(self.live_tick(T + TICK), [CHECKING])
         self.assertEqual(self.read("auths"), ["auth seat", "auth seat-second"] * 3)   # none unlent
 
-    def test_a_check_without_model_calls_asks_for_no_login(self):
-        self.write(ends=int(T + 60), renewed=int(T + 8 * 3600))
+    def test_only_a_check_without_model_calls_asks_for_no_login_and_ends_a_hold(self):
+        self.write(ends=int(T + 60))
+        self.assertEqual(self.live_tick(T), [waits("tests/live.sh", T + 60)])
+        asked = self.read("auths"), self.read("homes")
         self.assertEqual(self.live_tick(T, pushes=False), [CHECKING.replace(TIP[:12], HEAD[:12])])
         self.assertEqual(self.checks.call_args.args[2]["AK_LIVE_NO_MODEL_CALLS"], "1")
-        self.assertEqual((self.read("auths"), self.read("homes")), ([], []))
+        self.assertEqual((self.read("auths"), self.read("homes")), asked)
+        self.assertFalse((config.STATE / "live-check-held").exists())
+        self.write(ends=int(T + 8 * 3600))
+        with patch.dict(os.environ, AK_LIVE_NO_MODEL_CALLS="1"):    # the caller's own, not a check's
+            self.assertEqual(self.live_tick(T + TICK), [CHECKING])
+        self.assertEqual(self.checks.call_args.args[2]["AK_LIVE_NO_MODEL_CALLS"], "")
 
     def test_a_harness_upgrade_waits_against_the_live_margin_plus_the_fresh_one(self):
         update._note_pass("live", T - 110, T - 10)
