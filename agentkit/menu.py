@@ -181,6 +181,9 @@ SLOW_HALF = 300
 SLOWEST = "AK_MENU_SLOWEST"
 CLOCK = time.monotonic   # a read is owed in the time its thread takes: not `time`'s, which a
                          # test stills to draw frame by frame
+# An open `your runs` counts again as runs move, on a busy host always.  Each count rests this many
+# times its processor time: 5% at the most, however long the history (26 Dec 2026: 0.7 processors).
+COUNT_RESTS = 19
 # What the `—` says, from the error the last probe left; the first match wins.  No pattern here
 # guesses at a login: `token`, `401` and `login` turn up in lines a logged-in seat produces too,
 # and the one party that can say is the harness's `auth` verb, which the probe asks and records.
@@ -4273,7 +4276,8 @@ def your_runs_screen(cfg):
     Esc goes back.
     The warm server's word (_HubWake) draws it again over config.toml and its marks as they
     then read, the marks pressed kept and the highlight on its model; a run moved, history written
-    or config.toml read again counts the history again off the drawing thread, drawn as it lands.
+    or config.toml read again counts the history again off the drawing thread, drawn as it lands,
+    what the runs did once the last count has rested (COUNT_RESTS).
     Its config is held as `c` holds its own (holding), and what was held before is held again
     after."""
     global _held
@@ -4343,9 +4347,8 @@ def _your_runs(cfg, hub, recount_r, recount_w):
     pressed = {}     # each mark pressed here, (role, model at its effort): whether it is on
     # What a recount's thread hands the page, and the files and config the last count began on:
     # a config is told by identity, as two reads can be equal and price apart (ExactFloat).
-    lock, recount = threading.Lock(), {"running": False, "pending_rescan": False,
-                                       "result": None, "started_stamp": runs_mark(),
-                                       "started_cfg": cfg}
+    lock, recount = threading.Lock(), {"running": False, "rests": 0, "result": None,
+                                       "started_stamp": runs_mark(), "started_cfg": cfg}
     # Esc can hand cfg back to c before the reader even starts.
     snapshot = copy.deepcopy(cfg)
     try:
@@ -4381,29 +4384,35 @@ def _your_runs(cfg, hub, recount_r, recount_w):
     def count(counting, end):
         """The history counted over a copy of `counting`, which c may change once Esc leaves,
         handed to the page before `end` wakes it."""
-        got = None
+        got, began = None, time.thread_time()
         try:
             got = matrix.counted(copy.deepcopy(counting), with_own=True)[2:]
         except Exception:     # one that breaks leaves the last count drawn until a change
             pass
         finally:
             with lock:
-                recount["running"] = False
+                recount.update(running=False,
+                               rests=CLOCK() + COUNT_RESTS * (time.thread_time() - began))
                 if got is not None:
                     recount["result"] = got
             with suppress(OSError):
                 os.write(end, b".")
             _closed(end)
 
-    def recount_due():
-        """The history counted again over `cfg` off the drawing thread, or once more after the
-        count going lands, so no change made meanwhile is missed."""
-        if recount_w is None:
-            return
+    def owed():
+        """Seconds until the history is counted again: 0 over a config.toml read since the last
+        count began, what is left of its rest where runs moved since, else None, as during one."""
         with lock:
-            if recount["running"]:
-                recount["pending_rescan"] = True
-                return
+            if recount_w is None or recount["running"]:
+                return None
+            if cfg is not recount["started_cfg"]:
+                return 0
+            return (None if runs_mark() == recount["started_stamp"]
+                    else max(0, recount["rests"] - CLOCK()))
+
+    def count_again():
+        """The history counted again over `cfg` off the drawing thread."""
+        with lock:
             recount.update(running=True, started_stamp=runs_mark(), started_cfg=cfg)
         end = None
         try:
@@ -4460,7 +4469,9 @@ def _your_runs(cfg, hub, recount_r, recount_w):
         spots = terminal.frame(title, lines[top:top + fits], keys(marks(here, past, placed)),
                                places=placed, drawn=lambda: clock.drawn((), None))
         wake = (hub.fd, recount_r)
-        key = (terminal.read_key(None, wake) if clock.wait() is None
+        if (left := owed()) == 0:
+            left = count_again()
+        key = (terminal.read_key(left, wake) if clock.wait() is None
                else moving(clock, wake, timeout=TICK))
         if key is None:
             fresh = hub.drain()
@@ -4476,12 +4487,7 @@ def _your_runs(cfg, hub, recount_r, recount_w):
                 with suppress(OSError):
                     os.read(recount_r, 4096)
             with lock:
-                got, again = recount["result"], recount["pending_rescan"]
-                recount.update(result=None, pending_rescan=False)
-                due = again or runs_mark() != recount["started_stamp"] or (
-                    cfg is not recount["started_cfg"])
-            if due:
-                recount_due()
+                got, recount["result"] = recount["result"], None
             if got is not None:
                 paid, own_teams, worked = got
             if fresh or got is not None:
