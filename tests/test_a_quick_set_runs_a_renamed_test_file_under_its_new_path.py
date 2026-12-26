@@ -47,7 +47,7 @@ def _chosen(wt, base, record, red=(), reds=None):
                          state={"repo": "/acme", "worktree": str(wt), "target_sha": base})
     with (patch.object(gitcall, "declared_suite", return_value=LINE),
           patch.object(suite_times, "snapshot", return_value=("acme", json.dumps(record))),
-          patch.object(history, "test_audit", return_value=(reds or {}, None, 1)),
+          patch.object(history, "round_audit", return_value=(reds or {}, None, [])),
           patch.object(deliver, "turn_path", return_value=wt / "turn"),
           patch.object(land, "red_tests", return_value=list(red))):
         return round_tests.chosen(lp)
@@ -111,7 +111,7 @@ class RenamedTestFileInQuickSet(unittest.TestCase):
     def test_stale_record_for_new_path_does_not_bypass_old_path_held_red(self):
         wt, base = self._renamed_repo()
         record = {"tests/test_old.py": 1.5, "tests/test_new.py": 2.0}
-        reds = {"tests/test_new.py": {"landings": {"r1", "r2", "r3"}}}
+        reds = {"tests/test_new.py": {"r1", "r2", "r3"}}
         # Target is red on old test_old.py (now at test_new.py): a stale record or landing red
         # for test_new.py must not run it either as edited or as a landing stopper.
         self.assertIsNone(_chosen(wt, base, record, red=("tests/test_old.py",), reds=reds))
@@ -130,12 +130,12 @@ class RenamedTestFileInQuickSet(unittest.TestCase):
         self.assertEqual(suite_times.origins(wt, base).get(new), old)
         self.assertTrue((wt / old).samefile(wt / new))
         # Landing history under the old path must not duplicate the renamed file under its old path.
-        self.assertEqual(_chosen(wt, base, {old: 1.0}, reds={old: {"landings": {"r1"}}}),
+        self.assertEqual(_chosen(wt, base, {old: 1.0}, reds={old: {"r1"}}),
                          (LINE, [new]))
         # Nor hand another part of it under the old path when the target is red on one part of it.
         self.assertIsNone(_chosen(wt, base, {f"{old}::test_1": 1.0},
                                   red=(f"{old}::test_2",),
-                                  reds={f"{old}::test_1": {"landings": {"r1"}}}))
+                                  reds={f"{old}::test_1": {"r1"}}))
 
 
 if __name__ == "__main__":

@@ -18,8 +18,8 @@ sys.path.insert(0, str(REPO))
 from agentkit import deliver, gitcall, history, land, round_tests, suite_times
 
 TIMES = {"t/a.sh": 10, "t/b.sh": 40, "t/c.sh": 30}
-REDS = {"t/a.sh": {"landings": {"r1", "r2", "r3"}}, "t/b.sh": {"landings": {"r1", "r2"}},
-        "t/c.sh": {"landings": {"r1"}}}
+REDS = {"t/a.sh": {"r1", "r2", "r3"}, "t/b.sh": {"r1", "r2"},
+        "t/c.sh": {"r1"}}
 UNCUT = "sh suite.sh"
 CUT = ': "$AK_SHARD"; sh suite.sh'
 
@@ -36,7 +36,7 @@ class UncutQuickSetAllowance(unittest.TestCase):
             with (patch.object(gitcall, "declared_suite", return_value=line),
                   patch.object(suite_times, "snapshot", return_value=("acme", json.dumps(times))),
                   patch.object(suite_times, "origins", return_value={}),
-                  patch.object(history, "test_audit", return_value=(REDS, piece, 1)),
+                  patch.object(history, "round_audit", return_value=(REDS, piece, [])),
                   patch.object(gitcall, "git", return_value="tree"),
                   patch.object(deliver, "turn_path", return_value=wt / "turn"),
                   patch.object(land, "red_tests", return_value=[])):
@@ -57,7 +57,7 @@ class UncutQuickSetAllowance(unittest.TestCase):
         times = {"t/a.sh": 250, "t/b.sh": 400, "t/c.sh": 60}
         for line, piece in ((CUT, 1800), (CUT, None), (UNCUT, None)):
             with self.subTest(line=line, piece=piece):
-                self.assertEqual(self.chosen(line, piece, times), (line, ["t/a.sh"]))
+                self.assertEqual(self.chosen(line, piece, times), (line, ["t/c.sh"]))
 
 
 if __name__ == "__main__":

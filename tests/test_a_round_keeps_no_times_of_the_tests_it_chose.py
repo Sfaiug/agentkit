@@ -27,8 +27,8 @@ sed 's/.*/PASS  & (3.0s)/' "$AK_RAN"
 # In a piece of 3 s, by landings: parts::gone and slow fit, then next does not; slow timed at 3 s,
 # next would.
 TIMES = "PASS  parts::gone (1.0s)\nPASS  slow (1.0s)\nPASS  next (2.0s)\n"
-REDS = {"parts::gone": {"landings": {"r1", "r2", "r3"}}, "slow": {"landings": {"r1", "r2"}},
-        "next": {"landings": {"r1"}}}
+REDS = {"parts::gone": {"r1", "r2", "r3"}, "slow": {"r1", "r2"},
+        "next": {"r1"}}
 
 
 class ARound(Sandbox):
@@ -52,7 +52,7 @@ class ARound(Sandbox):
                                     "target_sha": head},
                              scratch=False, upstream="HEAD", base_sha=head, artifacts=set(),
                              log=lambda _: None)
-        with patch.object(history, "test_audit", return_value=(REDS, 3, 1)), \
+        with patch.object(history, "round_audit", return_value=(REDS, 3, [])), \
                 patch.object(worker, "kill_marked"):
             chosen = round_tests.chosen(lp)
             self.assertEqual(chosen[1], ["parts::gone", "slow"])
