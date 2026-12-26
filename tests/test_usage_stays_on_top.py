@@ -164,7 +164,7 @@ class UsageStaysOnTop(Sandbox):
         for provider in ("anthropic", "openai"):
             self.meters[provider]["meters"][0]["resets_at"] = later
         self.meters["anthropic"]["resets"] = 1
-        week = time.strftime("resets %a %H:%M", time.localtime(later))
+        week = "resets " + time.strftime("%a %H:%M", time.localtime(later))     # `setUp`'s clock
         said = {"Claude": (email, f"{week} · 1 reset in hand"), "ChatGPT": (week, "")}
         for width, note in ((width, note) for width in range(40, 131)
                             for note in ("", "  worker login ends in 2 days")):
