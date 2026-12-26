@@ -536,7 +536,7 @@ keep)      # KEY REPO: a list's next command runs on the suite's tree, so the tr
     local_paths "$M" && [ -d "$M" ] && try_locked "$M.lock" pinned "$M" "$2" "$tree" "$base" &&
     locked "$ROOT/suites.lock" intact "$ROOT/$2"
   } 2>/dev/null || exit 253 ;;
-prepare)   # KEY IMAGE REPO [CPUS a turn holds], the parcel on stdin
+prepare)   # KEY IMAGE REPO [CPUS a single piece or turn holds], the parcel on stdin
   # Suites are admitted one at a time, before anything of theirs is unpacked.
   mkdir -p "$ROOT" || exit 253
   locked "$ROOT/suites.lock" admit "$2" "$5" && preparing "$2" || exit

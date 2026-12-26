@@ -29,6 +29,7 @@ class ListTrees(unittest.TestCase):
         clock = Clock(time.sleep)
         clock.monotonic = lambda: self.now
         self.stack.enter_context(patch.object(helper, "time", clock))
+        self.holds = []
         remote = helper._remote
 
         def answer(alias, verb, *args, **kwargs):
@@ -37,6 +38,8 @@ class ListTrees(unittest.TestCase):
             reply = remote(alias, verb, *args, **kwargs)
             if verb == "probe" and alias in self.probes:
                 reply.stdout = self.probes[alias]
+            if verb == "prepare":
+                self.holds.append(args[3:])
             if verb == "finish":
                 self.finished.append(args[0])
             self.during.pop(verb, lambda: None)()
@@ -60,6 +63,16 @@ class ListTrees(unittest.TestCase):
             self.now += seconds
             after()
         return step
+
+    def test_one_place_reserves_just_its_own_cpus_at_preparation(self):
+        for free, count, cpus in ((2, 1, 2), (3, 1, 3), (4, 2, 2)):
+            with self.subTest(free=free):
+                self.trees.clear()
+                self.probes["acme-mac"] = f"cpus 8\nload {8 - free}\nroom_mb 8192\n"
+                away, why, _ = self.start(1)
+                self.assertIsNotNone(away, why)
+                self.assertEqual((away.count, away.cpus), (count, cpus))
+                self.assertEqual(self.holds.pop(), (cpus,) if count == 1 else ())
 
     def test_each_command_asks_for_room_at_its_own_price_and_reuses_the_tree(self):
         # six idle CPUs: VMs of two CPUs at least, a piece's memory twice over

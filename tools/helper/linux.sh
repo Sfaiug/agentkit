@@ -56,10 +56,10 @@ linux() {
       half /= 2; print "cpus " half; print "load " (spare < half ? half - spare : 0) }'
     echo "turns 1"    # it takes a model's turn (agentkit/machine_turn.py)
   }
-  # admit KEY [CPUS], from `prepare` under the suites lock: the suite comes in while a
-  # quarter of the machine is spare and holds half of it until its first piece runs or two minutes
-  # pass, so suites whose `probe`s all saw the machine empty do not all start. A turn asks and
-  # holds only the CPUS it takes: turns start seconds apart, each holding half would turn suites
+  # admit KEY [CPUS], from `prepare` under the suites lock. A suite with several places needs a
+  # quarter of the CPU budget spare and holds half until its first piece runs or two minutes
+  # pass, so suites whose `probe`s all saw the machine empty do not all start. A single piece or
+  # a turn holds just its CPUs. Turns start seconds apart. Holding half would turn suites
   # and the next turn away, and asking a quarter kept 13 turns on a host out of CPU beside a
   # machine with 72 (30 Oct 2026).
   admit() {
