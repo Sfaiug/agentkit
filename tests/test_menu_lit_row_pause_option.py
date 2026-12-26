@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import test_menu_keys as pty
-from agentkit import menu, statusbar, terminal
+from agentkit import menu, orch, statusbar, terminal
 from test_menu_lit_row_options import LitRow, THERE
 from test_pages_turn import RIGHT
 
@@ -27,6 +27,8 @@ def seat_row_state(cfg, session, look=True, **facts):
             "since": None}
 menu.seat_row_state = seat_row_state
 menu.TICK =""", 1)
+
+ROW = dict(number="1", name="acme-api", orchestrator="Opus 5.5", bar=(3, 8))
 
 
 class PauseOption(LitRow):
@@ -67,16 +69,24 @@ class PauseOption(LitRow):
 
 
 class PauseSign(unittest.TestCase):
+    def lines(self, word, width, others):
+        """A session's row on the menu beside `others`, its bar and its row in `ak orch list`."""
+        with patch.object(orch, "state_word", return_value=word):
+            _, [listed] = orch.list_table([dict(name="acme-api", repo=None, created=0)], {}, {}, width,
+                                          {"acme-api": None})
+        return [terminal.plain(line, spaced=True) for line in (
+            *menu.v5o_seat_blocks([{**ROW, "word": word, "count": word}, *others], width, most=2)[0],
+            re.sub(r"#\[.*?\]", "", statusbar.lines("acme-api", "opus", word)[0]), *listed)]
+
     @patch.object(terminal, "utf8", lambda: True)
     def test_it_takes_one_cell_like_every_sign_and_pausing_moves_no_word(self):
-        # two lines at most, as on a short screen: at 40 the state goes under, its progress beside it
-        row = dict(number="1", name="acme-api", orchestrator="Opus 5.5", bar=(3, 8))
-        for width in range(40, 121):
-            working, paused = ([terminal.plain(line, spaced=True) for line in (
-                *menu.v5o_seat_blocks([{**row, "word": word, "count": word}, {**row, "count": "out of usage"}],
-                                      width, most=2)[0],
-                re.sub(r"#\[.*?\]", "", statusbar.lines("acme", "opus", word)[0]))] for word in ("working", "paused"))
-            self.assertEqual(working, [re.sub("║ paused ?", "● working", line) for line in paused], width)
+        # alone, its own word sizes the state's column; beside a longer one, at 40, its state goes
+        # under it and, in the two lines a short screen gives it, its progress beside that
+        for others in [], [{**ROW, "count": "out of usage"}]:
+            for width in range(40, 121):
+                paused = self.lines("paused", width, others)
+                self.assertEqual(self.lines("working", width, others),
+                                 [re.sub("║ paused ?", "● working", line) for line in paused], width)
 
 
 if __name__ == "__main__":
