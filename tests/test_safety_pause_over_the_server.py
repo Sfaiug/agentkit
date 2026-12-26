@@ -77,6 +77,10 @@ class Health(seats.SeatErrorRecord):
                                       ("blocked", refused, 1), ("blocked", refused, 0)):
                 client.call.return_value = {"goal": {"status": status, "updatedAt": at}}
                 self.assertEqual(self.look(1), tries, (status, at))
+            watch.seat_write(self.name, safety_pause=None)
+            self.meanwhile = lambda: setattr(client.call, "side_effect", lambda *_a: (      # as it answers `allow`
+                self.switch.write_text("continue_safety_pause = false\n"), client.call.return_value)[1])
+            self.assertEqual((self.look(1), watch.seat_read(self.name).get("safety_pause")), (1, None))
         self.assertEqual((self.look(watch.GIVE_UP), self.typed), (0, []))   # its server cannot say
 
     def test_after_forty_minutes_the_next_try_waits_four(self):

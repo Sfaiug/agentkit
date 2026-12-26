@@ -67,6 +67,11 @@ class OverTheServer(wire.MainResult):
                 (none, paused), (none, blocked)):
             self.assertEqual(self.offer("unsent", first, RECHECK, again=changed), [])
             self.allow.assert_not_called()
+        self.allow.side_effect = lambda: bool(self.path.write_text(self.path.read_text() + "{}\n"))
+        for goal in (none, blocked):    # as by a pause while `allow` ran
+            self.assertEqual(self.offer("unsent", goal, RECHECK, again=goal), [])
+            self.allow.assert_called_once_with()
+        self.allow.side_effect = None
         receive = codex.Client.receive
         with patch.object(codex.Client, "receive", lambda c: (
                 len(self.sent) > 3 and unframe(self.sent[-1]) == RECHECK

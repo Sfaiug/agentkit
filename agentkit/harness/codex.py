@@ -1816,8 +1816,13 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
             if current != target or peer.poll(0):
                 return False
             _remaining(client.deadline)
-            # `allow` last: what it reads can change while the server answers.
-            return (not goal or goal(client, target) == instead) and allow() is True
+            if not goal:
+                return allow() is True
+            # What `allow` reads can change while the server answers, and the goal while `allow` runs:
+            # Codex writes a pause to the rollout before it answers it (0.179.0, 26 Dec 2026).
+            written = target.rollout.stat().st_size
+            return (goal(client, target) == instead and allow() is True
+                    and target.rollout.stat().st_size == written)
 
         @contextlib.contextmanager
         def write_window():

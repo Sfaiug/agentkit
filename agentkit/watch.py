@@ -8509,9 +8509,10 @@ def safety_continued(cfg, session, harness, dry_run, log):
         return True
     with notify.session_lock(name) as held, look.aside():
         sent = plugin.continue_main(held, found[0], safety_line(held), str(uuid.uuid4()),
-                                    # the switch and seat as they stand now: this pass read them earlier
-                                    lambda: config.continue_safety_pause(config.load())
-                                    and refusal(held) == found,
+                                    # the seat and switch as they stand now: this pass read them earlier,
+                                    # and the switch last, as the refusal can wait on the seat's server
+                                    lambda: refusal(held) == found
+                                    and config.continue_safety_pause(config.load()),
                                     deadline=time.monotonic() + SENT_WAIT, refused=True)
         if sent == "unsent":
             return True
