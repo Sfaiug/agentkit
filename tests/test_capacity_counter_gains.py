@@ -10,6 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_capacity_finite_counter import write_pressure, write_stat
 from agentkit import gate, host
+from agentkit.run import RUN_CPU_WEIGHT
 
 WINDOW_NS = 100_094_430
 RATE = 1.2817296626795318
@@ -20,9 +21,9 @@ class CounterGains(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.runs = self.root / "runs.slice"
         self.scopes = (self.runs / "fix-api.scope", self.runs / "add-retry.scope")
-        for scope in self.scopes:
+        for scope, weight in zip(self.scopes, (1, RUN_CPU_WEIGHT)):
             scope.mkdir(parents=True)
-            (scope / "cpu.weight").write_text("1\n")
+            (scope / "cpu.weight").write_text(f"{weight}\n")
 
     def sample(self, used, waited, extra):
         def write(end):

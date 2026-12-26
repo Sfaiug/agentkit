@@ -16,6 +16,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, gate, host, orch, record, worker  # noqa: E402
+from agentkit.run import RUN_CPU_WEIGHT  # noqa: E402
 
 SUITE, COST = "echo $AK_SHARD", (0.5, 410)
 REAL_AFFINITY = getattr(os, "sched_getaffinity", None)
@@ -154,7 +155,7 @@ class CheckCpuCeiling(unittest.TestCase):
     def test_background_keeps_rates_of_sampled_groups_the_walk_missed(self):
         # The caller moves into a sibling the building's sum already samples.
         for scope in (self.worker_dir, self.sibling_dir):
-            self.write(scope, "cpu.weight", "1\n")
+            self.write(scope, "cpu.weight", f"{RUN_CPU_WEIGHT}\n")
         self.write(self.sibling_dir, "cpu.max", "50000 100000\n")
         moved = f"0::{self.worker_rel.replace('worker', 'sibling')}\n"
         r = self.background({self.sibling_dir: 0.25}, lambda: self.membership.write_text(moved),
