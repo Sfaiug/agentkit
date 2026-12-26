@@ -138,28 +138,53 @@ def _selection(checked, total, groups, labels, room):
     if not count:
         return "None selected"
     if count == 1:
-        return terminal.plain(next(iter(checked)), spaced=True).strip()
-    if count == total:
+        summary = terminal.plain(next(iter(checked)), spaced=True).strip()
+    elif count == total:
         return f"All {total} selected"
-    summary = f"{count} of {total} selected"
+    else:
+        summary = f"{count} of {total} selected"
     if only := _only(groups, checked, labels, room):
         summary += (" · " if terminal.utf8() else "  ") + f"{only} only"
     return summary
 
 
-def _status(included, count, changes):
+def change(proposed, labels):
+    """The one change all of `proposed` (current_roles.SessionChanges) make, in the roster's words;
+    "" where two differ or one does more than its marks say."""
+    moves = [(role == "orchestrator", *marks) for one in proposed for role, marks in one.marks.items()]
+    if not moves or any(one.continues or one.drop_back_to for one in proposed):
+        return ""
+    _, gone, new = moves[0]
+    words = lambda marks: session_rosters._display(session_rosters._format_role(labels, marks))
+    arrow, minus = ("→", "−") if terminal.utf8() else ("->", "-")
+    if all(one[0] for one in moves):       # each to the same pool, from whatever it runs
+        runs = f"{words(gone)} " if gone and all(one == moves[0] for one in moves) else ""
+        return f"{runs}{arrow} {words(new)}"
+    if any(one != moves[0] for one in moves):
+        return ""
+    return "  ".join(f"{sign} {words(marks)}" for sign, marks in (("+", new), (minus, gone)) if marks)
+
+
+def _status(included, count, changes, what, room):
+    """The lines under the controls: how many of `count` sessions change, and `what` in them (change)."""
     if not count:
-        return "Choose sessions"
-    if not included:
-        return "Select a role"
-    if not changes:
-        return "Already up to date"
-    if count == 1:
-        return "1 session will change"
-    return f"{changes} of {count} sessions will change"
+        text = "Choose sessions"
+    elif not included:
+        text = "Select a role"
+    elif not changes:
+        text = "Already up to date"
+    else:
+        who = f"{changes} of {count} sessions"
+        if count == 1:
+            who = "1 session"
+        elif what and changes == count:
+            who = f"{count} sessions"
+        text = f"{who}  {what}" if what else f"{who} will change"
+    return [part.strip() for part in terminal.wrap(text, room, spaced=True)]
 
 
-def render(cfg, included, records, checked, changes=None, expanded=False, *, labels, at=None, width=None):
+def render(cfg, included, records, checked, changes=None, expanded=False, *, labels, what="", at=None,
+           width=None):
     """Return matrix lines, places and ordered targets for the listed raw session records.
 
     With `included` None there are no roles to pick: the disclosure and its roster alone.
@@ -167,7 +192,7 @@ def render(cfg, included, records, checked, changes=None, expanded=False, *, lab
     room = terminal.layout_width(width)
     checked = records.keys() & checked
     utf8 = terminal.utf8()
-    groups = _groups(cfg, records) if 1 < len(checked) < len(records) else {}
+    groups = _groups(cfg, records) if 0 < len(checked) < len(records) else {}
     lines, places, targets = [], {}, []
     on, off, closed, opened = ("■", "□", "▸", "↓") if utf8 else ("#", ".", ">", "v")
 
@@ -218,6 +243,6 @@ def render(cfg, included, records, checked, changes=None, expanded=False, *, lab
         targets.extend(buttons)
 
     if included is not None:
-        status = _status(included, len(checked), changes)
-        lines.extend("  " + terminal.styled(part, "muted") for part in terminal.wrap(status, room - 2))
+        lines.extend("  " + terminal.styled(part, "muted")
+                     for part in _status(included, len(checked), changes, what, room - 2))
     return lines, places, targets

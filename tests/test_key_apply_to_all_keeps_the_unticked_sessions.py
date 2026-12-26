@@ -34,7 +34,7 @@ class ApplyToAllKeepsTheUntickedSessions(Sessions):
         self.page("Down", "Down", "Down", "Down", "Space")
         self.term.wait(lambda screen: key_line(screen) == PAGE_KEYS.replace("2", "1")
                        and "› □ 6 Astra low (1)  Only 6 Astra" in lines(screen)
-                       and "  1 of 2 sessions will change" in lines(screen) and "restart" not in screen
+                       and "  1 of 2 sessions  Fable 5.1 max → Fable 5.1 xhigh" in lines(screen) and "restart" not in screen
                        and "    □ acme-docs" in lines(screen))
         self.applied("acme-api", "acme-web")
 

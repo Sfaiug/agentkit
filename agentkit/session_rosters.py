@@ -46,7 +46,7 @@ def _display(text):
     return text if terminal.utf8() else text.encode("ascii", "backslashreplace").decode()
 
 
-def _headings(groups, labels, room):
+def _headings(groups, ticked, labels, room):
     # Compare both buttons as escaped and wrapped, keeping the raw key for selection.
     def captions(label, tail):
         return [normalize("NFC", " ".join(terminal.wrap(text, room)))
@@ -57,7 +57,9 @@ def _headings(groups, labels, room):
         label = _display(_model_label(labels, key[1])) if key[0] == "model" else "Unreadable record"
         efforts = {effort for _, effort, *_ in members}
         shared = next(iter(efforts)) if len(efforts) == 1 else ""
-        tail = (f" {_display(shared)}" if shared and shared != "none" else "") + f" ({len(members)})"
+        tail = (f" {_display(shared)}" if shared and shared != "none" else "") + (
+            f" ({on} of {len(members)})" if 0 < (on := sum(name in ticked for name, *_ in members)) < len(members)
+            else f" ({len(members)})")
         headings[key] = label, tail, len(efforts) > 1
         used.update(captions(label, tail))
     for key, (label, tail, varies) in sorted(headings.items()):
@@ -133,6 +135,9 @@ def render(cfg, sessions, checked, *, labels=None, at=None, width=None):
     targets.append(("all",))
     emit("  ", "    ", f"{all_mark} {terminal.styled('All', 'bold')} {terminal.styled(f'({len(items)})', 'muted')}",
          f"All ({len(items)})", "bold", ("all",), all_mark)
+    head = "  Current orchestrator"         # what the headings under it are
+    if items and terminal.cells(lines[-1] + head) <= room:
+        lines[-1] += terminal.styled(head, "muted")
 
     groups = {}
     for name in items:
@@ -146,7 +151,7 @@ def render(cfg, sessions, checked, *, labels=None, at=None, width=None):
 
     sep, inner = (" · " if terminal.utf8() else "  "), max(1, room - 4)
     canon = lambda ch: tuple(sorted((m, tuple(es)) for m, es in ch.items()))
-    headings = _headings(groups, labels, inner)
+    headings = _headings(groups, ticked, labels, inner)
     for gkey, members in groups.items():
         is_model, gnames, gtarget, otarget = gkey[0] == "model", [n for n, *_ in members], ("group", gkey), ("only", gkey)
         targets.extend((gtarget, otarget))

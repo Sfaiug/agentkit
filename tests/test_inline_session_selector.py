@@ -55,7 +55,7 @@ class InlineSessionSelector(Sessions):
         self.term.wait("› ▸ Choose sessions  All 3 selected")
         self.unwritten()
         self.term.keys("Space")
-        self.assertIn("  ■ All (3)", lines(self.term.wait("› ↓ Choose sessions  All 3 selected")))
+        self.assertIn("  ■ All (3)  Current orchestrator", lines(self.term.wait("› ↓ Choose sessions  All 3 selected")))
         self.term.keys("Escape")                # folds sessions first, effort list still open
         self.assertIn("6 Astra  reviews", self.term.wait("› ▸ Choose sessions  All 3 selected"))
         self.term.keys("Escape")                # folds the effort list
@@ -101,20 +101,20 @@ class InlineSessionSelector(Sessions):
     def test_the_focused_control_stays_in_view_on_a_short_narrow_screen(self):
         self.up(size=(40, 12))
         self.before = self.records()
-        self.assertIn("› ■ All (3)", self.asked())
+        self.assertIn("› ■ All (3)  Current orchestrator", self.asked())
         self.term.keys("Down", "Right", "Space")
         self.term.wait("› Only Fable 5.1")
         self.term.keys("Escape")
         self.term.wait("› ▸ Choose sessions")
         self.term.keys("Space")
         self.term.wait("› ↓ Choose sessions")
-        self.term.resize(40, 16)
+        self.term.resize(40, 17)
         self.term.wait(lambda s: "  − All (3)" in s and "Claude" in s)
         self.click("Choose sessions", "Choose")
         self.term.wait("› ▸ Choose sessions")
         self.click("Choose sessions", "Choose")
         # opened, the page turns to the list, not to a heading with the list below the screen
-        self.assertIn("  − All (3)", lines(self.term.wait("› ↓ Choose sessions")))
+        self.assertIn("  − All (3)  Current orchestrator", lines(self.term.wait("› ↓ Choose sessions")))
         self.unwritten()
 
 

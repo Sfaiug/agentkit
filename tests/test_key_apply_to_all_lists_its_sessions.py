@@ -28,9 +28,9 @@ SEATS = {"acme-api": {"model": "fable", "record": CALM},
          "acme-web": {"model": "fable", "record": {
              "workers": ["opus"], "reviewers": ["fable"],
              "efforts": {"fable": {"effort": "max"}, "opus": {"effort": "low"}}}}}
-QUESTION = ["  2 of 3 sessions will change",
+QUESTION = ["  2 of 3 sessions  → Fable 5.1 xhigh",
             "  acme-docs restarts on Fable 5.1 at xhigh."]
-PAGE = ["› ■ All (3)",
+PAGE = ["› ■ All (3)  Current orchestrator",
         "  ■ Fable 5.1 (2)  Only Fable 5.1",
         "    effort: xhigh · builds: Opus 5.5 xhigh · reviews: Opus 5.5 xhigh",
         "    ■ acme-api",
@@ -39,6 +39,7 @@ PAGE = ["› ■ All (3)",
         "  ■ 6 Astra low (1)  Only 6 Astra",
         "    builds: 6 Astra low · reviews: 6 Astra low",
         "    ■ acme-docs"]
+BUILDS = "Right", "Right", "Enter", "Escape"      # opens the efforts there: the role `a` starts on
 PAGE_KEYS = "  ↑↓←→ move   ␣ mark   ⏎ apply to 2   esc back"
 WIDE = "acme-checkout-flow-for-the-mobile-app-v2"     # 40 characters
 
@@ -116,10 +117,10 @@ class ApplyToAllListsItsSessions(Sessions):
         self.up(size=(100, 24))         # too short for the models and the whole list
         models = [line.replace("›", " ").replace("[■]", " ■ ")
                   for line in lines(self.term.screen())[2:8]]
-        self.term.keys("Right", "Right", "a")
+        self.term.keys(*BUILDS, "a")
         self.assertEqual(lines(self.term.wait("⏎ apply to 3").replace("−", "□"))[2:12], [
             *models, "", "  Apply to current sessions    □ orch › ■ builds   □ reviews",
-            "  ▸ Choose sessions  All 3 selected", "  3 of 3 sessions will change"])
+            "  ▸ Choose sessions  All 3 selected", "  3 sessions  + Fable 5.1 xhigh"])
         self.click("Choose sessions", "Choose")
         self.assertEqual(lines(self.term.wait("› ↓ Choose sessions").replace("−", "□"))[2:8], models)
 
@@ -129,7 +130,7 @@ class ApplyToAllListsItsSessions(Sessions):
         self.term.keys("a")
         self.assertEqual(lines(self.term.wait("⏎ apply to 12").replace("−", "□"))[2:16], [
             *models, "", "  Apply to current sessions  › ■ orch   □ builds   □ reviews",
-            "  ▸ Choose sessions  All 12 selected", "  12 of 12 sessions will change",
+            "  ▸ Choose sessions  All 12 selected", "  12 sessions  6 Astra low → Fable 5.1 xhigh",
             "  acme-component-0-tools, acme-component-1-tools and 10 more restart on Fable",
             "  5.1 at xhigh.", "", "  ↑↓←→ move   ␣ mark   ⏎ apply to 12   esc back"])
 
@@ -148,15 +149,15 @@ class ApplyToAllListsItsSessions(Sessions):
 
     def test_a_seat_named_wider_than_its_line_keeps_to_its_own_row(self):
         self.up({WIDE: {"model": "fable", "record": CALM}}, size=(40, 30))
-        shown = self.asked("Right", "Right")
+        shown = self.asked(*BUILDS)
         self.assertIn("  ■ Fable 5.1 xhigh (1)  Only Fable 5.1", shown)
         at = shown.index("    reviews: Opus 5.5 xhigh")
-        self.assertEqual(shown[at + 1:at + 4], [f"    ■ {WIDE[:34]}", f"      {WIDE[34:]}", "  1 session will change"])
+        self.assertEqual(shown[at + 1:at + 4], [f"    ■ {WIDE[:34]}", f"      {WIDE[34:]}", "  1 session  + Fable 5.1 xhigh"])
 
     def test_of_two_sessions_tmux_loses_only_the_resumable_one_stays(self):
         self.up({"acme-api": SEATS["acme-api"], "acme-web": {"model": "fable", "record": {
             **CALM, "conversation": None, "id_source": None, "resumable": False}}})
-        self.assertIn("  ■ Fable 5.1 xhigh (2)  Only Fable 5.1", self.asked("Right", "Right"))
+        self.assertIn("  ■ Fable 5.1 xhigh (2)  Only Fable 5.1", self.asked(*BUILDS))
         for name in self.seats:
             self.assertEqual(self.home.tmux("kill-session", "-t", f"={name}").code, 0)
         self.term.keys("Down", "Down")
