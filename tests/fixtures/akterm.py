@@ -81,18 +81,26 @@ class Terminal:
         self._ask("send-keys", "-t", self.pane, "-l", text)
 
     def open(self, page):
-        """Open `page` from the main screen by its row on `c`: ↓ until its name is the lit one."""
-        def lit(screen):
-            return re.search(r"^[›>] .*", screen, re.M)
+        """Open `page` from the main screen by its row on `c`: ↓ until its name is the lit one,
+        on a row Enter opens, as a model may have the page's name."""
+        def view(screen):
+            """What ↓ moves: the lit row, or the lines of one that goes on past the screen."""
+            row = re.search(r"^[›>] .*", screen, re.M)
+            return (row.start(), row[0]) if row else (0, screen.partition("\n")[2])
 
+        def moved(screen):
+            """Alike in two looks: a draw read part way through may have no row lit."""
+            nonlocal last
+            same, last = screen == last, screen
+            return same and "esc back" in screen and view(screen) != before
+
+        before = last = None
         self.wait("esc leave")
         self.keys("c")
-        screen = self.wait(lambda screen: "esc back" in screen and lit(screen))
-        while not re.match(rf". {re.escape(page)}(  |$)", lit(screen)[0]):
-            before = lit(screen)
+        while not (re.match(rf"[›>] {re.escape(page)}(  |$)", view(screen := self.wait(moved))[1])
+                   and re.search("(⏎|enter) open", screen)):
+            before = view(screen)
             self.keys("Down")
-            screen = self.wait(lambda screen: (now := lit(screen)) and
-                               (now.start(), now[0]) != (before.start(), before[0]))
         self.keys("Enter")
 
     def press(self, seat, option):
