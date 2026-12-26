@@ -1609,7 +1609,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         return _attempt(event, session=session, after=after.callback)
 
 
-def page(key, about, text, line=None, owed=False, mention=True, happened=False):
+def page(key, about, text, line=None, owed=False, mention=True, happened=False, plain=None):
     """Page the owner about no seat, once per `key` however often it is asked: the outbox
     keeps the event, so no later tick or restart queues it again. One the webhook did not
     take is tried again on a card's schedule and rules only when asked again, so a caller
@@ -1618,8 +1618,9 @@ def page(key, about, text, line=None, owed=False, mention=True, happened=False):
     drops it unless the caller says it is `owed` still.  One of what `happened`, which no
     caller asks for again, is retried as a card is (`retry_pending`).
     It reads as a seat's question does, `about` standing where the seat's name would, or as
-    `line` where given, pinging the owner if `mention`."""
-    payload = channels.card_payload(line or title("needs", about), mention)
+    `line` where given, pinging the owner if `mention`; `plain` is the line sent to channels
+    without Discord markup when it differs from `line`."""
+    payload = channels.card_payload(line or title("needs", about), mention, plain=plain)
     key = _page_id(key)
     with ExitStack() as after, outbox_lock():
         event = _read_event(key)

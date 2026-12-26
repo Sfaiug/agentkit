@@ -286,14 +286,18 @@ def _scrub(exc, url):
     return str(exc).replace(url, "<webhook>")
 
 
-def card_payload(text, mention=True):
+def card_payload(text, mention=True, plain=None):
     """What a page posts: `text`, then, if `mention`, the owner's mention, the only one it may
     ping.  No embed: what was asked or done stays in the seat.  Once out it is never edited:
-    the owner has read it by the time it is answered (owner, 19 Oct 2026)."""
+    the owner has read it by the time it is answered (owner, 19 Oct 2026).  `plain`, when given,
+    is the line channels without Discord markup send instead."""
     user_id = _secret(USER_ID_ENV, "discord_user_id") if mention else None
-    return {"username": "agentkit",
-            "content": text + (f" <@{user_id}>" if user_id else ""),
-            "allowed_mentions": {"users": [user_id]} if user_id else {"parse": []}}
+    payload = {"username": "agentkit",
+               "content": text + (f" <@{user_id}>" if user_id else ""),
+               "allowed_mentions": {"users": [user_id]} if user_id else {"parse": []}}
+    if plain is not None:
+        payload["plain"] = plain
+    return payload
 
 
 def webhook_url(url, message_id=None):
@@ -316,22 +320,14 @@ def _check_url(url):
     parts.port   # reject malformed port numbers before treating them as an outage
 
 
-def _timestamps(text):
-    """Render Discord `<t:SECONDS:t>` markup as a readable local time for plain-text channels."""
-    def clock(match):
-        try:
-            return time.strftime("%H:%M %Z", time.localtime(int(match.group(1)))).strip()
-        except (OSError, OverflowError, ValueError):
-            return match.group(0)
-    return re.sub(r"<t:(-?\d+):t>", clock, text)
-
-
 def _plain(payload):
-    """Drop Discord-only mentions and timestamp markup for plain-text channels."""
+    """The plain-text line for channels without Discord mentions or markup."""
+    if (line := payload.get("plain")) is not None:
+        return line
     line = payload["content"]
     for user in payload.get("allowed_mentions", {}).get("users", []):
         line = line.removesuffix(f" <@{user}>")
-    return _timestamps(line)
+    return line
 
 
 def post(url, payload, message, receipt=None):
@@ -347,7 +343,7 @@ def post(url, payload, message, receipt=None):
         return 0
     if not url or url.lower() == "off":
         result["status"] = "disabled"
-        report(f"no webhook configured; message: {_timestamps(message)}")
+        report(f"no webhook configured; message: {message}")
         return 0
     if not url.startswith(("https://", "http://")):
         result.update(status="blocked", error="webhook is not an http(s) URL")
@@ -363,7 +359,8 @@ def post(url, payload, message, receipt=None):
     # Load the HTTP client only when a post goes out; short-lived commands pay none.
     from http.client import HTTPException
     import urllib.request
-    body, ctype = json.dumps(payload).encode(), "application/json"
+    body = json.dumps({k: v for k, v in payload.items() if k != "plain"}).encode()
+    ctype = "application/json"
     try:
         req = urllib.request.Request(target, data=body,
                                      headers={"Content-Type": ctype, "User-Agent": UA})

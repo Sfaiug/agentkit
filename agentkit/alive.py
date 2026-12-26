@@ -24,6 +24,11 @@ def _path():
     return config.STATE / "alive.json"
 
 
+def _clock(seconds):
+    """`seconds` as a readable local time for channels without Discord timestamp markup."""
+    return time.strftime("%H:%M %Z", time.localtime(int(seconds))).strip()
+
+
 def tick(fetched):
     """The tick's pass, after `orch.fetch_projects` filled `fetched`: each seat's project read;
     while it is down its down card asked for until it is out, and once that is out, from the
@@ -58,14 +63,18 @@ def tick(fetched):
         if not up:
             since = kept[repo] = now if since is None or back else since    # none open: begins one
             if now - since >= DOWN:
-                line = (f"\U0001f534 {name} is down since <t:{int(since)}:t> · "
-                        f"{(said.splitlines() or ['no output'])[-1][:CUT]}")    # 🔴
-                notify.page(f"down:{repo}:{since}", name, line, line=line, owed=True)
+                tail = (said.splitlines() or ["no output"])[-1][:CUT]
+                plain = f"\U0001f534 {name} is down since {_clock(since)} · {tail}"    # 🔴
+                discord = f"\U0001f534 {name} is down since <t:{int(since)}:t> · {tail}"
+                notify.page(f"down:{repo}:{since}", name, plain, line=discord, plain=plain,
+                            owed=True)
         elif since is not None and notify.paged(f"down:{repo}:{since}"):
             back = back or now
-            line = f"{name} is back since <t:{int(back)}:t>, after {lasted(back - since)}"
-            if notify.page(f"back:{repo}:{since}", name, line, line=line, owed=True,
-                           mention=False):
+            after = lasted(back - since)
+            plain = f"{name} is back since {_clock(back)}, after {after}"
+            discord = f"{name} is back since <t:{int(back)}:t>, after {after}"
+            if notify.page(f"back:{repo}:{since}", name, plain, line=discord, plain=plain,
+                           owed=True, mention=False):
                 kept[repo] = [since, back]
     if kept != last:
         orch.replace_file(_path(), json.dumps(kept).encode())
