@@ -17,7 +17,7 @@ def load_tests(loader, tests, pattern):
 class Health(seats.SeatErrorRecord):
     def setUp(self):
         super().setUp()
-        self.answer, self.tries = "accepted", []
+        self.answer, self.tries, self.words = "accepted", [], "Declined."
         self.enterContext(patch.object(harness.Harness, "continue_main", self.continue_main))
         self.state = watch.load_state()
         self.switch, self.meanwhile = config.HOME / config.CONFIG_NAME, bool
@@ -31,7 +31,7 @@ class Health(seats.SeatErrorRecord):
     def refused(self, kind="cyber_policy"):
         """The entries of a turn refused now."""
         stamp = datetime.fromtimestamp(self.now, timezone.utc).isoformat()
-        return [{**entry, "timestamp": stamp} for entry in seats.failed("codex", kind, None, "Declined.")]
+        return [{**entry, "timestamp": stamp} for entry in seats.failed("codex", kind, None, self.words)]
 
     def seat_refused(self, **kind):
         self.name = self.record("codex", self.refused(**kind), "› half a line")
@@ -92,6 +92,58 @@ class Health(seats.SeatErrorRecord):
         for self.answer, turn in ("unsent", self.refused()), ("uncertain", undated):
             self.name = self.record("codex", turn, "› half a line")
             self.assertTrue(hour())
+
+    def test_no_wording_launch_or_failed_read_hides_an_answer(self):
+        told = lambda: bool(self.state["stalls"].get(self.name, {}).get("told"))
+        unread = patch.object(codex, "error_at", side_effect=OSError)
+        self.enterContext(patch.object(orch, "find", lambda _name: self.seat))
+        self.enterContext(patch.object(watch.usage, "collect", return_value={
+            "openai": {"provider": "openai", "meters": [], "resets": 0}}))
+        for text in "Not shown under the cybersecurity rate limit.", "403 Forbidden: not shown.":
+            self.words = text
+            self.seat_refused()
+            for after in 0, 180, 180, watch.GIVE_UP, watch.GIVE_UP:
+                if self.look(after, self.cfg | {"continue_safety_pause": True}):
+                    self.now += 4
+                    self.refuse_again()
+            self.assertEqual((told(), self.typed, watch.seat_read(self.name).get("usage_refusal")),
+                             (False, [], None))
+        self.seat_refused()
+        config.update_session(self.name, codex_queues=None)     # an older launch
+        for after in [0, 180, 60, 2 * watch.GIVE_UP, *[600] * 7]:
+            typed = len(self.typed)
+            self.look(after)
+            if len(self.typed) > typed:
+                self.now += 4
+                self.refuse_again()
+            self.assertFalse(told())
+        for _ in range(8):
+            self.look(600)      # nothing comes of these
+        self.assertTrue(told())
+        self.seat_refused()
+        self.look()
+        self.now += 4
+        self.refuse_again()
+        self.meanwhile = unread.start       # as that look's try goes, its record fails to read
+        self.look(watch.GIVE_UP)
+        unread.stop()
+        self.meanwhile = bool
+        self.assertFalse(told())
+
+    def test_the_hour_begins_at_the_try_after_an_answer(self):
+        for self.answer in "accepted", "unsent":
+            self.seat_refused()
+            self.pane, pane = "", self.pane
+            self.look()
+            self.pane = pane
+            self.look(60)
+            self.now += 90
+            self.refuse_again()
+            for after in 30, 60, 1800, 1700:
+                self.look(after)
+                self.assertNotIn("told", self.state["stalls"].get(self.name, {}))
+            self.look(160)
+            self.assertIn("told", self.state["stalls"][self.name])
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()

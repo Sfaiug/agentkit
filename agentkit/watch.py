@@ -2523,8 +2523,14 @@ def _turn_failure(harness, name, pane, failed_fact=None, *, recorded=...):
             # above it.
             line = error_said(harness, lines[:-1] + [line])
         return line, failed_on(harness, [line])[0] if mark else None, line
+    plugin = orch.harness_plugin(harness)
+    outcome = plugin.failure(line)[0]
+    if outcome in (SPENT, LIMITED):
+        with suppress(OSError):
+            if safety_refusal(plugin, name):
+                outcome = None      # whatever its words say of a limit, no usage was spent
     # What starts it again is still the screen's to say: no record holds a goal's trailer.
-    return line, orch.harness_plugin(harness).failure(line)[0], error_said(harness, lines)
+    return line, outcome, error_said(harness, lines)
 
 
 def stuck_on(harness, tail, name=None):
@@ -8466,6 +8472,26 @@ def safety_held(cfg, session, harness, state, dry_run, log):
     return True
 
 
+def safety_silence(plugin, name, entry, now):
+    """For how long nothing has come of ak's tries at that seat, stopped by its provider's safety
+    check, or None where it is stopped no more; OSError where its record cannot be read.  The
+    stall's `silent` is the first look that saw no answer to the last try: a refusal since ends
+    that silence, and none begins while an answered line waits for the next one."""
+    found = safety_refusal(plugin, name, queues=True) or safety_refusal(plugin, name)
+    if not found:
+        return None
+    refused, typed = found[1] or 0, entry.get("nudged_at", 0)
+    if refused > typed and now - typed < NUDGE_EVERY:
+        entry.pop("silent", None)
+        return 0
+    if refused > entry.setdefault("silent", now):
+        if refused >= max(typed, (seat_read(name).get("safety_pause") or {}).get("tried", 0)):
+            del entry["silent"]
+            return 0
+        entry["silent"] = now       # it answered the try before the last one
+    return now - entry["silent"]
+
+
 def safety_continued(cfg, session, harness, dry_run, log):
     """Whether that seat, stopped by its provider's safety check, goes on through its own server
     (`Harness.continue_main`), so nothing is typed into it: what that server did not take is
@@ -8753,10 +8779,10 @@ def health(cfg, state, dry_run, log, names=None):
             # Its harness's own login words, that login asked this pass and passing: a login that
             # failed and came back is a passing error, typed past once while the words stand,
             # however the screen around them is redrawn.
-            if signature and logged_in(harness, state.get("auth_out")):
+            if continued is None and signature and logged_in(harness, state.get("auth_out")):
                 if entry.get("kind") != "login":
                     entry = stalls[name] = {"kind": "login", "signature": signature, "since": now}
-                if continued or entry.get("nudged_at") or now - entry["since"] < STALL_WAIT:
+                if entry.get("nudged_at") or now - entry["since"] < STALL_WAIT:
                     continue
                 with nullcontext() if dry_run else state_lock():
                     if (name in sync_seen(state, load_state()) or not _same_pane(session) or
@@ -8772,14 +8798,15 @@ def health(cfg, state, dry_run, log, names=None):
             # Suspected auth takes the quiet escalation path even when `API Error` coexists.
             # Only verified auth messages get an immediate needs-login notice, but neither
             # known nor unknown logout wording can receive a capacity nudge.
-            mark = stall_mark(harness, pane, name, log)
+            # A safety check's refusal is neither, nor spent usage, whatever its words.
+            mark = (stall_mark(harness, pane, name, log) if continued is None else
+                    stalled_on(harness, pane, name, log) or "a safety check")
             if not mark:
                 if entry.get("signature"):
                     log(f"{name}: moving again")
                 if not stuck_on(harness, tail, name):
                     stalls.pop(name, None)
-                    if not continued:
-                        stop_nudge(session, harness, pane, notice, records, dry_run, log)
+                    stop_nudge(session, harness, pane, notice, records, dry_run, log)
                     continue
                 if entry.get("pane") != pane:
                     entry = stalls[name] = {"kind": "quiet", "pane": pane, "since": now}
@@ -8812,9 +8839,19 @@ def health(cfg, state, dry_run, log, names=None):
             entry = stalls.setdefault(name, {"since": now})
             observe(entry, pane, harness, now)
             entry["signature"] = mark
-            stood = now - entry["since"]
+            plugin = orch.harness_plugin(harness)
+            silence = None
+            if continued is not None:
+                try:
+                    silence = safety_silence(plugin, name, entry, now)
+                except OSError:
+                    continue        # says nothing of an answer: the next look asks
+                if silence is None:
+                    stalls.pop(name)
+                    continue
             quiet = now - max(entry["stall_at"], entry["changed_at"])
-            quota = failed_on(harness, content_lines(harness, tail), name)[0] in (SPENT, LIMITED)
+            quota = continued is None and failed_on(
+                harness, content_lines(harness, tail), name)[0] in (SPENT, LIMITED)
             if not quota:
                 for key in ("resets_at", "status", "reset_nudged_at"):
                     entry.pop(key, None)
@@ -8855,11 +8892,15 @@ def health(cfg, state, dry_run, log, names=None):
                     observe(entry, current, harness, time.time())
                     continue
                 now = time.time()
-                stood = now - entry["since"]
-                error, when = recorded_error_at(harness, name) if continued else (None, None)
-                if error == "" or (when or 0) > entry["since"]:
-                    stalls.pop(name)    # a try was answered since this stall began
-                    continue
+                stood = now - entry["since"] if silence is None else silence
+                if silence is not None and stood >= GIVE_UP:
+                    try:    # once more: a try may have been answered during this look
+                        stood = safety_silence(plugin, name, entry, now)
+                    except OSError:
+                        continue
+                    if stood is None:
+                        stalls.pop(name)
+                        continue
                 if stood >= GIVE_UP and not after_reset:
                     # asked at its prompt too: an error that ends a turn leaves the harness at
                     # its composer, which says nothing of anyone having opened the seat
@@ -8883,7 +8924,7 @@ def health(cfg, state, dry_run, log, names=None):
                     log(f"would resume {name}, stalled on {mark}, with {keys!r}{note}")
                 # asked again as it goes in: its owner may have stopped it since, or been asked
                 elif type_into(session, keys, log, lambda held: continued is False and not (
-                        refused_goes_on(orch.harness_plugin(harness), held)
+                        refused_goes_on(plugin, held)
                         and keys in (keystroke(harness, tail), safety_line(held))),
                         asked=continued is False):
                     entry["nudged_at"] = time.time()
