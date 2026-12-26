@@ -102,6 +102,29 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
                 self.set_rates(check=14, run=3, wait=wait)
                 self.take(held, waits)
 
+    def test_no_free_core_holds_a_piece_for_half_a_minute_and_no_memory_as_long_as_it_lasts(self):
+        started, meminfo = [], self.proc / "meminfo"
+        for memory in (True, False):
+            with self.subTest(memory=memory), self.running() as (held, first):
+                (config.RUNS / ".slots.queue").unlink()
+                (self.proc / "stat").write_text("procs_running 60\n")      # others' tests all night
+                clock, room = [50.0], meminfo.read_text()
+                if not memory:
+                    meminfo.write_text("MemTotal: 67108864 kB\nMemAvailable: 1024 kB\n")
+
+                def poll(seconds):
+                    clock[0] += seconds
+
+                with patch.object(gate.time, "monotonic", lambda: clock[0]), \
+                        patch.object(held.lock, "wait", side_effect=poll):
+                    for _ in range(2):
+                        begun = clock[0]
+                        held.take(lambda: clock[0] - begun > 600)
+                        started.append(clock[0] - begun)
+                meminfo.write_text(room)
+        self.assertEqual(started[:2], [gate.CORE_WAIT] * 2)     # one more piece each time
+        self.assertGreater(min(started[2:]), 600)
+
     def test_missing_counters_leave_the_runnable_check_intact(self):
         for running in (19, 20):
             with self.subTest(running=running), self.running() as (held, _):
