@@ -338,12 +338,13 @@ newest = '^(?:Enter to select · (?:↑/↓|Tab/Arrow keys) to navigate|↑/↓ 
 
 # A tool's permission prompt (2.1.292, manual mode): `Do you want to proceed?` or `Do you want
 # to create hello.txt?`, its options, and this hint as its newest line; 2.1.341's is
-# `tab to amend · esc to cancel`.
+# `tab to amend · esc to cancel`, and 2.1.358's names between the two the key that stops
+# background agents while any runs.
 [[rule]]
 id = "asking.permission"
 state = "asking"
 lines = 1
-newest = '^(?:Esc to cancel · Tab to amend|tab to amend · esc to cancel)\b'
+newest = '^(?:Esc to cancel · Tab to amend|tab to amend · (?:.+ · )?esc to cancel)\b'
 
 # ExitPlanMode's approval: its question and its last option, over its editor hint.
 [[rule]]

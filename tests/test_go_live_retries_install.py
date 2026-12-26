@@ -2,8 +2,7 @@
 
 The fast-forward already moved HEAD to origin's main, so the tick has nothing to move: it runs
 install.sh again for the code checked out, origin answering or not, says the failure once, and
-says the pass.  An update running meanwhile is waited for, so its pass cannot clear what the
-retry still owes.
+says the pass.  An update running meanwhile holds the lock, so the tick leaves the install to it.
 
 Offline throughout: origin is a throwaway bare repository, ~/agentkit is its clone under a
 temporary HOME, and install.sh is a fake committed there that fails when `broken` sat beside the
@@ -110,24 +109,22 @@ class GoLiveRetriesInstall(unittest.TestCase):
         self.assertEqual(self.installs(), 3)
 
     def test_an_update_running_meanwhile_cannot_clear_the_retry(self):
-        # `ak` pulls and installs; a tick comes while that install runs, and its own fails
-        (self.root / "hold").write_text("")
+        # A failed install still owes a retry after the tick that found it running.
+        (self.root / "broken").touch()
+        (self.root / "hold").touch()
         first = threading.Thread(target=update.update_agentkit)
         first.start()
         while self.installs() < 1:
             time.sleep(0.01)
-        (self.root / "broken").write_text("")
-        tick = threading.Thread(target=update.go_live, args=(lambda line: None,))
-        tick.start()
-        deadline = time.monotonic() + 2          # a tick that did not wait installs at once
-        while self.installs() < 2 and time.monotonic() < deadline:
-            time.sleep(0.01)
-        (self.root / "hold").unlink()
-        first.join()
-        tick.join()
+        try:
+            self.assertEqual(self.tick()[0], [])
+        finally:
+            (self.root / "hold").unlink()
+            first.join()
+        self.assertEqual(self.installs(), 1)
+        (self.root / "broken").unlink()
+        self.tick()
         self.assertEqual(self.installs(), 2)
-        self.tick()                              # the tick's failure is retried
-        self.assertEqual(self.installs(), 3)
 
 
 if __name__ == "__main__":

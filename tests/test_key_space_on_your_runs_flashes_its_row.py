@@ -25,9 +25,6 @@ from test_key_one_highlight import click
 from test_key_your_runs_highlight import COLOURED
 from test_key_your_runs_screen import AT_100, BOLT_40, TEAMS
 
-RUNS = ((("c",), "Your runs"),     # `Your runs` on `c`, once its first line and keys are drawn
-        ((*["Down"] * 20, "Enter"), lambda screen: "Your team now" in screen and "esc back" in screen))
-
 
 def banded(text):
     """A test of a screen: the row showing `text` is on another background than the rule's."""
@@ -76,10 +73,8 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
             **COLOURED, "AK_MOTION_CLOCK": str(self.clock)})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
-        term.wait("esc leave")
-        for keys, taken in RUNS:
-            term.keys(*keys)
-            term.wait(taken)
+        term.open("Your runs")
+        term.wait(lambda screen: "Your team now" in screen and "esc back" in screen)
         for key, taken in self.keys:
             term.keys(key)
             term.wait(taken) if isinstance(taken, str) else self.shows(taken, term)

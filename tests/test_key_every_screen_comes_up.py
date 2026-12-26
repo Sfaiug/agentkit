@@ -172,9 +172,7 @@ class EveryScreenComesUp(Screens):
         self.comes_up(["Enter"], "Your team now")
 
     def test_the_list_a_harness_adds_a_model_from_comes_up(self):
-        self.term.keys("c")
-        self.term.wait("Your runs")
-        self.term.keys(*["Down"] * 4, "Enter")       # past the three models and `Models`
+        self.term.open("Subscriptions")
         self.term.wait("+ add a subscription")
         self.term.keys("Down", "Down")          # past ChatGPT
         self.term.wait("› + add a subscription")
@@ -185,9 +183,7 @@ class EveryScreenComesUp(Screens):
         self.comes_up(["Enter"], "Zeta Cloud")
 
     def test_a_card_asked_comes_up(self):
-        self.term.keys("c")
-        self.term.wait("Your runs")
-        self.term.keys(*["Down"] * 4, "Enter")       # the page `+ add a subscription` is on
+        self.term.open("Subscriptions")
         self.term.wait("+ add a subscription")
         # `− remove` under the first
         ink = self.comes_up(["Right", "Right", "Enter"], "× Remove")

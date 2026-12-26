@@ -33,7 +33,8 @@ class ADiscordSecretSavedBlinksItsRow(unittest.TestCase):
         """`c` → Discord through `AK_BIN` on the held clock."""
         term = Terminal(self.home, size=(100, 30), env={
             "COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock)})
-        term.open("Discord")
+        term.open("Notifications")
+        term.keys("Enter")
         term.wait("Webhook")
         return term
 

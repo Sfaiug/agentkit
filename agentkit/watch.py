@@ -10861,6 +10861,31 @@ def live_runs(repo, handed=None):
     return runs
 
 
+def start_go_live(run_dir, state):
+    """Only ak's merges wake its install. The run can be pinned to any version."""
+    from .deliver import remote_key
+    live = update.agentkit_dir()
+    ak = live / "bin" / "ak"
+    if (config.HOME != Path.home() / ".agentkit" or run_dir.parent != config.HOME / config.PLACES["RUNS"]
+            or config.server_alias() or not ak.is_file()):
+        return
+
+    def origin(repo):
+        return remote_key(gitcall.git(repo, "remote", "get-url", "origin"))
+
+    pr = after_merge_repo(state.get("pr") or state.get("review_pr"))
+    key = pr[3] if pr else state.get("repo") and origin(state["repo"])
+    if not key or key != origin(live):
+        return
+    # Don't wait for the manager to confirm the start. A lost start costs one tick.
+    cmd, env = orch.detached_in_slice(
+        [sys.executable, str(ak), "watch", "--go-live"], f"agentkit-go-live-{time.time_ns()}",
+        {**_tick_env(), "AK_RUN_DEPTH": "0"}, log_path())
+    with log_path().open("a") as out:
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                         cwd=Path.home(), start_new_session=True, env=env)
+
+
 def start_live_probe(run_dir):
     """Hand this merge to its project's live follower (`live_follower`), started where none holds
     the follower lock; a missed start leaves the tick as backstop."""
@@ -10886,22 +10911,24 @@ def start_live_probe(run_dir):
         pass  # the tick still follows it
 
 
+def inherited_lock(path):
+    """Move a lock handed over on stdin off it, so no child keeps it."""
+    with suppress(OSError):
+        if os.path.samestat(os.fstat(0), os.stat(path)):
+            with open(os.devnull) as null:
+                lock = os.dup(0)
+                os.dup2(null.fileno(), 0)
+                return lock
+
+
 def live_follower(run):
     """`ak watch --live RUN`: hand that run to its project's one live follower, this process where
     no other holds the follower lock, freed with it: a process per merge held 6.4 GB of a 15 GB
     host (6 Nov 2026).  Each run on a thread of its own, so a slow probe moves no other's times."""
     if not (repo := (run_record.read_state(config.RUNS / run) or {}).get("repo")):
         return 0    # no project, so nothing proves it live (`awaiting_live`)
-    follower, following, runs, census = None, [], [run], Census()
-    try:
-        # The follower lock on stdin from the merge that started it (`start_live_probe`), held
-        # since its fork; moved off stdin, so no command it runs keeps it.
-        if os.path.samestat(os.fstat(0), os.stat(live_path(repo, "follower"))):
-            follower = os.dup(0)
-            with open(os.devnull) as null:
-                os.dup2(null.fileno(), 0)
-    except OSError:
-        pass
+    follower = inherited_lock(live_path(repo, "follower"))
+    following, runs, census = [], [run], Census()
     while True:
         live = live_lock(repo, "lock")
         follower = live_lock(repo, "follower", wait=False) if follower is None else follower
@@ -12086,8 +12113,8 @@ def local_passes(state, dry_run, log):
         # ... and whether a project's night failed, which its own host read: a fix run, unasked
         ("night reads", lambda: nightly.tick(log), False),
         ("night review", lambda: night_review.tick(log), False),
-        # Merged agentkit goes live after every local pass, so as little of this tick's old
-        # code as can be is left to run over new files; GitHub imports nothing new.
+        # Catch merges made elsewhere and missed starts late in the tick, so little of
+        # this tick's old code is left to run over new files.
         ("live update", lambda: update.go_live(log), False),
         # ... and then every harness: a newer release is upgraded by a child started on that
         # new code, gated and put back where a gate fails, and no tick waits on it.
@@ -12118,6 +12145,10 @@ def _follow_asking(held, followed):
 
 
 def main(argv):
+    if argv == ["--go-live"]:
+        stamp_log()
+        update.go_live(tick_log)
+        return 0
     if argv[:1] == ["--live"]:
         if len(argv) != 2 or Path(argv[1]).name != argv[1] or argv[1] in (".", ".."):
             raise config.Error("usage: ak watch --live RUN")

@@ -114,12 +114,9 @@ class MachinePointer(_PointerChecks, unittest.TestCase):
         self.term = Terminal(self.home, size=(120, 40), env=COLOUR)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
-        for wait, keys in (("esc leave", ("c",)),
-                           (lambda s: "agentkit · config " in s and "Machines" in s, ("Down",) * 4),
-                           ("› Machines", ("Enter",)),
-                           ("config · machines", ("Enter",))):
-            self.term.wait(wait)
-            self.term.keys(*keys)
+        self.term.open("Machines")
+        self.term.wait("config · machines")
+        self.term.keys("Enter")
         shown = self.calm(lambda s: any("config · machines · this one" in plain(line) for line in s)
                           and starts(s, "› builds and reviews")
                           and any("last 7 days" in plain(line) for line in s))

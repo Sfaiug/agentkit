@@ -91,15 +91,10 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
     def config(self, home, clock=None):
         env = {"COLORTERM": "truecolor", **OFFLINE}
         if clock is not None:
-            self.at(clock, 1000.0)
+            self.at(clock, 1001.0)
             env["AK_MOTION_CLOCK"] = str(clock)
         term = Terminal(home, size=(100, 30), env=env)
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400", server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
-        if clock is not None:
-            self.at(clock, 1001.0)
-        term.wait(lambda s: "Your runs" in s and "Limits" in s)
         return term
 
     def wait_rule(self, term, different_from, why, bound=30):
@@ -118,15 +113,15 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
                             for line in shown[2:]), screen)
         self.assertEqual("esc back" in screen, head == YOUR_RUNS, screen)
 
-    def verify_page(self, open_page, head, ready, dropped):
+    def verify_page(self, page, head, ready, dropped):
         unheld, _ = self.home(held=False)
         plain = self.config(unheld)
-        open_page(plain)
+        plain.open(page)
         expected = settled(plain.wait(lambda s: lines(s)[0].startswith(head) and ready(s)))
         home, receipt = self.home(held=True)
         clock = home.root / "clock"
         term = self.config(home, clock)
-        open_page(term)
+        term.open(page)
         shown = term.wait(lambda s: lines(s)[0].startswith(head) and DOING in s)
         self.assert_waiting(shown, head)
         still = term.screen(colours=True).rstrip("\n").split("\n")[1]
@@ -154,11 +149,7 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
         return term
 
     def test_your_runs_waits_with_gliding_rule_and_drops_keys(self):
-        def open_your_runs(term):
-            term.keys(*["j"] * 20)
-            term.wait("› Your runs")
-            term.keys("Enter")
-        term = self.verify_page(open_your_runs, YOUR_RUNS,
+        term = self.verify_page("Your runs", YOUR_RUNS,
                                 lambda s: "esc back" in s and "REVIEWER" in s, ("Space", "j"))
         # ↓ and Space, read after any key let through from the wait, unmark the builder, where such a
         # `j` would have them unmark the reviewer; the clock a second on at each look ends whatever
@@ -170,11 +161,7 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
         self.assertEqual([line for line in shown if line.startswith("□")], ["□ Opus 5.5 xhigh      0"])
 
     def test_limits_waits_with_gliding_rule_and_drops_keys(self):
-        def open_limits(term):
-            term.keys(*["j"] * 6)
-            term.wait("› Limits")
-            term.keys("Enter")
-        self.verify_page(open_limits, LIMITS, lambda s: "←→ value" in s, ("Escape", "p", "Right"))
+        self.verify_page("Limits", LIMITS, lambda s: "←→ value" in s, ("Escape", "p", "Right"))
 
 
 if __name__ == "__main__":

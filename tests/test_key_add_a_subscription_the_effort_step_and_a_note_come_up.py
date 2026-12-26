@@ -22,9 +22,7 @@ from test_key_menu_notices import NOTICE
 class AddASubscriptionTheEffortStepAndANoteComeUp(Screens):
     def adding(self):
         """`+ add a subscription`, highlighted on `c`'s Subscriptions."""
-        self.term.keys("c")
-        self.term.wait("Your runs")
-        self.term.keys(*["Down"] * 4, "Enter")       # past the three models and `Models`
+        self.term.open("Subscriptions")
         self.term.wait("+ add a subscription")
         self.term.keys("Down", "Down")          # past ChatGPT
         self.term.wait("› + add a subscription")

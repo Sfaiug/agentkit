@@ -92,7 +92,7 @@ def _newest(name, stamp, none):
 def forget(name):
     """A seat taking a name inherits none of the previous seat's plan, pictures or done check."""
     for each in names(name):
-        for kind in ("plan", "pictures", "check", "checked"):
+        for kind in ("plan", "pictures", "check", "checked", "answers"):
             config.seat_file(kind, each).unlink(missing_ok=True)
 
 

@@ -933,6 +933,14 @@ def _write_state(run_dir, state, temp=_RUN_TEMP, onto=None):
         raise
     except Exception:
         pass  # A lost measurement must not prevent the wakeups below.
+    if state.get("merged") and not previous.get("merged"):
+        try:
+            from . import watch
+            watch.start_go_live(run_dir, state)
+        except StopRequested:
+            raise
+        except Exception:
+            pass  # The tick still moves ak.
     waits = [wait if isinstance(wait := saved.get("waiting_on"), dict) else {}
              for saved in (previous, state)]
     if (any(waits[0].get(key) != waits[1].get(key) for key in ("line", "joined", "land", "fix"))

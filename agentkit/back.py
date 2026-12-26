@@ -1,18 +1,17 @@
-"""`ak back [--when-broken]`: the last move of ~/agentkit put back, by the version it replaced.
+"""`ak back [--when-broken]`: put ~/agentkit back at its last final version.
 
-A move links that version's bin/ak at `versions.keep_link` until the move is final (`versions`),
+The first move links that version's bin/ak at `versions.keep_link` until a move is final,
 and while the link is there the cron line runs it with --when-broken before each tick on a home,
 or each pass on a standby, which puts the move back once `WAIT` has passed from the link's time:
-the move gives it, and the tick or pass that made the move sets it to its own end.  `ak back`
+the first move gives it, or on a standby the pass that made it sets it to its end.  `ak back`
 puts it back at once, and so does the move itself where the version it put live reads the home
-as broken and the one it replaced does not, or on a client where the program it put live does
+as broken and the kept one does not, or on a client where the program it put live does
 not start (`update.update_agentkit`).  The commit put back first gets a ref under
 `update.FAILED`, so no move goes to it again; once it is back the owner is paged, and on a home a
 seat is handed it to fix (`update.put_back_hand_back`), whose merge every move then waits for.
 Every later step reads and runs from the version put back at ~/agentkit.
 """
 
-import fcntl
 import importlib
 import os
 import pkgutil
@@ -29,11 +28,8 @@ def main(argv):
     if argv not in ([], ["--when-broken"]):
         raise config.Error("usage: ak back [--when-broken]")
     config.ensure_dirs()
-    with (config.TMP / update.MOVING).open("a") as lock:
-        try:
-            # never waited for: the tick after the keeper in the cron line waits for that move
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+    with update.moving() as lock:
+        if not lock:
             print("ak back: ak is moving now; nothing is put back", file=sys.stderr)
             return 1
         if not argv:
@@ -79,23 +75,21 @@ def put_back(why, wait=0):
 
 
 def regression(commit, target, titles, output, log):
-    """A check can outlast several moves. Restore the last pass, even after final()."""
+    """Restore the last pass, even after final(). The caller holds update.MOVING."""
     live = update.agentkit_dir()
-    with (config.TMP / update.MOVING).open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if (update.left_as_is() or update.upgrading() or update._published() != target
-                or update._git("merge-base", "--is-ancestor", commit, "HEAD")[0]
-                or update._git("merge-base", "--is-ancestor", target, commit)[0]):
-            return
-        if versions.git(live, "update-ref", update.FAILED + commit, commit)[0]:
-            log(f"WARN ak back: could not mark {commit[:12]} failed")
-            return
-        if why := update.switch(live, target, rollback=True):
-            log(f"WARN ak back: {why}")
-            return
-        said = f"went back to {target[:12]} after tests/live.sh failed at {commit[:12]}"
-        _restored(live, commit, said, titles, output)
-        return True
+    if (update.left_as_is() or update.upgrading() or update._published() != target
+            or update._git("merge-base", "--is-ancestor", commit, "HEAD")[0]
+            or update._git("merge-base", "--is-ancestor", target, commit)[0]):
+        return
+    if versions.git(live, "update-ref", update.FAILED + commit, commit)[0]:
+        log(f"WARN ak back: could not mark {commit[:12]} failed")
+        return
+    if why := versions.switch(live, target, rollback=True):
+        log(f"WARN ak back: {why}")
+        return
+    said = f"went back to {target[:12]} after tests/live.sh failed at {commit[:12]}"
+    _restored(live, commit, said, titles, output)
+    return True
 
 
 def _restored(live, moved, said, titles=(), output="", kept=None):

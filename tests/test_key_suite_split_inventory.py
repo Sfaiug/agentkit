@@ -22,8 +22,8 @@ from fixtures.akbin import Home
 # Share k/N names the tests file `k-N` lists; given AK_ONLY, the line runs those the three
 # pieces' files hold and names the rest as not there.
 SUITE = """if [ -n "${AK_ONLY:-}" ]; then
-  cat 1-3 2-3 3-3 | grep -Fxf /dev/stdin "$AK_ONLY" >"$AK_RAN"
-  cat 1-3 2-3 3-3 | grep -vFxf /dev/stdin "$AK_ONLY" >"$AK_NOT_THERE"
+  cat 1-3 2-3 3-3 | grep -Fxf /dev/stdin "$AK_ONLY" >"$AK_RAN" || true
+  cat 1-3 2-3 3-3 | grep -vFxf /dev/stdin "$AK_ONLY" >"$AK_NOT_THERE" || true
 else cat "$(echo "$AK_SHARD" | tr / -)" >"$AK_RAN"; fi
 """
 WHOLE = "login logout signup billing"

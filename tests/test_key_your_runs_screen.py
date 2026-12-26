@@ -61,7 +61,8 @@ class YourRunsScreen(unittest.TestCase):
 
     def test_your_runs_shows_the_team_line_and_the_three_tables_headings(self):
         term, _ = self.open_c()
-        term.keys(*["Down"] * 20, "Enter")
+        term.keys("Escape")
+        term.open("Your runs")
         shown = lines(term.wait(lambda s: "esc back" in s and "REVIEWER" in s))
         self.assertTrue(shown[0].startswith(HEAD), shown[0])
         self.assertEqual((body_lines(shown), last_line(shown)), (AT_100, ORCH_KEYS))

@@ -2,7 +2,7 @@
 
 A move links `~/.agentkit/tmp/keep/ak` to the bin/ak of the version it replaced, and each cron
 slot runs that link's `back --when-broken` while it is there, then the tick.  The hour counts from
-the link's time, which the move gives it and the tick that made the move sets to its own end.
+the link's time, which the first move gives it and later moves leave alone.
 Past it, with the link still there, ~/agentkit goes back to the version replaced, that version's
 install.sh runs, the owner is paged once naming both commits, the link goes, and no later slot
 moves to the commit put back.  `ak back` does so at once, and with no link exits 1.  Black-box,
@@ -95,11 +95,11 @@ class TicksThatStopAfterAMovePutItBack(unittest.TestCase):
             self.slot()
             self.assertEqual(self.seen(), seen)
 
-    def test_a_slow_tick_keeps_the_move(self):
+    def test_a_slow_tick_does_not_restart_the_hour(self):
         before, after = self.moved(minutes=40)
         self.age(21)    # 61 minutes after the move, 21 after the tick that made it ended
         self.slot()
-        self.assertEqual(self.seen(), (after, ["moved"], True, []))
+        self.assert_put_back(before, after)
 
     def test_by_hand(self):
         before, after = self.moved()

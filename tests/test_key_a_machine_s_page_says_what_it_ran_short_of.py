@@ -59,11 +59,7 @@ class AMachinesPageSaysWhatItRanShortOf(unittest.TestCase):
             self.keep(offset, "acme-calm", 2.0, stall)
 
         term = Terminal(self.home, size=(120, 40), env={"NO_COLOR": "1"})
-        for wait, keys in (("esc leave", ("c",)),
-                           (lambda s: "agentkit · config " in s and "Machines" in s, ("Down",) * 4),
-                           ("› Machines", ("Enter",))):
-            term.wait(wait)
-            term.keys(*keys)
+        term.open("Machines")
 
         cases = (
             ("acme-both", "·" * 18 + "█·▄██·",

@@ -81,7 +81,7 @@ draw again within a second of their `list` landing.
 
 Five keys: the numbers, `n`, `p` (the sessions you stopped, offered while there is one),
 `c` (new seats' models, every model's effort,
-providers, discord, version), and Esc, which leaves, as it goes back from every
+providers, notifications, version), and Esc, which leaves, as it goes back from every
 screen and question under it; `q` is no key.  Nothing needs a manual: the pointer lights what
 a click there acts on and says nothing more of it on the key line.  A question typed inside the
 menu is typed on its keys (`terminal.field`), so Esc cancels it at once.  From a pipe an empty
@@ -138,7 +138,7 @@ from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import channels, command_help, config, gitcall, handback, history, ledger, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
+from . import channels, command_help, config, gitcall, handback, history, ledger, matrix, motion, notifications_page, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
 from . import apply_panel, carried, current_roles, effort_row, live_sync, logins, look, machines, money, open_runs, parsed
 from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, size_table, standby, takers, warm
 from .harness import load as harness_plugin
@@ -4065,8 +4065,8 @@ def show_notices(messages):
 
 # The rows under the models, each running its own step.  Owner, 10 Nov 2026: "Remove the weekly
 # audit feature for now. Dont delete it, but remove it."  `Weekly audit` (AUDIT), its value
-# audit_value's, stood between `Discord` and `Machines`.
-CONFIG_ROWS = ("Models", "Subscriptions", "Discord", "Machines", "Limits",
+# audit_value's, stood between `Notifications` and `Machines`.
+CONFIG_ROWS = ("Models", "Subscriptions", "Notifications", "Machines", "Limits",
                "Continue after safety pause", "Money", "Your runs")
 AUDIT = ("row", "Weekly audit")  # on or off, and the models its seat takes (config.audit)
 MACHINES = ("row", "Machines")
@@ -4149,12 +4149,6 @@ RESTART_ASK = "Restart {} on {} at {}?"   # what a move of a seat's orchestrator
 # so a new model id that does not take its model's effort takes the nearest one it does.
 EFFORT_RANK = ("none", "minimal", *config.EFFORTS)
 ADD_STEPS = ("model", "effort")   # `add a subscription`'s lists, each opening under the last
-
-
-def discord_value():
-    """`Discord`'s value on `c`: `@acme-owner · webhook …a1B2c3`, or `not connected`."""
-    who, hook = channels.discord_shown()
-    return " · ".join(filter(None, (who, f"webhook {hook}"))) if hook else "not connected"
 
 
 def config_models(cfg):
@@ -4640,11 +4634,11 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     glyph and how it moves once flipped or refused (motion.toggled), and each effort's line,
     key, word and how its cells move once a step changed it (_effort_moves), for the clock.
     A model `providers` read as spent is dim.  Then `Models`,
-    `Subscriptions`, `Discord`, `Machines`, `Limits`, `Continue after safety
+    `Subscriptions`, `Notifications`, `Machines`, `Limits`, `Continue after safety
     pause`, what it does under it, `Money` and `Your runs`, with their values, as a page's rows
     (page_body), unless `rows` is empty (a session's screen).  A row is `("model", name)`
     or `("row", one of CONFIG_ROWS)`, so a model that
-    happens to be called `Discord` is still a model; `at` is the highlighted one and `column`
+    happens to be called `Notifications` is still a model; `at` is the highlighted one and `column`
     the cell on it the keys act on.  `cells` are a model row's (first, last, column), for a
     click, counted from 1 as the terminal counts: every mark and effort a press acts on
     (cell_acts), never its label, which a click acts on nothing of. Where the bars and fixed columns do not fit beside every whole
@@ -4808,7 +4802,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
         pause = on_value(config.continue_safety_pause(cfg))
     except config.Error as exc:
         pause = str(exc)
-    values = ("", "", discord_value(), machines_value(), limits_value(cfg),
+    values = ("", "", notifications_page.value(), machines_value(), limits_value(cfg),
               pause, money_value(cfg), "")
     drawn = [(("row", row), row, [(value, "muted")] if isinstance(value, str) and value else value)
              for row, value in zip(CONFIG_ROWS, values)]
@@ -5523,8 +5517,8 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     tables of your own runs (your_runs_screen).
     ↑ past the first model, and the pointer, reach, and ←/→ go along,
     the meters over the page: one is lit as the main screen lights it, and Enter or a click
-    opens its row on `Subscriptions` (config_subscriptions); on `Discord` its two
-    secrets are typed on the same keys (config_discord).  agentkit's build, `version`, is read
+    opens its row on `Subscriptions` (config_subscriptions); `Notifications` opens
+    notifications_page.show.  agentkit's build, `version`, is read
     under `c`'s rows, dim, on every page of them.
     On a screen too short for every row the part the highlight is on is shown under the column
     names, the rows out of view counted (page_said), and what the last key could not do -- a pair that cannot run, a switch, a save or a failed catalog -- has
@@ -5738,7 +5732,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, born, h
                     elif here == YOUR_RUNS:
                         your_runs_screen(cfg)
                     else:
-                        config_discord()
+                        notifications_page.show()
             elif here[0] == "effort":
                 if act in ("left", "right"):
                     at = targets.index(here) + (1 if act == "right" else -1)
@@ -7121,9 +7115,8 @@ def _config_page(name, page, move, hub):
                 blink(held_cells(places, here))
 
 
-# What `Models`, `Discord` and `Weekly audit` say under their rows.
+# What `Models` and `Weekly audit` say under their rows.
 TICKS_NOTE = "Space on a model under its harness takes it in or out of the config."
-DISCORD_NOTE = "A card reads only Needs you · <seat> or Done · <seat>, and mentions you."
 AUDIT_NOTE = "Once a week ak opens a seat named audit with the week's largest loss."
 
 
@@ -7290,7 +7283,7 @@ def config_discord():
         return [("Mention", who or "nobody", lambda draw: discord_secret(
                     draw, "discord_user_id", "your Discord user id")),
                 ("Webhook", hook or "not connected", lambda draw: discord_secret(
-                    draw, "discord_webhook", "your channel's webhook URL"))], DISCORD_NOTE
+                    draw, "discord_webhook", "your channel's webhook URL"))], ""
     config_page("discord", page)
 
 
@@ -7903,7 +7896,7 @@ def limits_value(cfg):
     a short name (LIMIT_NAMES) under it, `review 3 rounds · executor 300 lines · orchestrator
     off`."""
     numbers = config.host_policy(cfg)
-    return " · ".join(f"{short} {limit_shown(numbers[key])}" + (
+    return terminal.separator().join(f"{short} {limit_shown(numbers[key])}" + (
         f" {unit[:-1] if numbers[key] == 1 else unit}" if type(numbers[key]) is int and numbers[key] else "")
         for key, (_, short, unit, _) in LIMIT_NAMES.items() if short)
 

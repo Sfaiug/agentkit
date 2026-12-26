@@ -134,6 +134,13 @@ def push(lp):
     return True
 
 
+def _wait_out(lp, delay):
+    """Sleep `delay` seconds before a retry, counted as no step's work."""
+    step = history.close_step(lp.state.get("run_id"), log=lp.log)
+    time.sleep(delay)
+    history.open_step(lp.state.get("run_id"), step, log=lp.log)
+
+
 def git_push(lp, *args):
     """`git push` with `args`, as `gitcall.git_out` answers it, GitHub refusing it for a reason
     of its own waited out and tried again up to GITHUB_RETRIES times: the same push over the
@@ -151,9 +158,7 @@ def git_push(lp, *args):
         delay = turns.transient_delay(tried)
         lp.log(f"WARN GitHub refused the push: {refused[0].strip()}; pushing again over the same "
                f"lease in {delay}s ({tried}/{GITHUB_RETRIES})")
-        step = history.close_step(lp.state.get("run_id"), log=lp.log)   # a wait, not work
-        time.sleep(delay)
-        history.open_step(lp.state.get("run_id"), step, log=lp.log)
+        _wait_out(lp, delay)
     if check:
         check()
     return gitcall.git_out(lp.wt, "push", *args, **extra)
@@ -1140,8 +1145,9 @@ def do_merge(lp, url, upstream):
     """
     method = lp.state["merge_method"]
     observe = observe_delivery(lp)
-    why, raced = "", 0
-    for attempt in (1, 2):
+    raced = 0
+    retried_clean = reintegrated = False
+    while True:
         ready, lost = True, False
         while True:
             require_review_pass(lp)
@@ -1173,9 +1179,7 @@ def do_merge(lp, url, upstream):
             delay = turns.transient_delay(raced)
             lp.log(f"WARN {cause}; re-fetching, re-checking and retrying in {delay}s "
                    f"({raced}/{GITHUB_RETRIES})")
-            step = history.close_step(lp.state.get("run_id"), log=lp.log)   # a wait, not work
-            time.sleep(delay)
-            history.open_step(lp.state.get("run_id"), step, log=lp.log)
+            _wait_out(lp, delay)
             frc, fetched = gitcall.fetch(lp.wt, "origin")
             if frc != 0:
                 return roundloop.note(lp, f"git fetch origin failed: {fetched[-400:]}", failed=True)
@@ -1233,17 +1237,17 @@ def do_merge(lp, url, upstream):
             if merged_anyway(lp, url, upstream, rc, out):
                 return True
             raise gitcall.Stopped(out if gitcall.stopped(rc, out) else why)
-        if attempt == 2 or why not in ("BEHIND", "DIRTY", "CLEAN"):
-            break
-        if why == "CLEAN":
-            if not refused:
-                break
+        if why == "CLEAN" and refused and not retried_clean:
+            retried_clean = True
             lp.log("WARN GitHub called the PR not mergeable, then CLEAN: it had not yet worked "
                    "out the head just pushed; retrying the merge")
             continue
+        if why not in ("BEHIND", "DIRTY") or reintegrated:
+            break
         lp.log(f"WARN the PR is {why}; taking {upstream} in once more and retrying the merge")
         if (lp.state.get("waiting_on") or {}).get("line"):
             return rejoin_line(lp, upstream, f"the PR is {why}")
+        reintegrated = True
         # the retry pushes a new head, so its checks are a new run: wait them out again rather
         # than merging on the strength of the ones that passed for the commit just replaced --
         # and its `# once` commands too, which have only ever run on that commit
@@ -1296,7 +1300,7 @@ class _Reintegrate(Exception):
 
 def join_line(lp, upstream, deliver):
     """Integrate, then deliver in this process or park for the lander."""
-    tip = None
+    tip, target, again = None, None, 0
     while True:
         if not (lp.state.get("waiting_on") or {}).get("line") and not _join(lp, upstream, tip):
             return False
@@ -1308,6 +1312,20 @@ def join_line(lp, upstream, deliver):
             # Our own merge may have moved the target. Retry the green delivery with
             # its behind mark intact so land_from_line records the suite it owes.
             if tip is None and landing.green_delivery(lp.state["waiting_on"]):
+                # GitHub can go on calling a head BEHIND that holds the target's tip. It is asked
+                # ever later, then left to the line, as all projects share the calls it grants.
+                # A target that moved since, perhaps by our own merge, is tried at once.
+                held = lp.state["target_sha"]
+                turn = saved_turn_path(lp.state["waiting_on"]["line"])
+                now = _fetch_target_tip(lp, upstream, turn, fetch=False)
+                if now is None:
+                    return False
+                again = again + 1 if target == held == now else 0
+                target = held
+                if again > GITHUB_RETRIES:
+                    return roundloop.park_waiting(lp, str(why), upstream)
+                if again:
+                    _wait_out(lp, turns.transient_delay(again))
                 continue
             lp.state.pop("waiting_on")
             lp.write()

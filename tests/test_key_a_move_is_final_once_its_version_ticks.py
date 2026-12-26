@@ -1,7 +1,7 @@
 """A move of ak is final only once a tick started from the version it put live completes.
 
 A move leaves `~/.agentkit/tmp/keep/ak`, a link to the bin/ak of the version it replaced, and
-while that is there the version stays and nothing else moves.  A tick is of the folder at
+while that is there the version stays through further moves.  A tick is of the folder at
 ~/agentkit its bin/ak began in: one of the version live removes the link as it completes; one
 that began before the move, the tick that made it among them, leaves it however it ends.
 Black-box, the Home built as tests/test_key_update_ff.py builds it: ~/agentkit's first version
@@ -96,7 +96,8 @@ class AMoveIsFinalOnceItsVersionTicks(unittest.TestCase):
     def test_a_tick_of_the_new_version_makes_the_move_final(self):
         self.assertIsNotNone(self.replaced)
         self.assertEqual(self.final.code, 0, self.final.err)
-        self.assertIsNone(self.final.kept)
+        self.assertEqual(self.final.kept, self.replaced)
+        self.assertIsNone(self.next.kept)
         self.assertEqual(self.next.code, 0, self.next.err)
         self.assertEqual(self.next.head, self.third)
 
@@ -108,10 +109,10 @@ class AMoveIsFinalOnceItsVersionTicks(unittest.TestCase):
         self.assertGreaterEqual(self.old.completed, self.released)
         self.assertEqual(self.old.kept, self.replaced)
 
-    def test_no_move_starts_while_the_move_is_kept(self):
+    def test_the_next_move_keeps_the_same_way_back(self):
         self.assertEqual(self.final.code, 0, self.final.err)
         self.assertEqual(self.install.origin(), self.third)
-        self.assertEqual(self.final.head, self.second)
+        self.assertEqual(self.final.head, self.third)
         self.assertTrue(self.stayed)
 
 

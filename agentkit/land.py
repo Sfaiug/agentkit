@@ -540,6 +540,8 @@ def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece,
                      "text": prompts.red_target_text(suite, upstream, tip, probe, directory,
                                                      piece=piece)},
            "at": time.time(), "probes": probes,
+           **({"run": held["run"]} if held.get("run")
+              and (held.get("probe") or {}).get("sha") == tip else {}),
            **({"tests": sorted({*held.get("tests", ()), *again})} if again else {})}
     # A stack found red on this tip may have been red in nothing but the tip's own red.
     note(turn, [], directory.name, red={tree: red}, red_stacks={})
@@ -1081,10 +1083,70 @@ def _fetch_target(state, *, merged=False):
     return repo, upstream, tip, run.git(repo, "rev-parse", f"{tip}^{{tree}}")
 
 
+def _owed_base(scratch, tip, owed):
+    """The target commit before the oldest owed merge, or None when none is an ancestor of `tip`."""
+    from . import run
+    bases = []
+    for merge in owed:
+        commit = merge.get("commit")
+        state = record.read_state(config.RUNS / merge["run"]) or {}
+        if commit and run.git_out(scratch, "merge-base", "--is-ancestor", f"{commit}^", tip)[0] == 0:
+            bases.append(run.git(scratch, "rev-parse", f"{commit}^"))
+            if state.get("merge_method") != "rebase":
+                continue
+        base = state.get("base_sha")
+        if base and run.git_out(scratch, "merge-base", "--is-ancestor", base, tip)[0] == 0:
+            bases.append(run.git(scratch, "rev-parse", f"{base}^{{commit}}"))
+    unique = list(dict.fromkeys(bases))
+    if len(unique) <= 1:
+        return unique[0] if unique else None
+    code, out = run.git_out(scratch, "merge-base", "--octopus", *unique)
+    return out.strip() if code == 0 and out.strip() else unique[0]
+
+
+def _check_likely(turn, directory, state, scratch, tip, upstream, tree, suite, tests, log):
+    """Run the likeliest `tests` of `suite` on `scratch` at `tip`, side by side as a round's are;
+    a red is handled at once (`_red_tip`), returning `(was_red, confirmed_tests)` so the whole
+    suite that follows does not re-handle or re-blame the same failure."""
+    from . import roundloop, run
+    log_path = directory / "target-probe.log"
+    confirmed, flaky = {}, []
+    lp = SimpleNamespace(
+        wt=scratch, run_dir=None, round_dir=directory, artifacts=None, state=state, log=log,
+        rnd=None, done_when_limit=3600 * state.get("ceiling_hours", record.CEILING_HOURS),
+        turn_limit=60 * state.get("silence_minutes", record.SILENCE_MINUTES))
+    ok, text = roundloop.chosen_tests(
+        lp, (suite, tests), tip, log_path=log_path, checked=(directory, None, "tip", tip),
+        heavy=True, confirmed=confirmed, flaky=flaky)
+    moved = (gitcall.commit_identity(scratch) != {"head_sha": tip, "tree_sha": tree}
+             or run.git_out(scratch, "diff", "--quiet", "HEAD")[0])
+    if moved:
+        ok = False
+        confirmed.clear()
+        text += ("\n\nCheckout changed during the final check; "
+                 "these commands do not verify the pinned commit.")
+    text = f"Commit: {tip}\nTree: {tree}\n\n{text}"
+    log_path.write_text(text)
+    again = ([test for names in confirmed.get(suite, {}).values() for test in names]
+             if ok is False else [])
+    if not moved:
+        _flaked(turn, directory, state, scratch, tree, log_path, log, flaky,
+                {suite: again}, {suite: tests} if ok is True else {})
+    if ok is False:
+        _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
+                 "1/1" if again else "", text, again or None, log)
+        return True, tuple(again)
+    return False, ()
+
+
 def _prove_tip(turn, held, log):
     """Run the target's whole suite on its tip for the merges the line owes that (`behind`), under
-    the newest of their runs still on disk.  A pass, or an earlier one's evidence, settles those
-    owed before the fetch, as the tip holds them; a red is the target's own (`_red_tip`)."""
+    the newest of their runs still on disk, after first running the likeliest tests (`round_tests`)
+    for the owed merges together where ak can run the project's tests by name.  A pass of the
+    whole suite, or an earlier one's evidence, settles those owed before the fetch, as the tip
+    holds them; a red in either step is handled at once as the target's own (`_red_tip`), and the
+    whole suite still runs after a red first step."""
+    from . import round_tests
     owed = behind.owed(turn)
     # Merged, each left the line, and a PR's seat mends the target no more: a repair run does.
     runs = [(directory, {**state, "review_pr": None, "waiting_on": {
@@ -1113,12 +1175,20 @@ def _prove_tip(turn, held, log):
                                              (suite,), suite, log, owed[0]["at"])
             if held.waited:
                 return
+            first_red, known = False, ()
+            if tests := round_tests.behind(scratch, _owed_base(scratch, tip, owed),
+                                           repo, upstream, tip):
+                first_red, known = _check_likely(
+                    turn, directory, state, scratch, tip, upstream, tree, suite, tests, log)
+                _put_back(scratch, tip)
             ok, text, red = _check(directory, state, scratch, [suite], directory / "target-probe.log",
-                                   log, suite=suite, kind="tip")
+                                   log, suite=suite, kind="tip", over=known)
             if not ok:
                 again = red.get("tests")
-                return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
-                                red["piece"] if again else "", text, again, log)
+                if again or not first_red:
+                    return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
+                                    red["piece"] if again else "", text, again, log)
+                return False
             note(turn, [tree], directory.name, checks=[suite], red={tree: None})
     behind.settle(turn, owed)
     log(f"{upstream} at {tip[:12]} settles the {len(owed)} merged ahead of its whole suite")
