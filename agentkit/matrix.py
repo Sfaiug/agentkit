@@ -90,7 +90,7 @@ def by_plan(days, fits=None):
     """`ak models --json`'s `week_meters`: `week_meters.days` summed by plan, the points to six
     significant digits, the fitted rates and share counted kept exact until `dumped` rounds them."""
     fits, plans = rates.fitted(days) if fits is None else fits, {}
-    for provider, plan, points, tokens in days:
+    for provider, plan, _, points, tokens in days:
         summed = plans.setdefault(provider, {}).setdefault(plan, [0, defaultdict(Counter)])
         summed[0] += points
         for model, counts in tokens.items():
@@ -130,7 +130,7 @@ def plans(cfg, until=None):
     until = time.time() if until is None else until
     days = week_meters.days(cfg, until - ledger.WINDOW, until)
     meters = by_plan(days)
-    found = {(provider, plan): meters[provider][plan] for provider, plan, _, _ in days}
+    found = {(provider, plan): meters[provider][plan] for provider, plan, *_ in days}
     return {key: 0 if plan["counted"] is None and plan["points"] > 0 else plan["counted"]
             for key, plan in found.items()}
 
