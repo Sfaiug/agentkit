@@ -156,13 +156,13 @@ class MachinesPageShowsTwoMarks(unittest.TestCase):
                       self.row_of(ascii_screen, "acme-mac"))
         self.assertIn(". runs  . tests  new · never answered",
                       self.row_of(ascii_screen, "acme-idle"))
-        # Nor does `c` under it need UTF-8: its title, and ↓ moving its highlight.
-        self.term.keys("Escape")
-        self.term.wait(lambda s: "agentkit - config " in s and "> Machines" in s)
-        self.term.keys("Up")
-        self.term.wait(lambda s: "esc back" in s and "> Machines" not in s)
-        self.term.keys("Down")
-        self.term.wait("> Machines")
+        # Nor does `c` need UTF-8: its title, and ↓ from the model it opens on as far as Machines.
+        self.term.keys("Escape", "Escape")
+        self.term.wait("esc leave")
+        self.term.keys("c")
+        self.term.wait(lambda s: "agentkit - config " in s and "> Fable 5.1" in s)
+        self.term.keys(*["Down"] * 20)
+        self.term.wait(lambda s: re.search(r"^(> Machines|  Machines.*\n(.*\n)*> )", s, re.M))
         self.leave(2)
 
     def test_narrow_screen_with_long_name_keeps_both_marks_in_two_aligned_columns(self):
