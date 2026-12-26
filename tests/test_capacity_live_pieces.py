@@ -104,8 +104,9 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
 
     def test_no_free_core_holds_a_piece_for_half_a_minute_and_no_memory_as_long_as_it_lasts(self):
         meminfo = self.proc / "meminfo"
-        # A sibling's end wakes the piece early, at any point of its wait.
-        for memory, wake in ((True, None), (True, 27.5), (True, 28), (True, 28.5), (False, None)):
+        ready = host._ready
+        # A sibling's end wakes the piece early, at any point of its wait, and looks slow down.
+        for memory, wake in ((True, None), (True, 22.4), (True, 24.9), (True, 27.9), (False, None)):
             with self.subTest(memory=memory, wake=wake), self.running() as (held, first):
                 (config.RUNS / ".slots.queue").unlink()
                 self.assertIsNotNone(held.take(lambda: False))
@@ -117,6 +118,11 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
                 def waited():
                     return (self.clock - begun) / 1e9
 
+                def scan(*args):
+                    if wake and waited() >= wake:
+                        self._advance(0.3)
+                    return ready(*args)
+
                 def poll(seconds):
                     if wake and waited() < wake <= waited() + seconds:
                         self._advance(wake - waited())
@@ -125,14 +131,17 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
                         self._advance(seconds)
 
                 with patch.object(gate.time, "monotonic", lambda: self.clock / 1e9), \
+                        patch.object(host, "_ready", scan), \
                         patch.object(held.lock, "wait", side_effect=poll):
                     for _ in range(1 if wake else 2):       # one more piece each time
                         begun = self.clock
                         taken = held.take(lambda: waited() > 600)
                         self.assertEqual(taken is not None, memory)
-                        if memory:      # two looks short of it at the earliest
-                            self.assertGreaterEqual(waited(), gate.CORE_WAIT - 2)
+                        if memory:
+                            self.assertGreaterEqual(waited(), gate.CORE_WAIT - gate.LAST_LOOK)
                             self.assertLessEqual(waited(), gate.CORE_WAIT)
+                        else:
+                            self.assertGreater(waited(), 600)
                 meminfo.write_text(room)
 
     def test_missing_counters_leave_the_runnable_check_intact(self):
