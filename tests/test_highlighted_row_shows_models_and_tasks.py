@@ -69,6 +69,7 @@ class RowOpens(Sandbox):
     def test_a_seat_that_needs_you_opens_its_models_never_its_tasks_or_its_question(self):
         lines = self.screen("acme-plan")
         self.assertEqual((seat_models(lines), self.opened(lines)), (self.models("acme-plan"), []))
+        self.assertEqual(sum("build" in line for line in lines), 1)
         self.assertNotIn("Which schema", "\n".join(lines))
 
     def test_a_done_seat_and_an_idle_one_open_their_models_alone(self):

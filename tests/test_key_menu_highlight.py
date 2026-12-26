@@ -45,11 +45,11 @@ def last(shown):
 
 def body(shown):
     """The lines between the project's heading and the key line: `› name` for the highlighted
-    seat's row, `  name` for another seat's, and the line above the keys as it reads."""
+    seat's row, `  name` for another seat's, any other as it reads; then the models at the top."""
     if PROJECT not in shown:
         return None
-    return ([f"{row[1]} {row[2]}" for line in shown[shown.index(PROJECT) + 1:last(shown)]
-             if (row := ROW.match(line))]
+    return ([f"{row[1]} {row[2]}" if (row := ROW.match(line)) else line.strip()
+             for line in shown[shown.index(PROJECT) + 1:last(shown)] if line]
             + [line.strip() for line in seat_models(shown) if line])
 
 

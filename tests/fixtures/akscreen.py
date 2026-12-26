@@ -15,6 +15,12 @@ def words(line):
     return re.sub(" +", " ", line)
 
 
+def seat_line(rows):
+    """The last line of what a row opens above the keys of a full-height menu, or ""."""
+    return next((rows[n - 2].strip() for n, line in enumerate(rows) if n >= 2 and
+                 ("esc leave" in line or "tab models" in line)), "")
+
+
 def seat_models(rows):
     """The two model lines at the top of a framed menu, above the blank over the first heading."""
     rows = [line.rstrip() for line in rows]

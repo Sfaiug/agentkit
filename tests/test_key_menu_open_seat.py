@@ -18,7 +18,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import Home
 from fixtures.akseat import Seat
-from fixtures.akscreen import seat_models
+from fixtures.akscreen import seat_line, seat_models
 from fixtures.akterm import Terminal
 
 KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
@@ -47,10 +47,10 @@ def attached(home):
 
 
 def row(screen, name):
-    """The seat's screen row, counted from 1, and its line above the keys."""
+    """The seat's screen row, counted from 1, and what it opens: its models, its line above the keys."""
     lines = screen.splitlines()
     at = next(i for i, line in enumerate(lines) if re.match(rf"[› ] +\d +{name}  ", line))
-    return at + 1, seat_models(lines)
+    return at + 1, (*seat_models(lines), seat_line(lines))
 
 
 def highlighted(number, name, line_open):

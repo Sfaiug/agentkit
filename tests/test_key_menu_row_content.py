@@ -95,7 +95,7 @@ class SeatsTmuxLost(unittest.TestCase):
         self.assertEqual(words(row(screen, "ghost-a")[0]), "› 1 ghost-a Fable 5.1 xhigh ○ idle")
         self.assertTrue(words(row(screen, "ghost-b")[0]).startswith(
             " 2 ghost-b Fable 5.1 xhigh ! needs you"))
-        self.assertEqual(row(screen, "ghost-a")[1], ("", ""))    # nobody has pointed at a row yet
+        self.assertNotIn("build", screen)    # nobody has pointed at a row yet
         top = lambda name: (f"       {name:<15}  build   Fable 5.1 xhigh",
                             "       Fable 5.1 xhigh  review  Fable 5.1 xhigh")
         menu.keys("j")
@@ -104,7 +104,7 @@ class SeatsTmuxLost(unittest.TestCase):
         self.assertTrue(row(screen, "ghost-b")[0].startswith("›  2   ghost-b"), screen)
         menu.keys("k")
         menu.wait(lambda screen: "› 1 ghost-a Fable 5.1 xhigh ○ idle " in words(screen)
-                  and row(screen, "ghost-a")[1] == top("ghost-a"))
+                  and screen.count("build") == 1 and row(screen, "ghost-a")[1] == top("ghost-a"))
         menu.keys("Escape")
         self.assertEqual(menu.exit_code(), 0)
 

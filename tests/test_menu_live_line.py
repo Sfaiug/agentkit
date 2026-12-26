@@ -96,7 +96,7 @@ class MenuLiveLine(Sandbox):
                 patch.object(menu, "switches", return_value=[]):
             lines, _ = self.draw(config.CODE / "acme")
         self.assertTrue(any(line.startswith("›") and "acme" in line for line in lines), lines)
-        self.assertEqual(seat_models(lines), ("", ""), lines)
+        self.assertFalse(any("build" in line for line in lines), lines)
 
     def test_e_a_model_is_drawn_on_one_line_as_text(self):
         # it may be named anything, a control character or an escape among it, and so may the

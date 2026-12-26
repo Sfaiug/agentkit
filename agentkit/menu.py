@@ -2475,11 +2475,12 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     least = LEAST * (2 if width < 60 else 1)
     summary = usage_summary(cfg, layout, rows=rows, cells=cells)
     block = meters_full or summary     # a width with no grid says the readings
+    # under a question nothing opens; the blank under a release's news is one of OPENS; a pipe has
+    # no lines at the top, and keeps the room of those two as well
+    kept = OPENS + 2 if not owned else 0 if asked else OPENS - bool(notice)
     meters, compact = next((meters, compact) for meters, compact
                            in ((block, False), (summary, False), (summary, True))
-                           if compact or _room(meters, True, compact, 0 if asked else
-                                               OPENS - bool(notice))    # its blank is one
-                           >= least)       # under a question nothing opens
+                           if compact or _room(meters, True, compact, kept) >= least)
     # the grid's meters are rows the keys reach too, over the seats
     reach = ([("usage", subscription(row)) for row in rows]
              if meters and meters is meters_full else [])
@@ -2610,7 +2611,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         # The reserved lines end just above the keys.  Unused lines stay blank and none
         # belong to the clickable rows in `body`.
         space = height - 2 - len(key_lines) - (not compact) - len(out)
-        limit = max(0, min(opens, space))
+        # The text takes all the room this page has, not only what every page keeps (`opens`).
+        limit = 0 if asked else max(0, min(max(1, height // 2), space))
         lines = (said.get(cursor, []) if limit > 0 and own_rows and (pointing or newborn)
                  and not terminal.away() else [])
         if len(lines) > limit:
