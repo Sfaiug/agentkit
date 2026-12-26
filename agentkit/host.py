@@ -1326,7 +1326,12 @@ def kept_cpu(slice_dir, delay=0.1):
 def cpu_room():
     """The host's cores less the threads that want one now, or None where it shows no such count.
 
-    The threads on a CPU or ready for one on the whole host (`/proc/stat`'s `procs_running`),
+    A line's check has every core while its own threads wait less than half of the time
+    (`_own_wait`), none from there on: its pieces kept 98% of their speed below that and 67%
+    above, whatever ran beside them (42 looks on four cores, 26 Dec 2026), while the count below
+    held 13 pieces for five minutes, the checks on 2 of 18 cores.
+
+    That count: the threads on a CPU or ready for one on the host (`/proc/stat`'s `procs_running`),
     less those yielding on both sides of each look (`_yielding_now`), the mean of five looks
     over a second: work waiting for a core costs more CPU, and fails more, the more threads
     wait, while CPU used never passes the cores.  None below the top CPU weight, where this
@@ -1342,6 +1347,8 @@ def cpu_room():
             name = "procs_running"
         wanted = _reading(readings, name)
         return None if wanted is None else (_reading(readings, "cpus", "nproc") or 1) - wanted
+    if (waited := _own_wait()) is not None:
+        return cpu_count() if waited < 50 else 0
     wanted = []
     for look in range(5):
         if look:
@@ -1356,6 +1363,21 @@ def cpu_room():
         ready = set().union(*(threads[scope] for scope, _ in steady))
         wanted.append(max(0, running - len(ready)))
     return (cpu_count() * len(wanted) - sum(wanted)) / len(wanted)
+
+
+def _own_wait():
+    """The percentage of a second in which a thread of this process's cgroup stood ready without
+    a core: `cpu.pressure`, which heeds every weight, mask and quota.  None unless that cgroup,
+    not the hierarchy's root, held the top CPU weight before and after."""
+    def top():
+        own, weights = _usable_cgroup(process_cgroup()) or "/", {}
+        path = cgroup_path(own)
+        if own != "/" and _cpu_weight(path, weights, root=cgroup_path()) == CPU_WEIGHT_MAX:
+            return path, weights[path]      # with its directory's identity, where it has one
+
+    before = top()
+    waited = _cpu_pressure([before[0] / "cpu.pressure"], 1) if before and before[1] else None
+    return waited if top() == before else None
 
 
 def _yielding_now():
