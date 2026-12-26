@@ -1145,8 +1145,9 @@ def do_merge(lp, url, upstream):
     """
     method = lp.state["merge_method"]
     observe = observe_delivery(lp)
-    why, raced = "", 0
-    for attempt in (1, 2):
+    raced = 0
+    retried_clean = reintegrated = False
+    while True:
         ready, lost = True, False
         while True:
             require_review_pass(lp)
@@ -1236,17 +1237,17 @@ def do_merge(lp, url, upstream):
             if merged_anyway(lp, url, upstream, rc, out):
                 return True
             raise gitcall.Stopped(out if gitcall.stopped(rc, out) else why)
-        if attempt == 2 or why not in ("BEHIND", "DIRTY", "CLEAN"):
-            break
-        if why == "CLEAN":
-            if not refused:
-                break
+        if why == "CLEAN" and refused and not retried_clean:
+            retried_clean = True
             lp.log("WARN GitHub called the PR not mergeable, then CLEAN: it had not yet worked "
                    "out the head just pushed; retrying the merge")
             continue
+        if why not in ("BEHIND", "DIRTY") or reintegrated:
+            break
         lp.log(f"WARN the PR is {why}; taking {upstream} in once more and retrying the merge")
         if (lp.state.get("waiting_on") or {}).get("line"):
             return rejoin_line(lp, upstream, f"the PR is {why}")
+        reintegrated = True
         # the retry pushes a new head, so its checks are a new run: wait them out again rather
         # than merging on the strength of the ones that passed for the commit just replaced --
         # and its `# once` commands too, which have only ever run on that commit

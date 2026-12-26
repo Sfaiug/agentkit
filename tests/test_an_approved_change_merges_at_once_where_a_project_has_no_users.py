@@ -101,19 +101,20 @@ class Join(unittest.TestCase):
         self.assertTrue(land.green_delivery(lp.state["waiting_on"]))
 
     def test_a_target_that_moved_is_tried_at_once_and_our_own_merge_owes_its_suite(self):
-        lp, merges, waits = self.passed(), [], []
+        lp, merges, waits, heads = self.passed(), [], [], []
 
         def gh(cwd, *args, **_kw):
             if "graphql" in args:
                 return 0, json.dumps("Work")
             if args[:2] == ("pr", "merge"):
                 merges.append(len(waits))
-                if len(merges) == 2:
+                heads.append(args[args.index("--match-head-commit") + 1])
+                if len(merges) == 3:
                     (self.owner / "other").write_text("another change")
                     self.advance()
-                return 1, step.IN_PROGRESS if len(merges) == 7 else step.NOT_YET
+                return 1, step.IN_PROGRESS if len(merges) == 8 else step.NOT_YET
             if args[:2] == ("pr", "view"):
-                return 0, "BEHIND"
+                return 0, "CLEAN" if len(merges) == 2 else "BEHIND"
             opened = step.on_github(self.root / "origin.git")
             run.git(self.owner, "fetch", "origin")
             run.git(self.owner, "merge", "--squash", "origin/ak/test")
@@ -123,8 +124,10 @@ class Join(unittest.TestCase):
         with patch.object(gitcall, "gh", side_effect=gh), \
                 patch.object(deliver, "time", Clock(waits.append)):
             deliver.join_line(lp, lp.upstream, lambda: self.merge(lp))
-        # how many waits came before each merge call: none before the new target's first two
-        self.assertEqual(merges, [0, 0, 0, 0, 1, 2, 3])
+        self.assertEqual(merges, [0, 0, 0, 0, 0, 1, 2, 3])
+        # A CLEAN retry on the same head still has to rejoin when the target moves.
+        self.assertEqual(heads[1], heads[2])
+        self.assertNotEqual(heads[2], heads[3])
         self.assertTrue(lp.state["on_target"])
         owed, = behind.owed(deliver.turn_path(lp, lp.upstream))
         self.assertEqual(owed["commit"], run.git(self.owner, "rev-parse", "HEAD"))
