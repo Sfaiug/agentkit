@@ -45,9 +45,10 @@ class EveryRoleNamesItsEffort(unittest.TestCase):
             "efforts": {"opus": {"effort": "xhigh", "exec_effort": "medium",
                                  "review_effort": "low"}}})
         menu = Terminal(home, size=(100, 30), env={"TERM": "xterm"})
-        menu.wait(lambda screen: "fix-api" in screen, bound=OPENS)
+        cls.row = next(line for line in menu.wait("fix-api", bound=OPENS).split("\n")
+                       if " fix-api " in line)
         menu.keys("j")          # the first row's line opens only once the highlight has moved
-        cls.row, cls.under = opened(menu.wait(
+        _, cls.under = opened(menu.wait(
             lambda screen: any((opened(screen, "fix-api") or ("", ("", "")))[1])), "fix-api")
         menu.keys("Escape")
         menu.exit_code()
@@ -59,7 +60,7 @@ class EveryRoleNamesItsEffort(unittest.TestCase):
             lambda screen: screen.rstrip().endswith(KEY)).rstrip("\n").split("\n")[-2:]]
 
     def test_the_menu_row_names_the_orchestrator_at_its_effort(self):
-        self.assertRegex(words(self.row), r"^› \d+ fix-api Opus 5\.5 xhigh ")
+        self.assertRegex(words(self.row), r"^ \d+ fix-api Opus 5\.5 xhigh ")
 
     def test_the_line_above_the_keys_names_each_builder_and_reviewer_at_its_effort(self):
         self.assertEqual(self.under, (

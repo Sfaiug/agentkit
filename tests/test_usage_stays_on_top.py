@@ -189,6 +189,15 @@ class UsageStaysOnTop(Sandbox):
                         two if whole else two.split(" · ")[0])).rstrip())
                     lines[top:top + 2] = "", ""
                     self.assertEqual(lines, rest)       # nothing else says it, and nothing moves
+        # a wider session column never hides a meter's second line of limits
+        long = "acme-billing-export-2026"
+        self.seats[0]["name"] = long
+        config.save_session(self.cfg, long, "spark", ["opus"])
+        self.meters["anthropic"]["meters"].append(
+            {"name": "session", "used": 100, "window_secs": 18000, "resets_at": int(time.time()) + 3600})
+        self.assertIn("5h spent until", "\n".join(self.point(40, 40, "Claude")))
+        self.meters["anthropic"]["meters"].pop()
+        self.assertIn("1 reset in hand", "\n".join(self.point(56, 40, "Claude")))
 
     def test_every_page_has_the_usage_on_top_and_the_keys_on_the_bottom_row(self):
         _, drawn = self.draw(100, 24)
@@ -368,7 +377,7 @@ class UsageStaysOnTop(Sandbox):
         self.meters["openai"] = {"meters": [{"name": "weekly", "used": 31, "window_secs": WEEK}]}
         lines = self.point(28, 30, "ChatGPT", [old] + [new] * 5)
         self.assertTrue(any(re.match(r"  ChatGPT +━", line) for line in lines), lines)
-        self.assertTrue(any("acme-00" in line for line in lines), lines)
+        self.assertTrue(any(re.match("[ ›]  1   acme", line) for line in lines), lines)
 
 
 if __name__ == "__main__":

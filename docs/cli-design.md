@@ -12,7 +12,7 @@ glides along it while a screen waits. Helpers:
 
 ## Width and rhythm
 
-Layout is at most 120 columns, seat content 100, drawn for 40 and wider (owner, 18 Nov
+Layout is at most 120 columns, listings 100, drawn for 40 and wider (owner, 18 Nov
 2026): below 40 gets no fix. A project's, harness's or company's name is bold, flush left over
 its seats, models or subscriptions (`+ add a subscription`'s too), two spaces in; a blank
 line parts projects.
@@ -45,8 +45,8 @@ Words are plain and explain themselves.
 - **Over time:** hourly marks run oldest first in eighths (`▁`–`█`, full at 1 or more), `·` with
   no reading, else `no readings yet`.
 
-Nothing explains itself on hover. The lit row's models sit under usage so none moves (owner, 9,
-17 Nov, 21, 25 Dec 2026).
+Hover moves and explains nothing: options replace the lit row's model, its models under usage
+(owner, 9, 17 Nov, 21, 25 Dec 2026).
 
 ## Characters
 
@@ -66,7 +66,7 @@ carries the colour (`terminal.state_text`, `terminal.state_colour`).
 Screens read single keys, no Enter.
 
 - **Arrows, Space and Enter:** arrows move the highlight as they point (`terminal.moved`), on
-  selection: a row whole, a cell over its width, its row bold (`terminal.highlight`,
+  selection: a row whole, a cell, row bold; in a lit row, accent (`terminal.highlight`,
   `terminal.selected`). Space marks; Enter opens (`terminal.keys`), `c`'s pages from its rows;
   either presses main's options. A card asking has the highlight.
 - **Esc:** goes back; on main, leaves.
@@ -87,8 +87,8 @@ Example: `↑↓←→ move   ␣ main   w ▒ continue with   esc back`.
 Screens ask for roles, never RGB, each its colour alone: `working` accent,
 `needs you` warning, `done` success, `FAIL` and `out of usage` error, `idle`, `paused`, `waiting` dim; a
 seat's bar transparent, its chip on-accent on its state's. Names and numbers `text`, what tells of
-its neighbour `muted`, what the eye skips `dim`, lines `border`, ak's own word `info`; highlights
-keep them. A fade nears the background; lit, the text; moving, the rainbow (`themes.RAINBOW`).
+its neighbour `muted`, what the eye skips `dim`, lines `border`, ak's own word `info`; selection
+keeps them. A fade nears the background; lit, the text; moving, the rainbow (`themes.RAINBOW`).
 
 The terminal's background picks the shades (`themes.ROLES`); where they read (`reads.py`), plain
 cells set no background. `NO_COLOR` colours nothing.

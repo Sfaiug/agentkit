@@ -29,7 +29,7 @@ from fixtures.sandbox import menu_input
 from agentkit import config, menu, motion, orch, terminal
 
 Key = terminal.Key
-SELECTION, COMES = "08305d", "2764a6"       # the black theme's, and where the highlight comes
+SELECTION, COMES, ACCENT = "08305d", "2764a6", "4da3ff"   # the black theme's, as it comes, an option's
 LANDS = 0.25                                # the seconds it takes to settle (motion.LANDS)
 LANDED = [None] * (round(LANDS / motion.FRAME) + 1)         # the frames past them
 TOKEN = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[78]|.", re.S)
@@ -210,17 +210,18 @@ class CardsHighlight(test_breathing.MainScreen):
     def kept(self, shown, read, words):
         """Keep read at wait `read`: the card gone, the one `›` back on the row starting with
         `words` it was on before the card came up, every cell it lit there on COMES, and on the
-        selection again on the frame a quarter second on."""
+        selection again on the frame a quarter second on; the option lit in it as it was."""
         up = next(n for n, (_, grid, _) in enumerate(shown) if grid.find("✓ Keep"))
         before = shown[up - 1][1]
         (row, _), = before.marks()
         self.assertEqual(before.text(row)[1:].split()[:len(words)], words)
         lit = before.backs(row)
-        self.assertEqual(set(lit.values()), {SELECTION}, before.text(row))
+        self.assertEqual(set(lit.values()) - {ACCENT}, {SELECTION}, before.text(row))
         since, grid, _ = shown[read + 1]
         self.assertEqual(grid.find("✓ Keep"), [])
         self.assertEqual((grid.marks(), grid.text(row)), (before.marks(), before.text(row)))
-        self.assertEqual(grid.backs(row), dict.fromkeys(lit, COMES))
+        self.assertEqual(grid.backs(row), {column: COMES if back == SELECTION else back
+                                           for column, back in lit.items()})
         when, landed, _ = next(frame for frame in shown[read + 1:]     # the clock's float drift
                                if frame[0] - since > LANDS - motion.FRAME / 2)
         self.assertAlmostEqual(when - since, LANDS)
@@ -228,10 +229,9 @@ class CardsHighlight(test_breathing.MainScreen):
 
     def test_each_card_has_the_highlight_and_keep_gives_it_back_to_the_row(self):
         model = config.model_name(self.cfg, next(iter(self.cfg["models"])))    # its first row
-        # the lit row of the ak screen loses its options as its card comes up: no line to fade on
         for case, (run, answer, row, fades) in {
                 "past sessions": (self.past, "Remove", ["1", "fix-api-1"], True),
-                "the ak screen": (self.ak, "Stop", ["1", "fix-api"], False),
+                "the ak screen": (self.ak, "Stop", ["1", "fix-api"], True),
                 "config": (self.move, "Restart", model.split(), True),
                 "a subscription": (self.remove, "Remove", None, False)}.items():    # the page's own
             with self.subTest(case):

@@ -284,11 +284,12 @@ class OneConfigScreen(unittest.TestCase):
         self.assertEqual((record["orchestrator"], record["workers"], record["reviewers"]),
                          ("fable", ["fable"], ["astra"]))
         self.assertEqual(menu.defaults(), defaults)       # a seat's marks are its own
-        # its row says what `c` says
-        lines = menu.press(ESC, lambda lines: any("esc leave" in line for line in lines)
-                           and full("fable") in highlighted(lines))
-        self.assertIn("fix-api", highlighted(lines))
-        self.assertNotIn(full("opus"), highlighted(lines))
+        # its row says what `c` says, once the pointer is off it and its options leave its model
+        menu.press(ESC, lambda lines: any("esc leave" in line for line in lines)
+                   and "fix-api" in highlighted(lines))
+        lines = menu.press(b"\x1b[<35;1;1M", lambda lines: not highlighted(lines)
+                           and any("fix-api" in line and full("fable") in line for line in lines))
+        self.assertNotIn(full("opus"), "".join(line for line in lines if "fix-api" in line))
         # and so does the next run it starts: its executor and its reviewer
         # `session_mark` checks `orch.switch_lines` before the Switch card; here fake `tmux`
         # exits 1 on `list-sessions`, which does not prove absence (transient socket/client

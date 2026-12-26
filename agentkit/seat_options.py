@@ -1,8 +1,8 @@
-"""The options at the right end of the main screen's lit row, and of a seat's own bar: what the
-owner does to that seat without opening it, or leaving it.
+"""The options beside the name on the main screen's lit row, and at the right end of a seat's own
+bar: what the owner does to that seat without opening it, or leaving it.
 
 Known here alone: their order, their words, the cells each stands in and what a press of a mark
-writes.  `menu` leaves the last line of the row to them (`menu.beside`), draws what `drawn` says,
+writes.  `menu` gives them their column of the row (`menu.seat_cells`), draws what `drawn` says,
 goes along them with ← and → (`ALONG`) and answers their press: a mark's by `press`, and `models`
 and `stop`, each a screen of its own, itself.  On the bar, `on_bar`'s, a click presses them
 (`statusbar`).
@@ -39,22 +39,21 @@ def rooms(edge):
     return {option: 2 + max(map(terminal.cells, _said(option, edge))) for option in OPTIONS}
 
 
-def drawn(row, edge, lit=None, col=None):
-    """The options of the seat `row` says, up to the column `edge`: (their text, {option: (first,
-    last)}, the one lit), which is the one the pointer's column `col` is on, else `lit`."""
-    room = rooms(edge)
-    text, places, first = "", {}, edge - sum(room.values()) + 1
-    for option, cells in room.items():
+def drawn(row, edge, first, lit=None, col=None):
+    """The options of the seat `row` says, from the column `first` of a screen `edge` wide: (their
+    text, {option: (first, last)}, the one lit), which is the one the pointer's column `col` is on,
+    else `lit`; their row lights that one (`terminal.selected`)."""
+    text, places = "", {}
+    for option, cells in rooms(edge).items():
         places[option] = first, first + cells - 1
         first += cells
     if col is not None:
         lit = next((option for option, (first, last) in places.items() if first <= col <= last),
                    None)
-    for option in OPTIONS:
+    for option, (first, last) in places.items():
         before, after = "[]" if option == lit and not terminal.colour_depth() else "  "
         said, face = _face(option, row, edge, terminal.styled)
-        face = before + face + after + " " * (room[option] - 2 - terminal.cells(said))
-        text += terminal.selected(face, 1, room[option]) if option == lit else face
+        text += before + face + after + " " * (last - first - 1 - terminal.cells(said))
     return text, places, lit
 
 

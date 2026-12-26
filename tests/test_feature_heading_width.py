@@ -15,7 +15,7 @@ class FeatureHeadingWidth(unittest.TestCase):
         for width, expected in ((20, "acme"), (22, "acme"),
                                 (23, "… 23 hidden features"),
                                 (40, "acme 23 hidden features")):
-            with self.subTest(width=width):
+            with self.subTest(width=width), patch.object(terminal, "utf8", return_value=True):
                 self.assertEqual(terminal.plain(menu.v5o_header(project, width)), expected)
 
     def test_highlighted_headings_fit_and_keep_counts_whole_and_separate(self):

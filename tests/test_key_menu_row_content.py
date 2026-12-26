@@ -104,7 +104,7 @@ class SeatsTmuxLost(unittest.TestCase):
                            and row(screen, "ghost-b")[1] == top("ghost-b"))
         self.assertTrue(row(screen, "ghost-b")[0].startswith("›  2   ghost-b"), screen)
         menu.keys("k")
-        menu.wait(lambda screen: "› 1 ghost-a Fable 5.1 xhigh ○ idle " in words(screen)
+        menu.wait(lambda screen: "› 1 ghost-a ║ pause models □ first stop ○ idle" in words(screen)
                   and screen.count("build") == 1 and row(screen, "ghost-a")[1] == top("ghost-a"))
         menu.keys("Escape")
         self.assertEqual(menu.exit_code(), 0)

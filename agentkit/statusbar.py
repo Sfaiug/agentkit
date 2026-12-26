@@ -9,7 +9,7 @@ lets it be.  Its right end, while another seat on ak's own server needs you, say
 `! 2 other seats need you`, a click away from the first of them; where it does not fit beside
 the left part the line narrows, then it folds to `! 2 need you`, and only then is the left part
 cut.  After it, on a client as wide as the main screen gets, stand the options that screen has at
-the end of this seat's row, a click away too (`seat_options.on_bar`), and nothing said before them
+this seat's name, a click away too (`seat_options.on_bar`), and nothing said before them
 moves them.  Line two is each task in flight as its squares, then who builds and who reviews -- or in
 their place what the seat needs you for where its chat cannot: an expired login, a parked run,
 a failed move (`whys`); its question is the chat's last message or card.  At its right end is

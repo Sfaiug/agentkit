@@ -224,7 +224,7 @@ class ConfigLabelFolding(Sandbox):
                 self.assertEqual(lines[0].split(), ["orch", "builds", "reviews"])
                 shown = model_lines(lines, places, "han")
                 self.assertEqual(len(shown), 1, shown)
-                self.assertTrue(shown[0].lstrip().startswith("漢…"), shown)
+                self.assertTrue(shown[0].lstrip().startswith("漢…" if utf8 else "漢."), shown)
                 self.assertEqual(model_cols(places, "han"), [3, 1, 4, 2, 5])
                 check_click_cells(self, lines, places, utf8, efforts)
 
@@ -238,7 +238,8 @@ class ConfigLabelFolding(Sandbox):
                     lines, places = self._draw(cfg, selected, width, utf8)
                     self.assertEqual(lines[0].split(), ["orch", "builds", "reviews"])
                     self.assertEqual(len(model_lines(lines, places, "fable")), 1)
-                    self.assertIn(fable_cut, model_lines(lines, places, "fable")[0])
+                    self.assertIn(fable_cut if utf8 else fable_cut.replace("…", ". "),
+                                  model_lines(lines, places, "fable")[0])
                     check_click_cells(self, lines, places, utf8, set(menu.EFFORT_RANK))
 
 

@@ -206,6 +206,16 @@ class Fades(Menu):
         self.comes(writes(waits[:off], onto), (meter[0], lit[0]))
         self.leaves(writes(waits, off), (meter[0], lit[0]))
 
+    def test_a_row_goes_out_whole_from_an_option_that_ends_it(self):
+        self.words["checkout-redesign-26"] = "idle"
+        with patch.object(terminal, "width", return_value=60):
+            row = self.row(self.typed([])[0], "checkout")
+            to = [POINT.format(59, at).encode() for at in (row, 1)]
+            waits, (on, off, *_) = self.typed([None, to[0], *[None] * 8, to[1]])
+        self.assertEqual(backs(terminal.columns(lines(waits[on][2])[row - 1], 60, 60)), {"4da3ff"})
+        frames = [terminal._grounds(text) for _, at, text in writes(waits, off) if at == (row, 1)]
+        self.assertEqual({(len(cells), len({*cells})) for cells in frames if any(cells)}, {(60, 1)})
+
     def test_the_ak_screen_is_first_drawn_with_its_highlight_alone_at_rest(self):
         waits, _ = self.typed([None] * 6)
         self.lit_alone(waits, 0, "fix-api")
