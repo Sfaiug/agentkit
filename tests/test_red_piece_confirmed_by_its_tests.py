@@ -20,7 +20,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
-from agentkit import config, gate, record, worker
+from agentkit import config, gate, record, suite_times, worker
 
 ROOM = {"cpus": 4, "load": 0, "free_mb": 820,
         "slice_cpu_quota": 4, "slice_cpu_used": 0,
@@ -47,14 +47,15 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
         self.run_dir.mkdir()
         record.save_state(self.run_dir, {"run_id": "fixture", "state": "running"})
 
-    def suite(self, piece, *, ran_on_only=None, **kw):
+    def suite(self, piece, *, ran_on_only=None, passed=(), **kw):
         """The suite in two pieces, `piece(shard, only, failed)` giving each attempt's exit;
-        an attempt that runs only named tests sees `AK_SHARD=1/1`."""
+        an attempt that runs only named tests sees `AK_SHARD=1/1`; all print the files `passed`."""
         calls = []
 
         def boxed(cmd, limit, env, output, only=None, failed=None, ran=None, **_kw):
             calls.append((env["AK_SHARD"], only))
             output.write(b"named tests\n" if only else f"piece {env['AK_SHARD']}\n".encode())
+            output.write("".join(f"{suite_times.passed(name, 2)}\n" for name in passed).encode())
             code = piece(env["AK_SHARD"], only, failed)
             if only is not None and not code and ran is not None:
                 ran.extend(only if ran_on_only is None else ran_on_only)
@@ -115,6 +116,27 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                 self.assertEqual(needs_before in text, note == needs_before)
                 self.assertEqual(passed_alone in text, note == passed_alone)
                 self.assertIn("flaky: ", text)     # its failing output kept either way
+
+    def test_after_its_named_tests_only_their_files_go_whole_where_every_other_passed(self):
+        red, other = "tests/smoke.sh", "tests/landing.py"       # this tree, which the suite runs on, has both
+        named = [f"{red}#acme"]
+        alone, files, whole = ("1/1", named), ("1/1", [red]), ("1/2", None)
+        for times, passed, codes, goes in (
+                ([red, other, "tests/test_gone.py"], [other], [1], [alone, files]),    # the last left the tree
+                ([red, other], [other], [1] * 4, [alone, files] * gate.WHOLE_AGAIN),   # red after its file's others
+                ([red, other], [], [1], [alone, whole]),    # never reached, or red without a name
+                ([], [other], [1], [alone, whole])):        # ak has timed none of its files yet
+            with self.subTest(times=times, passed=passed, codes=codes), patch.object(
+                    suite_times, "snapshot", return_value=("acme", json.dumps(dict.fromkeys(times, 2)))):
+                left, flaky = iter(codes), []
+
+                def piece(shard, only, failed):
+                    code = 0 if shard == "2/2" or only == named else next(left, 0)
+                    failed.extend(named * code)
+                    return code
+
+                code, text, killed, retries = self.suite(piece, passed=passed, flaky=flaky)
+                self.assertEqual((code, retries, flaky), (len(codes) > 1, goes, named), text)
 
     def test_narrowed_go_without_the_selected_test_in_ran_does_not_claim_it_passed_alone(self):
         parent = NAMED[0].split("::")[0]

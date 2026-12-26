@@ -3016,6 +3016,19 @@ def _after_passed_alone(passed, failed):
     return NEEDS_BEFORE if any(_in_tests(test, passed) for test in failed) else PASSED_ALONE
 
 
+def _failed_files(cwd, ref, times, goes):
+    """The test files ak has timed (`times`) in the tree `ref` that passed in none of `goes`, the
+    (output, tests named as failed) of every piece's first; none where one holds no such test, as
+    a runner that stopped early leaves it, or where such a test is in none of them."""
+    tree = set(gitcall.git_out(cwd, "ls-tree", "-r", "--full-tree", "--name-only", "-z",
+                               ref)[1].split("\0"))
+    known = {test for test in suite_times.read(times) if test.partition("::")[0] in tree}
+    left = known.difference(*(suite_times.measured(output.name) for output, _ in goes))
+    named = [name for _, failed in goes for name in failed]
+    return left if all(_in_tests(name, left) for name in named) and all(
+        any(_in_tests(name, [test]) for name in named) for test in left) else ()
+
+
 def unnamed(code, only, ran, output):
     """`code`, or 1 for a run of just the tests `only` lists that exited 0 without naming each
     one as run (`AK_RAN`): a runner may skip a name it does not know and exit 0."""
@@ -3754,10 +3767,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
             def goes(index):
                 """Piece `index`'s goes after its first, as `go_again` runs them: it yields what
-                each runs, its named tests or None for the whole piece, and is sent its end."""
+                each runs (named tests, their files, or None for all of it) and is sent its end."""
                 code, piece, killed, tests, ran = results[index]
                 shard = f"{index + 1}/{count}"
-                failed = only = alone = passed = hung = None
+                failed = only = alone = passed = hung = held = None
                 how, left = "failed", WHOLE_AGAIN
                 if shard in silenced and not cancel.is_set():
                     # stopped at its suite's pace: once more alone, with the rest of the limit
@@ -3783,7 +3796,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         # red in a fraction of its time; one the shell or a signal ended confirms
                         # nothing; passing, the whole piece decides, as a failure can need the
                         # tests that ran before it, and a runner that stops at its first failure
-                        # names none of those it never reached.  Red again by tests that pass
+                        # names none of those it never reached; where every other file passed
+                        # (`_failed_files`), just those that hold them do, whole: half a minute,
+                        # not 13 to 24 (medians, Dec 2026).  Red again by tests that pass
                         # alone too, it goes whole again, `WHOLE_AGAIN` times in all, while no
                         # other piece's red is confirmed: 10 of 11 such pieces were red by tests
                         # that failed, then passed, on other trees as well, and the search each
@@ -3810,6 +3825,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             if flaky is not None:
                                 flaky.extend(test for test in ran_alone if test not in flaky)
                             passed = ran_alone
+                        held = [name for name in unpassed
+                                if any(_in_tests(test, [name]) for test in only)]
                         # one it did not run alone may fail there too: no go after the next
                         only, left = None, left - 1 if set(only) <= set(ran) else 0
                     elif killed:
@@ -3829,7 +3846,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         only = tests if tests and ran_to_end(code) else None
                     else:
                         break
-                    code, piece, killed, tests, ran = yield only
+                    code, piece, killed, tests, ran = yield only or held or None
                 if failed is not None and code == 0 and not passed:
                     piece.seek(0)
                     flakes.append(flaky_record(f"{command} (AK_SHARD={shard})", failed,
@@ -3918,6 +3935,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             # Stopped for silence or killed for memory beside its siblings, a piece goes again
             # alone, after them: its first go may have lacked what they used.
             last = [index for index in ours if f"{index + 1}/{count}" in silenced | starved]
+            # read while each piece's first output is there: a later go takes its place
+            unpassed = () if unrun else _failed_files(cwd, commit or "HEAD", times, [
+                named.get(index, (piece, tests))
+                for index, (_, piece, _, tests, _) in enumerate(results)])
             go_again([index for index in ours if index not in last])
             for index in last:
                 go_again([index])
