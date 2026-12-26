@@ -941,6 +941,10 @@ def _attempt(event, *, session=None, after=None):
                   f"{SINK_ENV} is set, so it waits", file=sys.stderr)
         return 0
     try:
+        if not channels.settings().get(event["kind"], True):
+            event.update(status="disabled", next_attempt=None)
+            _write_event(event)
+            return 0
         place = webhook() or ""
     except config.Error as exc:
         error = str(exc).removeprefix("notify: ")
@@ -1591,8 +1595,10 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         _card_write(session, card)
         if fresh:
             prior = card.get("terminal_queue")
-            if not (terminal_queue and isinstance(prior, list) and all(item in prior for item in terminal_queue)):
-                if terminal_notice(session, event["message"]) is True and terminal_queue:
+            already = terminal_queue and isinstance(prior, list) and all(item in prior for item in terminal_queue)
+            with suppress(config.Error):
+                if (not already and channels.settings()[kind]
+                        and terminal_notice(session, event["message"]) is True and terminal_queue):
                     card["terminal_queue"] = terminal_queue
                     with suppress(OSError):
                         _card_write(session, card)

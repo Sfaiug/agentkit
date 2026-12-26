@@ -97,6 +97,17 @@ class Chosen(Cards):
         self.assertEqual(self.api.pages()[-1], "✅ Done · acme-api <@42>")
         self.assertEqual(self.event()["status"], "delivered")
 
+    def test_marks_apply_to_new_cards_and_retries(self):
+        channels.choose("needs")
+        self.send("needs")
+        notify.terminal_notice.assert_not_called()
+        self.api.script(REFUSED)
+        self.send("done")
+        channels.choose("done")
+        channels.choose("discord")
+        notify.retry_pending()
+        self.assertEqual([r.json["text"] for r in self.api.requests], ["✅ Done · acme-api"])
+
     def test_an_exception_quoting_the_bot_url_stays_private(self):
         with patch("urllib.request.urlopen", side_effect=OSError(f"/bot{TOKEN}/getMe")):
             self.assertEqual(notify.main(["--check"]), 1)
