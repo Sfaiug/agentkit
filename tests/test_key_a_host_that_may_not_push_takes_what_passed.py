@@ -1,10 +1,10 @@
 """A host GitHub did not say may push checks origin's `live`, with no model turn, and takes it.
 
 The model turns that test new agentkit code are paid once, on a host that may push to agentkit's
-repository, whose tick pushes each commit it logs live to origin's `live`.  So a host GitHub never
+repository, whose tick pushes each pass to origin's `live`.  So a host GitHub never
 told its login may push, or last told it may not, checks the commit origin's `live` names, where a
 host it told may push checks origin's main, and runs its tests/live.sh with
-AK_LIVE_NO_MODEL_CALLS=1; each moves to the commit its own check passed at.  GitHub's last answer
+AK_LIVE_NO_MODEL_CALLS=1; the host that may push moves first.  GitHub's last answer
 stands through a tick it does not answer.  A main with no tests/live.sh has no check to pass:
 each of these hosts moves to it having run none, though origin's `live` names an older commit.
 Black-box: tests/fixtures/akinstall.py's Home, as
@@ -86,6 +86,8 @@ class AHostThatMayNotPushTakesWhatPassed(unittest.TestCase):
             live, main = install.advance(), install.advance()
             install.set_ref("refs/heads/live", live)
             moves.append((live, main, moved(home, install)))
+        if said == "true":
+            home.run(install.ak, "watch")
         checked = noted(home)
         (install.seed / "tests" / "live.sh").unlink()
         return moves, checked, (install.advance(), moved(home, install), noted(home))

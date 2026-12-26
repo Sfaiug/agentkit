@@ -111,32 +111,17 @@ def _go_cache(env):
         return None
 
 
-def _holds_go(clean, cwd):
-    """Whether the checkout at `cwd` tracks a Go module; yes for a folder that is no checkout, and
-    where git cannot tell.
-
-    A box shown the cache (`_warm`) waits until all the host has to write is on its disk, as it
-    starts and again as it ends: 13 to 19 s each on a host whose disk was busy half the time, and
-    6 ms without. One test of a run's turns took over 100 s, not 31 (25 Dec 2026)."""
-    if cwd is None or not (Path(cwd) / ".git").exists():
-        return True
-    env = {key: value for key, value in clean.items() if not key.startswith("GIT_")}
-    try:
-        listed = _git(["ls-files", "--", ":(glob)**/go.mod"], env, cwd)
-    except subprocess.TimeoutExpired:
-        return True
-    return listed.returncode != 0 or bool(listed.stdout)
-
-
-def _warm(cache, scratch, hidden):
+def _warm(cache, hidden):
     """bwrap's words showing a turn the account's Go build cache at /var/tmp/go-build, what the
-    turn writes there kept in scratch; none where the cache is missing, holds or lies in a hidden
+    turn writes there kept in memory; none where the cache is missing, holds or lies in a hidden
     place, a hidden file has a second name, or the kernel refuses the overlay, leaving the turn an
     empty cache of its own there.
 
     Turns compiling the standard library and every package from nothing asked for more CPU than
-    the host had (15 Nov 2026). Scratch is on disk: a turn rewriting many packages writes
-    hundreds of MB."""
+    the host had (15 Nov 2026). Never kept on disk, though a turn rewriting many packages writes
+    hundreds of MB: unmounting an overlay makes the kernel write out everything the host still
+    holds for the disk its writes are on. Two of those a turn, 17 to 47 seconds each on a busy
+    host, were half of its load and wrote out every short-lived file (25 Dec 2026)."""
     # The overlay shows the cache as the host holds it, past the box's masks.
     if cache is None or any(cache.is_relative_to(path) or path.is_relative_to(cache)
                             for path in hidden):
@@ -149,13 +134,9 @@ def _warm(cache, scratch, hidden):
     except OSError:
         # A closed or vanishing place may hold one.
         return []
-    upper, work = scratch / "go-build", scratch / "go-build-work"
-    upper.mkdir()
-    work.mkdir()
-    layers = ["--overlay-src", str(cache), "--overlay", str(upper), str(work)]
-    # The kernel keeps no overlay's writes on NFS or another overlay, and a box whose overlay it
-    # refused would not start. Unbounded: one it mounts syncs scratch's filesystem as it goes,
-    # seconds on a busy host, and a refusal is at once.
+    layers = ["--overlay-src", str(cache), "--tmp-overlay"]
+    # The kernel stacks no overlay on two others, and a box whose overlay it refused would not
+    # start.
     probe = subprocess.run(["bwrap", "--unshare-user", "--ro-bind", "/", "/", *layers, str(cache),
                             "--", "true"], stderr=subprocess.DEVNULL)
     return [*layers, "/var/tmp/go-build"] if probe.returncode == 0 else []
@@ -696,8 +677,7 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
             clean["TMPDIR"] = "/var/tmp"
             if not home_overlay:
                 # Go caches builds under HOME, read-only here: a turn's build failed (5 Nov 2026).
-                if _holds_go(clean, cwd):
-                    mounts += _warm(_go_cache(clean), Path(scratch), targets)
+                mounts += _warm(_go_cache(clean), targets)
                 clean["GOCACHE"] = "/var/tmp/go-build"
             elif "GOCACHE" not in clean:
                 # A check's throwaway HOME shows the account's warm cache, but a command moving

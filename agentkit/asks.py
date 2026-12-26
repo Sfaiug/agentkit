@@ -1,7 +1,8 @@
 """What the owner of a seat asked for, listed one checkable line each before a done check.
 Hides `asks.md`'s form (`owner/M.md | their words | what has to hold`), what makes a list whole
-(`refusal`), where it is kept (`config.SEAT_FILES["asks"]`) and when a kept list still stands
-(its messages' count and digest match a prefix of this seat's words)."""
+(`refusal`), what answers a line of it (`unanswered`), where it is kept
+(`config.SEAT_FILES["asks"]`) and when a kept list still stands (its messages' count and digest
+match a prefix of this seat's words)."""
 
 from contextlib import suppress
 import hashlib
@@ -11,8 +12,10 @@ import re
 
 from . import config, hand_in
 
-FILE, CHECK, NOTHING = "asks.md", "asks", "nothing"
-LINE = re.compile(rf"({hand_in.OWNER_DIR}/[1-9][0-9]*\.md) \| (.+?) \| (.+)")
+FILE, NOTHING = "asks.md", "nothing"
+LINE = re.compile(rf"({hand_in.OWNER_DIR}/[1-9][0-9]*\.md) \| (.+)")
+HOLDS = re.compile(r"\s*([0-9]{1,9})\s*\|\s*(\S.*)")     # `N | what you ran or saw`
+GAP_AT = re.compile(r"gap\s+at\s+line\b(?:\s+([0-9]{1,9})\b)?", re.IGNORECASE)
 FOOTER = re.compile(r"# ([1-9][0-9]*) messages? ([0-9a-f]{64})")
 PROMPT = """\
 # What did the owner of seat {name} ask for?
@@ -58,15 +61,31 @@ def _digest(owner):
     return hashlib.sha256(json.dumps([[a, w, t] for a, w, t, *_ in owner]).encode()).hexdigest()
 
 
+def quote(line, said):
+    """The owner's words on `line` (`owner/M.md | their words | what has to hold`), or None where
+    no ` | ` boundary yields a verbatim quote from `said` and a nonblank description."""
+    if not (m := LINE.fullmatch(line)) or m[1] not in said:
+        return None
+    parts = m[2].split(" | ")
+    for i in range(len(parts) - 1, 0, -1):
+        words, holds = " | ".join(parts[:i]), " | ".join(parts[i:])
+        if words.strip() and holds.strip() and (words == NOTHING or words in said[m[1]]):
+            return words
+    return None
+
+
 def _problems(lines, said):
     problems, seen = [], set()
     for n, line in enumerate(lines, 1):
-        if not (m := LINE.fullmatch(line)) or not m[2].strip() or not m[3].strip():
+        m = LINE.fullmatch(line)
+        parts = m[2].split(" | ") if m else ()
+        if not any(" | ".join(parts[:i]).strip() and " | ".join(parts[i:]).strip()
+                   for i in range(1, len(parts))):
             problems.append(f"line {n}: must be `owner/M.md | their words | what has to hold`")
         elif m[1] not in said:
             problems.append(f"line {n}: {m[1]} is not one of the owner's messages")
-        elif m[2] != NOTHING and m[2] not in said[m[1]]:
-            problems.append(f"line {n}: {m[2]!r} is not in the owner's own part of {m[1]}")
+        elif quote(line, said) is None:
+            problems.append(f"line {n}: {parts[0]!r} is not in the owner's own part of {m[1]}")
         else:
             seen.add(m[1])
     return problems + (["no line for " + ", ".join(p for p in said if p not in seen)]
@@ -75,14 +94,59 @@ def _problems(lines, said):
 
 def refusal(workspace, said):
     """Why `asks.md` in `workspace` is not a whole list for `said`, or None when it is."""
-    root = Path(workspace).resolve()
-    path = (root / FILE).resolve()
+    path = Path(workspace, FILE)
     try:
-        if not path.is_relative_to(root) or not path.is_file():
-            return f"{FILE} is missing"
+        if path.is_symlink() or not path.is_file():
+            return f"{FILE} must be a regular file" if path.is_symlink() else f"{FILE} is missing"
         return "\n".join(_problems(path.read_text(encoding="utf-8").splitlines(), said)) or None
     except (OSError, UnicodeDecodeError) as exc:
         return f"cannot read {FILE}: {exc}"
+
+
+def words(lines, number):
+    """The owner's words that line `number`, as typed, of `asks.md` rests on."""
+    if not number.isdecimal() or not 1 <= int(number) <= len(lines):
+        raise config.Error(f"choose a line from 1 to {len(lines)} in {FILE}")
+    return lines[int(number) - 1]
+
+
+def note_found(asked, records):
+    """Share this turn's accepted `asks.md` finding lines with peer turns of the same check."""
+    if not (folder := asked.get("found")):
+        return
+    lines = sorted({row["line"] for row in records if row["kind"] == "finding" and row["path"] == FILE})
+    if not lines:
+        return
+    target = Path(folder, f"{asked['first']}.json")
+    fresh = target.with_suffix(".new")
+    with suppress(OSError):
+        Path(folder).mkdir(parents=True, exist_ok=True)
+        fresh.write_text(json.dumps(lines), encoding="utf-8")
+        fresh.replace(target)
+
+
+def unanswered(asked, records):
+    """Why a checking turn is not done, or None: a line of its run, `asked["first"]` to
+    `asked["last"]`, has neither a `HOLDS` line in its answers file `asked["holds"]` nor a gap
+    among its `records`."""
+    found = {row["line"] for row in records if row["kind"] == "finding" and row["path"] == FILE}
+    answered = set(found)
+    if folder := asked.get("found"):
+        with suppress(OSError):
+            for path in Path(folder).glob("*.json"):
+                with suppress(OSError, ValueError):
+                    found.update(n for n in json.loads(path.read_text(encoding="utf-8"))
+                                 if type(n) is int)
+    with suppress(OSError):
+        said = Path(asked["holds"]).read_text(encoding="utf-8", errors="replace")
+        for line in said.splitlines():
+            if (m := HOLDS.fullmatch(line)) and (
+                    not (ref := GAP_AT.match(m[2])) or (ref[1] and int(ref[1]) in found)):
+                answered.add(int(m[1]))
+    left = [f"{FILE}:{n}" for n in range(asked["first"], asked["last"] + 1) if n not in answered]
+    return (f"no answer for {', '.join(left)}\nLook at each in the finished code, then add "
+            f"`N | what you ran or saw` to {asked['holds']} where it holds, or hand in "
+            f'`ak hand-in finding {FILE}:N "what is missing" "why it matters"`.') if left else None
 
 
 def listed(name, launch, owner, workspace, pictures, run_turn):
@@ -96,16 +160,16 @@ def listed(name, launch, owner, workspace, pictures, run_turn):
                 and _digest(owner[:n]) == m[2] and not _problems(raw[:-1], dict(list(said.items())[:n]))):
             kept = raw[:-1], n
     if kept and kept[1] == len(owner):
-        return [line for line in kept[0] if LINE.fullmatch(line)[2] != NOTHING]
+        return [line for line in kept[0] if quote(line, said) != NOTHING]
     extra, asks_file = "", Path(workspace) / FILE
     if kept:
         asks_file.write_text("\n".join(kept[0]) + "\n", encoding="utf-8")
         extra = "\n" + SINCE.format(new=kept[1] + 1) + "\n"
-    review = run_turn(PROMPT.format(name=name, workspace=workspace, pictures=pictures, since=extra), {CHECK: said})
+    review = run_turn(PROMPT.format(name=name, workspace=workspace, pictures=pictures, since=extra), {"said": said})
     if why := ("turn did not end in `ak hand-in done`" if not review or not review.done
                else refusal(workspace, said)):
         raise config.Error(f"could not list {name}'s asks: {why}")
     lines = asks_file.read_text(encoding="utf-8").splitlines()
     footer = f"# {len(owner)} message{'s' if len(owner) != 1 else ''} {_digest(owner)}"
     done_check.keep(name, "\n".join([*lines, footer]), launch, "asks")
-    return [line for line in lines if LINE.fullmatch(line)[2] != NOTHING]
+    return [line for line in lines if quote(line, said) != NOTHING]

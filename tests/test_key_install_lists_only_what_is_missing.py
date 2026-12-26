@@ -68,7 +68,7 @@ class ListsOnlyWhatIsMissing(unittest.TestCase):
         (home.bin / "codex").touch(mode=0o644)
         cls.none = installer.run(home, "--server")
         home.fake("codex", "#!/bin/sh\nexit 0\n")
-        home.write(".codex/auth.json", "{}\n")
+        home.write(".codex/auth.json", '{"OPENAI_API_KEY": "acme-key"}\n')
         cls.chosen = installer.run(home, "--server")
 
     def items(self, done):
@@ -125,7 +125,7 @@ class ListsOnlyWhatIsMissing(unittest.TestCase):
             installer.own_home(home)
             installer.without(home, *PROGRAMS)
             home.fake("codex", "#!/bin/sh\nexit 0\n")
-            home.write(".codex/auth.json", "{}\n")
+            home.write(".codex/auth.json", '{"OPENAI_API_KEY": "acme-key"}\n')
             # a non-executable file named claude is not an installed program
             (home.bin / "claude").touch(mode=0o644)
             token = home.path / ".agentkit/secrets/claude_oauth_token"

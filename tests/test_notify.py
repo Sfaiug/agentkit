@@ -98,6 +98,7 @@ class Notifications(unittest.TestCase):
     def open_and_progress(self, between=lambda: None):
         """Open the seat, then produce the fresh output that answers what it was asked;
         `between` runs after the open and before that output."""
+        before, messages = menu.state({"name": "seat"}), len(self.requests)
         with patch.object(orch, "find", return_value={"name": "seat"}), \
                 patch.object(orch, "inside", return_value=True), \
                 patch.object(orch, "tmux_out", return_value=(0, "")), \
@@ -105,6 +106,8 @@ class Notifications(unittest.TestCase):
                 patch("sys.stdin.isatty", return_value=True), \
                 patch("sys.stdout.isatty", return_value=True):
             menu.open_session(config.load(), {"name": "seat"}, False)
+        self.assertEqual(menu.state({"name": "seat"}), before)
+        self.assertEqual(len(self.requests), messages)
         between()
         notify.progress("seat", lambda: "Fresh output after the answer", None)
 
@@ -332,4 +335,4 @@ sys.exit(p.returncode)
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(verbosity=2)

@@ -22,8 +22,8 @@ hints supplied in the review. Those examples are explicitly separate from these 
 Smoke 34 replays the captures in test seats; its goal-stall variant substitutes the error
 line while preserving Codex's actual footer.
 
-The auth watchdog checks run offline with `bash tests/smoke.sh --auth-watch` and as part
-of the full smoke suite. `claude-auth-pane.txt`, `codex-auth-pane.txt`, and
+The auth watchdog checks run offline with `bash tests/smoke.sh --auth-watch`.
+`claude-auth-pane.txt`, `codex-auth-pane.txt`, and
 `unknown-stuck-pane.txt` derive from the captured stall panes above, replacing only the
 error line. Claude's replacement is the owner's reported `Login expired · Please run
 /login`; Codex's is an exact string inspected in the installed 0.153.4 executable:
@@ -361,7 +361,7 @@ Read out of the installed executables on 2026-09-13, not assumed:
   `idle_prompt` ("Claude is waiting for your input"), `auth_success`, `push_notification`,
   `computer_use_exit` and the `elicitation_*` pair. **There is no counterpart when a prompt is
   answered**, which is why a hook fact gives way to a screen rule that positively names a
-  different state; `tests/smoke.sh` check 42(b2) holds that behaviour.
+  different state. `tests/test_seat_doing_and_who_says.py` covers this in test b2.
 * **Codex 0.153.4** emits `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `Stop`, `Interrupt`,
   `PreToolUse`, `PostToolUse`, `SubagentStart`, `SubagentStop`, `PermissionRequest`, `PreCompact`
   and `PostCompact`. `PermissionRequest` carries `tool_name`, which the hook records as the

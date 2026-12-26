@@ -22,12 +22,12 @@ class RunYieldsTheCpuToALineSCheck(Delivery, unittest.TestCase):
     def test_a_run_is_idle_before_its_first_round_and_again_after_an_unmerged_delivery(self):
         unit = self.deliver(FIRST, moved=True)["scope"]
         self.assertTrue((self.home.root / "first").exists())
-        idle, top = weight(unit, "idle"), weight(unit, 10000)
+        idle, top = weight(unit, "idle"), weight(unit, 10)
         self.assertEqual(self.asked(unit), [idle, top, top, idle, top, top])
 
     def test_where_the_manager_refuses_idle_a_run_has_a_runs_weight_and_merges(self):
         unit = self.deliver('*" CPUWeight=idle "*) exit 1 ;; ', moved=True)["scope"]
-        idle, run, top = weight(unit, "idle"), weight(unit, 40), weight(unit, 10000)
+        idle, run, top = weight(unit, "idle"), weight(unit, 1), weight(unit, 10)
         self.assertEqual(self.asked(unit), [idle, run, top, top, idle, run, top, top])
         self.assertEqual(self.warned(), [])
 

@@ -2440,7 +2440,7 @@ def resolve_conflicts(lp, upstream, out, how, tip=None, *, recheck=True):
     return True
 
 
-def integrate(lp, upstream):
+def integrate(lp, upstream, *, tip=None):
     """Integrate one pinned target tip, resolving conflicts and rechecking changed work.
 
     A rebase, unless `how_to_integrate` says this branch's history has to survive.
@@ -2451,16 +2451,19 @@ def integrate(lp, upstream):
     A stopped fetch, merge or rebase propagates after aborting integration, so the
     run stays retryable rather than spending a conflict round on a tool failure.
     """
-    # --prune: a merged PR's branch, deleted on origin, otherwise leaves its tracking ref
-    # behind, and push's lease holds a later run that reuses the name to that dead head
-    rc, out = gitcall.fetch(lp.wt, "origin", "--prune")
-    if rc != 0:
-        return note(lp, f"git fetch origin failed: {out[-400:]}", failed=True)
-    if not gitcall.git(lp.wt, "rev-parse", "--verify", "--quiet", f"{upstream}^{{commit}}",
-               check=False):
-        return note(lp, f"{upstream} does not exist on origin; nothing to merge into",
-                    failed=True)
-    tip = gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}")
+    # Delivery may already have fetched the exact commit that conflicted. A narrow
+    # clone's ordinary fetch need never update the tracking branch to that commit.
+    if tip is None:
+        # --prune: a merged PR's branch, deleted on origin, otherwise leaves its tracking ref
+        # behind, and push's lease holds a later run that reuses the name to that dead head
+        rc, out = gitcall.fetch(lp.wt, "origin", "--prune")
+        if rc != 0:
+            return note(lp, f"git fetch origin failed: {out[-400:]}", failed=True)
+        if not gitcall.git(lp.wt, "rev-parse", "--verify", "--quiet", f"{upstream}^{{commit}}",
+                   check=False):
+            return note(lp, f"{upstream} does not exist on origin; nothing to merge into",
+                        failed=True)
+        tip = gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}")
     how = how_to_integrate(lp)
     try:
         pre_identity = gitcall.commit_identity(lp.wt)

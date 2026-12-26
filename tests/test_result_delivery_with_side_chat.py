@@ -56,7 +56,7 @@ class SideChat(MainResult):
         if method == "thread/turns/list":
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
-            return {"goal": {"status": self.goal}}
+            return {"goal": None if self.goal is None else {"status": self.goal}}
         if method == "thread/queue/add":
             self.queued.append(params["threadId"])
             self.turns.append({"id": str(len(self.turns)), "startedAt": 10000, "items": [{
@@ -303,6 +303,39 @@ class SideChat(MainResult):
         self.assertEqual((unframe(self.sent[-1])["method"], self.queued), ("thread/goal/set", []))
         for self.status, told in ("active", False), ("idle", True):     # not yet, and no card
             self.assertIs(watch.tell_parked("20260101-0900-api", "review", "acme", QUIET), told)
+
+    def test_pausing_during_a_safety_server_retry_waits_for_resume(self):
+        self.pane = "■ Declined.\n\n› Ask Codex\n  Astra high · /acme"
+        with self.path.open("a") as out:
+            out.writelines(json.dumps(entry) + "\n" for entry in failed("codex", "cyber_policy", None, "Declined."))
+        cfg, original = self.cfg | {"continue_safety_pause": True}, codex.Client.call
+        wire = lambda: [unframe(p).get("method") for p in getattr(self, "sent", ()) if not p.startswith(b"GET ")]
+        for self.goal, expected_method in ((None, "thread/queue/add"), ("blocked", "thread/goal/set")):
+            self.queued.clear()
+            watch.seat_write("acme", safety_pause=None)
+            paused, state = [], {"stalls": {}}
+
+            def call(client, method, params=None, **kwargs):
+                if method == "thread/goal/get" and not paused:
+                    config.set_seat_paused("acme", True)
+                    paused.append(True)
+                return original(client, method, params, **kwargs)
+
+            with patch.object(config, "load", return_value=cfg), patch.object(codex.Client, "call", call), \
+                 patch.multiple(watch, sync_title=QUIET, _same_pane=lambda _: True, _announce_health=QUIET,
+                                record_auth=QUIET, follow_model=QUIET, seat_account=QUIET):
+                watch.health(cfg, state, False, QUIET)
+                self.assertEqual((paused, self.queued, state["stalls"], watch.seat_read("acme").get("safety_pause")),
+                                 ([True], [], {}, None))
+                self.assertNotIn(expected_method, wire())
+                self.sent.clear()
+                watch.health(cfg, state, False, QUIET)      # still paused: no server call
+                self.assertEqual(wire(), [])
+                config.set_seat_paused("acme", False)
+                watch.health(cfg, state, False, QUIET)      # resumed: continues at once
+            self.assertIn(expected_method, wire())
+            self.assertEqual(self.queued, ["main"] if self.goal is None else [])
+            self.assertIsNotNone(watch.seat_read("acme").get("safety_pause"))
 
 
 class Keyboard(Seats):

@@ -24,6 +24,7 @@ sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
 from agentkit import config, gate, gitcall, helper, host, land, orch, prompts, roundloop, worker
 from agentkit import record
+from agentkit.run import RUN_CPU_WEIGHT
 from test_red_target import make_loop, make_repos
 
 ROOM = {"cpus": 4, "load": 0, "free_mb": 8192, "mem_total_mb": 16384,
@@ -202,9 +203,9 @@ class SuitePieces(unittest.TestCase):
         top = host.CPU_WEIGHT_MAX
         whole, parent = self.cgroups({"lander-widget.scope": (top, 0.5),
                                       "lander-acme.scope": (top, 2.0),
-                                      "agentkit-run-build.scope": (40, 0.8)}, outside=1.0)
+                                      "agentkit-run-build.scope": (RUN_CPU_WEIGHT, 0.8)}, outside=1.0)
         self.assertAlmostEqual(host.kept_cpu(whole), 3.5)
-        (parent / "lander-widget.scope" / "cpu.weight").write_text("40\n")
+        (parent / "lander-widget.scope" / "cpu.weight").write_text(f"{RUN_CPU_WEIGHT}\n")
         self.assertIsNone(host.kept_cpu(whole))
         (parent / "lander-widget.scope" / "cpu.weight").unlink()
         self.assertIsNone(host.kept_cpu(whole))
@@ -212,7 +213,7 @@ class SuitePieces(unittest.TestCase):
     def test_injected_readings_never_read_the_real_cgroups(self):
         # A suite's own check may run at the top weight: the injected readings stay the truth.
         whole, _ = self.cgroups({"lander-widget.scope": (host.CPU_WEIGHT_MAX, 0.5),
-                                 "agentkit-run-build.scope": (40, 0.8)})
+                                 "agentkit-run-build.scope": (RUN_CPU_WEIGHT, 0.8)})
         root = os.environ.pop("AK_CGROUP_ROOT")     # the same tree, as the machine's own
         with patch.object(host, "CGROUP_ROOT", root):
             self.assertIsNone(host.kept_cpu(whole))
@@ -234,7 +235,7 @@ class SuitePieces(unittest.TestCase):
         # in use can be taken: 4 - 2.5 cores fit two more pieces, not three.
         top = host.CPU_WEIGHT_MAX
         self.cgroups({"lander-widget.scope": (top, 0.5), "lander-acme.scope": (top, 2.0),
-                      "agentkit-run-build.scope": (40, 0.8)})
+                      "agentkit-run-build.scope": (RUN_CPU_WEIGHT, 0.8)})
         self.assertEqual(self.landing_pieces(3.3), 2)
 
     def test_a_build_burst_after_another_reading_takes_nothing_held(self):
@@ -242,7 +243,7 @@ class SuitePieces(unittest.TestCase):
         # stays its own: 4 - 2.8 cores fit one more piece, not three.
         top = host.CPU_WEIGHT_MAX
         self.cgroups({"lander-widget.scope": (top, 0.0), "lander-acme.scope": (top, 2.8),
-                      "agentkit-run-build.scope": (40, 1.2)})
+                      "agentkit-run-build.scope": (RUN_CPU_WEIGHT, 1.2)})
         self.assertEqual(self.landing_pieces(2.8), 1)
 
     def test_hard_memory_caps_bound_pieces_at_admission_and_without_a_turn(self):

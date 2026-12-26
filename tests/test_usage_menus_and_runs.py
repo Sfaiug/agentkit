@@ -142,7 +142,7 @@ class UsageLeft(Sandbox):
                 patch("curses.setupterm"), patch("curses.tigetnum", return_value=8):
             lines = menu.usage_lines(self.cfg, 100)
             # eight colours or more: the empty cells dim and no other colour
-            self.assertIn("━━\033[2m────────\033[0m", lines[0])
+            self.assertIn("━" * 6 + "\033[2m" + "─" * 22 + "\033[0m", lines[0])
             self.assertNotIn("\033[31m", "\n".join(lines))
             plain = [terminal.plain(line) for line in lines]
             for env in ({"TERM": "dumb"}, {"TERM": "xterm-256color", "NO_COLOR": ""}, {}):

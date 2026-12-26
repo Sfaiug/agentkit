@@ -220,6 +220,19 @@ class OwnerWords(unittest.TestCase):
         self.assertEqual(self.messages(), [{"at": 20, "text": "Earlier\nwords"},
                                           {"at": 30, "text": text}])
 
+    def test_claude_s_transcript_is_read_for_them_past_what_tools_returned(self):
+        returned = json.dumps({"type": "tool_result", "content": "ok"}, separators=(",", ":"))
+        self.append(prompt(20, "Add a retry button."), prompt(30, f"What does {returned} mean?"),
+                    queued_prompt(40, "And a receipt email."))
+        with self.path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(prompt(35, [json.loads(returned)]), separators=(",", ":")) + "\n")
+        with patch.object(harness.json, "loads", wraps=json.loads) as line:
+            alone = self.messages()
+        self.assertEqual([m["at"] for m in alone], [20, 30, 40])
+        self.assertNotIn(stamp(35), str(line.call_args_list), "a tool's result was parsed")
+        with harness.one_read():
+            self.assertEqual(self.messages(), alone)
+
     def test_claude_s_transcript_is_read_by_ak_s_name_once_claude_deletes_its_own(self):
         record, real = self.record(), open
         self.append(prompt(20, "Add a retry button."))

@@ -135,7 +135,7 @@ class ForegroundScope(Sandbox):
             "busctl", "--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
             "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
             f"{unit}.scope", "fail", "7", "PIDs", "au", "1", str(os.getpid()),
-            "Slice", "s", "agentkit-test-runs.slice", "CPUWeight", "t", "40",
+            "Slice", "s", "agentkit-test-runs.slice", "CPUWeight", "t", "1",
             "IOWeight", "t", "40", "MemoryMax", "t", mib, "MemorySwapMax", "t", swap,
             "OOMPolicy", "s", "continue", "0"]])
         self.assertEqual(self.scope_lines(seen["log"]), ["scope: pending", f"scope: {unit}"])
@@ -157,7 +157,7 @@ class ForegroundScope(Sandbox):
         self.assertEqual((placed["unit"], placed["target_slice"]),
                          (unit, "agentkit-test-runs.slice"))
         self.assertEqual(placed["properties"], (
-            "-p", "CPUWeight=40", "-p", "IOWeight=40", "-p", "MemoryMax=512M",
+            "-p", "CPUWeight=1", "-p", "IOWeight=40", "-p", "MemoryMax=512M",
             "-p", "MemorySwapMax=128M", "-p", "OOMPolicy=continue"))
 
     def test_where_no_scope_can_be_made_the_run_goes_on_and_says_why(self):

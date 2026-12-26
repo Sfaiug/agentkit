@@ -75,16 +75,40 @@ def put_back(why, wait=0):
             print(f"ak back: {kept} could not be swapped in for {live}: {exc}", file=sys.stderr)
             return 1
         link.unlink()
+    return _restored(live, moved, f"went back from {moved[:12]} to {back[:12]}{why}", kept=kept)
+
+
+def regression(commit, target, titles, output, log):
+    """A check can outlast several moves. Restore the last pass, even after final()."""
+    live = update.agentkit_dir()
+    with (config.TMP / update.MOVING).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if (update.left_as_is() or update.upgrading() or update._published() != target
+                or update._git("merge-base", "--is-ancestor", commit, "HEAD")[0]
+                or update._git("merge-base", "--is-ancestor", target, commit)[0]):
+            return
+        if versions.git(live, "update-ref", update.FAILED + commit, commit)[0]:
+            log(f"WARN ak back: could not mark {commit[:12]} failed")
+            return
+        if why := update.switch(live, target, rollback=True):
+            log(f"WARN ak back: {why}")
+            return
+        said = f"went back to {target[:12]} after tests/live.sh failed at {commit[:12]}"
+        _restored(live, commit, said, titles, output)
+        return True
+
+
+def _restored(live, moved, said, titles=(), output="", kept=None):
     # its version is at ~/agentkit now: the adapters every child's environment is made from
     config.REPO = live
     pending = config.STATE / update.PENDING     # each tick runs install.sh until it passes
     pending.touch()
-    versions.repair(live, kept)
-    said = f"went back from {moved[:12]} to {back[:12]}{why}"
+    if kept:
+        versions.repair(live, kept)
     print(f"ak back: {said}")
     notify.page(f"back:{moved}", "ak", f"🔴 ak {said}", line=f"🔴 ak {said}", happened=True)
     if not config.server_alias():   # a client has no seat to fix it, nor a tick to tell one
-        update.put_back_hand_back(moved, said)
+        update.put_back_hand_back(moved, said, titles, output)
     code, output = versions.run([str(live / "install.sh")], live, **update.PINS)
     if code:
         print(f"{output}\nak back: {live / 'install.sh'} exited {code}", file=sys.stderr)

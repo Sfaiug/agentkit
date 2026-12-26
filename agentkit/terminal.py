@@ -915,6 +915,7 @@ _KEEP = False      # the screen up keeps a row lit when the pointer leaves its r
 _CARD = False      # a card asks (`confirm`): the highlight is its answers', not its screen's
 _UNSEEN = False    # the key read last was pressed while it was (`unseen`)
 _NAME = ""         # the screen whose keys are read (`named`)
+_CTRL_D = "eof"    # a typed ^D normally ends input, except during an `esc_wait`
 _SPOTS = {}        # what the screen up has where (`lit`), the pointer read against it
 _SHOWN = []        # ... its lines as drawn, and with the pointer's light (`relight`)
 _PAINTED = []
@@ -1473,11 +1474,26 @@ def read_key(timeout=None, wake=None):
 
 
 @contextmanager
+def esc_wait():
+    """A job over a page with only Esc active. Its key line makes `frame` remember the job's
+    title, so restore the page's for the next job. A typed ^D is just another key."""
+    global _NAME, _CTRL_D
+    was = _NAME, _CTRL_D
+    try:
+        _CTRL_D = "other"
+        yield
+        if taken():       # only after an answer: keys behind Back belong to the page
+            drop_keys()
+    finally:
+        _NAME, _CTRL_D = was
+
+
+@contextmanager
 def no_control():
     """Turn off terminal-generated control signals (Ctrl+C, Ctrl+\\, Ctrl+Z) and software flow
-    control (Ctrl+S/Ctrl+Q) while a wait that cannot be left runs, so control keys are read as
-    bytes and dropped instead of signalling the foreground process group or freezing output;
-    restores the terminal attributes on exit."""
+    control (Ctrl+S/Ctrl+Q) while a job runs, so control keys are read as bytes and dropped
+    instead of signalling the foreground process group or freezing output. Restore the terminal
+    attributes on exit."""
     fd = _TAKEN.fd if _TAKEN is not None and getattr(_TAKEN, "fd", None) is not None else None
     if fd is None:
         yield
@@ -1605,7 +1621,7 @@ def _key(fd):
     if first == b"\x1b":
         return _sequence(fd)
     named = {b"\r": "enter", b"\n": "enter", b"\t": "tab", b" ": "space",
-             b"\x7f": "backspace", b"\x08": "backspace", b"\x04": "eof"}
+             b"\x7f": "backspace", b"\x08": "backspace", b"\x04": _CTRL_D}
     if first in named:
         return Key(named[first])
     if first[0] < 0x20:

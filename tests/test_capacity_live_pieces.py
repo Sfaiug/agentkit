@@ -102,6 +102,57 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
                 self.set_rates(check=14, run=3, wait=wait)
                 self.take(held, waits)
 
+    def test_no_free_core_holds_a_piece_for_half_a_minute_and_no_memory_as_long_as_it_lasts(self):
+        meminfo = self.proc / "meminfo"
+        # A sibling's end brings a look forward, which can fall just short of the half minute.
+        for held_by, wake in ((None, None), (None, 29.9), ("memory", None), ("share", None)):
+            with self.subTest(held_by=held_by, wake=wake), self.running() as (held, first):
+                self.assertIsNotNone(held.take(lambda: False))
+                (self.proc / "stat").write_text("procs_running 60\n")      # others' tests all night
+                room = meminfo.read_text()
+                if held_by == "share":
+                    self.write_waiter(queued_at=500)
+                    self.set_rates(check=4, run=10, wait=5)
+                else:
+                    (config.RUNS / ".slots.queue").unlink()
+                if held_by == "memory":
+                    meminfo.write_text("MemTotal: 67108864 kB\nMemAvailable: 1024 kB\n")
+
+                def waited():
+                    return (self.clock - begun) / 1e9
+
+                def poll(seconds):
+                    if wake and waited() < wake <= waited() + seconds:
+                        self._advance(wake - waited())
+                        held.give(first)
+                    else:
+                        self._advance(seconds)
+
+                start, pauses = self.clock, []
+
+                def sleep(seconds):
+                    pauses.append(seconds)
+                    self._advance(seconds)
+
+                try:
+                    with patch.object(gate.time, "monotonic", lambda: (self.clock - start) / 1e9), \
+                            patch.object(host, "cpu_room", wraps=host.cpu_room) as cpu, \
+                            patch.object(host.time, "sleep", side_effect=sleep), \
+                            patch.object(held.lock, "wait", side_effect=poll):
+                        for _ in range(2 if held_by is None and not wake else 1):
+                            cpu.reset_mock()
+                            pauses.clear()
+                            begun = self.clock
+                            taken = held.take(lambda: waited() > 600)
+                            self.assertEqual(taken is not None, held_by is None)
+                            self.assertEqual(cpu.call_count, 3 if wake else 2)
+                            after = pauses[4 * cpu.call_count:]
+                            self.assertTrue(after and all(0.5 <= s <= 1.0 for s in after), after)
+                            soonest, latest = (30, 47) if held_by is None else (600, 620)
+                            self.assertTrue(soonest <= waited() <= latest, waited())
+                finally:
+                    meminfo.write_text(room)
+
     def test_missing_counters_leave_the_runnable_check_intact(self):
         for running in (19, 20):
             with self.subTest(running=running), self.running() as (held, _):

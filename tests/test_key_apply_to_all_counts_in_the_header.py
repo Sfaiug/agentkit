@@ -49,8 +49,8 @@ class ApplyToAllCountsInTheHeader(unittest.TestCase):
         term.keys("c")
         term.keys("Right", "Right")
         term.wait(lambda screen: "[■]" in screen)
-        term.keys("a")
-        before = lines(term.wait("3 of 3 sessions will change"))
+        term.keys("Enter", "Escape", "a")
+        before = lines(term.wait("\n  3 sessions  + Fable 5.1 xhigh"))
         keys_before = key_line("\n".join(before))
         state = home.path / ".agentkit/state"
         with ExitStack() as stack:

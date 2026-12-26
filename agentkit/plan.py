@@ -1184,7 +1184,8 @@ def main(argv):
                 print(" " * (number_width + 2) + continuation)
         from . import done_check    # here, not at the top: it reads the plan through this module
         if done_check.owed(name, text, automatic=True) and done_check.main([name]):
-            print("Build what is missing, or ask your owner whether to drop it. The check opens "
+            print("Build what is missing, or ask your owner whether to drop it. Where a gap is none, "
+                  "say here what you ran that shows it: the next check weighs that. The check opens "
                   "each screen itself: `ak orch look FILE` keeps only what it cannot open, such "
                   "as the drawing your owner picked.")
         return 0

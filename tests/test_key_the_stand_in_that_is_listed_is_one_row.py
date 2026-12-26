@@ -59,13 +59,7 @@ class TheStandInThatIsListedIsOneRow(unittest.TestCase):
         """The page's rows, top to bottom, each its words one space apart, once `+ add a
         machine` is drawn."""
         self.term = Terminal(self.home, size=(160, 40), env={"NO_COLOR": "1", "AK_NOW": LATER})
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        self.term.wait(lambda screen: "agentkit · config " in screen
-                       and "Machines" in screen and "esc back" in screen)
-        self.term.keys(*(["Down"] * 4))       # one model, then the fourth config row
-        self.term.wait("› Machines")
-        self.term.keys("Enter")
+        self.term.open("Machines")
         # A new title can still have the preceding config body beneath it.
         screen = self.term.wait(lambda screen: "config · machines" in screen
                                 and "+ add a machine" in screen and "esc back" in screen)

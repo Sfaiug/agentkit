@@ -28,7 +28,7 @@ from fixtures.akterm import SERVER, Terminal
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
 UNLIT, LIT = "  ↑↓←→ move   esc back", "  ↑↓←→ move   ⏎ {}   esc back"
-METER = re.compile(r"[━╸─]+  \d+% left")
+METER = re.compile(r"[━╸─]+  +\d+% left")
 WEEK = 604800
 
 

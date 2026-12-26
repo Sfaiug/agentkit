@@ -22,7 +22,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
-METER = re.compile(r"[━╸─]+  \d+% left")
+METER = re.compile(r"[━╸─]+  +\d+% left")
 WEEKLY = {"kind": "weekly", "left": 1, "usable": True}
 FABLE = {"kind": "Fable", "left": 3, "usable": True}
 # each account's usage answer beside its week, and what its line under the grid ends with;

@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from . import (behind, config, gitcall, handback, history, land as landing, local_clone, prompts,
-               record as run_record, roundloop, task as taskfile, transitions, turns)
+               record as run_record, roundloop, task as taskfile, transitions, turns, worker)
 
 
 GITHUB_BODY_CAP = 60_000         # below GitHub's 65,536-character body limit, including UTF-8
@@ -91,11 +91,8 @@ def push(lp):
         # Rebase merges preserve the branch's messages, ignoring a merge commit body.
         # Change only the message: staged or untracked files cannot become checked code.
         old = gitcall.git(lp.wt, "show", "-s", "--format=%B", head)
-        # a merge an older ak made, still on targets, may end in its lane of looks alone's trailer
-        message = re.sub(r"(?m)^(Suite-Passed-Tree|Looks-Alone-Tree):.*\n?", "", old).rstrip()
         body = merge_body(lp, head)
-        if body:
-            message = add_suite_trailer(lp, message, body[-1])
+        message = add_suite_trailer(lp, old, body[-1] if body else None)
         if message != old.rstrip():
             gitcall.git(lp.wt, "-c", f"core.hooksPath={os.devnull}", "commit", "--amend", "--only",
                 "-m", message)
@@ -549,6 +546,11 @@ def fork_and_pr(lp, target_branch, upstream_repo, permission):
 
 
 def add_suite_trailer(lp, message, trailer):
+    # Older merges can also carry a stamp from the retired lane of looks alone.
+    message = re.sub(r"(?im)^(Suite-(Passed|Follows)-Tree|Looks-Alone-Tree)[ \t]*:.*\n?", "",
+                     message).rstrip()
+    if not trailer:
+        return message
     # Keep existing attribution in the trailer block Git and GitHub recognize.
     path = lp.run_dir / "merge-body.txt"
     path.write_text(message)
@@ -556,9 +558,10 @@ def add_suite_trailer(lp, message, trailer):
                "--if-exists", "replace", "--trailer", trailer, str(path))
 
 
-def merge_body(lp, head, url=None):
-    """`gh pr merge`'s body for `head`, ending in a trailer naming its tree the suite passed, or
-    [] for none."""
+def _suite_trailer(lp, head):
+    if (lp.state.get("waiting_on") or {}).get("behind"):
+        tree = gitcall.git(lp.wt, "rev-parse", f"{head}^{{tree}}")
+        return f"Suite-Follows-Tree: {tree}"
     checked = lp.state.get("final_check") or {}
     tree = checked.get("tree_sha")
     suite = gitcall.declared_suite(lp.wt, lp.target, ref=lp.state.get("target_sha"))
@@ -567,7 +570,12 @@ def merge_body(lp, head, url=None):
             and checked.get("tested", tree) == tree and checked.get("outcome") == "passed"
             and checked.get("sha") == head and tree
             and tree == gitcall.git(lp.wt, "rev-parse", f"{head}^{{tree}}")):
-        body = f"Suite-Passed-Tree: {tree}"
+        return f"Suite-Passed-Tree: {tree}"
+
+
+def merge_body(lp, head, url=None):
+    """GitHub's body with the suite's stamp for `head`, or [] to leave it to GitHub."""
+    if body := _suite_trailer(lp, head):
         if url:
             # An explicit body replaces GitHub's defaults, including co-author credit.
             parts = pr_parts(url)
@@ -585,7 +593,7 @@ def merge_body(lp, head, url=None):
                     "-f", f"method={(lp.state.get('merge_method') or 'squash').upper()}",
                     "-q", ".data.repository.pullRequest.viewerMergeBodyText | tojson")
             except gitcall.Stopped as exc:
-                # Only the CI shortcut needs this read; the reviewed head stays pinned.
+                # A failed body query loses only the stamp. The reviewed head stays pinned.
                 default, why = None, str(exc)
             if not isinstance(default, str):
                 lp.log(f"WARN could not read the merge commit body for {url}: "
@@ -652,6 +660,8 @@ NOT_MERGEABLE = re.compile(r"Pull Request is not mergeable", re.I)
 
 
 _COMMIT_OID = re.compile(r"(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})")
+# `git revert` writes "This reverts commit <full id>." (or ", reversing ..." on a merge commit).
+REVERT_COMMIT = re.compile(r"\bThis reverts commit ((?:[0-9a-f]{40}|[0-9a-f]{64}))(?![0-9a-fA-F])")
 # Never trigger a partial-clone promisor fetch when probing whether a commit is local.
 _LOCAL_OBJECT_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 
@@ -810,12 +820,131 @@ def owe_suite(state, repo):
         behind.owe(turn, tip, state["run_id"])
 
 
-def mark_merged(state, repo, sha):
+def _reverted_commits(git_dir, bases, out):
+    """Target commits named by reverts in `git log -z --topo-order --format=%H%n%B` that stay undone.
+
+    A rebase rewrites branch commit IDs without rewriting `This reverts commit <old id>` in a
+    later reapply commit, so a target outside `bases` is followed through its own commit message
+    (or matched by `Reapply "..."` subject if the old object is gone) to cancel its revert.
+    """
+    commits = [(oid.strip(), msg) for entry in out.split("\0")
+               if "\n" in entry for oid, _, msg in (entry.partition("\n"),)
+               if _COMMIT_OID.fullmatch(oid.strip())]
+    messages = dict(commits)
+    positions = {oid: i for i, (oid, _) in enumerate(commits)}
+    ancestor_cache, body_cache = {}, {}
+
+    def on_target(oid):
+        if oid not in ancestor_cache:
+            ancestor_cache[oid] = any(
+                gitcall.git_out(git_dir, "merge-base", "--is-ancestor", oid, base,
+                                timeout=10, env=_LOCAL_OBJECT_ENV)[0] == 0
+                for base in bases)
+        return ancestor_cache[oid]
+
+    def commit_msg(oid):
+        if oid in messages:
+            return messages[oid]
+        if oid not in body_cache:
+            rc, text = gitcall.git_out(git_dir, "show", "-s", "--format=%B", f"{oid}^{{commit}}",
+                                       timeout=10, env=_LOCAL_OBJECT_ENV)
+            body_cache[oid] = text if rc == 0 else None
+        return body_cache[oid]
+
+    def reapply_match(msg, after_index):
+        first = msg.splitlines()[0].strip() if msg else ""
+        if first.startswith('Reapply "') and first.endswith('"'):
+            wanted = f'Revert "{first[9:-1]}"'
+        elif first.startswith('Revert "') and first.endswith('"'):
+            wanted = first[8:-1].replace('\\"', '"')
+        else:
+            return None
+        return next(((i, oid) for i, (oid, earlier) in enumerate(commits[after_index + 1:], after_index + 1)
+                     if earlier and earlier.splitlines()[0].strip() == wanted), None)
+
+    net = {}
+
+    def apply(target, sign, seen, src_msg=None, index=-1):
+        if not target.strip("0") or target in seen:
+            return
+        if target not in messages and on_target(target):
+            net[target] = net.get(target, 0) + sign
+            return
+        body = commit_msg(target)
+        if body is None and index >= 0 and (matched := reapply_match(src_msg, index)):
+            apply(matched[1], sign, seen | {target}, messages[matched[1]], matched[0])
+            return
+        nested = REVERT_COMMIT.findall(body) if body else []
+        if nested:
+            for inner in nested:
+                apply(inner, -sign, seen | {target}, body, positions.get(target, -1))
+        elif target not in messages:
+            net[target] = net.get(target, 0) + sign
+
+    for idx, (oid, msg) in enumerate(commits):
+        for target in REVERT_COMMIT.findall(msg):
+            apply(target, -1, {oid}, msg, idx)
+    return [commit for commit, count in net.items() if count < 0]
+
+
+def _mark_reverted(state, repo, sha, target, log=None):
+    """Record who took out any earlier run whose merge commit `sha` reverts; never fails a merge."""
+    if not isinstance(sha, str) or not sha or sha.startswith("-"):
+        return
+    run_id = state.get("run_id")
+    emit = (log if log is not None else
+            gitcall.logger(config.RUNS / run_id) if isinstance(run_id, str) and run_id
+            and (config.RUNS / run_id).is_dir() else gitcall.say)
+    label = run_id or sha[:12]
+
+    def warn(text):
+        try:
+            emit(f"WARN revert notice: {text}")
+        except OSError:
+            pass
+
+    git_dir = repo if repo and Path(repo).is_dir() else state.get("repo")
+    bases = [ref for ref in dict.fromkeys((state.get("base_sha"), state.get("target_sha")))
+             if isinstance(ref, str) and ref and not ref.startswith("-")]
+    if not bases and isinstance(ref := state.get("target") or state.get("base"), str) and ref and not ref.startswith("-"):
+        bases = [ref]
+    if not git_dir or not Path(git_dir).is_dir() or not bases:
+        why = "checkout is unavailable" if not git_dir or not Path(git_dir).is_dir() else "no base commit recorded"
+        return warn(f"cannot read commits for {label}: {why}")
+    try:
+        rc, out = gitcall.git_out(git_dir, "log", "-z", "--topo-order", "--format=%H%n%B",
+                                  sha, "--not", *bases, "--", timeout=10, env=_LOCAL_OBJECT_ENV)
+        if rc != 0:
+            return warn(f"cannot read commits for {label}: {out[-200:]}")
+        reverted = _reverted_commits(git_dir, bases, out)
+    except (config.Error, OSError) as exc:
+        return warn(f"cannot read commits for {label}: {exc}")
+    if not reverted or not isinstance(run_id, str) or not run_id:
+        return
+    by_title = " ".join((state.get("title") or "").split())
+    for commit, undone_id in history.merged_runs(reverted, log=emit):
+        undone_dir = config.RUNS / undone_id
+        if (undone_id == run_id or Path(undone_id).name != undone_id or undone_id in (".", "..")
+                or not (undone_dir / "run.json").is_file()):
+            continue
+        try:
+            with handback.delivery_lock(undone_dir):
+                undone = run_record.read_state(undone_dir)
+                if undone and not undone.get("undone"):
+                    handback.mark_delivery(undone_dir, undone, undone={
+                        "by": run_id, "title": by_title, "commit": commit, "target": target,
+                        "typed": None, "notified": None})
+        except (config.Error, OSError, TypeError, ValueError) as exc:
+            warn(f"cannot mark reverted run {undone_id}: {exc}")
+
+
+def mark_merged(state, repo, sha, log=None):
     """Put on `state`, for the caller to save, that its delivery of `sha` merged, with what proving
     it live stands on; what the merge owes is kept before that, so a crash loses nothing."""
     from . import watch  # here, not at the top: it reaches run
     owe_suite(state, repo)
     state.update(merged=True, **watch.merge_record(repo, sha))
+    _mark_reverted(state, repo, sha, watch.after_merge_target(state), log=log)
 
 
 def merged(lp, url, method, upstream, current=None):
@@ -826,7 +955,7 @@ def merged(lp, url, method, upstream, current=None):
     Without it, this run's own merge call made the merge: GitHub is asked for the PR, and the
     PR told how to revert it.  Every call after the merge is tried `once`: a failure is
     logged, never waited out or retried, as the merge stands whatever they answer."""
-    mark_merged(lp.state, lp.wt, lp.state.get("delivery_sha"))
+    mark_merged(lp.state, lp.wt, lp.state.get("delivery_sha"), log=lp.log)
     lp.write()
     lp.log(f"--- merge: merged {url} with --{method}")
     own, origin, why = current is None, None, ""
@@ -1146,16 +1275,50 @@ def forget_landing_counts(state):
         state.pop(key, None)
 
 
+def _suite_follows(wt, tip):
+    if worker.users_declared(wt, tip) != "none":
+        return False
+
+    # A host running the old release kit would never take these merges.
+    def grep(stamp):
+        return gitcall.git_out(wt, "grep", "-qFi", stamp, tip, "--")[0]
+
+    return grep("Suite-Follows-Tree") == 0 or grep("Suite-Passed-Tree") == 1
+
+
+class _Reintegrate(Exception):
+    """Leave the merge lock before running any conflict rounds."""
+
+    def __init__(self, reason, tip=None):
+        super().__init__(reason)
+        self.tip = tip
+
+
 def join_line(lp, upstream, deliver):
-    """Leave a passed run's place on disk, rebased onto the target; a fresh process consumes
-    the lander's verdict.  The line's check is the one check of its tree before it merges."""
-    if (lp.state.get("waiting_on") or {}).get("line"):
-        return land_from_line(lp, upstream, deliver)
+    """Integrate, then deliver in this process or park for the lander."""
+    tip = None
+    while True:
+        if not (lp.state.get("waiting_on") or {}).get("line") and not _join(lp, upstream, tip):
+            return False
+        try:
+            return land_from_line(lp, upstream, deliver)
+        except _Reintegrate as why:
+            lp.log(f"integrating again: {why}")
+            tip = why.tip
+            # Our own merge may have moved the target. Retry the green delivery with
+            # its behind mark intact so land_from_line records the suite it owes.
+            if tip is None and landing.green_delivery(lp.state["waiting_on"]):
+                continue
+            lp.state.pop("waiting_on")
+            lp.write()
+
+
+def _join(lp, upstream, tip):
     require_review_pass(lp)
     if not _origin_ready(lp, fetch_only=True):
         return False
     with landing_mark(lp):
-        if not roundloop.integrate(lp, upstream):
+        if not roundloop.integrate(lp, upstream, tip=tip):
             return False
     require_review_pass(lp)
     digest = fetch_digest = None
@@ -1168,11 +1331,20 @@ def join_line(lp, upstream, deliver):
     if digest is not None:
         lp.state["delivery_origin_digest"] = digest
         lp.state["delivery_fetch_digest"] = fetch_digest
-    lp.state.update(state="waiting", waiting_on={"line": line, "joined": time.time()},
-                    error="waiting for the lander", finished_at=None)
+    # Owner, 25 Dec 2026: every new project gets the fastest deployment automatically.
+    # With users: none, merge after approval and chosen tests. Only the line runs task # once checks.
+    tip = lp.state.get("target_sha") or upstream
+    wait = {"line": line, "joined": time.time()}
+    if _suite_follows(lp.wt, tip):
+        suite = gitcall.declared_suite(lp.wt, ref=tip)
+        if all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip)):
+            wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
+    lp.state["waiting_on"] = wait
+    if not wait.get("behind"):
+        lp.state.update(state="waiting", error="waiting for the lander", finished_at=None)
     lp.state.pop("recovery_pending", None)
     lp.write()
-    return False
+    return landing.green_delivery(wait)
 
 
 @contextmanager
@@ -1233,6 +1405,8 @@ def rejoin_line(lp, upstream, reason, *, checked_turn=None):
         return False
     turn = checked_turn or turn_path(lp, upstream)
     wait = lp.state["waiting_on"]
+    if wait.get("behind"):
+        raise _Reintegrate(reason)
     back = ("fix" in wait and landing_count(wait["fix"]) == "landing_reds"
             and lp.state.get("landing_reds", 0) > 1)
     lp.log(f"rejoins the line{' at the back' if back else ''}: {reason}")
@@ -1350,9 +1524,13 @@ def land_from_line(lp, upstream, deliver):
                     raise
                 if code:
                     roundloop.abort_integration(lp, how)
-                    reason = (f"its {how} onto {upstream} at {tip[:12]} stopped on a conflict; "
-                              "the lander checks it again")
-                    return rejoin_line(lp, upstream, reason, checked_turn=turn)
+                    reason = f"its {how} onto {upstream} at {tip[:12]} stopped on a conflict"
+                    if wait.get("behind"):
+                        if not on_checked_line(lp, upstream, turn):
+                            return False
+                        raise _Reintegrate(reason, tip)
+                    return rejoin_line(lp, upstream, reason + "; the lander checks it again",
+                                       checked_turn=turn)
                 roundloop.set_base(lp, tip)
                 identity = gitcall.commit_identity(lp.wt)
                 lp.state["review"] = {**saved, **identity,
@@ -1374,6 +1552,11 @@ def land_from_line(lp, upstream, deliver):
                     lp.state.pop("waiting_on", None)
                     forget_landing_counts(lp.state)
                     return roundloop.note(lp, f"its work is already on {upstream.removeprefix('origin/')}")
+                # set_base has already saved the new target, even on a retry after a crash.
+                if wait.get("behind") and wait.get("tip", tip) != tip and not _suite_follows(lp.wt, tip):
+                    wait.pop("behind")
+                    return rejoin_line(lp, upstream, "the target now requires the suite before merging",
+                                       checked_turn=turn)
                 final_check = {"where": "behind"} if wait.get("behind") else {
                     "outcome": "passed", "where": "landing",
                     "sha": identity["head_sha"], "tree_sha": identity["tree_sha"],
@@ -1450,7 +1633,7 @@ def land(lp, upstream, verify, deliver):
     Only delivery holds the repository lock; checks and fixers run outside it.
     """
     if (lp.state.get("waiting_on") or {}).get("line"):
-        return land_from_line(lp, upstream, deliver)
+        return join_line(lp, upstream, deliver)
     with landing_mark(lp):
         if not verify():
             return False
@@ -1634,7 +1817,7 @@ def own_pr_heads(state):
 
 
 def merge_own_pr(lp, url):
-    """Join the same line as task runs; deliver only the lander's tested PR tree."""
+    """Deliver a reviewed PR through the same checks as a task run."""
     if lp.state.get("own_pr") and not lp.state.get("own_orchestrator"):
         return roundloop.note(lp, "no recorded writer for this PR; refusing the automatic merge",
                               failed=True)
@@ -1647,7 +1830,7 @@ def merge_own_pr(lp, url):
         ours = (remote["sha"] in expected
                 and (current.get("base") or {}).get("ref") == upstream.removeprefix("origin/"))
         if current.get("merged") and ours:
-            mark_merged(lp.state, lp.wt, remote["sha"])
+            mark_merged(lp.state, lp.wt, remote["sha"], log=lp.log)
             lp.write()
             return True
         if current.get("state") != "open" or not ours:

@@ -1,4 +1,4 @@
-"""A version is installed on a bare machine before it goes live, where docker answers.
+"""A version is installed on a bare machine after it goes live, where docker answers.
 
 tests/live.sh holds check 52, which starts tests/bare-install.sh before the other live checks and
 passes or fails at the shared result as it exits, run in the checkout with the docker config of

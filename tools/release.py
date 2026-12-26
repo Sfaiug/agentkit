@@ -10,9 +10,9 @@ project's own user, never root:
     release.py ROOT --adopt  make ROOT/repo's checked-out commit the first release
 
 One tick fetches the branch ak lands on (what the clone's origin/HEAD names) and takes the
-newest first-parent commit that descends from the live
-release, carries ak's `Suite-Passed-Tree:` stamp for its own tree, and is no ancestor of a
-commit that failed after its switch here. It builds that commit in its own release directory
+newest first-parent commit that descends from the live release, carries ak's
+`Suite-Passed-Tree:` or `Suite-Follows-Tree:` stamp for its own tree, and is no ancestor of
+a commit that failed after its switch here. It builds that commit in its own release directory
 with a fresh virtualenv, runs its install and migrate commands, switches the `current` link,
 runs its restart command, then its health command until that passes within its time. A
 failure before the switch changes nothing live, and the next tick tries again. A failure
@@ -96,7 +96,8 @@ def git_ok(repo, *args):
 def stamped(repo, sha):
     """Whether `sha` carries ak's one stamp naming its own tree."""
     tree = git(repo, "rev-parse", f"{sha}^{{tree}}")
-    values = git(repo, "show", "-s", f"--format=%(trailers:key={STAMP},valueonly)", sha).split()
+    keys = f"key={STAMP},key=Suite-Follows-Tree"
+    values = git(repo, "show", "-s", f"--format=%(trailers:{keys},valueonly)", sha).split()
     return len(values) == 1 and values[0].lower() == tree
 
 

@@ -238,8 +238,6 @@ class InstallCtrlCSkipsGithubSignIn(InstallPty):
         rc, out = self._run_pty([
             ("Which subscriptions do you have", b"\x04"),
             (GH_PROMPT, interrupt_gh),
-            ("Discord webhook URL for notifications", b"\n"),
-            ("Discord user id to @mention", b"\n"),
         ])
         self.assertEqual(len(seen_pid), 1, out)
         self.assertFalse(_alive(seen_pid[0]), "gh must have ended on Ctrl-C")
@@ -258,24 +256,6 @@ class InstallCtrlCSkipsGithubSignIn(InstallPty):
             [c for c in self._gh_calls() if c.startswith("auth login")], [],
             f"gh auth login must not run after an earlier interrupt: {self._gh_calls()}",
         )
-        self.assertNotIn("summary: server;", out)
-
-    def test_ctrl_c_after_github_sign_in_ends_the_installer(self):
-        seen_pid = []
-
-        def interrupt_gh(master, vintr):
-            seen_pid.append(int(self.gh_pid.read_text().strip()))
-            os.write(master, vintr)
-
-        rc, out = self._run_pty([
-            ("Which subscriptions do you have", b"\x04"),
-            (GH_PROMPT, interrupt_gh),
-            ("Discord webhook URL for notifications", "INTR"),
-        ])
-        self.assertEqual(len(seen_pid), 1, out)
-        self.assertFalse(_alive(seen_pid[0]), "gh must have ended on Ctrl-C")
-        self.assertIn("Discord webhook URL for notifications", out)
-        self.assertEqual(rc, 128 + signal.SIGINT, out)
         self.assertNotIn("summary: server;", out)
 
     def test_no_terminal_starts_no_github_sign_in(self):

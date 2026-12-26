@@ -51,10 +51,7 @@ class YourRunsARowIsAModel(unittest.TestCase):
         term = Terminal(home, size=(100, 40), env=ENV)
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
-        term.wait("Your runs")
-        term.keys(*["Down"] * 20, "Enter")
+        term.open("Your runs")
         shown = lines(term.wait(lambda s: "esc back" in s and "Nova 2 max" in s))
         self.assertTrue(shown[2].startswith("Your team now: 35 of 35 tasks merged"), shown[2])
         self.assertEqual(builders(shown), [["■", "Nova", "3", "max", "35"],

@@ -118,7 +118,7 @@ class SharedReserve(unittest.TestCase):
         own, peer = runs / "acme.scope", runs / "widget.scope"
         for scope in (own, peer):
             scope.mkdir(parents=True)
-            (scope / "cpu.weight").write_text("10000\n")
+            (scope / "cpu.weight").write_text(f"{host.CPU_WEIGHT_MAX}\n")
         for path, text in ((membership, "0::/live.slice/runs.slice/acme.scope\n"),
                            (main / "memory.max", str(4500 * mb)),
                            (main / "memory.stat", "inactive_file 0\n"),

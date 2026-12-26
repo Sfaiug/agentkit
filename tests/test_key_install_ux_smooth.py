@@ -29,8 +29,6 @@ class TerminalInstall(unittest.TestCase):
         home = self.home
         installer.without(home, *PROGRAMS)
         home.fake("sudo", "#!/bin/sh\nexit 1\n")
-        for secret in ("discord_webhook", "discord_user_id"):
-            home.write(f".agentkit/secrets/{secret}", "acme\n")
         script = installer.copy(home.root / "checkout")
         for adapter in (script.parent / "adapters").glob("*.sh"):
             adapter.write_text(f"""#!/bin/sh

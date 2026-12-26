@@ -36,13 +36,7 @@ def machine_page(term, downs, held=False):
     """`term`'s ak, as it opens, on the page `downs` rows down `config · machines` opens, each
     screen known by its title and rows; by its rows alone where its motion clock is `held`
     (AK_MOTION_CLOCK), as no title then writes itself out."""
-    term.wait("esc leave")
-    term.keys("c")
-    term.wait(lambda screen: (held or "agentkit · config " in screen)
-              and "Machines" in screen and "esc back" in screen)
-    term.keys(*(["Down"] * 4))       # one model, then the fourth config row
-    term.wait("› Machines")
-    term.keys("Enter")
+    term.open("Machines")
     term.wait(lambda screen: (held or "config · machines" in screen)
               and "+ add a machine" in screen)
     term.keys(*(["Down"] * downs), "Enter")

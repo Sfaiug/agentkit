@@ -20,8 +20,8 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.measured import measured_menu
 
-TWENTY = r"Claude I +{}  20% left"        # the first subscription's meter, 20 of 100 left
-SEVENTY_FIVE = r"Claude II +━━━━━━━╸──  75% left"
+TWENTY = r"Claude I +{}   20% left"        # the first subscription's meter, 20 of 100 left
+SEVENTY_FIVE = r"Claude II +━{19}╸─{6}   75% left"
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -45,7 +45,7 @@ class ABarIsTheLine(unittest.TestCase):
 
     def test_a_meter_and_an_effort_are_the_line(self):
         term = self.menu({})
-        main = term.wait(lambda screen: re.search(TWENTY.format("━━────────"), screen)
+        main = term.wait(lambda screen: re.search(TWENTY.format("━{5}─{21}"), screen)
                          and re.search(SEVENTY_FIVE, screen))
         term.keys("c")
         config = term.wait(lambda screen: re.search(r"Opus 5\.5 .* ━━━━─ +xhigh", screen)
@@ -55,7 +55,7 @@ class ABarIsTheLine(unittest.TestCase):
 
     def test_without_utf8_the_meter_is_the_line_s_own(self):
         self.menu({"LANG": "C", "LC_ALL": ""}).wait(
-            lambda screen: re.search(TWENTY.format("==--------"), screen))
+            lambda screen: re.search(TWENTY.format("={5}-{21}"), screen))
 
 
 if __name__ == "__main__":

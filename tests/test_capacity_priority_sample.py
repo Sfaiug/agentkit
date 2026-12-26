@@ -14,6 +14,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, gate, host  # noqa: E402
+from agentkit.run import RUN_CPU_WEIGHT  # noqa: E402
 
 MAX = host.CPU_WEIGHT_MAX
 ROW = "avg10=0.00 avg60=0.00 avg300=0.00 total={0}\n"
@@ -38,7 +39,7 @@ class PrioritySample(unittest.TestCase):
         shutil.rmtree(self.cg, ignore_errors=True)
         self.runs = self.slice / runs
         self.check, self.peer, self.run = (self.runs / f"{n}.scope" for n in ("check", "acme", "fix"))
-        for path, weight in ((self.check, MAX), (self.peer, MAX), (self.run, 40)):
+        for path, weight in ((self.check, MAX), (self.peer, MAX), (self.run, RUN_CPU_WEIGHT)):
             self.weigh(path, weight)
         self.join(self.check)
         self.stalls = self.run / "cpu.pressure"
@@ -81,17 +82,29 @@ class PrioritySample(unittest.TestCase):
         readings = self.sample(**kw)
         return readings["kept_cpu"], readings["seats_cpu_used"]
 
+    def test_only_the_front_seat_can_take_a_sibling_seats_cpu(self):
+        os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
+        self.tree("agentkit-seats.slice")
+        self.weigh(self.run, 100)
+        self.weigh(self.peer, host.KERNEL_WEIGHT_MAX)
+        self.advance(0)
+        with patch.object(host.time, "sleep", self.advance):
+            self.weigh(self.check, 100)
+            self.assertIsNone(host.kept_cpu(self.slice))
+            self.weigh(self.check, host.KERNEL_WEIGHT_MAX)
+            self.assertEqual(host.kept_cpu(self.slice), 6)
+
     def test_priority_cannot_reclaim_a_sibling_outside_the_measured_slice(self):
         os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
 
         other = self.cg / "another.slice"
         busy = other / "busy.scope"
-        self.weigh(other / "check.scope", MAX)
-        self.weigh(busy, 50)
+        self.weigh(other / "check.scope", host.KERNEL_WEIGHT_MAX)
+        self.weigh(busy, RUN_CPU_WEIGHT)
         self.rates[busy] = 2
         (self.runs / busy.name).symlink_to(busy)
         linked = self.runs / "linked.scope"
-        self.weigh(linked, 50)
+        self.weigh(linked, RUN_CPU_WEIGHT)
         (linked / "cpu.stat").symlink_to(busy / "cpu.stat")
         for snapshot in ("", '{"slice_cpu_used":6}'):
             os.environ["AK_HOST_READINGS"] = snapshot
@@ -105,7 +118,7 @@ class PrioritySample(unittest.TestCase):
         alias = self.slice / "view"
         other = self.cg / "another.slice"
         busy = other / self.run.name
-        self.weigh(busy, 40)
+        self.weigh(busy, 1)
         self.rates.update({self.run: 0, other: 6, busy: 2})
         identity = host._cpu_identity(self.runs)
         yielding = host._yielding
@@ -158,7 +171,7 @@ class PrioritySample(unittest.TestCase):
 
     def test_only_siblings_yielding_at_both_counter_reads_are_deducted(self):
         os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
-        self.weigh(self.peer, 40)
+        self.weigh(self.peer, 1)
         self.rates.update({self.peer: 1, self.peer / "cpu.pressure": 0})
         sample, read = host._sample_cpu, host._read_cgroup_file
         sibling = host._cpu_identity(self.run)
@@ -175,7 +188,7 @@ class PrioritySample(unittest.TestCase):
         def finish_delivery(fd, name):
             text = read(fd, name)
             if name == "cpu.stat" and host._cpu_identity(None, fd) == sibling:
-                self.weigh(self.run, 40)
+                self.weigh(self.run, 1)
             return text
 
         for snapshot in ("", '{"slice_cpu_used":6}'):
@@ -185,8 +198,8 @@ class PrioritySample(unittest.TestCase):
                     self.assertEqual(self.sample()["slice_cpu_used"], 5)
                 self.assertEqual(self.sample(lambda: self.weigh(self.run, MAX))["slice_cpu_used"], 5)
             with patch.object(host, "_read_cgroup_file", start_delivery):
-                self.assertEqual(self.sample(lambda: self.weigh(self.run, 40))["slice_cpu_used"], 5)
-            self.weigh(self.run, 40)
+                self.assertEqual(self.sample(lambda: self.weigh(self.run, 1))["slice_cpu_used"], 5)
+            self.weigh(self.run, 1)
 
     def test_caller_must_still_outrank_the_last_counter(self):
         os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
@@ -236,7 +249,8 @@ class PrioritySample(unittest.TestCase):
 
         self.enterContext(patch.object(host, "_sample_cpu", after_counters))
         for weight, rename, expected in ((MAX, False, (1.5, 1)), (MAX, True, (1.5, 1)),
-                                         (40, True, (0.5, 3)), (50, False, (0.5, 3))):
+                                         (100, False, (1.5, 1)),    # back to the kernel default
+                                         (1, True, (0.5, 3)), (RUN_CPU_WEIGHT + 1, False, (0.5, 3))):
             with self.subTest(weight=weight, rename=rename):
                 self.tree()
                 self.rates.update({self.cg: 1.5, self.slice: 1.5, self.runs: 1.5, self.run: 1})
@@ -287,7 +301,7 @@ class PrioritySample(unittest.TestCase):
 
         def link_weight(group):
             target = self.root / "weight"
-            target.write_text("40\n")
+            target.write_text("1\n")
             (group / "cpu.weight").unlink()
             (group / "cpu.weight").symlink_to(target)
 
@@ -295,7 +309,7 @@ class PrioritySample(unittest.TestCase):
         for snapshot in ("", snapshot_json):
             os.environ["AK_HOST_READINGS"] = snapshot
             for change in (lambda: self.weigh(self.run, MAX), lambda: link_weight(self.run),
-                           lambda: self.weigh(self.check, 40), lambda: self.join(self.peer)):
+                           lambda: self.weigh(self.check, 1), lambda: self.join(self.peer)):
                 self.tree()
                 (self.runs / "cpu.max").write_text("700000 100000\n")
                 with patch.object(host, "_cpu_rates", side_effect=before_sample(change)):
@@ -308,13 +322,13 @@ class PrioritySample(unittest.TestCase):
             # Promoting one sibling still lets another lower-weighted sibling yield.
             self.tree()
             other = self.runs / "other.scope"
-            self.weigh(other, 40)
+            self.weigh(other, 1)
             self.rates[other] = 1
             with patch.object(host, "_cpu_rates", side_effect=before_sample(lambda: self.weigh(self.run, MAX))):
                 self.assertEqual(self.sample()["slice_cpu_used"], 5)
 
     def test_one_window_with_or_without_pressure(self):
-        for runs, weight, window in (("runs.slice", 40, None), ("mid.slice/runs.slice", 0, 0.25)):
+        for runs, weight, window in (("runs.slice", 1, None), ("mid.slice/runs.slice", 0, 0.25)):
             self.tree(runs)
             self.weigh(self.run, weight)
             (self.runs / "cpu.max").write_text("700000 100000\n")
@@ -336,12 +350,12 @@ class PrioritySample(unittest.TestCase):
         self.assertEqual(self.facts(), (3, 2))
 
     def test_only_direct_top_weight_callers_and_known_weights(self):
-        for path, weight in ((self.check, 40), (self.check, "10_000"), (self.peer, "10_000"),
+        for path, weight in ((self.check, 1), (self.check, "1_0"), (self.peer, "1_0"),
                              (self.run, "4_0")):
             self.tree()
             self.weigh(path, weight)
             self.assertEqual(self.facts(), (None, None))
-        for weight in ("bad", -1, MAX + 1):
+        for weight in ("bad", -1, host.KERNEL_WEIGHT_MAX + 1):
             self.weigh(self.run, weight)
             self.assertEqual(self.facts(), (None, None))
         (self.run / "cpu.weight").unlink()
@@ -360,8 +374,8 @@ class PrioritySample(unittest.TestCase):
         pipe = self.root / "pipe"
         os.mkfifo(pipe)
         for change in (
-                lambda: self.join(self.peer), lambda: self.weigh(self.check, 10),
-                lambda: self.weigh(self.run, 50), lambda: self.weigh(self.runs / "new", MAX),
+                lambda: self.join(self.peer), lambda: self.weigh(self.check, 1),
+                lambda: self.weigh(self.run, RUN_CPU_WEIGHT + 1), lambda: self.weigh(self.runs / "new", MAX),
                 lambda: link(self.run / "cpu.stat"), lambda: link(self.stalls),
                 lambda: link(self.check / "cpu.weight"), lambda: shutil.rmtree(self.peer),
                 lambda: (self.cg / "cpu.stat").write_text("usage_usec 0\n"),

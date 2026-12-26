@@ -35,7 +35,7 @@ class CodexLoginLasted(CodexAdapterCase):
                 data = json.loads(proc.stdout)
                 self.assertEqual((proc.returncode, data["meters"], bool(data["error"])), (0, [], True))
                 self.assertEqual(([c["token"] for c in curls], [c["args"] for c in codex]),
-                                 (["tok-aged", "tok-aged"], [["debug", "models"]]))
+                                 (["tok-aged", "tok-aged"], [["app-server"]]))
                 self.assertEqual(refused.read_text().strip(), sha256("tok-aged"))
                 recorded = int(lasted.read_text().strip())
                 self.assertGreaterEqual(recorded, before - auth_time)
@@ -74,6 +74,17 @@ class CodexLoginLasted(CodexAdapterCase):
                 self.run_adapter("usage")
                 self.assertEqual((refused.read_text().strip(), lasted.read_text().strip()),
                                  (sha256("tok-rev"), "777777"))
+        # `token_revoked` on the first answer alone still ends the login without teaching lasted.
+        refused.unlink(missing_ok=True); lasted.unlink(missing_ok=True)
+        self.write_login(self.usual, "tok-rev-first", auth_time=now - 1_000_000)
+        (self.fake / "renew").write_text("down")
+        (self.fake / "queue").write_text(json.dumps([
+            {"code": 401, "body": {"error": {"code": "token_revoked"}}},
+            {"code": 401, "body": {"error": {"code": "token_expired"}}},
+        ]))
+        self.run_adapter("usage")
+        self.assertEqual((refused.read_text().strip(), lasted.exists()), (sha256("tok-rev-first"), False))
+        (self.fake / "renew").unlink()
         for label, claims in (("missing", {}), ("string", {"auth_time": str(now - 1000)}),
                               ("null", {"auth_time": None}), ("bool", {"auth_time": True}),
                               ("zero", {"auth_time": 0}), ("future", {"auth_time": now + 3600})):

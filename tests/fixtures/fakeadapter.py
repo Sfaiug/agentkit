@@ -33,7 +33,8 @@ seconds after the turn, as a refusal names when to come back), `session` (the id
 the one resumed, else `sid-<harness>-<n>`), `stderr` (what the harness says on its
 diagnostics, such as its logout words), `events` (what it streams), `exit` (0; negative, as a
 returncode says it, the turn dies of that signal with nothing of it left).  A hand-in goes
-through the ak build under test, the one AK_BIN names.  Every other verb answers as `answer` set
+through the ak build under test, the one AK_BIN names; a `done` refused over lines of a done
+check's asks.md that the script left without an answer says they hold, and is handed in again.  Every other verb answers as `answer` set
 it, or as a harness that is logged in with no meter to read, its `lend` placing a login of the
 call's account lasting a day or `lasts(seconds)` (`place`): `lent(account)` at LENT under the
 home named.  An `sh` reads its turn's prompt file as `$1`.
@@ -251,6 +252,18 @@ def main(directory, harness, ak, verb="", *args):
     return code
 
 
+def hand_in(ak, argv, workspace, prompt):
+    def once():
+        return subprocess.run([ak, "hand-in", *argv], cwd=workspace, capture_output=True, text=True)
+    done = once()
+    holds = re.search(r"`N \| what you ran or saw` to (\S+),", Path(prompt).read_text())
+    if argv == ["done"] and done.returncode and holds:
+        with open(holds[1], "a") as answers:
+            answers.writelines(f"{n} | fixture\n" for n in re.findall(r"asks\.md:(\d+)", done.stderr))
+        done = once()
+    return done
+
+
 def turn(fake, ak, call, model, effort, workspace, prompt, out, session=None):
     listing = "\n# What did the owner of seat " in "\n" + Path(prompt).read_text()
     if listing and not fake._json("beh").get("asks"):
@@ -294,8 +307,7 @@ def turn(fake, ak, call, model, effort, workspace, prompt, out, session=None):
                        capture_output=True)
     call.update(n=n, role=role, step=step, hand_ins=[])
     for argv in todo.get("hand_in", ()):
-        done = subprocess.run([ak, "hand-in", *argv], cwd=workspace, capture_output=True,
-                              text=True)
+        done = hand_in(ak, argv, workspace, prompt)
         call["hand_ins"].append({"argv": argv, "code": done.returncode, "out": done.stdout,
                                  "err": done.stderr})
     # counted from the turn: a moment fixed before the run could pass before a slow run gets here

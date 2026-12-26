@@ -14,10 +14,7 @@ class YourRunsSaysMissedAsks(unittest.TestCase):
         self.addCleanup(home.close)
         term = Terminal(home, env=ENV)
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400", server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
-        term.wait("Your runs")
-        term.keys(*["Down"] * 20, "Enter")
+        term.open("Your runs")
         body = body_lines(lines(term.wait(lambda s: "esc back" in s and "REVIEWER" in s)))
         heading = next(line for line in body if line.startswith("ORCHESTRATOR"))
         note = "\n".join(body).rsplit("\n\n", 1)[-1]

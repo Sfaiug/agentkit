@@ -99,7 +99,7 @@ class BusyBuildsSharedDemand(shared.SharedDemandAdmission):
         # Multi-scope counter windows: subtraction residual on zero check use and summed equal run/wait stay ordinary.
         (self.runs_dir / "cpu.max").unlink(missing_ok=True)
         (b := self.runs_dir / "run2.scope").mkdir()
-        (b / "cpu.weight").write_text("40\n")
+        (b / "cpu.weight").write_text("1\n")
         for label, check_us, seats_us, wait_a, wait_b, want in (
                 ("zero-check-residual", 0, 1_850_000, 80_000, 40_000, 20),
                 ("one-us-check-real", 1, 1_850_000, 80_000, 40_000, 13),
@@ -167,7 +167,7 @@ class BusyBuildsSharedDemand(shared.SharedDemandAdmission):
         (self.proc / "meminfo").write_text("MemTotal: 10240000 kB\nMemAvailable: 2867200 kB\n")
         mem = self.slots(since=900.0)
         (self.proc / "meminfo").write_text("MemTotal: 134217728 kB\nMemAvailable: 134217728 kB\n")
-        (self.worker_dir / "cpu.weight").write_text("40\n")
+        (self.worker_dir / "cpu.weight").write_text("1\n")
         low_weight = self.slots(since=900.0)
         (self.worker_dir / "cpu.weight").write_text(f"{host.CPU_WEIGHT_MAX}\n")
         (config.HOME / config.CONFIG_NAME).write_text("max_gates = 2\n")

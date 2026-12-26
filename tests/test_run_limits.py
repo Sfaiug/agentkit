@@ -822,7 +822,7 @@ class Limits(unittest.TestCase):
         (self.root / "reject-push").unlink()
         seen = {}
 
-        def killed(lp, upstream):
+        def killed(lp, upstream, **_kw):
             seen.update(run_record.read_state(directory))      # the receipt a killed retry leaves
             raise KeyboardInterrupt
 

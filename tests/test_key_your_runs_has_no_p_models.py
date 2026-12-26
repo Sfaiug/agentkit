@@ -32,10 +32,7 @@ class YourRunsHasNoPModels(unittest.TestCase):
         term = Terminal(home, size=(100, 30), env=COLOURED)
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
-        term.wait("agentkit · config")
-        term.keys(*["Down"] * 20, "Enter")
+        term.open("Your runs")
         shown = settled(term, AT_100[3:4], tail=ORCH_KEYS)
         self.assertEqual(last_line(shown), ORCH_KEYS)
         self.assertNotIn("p models", "\n".join(shown))

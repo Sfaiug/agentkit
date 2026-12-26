@@ -71,7 +71,7 @@ class SpacesInsideQuotesTellTwoChecksApart(unittest.TestCase):
                 )
 
             rig = Rig(home, "acme", files={
-                "AGENTS.md": f"---\ntests: {SUITE}\nhealth: none\nusers: none\n---\n",
+                "AGENTS.md": f"---\ntests: {SUITE}\nhealth: none\nusers: real\n---\n",
                 "full  suite.sh": script("suite"),
                 "full suite.sh": script("focused"),
             })

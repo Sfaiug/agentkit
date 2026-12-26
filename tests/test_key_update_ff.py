@@ -2,7 +2,7 @@
 
 Merged agentkit goes live on its own: the tick the cron line runs from ~/agentkit/bin/ak
 fetches origin, moves that checkout to origin's main when the commit has no tests/live.sh to
-pass first, runs install.sh, and logs `agentkit is live at <commit>`.  With nothing new on
+pass, runs install.sh, and logs `agentkit is live at <commit>`.  With nothing new on
 origin it moves and installs nothing, so a merge is installed once, not every three minutes,
 and no install is left pending.  Black-box: tests/fixtures/akinstall.py copies the program
 `AK_BIN` names into a clone of a bare origin at HOME/agentkit, with an install.sh that only

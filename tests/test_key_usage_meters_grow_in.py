@@ -22,7 +22,7 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.measured import GLIDE, MovingMeters
 
 GROW = 0.45                     # motion.GROW
-OWN = re.compile(r"Claude I +([━╸─]+)  (\d+)% left")
+OWN = re.compile(r"Claude I +([━╸─]+)  +(\d+)% left")
 
 
 def filled(bar):
@@ -53,7 +53,7 @@ class MetersGrowIn(MovingMeters, unittest.TestCase):
         term.wait(lambda _: "80% left" in self.line(term), bound=10)
         settled = self.line(term, colours=True)
         full_bar, full_left = OWN.search(self.line(term)).groups()
-        self.assertEqual((full_bar, full_left), ("━━━━━━━━──", "80"))
+        self.assertEqual((full_bar, full_left), ("━" * 21 + "─" * 5, "80"))
         self.assertLess(filled(bar0), filled(full_bar))
         self.assertLess(filled(bar), filled(full_bar))
         self.assertEqual(mid[mid.index("Claude II"):], settled[settled.index("Claude II"):])
@@ -83,7 +83,7 @@ class MetersGrowIn(MovingMeters, unittest.TestCase):
     def test_at_eight_colours_the_first_screen_says_80_left(self):
         home = self.home(80, 0)
         term = self.opened(home, env={"TERM": "xterm", "COLORTERM": ""})
-        self.assertEqual(OWN.search(self.line(term)).groups(), ("━━━━━━━━──", "80"))
+        self.assertEqual(OWN.search(self.line(term)).groups(), ("━" * 21 + "─" * 5, "80"))
         self.assertIn("Claude II  empty until", self.line(term))
 
 

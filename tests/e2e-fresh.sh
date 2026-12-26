@@ -207,7 +207,6 @@ for h in claude codex muse grok opencode agy; do
 done
 awk '/^summary: /,0' "$WORK/install1.log" >"$WORK/summary.txt"
 must "the install did not summarise what it skipped" test -s "$WORK/summary.txt"
-must "the summary does not name the skipped discord" grep -qi "discord" "$WORK/summary.txt"
 must "the install did not say it was a sandbox HOME" grep -q "sandbox HOME" "$WORK/install1.log"
 # A sandbox HOME installs no cron: prove it said so, and touch the caller's real crontab never.
 must "no sandbox cron skip for the server role" grep -q 'ak watch cron is not installed' "$WORK/install1.log"
@@ -693,8 +692,8 @@ echo "not covered here, and how a newcomer does it:"
 echo "  the three device-code logins (claude auth login, codex login --device-auth, muse login)"
 echo "    are interactive; this test copied $INVOKER's credentials in instead."
 echo "  gh auth login is interactive; this test injected \$GH_TOKEN from \`gh auth token\`."
-echo "  the Discord webhook prompt needs a terminal; the secrets were copied and every command"
-echo "    here ran with AGENTKIT_DISCORD_WEBHOOK=off and AK_NOTIFY_SINK=dry-run, so nothing was"
+echo "  Discord is connected on ak's own page; its secrets were copied here and every command"
+echo "    ran with AGENTKIT_DISCORD_WEBHOOK=off and AK_NOTIFY_SINK=dry-run, so nothing was"
 echo "    posted, and any attempt would have failed this gate through \$AK_NOTIFY_SINK_LOG."
 echo "  the phone was the same forced command run through a pty, not Termius itself."
 for step in b d e f g h; do

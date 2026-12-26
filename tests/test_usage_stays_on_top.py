@@ -70,6 +70,89 @@ class UsageStaysOnTop(Sandbox):
                 patch.object(menu, "usage_rows", side_effect=rows or menu.usage_rows):
             return self.draw(width, height, seats=1)[0]
 
+    def test_the_grid_fills_the_width_and_every_share_ends_at_its_cell_s_edge(self):
+        labels = ["Claude I", "Claude II", "ChatGPT", "Muse", "MiMo"]
+        readings = [(9, "9% left"), (100, "100% left"), (0, "empty until Sat 22:59"),
+                    (97, "97% left"), (50, "50% left")]
+        found = [(label, label, *reading) for label, reading in zip(labels, readings)]
+        for width in range(40, 131):
+            layout = terminal.layout_width(width)
+            columns = 1 if layout < 70 else 2 if layout < 105 else 3
+            for shown in (found[2:3], found[:1], found[:3], found):
+                with self.subTest(width=width, subscriptions=len(shown)):
+                    rows = [(label, label, {}, None) for label, *_ in shown]
+                    lines = [terminal.ANSI.sub("", line) for line in menu.usage_lines(
+                        self.cfg, layout, rows=rows, ending=[(None, None, None)] * len(shown),
+                        cells=shown)]
+                    spots = menu.meter_spots(layout, rows, 0)
+                    self.assertEqual(len(lines), -(-len(shown) // columns))
+                    bars, starts, sizes = set(), set(), set()
+                    for at, line in enumerate(lines):
+                        cells = [menu.usage_cell(layout, n) for n in range(columns)]
+                        self.assertEqual((cells[0][0], cells[-1][1]), (3, layout))
+                        self.assertTrue(all(last + 2 < first for (_, last), (first, _)
+                                            in zip(cells, cells[1:])), cells)
+                        mine = shown[at * columns:(at + 1) * columns]
+                        self.assertEqual([spot[:2] for spot in spots[at][1]], cells[:len(mine)])
+                        for (first, last), (_, label, _, said) in zip(cells, mine):
+                            text = line[first - 1:last]
+                            sizes.add(last - first)
+                            self.assertTrue(text.startswith(label + " "), line)
+                            place = re.search(r"[━╸─]+|empty", text)
+                            starts.add(place.start())
+                            if said.endswith("% left"):
+                                self.assertEqual(len(text), last - first + 1)
+                                self.assertTrue(text.endswith("  " + said), line)
+                                bars.add(len(place[0]))
+                                self.assertEqual(place.end() + 2 + 9, len(text))
+                            else:
+                                self.assertTrue(text.rstrip().endswith(said), line)
+                        # a full line ends at the edge, any other at its last word
+                        self.assertEqual(len(line), layout if len(mine) == columns
+                                         else len(line.rstrip()))
+                        # nothing is drawn between the cells
+                        for first, last in cells:
+                            line = line[:first - 1] + " " * (last - first + 1) + line[last:]
+                        self.assertEqual(line.strip(), "")
+                    self.assertEqual((len(starts), len(sizes)), (1, 1))
+                    self.assertLessEqual(len(bars), 1)
+                    if layout == 120 and len(shown) > 1:
+                        self.assertEqual(bars, {16})
+
+    def test_a_week_running_out_moves_nothing_of_the_other_meters(self):
+        rows = [(label, label, {}, None) for label in ("Claude", "ChatGPT", "Acme Coding Plan")]
+        for width in range(40, 131):
+            columns, drawn = menu.usage_columns(width), {}
+            for left, said in ((3, "3% left"), (None, "empty until Sat 22:59"),
+                               (0, "CAD 100.25 credits left")):
+                readings = (60, "60% left"), (left, said), (50, "50% left")
+                lines = [terminal.ANSI.sub("", line).ljust(width) for line in menu.usage_lines(
+                    self.cfg, width, rows=rows, ending=[(None, None, None)] * 3,
+                    cells=[(*row[:2], *reading) for row, reading in zip(rows, readings)])]
+                drawn[said] = [lines[n // columns][first - 1:last] for n in range(3)
+                               for first, last in [menu.usage_cell(width, n % columns)]]
+            one, _, other = drawn.pop("3% left")
+            self.assertRegex(one, "^Claude +[━╸]+─+  +60% left$")
+            self.assertRegex(other, "^Acme .+  [━╸]+─+  +50% left$")
+            for said, cells in drawn.items():
+                self.assertEqual((cells[0], cells[2]), (one, other), (width, said))
+                # whole where the bars start, or as much earlier as its cell lacks room for it
+                start = min(re.search("[━╸]", one).start(), len(one) - len(said))
+                self.assertRegex(cells[1][:start], "^ChatGPT +$|^Chat[GP]*… +$")
+                self.assertEqual(cells[1][start:].rstrip(), said, width)
+
+    def test_a_balance_read_while_its_week_lasts_moves_no_meter(self):
+        for width in (40, 70, 105, 120):
+            drawn = []
+            for extra in ({}, {"credits": 100.25, "currency": "CAD"}):
+                week = {"meters": [{"name": "weekly", "used": 97, "window_secs": WEEK}]}
+                rows = [("anthropic", "Claude I", week, "default"),
+                        ("anthropic", "Claude II", {**week, **extra}, "two")]
+                drawn.append(menu.usage_lines(self.cfg, width, rows=rows,
+                                              ending=[(None, None, None)] * 2))
+            self.assertEqual(*drawn, width)
+            self.assertIn("3% left", terminal.plain(drawn[0][-1]))
+
     def test_every_page_has_the_usage_on_top_and_the_keys_on_the_bottom_row(self):
         _, drawn = self.draw(100, 24)
         self.assertGreater(len(drawn["turns"]), 1)

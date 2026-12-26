@@ -425,14 +425,16 @@ def keep_times(live, new, commit):
         pass            # a time not kept costs one restart
 
 
-def switch(live, commit):
+def switch(live, commit, *, rollback=False):
     """Put `commit` live at `live`, swapped in whole: "" once it is or there is nothing to move,
-    else why not, `live` then as it was.  Forward only, as a fast-forward went: a commit `live`
-    already has moves nothing, and one beside it is refused."""
+    else why not, `live` then as it was. Forward only, except a rollback to an ancestor."""
     live = live.resolve()       # a link at ~/agentkit stays, and what it names is swapped
-    if git(live, "merge-base", "--is-ancestor", commit, "HEAD")[0] == 0:
+    if rollback:
+        if git(live, "merge-base", "--is-ancestor", commit, "HEAD")[0]:
+            return f"{commit[:12]} is not an ancestor of what {live} has"
+    elif git(live, "merge-base", "--is-ancestor", commit, "HEAD")[0] == 0:
         return ""
-    if git(live, "merge-base", "--is-ancestor", "HEAD", commit)[0] != 0:
+    elif git(live, "merge-base", "--is-ancestor", "HEAD", commit)[0] != 0:
         return f"{commit[:12]} is not ahead of what {live} has"
     why = adopt(live)
     if why:
@@ -453,7 +455,7 @@ def switch(live, commit):
             # before the exchange, which leaves the version replaced at `new`: a move cut off
             # right after it is kept too.  A client moves on from one not final, its install.sh
             # failing, and the way back stays the version last final.
-            if not os.path.lexists(keep):
+            if not rollback and not os.path.lexists(keep):
                 keep.parent.mkdir(parents=True, exist_ok=True)
                 keep.symlink_to(new / "bin" / "ak")
             exchange(live, new)
@@ -462,5 +464,7 @@ def switch(live, commit):
             keep.unlink(missing_ok=True)
         remove(new)
         return f"{new} could not be swapped in for {live}: {exc}"
+    if rollback:
+        keep.unlink(missing_ok=True)
     repair(live, new)
     return ""

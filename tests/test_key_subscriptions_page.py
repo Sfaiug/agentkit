@@ -43,8 +43,13 @@ def body(screen):     # the page between its rule and its key line
     return "\n".join(shown[2:end]).strip("\n").split("\n")
 
 
-def meters(screen):   # {label: its meter and what it has left}, as the screen draws them
-    return dict(re.findall(r"(Claude I+|ChatGPT)\s+([━╸─]+  \d+% left)", screen))
+def meters(screen):
+    """{label: what it has left}, as the screen draws them, each bar full from the left for that,
+    to half a cell: the main screen's fill their cells and the page's are ten long."""
+    found = re.findall(r"(Claude I+|ChatGPT)\s+([━╸─]+)  +(\d+)% left", screen)
+    return {label: left for label, bar, left in found
+            if re.fullmatch(r"━*╸?─*", bar)
+            and 2 * bar.count("━") + bar.count("╸") == round(2 * len(bar) * int(left) / 100)}
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -98,6 +103,7 @@ class SubscriptionsPage(unittest.TestCase):
             "",
             "  + add a subscription"])
         self.assertEqual(meters(self.page), meters(self.main))
+        self.assertEqual(len(meters(self.page)), 3)
 
     def test_the_pointed_row_s_line_shows_its_login_and_enter_signs_it_in_again(self):
         self.term.keys("Down")

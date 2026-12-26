@@ -25,8 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.measured import COLOURS, GLIDE, MovingMeters, measured_menu
 
-OWN = re.compile(r"Claude I +([━╸─]+)  (\d+)% left")         # the login whose reading moves
-OTHER = re.compile(r"Claude II +([━╸─]+)  (\d+)% left")
+OWN = re.compile(r"Claude I +([━╸─]+)  +(\d+)% left")         # the login whose reading moves
+OTHER = re.compile(r"Claude II +([━╸─]+)  +(\d+)% left")
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -59,7 +59,7 @@ class MeterGlidesOnConfig(MovingMeters, unittest.TestCase):
         home = self.home(20)
         term = self.opened(home)
         still = self.line(term, colours=True)
-        self.assertEqual(OWN.search(self.line(term)).groups(), ("━━────────", "20"))
+        self.assertEqual(OWN.search(self.line(term)).groups(), ("━" * 5 + "─" * 21, "20"))
         self.written(home, term, 80)
         term.wait(lambda _: self.line(term, colours=True) == still, bound=10)  # its first frame
         self.at(home, 1001 + GLIDE / 2)

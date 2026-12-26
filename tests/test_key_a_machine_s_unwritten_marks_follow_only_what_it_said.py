@@ -25,12 +25,7 @@ class AMachinesUnwrittenMarksFollowOnlyWhatItSaid(unittest.TestCase):
         akconfig.write(home, ["fable"], settings={"turns_on_machines": True},
                        extra="[machines.acme-new]\n")
         term = Terminal(home, size=(120, 40), env={"NO_COLOR": "1"})
-        term.wait("esc leave")
-        term.keys("c")
-        term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen)
-        term.keys(*(["Down"] * 4))       # one model, then the fourth config row
-        term.wait("› Machines")
-        term.keys("Enter")
+        term.open("Machines")
         term.wait(lambda screen: "config · machines" in screen and "acme-new" in screen)
         term.keys("Down", "Enter")
         term.wait(lambda screen: "config · machines · acme-new" in screen and all(

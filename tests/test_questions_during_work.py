@@ -165,7 +165,7 @@ class QuestionsDuringWork(Sandbox):
                     self.assertEqual(self.looked("prompt", bg), ("needs you", FIRST))
                     self.assertNotIn(FIRST, self.options[statusbar.WHY])
                     # a turn woken while Stop/background stays the last fact (e.g. no user message)
-                    woke = SimpleNamespace(name="fake", reads_messages=False,
+                    woke = SimpleNamespace(name="fake", reads_messages=False, names_answered=False,
                                            user_messages=lambda *_a, **_k: [],
                                            answers=lambda *_a: [], read_by=lambda *_a: None,
                                            said=lambda *_a: [{"who": "model", "text": FIRST},

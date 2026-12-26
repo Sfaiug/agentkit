@@ -45,17 +45,17 @@ class LoginMeter(Sandbox):
                     if terminal.plain(line).startswith(label + " "))
 
     def test_a_login_ending_within_a_week_turns_its_meter_amber_at_rest(self):
-        meter = "━" * 5
+        meter = "━" * 18
         self.assertIn(terminal.styled(meter, "amber"), self.cell("Claude II"))
         # nine days off, or no end written down, it stays grey
         for label in ("Claude I", "ChatGPT"):
             self.assertNotIn(terminal.styled(meter, "amber"), self.cell(label))
-            self.assertIn(meter + terminal.styled("─" * 5, "border"), self.cell(label))
+            self.assertIn(meter + terminal.styled("─" * 18, "border"), self.cell(label))
         # a login that ended, on a subscription with no reading to draw, says so in amber
         self.assertIn(terminal.styled("—", "amber")[:-4], self.cell("Muse"))
         # under the pointer it stays amber, its cell on the selection as any cell is lit
         lit = self.cell("Claude II", number(self.cfg, "Claude II"))
-        self.assertEqual(lit, terminal.selected(self.cell("Claude II"), 3, 2 + menu.COLUMN))
+        self.assertEqual(lit, terminal.selected(self.cell("Claude II"), *menu.usage_cell(60, 0)))
 
     def test_b_the_line_under_the_pointer_says_whose_login_and_when_it_ends(self):
         detail = menu.usage_detail(self.cfg, number(self.cfg, "Claude II"), 120)

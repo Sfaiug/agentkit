@@ -692,6 +692,7 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
     def starts_live(self, position=1, age=15):
         tip = self.tips[position - 1]
         run.git(self.repo, "update-ref", "refs/remotes/origin/main", tip)
+        run.git(self.repo, "update-ref", "--no-deref", "HEAD", tip)
         self.launch.reset_mock()
         self.logs = []
         update.live_tick(self.logs.append, self.green + age, fetched=True)

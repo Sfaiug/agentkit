@@ -48,9 +48,9 @@ class ReviewContract(unittest.TestCase):
             "AK_PICK_DRAW": ""}))
         os.environ.pop("AK_MAX_RUNS", None)
         # Each launch takes the slot gate, on the readings below and with no run's peak on
-        # record, as where smoke runs this file.  One that follows another within the gate's
-        # poll then waits it out for steady readings, and the sleep patched below passes no
-        # time: at thirty seconds this file spun eight minutes there (14 Nov 2026).
+        # record. One that follows another within the gate's poll waits it out for steady
+        # readings, and the sleep patched below passes no time: at thirty seconds this file
+        # spun eight minutes there (14 Nov 2026).
         self.stack.enter_context(patch.object(history, "recent_peak_rss_mb", return_value=None))
         self.stack.enter_context(patch.object(gate, "SLOT_POLL", .05))
         config.ensure_dirs()
