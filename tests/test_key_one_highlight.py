@@ -22,6 +22,7 @@ clicks are typed as the SGR reports a terminal sends.
 This test fails against `/bin/false`.
 """
 
+import json
 import struct
 import sys
 from pathlib import Path
@@ -216,9 +217,14 @@ class OneHighlight(unittest.TestCase):
         self.rest(lambda shown: any(MAIN_KEYS in plain(line) for line in shown))
 
     def test_a_click_on_either_end_of_a_lit_meter_lists_its_acts_as_enter_does(self):
-        # ChatGPT's meter, holding a reset, on the ak screen and then on `c`: lit under the
-        # pointer over its whole cell, to the screen's right edge, and a click on its first or
-        # last lit cell lists its acts, `ACT` among them, as Enter on it does
+        # ChatGPT's meter, spent and holding a reset, on the ak screen and then on `c`: lit under
+        # the pointer over its whole cell, to the screen's right edge, blanks past its last word
+        # too, and a click on its first or last lit cell lists its acts, `ACT` among them, as
+        # Enter on it does
+        state = ".agentkit/state/usage.json"
+        spent = json.loads((self.home.path / state).read_text())
+        spent["providers"]["openai"]["meters"][0]["used"] = 100
+        self.home.write(state, spent)
         self.main(COLORTERM="truecolor")
         for screen, keys in (("the ak screen", MAIN_KEYS), ("c", "esc back")):
             with self.subTest(screen):
@@ -234,6 +240,7 @@ class OneHighlight(unittest.TestCase):
                     shown = self.rest(lambda shown: col in lit_rows(shown).get(row, []))
                     lit = lit_rows(shown)[row]
                     self.assertEqual(lit, list(range(col, WIDTH + 1)))
+                    self.assertEqual(plain(shown[row - 1])[lit[-1] - 1], " ")
                     self.term.type(click(lit[edge], row))
                     self.rest(lambda shown: any(ACT in plain(line) for line in shown))
                     self.term.keys("Escape")
