@@ -1,5 +1,6 @@
 """`ak orch check SEAT` ends no checking turn while a line of its asks.md has neither an answer nor
-a gap, and shares more than 40 lines between turns at once.  Black-box: AK_BIN."""
+a gap, asks a model of each of two labs, and shares more than 40 lines between turns at once.
+Black-box: AK_BIN."""
 
 import json
 from pathlib import Path
@@ -62,9 +63,9 @@ class EveryAskIsAnswered(unittest.TestCase):
             {HAND_IN} finding asks.md:4 'no such line' 'asked for' || echo $? > {self.dir}/beyond
             printf '1 | \\n3 | gap at line 1\\n' > "$holds"
             {HAND_IN} done 2> {self.dir}/refused; echo $? > {self.dir}/codes
-            echo '1 | pressed it' >> "$holds"
+            printf '1 | pressed it\\n2 | gap at line 1\\n' >> "$holds"
             {HAND_IN} done 2> {self.dir}/dangling; echo $? >> {self.dir}/codes
-            echo '3 | gap at line 2' >> "$holds"
+            printf '2 | gap at line 2\\n3 | gap at line 2\\n' >> "$holds"
             {HAND_IN} done; echo $? >> {self.dir}/codes""")
         self.assertEqual(done.code, 1, done.out + done.err)
         self.assertEqual(done.out, "acme: 2 things its owner asked not in its work\n"
@@ -74,7 +75,7 @@ class EveryAskIsAnswered(unittest.TestCase):
         self.assertIn("asks.md:1", refused)
         self.assertIn("asks.md:3", refused)
         self.assertNotIn("asks.md:2", refused)
-        self.assertIn("asks.md:3", (self.dir / "dangling").read_text())
+        self.assertIn("no answer for asks.md:2, asks.md:3\n", (self.dir / "dangling").read_text())
         self.assertEqual((self.dir / "codes").read_text().split(), ["2", "2", "0"])
         self.assertTrue((self.dir / "beyond").exists())
 
@@ -102,7 +103,7 @@ class EveryAskIsAnswered(unittest.TestCase):
         self.check(said, asks, f"""
             {HAND_IN} finding asks.md:2 'no email' 'asked for'
             {HAND_IN} finding owner/1.md:1 'the page | is blank' 'I opened it' --quote 'Print it'
-            printf '1 | pressed it\\n3 | gap at line 2\\n' > "$holds"; {HAND_IN} done""")
+            printf '1 | pressed it\\n3 | gap at line 2\\n4 | gap at line 2\\n' > "$holds"; {HAND_IN} done""")
         done, told = self.again(f"""
             printf '2 | sent it\\n3 | printed it\\n1 | gap at line 4\\n' > "$holds"
             {HAND_IN} done 2> {self.dir}/why
@@ -114,6 +115,7 @@ class EveryAskIsAnswered(unittest.TestCase):
         for gap in ("asks.md:2: no email asked for", "asks.md:3: no email asked for",
                     "asks.md:4: the page | is blank I opened it"):
             self.assertIn(gap, told)
+        self.assertNotIn("asks.md:4: no email", told)       # no line of the list it was said of
         # what a change since undid is open again too
         done, told = self.again("printf '1 | pressed it\\n4 | no gap: it fills on load\\n' > \"$holds\"")
         self.assertEqual(done.code, 0, done.out + done.err)
@@ -163,6 +165,46 @@ class EveryAskIsAnswered(unittest.TestCase):
         self.assertIn(f"{mail.path} at {second[:12]}", told)
         self.assertIn("line by line, 2,", told)
 
+    def test_a_line_holds_once_a_model_of_each_of_two_labs_says_so(self):
+        akconfig.write(self.home, {"opus": "claude", "astra": "codex", "sol": "codex"},
+                       orchestrator="opus", workers=["opus"])
+        self.seat = Seat(self.home, "acme", alive=False, record={"reviewers": ["opus", "astra", "sol"]})
+        opus, self.fake = self.fake, fakeadapter.install(self.home, codex="pass")["codex"]
+        told = f"cp $1 {self.dir}/opus\n{TOLD}"
+        opus.behave({"sh": f"""{told}{HAND_IN} finding asks.md:1 'no button' 'asked for'
+            echo '2 | saw it' > "$holds"; {HAND_IN} done"""},
+                    {"sh": f"""{told}{HAND_IN} finding asks.md:2 'still no email' 'asked for'
+            echo '1 | ran it' > "$holds"; {HAND_IN} done"""},
+                    {"sh": f"""{told}printf '1 | ran it\n2 | ran it\n' > "$holds"; {HAND_IN} done"""})
+        # one of another lab than the orchestrator's lists, and what either finds missing is; a turn
+        # that comes to nothing is the next one's of its lab
+        done = self.check("Add a retry button. Email me a receipt.",
+                          [("Add a retry button.", "a button"), ("Email me a receipt.", "an email")],
+                          f"""mkdir {self.dir}/refused && exit
+                          {HAND_IN} finding asks.md:2 'no email' 'asked for'
+                          echo '1 | saw it' > "$holds"; {HAND_IN} done""")
+        self.assertEqual(done.out, "acme: 2 things its owner asked not in its work\n"
+                         '- no button\n  the owner: "Add a retry button."\n'
+                         '- no email\n  the owner: "Email me a receipt."\n', done.err)
+        # the next check has both lines open, each for both; with none left of a lab the other's word
+        # stands, and so does what it leaves open
+        for sh, code, lines in (('echo "1 | gap at line 2" > "$holds"; exit', 1, "1 to 2"),
+                                ("""echo '2 | got email' > "$holds\"""", 0, "2")):
+            done = self.again(sh)[0]
+            self.assertEqual(done.code, code, done.out + done.err)
+            for model in "astra", "sol":
+                self.assertEqual(f"{model} could not check acme" in done.err, bool(code), done.err)
+            for prompt in "opus", "told":
+                self.assertIn(f"line by line, {lines},", (self.dir / prompt).read_text())
+        kept = json.loads((self.home.path / ".agentkit/state/answers-acme.json").read_text())
+        self.assertEqual(list(kept["held"].values()), ["ran it", "got email\nran it"])
+        # with one lab signed out the other's looks alone
+        self.fake.answer("auth", "not logged in", code=1)
+        self.assertEqual((self.again("exit")[0].code, opus.n), (0, 4))
+        with sqlite3.connect(self.home.path / ".agentkit/history.db") as db:
+            self.assertEqual(db.execute("SELECT gaps, checker FROM done_checks").fetchall(),
+                             [(2, "astra, opus, sol"), (1, "astra, opus, sol"), (0, "astra, opus"), (0, "opus")])
+
     def shared(self, sh, **step):
         """A check of 41 lines, `sh` run by each turn once two are there at the same moment."""
         asks = [(f"Ask {n}.", f"thing {n}") for n in range(1, 42)]
@@ -205,6 +247,11 @@ class EveryAskIsAnswered(unittest.TestCase):
         self.assertIn("line by line, 41,", told)
         self.assertIn(f"{rig.path} at {sha[:12]}", told)
         self.assertIn(f"{rig.path} at {later[:12]}", told)
+        self.assertIn("Held in that check: 1 to 40. One of these", told)
+        # all held, each is looked at anew: no clean check while nobody came to an answer on some
+        done, _ = self.again("""[ "$2" = 1 ] && exit
+            for n in $(seq "$2" 41); do echo "$n | ran it" >> "$holds"; done""")
+        self.assertEqual(done.code, 2, done.out + done.err)
 
     def test_a_turn_without_its_done_leaves_the_others_gap(self):
         # the first turn ends with neither a done nor a count of its tokens
@@ -220,23 +267,38 @@ class EveryAskIsAnswered(unittest.TestCase):
         done = self.shared(f"{given} {HAND_IN} done")
         self.assertEqual(done.code, 2, done.out + done.err)
         self.assertEqual(len(self.tokens()), 1)
+        # completed turns' answers stay kept on exit 2, so the next check asks only for the failed slice
+        done, told = self.again('for n in $(seq "$2" "$3"); do echo "$n | ran it" >> "$holds"; done')
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertIn("line by line, 1 to 20,", told)
 
-        # peer turns referencing each other's accepted findings can both close without deadlock
-        done = self.shared(f"""
-            if [ $2 = 1 ]; then
-              for n in $(seq 3 $3); do echo "$n | ran it" >> "$holds"; done
-              echo '2 | gap at line 41' >> "$holds"
-              {HAND_IN} finding asks.md:1 'no thing 1' 'asked for' && touch {self.dir}/f1
-            else
-              for n in $(seq $2 39); do echo "$n | ran it" >> "$holds"; done
-              echo '40 | gap at line 1' >> "$holds"
-              {HAND_IN} finding asks.md:41 'no thing 41' 'asked for' && touch {self.dir}/f2
-            fi
-            for _ in $(seq 100); do [ -f {self.dir}/f1 ] && [ -f {self.dir}/f2 ] && break; sleep 0.1; done
-            {HAND_IN} done""")
-        self.assertEqual(done.code, 1, done.out + done.err)
-        self.assertIn('- no thing 1\n  the owner: "Ask 1."\n', done.out)
-        self.assertIn('- no thing 41\n  the owner: "Ask 41."\n', done.out)
+    def test_a_login_can_end_before_a_turn_or_once_it_closed(self):
+        akconfig.write(self.home, {"opus": "claude", "astra": "codex"},
+                       orchestrator="opus", workers=["opus"])
+        self.seat = Seat(self.home, "acme", alive=False, record={"reviewers": ["opus", "astra"]})
+        self.fake = fakeadapter.install(self.home, codex="pass")["codex"]
+        # one refused before its launch neither enters `checker` nor wipes the other lab's tokens; one
+        # whose login ends after its `done` has given its answers
+        usage = '{"type":"turn.completed","usage":{"input_tokens":30,"output_tokens":40}}\n'
+        (self.home.path / ".agentkit/state/asks-acme.md").unlink(missing_ok=True)
+        (self.home.path / ".agentkit/state/answers-acme.json").unlink(missing_ok=True)
+        listed = self.dir / "one"
+        listed.write_text("owner/1.md | Email me. | send\n")
+        self.home.write(conversation(self.home, self.seat), json.dumps(
+            {"type": "user", "timestamp": "2026-11-05T10:00:00Z",
+             "message": {"role": "user", "content": "Email me."}}) + "\n")
+        self.fake.behave(
+            {"sh": f"""cp {listed} asks.md; echo '{{"auth":["signed out",1]}}' > {self.dir}/claude.answers""",
+             "events": usage, "hand_in": [["done"]]},
+            {"sh": f"""{TOLD}echo '1 | sent' > "$holds" """, "events": usage, "hand_in": [["done"]],
+             "stderr": "Your access token could not be refreshed. Please log out and sign in again."},
+            asks=True)
+        done = self.home.ak("orch", "check", "acme")
+        self.assertEqual(done.code, 0, done.out + done.err)
+        with sqlite3.connect(self.home.path / ".agentkit/history.db") as db:
+            self.assertEqual(db.execute(
+                "SELECT checker, input, output FROM done_checks ORDER BY rowid DESC LIMIT 1"
+            ).fetchone(), ("astra", 60, 80))
 
 
 if __name__ == "__main__":

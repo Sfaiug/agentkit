@@ -44,6 +44,7 @@ class DoneCheckMeasurements(unittest.TestCase):
 
         with patch.object(done_check, "time") as clock, patch.object(worker, "turn", turn), \
                 patch.object(done_check.asks, "listed", return_value=[]), \
+                patch.object(done_check.asks, "again", return_value=(None, [], [])), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             clock.time.return_value = 100
             clock.monotonic.return_value = 40
@@ -122,6 +123,39 @@ class DoneCheckMeasurements(unittest.TestCase):
         rows = self.db.execute("SELECT gaps, checker, checker_harness, checker_model, seconds, "
                                "fingerprint FROM done_checks").fetchall()
         self.assertEqual(rows, [(0, None, None, None, 0, None)])
+
+    def test_payg_overflow_and_default_model_positions_hold_across_both_labs(self):
+        self.cfg["providers"]["muse"] = {"mode": "payg"}
+        self.cfg["models"]["spark"] = {"harness": "muse", "provider": "muse",
+                                       "model": "spark-1", "effort": "high"}
+        config.update_session("lagoon", reviewers=["opus", "astra", "spark"])
+        self.assertEqual(done_check.checkers(self.cfg, "lagoon"),
+                         [["astra", "spark"], ["opus", "spark"]])
+
+        # a default model and a sibling of the orchestrator's lab: no second look, but a stand-in
+        for name, model in ("mist", config.DEFAULT_MODEL), ("nova", "claude-nova-2"):
+            self.cfg["models"][name] = {"harness": "claude", "provider": "muse", "model": model, "effort": "high"}
+        config.update_session("lagoon", reviewers=["mist", "nova"])
+        self.assertEqual(done_check.checkers(self.cfg, "lagoon"), [["mist", "nova"]])
+
+        self.append(fixture.prompt(20, ASK))
+        for first, second in ((config.DEFAULT_MODEL, "acme-5-5"), ("acme-5-5", config.DEFAULT_MODEL),
+                              (config.DEFAULT_MODEL,) * 2):
+            self.cfg["providers"].update(alpha={"mode": "subscription"}, beta={"mode": "subscription"})
+            self.cfg["models"]["alpha"] = {"harness": "claude", "provider": "alpha",
+                                           "model": first, "effort": "high"}
+            self.cfg["models"]["beta"] = {"harness": "claude", "provider": "beta",
+                                          "model": second, "effort": "high"}
+            self.setting.write_text(config.dump(self.cfg))
+            config.update_session("lagoon", reviewers=["alpha", "beta"])
+            self.check()
+        rows = self.db.execute(
+            "SELECT checker, checker_harness, checker_model FROM done_checks ORDER BY rowid"
+        ).fetchall()
+        self.assertEqual(rows, [
+            ("alpha, beta", "claude, claude", "default, acme-5-5"),
+            ("alpha, beta", "claude, claude", "acme-5-5, default"),
+            ("alpha, beta", "claude, claude", "default, default")])
 
 
 if __name__ == "__main__":

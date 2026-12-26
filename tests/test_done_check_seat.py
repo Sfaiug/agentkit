@@ -21,8 +21,7 @@ STEP = "- [x] Send receipts"
 class DoneCheckSeat(Seats):
     def setUp(self):
         super().setUp()     # SEAT's record is a legacy one, with no `created`
-        self.enterContext(patch.object(done_check.staffing, "collect_usage", return_value={}))
-        self.enterContext(patch.object(config, "harness_present", return_value=True))
+        self.enterContext(patch.object(done_check, "checkers", return_value=[["opus"]]))
         owner = SimpleNamespace(name="fake", said=lambda *_a: [], answers=lambda *_a: [],
                                 read_by=lambda *_a: None,
                                 user_messages=lambda *_a, **_kw: [{"at": 20.0, "text": ASK}])
@@ -30,6 +29,7 @@ class DoneCheckSeat(Seats):
                                        lambda *_a, **_kw: (owner, {}, None, "conv")))
         self.enterContext(patch.object(worker, "turn", self.turn))
         self.enterContext(patch.object(done_check.asks, "listed", return_value=[]))
+        self.enterContext(patch.object(done_check.asks, "again", return_value=(None, [], [])))
         self.enterContext(redirect_stdout(io.StringIO()))
         self.enterContext(redirect_stderr(io.StringIO()))
         self.pool = self.enterContext(ThreadPoolExecutor(3))
@@ -38,7 +38,8 @@ class DoneCheckSeat(Seats):
         self.plan = config.seat_file("plan", SEAT)
         self.plan.write_text(STEP + "\n")
 
-    def turn(self, _cfg, _model, _ask, _workspace, out, **_kw):
+    def turn(self, _cfg, _model, _ask, _workspace, out, limit, **_kw):
+        self.assertEqual(limit, 60 * done_check.record.SILENCE_MINUTES)
         begun, release, gap = self.turns.pop(0)
         begun.set()
         self.assertTrue(release.wait(10))
@@ -184,6 +185,17 @@ class ManualSeat(Seats):
             path.write_text(json.dumps(damaged))
             self.assertEqual(done_check.asks.again(SEAT, lines, {}), (None, lines, None))
 
+    def test_a_model_standing_in_begins_the_list_anew(self):
+        asks, ws = done_check.asks, self.root / "ws"
+        ws.mkdir()
+        (ws / asks.FILE).symlink_to("gone")     # what the one before it left
+
+        def lists(*_):
+            (ws / asks.FILE).write_text("owner/1.md | Retry. | a button\n")
+            return SimpleNamespace(done=True)
+        self.assertEqual(asks.listed(SEAT, config.session_record(SEAT), [(1, "Retry.", "Retry.")], ws, "",
+                                     lists), ["owner/1.md | Retry. | a button"])
+
     def test_a_line_nobody_came_to_an_answer_on_stays_open(self):
         asks = done_check.asks
         owner = {"owner/1.md": "Email the following:\nBuyer\nEmail the following:\nSeller"}
@@ -192,7 +204,7 @@ class ManualSeat(Seats):
             return {"path": path, "line": line, "what": what, "why": "asked for", "evidence": {"quote": quote}}
         # Two gaps on no line get one each, though their quotes share their longest line.
         old, new = {"acme": "abc"}, {"acme": "def"}
-        left = asks.answered(["a", "b", "c"], [(1, "ran it"), (2, "gap at line 9")], [
+        left = asks.answered(["a", "b", "c"], [(1, "ran it")], [
             gap(3, "no c", path=asks.FILE), gap(2, "no email", "Email the following:\nBuyer"),
             gap(4, "no email", "Email the following:\nSeller")], owner, None, old)
         buyer, seller = [line for line in left["gaps"] if line.startswith("owner/")]
