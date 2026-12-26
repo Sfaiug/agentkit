@@ -191,7 +191,7 @@ class Home:
             self.root = Path(tempfile.mkdtemp(prefix=".ak-test-home-", dir=REPO))
         else:
             self.root = Path(tempfile.mkdtemp(prefix="akbin-", dir=at)).resolve()
-        self.at = Path(at or self.root)
+        self.at = Path(at or self.root).resolve()    # one folder, wherever the test moves to
         self.path = self.root / "home"
         self.bin = self.root / "bin"
         # A socket's path must fit in 104 bytes, and TMPDIR may be deep inside a checkout.
@@ -260,6 +260,8 @@ class Home:
         self.close()
 
     def close(self):
+        if self._reaper.returncode is not None:
+            return      # closed already: what is at its paths since is another's
         for proc in self._spawned:
             _end(proc)
         _clear(*self._clearing)

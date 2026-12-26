@@ -69,10 +69,10 @@ with socket.socket(socket.AF_UNIX) as asked:
 
 class Machine(Home):
     """A machine, `name`, with its root at `at`, its HOME at `home` in it, its clocks `now`
-    where given, and its install a clone of `origin`'s."""
+    where given, and its install a clone of `origin`'s.  `at_goes` is akbin's."""
 
-    def __init__(self, name, at, origin, home="home", now=None):
-        super().__init__(at=at, at_goes=True)     # `Machines` made it, for its machines alone
+    def __init__(self, name, at, origin, home="home", now=None, at_goes=False):
+        super().__init__(at=at, at_goes=at_goes)
         if self.path != self.root / home:   # before anything names it
             (self.root / home).parent.mkdir(parents=True, exist_ok=True)
             self.path = self.path.rename(self.root / home)
@@ -171,7 +171,7 @@ class Machines(tuple):
         at = Path(tempfile.mkdtemp(prefix="akbin-")).resolve()
         origin = make(at)     # beside the machines' roots, in no machine
         machines = super().__new__(cls, [Machine(name, at, origin, (homes or {}).get(name, "home"),
-                                                 (now or {}).get(name))
+                                                 (now or {}).get(name), at_goes=True)
                                          for name in names])
         machines.sshds = []
         for machine in machines:
