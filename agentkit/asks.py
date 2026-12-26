@@ -1,8 +1,8 @@
 """What the owner of a seat asked for, listed one checkable line each before a done check.
 Hides `asks.md`'s form (`owner/M.md | their words | what has to hold`), what makes a list whole
-(`refusal`), what answers a line of it (`unanswered`), where it is kept
-(`config.SEAT_FILES["asks"]`) and when a kept list still stands (its messages' count and digest
-match a prefix of this seat's words)."""
+(`refusal`), what answers a line of it (`unanswered`) and which lines the next check looks at
+(`answered`, `again`), where it is kept (`config.SEAT_FILES["asks"]`) and when a kept list still
+stands (its messages' count and digest match a prefix of this seat's words)."""
 
 from contextlib import suppress
 import hashlib
@@ -16,6 +16,7 @@ FILE, NOTHING = "asks.md", "nothing"
 LINE = re.compile(rf"({hand_in.OWNER_DIR}/[1-9][0-9]*\.md) \| (.+)")
 HOLDS = re.compile(r"\s*([0-9]{1,9})\s*\|\s*(\S.*)")     # `N | what you ran or saw`
 GAP_AT = re.compile(r"gap\s+at\s+line\b(?:\s+([0-9]{1,9})\b)?", re.IGNORECASE)
+MENDED = " | mended: "      # in the line made for a gap that stood on none
 FOOTER = re.compile(r"# ([1-9][0-9]*) messages? ([0-9a-f]{64})")
 PROMPT = """\
 # What did the owner of seat {name} ask for?
@@ -117,7 +118,7 @@ def note_found(asked, records):
     lines = sorted({row["line"] for row in records if row["kind"] == "finding" and row["path"] == FILE})
     if not lines:
         return
-    target = Path(folder, f"{asked['first']}.json")
+    target = Path(folder, f"{asked['mine'][0]}.json")
     fresh = target.with_suffix(".new")
     with suppress(OSError):
         Path(folder).mkdir(parents=True, exist_ok=True)
@@ -125,25 +126,37 @@ def note_found(asked, records):
         fresh.replace(target)
 
 
+def said(holds):
+    """`{N: what it says}` of the `HOLDS` lines in the answers file `holds`."""
+    with suppress(OSError):
+        lines = Path(holds).read_text(encoding="utf-8", errors="replace").splitlines()
+        return {int(m[1]): m[2] for line in lines if (m := HOLDS.fullmatch(line))}
+    return {}
+
+
+def spans(numbers):
+    """Ascending `numbers` as a turn is told them: `3, 7, 8`, or `20 to 41` all in a row."""
+    if len(numbers) > 1 and numbers[-1] - numbers[0] == len(numbers) - 1:
+        return f"{numbers[0]} to {numbers[-1]}"
+    return ", ".join(map(str, numbers))
+
+
 def unanswered(asked, records):
-    """Why a checking turn is not done, or None: a line of its run, `asked["first"]` to
-    `asked["last"]`, has neither a `HOLDS` line in its answers file `asked["holds"]` nor a gap
-    among its `records`."""
+    """Why a checking turn is not done, or None: one of its lines, `asked["mine"]`, has neither
+    a `HOLDS` line in its answers file `asked["holds"]` nor a gap among its `records`, or any is
+    said there to go with a gap that is none."""
     found = {row["line"] for row in records if row["kind"] == "finding" and row["path"] == FILE}
-    answered = set(found)
+    done = set(found)
     if folder := asked.get("found"):
         with suppress(OSError):
             for path in Path(folder).glob("*.json"):
                 with suppress(OSError, ValueError):
                     found.update(n for n in json.loads(path.read_text(encoding="utf-8"))
                                  if type(n) is int)
-    with suppress(OSError):
-        said = Path(asked["holds"]).read_text(encoding="utf-8", errors="replace")
-        for line in said.splitlines():
-            if (m := HOLDS.fullmatch(line)) and (
-                    not (ref := GAP_AT.match(m[2])) or (ref[1] and int(ref[1]) in found)):
-                answered.add(int(m[1]))
-    left = [f"{FILE}:{n}" for n in range(asked["first"], asked["last"] + 1) if n not in answered]
+    replies = said(asked["holds"])
+    at = {n: int(ref[1] or 0) for n, reply in replies.items() if (ref := GAP_AT.match(reply))}
+    done.update(n for n in replies if n not in at or at[n] in found)
+    left = [f"{FILE}:{n}" for n in sorted({*asked["mine"], *at} - done)]
     return (f"no answer for {', '.join(left)}\nLook at each in the finished code, then add "
             f"`N | what you ran or saw` to {asked['holds']} where it holds, or hand in "
             f'`ak hand-in finding {FILE}:N "what is missing" "why it matters"`.') if left else None
@@ -173,3 +186,47 @@ def listed(name, launch, owner, workspace, pictures, run_turn):
     footer = f"# {len(owner)} message{'s' if len(owner) != 1 else ''} {_digest(owner)}"
     done_check.keep(name, "\n".join([*lines, footer]), launch, "asks")
     return [line for line in lines if quote(line, said) != NOTHING]
+
+
+def answered(lines, replies, found, owner, before):
+    """What a check leaves the next of `lines` (`again`): {"held": {line: what was run or seen},
+    "gaps": {line: [[what, why], …]}}, each line in one of them.  A gap outweighs an answer, one
+    that stood on no line gets a line of its own, and a line nobody came to an answer on stays
+    as `before`, the check before, left it."""
+    lines, on, was = [*lines], {}, before or {"held": {}, "gaps": {}}
+    for row in found:
+        n = row["line"]
+        if row["path"] != FILE:
+            words = max(map(str.strip, row["evidence"]["quote"].splitlines()), key=len)
+            path = next(p for p in (row["path"], *owner) if words in owner.get(p, ""))
+            line = f"{path} | {words}{MENDED}{' '.join(row['what'].split())}"
+            lines += [line] * (line not in lines)
+            n = lines.index(line) + 1
+        on.setdefault(n, []).append([row["what"], row["why"]])
+    held, gaps = {}, {}
+    for n, line in enumerate(lines, 1):
+        own = [reply for m, reply in replies if m == n]
+        at = [int(m[1] or 0) for reply in own if (m := GAP_AT.match(reply))]
+        new = [gap for m in (n, *at) for gap in on.get(m, ())]
+        if (saw := "\n".join(own) or was["held"].get(line)) and not at and not new:
+            held[line] = saw
+        else:
+            gaps[line] = new or was["gaps"].get(line, [])
+    return {"held": held, "gaps": gaps}
+
+
+def again(name, lines, owner):
+    """`(before, lines, numbers)`: what the last check of seat `name` left (`answered`), `lines` with
+    those made for its gaps on none, and the numbers of those it did not leave held, which are all
+    the next one answers.  Where that is none, or nothing ak can read, `before` is None and the
+    numbers are all: looking at everything is never wrong."""
+    before, made = None, ()
+    with suppress(OSError, ValueError, LookupError, TypeError, AttributeError):
+        kept = json.loads(config.seat_file("answers", name).read_text(encoding="utf-8"))
+        before = {"code": [*kept["code"]],
+                  "held": {line: saw for line, saw in kept["held"].items() if saw.strip()},
+                  "gaps": {line: [[what, why] for what, why in rows] for line, rows in kept["gaps"].items()}}
+        made = [line for line in (*before["held"], *before["gaps"]) if MENDED in line and quote(line, owner)]
+    lines = [*dict.fromkeys([*lines, *made])]
+    left = before and [n for n, line in enumerate(lines, 1) if line not in before["held"]]
+    return (before, lines, left) if left else (None, lines, [*range(1, len(lines) + 1)])

@@ -89,9 +89,54 @@ class EveryAskIsAnswered(unittest.TestCase):
         self.assertEqual(linked_list.code, 2, linked_list.out + linked_list.err)
         self.assertIn("regular file", self.fake.runs()[-1]["hand_ins"][0]["err"])
 
+    def again(self, sh):
+        """The next check, its owner having said nothing more; what its turn was told."""
+        self.fake.behave({"sh": f"cp $1 {self.dir}/told\n{TOLD}{sh}; {HAND_IN} done"}, asks=True)
+        done = self.home.ak("orch", "check", "acme")
+        return done, " ".join((self.dir / "told").read_text().split())
+
+    def test_the_next_check_answers_what_this_one_found_missing(self):
+        asks = [("Add a retry button.", "a button"), ("Email me a receipt.", "an email"),
+                ("Print it too.", "a print")]
+        said = " ".join(words for words, _ in asks)
+        self.check(said, asks, f"""
+            {HAND_IN} finding asks.md:2 'no email' 'asked for'
+            {HAND_IN} finding owner/1.md:1 'the page | is blank' 'I opened it' --quote 'Print it'
+            printf '1 | pressed it\\n3 | gap at line 2\\n' > "$holds"; {HAND_IN} done""")
+        done, told = self.again(f"""
+            printf '2 | sent it\\n3 | printed it\\n1 | gap at line 4\\n' > "$holds"
+            {HAND_IN} done 2> {self.dir}/why
+            {HAND_IN} finding asks.md:4 'still blank' 'its script is gone'""")
+        self.assertIn("no answer for asks.md:1, asks.md:4\n", (self.dir / "why").read_text())
+        self.assertEqual((done.code, done.out), (1, "acme: 1 thing its owner asked not in its work\n"
+                         '- still blank\n  the owner: "Print it"\n'), done.err)
+        self.assertIn("line by line, 2 to 4,", told)
+        for gap in ("asks.md:2: no email asked for", "asks.md:3: no email asked for",
+                    "asks.md:4: the page | is blank I opened it"):
+            self.assertIn(gap, told)
+        # what a change since undid is open again too
+        done, told = self.again("printf '1 | pressed it\\n4 | no gap: it fills on load\\n' > \"$holds\"")
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertIn("line by line, 1, 4,", told)
+        self.assertIn("asks.md:1: still blank its script is gone", told)
+        kept = json.loads((self.home.path / ".agentkit/state/answers-acme.json").read_text())
+        self.assertEqual([[*kept["held"].values()], kept["gaps"]],
+                         [["pressed it", "sent it", "printed it", "no gap: it fills on load"], {}])
+        # with nothing left everything is looked at anew
+        answer = 'for n in 1 2 3 4; do echo "$n | ran it" >> "$holds"; done'
+        self.assertIn("line by line, 1 to 4,", self.again(answer)[1])
+        self.again(f"{answer}; {HAND_IN} finding asks.md:1 'no button' 'asked for'")
+        # what the owner asks for since is looked at beside the gap, or alone once that is closed
+        asks.append(("In blue.", "blue"))
+        for more, listed, lines in ((" In blue.", asks, "1, 4"),
+                                    (" In blue. No button.", [*asks[1:], ("No button.", "no")], "4")):
+            self.check(said + more, listed, f"cp $1 {self.dir}/told", hand_in=[["done"]])
+            self.assertIn(f"line by line, {lines},", (self.dir / "told").read_text())
+
     def shared(self, sh, **step):
         """A check of 41 lines, `sh` run by each turn once two are there at the same moment."""
         asks = [(f"Ask {n}.", f"thing {n}") for n in range(1, 42)]
+        (self.home.path / ".agentkit/state/answers-acme.json").unlink(missing_ok=True)   # look anew
         return self.check(" ".join(words for words, _ in asks), asks, f"""
             touch {self.dir}/here-$2
             for _ in $(seq 300); do

@@ -22,7 +22,10 @@ it sooner: 14 of 54 checks were lost so and made again (23-25 Dec 2026).  Any as
 for the one going, and gaps nobody was there to be given are the next ask's (`ask`).
 
 A check that finds no gap keeps what it read (`keep`), and one that finds a gap forgets it.
-Later words alone leave the checked plan done (`owed`).
+Later words alone leave the checked plan done (`owed`).  Either keeps what it left of each line, and
+the next looks only at what is open, new or reworded (`asks.again`): while each looked at everything
+anew, half of the gaps were rare faults and missing pictures no check before had named (246 checks,
+25 Dec 2026).
 """
 
 import base64
@@ -99,9 +102,8 @@ showed. Look at each screen the work changed as the owner will see it, opened fr
 code. What is wrong on it is a gap. A picture in pictures/ stands in for a screen you cannot
 open: only there is a missing picture a gap, and say what kept you from opening it.
 
-Nobody looks again before the owner is told that all of it is done, so find everything now.
-asks.md in the workspace holds everything they asked for, a line each, written down before you:
-`owner/M.md | their words | what has to hold`. Go through asks.md line by line, {first} to {last},
+{opening}asks.md in the workspace holds everything they asked for, a line each, written down before you:
+`owner/M.md | their words | what has to hold`. Go through asks.md line by line, {mine},
 and look at each in the finished code: run or open it as the owner would. Where a line says less
 than their words, the words count, and they reach every place there is: each screen and width, each
 message, mail and state. Find all of a line's places first, look at each, and name them in your
@@ -113,10 +115,11 @@ of the project's that passes shows nothing, as all of them passed before you cam
   in once, and add `N | gap at line M` to {holds} for the others.
 - They dropped it, or never asked for it: add `N | dropped: their words` to {holds}.
 A line you did not look at has no answer, and `ak hand-in done` is refused while one has none.
-{others}What is missing or wrong and stands on no line is a gap too. Try the work as its owner uses
-it, with what really reaches it. A gap is what they themselves would call missing or wrong: a fault
-that only a race or a rare state brings out is none, as each change's own review looks for those,
-and an aim ("as fast as can be") holds once all that was agreed for it is there and works.
+{others}{beyond}
+A gap is what they themselves would call missing or wrong as they use it: a fault that only
+something rare brings out (a race, an odd state, a service elsewhere failing) is none, as each
+change's own review looks for those, and an aim ("as fast as can be") holds once all that was agreed
+for it is there and works.
 
 Hand in each gap separately, even when one quote covers several requests. For one that stands on
 no line use
@@ -125,6 +128,24 @@ Copy the words exactly from the owner's message or answer. Finish with `ak hand-
 you found no gaps.
 """
 OTHERS = "Other turns take the other lines at the same time. "
+# How a look at everything opens, and what is a gap beside the lines.  Then a look at what is open.
+FIRST = ("""\
+Nobody looks again before the owner is told that all of it is done, so find everything now.
+""", """\
+What is missing or wrong and stands on no line is a gap too. Try the work as its owner uses
+it, with what really reaches it.""")
+AGAIN = ("""\
+A check of this work went through asks.md before you, in the finished code as it was at
+{code}
+Yours are the lines it left open: it found gaps on them, or they came or were reworded since. Its gaps:
+{gaps}
+conversation.md holds what the seat did and said about each since. One that it or the owner showed
+to be none is answered with `N | no gap: what shows it`.
+
+""", """\
+The other lines held: one of them is a gap now only where a change since then (`git log`) has
+undone it, so try each that such a change touches. What that check did not name on a line it found
+gaps on is one now only where the owner would meet it on an ordinary day.""")
 
 # Lines of asks.md a turn takes, and turns at once: one over 156 lines stopped looking and called
 # three right that one over 39 found wrong; four are as heavy as four runs' reviews (25 Dec 2026).
@@ -412,13 +433,13 @@ def overlaps(runs, *, task_files=None):
 
 
 def finished_code(merged, checkouts, turns):
-    """For each of so many `turns`, the prompt's lines on each project the runs `merged` name and a
-    checkout of its own of each, all at one commit, until `checkouts` closes
+    """Each project the runs `merged` name with its commit, and for each of so many `turns` the
+    prompt's lines on them and a checkout of its own of each, all at that commit, until `checkouts` closes
     (`plan.default_branch`): no turn's trial moves another's, and records cannot show that the
     parts work together.  With the code there 6 checks of 6 ran the product, without it none of 4
     (23 Dec 2026).  A project that gives none is said to, as one long gone must not keep a seat
     from being done.  Its settings (`config.repo_env`) stay out, as they can hold live keys."""
-    given = [([], []) for _ in range(turns)]
+    commits, given = [], [([], []) for _ in range(turns)]
     for project in filter(None, dict.fromkeys(record.text(run, "project", "repo") for run in merged)):
         try:
             commit, _, checkout = checkouts.enter_context(plan.default_branch(Path(project)))
@@ -427,10 +448,11 @@ def finished_code(merged, checkouts, turns):
             for shown, _ in given:
                 shown.append(f"  - {run_field(f'{project}: {exc}')}")
             continue
+        commits.append(f"{run_field(project)} at {commit}")
         for (shown, trees), tree in zip(given, own):
-            shown.append(f"  - {tree}: {run_field(project)} at {commit}")
+            shown.append(f"  - {tree}: {commits[-1]}")
             trees.append(tree)
-    return [("\n".join(shown) or "  none merged", trees) for shown, trees in given]
+    return commits, [("\n".join(shown) or "  none merged", trees) for shown, trees in given]
 
 
 def at_once(turns, stop):
@@ -573,9 +595,10 @@ def gaps(cfg, name, launch):
                     raise config.Error(str(expired)) from None
                 return hand_in.read(out / hand_in.FILE)
 
-            def check_lines(*args, **kwargs):
-                """The gaps of a turn that ended in its `done`."""
-                review = run_turn(*args, **kwargs)
+            def check_lines(out, prompt, asked, places):
+                """The gaps of a turn that ended in its `done`, and what it says of its lines and
+                of any other one that goes with a gap."""
+                review = run_turn(out, prompt, asked, places, shared_quote_dir=hand_in.OWNER_DIR)
                 if not review or not review.done:
                     raise config.Error(f"{model} could not check {name}: its turn did not end in "
                                        "`ak hand-in done`")
@@ -584,34 +607,42 @@ def gaps(cfg, name, launch):
                        for row in rows):
                     raise config.Error(f"{model} could not check {name}: each gap must be a "
                                        "finding with an owner quote")
-                return rows
+                return rows, [(n, reply) for n, reply in asks.said(asked["holds"]).items()
+                              if n in asked["mine"] or asks.GAP_AT.match(reply)]
 
             ask_lines = asks.listed(name, launch, owner, workspace, pictures_text,
                                     partial(run_turn, Path(tmp, "asks")))
+            before, ask_lines, todo = asks.again(name, ask_lines, said)
             quotes = [asks.quote(line, said) for line in ask_lines]
             write({asks.FILE: "".join(line + "\n" for line in ask_lines),
                    **{k: v for k, v in files.items() if k not in list_keys}})
-            count, turns = max(1, math.ceil(len(ask_lines) / LINES)), []
+            count, turns = max(1, math.ceil(len(todo) / LINES)), []
             shared = Path(tmp, "found") if count > 1 else None
-            for n, (code, trees) in enumerate(finished_code([runs[run] for run in merged],
-                                                            checkouts, count)):
+            commits, given = finished_code([runs[run] for run in merged], checkouts, count)
+            for n, (code, trees) in enumerate(given):
                 holds = workspace / f"holds-{n + 1}.md"
-                first, last = len(ask_lines) * n // count + 1, len(ask_lines) * (n + 1) // count
-                asked = {"lines": quotes, "first": first, "last": last, "holds": str(holds)}
+                mine = todo[len(todo) * n // count:len(todo) * (n + 1) // count]
+                asked = {"lines": quotes, "mine": mine, "holds": str(holds)}
                 if shared:
                     asked["found"] = str(shared)
+                opening, beyond = AGAIN if before else FIRST
+                if before:
+                    left = [f"- {asks.FILE}:{at}: {what}\n  {why}" for at in mine
+                            for what, why in before["gaps"].get(ask_lines[at - 1], ())]
+                    opening = opening.format(gaps="\n".join(left) or "- none", code="\n".join(
+                        f"- {at}" for at in before["code"]) or "- none merged")
                 turns.append(partial(
                     check_lines, Path(tmp, f"out-{n + 1}"),
                     ASK.format(name=name, workspace=workspace, code=code, pictures=pictures_text,
-                               first=first, last=last, holds=holds,
+                               mine=asks.spans(mine), holds=holds, opening=opening, beyond=beyond,
                                others=OTHERS if count > 1 else ""),
-                    asked, [*trees, *([shared] if shared else ())],
-                    shared_quote_dir=hand_in.OWNER_DIR))
+                    asked, [*trees, *([shared] if shared else ())]))
             ended = at_once(turns, lambda: worker.kill_marked(marker))
             identity += spent(entry["harness"], *outs)
+        completed = [turn.result() for turn in ended if not turn.exception()]
         failed = [exc for turn in ended if (exc := turn.exception())]
         found, seen = [], set()
-        for row in (row for turn in ended if not turn.exception() for row in turn.result()):
+        for row in (row for rows, _ in completed for row in rows):
             path, quote = row["path"], row["evidence"]["quote"]
             # Only an owner file identifies one message or answer, whatever line was cited.
             if path in said:
@@ -624,6 +655,10 @@ def gaps(cfg, name, launch):
             found.append(row)
         if failed and not found:
             raise failed[0]
+        # what a turn that came to nothing did not look at, the next looks at since the older commits
+        keep(name, json.dumps({"code": before["code"] if before and failed else commits, **asks.answered(
+            ask_lines, [reply for _, replies in completed for reply in replies], found, said, before)}),
+             launch, "answers")
         for exc in failed:
             print(f"ak orch check: {exc}", file=sys.stderr)
         digest = fingerprint(owner, planned)
