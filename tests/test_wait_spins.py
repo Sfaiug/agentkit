@@ -116,8 +116,7 @@ class Spins(unittest.TestCase):
             self.assertEqual(fetch.answer(), 11)
             self.assertEqual(menu.waited(fetch, "config · restarting", back=False), 11)
             os.write(write_fd, b"\x1b[<0;10;5m")
-            leaked = terminal.read_key(0)
-            self.assertEqual(leaked.name, "other")
+            self.assertIsNone(terminal.read_key(0))
 
         # SIGINT and SIGQUIT arriving during a back=False wait do not abort it
         started = threading.Event()

@@ -26,7 +26,7 @@ class WheelReports(unittest.TestCase):
         self.addCleanup(os.close, write)
         with open(read, "rb", buffering=0) as stdin, patch.object(sys, "stdin", stdin), \
                 patch.multiple(terminal, _TAKEN=types.SimpleNamespace(again=(None, None)),
-                               _KEYED=b"", _NEXT=None, _HELD=None, _PRESSED=False, _AWAY=False,
+                               _KEYED=b"", _NEXT=None, _HELD=None, _AWAY=False,
                                _POINTER=None, _SPOTS={}):
             os.write(write, wheel(65, 300) + wheel(64, 20) + wheel(66, 5) + b"j" + wheel(65))
             key = terminal.read_key(1)

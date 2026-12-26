@@ -114,7 +114,8 @@ class OpensASeat(unittest.TestCase):
         self.menu.keys("j")
         self.menu.wait("›  2   atoll-ask  ")
         self.assertEqual(attached(self.home), [])
-        self.menu.type(f"\x1b[<0;8;{at}m")
+        # and ended that click: up again it is none, and the next one opens the seat
+        self.menu.type(f"\x1b[<0;8;{at}m\x1b[<0;8;{at}M\x1b[<0;8;{at}m")
         self.opened("atoll-fix")
         self.came_back(1, "atoll-fix")
 

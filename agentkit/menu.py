@@ -1133,8 +1133,8 @@ def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", bac
     Esc, the end of input or a click on `esc back` raises Back, `work` left to finish on its own
     and its answer unused; any other key is let go, and the pointer draws it again.  With
     `handoff`, a drawn wait reads one report at a time (terminal.waiting_input), so a stream of
-    them cannot hold it past the answer, and one of those keys queued as it lands raises Back
-    (terminal.queued_keys).
+    them cannot hold it past the answer, a click under way aside, and one of those keys queued as
+    it lands raises Back (terminal.queued_keys).
     With `back=False`, the wait cannot be left: no key line is drawn, Ctrl+C, Ctrl+\\, Esc, a
     click and every other key are let go (including any already queued when it ends), and at
     the end of input it draws no more and still waits for the answer.
@@ -2627,9 +2627,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         elif word and len(out) == stand:    # its options stand over its state: the rest moves on
             moves.append((("word", name), word, (len(out), None), lit))
         if len(out) == stand:     # a click anywhere else on it opens the seat, as on every row
-            # a draw that moves them, or makes `stop` `close`, before the button is up makes a press none
-            explains[len(out)] = [*((*place, cell, name, (name, cell, word == "done"))
-                                    for cell, place in places.items()),
+            explains[len(out)] = [*((*place, cell) for cell, place in places.items()),
                                   *([(beside + 1, reached, ("options", name))] if waits else []),
                                   *explains.get(len(out), []), (1, layout, None)]
     if owned:
@@ -3948,7 +3946,7 @@ def meter_spots(width, rows, first):
         line, column = divmod(index, columns)
         meter = ("usage", subscription(row))
         spots.setdefault(first + line, (None, []))[1].append(
-            (*usage_cell(width, column), meter, meter, subscription(row)))
+            (*usage_cell(width, column), meter, meter))
     return spots
 
 
@@ -5305,8 +5303,7 @@ def note_lines(note):
 def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, marks=2,
                began=None, going=None, clock=None, moves=(), under=(), over=(),
                over_places=None, lead=None, keyed=None, placed=None, doing="",
-               room_keys=None, flash=None, wake=None, ticks=False, enter_identity=None,
-               decorate=None):
+               room_keys=None, flash=None, wake=None, ticks=False, decorate=None):
     """One draw of a matrix screen and the key read on it: (act, here, column, top).
 
     The `c` screen and a project's feature switches are read this way: rows the highlight moves
@@ -5358,7 +5355,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     if decorate:
         decorate(lines, visible)
     spots = terminal.frame(title, lines, keys, first=lead,
-        enter_identity=enter_identity, places={**(over_places or {}), **visible},
+        places={**(over_places or {}), **visible},
         drawn=clock and (lambda: clock.drawn(moves, lambda line: first + line if line < 0
                                              else first + line - top
                                              if top <= line < top + len(shown)
@@ -6600,7 +6597,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                   for spot, sub in enumerate(subs, 1)]
         body += ["", *(told[lit - 1] if lit else []), *[""] * tall][:tall + 1] if subs else []
         body.append("")
-        places[len(body)] = (("row", "add"), [(1, width, None, ("row", "add"), ("row", "add"))])
+        places[len(body)] = (("row", "add"), [(1, width, None)])
         add = "  + add a subscription"
         body.append(terminal.highlight(add) if at == ("row", "add") else add)
         keys = terminal.keys("esc back", enter="open" if here[0] == "row" else act_word(on)
@@ -6609,10 +6606,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         # shows, gliding there
         act, moved, clicked, top = matrix_key("config · subscriptions", body, places, ids, here,
                                               top, said, keys, timeout=STIR, marks=0,
-                                              clock=clock, moves=moves, wake=hub.fd,
-                                              # every draw, Enter shown or not: Esc keeps its own
-                                              enter_identity=(("row", "add") if here[0] == "row"
-                                                              else (whose, on)))
+                                              clock=clock, moves=moves, wake=hub.fd)
         # a spend's light and an added login's rise are the page back's, kept while each draw
         # moves them: a draw leaving one unmoved, off the page or nothing moving, ends it, so no
         # later draw (a resize) starts it late

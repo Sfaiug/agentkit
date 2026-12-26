@@ -1,8 +1,10 @@
-"""A click follows the meter pressed across a redraw, or does nothing if it is gone."""
+"""Nothing is drawn while the button is down, so a click acts on the meter it went down on; one held
+too long, let go elsewhere or ended by a key acts on nothing, whatever is there by then."""
 
 import os
 from pathlib import Path
 import sys
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -24,6 +26,7 @@ PRESS = f"\x1b[<0;{COL};3M".encode()
 MOVE = f"\x1b[<32;{COL + 1};3M".encode()
 RELEASE = f"\x1b[<0;{COL};3m".encode()
 AFTER_MOVE = f"\x1b[<0;{COL + 1};3m".encode()
+CLICK = terminal.Key("click", "", COL, 3)
 
 
 class MeterRefreshDuringClick(unittest.TestCase):
@@ -33,27 +36,70 @@ class MeterRefreshDuringClick(unittest.TestCase):
         stdin = self.enterContext(open(read, "rb", buffering=0))
         self.enterContext(patch.object(sys, "stdin", stdin))
         self.enterContext(patch.multiple(
-            terminal, _KEYED=b"", _PRESSED=False, _HELD=None, _NEXT=None, _MOVED=0.0,
+            terminal, CLICK=0, _KEYED=b"", _HELD=None, _NEXT=None, _MOVED=0.0,
             _POINTER=None, _POINTED=terminal.Spot(), _SPOTS={}, _AWAY=False, _UNSEEN=False,
             _SHOWN=[], _PAINTED=[], time=SimpleNamespace(monotonic=lambda: 100.0)))
         self.draw(ACME, EXAMPLE, DEMO)
 
-    def draw(self, *rows, width=110):
-        self.spots = {6: ("fix-api", []), **menu.meter_spots(width, rows, 3)}
+    def draw(self, *rows, width=110, lit=True):
+        options = ([(30, 36, "pause"), (37, 42, "stop"), (1, width, None)] if lit
+                   else [(30, 38, ("state", "working"))])
+        self.spots = {6: ("fix-api", options), **menu.meter_spots(width, rows, 3)}
         terminal.lit([""] * 6, self.spots)
 
     def read(self, reports=b""):
         os.write(self.write, reports)
         return terminal.read_key(0)
 
-    def test_a_meter_taking_the_same_number_needs_its_own_click(self):
-        self.assertIsNone(self.read(PRESS))
+    def test_held_too_long_it_clicks_nothing_whatever_is_there_by_then(self):
+        for after in ([ACME, DEMO], [ACME, meter("Example", "demo", "example")], [],
+                      [ACME, meter("Example", login="demo")], [ACME, EXAMPLE, DEMO]):
+            with self.subTest(after=after):
+                self.draw(ACME, EXAMPLE, DEMO)
+                self.assertIsNone(self.read(PRESS))      # CLICK is over: the screen goes on
+                self.draw(*after)
+                self.assertIsNone(self.read(RELEASE))
         self.draw(ACME, DEMO)
-        self.assertIsNone(self.read(RELEASE))
-        self.assertIsNone(self.read(PRESS))
-        click = self.read(RELEASE)
-        self.assertEqual(click.name, "click")
-        self.assertEqual(terminal.under(click, self.spots).what, ("usage", menu.subscription(DEMO)))
+        self.assertEqual(self.read(PRESS + PRESS + RELEASE), CLICK)      # one never reported up
+        self.assertEqual(terminal.under(CLICK, self.spots).what, ("usage", menu.subscription(DEMO)))
+
+    def test_no_draw_comes_before_the_button_is_up(self):
+        terminal.CLICK = 60
+        news, tell = os.pipe()
+        self.addCleanup(os.close, news)
+        self.addCleanup(os.close, tell)
+        os.write(tell, b"1")
+        os.write(self.write, PRESS)
+        up = threading.Timer(0.3, os.write, (self.write, RELEASE))
+        up.start()
+        self.addCleanup(up.join)
+        self.assertEqual(terminal.read_key(0, news), CLICK)     # its own time over, news to draw
+
+    def test_a_click_sent_with_a_move_comes_after_its_draw_on_what_is_still_there(self):
+        for lit, to, col, row, after, name in (
+                (False, 4, 4, 6, [], "click"), (False, 32, 32, 6, [], "point"),
+                (True, 4, 32, 6, [], "click"), (True, COL, COL, 3, [ACME, DEMO], "point"),
+                (True, COL, COL, 3, [ACME, EXAMPLE, DEMO], "click")):
+            with self.subTest(lit=lit, to=to, col=col, after=after):
+                self.draw(ACME, EXAMPLE, DEMO, lit=lit)
+                move, click = f"\x1b[<35;{to};{row}M", f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m"
+                self.assertEqual(self.read((move + click).encode()), terminal.Key("point", "", to, row))
+                self.draw(*after)      # the row lit, its options where its state was
+                terminal._MOVED = 0.0      # a frame later
+                self.assertEqual(self.read(), terminal.Key(name, "", col, row))
+
+    def test_a_click_sent_with_the_move_onto_what_is_drawn_there_comes_at_once(self):
+        self.assertEqual(self.read(b"\x1b[<35;33;6M\x1b[<0;32;6M\x1b[<0;32;6m"),
+                         terminal.Key("click", "", 32, 6))
+        self.assertIsNone(self.read())
+
+    def test_let_go_elsewhere_it_is_the_pointer_s_move_there_or_no_key(self):
+        self.assertIsNone(self.read(b"\x1b[<0;32;6M\x1b[<0;38;6m"))      # down on `pause`, up on `stop`
+        other = menu.usage_cell(110, 2)[0]
+        up = f"\x1b[<0;{other};3m".encode()
+        self.assertIsNone(self.read(PRESS + up))
+        self.assertEqual(self.read(PRESS + f"\x1b[<32;{other};3M".encode() + up),
+                         terminal.Key("point", "", other, 3))
 
     def test_a_meter_moved_under_the_still_pointer_is_not_lit(self):
         self.assertEqual(self.read(MOVE).name, "point")
@@ -95,39 +141,17 @@ class MeterRefreshDuringClick(unittest.TestCase):
                     self.assertEqual(menu.loop(live.cfg, dry_run=True), 0)
                     self.assertEqual((live.cfg["rows"], opened), (after, []))
 
-    def test_the_provider_matters_even_with_the_same_login_and_label(self):
-        self.assertIsNone(self.read(PRESS))
-        self.draw(ACME, meter("Example", "demo", "example"))
-        self.assertIsNone(self.read(RELEASE))
-
-    def test_a_login_can_change_under_the_same_label(self):
-        self.assertIsNone(self.read(PRESS))
-        self.draw(ACME, meter("Example", login="demo"))
-        self.assertIsNone(self.read(RELEASE))
-
-    def test_a_new_percentage_keeps_the_click(self):
-        self.assertIsNone(self.read(PRESS))
-        self.draw(ACME, meter("Example", login="example", used=55), DEMO)
-        self.assertEqual(self.read(RELEASE), terminal.Key("click", "", COL, 3))
-
-    def test_a_meter_appearing_under_the_press_gets_no_click(self):
-        self.draw()
-        self.assertIsNone(self.read(PRESS))
+    def test_a_key_pressed_with_the_button_down_ends_the_click_and_acts_on_what_is_drawn(self):
         self.draw(ACME, EXAMPLE)
-        self.assertIsNone(self.read(RELEASE))
-
-    def test_a_meter_disappearing_under_the_press_leaves_no_key(self):
-        self.draw(ACME, EXAMPLE)
-        self.assertIsNone(self.read(PRESS))
-        self.assertEqual(self.read(MOVE), terminal.Key("point", "", COL + 1, 3))
-        self.assertEqual(self.read(test_menu_keys.DOWN), terminal.Key("down"))
+        self.assertEqual(self.read(PRESS + MOVE + test_menu_keys.DOWN), terminal.Key("down"))
+        self.assertIsNone(self.read())
         self.draw()  # blank space under the still pointer, the seat on another line
         self.assertIsNone(self.read(AFTER_MOVE))
         self.assertFalse(terminal.away())
         self.assertEqual(self.read(test_menu_keys.ENTER), terminal.Key("enter"))
 
-    def test_an_unpaired_release_on_an_ordinary_row_is_still_other(self):
-        self.assertEqual(self.read(b"\x1b[<0;4;6m"), terminal.Key("other"))
+    def test_a_release_this_screen_saw_no_press_of_is_no_key(self):
+        self.assertIsNone(self.read(b"\x1b[<0;4;6m"))
 
     def test_a_press_from_another_screen_cannot_take_the_pointer_off_the_meter(self):
         self.assertIsNone(self.read(PRESS))
@@ -137,27 +161,6 @@ class MeterRefreshDuringClick(unittest.TestCase):
         self.assertEqual(point, terminal.Key("point", "", COL + 1, 3))
         self.assertIsNone(self.read(AFTER_MOVE))
         self.assertEqual(terminal.pointer(), point)
-
-    def test_a_buffered_release_cannot_click_after_a_resize_moves_the_meter(self):
-        self.assertIsNone(self.read(PRESS))
-        self.assertEqual(self.read(MOVE + AFTER_MOVE), terminal.Key("point", "", COL + 1, 3))
-        self.assertIsNotNone(terminal._NEXT)
-        self.draw(ACME, EXAMPLE, DEMO, width=40)
-        self.assertIsNone(self.read())
-
-    def test_a_resize_bringing_the_meter_back_cannot_revive_a_missed_release(self):
-        self.assertIsNone(self.read(PRESS))
-        self.draw(ACME, EXAMPLE, DEMO, width=40)
-        self.assertEqual(self.read(MOVE + AFTER_MOVE), terminal.Key("point", "", COL + 1, 3))
-        self.draw(ACME, EXAMPLE, DEMO)
-        self.assertIsNone(self.read())
-
-    def test_a_buffered_release_can_still_click_the_usual_login_listed_as_default(self):
-        self.draw(DEMO, ACME)
-        self.assertIsNone(self.read(PRESS))
-        self.assertEqual(self.read(MOVE + AFTER_MOVE), terminal.Key("point", "", COL + 1, 3))
-        self.draw(DEMO, meter("Acme I", login="default"))
-        self.assertEqual(self.read(), terminal.Key("click", "", COL + 1, 3))
 
 
 class MainMenu(unittest.TestCase):
