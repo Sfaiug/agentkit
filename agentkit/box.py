@@ -111,6 +111,23 @@ def _go_cache(env):
         return None
 
 
+def _holds_go(clean, cwd):
+    """Whether the checkout at `cwd` tracks a Go module; yes for a folder that is no checkout, and
+    where git cannot tell.
+
+    A box shown the cache (`_warm`) waits until all the host has to write is on its disk, as it
+    starts and again as it ends: 13 to 19 s each on a host whose disk was busy half the time, and
+    6 ms without. One test of a run's turns took over 100 s, not 31 (25 Dec 2026)."""
+    if cwd is None or not (Path(cwd) / ".git").exists():
+        return True
+    env = {key: value for key, value in clean.items() if not key.startswith("GIT_")}
+    try:
+        listed = _git(["ls-files", "--", ":(glob)**/go.mod"], env, cwd)
+    except subprocess.TimeoutExpired:
+        return True
+    return listed.returncode != 0 or bool(listed.stdout)
+
+
 def _warm(cache, scratch, hidden):
     """bwrap's words showing a turn the account's Go build cache at /var/tmp/go-build, what the
     turn writes there kept in scratch; none where the cache is missing, holds or lies in a hidden
@@ -679,7 +696,8 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
             clean["TMPDIR"] = "/var/tmp"
             if not home_overlay:
                 # Go caches builds under HOME, read-only here: a turn's build failed (5 Nov 2026).
-                mounts += _warm(_go_cache(clean), Path(scratch), targets)
+                if _holds_go(clean, cwd):
+                    mounts += _warm(_go_cache(clean), Path(scratch), targets)
                 clean["GOCACHE"] = "/var/tmp/go-build"
             elif "GOCACHE" not in clean:
                 # A check's throwaway HOME shows the account's warm cache, but a command moving
