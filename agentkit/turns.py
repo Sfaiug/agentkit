@@ -17,7 +17,7 @@ import stat
 import tempfile
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
@@ -1122,7 +1122,9 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
     worker the way a spent window's moves and returns the new worker, or None when no other
     worker can take it.  A move raises `TransientHandover` at once, with no wait, so the
     loop restarts the role fresh; None waits out the growing waits on the same session, as
-    without it, and tries only once -- the waits after that are the run's own.
+    without it, and tries only once -- the waits after that are the run's own.  A turn its
+    provider's safety check refused goes to nobody else and waits those out too.  The owner,
+    21 Dec 2026: "no should not have to swtich to antoehr model, keep same one".
 
     An executor or fixer of a fix run may also write the run's regression folder.  `base` is
     the target ref the reviewer's `users:` line is read at (`worker.users_declared`).
@@ -1168,7 +1170,6 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         env[worker.BASE_ENV] = base
     rules = (config.workspace_rules(entry["harness"]) or ()) if role.startswith("reviewer") else ()
     attempt, calls, last_kill, account, span = 1, 0, None, None, None
-    handover_tried = False
     last_dir, last_sid = Path(previous) if previous is not None else None, session
 
     def turn(text, target, session):
@@ -1274,6 +1275,23 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         session = None
         return True
 
+    def again(why):
+        """Wait out that failure, its second in a row offered to another worker first."""
+        nonlocal attempt
+        if handover is not None and attempt == 2:
+            detail, refused = f"{why} (twice in a row)", False
+            with suppress(OSError):     # unread, it goes on as any other failure
+                refused = harness_plugin(entry["harness"]).safety_paused(None, workspace, session)
+            if not refused and (new := handover(detail)) is not None:
+                raise TransientHandover(name, new, session, detail)
+            log(f"WARN {role} {name} {detail}; " + (
+                "a safety check refused it" if refused else "no other worker can take it"))
+        delay = transient_delay(attempt)
+        log(f"WARN {role} {name} {why} (attempt {attempt}); retrying in {delay}s"
+            + (f", resuming session {session}" if session else ""))
+        attempt += 1
+        transient_wait(out_dir, delay)
+
     while True:
         target = out_dir if not calls else out_dir.with_name(f"{out_dir.name}-retry{calls}")
         # An empty exit abandons only the conversation the caller handed in. An id this ladder's
@@ -1319,19 +1337,7 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
             if not quota:
                 # A fault, not the account: the same session again, after the growing
                 # wait, indefinitely -- what a person answers by typing `continue`.
-                if handover is not None and attempt == 2 and not handover_tried:
-                    handover_tried = True
-                    detail = f"transient {mark!r}: {message} (twice in a row)"
-                    new = handover(detail)
-                    if new is not None:
-                        raise TransientHandover(name, new, session, detail)
-                    log(f"WARN {role} {name} {detail}; no other worker can take it")
-                delay = transient_delay(attempt)
-                log(f"WARN {role} {name} transient {mark!r}: {message} "
-                    f"(attempt {attempt}); retrying in {delay}s"
-                    + (f", resuming session {session}" if session else ""))
-                attempt += 1
-                transient_wait(out_dir, delay)
+                again(f"transient {mark!r}: {message}")
                 continue
             requested = try_again_at(said, entry["harness"])
             if account is not None and next_account(requested, message):
@@ -1363,15 +1369,4 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
             login_refusals.answered(entry["harness"])
             (target / "pending").unlink(missing_ok=True)
             return code, text, session, False
-        if handover is not None and attempt == 2 and not handover_tried:
-            handover_tried = True
-            detail = f"{why} (twice in a row)"
-            new = handover(detail)
-            if new is not None:
-                raise TransientHandover(name, new, session, detail)
-            log(f"WARN {role} {name} {detail}; no other worker can take it")
-        delay = transient_delay(attempt)
-        log(f"WARN {role} {name} {why} (attempt {attempt}); retrying in {delay}s"
-            + (f", resuming session {session}" if session else ""))
-        attempt += 1
-        transient_wait(out_dir, delay)
+        again(why)

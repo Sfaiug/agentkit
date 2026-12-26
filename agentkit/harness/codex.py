@@ -314,9 +314,13 @@ def transcript(record, cwd, conversation):
     Codex names it through the seat's home, whose `sessions` is a link the seat's removal takes
     away; where the link leads stays (tools/codex-seat.py `seat_home`), so that is the path.
     The one the seat is in (`claimed`), whichever thread is asked about: a thread it left keeps
-    its own in its `left` entry (`notify.left`)."""
+    its own in its `left` entry (`notify.left`).  A run's turn has no record, None: its thread's
+    stands by its id in the store every run writes to."""
     if not conversation:
         return None
+    if record is None:
+        runs = Path.home() / ".codex" / "sessions"
+        return next(map(str, runs.glob(f"*/*/*/rollout-*-{conversation}.jsonl")), None)
     path = saved_transcript(record) or (read(record).get("event") or {}).get("transcript_path")
     return str(Path(path).resolve()) if isinstance(path, str) and path else None
 

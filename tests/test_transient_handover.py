@@ -1,5 +1,6 @@
 """A worker that fails on the provider twice hands its turn to the next worker."""
 
+import json
 import os
 from contextlib import ExitStack
 from pathlib import Path
@@ -137,6 +138,24 @@ class TransientHandover(unittest.TestCase):
                         self.logs)
         outs = [Path(args[4]).name for args in calls]
         self.assertIn("reviewer-bravo", outs)
+
+    def test_a_turn_a_safety_check_refused_keeps_its_model(self):
+        self.cfg["models"]["alpha"]["harness"] = "codex"
+        rollout = self.root / ".codex/sessions/2026/12/21/rollout-2026-12-21T10-00-00-sess-r.jsonl"
+        rollout.parent.mkdir(parents=True)
+        for kind, who in (("cyber_policy", "alpha"), ("server_overloaded", "bravo")):
+            rollout.write_text(json.dumps({"type": "event_msg", "payload": {
+                "type": "task_complete", "error": {"message": "No.", "codex_error_info": kind}}}) + "\n")
+            lp = self.loop(executor="charlie", reviewer="alpha", reviewers=["alpha", "bravo"])
+            calls, fake = self.worker([(1, "", "sess-r"), (1, "", "sess-r"),
+                                       (0, "VERDICT: PASS\n\n## Findings\n- none\n", "sess-r")])
+            with self.subTest(kind=kind), patch.object(run.time, "sleep"), \
+                    patch.object(run.worker, "call", side_effect=submitting(fake)), \
+                    patch.object(staffing, "collect_usage", return_value=self.providers):
+                self.assertEqual(run.review(lp, "Work done.", True, "$ true\n[exit 0]"), "PASS")
+                self.assertEqual([(args[1], args[6]) for args in calls], [
+                    ("alpha", None), ("alpha", "sess-r"),
+                    (who, "sess-r" if who == "alpha" else None)])
 
     def test_no_other_worker_retries_the_same_session_with_the_growing_waits(self):
         lp = self.loop(executor="alpha", reviewer="bravo", reviewers=["bravo"])

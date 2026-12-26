@@ -1210,8 +1210,8 @@ def execute(lp, role, text, name):
     on a provider that refused nothing yet, in a fresh out dir on a fresh session. Only
     when no provider is left does the round stop -- `exhausted` and resumable, never an
     error for a window that refills.  A turn that fails on the provider twice in a row
-    hands over the same way, told another model started it; with nobody else to take it
-    the same session is resumed, indefinitely, inside `call_retrying`.
+    hands over the same way, told another model started it; with nobody else to take it, or
+    refused by a safety check, the same session is resumed, indefinitely, inside `call_retrying`.
 
     A harness that cannot authenticate is neither: no other provider is asked, because the
     work is fine and only the login is not, and the run parks `waiting_login` on the session
