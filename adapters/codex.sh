@@ -71,6 +71,7 @@ case ${CODEX_HOME:-} in "$HOME"/.codex-*) unset CODEX_HOME ;; esac
 # its SHA-256 digest -- never the token itself -- and read by `auth` and `login`: that token is
 # a logout until auth.json holds another or /usage answers 200.  The digest is of the very token
 # that was sent, so a login saved while the request was out is never taken for it.
+# With ` tried` after it, one renewal of that token failed, which is no logout yet.
 # Beside it, $LASTED keeps how many whole seconds the last non-revoked login lasted from its id
 # token's `auth_time` until ChatGPT refused it; `login-end` projects the next login's `ends`
 # from it (`logout` keeps it for the next sign-in; `usage` clears it once a login outlives it).
@@ -329,23 +330,27 @@ usage)
   ask
   # A 401/403 may be a lapsed access token codex has not refreshed yet.  Let codex renew once
   # (`codex debug models`, the cheapest renewing command; never write auth.json here) and ask
-  # once more.  When ChatGPT refuses that token too, record its digest in $REFUSED so `auth`
-  # answers no and `login` signs in afresh; a token already on record is not renewed again.
-  # Unless ChatGPT says `token_revoked`, also record how long this login lasted from `auth_time`.
+  # once more.  Codex 0.179.0 exits 0 without a word whether ChatGPT refused the renewal or its
+  # sign-in server was down (26 Dec 2026).  So unless ChatGPT says `token_revoked`, only one that
+  # fails again ten minutes on is a logout: $REFUSED then has `auth` answer no and `login` sign
+  # in afresh, and $LASTED how long this login lasted from `auth_time`.  A token on record is
+  # renewed every ten minutes too, so a login that was good all along comes back by itself.
   case "$code" in 401|403)
-    if ! refused "$TOK" && program codex; then
+    was=$(cat -- "$REFUSED" 2>/dev/null || true)
+    if { [ "${was%% *}" != "$(printf '%s' "$TOK" | digest)" ] ||
+         [ -n "$(find "$REFUSED" -mmin +10)" ]; } && program codex; then
       set -- debug models
       [ -z "$ACCOUNT" ] || set -- -c "$STORE" "$@"
       codex "$@" </dev/null >/dev/null 2>&1
       [ -r "$AUTH" ] || err "no $AUTH after codex renewal; run 'codex login' once"
       ask
       case "$code" in 401|403)
-        if mkdir -p -- "${REFUSED%/*}"; then
-          printf '%s' "$TOK" | digest >"$REFUSED"
-          if [ "$rc" -eq 0 ] && [ -n "$at" ] && ! revoked "$body"; then
-            age=$(( $(date +%s) - at ))
-            [ "$age" -gt 0 ] && printf '%d\n' "$age" >"$LASTED"
-          fi
+        now=$(printf '%s' "$TOK" | digest)
+        revoked "$body" || [ "${was%% *}" = "$now" ] || now="$now tried"
+        if mkdir -p -- "${REFUSED%/*}" && printf '%s\n' "$now" >"$REFUSED" &&
+            [ "$was" = "$now tried" ] && [ "$rc" -eq 0 ] && [ -n "$at" ] && ! revoked "$body"; then
+          age=$(( $(date +%s) - at ))
+          [ "$age" -gt 0 ] && printf '%d\n' "$age" >"$LASTED"
         fi ;;
       esac
     fi ;;

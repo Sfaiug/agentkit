@@ -36,13 +36,15 @@ class CodexLoginLasted(CodexAdapterCase):
                 self.assertEqual((proc.returncode, data["meters"], bool(data["error"])), (0, [], True))
                 self.assertEqual(([c["token"] for c in curls], [c["args"] for c in codex]),
                                  (["tok-aged", "tok-aged"], [["debug", "models"]]))
+                self.assertEqual((refused.read_text().strip(), lasted.exists()), (sha256("tok-aged") + " tried", False))
+                self.usage_ten_minutes_on(); after = int(time.time())
                 self.assertEqual(refused.read_text().strip(), sha256("tok-aged"))
                 recorded = int(lasted.read_text().strip())
                 self.assertGreaterEqual(recorded, before - auth_time)
                 self.assertLessEqual(recorded, after - auth_time)
-                # Already-refused token skips renewal and leaves the recorded lifetime untouched.
+                # An already refused token renewed again leaves the recorded lifetime untouched.
                 lasted.write_text("12345\n")
-                self.run_adapter("usage")
+                self.usage_ten_minutes_on()
                 self.assertEqual(lasted.read_text().strip(), "12345")
         # In-flight sign-in during the second refusal records the sent token's age, not the new login's.
         refused.unlink(missing_ok=True); lasted.unlink(missing_ok=True)
@@ -52,8 +54,9 @@ class CodexLoginLasted(CodexAdapterCase):
         (self.fake / "renew").write_text(auth_doc("tok-renewed", auth_time=old_time))
         self.respond(401, '{"error":{"code":"token_expired"}}', token="tok-old")
         self.respond(401, '{"error":{"code":"token_expired"}}', token="tok-renewed")
-        (self.fake / "during.tok-renewed").write_text(auth_doc("tok-fresh", auth_time=before - 10))
         self.run_adapter("usage")
+        (self.fake / "during.tok-renewed").write_text(auth_doc("tok-fresh", auth_time=before - 10))
+        self.usage_ten_minutes_on()
         after = int(time.time())
         recorded = int(lasted.read_text().strip())
         self.assertGreaterEqual(recorded, before - old_time)
@@ -81,10 +84,10 @@ class CodexLoginLasted(CodexAdapterCase):
                 refused.unlink(missing_ok=True); lasted.unlink(missing_ok=True)
                 self.write_login(self.usual, "tok-bad-at", **claims)
                 self.respond(401, '{"error":{"code":"token_expired"}}')
-                self.run_adapter("usage")
+                self.run_adapter("usage"); self.usage_ten_minutes_on()
                 self.assertEqual((refused.read_text().strip(), lasted.exists()), (sha256("tok-bad-at"), False))
                 refused.unlink(); self.write_lasted("777777\n")
-                self.run_adapter("usage")
+                self.run_adapter("usage"); self.usage_ten_minutes_on()
                 self.assertEqual(lasted.read_text().strip(), "777777")
 
     def test_login_end_projects_ends_from_auth_time_and_valid_lasted(self):
@@ -131,7 +134,7 @@ class CodexLoginLasted(CodexAdapterCase):
         self.write_login(self.second, "tok-sec-aged", auth_time=now - 900_000)
         self.respond(401, '{"error":{"code":"token_expired"}}')
         before = int(time.time())
-        self.run_adapter("usage", account="second")
+        self.run_adapter("usage", account="second"); self.usage_ten_minutes_on(account="second")
         after = int(time.time())
         self.assertFalse(usual_last.exists())
         recorded = int(acct_last.read_text().strip())

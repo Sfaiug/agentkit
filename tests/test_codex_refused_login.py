@@ -1,6 +1,6 @@
 """A ChatGPT login the server refuses after codex renews is a logout until replaced; offline."""
 
-import base64, hashlib, json, os, pty, subprocess, tempfile, unittest
+import base64, hashlib, json, os, pty, subprocess, tempfile, time, unittest
 from itertools import product
 from pathlib import Path
 
@@ -84,6 +84,11 @@ class CodexAdapterCase(unittest.TestCase):
         (self.fake / (f"resp.{token}" if token else "resp")).write_text(
             json.dumps({"code": code, "body": body, "exit": exit_code}))
 
+    def usage_ten_minutes_on(self, account=None):
+        record = self.state / (f"codex-refused-{account}" if account else "codex-refused")
+        os.utime(record, (time.time() - 601,) * 2)
+        return self.run_adapter("usage", account=account)
+
     def run_adapter(self, *args, account=None, extra_env=None, tty=False):
         env = dict(self.env, **(extra_env or {}), **({"AGENTKIT_ACCOUNT": account} if account else {}))
         for name in ("codex.log", "curl.log"):
@@ -141,13 +146,27 @@ class CodexRefusedLogin(CodexAdapterCase):
                          (["tok-usual", "tok-renewed"], [["debug", "models"]], False))
         # Renewed token refused while another login lands in flight: records the sent token only.
         self.write_login(self.usual, "tok-usual")
-        self.respond(401, '{"code":"revoked"}', token="tok-renewed")
+        self.respond(401, '{"code":"token_revoked"}', token="tok-renewed")
         (self.fake / "during.tok-renewed").write_text(auth_doc("tok-concurrent"))
         self.run_adapter("usage")
         self.assertEqual((refused.read_text().strip(), self.run_adapter("auth")[0].returncode),
                          (sha256("tok-renewed"), 0))
         self.write_login(self.usual, "tok-renewed")
         self.assertEqual(self.run_adapter("auth")[0].returncode, 1)
+
+    def test_a_failed_renewal_is_a_logout_only_when_it_fails_again_and_a_good_login_comes_back(self):
+        self.respond(401, '{"error":{"code":"token_expired"}}', token="tok-usual")
+        self.respond(200, OK, token="tok-renewed")
+        for again, answer in (0, 0), (1, 1):      # the sign-in server down once, then for longer
+            with self.subTest(again=again):
+                self.write_login(self.usual, "tok-usual"); (self.fake / "renew").unlink(missing_ok=True)
+                self.assertEqual([len(self.run_adapter("usage")[2]) for _ in range(2)], [1, 0])
+                self.assertEqual([len(self.usage_ten_minutes_on()[2]) for _ in range(again)], [1] * again)
+                self.assertEqual(self.run_adapter("auth")[0].returncode, answer)
+                (self.fake / "renew").write_text(auth_doc("tok-renewed"))
+                self.assertIsNone(json.loads(self.usage_ten_minutes_on()[0].stdout)["error"])
+                self.assertEqual(self.run_adapter("auth")[0].returncode, 0)
+                self.assertFalse((self.state / "codex-refused").exists())
 
     def test_curl_failure_and_500_record_nothing(self):
         refused = self.state / "codex-refused"
@@ -167,7 +186,7 @@ class CodexRefusedLogin(CodexAdapterCase):
         self.assertEqual((refused.exists(), self.run_adapter("auth")[0].returncode), (False, 0))
 
     def test_account_and_usual_refusals_stay_apart(self):
-        self.respond(401, "no")
+        self.respond(401, '{"code":"token_revoked"}')
         proc, _, codex = self.run_adapter("usage", account="second")
         self.assertTrue(json.loads(proc.stdout)["error"])
         self.assertEqual(codex, [{"args": ["-c", 'cli_auth_credentials_store="file"', "debug", "models"],
@@ -178,7 +197,7 @@ class CodexRefusedLogin(CodexAdapterCase):
         self.assertIsNone(json.loads(self.run_adapter("usage")[0].stdout)["error"])
         self.assertEqual(self.run_adapter("auth", account="second")[0].returncode, 1)
         self.write_login(self.second, "tok-second-ok")
-        self.respond(401, "no", token="tok-usual"); self.respond(200, OK, token="tok-second-ok")
+        self.respond(401, '{"code":"token_revoked"}', token="tok-usual"); self.respond(200, OK, token="tok-second-ok")
         self.run_adapter("usage")
         self.assertEqual((self.run_adapter("auth")[0].returncode,
                           self.run_adapter("auth", account="second")[0].returncode), (1, 0))
