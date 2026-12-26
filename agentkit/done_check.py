@@ -37,6 +37,7 @@ import locale
 import math
 import os
 import re
+import shutil
 import struct
 import sys
 import tempfile
@@ -45,11 +46,12 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from functools import partial
+from datetime import datetime
+from functools import cache, partial
 from pathlib import Path
 
-from . import (asks, command_help, config, hand_in, harness, history, notify, owner, plan,
-               record, staffing, transitions, usage, worker)
+from . import (asks, command_help, config, hand_in, harness, history, macbridge, notify, owner,
+               plan, record, staffing, transitions, usage, worker)
 from .turns import shell_foreground_note
 
 # A fault a turn brought about is no gap: over three asks of one live monitor the strictest model's
@@ -524,6 +526,34 @@ def spent(outs):
         return (None,) * 4
 
 
+def owner_files(workspace, owner):
+    """Every copy under every message naming it. Only the reader can tell by the times which
+    was meant: the Mac can answer days later, after another message named the same path."""
+    from . import gc
+    cutoff = time.time() - gc.RUN_DIR_AGE
+    folder = workspace / "sent"
+    held = cache(macbridge.held)
+    files, said, first_mention = {}, {}, {}
+    for n, (at, words, text, *_) in enumerate(owner, 1):
+        lines = []
+        for path in macbridge.pasted(words):
+            for fetched, copy in held(path):
+                if fetched <= cutoff:
+                    continue
+                if copy.name not in first_mention:
+                    folder.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(copy, folder / copy.name)    # a recording can outgrow memory
+                    first_mention[copy.name] = n
+                # with their offsets: a clock set back shows an hour twice
+                there, here = (datetime.fromtimestamp(moment).astimezone() for moment in (fetched, at))
+                lines.append(f"ak: sent/{copy.name} is {path} as fetched on {there}, and this message is of "
+                             f"{here}. Open it to see what they meant.")
+        relative = f"{hand_in.OWNER_DIR}/{n}.md"
+        files[relative] = text + "\n\n" + "\n".join(lines) if lines else text
+        said[relative] = words
+    return files, said, first_mention
+
+
 def gaps(cfg, name, launch):
     """The findings that quote the owner, the checker with what its turns `spent`, and the
     fingerprint of what it read.  Where no turn on a line ended in its `done`, the gaps the others
@@ -552,11 +582,8 @@ def gaps(cfg, name, launch):
         with (tempfile.TemporaryDirectory(prefix=f"check-{name}-", dir=config.TMP) as tmp,
               ExitStack() as checkouts):
             workspace = Path(tmp, "workspace")
-            files, said = {"conversation.md": conversation}, {}
-            for n, (_, words, text, *_) in enumerate(owner, 1):
-                path = f"{hand_in.OWNER_DIR}/{n}.md"
-                files[path] = text
-                said[path] = words
+            files, said, first_mention = owner_files(workspace, owner)
+            files["conversation.md"] = conversation
             shown = []
             for n, picture in enumerate(pictures, 1):
                 # numbered, never named: a name the filesystem took leaves no room for more;
@@ -660,7 +687,8 @@ def gaps(cfg, name, launch):
                 return rows, replies.items()
 
             ask_lines = first_of(itertools.chain(*teams), lambda model: asks.listed(
-                name, launch, owner, workspace, pictures_text, partial(run_turn, model, Path(tmp, next(names)))))
+                name, launch, owner, first_mention, workspace, pictures_text,
+                partial(run_turn, model, Path(tmp, next(names)))))
             before, ask_lines, left = asks.again(name, ask_lines, said)
             todo = left or list(range(1, len(ask_lines) + 1))
             held = [n for n in range(1, len(ask_lines) + 1) if n not in todo]

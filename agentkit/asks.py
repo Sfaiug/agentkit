@@ -2,7 +2,7 @@
 Hides `asks.md`'s form (`owner/M.md | their words | what has to hold`), what makes a list whole
 (`refusal`), what answers a line of it (`unanswered`) and which lines the next check looks at
 (`answered`, `again`), where it is kept (`config.SEAT_FILES["asks"]`) and when a kept list still
-stands (its messages' count and digest match a prefix of this seat's words)."""
+stands (its messages match a prefix of this seat's words and no new copy arrived for them)."""
 
 from contextlib import suppress
 import hashlib
@@ -17,7 +17,7 @@ LINE = re.compile(rf"({hand_in.OWNER_DIR}/[1-9][0-9]*\.md) \| (.+)")
 HOLDS = re.compile(r"\s*([0-9]{1,9})\s*\|\s*(\S.*)")     # `N | what you ran or saw`
 GAP_AT = re.compile(r"gap\s+at\s+line\b(?:\s+([0-9]{1,9})\b)?", re.IGNORECASE)
 MENDED = " | mended: "      # in the line made for a gap that stood on none
-FOOTER = re.compile(r"# ([1-9][0-9]*) messages? ([0-9a-f]{64})")
+FOOTER = re.compile(r"# ([1-9][0-9]*) messages? ([0-9a-f]{64})((?: \S+)*)")
 PROMPT = """\
 # What did the owner of seat {name} ask for?
 
@@ -43,8 +43,8 @@ Read each message where it stands in the conversation: a "yes" or "the second on
 seat proposed just before, all of it. A drawing, draft or proposal they picked is asked for in all
 its parts: open it, in pictures/ or where the conversation says it is, go through it from top to
 bottom, and give each element its own line with its words, its place and what it does. One that is
-nowhere to open gets a single line: that it is kept with `ak orch look`. A screenshot of the
-owner's that is gone gets none; what they wrote about it does.
+nowhere to open gets a single line: that it is kept with `ak orch look`. For an owner's missing
+screenshot, list only what the owner wrote about it and what was already listed from it.
 Only the owner can drop or revise an ask: list what stands now, and where a later message changed
 something, only the changed form. A question or a request for an explanation is a line too: that it
 is answered. A message that asks for nothing that still stands gets `owner/M.md | nothing | why`.
@@ -53,9 +53,9 @@ Do not look at the code and do not judge what was done.
 Finish with `ak hand-in done`.
 """
 SINCE = """\
-asks.md there holds your list as it stood before owner/{new}.md, the first of the messages that
-came since. Keep each line that still stands letter for letter, change or take out what they
-changed, and add what they ask for."""
+asks.md holds your previous list. Update it from owner/{new}.md on, where the first new message
+or file appears. Open the files even for messages already listed. Keep each line that still
+stands letter for letter, change or take out what they changed, and add what they ask for."""
 
 
 def _digest(owner):
@@ -152,7 +152,7 @@ def unanswered(asked, records):
             f'`ak hand-in finding {FILE}:N "what is missing" "why it matters"`.') if left else None
 
 
-def listed(name, launch, owner, workspace, pictures, run_turn):
+def listed(name, launch, owner, first_mention, workspace, pictures, run_turn):
     """The owner's asks as checkable lines (`nothing` left out), keeping the full list."""
     from . import done_check
     said = {f"{hand_in.OWNER_DIR}/{n}.md": words for n, (_, words, *_) in enumerate(owner, 1)}
@@ -161,6 +161,10 @@ def listed(name, launch, owner, workspace, pictures, run_turn):
         raw = config.seat_file("asks", name).read_text(encoding="utf-8").splitlines()
         if (raw and (m := FOOTER.fullmatch(raw[-1])) and 1 <= (n := int(m[1])) <= len(owner)
                 and _digest(owner[:n]) == m[2] and not _problems(raw[:-1], dict(list(said.items())[:n]))):
+            # A new copy calls for another look from its first mention. Keep the whole list:
+            # it may be the only record of what an expired copy showed.
+            for copy in first_mention.keys() - set(m[3].split()):
+                n = min(n, first_mention[copy] - 1)
             kept = raw[:-1], n
     if kept and kept[1] == len(owner):
         return [line for line in kept[0] if quote(line, said) != NOTHING]
@@ -175,6 +179,7 @@ def listed(name, launch, owner, workspace, pictures, run_turn):
         raise config.Error(f"could not list {name}'s asks: {why}")
     lines = asks_file.read_text(encoding="utf-8").splitlines()
     footer = f"# {len(owner)} message{'s' if len(owner) != 1 else ''} {_digest(owner)}"
+    footer += "".join(f" {copy}" for copy in first_mention)
     done_check.keep(name, "\n".join([*lines, footer]), launch, "asks")
     return [line for line in lines if quote(line, said) != NOTHING]
 

@@ -4,13 +4,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+from pathlib import Path
 import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from fixtures.seats import SEAT, Seats
-from agentkit import (config, done_check, hand_in, look, notify, orch, plan, stop, turn_end,
+from agentkit import (config, done_check, hand_in, look, macbridge, notify, orch, plan, stop, turn_end,
                       usage, worker)
 
 ASK = "Email a receipt."
@@ -65,6 +66,26 @@ class DoneCheckSeat(Seats):
             release.set()
             self.assertEqual(check.result(timeout=10), int(gap))
         return end
+
+    def test_collection_while_reading_a_copy_leaves_the_seat_unchecked(self):
+        shot = "/Users/acme/shot.png"
+        self.enterContext(patch.object(notify, "owner_messages", return_value=[{"at": 20, "text": shot}]))
+        with macbridge.ask(macbridge.directories(), shot, 0) as answer:
+            answer.dest.touch()
+            answer.delivered = True
+        stat = Path.stat
+
+        def collect(path, **kw):
+            if path == answer.dest:
+                path.unlink()
+            return stat(path, **kw)
+
+        with patch.object(Path, "stat", collect):
+            code, why = done_check.check(*config.followed_session(SEAT))
+        self.assertEqual(code, done_check.FAILED)
+        self.assertIn(answer.dest.name, why)
+        self.assertFalse(self.checked.exists())
+        self.start()()     # the next check no longer names it
 
     def test_late_checks_cannot_confirm_or_revoke_a_fresh_launch(self):
         forget = plan.forget
@@ -193,7 +214,7 @@ class ManualSeat(Seats):
         def lists(*_):
             (ws / asks.FILE).write_text("owner/1.md | Retry. | a button\n")
             return SimpleNamespace(done=True)
-        self.assertEqual(asks.listed(SEAT, config.session_record(SEAT), [(1, "Retry.", "Retry.")], ws, "",
+        self.assertEqual(asks.listed(SEAT, config.session_record(SEAT), [(1, "Retry.", "Retry.")], {}, ws, "",
                                      lists), ["owner/1.md | Retry. | a button"])
 
     def test_a_line_nobody_came_to_an_answer_on_stays_open(self):
