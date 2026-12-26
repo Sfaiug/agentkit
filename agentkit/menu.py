@@ -4939,10 +4939,10 @@ def _held_steps(cfg, held):
 
 
 def _wait_job(work, job, doing, after=None, back=False):
-    """Run `work` under `waited`, no key leaving it unless `back` (then its `handoff`), the
-    screen's name (terminal.named) and `job` in the header and `doing` beside the spinner."""
+    """Run `work` under `waited`, no key leaving it unless `back`, the screen's name
+    (terminal.named) and `job` in the header and `doing` beside the spinner."""
     return waited(work, " · ".join(filter(None, (terminal.named(), job))),
-                  doing=doing, back=back, after=after, handoff=back)
+                  doing=doing, back=back, after=after)
 
 
 def _saving(work, doing):
@@ -6018,9 +6018,11 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
                 others = _wait_job(
                     lambda: logins.other_emails(cfg, provider, exclude=slot, asker=harness),
                     "signing in", f"checking {picked}'s subscriptions", back=True)
-                # an answer too quick to draw leaves its keys queued, and none is the login's
-                if any(terminal.pressed(key).name in ("esc", "eof") for key in terminal.queued_keys()):
-                    raise Back
+                # none of the keys queued as the answer lands is the login's; one reading of them
+                # ends at a wheel's boundary, so they are read until none is left
+                while keys := list(terminal.queued_keys()):
+                    if any(terminal.pressed(key).name in ("esc", "eof") for key in keys):
+                        raise Back
             except Back:
                 return _CANCELLED       # before the login as at it: nothing has run yet
         forbid = logins.forbid_env(others)

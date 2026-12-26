@@ -243,9 +243,11 @@ class Spins(unittest.TestCase):
 class AKeyLandingWithTheOtherLogins(unittest.TestCase):
     CFG = {"providers": {"anthropic": {"mode": "subscription", "accounts": ["default", "work"]}}}
 
-    def login_after(self, sent, drawn):
+    def login_after(self, sent, drawn, *batches):
         """Whether the login opens, and what is typed into it, once `sent` lands with the answer:
-        after the drawn wait's last look at the keyboard, or before any wait is drawn."""
+        after the drawn wait's last look at the keyboard, or before any wait is drawn; each of
+        `batches` arrives as what came before it is read."""
+        batches, read = list(batches), os.read
         master, slave = os.openpty()
         self.addCleanup(os.close, master)
         tty.setraw(slave)
@@ -259,6 +261,13 @@ class AKeyLandingWithTheOtherLogins(unittest.TestCase):
                 keys = f"\x1b[<0;{at}M\x1b[<0;{at}m".encode()
             os.write(master, keys)
             self.assertTrue(select.select([slave], [], [], 5)[0])
+
+        def reading(fd, count):
+            data = read(fd, count)
+            if fd == slave and batches and not select.select([slave], [], [], 0)[0]:
+                os.write(master, batches.pop(0))
+                self.assertTrue(select.select([slave], [], [], 5)[0])
+            return data
 
         def answer(*_args, **_kw):
             asked.append(threading.current_thread())
@@ -286,7 +295,7 @@ class AKeyLandingWithTheOtherLogins(unittest.TestCase):
                 patch.object(terminal, "height", return_value=40), \
                 patch.object(terminal, "layout_width", return_value=100), \
                 patch.object(terminal, "_TAKEN", SimpleNamespace(fd=slave, again=(None,))), \
-                patch.object(terminal, "read_key", look), \
+                patch.object(terminal, "read_key", look), patch.object(os, "read", reading), \
                 patch.object(motion, "FRAME", motion.FRAME if drawn else 20), \
                 patch.object(menu.logins, "other_emails", answer), \
                 patch.object(menu.logins, "harness", return_value="claude"), \
@@ -302,6 +311,12 @@ class AKeyLandingWithTheOtherLogins(unittest.TestCase):
                                    (b"\x1b", False, False), (b"\r", False, True)):
             with self.subTest(sent=sent, drawn=drawn):
                 self.assertEqual(self.login_after(sent, drawn), (opens, []))
+
+    def test_so_is_one_behind_a_wheel_s_batches(self):
+        wheel = b"\x1b[<65;10;12M" * 24
+        for last, opens in ((b"\x1b", False), (b"\r", True)):
+            with self.subTest(last=last):
+                self.assertEqual(self.login_after(wheel, True, wheel, wheel, wheel + last), (opens, []))
 
 
 if __name__ == "__main__":
