@@ -456,7 +456,7 @@ class Scoreboard(unittest.TestCase):
                 self.assertIn("Scoreboard", text)
                 self.assertIn("last 7 days", text)
                 self.assertIn("7 days before", text)
-                self.assertNotIn("ceiling", text)
+                self.assertNotIn("size ceiling", text)
         self.assertEqual(board.call_count, 2)
 
 

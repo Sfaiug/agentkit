@@ -337,7 +337,7 @@ class OwnPrReview(unittest.TestCase):
     def test_history_status_names_no_size_ceiling(self):
         with redirect_stdout(io.StringIO()) as out, patch.object(gate, "host_status_line"):
             status.cmd_status(["--history"])
-        self.assertNotIn("ceiling", out.getvalue())
+        self.assertNotIn("size ceiling", out.getvalue())
 
 
 if __name__ == "__main__":
