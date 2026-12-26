@@ -31,7 +31,7 @@ RIGHT, LEFT, UP = b"\x1b[C", b"\x1b[D", b"\x1b[A"
 def page_of(lines):
     """The page up as the key line's mark says it, `2 / 3`."""
     return next((m.group(1) for line in lines
-                 for m in [re.search(r"← +(\d+ / \d+)  →", line)] if m), None)
+                 for m in [re.search(r"← {2,}(\d+ / \d+)  →", line)] if m), None)
 
 
 # a project naming its feature switches: its name, over each of its pages, is a row
@@ -94,9 +94,11 @@ class TurnInTheLoop(unittest.TestCase):
         shown = [n for n, name in enumerate(seats) if any(name in line for line in lines)]
         before, first, after = (seats[n] for n in (shown[0] - 1, shown[0], shown[-1] + 1))
         point = b"\x1b[<35;30;12M\x1b[<35;2;1M"        # off the list, then onto the name
+        swipe = b"\x1b[<64;2;1M" * (shown[0] + 1)      # over each seat before it, to the first name
         for keys, page, name in ((point, 2, "acme"), (DOWN, 2, first), (point, 2, "acme"),
                                  (RIGHT, 3, after), (LEFT, 2, first), (point, 2, "acme"),
                                  (LEFT, 1, "acme"), (RIGHT, 2, first), (point, 2, "acme"),
+                                 (swipe, 1, "acme"), (RIGHT, 2, first), (point, 2, "acme"),
                                  (UP, 1, before)):
             lit(keys, page, name)
         child.leave()

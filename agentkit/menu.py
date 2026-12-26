@@ -2818,10 +2818,11 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                            if isinstance(name, (str, Path)) and name not in before), None))
         if number == page and isinstance(cursor, Path) and cursor in before:
             # from that heading, pointed at, ↑ and ↓ go on where it is: over the next seat, which
-            # a short screen has on the page after
+            # a short screen has on the page after; None is its row on its first page, which a
+            # swipe counts and can land on
             below = next(name for rest in pages[page:] for _, name in rest
                          if name in order and name not in before)
-            order.remove(cursor)
+            order[order.index(cursor)] = None
             order.insert(order.index(below), cursor)
         before.update(name for _, name in lines)
     drawn.update(order=order, cursor=cursor, pointing=pointing,
@@ -9510,7 +9511,9 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                                  if isinstance(name, tuple) == isinstance(cursor, tuple)]
                     if order:     # with no seat highlighted, from under the meters
                         cursor = terminal.moved(cursor, order, shown["spots"].values(),
-                                                terminal.step(key))
+                                                terminal.step(key)) or cursor
+                        if isinstance(cursor, Path):
+                            page = 0      # a heading stepped to is the one on its first page
                     look, pointing, option = False, True, None   # it moves over what is in hand
                     continue
                 # ← and → go along the row's options, else turn the page, as a click on an arrow does
