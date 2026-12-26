@@ -89,10 +89,40 @@ class SeatBar(Sandbox):
         """The word announced on those facts, and which run readings deciding it made itself."""
         with ExitStack() as stack:
             spies = {name: stack.enter_context(patch.object(module, name, wraps=getattr(module, name)))
-                     for module, name in ((record, "runs"), (watch, "own_runs"),
+                     for module, name in ((record, "seat_runs"), (watch, "own_runs"),
                                           (transitions, "supersession_index"))}
             word = watch.announce_state(seat, cfg=self.cfg, **facts)["word"]
         return word, {name for name, spy in spies.items() if spy.called}
+
+    def test_one_reading_supplies_the_word_and_its_task_squares(self):
+        seat = self.seat("fix-api")
+        directory = self.going("work", "fix-api", step="executor", step_at=NOW - 10)
+        supplied = menu.seat_records("fix-api")
+        record.save_state(directory, dict(record.read_state(directory), step="reviewer", step_at=NOW))
+        with patch.object(menu, "run_records", side_effect=AssertionError), \
+                patch.object(menu, "seat_records", side_effect=[supplied, menu.seat_records("fix-api")]) as view, \
+                patch.object(menu, "own_tasks", wraps=menu.own_tasks) as tasks:
+            for facts in ({}, dict(records=supplied), dict(records=[], mine=supplied)):
+                tasks.reset_mock()
+                answer = watch.announce_state(seat, cfg=self.cfg, **facts)
+                self.assertEqual(answer["word"], "working")
+                self.assertEqual(tasks.call_args.args[0][0][1]["step"], "executor")
+            view.assert_called_once_with("fix-api")
+            watch.announce_state(seat, cfg=self.cfg)
+            self.assertEqual(tasks.call_args.args[0][0][1]["step"], "reviewer")
+
+    def test_a_failed_compact_lookup_still_draws_the_tasks(self):
+        seat = self.seat("fix-api")
+        directory = self.going("work", "fix-api")
+        with patch.object(record, "run_dirs", side_effect=OSError):
+            watch.announce_state(seat, cfg=self.cfg, mine=[(directory, record.read_state(directory))])
+            self.assertIn("■", self.options[statusbar.WHYS[1]])
+        for failures in (1, 2):
+            self.options.clear()
+            with patch.object(record, "run_dirs", side_effect=[OSError] * failures + [[directory]]) as scans:
+                watch.announce_state(seat, cfg=self.cfg)
+                self.assertEqual(scans.call_count, failures + 1)
+                self.assertIn("■", self.options[statusbar.WHYS[1]])
 
     def test_usage_wait_reuses_the_owned_reading_and_replacement_index(self):
         seat = self.seat("fix-api", was="api-fix")
@@ -107,12 +137,12 @@ class SeatBar(Sandbox):
             mine, index = watch.own_runs("fix-api", records), transitions.supersession_index(records)
             for facts, reads in ((dict(records=records, mine=mine, index=index), set()),
                                  (dict(mine=mine, index=index), set()),
-                                 (dict(mine=mine), {"runs", "supersession_index"}),
-                                 (dict(index=index), {"runs", "own_runs"})):
+                                 (dict(mine=mine), {"seat_runs", "supersession_index"}),
+                                 (dict(index=index), {"seat_runs", "own_runs"})):
                 self.assertEqual(self.reading(seat, **facts), (word, reads))
             # a second scan's runs decide it, and no scan is no evidence the wait is over
             for facts, failures, after in (({}, 1, word), (dict(mine=mine), 1, word), ({}, 2, "out of usage")):
-                with patch.object(menu, "run_records", side_effect=[OSError] * failures + [records]):
+                with patch.object(menu, "seat_records", side_effect=[OSError] * failures + [records]):
                     self.assertEqual(watch.announce_state(seat, cfg=self.cfg, **facts)["word"], after)
 
     def test_a_finished_plan_is_not_done_while_its_runs_cannot_be_read(self):
@@ -125,7 +155,7 @@ class SeatBar(Sandbox):
                                             reported=True, finished_at=NOW - 60))
                 with self.subTest(gone="exited" in session, state=state):
                     self.assertEqual(self.reading(session, number=1)[0], word)
-                    with patch.object(menu, "run_records", side_effect=OSError):
+                    with patch.object(menu, "seat_records", side_effect=OSError):
                         self.assertEqual(self.reading(session, number=1)[0], "idle")
                     self.assertEqual(watch.seat_read("fix-api")["word"], "idle")
 
