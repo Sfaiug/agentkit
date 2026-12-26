@@ -763,13 +763,14 @@ def _waiting_flaky_repair(turn, repo, upstream, hint_file, seen_members):
 
 
 def _first_holding(stacks, red, tests):
-    """The first of `stacks` whose tree holds a file (`_file`) of `tests`, where the stack at
+    """The first of `stacks` whose tree holds a file (`_file`) of `tests`, or a link, where the stack at
     `red` holds each one's (`gitcall.holds_file`), else 0: a test named by no file there may
     fail anywhere."""
     files = {_file(test) for test in tests}
 
     def holds(index):
-        return [gitcall.holds_file(stacks[red][2], stacks[index][3], path) for path in files]
+        return [gitcall.holds_file(stacks[red][2], stacks[index][3], path, links=True)
+                for path in files]
     return next(index for index in range(red + 1) if any(holds(index))) if all(holds(red)) else 0
 
 

@@ -191,8 +191,17 @@ class ARedTestsFileIsOneItsTreeHolds(test_lander.LanderFixture, unittest.TestCas
             (self.repo / path).write_text("x\n")
             run.git(self.repo, "add", path)
             trees.append(run.git(self.repo, "write-tree"))
+        # a test can run through a link, here one a later stack makes a file
+        link = self.repo / "t_link.sh"
+        link.symlink_to("ok.sh")
+        run.git(self.repo, "add", "t_link.sh")
+        trees[2] = run.git(self.repo, "write-tree")
+        link.unlink()
+        link.write_text("x\n")
+        run.git(self.repo, "add", "t_link.sh")
+        trees[3] = run.git(self.repo, "write-tree")
         stacks = [(None, None, self.repo, tree) for tree in trees]
-        for tests, first in ((["t/new.sh"], 2), (["./t/new.sh::case", "t/new.sh#2"], 2),
+        for tests, first in ((["t/new.sh"], 2), (["t_link.sh"], 2), (["./t/new.sh::case", "t/new.sh#2"], 2),
                              (["t//new.sh", "t/./new.sh", ".//t/.//./new.sh"], 2),
                              (["t_tax"], 0),        # a directory
                              (["::t_tax"], 0), (["#t_tax"], 0), (["/t_tax"], 0), (["../t_tax"], 0),
@@ -255,15 +264,16 @@ class AProbePassesOnlyOnWhatItsHelperHandsBack(test_lander.LanderFixture, unitte
     def test_a_file_the_tree_holds_that_failed_unrun_is_red(self):
         # one that does not load is never named as run; a name the tree lacks may only be missing,
         # whatever the disk has there (another checkout's file, one the run left) or can name,
-        # and a link may lead to none
+        # a link may lead to none, and a name that is no UTF-8 is no other name
         (self.scratch / "test_link.sh").symlink_to("test_later.sh")
-        run.git(self.scratch, "add", "test_link.sh")
+        (self.scratch / os.fsdecode(b"test_caf\xe9.sh")).write_text("exit 0\n")
+        run.git(self.scratch, "add", ".")
         run.git(self.scratch, "commit", "-qm", "link")
         (self.repo / "test_later.sh").write_text("exit 1\n")
         for test, red in (("test_new.sh", True), ("./test_new.sh", True), ("test_new.sh::part", False),
                           (f"test_new.sh::part[{'x' * 140000}]", False), ("test_new.sh::part[\0]", False),
                           ("test_new.sh::askpass", False),     # as git's refused prompt reads
-                          ("test_link.sh", False), ("test_new.sh/", False),
+                          ("test_link.sh", False), ("test_caf\ufffd.sh", False), ("test_new.sh/", False),
                           ("test_new.sh/.", False), (str(self.repo / "test_later.sh"), False),
                           (f"../{self.repo.name}/test_later.sh", False), ("test_gone.sh", False)):
             command = 'cat "$AK_ONLY" >> "$AK_FAILED"; touch test_gone.sh; exit 2'

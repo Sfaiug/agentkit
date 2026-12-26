@@ -446,16 +446,19 @@ def tracked_file(cwd, path, ref="HEAD"):
                                             capture_output=True, check=True).stdout
 
 
-def holds_file(repo, ref, path):
+def holds_file(repo, ref, path, links=False):
     """Whether the commit or tree `ref` of `repo` holds a file at `path`, whatever a checkout has
     there now.  The path is read as a tree lists it once rid of what changes nothing on disk, a
     leading `./` and a `/` or `./` after a `/`, so `./t/a.sh` and `t//a.sh` are `t/a.sh`.  The
     rest stays, so a `..` (a symlink may stand before it), a trailing `/` or `/.` (a directory's),
-    a directory, a link (it may lead to none), or a name no path can be, is no file."""
+    a directory, or a name no path can be, is no file.  Nor is a link, which may lead to none,
+    but with `links`, for a caller asking where a test may run: one runs through a link too."""
     path = re.sub(r"^(\./)+|(?<=/)\.?/", "", path)
     # the tree listed whole: a test's name can be one no command line takes
-    entries = git(repo, "ls-tree", "-r", "-z", "--full-tree", ref, check=False).split("\0")
-    return any(entry.startswith("100") and entry.partition("\t")[2] == path for entry in entries)
+    entries = git(repo, "ls-tree", "-r", "-z", "--full-tree", ref, check=False,
+                  decode=os.fsdecode).split("\0")
+    kinds = ("100", "120") if links else ("100",)
+    return any(entry.startswith(kinds) and entry.partition("\t")[2] == path for entry in entries)
 
 
 def agents_text(repo, ref):
