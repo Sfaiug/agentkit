@@ -39,7 +39,8 @@ import tempfile
 import time
 
 from . import (alike_tests, batch_replay, config, delivery_latency, gitcall, history, landing_history,
-               record, suite_times, verification_delta, verification_patterns, verification_repair)
+               prompts, record, suite_times, verification_delta, verification_patterns,
+               verification_repair)
 
 WINDOW = batch_replay.WINDOW
 # The most recorded seconds of them a round runs, however long a piece of the suite takes.  A piece
@@ -375,7 +376,10 @@ def chosen(lp):
     renamed = {new: old for new, old in origins.items() if old not in (None, new)}
     moved = set(renamed.values())
     edited_in_place = {file for file in timed - held if os.path.normpath(file) in same}
-    renamed_tests = {new for new, old in renamed.items() if old in timed}
+    # A test file that became a helper (`tests/test_a.py`, now `tests/fixtures/a.py`) is no test:
+    # no runner names it as run, so every round would be red.
+    renamed_tests = {new for new, old in renamed.items() if old in timed
+                     and (prompts.test_named(new) or not prompts.test_named(old))}
     edited_renamed = {new for new in renamed_tests if renamed[new] not in held}
     tests = sorted(edited_in_place | edited_renamed)
     proposals = [(name, "edited", None if name in edited_renamed else times.get(name))

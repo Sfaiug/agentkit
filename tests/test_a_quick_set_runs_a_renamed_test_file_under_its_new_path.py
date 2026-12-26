@@ -74,6 +74,19 @@ class RenamedTestFileInQuickSet(unittest.TestCase):
                 wt, base = self._renamed_repo(edit=edit)
                 self.assertEqual(_chosen(wt, base, record), (LINE, ["tests/test_new.py"]))
 
+    def test_a_file_whose_new_name_is_no_test_s_is_no_test_to_run(self):
+        # The suite would not name it as run, which reads as red in every round.
+        for old, new, handed in (("tests/test_cart.py", "tests/fixtures/cart.py", None),
+                                 ("tests/cart.sh", "tests/basket.sh", ["tests/basket.sh"])):
+            with self.subTest(old=old):
+                tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="ak-renamed-"))
+                wt, base = _repo(tmp, {old: BODY, "tests/test_other.py": "unrelated\n"})
+                (wt / new).parent.mkdir(exist_ok=True)
+                _git(wt, "mv", old, new)
+                _git(wt, "commit", "-qm", "rename")
+                self.assertEqual(_chosen(wt, base, {old: 1.5, "tests/test_other.py": 2.0}),
+                                 handed and (LINE, handed))
+
     def test_renamed_file_timed_in_parts_is_handed_whole_under_new_path(self):
         wt, base = self._renamed_repo()
         record = {"tests/test_old.py::test_1": 0.5, "tests/test_other.py": 2.0}
