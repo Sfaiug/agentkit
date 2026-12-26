@@ -95,6 +95,24 @@ class TaskFile(unittest.TestCase):
                     task.done_when(body, Path("task.md"))
                 self.assertEqual(task.task_words(body), len(body.split()))
 
+    def test_fenced_isolates_headings_fences_and_comments_from_task_structure(self):
+        samples = (
+            "## Done when\n```bash\ntrue\n```\n## Decided\nbad\n## Goal\n1. fake",
+            "~~~sh\nunclosed tilde fence",
+            "~~~~\nlonger tilde run\n~~~~\n```bash\nunclosed backtick",
+            "<!-- unclosed HTML comment\n~/single-tilde",
+            "trailing cr\r",
+        )
+        for sample in samples:
+            with self.subTest(sample=sample):
+                body = (f"# Fix\n\n{task.fenced(sample)}\n\n"
+                        "## Done when\n```bash\ntest -s out\n```\n")
+                self.assertIn(sample, body)
+                self.assertEqual(task.decided(body), [])
+                self.assertEqual(task.goal_text(body), "")
+                self.assertEqual(task.task_points(body), 0)
+                self.assertEqual(task.done_when(body, Path("task.md")), ["test -s out"])
+
     def test_a_round_budget_over_the_rule_is_refused(self):
         self.assertIn("over the budget: 3 rounds", task.rounds_refusal(4, "--rounds", 3))
         self.assertIsNone(task.rounds_refusal(3, "--rounds", 3))
