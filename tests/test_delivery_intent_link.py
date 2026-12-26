@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
+from test_owner_words import codex_prompt
 from agentkit import config, harness, history, notify
 from agentkit.harness import claude
 
@@ -87,6 +88,40 @@ class DeliveryIntentLink(Sandbox):
         self.ended("run", owner="fix-api", started_at=40)
         self.done(60)
         self.assertEqual(self.receipts(), ([("claude:b", 60, None)], []))
+
+    def moved(self, owner, at, ak):
+        """What a done at 40 keeps: the owner wrote in `owner` at `at`, ak alone in `ak` at 20."""
+        self.said(owner, at)
+        receipt = harness.load("claude").receipt(self.said(ak), ak, "continue")
+        config.seat_file("input", "fix-api").write_text(json.dumps(receipt) + "\n")
+        self.said(ak, 20)
+        config.update_session("fix-api", conversation="b", left=[self.said("a")])
+        self.ended("run", owner="fix-api", started_at=35, merged=True)
+        self.done(40)
+        return self.receipts()
+
+    def test_a_conversation_a_move_opened_since_the_start_hides_none(self):
+        self.assertEqual(self.moved("a", 10, ak="b"), ([("claude:b", 40, 10)], [("claude:b", 40, "run")]))
+
+    def test_one_ak_alone_wrote_in_before_the_first_message_may_hide_an_earlier(self):
+        self.assertEqual(self.moved("b", 30, ak="a"), ([("claude:b", 40, None)], []))
+
+    def test_one_ak_cannot_read_whole_may_hide_an_earlier(self):
+        first, later = (self.rollout(f"2026-09-10T12-{at}-00-{name}", "/acme", at)
+                        for at, name in ((10, "thread"), (20, "thread_next")))
+        old = {"harness": "codex", "conversation": "thread", "cwd": "/acme", "transcript": str(first)}
+        receipt = harness.load("codex").receipt(old, "thread", "continue")
+        config.seat_file("input", "fix-api").write_text(json.dumps(receipt) + "\n")
+        first.write_text(first.read_text() + json.dumps(codex_prompt(20, "continue")) + "\n")
+        self.said("a", 10)
+        config.update_session("fix-api", left=[old])
+        later.chmod(0)
+        self.done(40)
+        self.assertEqual(self.receipts(), ([("claude:a", 40, None)], []))
+
+    def test_a_last_done_ak_cannot_look_up_leaves_the_start_unknown(self):
+        with patch.object(history, "last_done", return_value=None):
+            self.assertEqual(self.moved("a", 10, ak="b"), ([("claude:b", 40, None)], []))
 
     def done_during_change(self, at, **fields):
         read = notify.conversation_of
