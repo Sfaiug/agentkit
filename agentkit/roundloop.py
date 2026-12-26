@@ -300,6 +300,17 @@ def worker_result(lp, summary, out):
     return summary
 
 
+def _check_checkout(source, checkout, head):
+    # Keep fetched target refs without copying local object replacements.
+    gitcall.clone_borrowing(source, checkout, "--no-checkout")
+    gitcall.git(checkout, "remote", "remove", "origin")
+    if url := gitcall.git(source, "remote", "get-url", "origin", check=False):
+        gitcall.git(checkout, "remote", "add", "origin", url)
+    gitcall.git(checkout, "fetch", "--quiet", "--no-tags", str(source),
+                "+refs/remotes/*:refs/remotes/*")
+    gitcall.git(checkout, "checkout", "--quiet", "--detach", head)
+
+
 def check_fix_on_tip(lp):
     """A given command passing on the target needs no model turn to fix it."""
     from . import gate  # here, not at the top: it reaches run
@@ -316,14 +327,7 @@ def check_fix_on_tip(lp):
         # A continued branch or --no-worktree may hold other work; the target alone decides.
         with run_record.scratch(lp.run_dir) as tmp:
             checkout = Path(tmp) / "checkout"
-            # Keep fetched target refs without copying local object replacements.
-            gitcall.clone_borrowing(lp.wt, checkout, "--no-checkout")
-            gitcall.git(checkout, "remote", "remove", "origin")
-            gitcall.git(checkout, "remote", "add", "origin",
-                        gitcall.git(lp.wt, "remote", "get-url", "origin"))
-            gitcall.git(checkout, "fetch", "--quiet", "--no-tags", str(lp.wt),
-                        "+refs/remotes/*:refs/remotes/*")
-            gitcall.git(checkout, "checkout", "--quiet", "--detach", tip)
+            _check_checkout(lp.wt, checkout, tip)
             ok, _ = gate.run_round(lp.every, checkout, lp.run_dir / "tip.log", set(),
                                    lp.done_when_limit, lp.log, silence=lp.turn_limit,
                                    run_dir=lp.run_dir,
@@ -668,15 +672,31 @@ class _QuickTests:
         self.lp.quick, self.lp.artifacts = self, None
         self.cancelled, self.reds = False, {}
         self.group, self.ready = None, threading.Event()
+        self.promoted = None
+        self.kills, self.lock = 0, threading.Lock()
+
+    def monotonic(self):
+        # Neither the silence nor the whole check budget runs while CPU can be withheld.
+        return 0.0 if self.promoted is None else time.monotonic() - self.promoted
+
+    def oom_kills(self):
+        from . import host
+        with self.lock:
+            if group := self.group:
+                kills = host.memory_events(group).get("oom_kill", 0)
+                if kills > self.kills:
+                    if cap := self.lp.state.get("memory_cap_mb"):
+                        turns.log_memory_kills(cap, kills - self.kills, self.lp.log)
+                    self.kills = kills
+            return self.kills
 
     def run(self):
         self.ready.wait()
         lp = self.lp
         with run_record.scratch(lp.run_dir) as tmp:
             checkout = Path(tmp) / "checkout"
-            gitcall.clone_borrowing(lp.wt, checkout, "--no-checkout")
+            _check_checkout(lp.wt, checkout, self.head)
             lp.wt = checkout
-            gitcall.git(checkout, "checkout", "--quiet", "--detach", self.head)
             result = chosen_tests(lp, self.named, self.head)
             if lp.state.get("review_pr"):
                 restore_review_checkout(lp, "tests")
@@ -718,20 +738,23 @@ class _QuickTests:
     def promote(self):
         # Put running tests back with the run's ordinary checks. A fork or launch racing
         # the move keeps rmdir busy until its child too has moved.
-        group, self.group = self.group, None
-        self.ready.set()
-        while group:
+        if self.promoted is not None:
+            return
+        while group := self.group:
             for pid in (group / "cgroup.procs").read_text().split():
                 try:
                     (self.home / "cgroup.procs").write_text(pid)
                 except ProcessLookupError:
                     pass
+            self.oom_kills()    # a box can outlive the group that counted its kill
             try:
                 group.rmdir()
-                break
+                self.group = None
             except OSError as exc:
                 if exc.errno != errno.EBUSY:
                     raise
+        self.promoted = time.monotonic()
+        self.ready.set()
 
 
 def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
@@ -779,10 +802,11 @@ def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
     def run_group(index):
         gitcall._RUN_CONTEXT.state = state
         gitcall._RUN_CONTEXT.process_suffix = f"{root_suffix}/{index}"
+        if quick:
+            gitcall._RUN_CONTEXT.check = quick
         extra = {key: value for key, value in (
             ("confirmed", group_confirmed[index]), ("flaky", group_flaky[index]))
             if value is not None}
-        gitcall._RUN_CONTEXT.launch = quick.launch if quick else None
         group_checked = checked
         if len(groups) > 1:
             group_checked += (f"{token}:{index + 1}/{len(groups)}",)

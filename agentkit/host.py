@@ -1249,7 +1249,7 @@ def _yielding(cgroup_file=None, cgroup_root=None, weights=None, *, within=None, 
 
     The kernel shares a parent's CPU among its busy children by weight, so a cgroup at the
     top weight gets nearly all the CPU its lower-weighted siblings would use; siblings at its
-    own weight share alike, and nothing outside its parent yields.  None at any lower own
+    own weight share alike. See also _idle_peers for the parent itself. None at any lower own
     weight, or where the cgroups cannot be read.
     """
     read = _cpu_weight if weights is None else functools.partial(
@@ -1280,6 +1280,22 @@ def _yielding(cgroup_file=None, cgroup_root=None, weights=None, *, within=None, 
             if (weight := read(sibling)) is not None and weight < top}
 
 
+def _idle_peers(group, root):
+    """Idle groups beside the runs slice yield even to its lowest-weight runs."""
+    if root not in group.parents:
+        return {}
+    def idle(path):
+        text, identity = _group_text(path / "cpu.idle", root=root)
+        return identity if text and text.strip() == "1" else None
+    try:
+        if not idle(group):
+            return {peer: identity for peer in group.parent.iterdir()
+                    if peer != group and peer.is_dir() and (identity := idle(peer))}
+    except OSError:
+        pass
+    return {}
+
+
 def _priority_layout(cgroup_file, whole, slice_dir, runs):
     """Those yielding, and the layout in which they are exactly the builders, if known."""
     weights = {}
@@ -1301,7 +1317,8 @@ def _priority_layout(cgroup_file, whole, slice_dir, runs):
             identities[path] = info.st_dev, info.st_ino
             if path in weights and identities[path] != weights[path][1]:
                 return lower, None
-        return lower, (identities, root, parent, home, caller, weights)
+        idle = _idle_peers(runs, whole)
+        return lower, (identities | idle, idle, root, parent, home, caller, weights)
     except (OSError, ValueError, RuntimeError):
         return lower, None
 
@@ -1400,8 +1417,12 @@ def _yielding_now():
         return {}
     if lower is None:
         return None if held or now_held else {}
-    return {sibling: (scope, weights[sibling][1]) for sibling in lower
-            if weights[sibling] and _direct_identity(sibling) == weights[sibling][1]}
+    yielding = {sibling: (scope, weights[sibling][1]) for sibling in lower
+                if weights[sibling] and _direct_identity(sibling) == weights[sibling][1]}
+    if scope[0] != "/":
+        peers = _idle_peers(cgroup_path(scope[0]).parent, cgroup_path())
+        yielding.update({peer: (scope, identity) for peer, identity in peers.items()})
+    return yielding
 
 
 def _counts_every_thread():
@@ -1834,8 +1855,10 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
         if priority:
             lower, layout = _priority_layout(cgroup_file, whole, slice_dir, cpu_dir)
         if layout is not None:
-            identities, scopes = layout[0], lower
+            identities, idle = layout[:2]
+            scopes = lower
         else:
+            idle = {}
             observed = {} if priority else None
             scopes = (_building(cpu_dir, observed) if cpu_dir != slice_dir else None) or []
             identities = {} if priority else None
@@ -1845,7 +1868,7 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
         stalls = [scope / "cpu.pressure" for scope in scopes]
         targets = [*dict.fromkeys((
             *(path for path in (cpu_dir, slice_dir, whole) if path is not None),
-            *(walked if background else ()), *(lower or ()), *scopes, *stalls))]
+            *(walked if background else ()), *(lower or ()), *scopes, *stalls, *idle))]
         if during is not None:
             rates, _ = _sample_cpu(targets, identities=identities, paths=lower, during=during)
         elif pressure_window is not None:
@@ -1869,7 +1892,7 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
         cpu_used = (_kept_from_rates(rates, cpu_dir, lower)
                     if lower is not None else rates.get(cpu_dir))
         if same_layout:
-            shared = cpu_used, _combine_rates(rates, (slice_dir,), (cpu_dir,), clamp=True)
+            shared = cpu_used, _combine_rates(rates, (slice_dir,), (cpu_dir, *idle), clamp=True)
         # Before its first launch a child has no cgroup and holds no CPU.
         if (cpu_dir != slice_dir and slice_dir is not None and slice_dir.is_dir()
                 and not cpu_dir.exists()):

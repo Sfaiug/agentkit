@@ -4274,7 +4274,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                             # one is asked for as the one before it ends
     with (gate_turn(run_dir, log_path, log, suite, cwd)
           if heavy or suite else nullcontext()):
-        deadline = time.monotonic() + limit
+        clock = getattr(gitcall._RUN_CONTEXT, "check", time).monotonic
+        deadline = clock() + limit
         def waited(seconds):
             nonlocal deadline
             deadline += seconds
@@ -4318,7 +4319,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
 
             while True:
                 run_record.stop_check(run_dir)
-                left = deadline - time.monotonic()
+                left = deadline - clock()
                 if left <= 0:
                     break
                 # a suite split into pieces leaves a row for each piece (`run_suite`)
@@ -4351,7 +4352,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         inventory_seconds=inventory_seconds)
                     ended["exit"] = None if killed else code
                     end = progress.tell()
-                go = left - (deadline - time.monotonic())
+                go = left - (deadline - clock())
                 cpu[cmd] = cpu.get(cmd, 0) + (ended.get("cpu_seconds") or 0)
                 if log is not None and run_dir is not None:
                     turns.memory_cap_note(run_dir, log)

@@ -94,6 +94,15 @@ class PrioritySample(unittest.TestCase):
             self.weigh(self.check, host.KERNEL_WEIGHT_MAX)
             self.assertEqual(host.kept_cpu(self.slice), 6)
 
+    def test_idle_tests_beside_runs_do_not_count_as_seats(self):
+        idle = self.slice / "chosen-acme"
+        self.weigh(idle, 1)
+        self.rates[idle] = 1
+        self.assertEqual(self.facts(), (4, 2))
+        self.clock = 0
+        (idle / "cpu.idle").write_text("1\n")
+        self.assertEqual(self.facts(), (4, 1))
+
     def test_priority_cannot_reclaim_a_sibling_outside_the_measured_slice(self):
         os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
 

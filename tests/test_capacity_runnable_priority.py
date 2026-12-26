@@ -78,6 +78,14 @@ class RunnablePriority(unittest.TestCase):
             with self.subTest(name=name, weight=weight):
                 self.assertEqual(self.room(setup=place), room)
 
+    def test_idle_threads_beside_runs_yield_to_landing(self):
+        def idle(acme):
+            self.group(acme.parent / "chosen-acme", 1, 4545)
+            (acme.parent / "chosen-acme/cpu.idle").write_text("1\n")
+        self.assertEqual(self.room(setup=idle), 2)
+        self.assertEqual(self.room(setup=idle, count=lambda acme: (
+            acme.parent / "chosen-acme/cpu.idle").write_text("0\n")), 1)
+
     def test_a_sibling_gives_its_thread_back_from_the_look_it_yields_on_both_sides_of(self):
         promote = lambda acme: self.group(acme / "peer.scope", 10000)
         demote = lambda acme: self.group(acme / "check.scope", 100)

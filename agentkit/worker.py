@@ -583,7 +583,8 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
         return isinstance(event, dict) and event.get("type") in heartbeats
 
     previous = heard()
-    started = time.monotonic()
+    clock = getattr(gitcall._RUN_CONTEXT, "check", time).monotonic
+    started = clock()
     # Only an environment this call handed the child names a run to clean up.  Nothing
     # passed, or a dict that still carries this process's own marker, means the child
     # is inside the caller's run, and ending that run would take the caller with it.
@@ -609,7 +610,7 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
         last, seen, longest, held, bound = started, previous, 0, started, False
         starting = began is not None
         while not finished.is_set():
-            now = time.monotonic()
+            now = clock()
             current = heard()
             if current != seen:
                 longest = max(longest, now - last)
@@ -626,7 +627,7 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
                 # counts from that first scan's end, never from before the bound's.
                 was, bound = bound, declared(proc.pid)
                 if was or bound:
-                    held = time.monotonic()
+                    held = clock()
             reason = ("abort" if abort is not None and abort() else
                       "ceiling" if limit is not None and now - started >= limit else
                       "silence" if silence is not None and now - max(last, held) >= silence
@@ -648,7 +649,7 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
                 remaining.append(silence - (now - max(last, held)))
             finished.wait(min(remaining))
         if quiet is not None:
-            quiet.append(max(longest, time.monotonic() - last))
+            quiet.append(max(longest, clock() - last))
 
     monitor = None
     try:
@@ -742,11 +743,14 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
         with box.command(cmd, env, out_dir, cwd=cwd, home_overlay=True, thrown=first is not None,
                          drain=True, offline=offline, frozen_times=frozen_times,
                          worktree_view=worktree_view) as (cmd, env, spawn):
-            began, kills = time.monotonic(), host._oom_kill_count(host.process_cgroup())
-            if launch := getattr(gitcall._RUN_CONTEXT, "launch", None):
-                cmd = launch(cmd)
+            check = getattr(gitcall._RUN_CONTEXT, "check", None)
+            def oom_kills():
+                return host._oom_kill_count(host.process_cgroup()) + (check.oom_kills() if check else 0)
+            began, kills = time.monotonic(), oom_kills()
+            if check:
+                cmd = check.launch(cmd)
             code, text, killed = limited(cmd, limit, env=env, cwd=cwd, **spawn, **kwargs)
-            if host._oom_kill_count(host.process_cgroup()) > kills:
+            if oom_kills() > kills:
                 box.spilled(cwd).touch()
             if cpu is not None and (spent := box.cpu_seconds(out_dir)) is not None:
                 cpu.append((spent, time.monotonic() - began))
