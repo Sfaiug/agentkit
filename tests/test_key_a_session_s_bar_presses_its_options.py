@@ -76,6 +76,16 @@ class ASessionsBarPressesItsOptions(unittest.TestCase):
             self.assertEqual(self.home.ak("orch", "press", "acme", "pause").code, 0)
         self.assertEqual(self.marks("acme"), {"seat_paused"})
 
+    def test_a_press_shows_before_the_session_is_looked_at_again(self):
+        """That look reads its runs: beside 17,500 of them a press showed after 4 to 27 seconds."""
+        self.attach("acme")
+        self.bar("acme", "● working", "▌▌ pause ")
+        with (self.home.path / ".agentkit/state/seat-acme.announce").open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.click("pause")
+            self.bar("acme", "● working", "▸ play")
+        self.bar("acme", "▌▌ paused", "▸ play")
+
     def test_models_and_stop_open_their_screens_and_come_back_to_the_session(self):
         self.term = Terminal(self.home, size=(140, 24))
         self.term.wait("esc leave", bound=60)
