@@ -210,6 +210,33 @@ class Join(unittest.TestCase):
     def test_one_the_line_passed_goes_back_for_a_check_only_the_line_runs(self):
         self.parked(self.passed_by_the_line(once="test -f work.txt"))
 
+    def test_one_the_line_passed_goes_back_with_a_commit_no_review_read(self):
+        lp = self.passed_by_the_line()
+        run.git(lp.wt, "commit", "--allow-empty", "-m", "start the next change")
+        self.parked(lp)
+
+    def test_one_the_line_passed_goes_back_where_its_rules_outgrow_their_limit_with_the_targets(self):
+        lp = self.passed(users="real", **{"AGENTS.md": "---\nusers: real\ntests: true\n---\n" + "\n" * 9
+                                          + "word " * 200})
+        self.parked(lp)
+        lp.state["waiting_on"]["land"] = lp.state["review"]["tree_sha"]
+        (self.owner / "AGENTS.md").write_text(
+            "---\nusers: none\ntests: true\n---\n" + "word " * 200 + "\n" * 9)
+        self.advance()
+        self.parked(lp)
+
+    def test_one_the_line_passed_goes_back_where_its_rebase_drops_a_commit_the_target_reverted(self):
+        lp = self.passed_by_the_line()
+        run.git(self.owner, "fetch", "origin")
+        run.git(self.owner, "fetch", str(lp.wt), "HEAD")
+        run.git(self.owner, "cherry-pick", "FETCH_HEAD")
+        run.git(self.owner, "revert", "--no-edit", "HEAD")
+        run.git(self.owner, "push", "origin", "main")
+        self.parked(lp)
+
+    def test_a_branch_that_rewrites_the_suite_goes_through_the_line(self):
+        self.parked(self.passed(**{"AGENTS.md": "---\nusers: none\ntests: test -d .\n---\n"}))
+
     def test_one_the_line_passed_goes_back_on_a_conflict_and_starts_no_fixer_in_its_slot(self):
         lp = self.passed_by_the_line()
         (self.owner / "work.txt").write_text("another's work\n")

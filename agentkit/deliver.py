@@ -19,8 +19,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from . import (behind, config, gitcall, handback, history, land as landing, local_clone, prompts,
-               record as run_record, roundloop, task as taskfile, transitions, turns, worker)
+from . import (behind, change_rules, config, gitcall, handback, history, land as landing,
+               local_clone, prompts, record as run_record, roundloop, task as taskfile, transitions, turns, worker)
 
 
 GITHUB_BODY_CAP = 60_000         # below GitHub's 65,536-character body limit, including UTF-8
@@ -1291,10 +1291,15 @@ def _suite_follows(wt, tip):
 
 
 def _merges_ahead(lp, tip):
-    """Whether this change merges ahead of the suite on `tip`. Only the line runs task # once checks."""
+    """Whether this change merges ahead of the suite on `tip`. Only the line runs another check:
+    a task's # once, or the `tests:` line this change rewrites."""
     suite = gitcall.declared_suite(lp.wt, ref=tip)
     return _suite_follows(lp.wt, tip) and all(
-        cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip))
+        cmd == suite for cmd in landing._landing_checks(lp.run_dir, lp.state, lp.wt, tip))
+
+
+def _own_commits(lp):
+    return gitcall.git(lp.wt, "rev-list", "--count", "--no-merges", f"{lp.base_sha}..HEAD")
 
 
 class _Reintegrate(Exception):
@@ -1539,6 +1544,8 @@ def land_from_line(lp, upstream, deliver):
                     return False
                 how = roundloop.how_to_integrate(lp)
                 saved = dict(lp.state["review"])
+                reviewed = gitcall.git(lp.wt, "rev-parse", "HEAD") == saved["head_sha"]
+                commits = _own_commits(lp)
                 try:
                     code, _ = (gitcall.merge(lp.wt, tip) if how == "merge"
                                else gitcall.git_out(lp.wt, "rebase", tip))
@@ -1557,11 +1564,18 @@ def land_from_line(lp, upstream, deliver):
                     return rejoin_line(lp, upstream, reason + "; the lander checks it again",
                                        checked_turn=turn)
                 identity = gitcall.commit_identity(lp.wt)
-                # Every approval moves a target that merges ahead of its suite: another whole check
-                # would end as this one did. Asked while its base still names the suite as its task may.
-                if identity["tree_sha"] != wait["land"] and _merges_ahead(lp, tip):
-                    wait["behind"] = True
+                # Asked while its base still names the suite as its task may.
+                ahead = _merges_ahead(lp, tip)
                 roundloop.set_base(lp, tip)
+                if identity["tree_sha"] != wait["land"] and not wait.get("tip"):
+                    # Every approval moves a target that merges ahead of its suite: another whole
+                    # check would end as this one did. The line still checks what no review read, a
+                    # change that lost a commit the target took (and may have reverted), and rules
+                    # that outgrow their limit only together with the target's.
+                    wait.pop("behind", None)
+                    if (ahead and reviewed and _own_commits(lp) == commits
+                            and not change_rules.rules_check(lp.wt, tip)):
+                        wait.update(land=identity["tree_sha"], behind=True)
                 lp.state["review"] = {**saved, **identity,
                                       "passed_head_sha": roundloop.passed_review_head(lp.state),
                                       "rebased_from": saved["head_sha"]}
@@ -1582,7 +1596,7 @@ def land_from_line(lp, upstream, deliver):
                     forget_landing_counts(lp.state)
                     return roundloop.note(lp, f"its work is already on {upstream.removeprefix('origin/')}")
                 # set_base has already saved the new target, even on a retry after a crash.
-                if wait.get("behind") and wait.get("tip") != tip and not _suite_follows(lp.wt, tip):
+                if wait.get("behind") and wait.get("tip", tip) != tip and not _suite_follows(lp.wt, tip):
                     wait.pop("behind")
                     return rejoin_line(lp, upstream, "the target now requires the suite before merging",
                                        checked_turn=turn)
