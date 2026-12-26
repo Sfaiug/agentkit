@@ -63,11 +63,9 @@ class TwoRuns(unittest.TestCase):
     def test_an_edited_test_the_target_is_red_on_is_left_out(self):
         for name, done in self.done.items():
             self.assertEqual(done.code, 0, f"{name}: {done.out}{done.err}")
-        # old.sh, then the reds of landings, held.sh left out of both; landing runs the suite
         (got,) = most.handed(self.notes["two"])
         self.assertEqual((set(got), self.notes["two"][-1]), (
-            {"./tests/old.sh", "./tests/parts.sh::removed", "./tests/often.sh",
-             "./tests/sometimes.sh", "./tests/repaired.sh"}, "suite whole"))
+            most.TIMES.keys() - {"./tests/gone.sh", "./tests/held.sh"}, "suite whole"))
 
 
 if __name__ == "__main__":

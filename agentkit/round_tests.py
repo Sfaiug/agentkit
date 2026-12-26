@@ -1,6 +1,7 @@
 """The project's own tests a round runs beside its review (`roundloop.chosen_tests`):
 those its change edits, then those most likely to catch what it breaks in the time allowed,
-and on a landing repair, alerts from the failed batch that fit the time left.
+then on a landing repair, alerts from the failed batch. The remaining time goes to the
+other timed tests, quickest first.
 
 It hides which they are.  First each file the change adds or edits (`suite_times.origins`) that
 the project's time record (`suite_times`) times, whole or in parts, handed whole as the record
@@ -16,10 +17,7 @@ target is red on now by its landing line's record (`land.red_tests`), a file by 
 which no round can fix, an edited one too (a renamed one by its old name): the change's own edits
 to it are checked by the whole suite at landing; one it was red on and repaired runs again.  A
 project with no record runs none: only a runner that reports to ak keeps one, and nothing is
-declared.  The whole suite runs at landing alone (10 Nov 2026); on 3-16 Nov a replay costing 2.0-2.5% of it would have caught
-62-67% of the reds a landing blamed on a change, each of which ran its whole stack's suite again
-(16 Nov 2026), though that replay also ran every test file the change adds and a fixed list of
-whole-repository checks, neither guaranteed by this set.
+declared. Landing still runs the suite even when every timed test fit in the round.
 """
 
 from collections import Counter
@@ -415,35 +413,42 @@ def chosen(lp, *, share=None):
     files = alike_tests.changed_files(lp.wt, lp.base_sha)
     likeness = alike_tests.scores(lp.wt, lp.base_sha, times, files, renamed_tests)
     taken = {}
-    # Keep exact fits and even the smallest fractional second spent before a long test.
-    with localcontext(prec=650):
-        for name in _ranked(times, likeness, files, reds, past):
+
+    def take(names, reason="ranked"):
+        nonlocal remaining
+        for name in names:
             file = name.partition("::")[0]
             cost = Decimal(str(times[name]))
             # A compatibility symlink can leave a renamed file's old path on disk.
             if (cost <= remaining and name not in held and renamed.get(file) not in held
                     and file not in tests and file not in moved
                     and os.path.isfile(os.path.join(lp.wt, file))):
-                taken[name] = times[name]
+                taken[name] = reason
                 remaining -= cost
-    ranked = [name for name in taken if not ("::" in name and name.partition("::")[0] in taken)]
-    tests += ranked
-    proposals += [(name, "ranked", taken[name]) for name in ranked]
+
+    # Keep exact fits and even the smallest fractional second spent before a long test.
+    ranked = _ranked(times, likeness, files, reds, past)
     extra = []
-    if (lp.state.get("waiting_on") and gate.names_shard(line)
-            and len(times) <= verification_patterns.MAX_TESTS):
-        try:
-            root = Path(lp.wt).resolve(strict=True)
-            covered_paths = {os.path.relpath((root / name).resolve(strict=True), root)
-                             for name in _files(taken)}
-            with localcontext(prec=650):
+    with localcontext(prec=650):
+        take(ranked)
+        if (lp.state.get("waiting_on") and gate.names_shard(line)
+                and len(times) <= verification_patterns.MAX_TESTS):
+            try:
+                root = Path(lp.wt).resolve(strict=True)
+                covered_paths = {os.path.relpath((root / name).resolve(strict=True), root)
+                                 for name in _files(taken)}
                 extra = _repair_alerts(lp, line, decided_at, times, held | covered_paths, remaining)
-        except (gitcall.Stopped, record.StopRequested):
-            raise
-        except Exception:
-            pass
-        tests += extra
-        proposals += [(name, "repair_batch_alert", times[name]) for name in extra]
+            except (gitcall.Stopped, record.StopRequested):
+                raise
+            except Exception:
+                pass
+            take(extra, "repair_batch_alert")
+        if not share:
+            take(sorted(set(times).difference(ranked, extra), key=lambda n: (times[n], n)))
+    for name, reason in taken.items():
+        if "::" not in name or name.partition("::")[0] not in taken:
+            tests.append(name)
+            proposals.append((name, reason, times[name]))
     if context is not None and not share:
         try:
             excluded = (held | moved | origins.keys() | set(tests)

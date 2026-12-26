@@ -1,8 +1,7 @@
 """During review a round runs the `tests:` line handed the tests its change edits:
 each that the project's time record holds a time for, named as the record spells it, in the file
-AK_ONLY names.  Its failing exit fails the round, as a failing check does.  A change
-that edits no timed test runs none of the project's tests, nor does a project with no record, and
-no round starts the whole suite: that runs at landing alone.
+AK_ONLY names.  Its failing exit fails the round, as a failing check does.  The other timed tests
+follow while they fit. A project with no record runs none until landing.
 
 Owner, 16 Nov 2026, amending 10 Nov's "no round runs a suite": "Yes, this small set … And make sure
 this also happens for new repos we work on".
@@ -67,6 +66,29 @@ WORK = [
 ]
 
 
+def install_turns(home, said, work, fixer):
+    # Review and tests overlap. Only the fixer reliably separates their rounds.
+    def note(message):
+        send = ("import socket; socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)"
+                f".sendto({message!r}, {said.address!r})")
+        return f"python3 -c {shlex.quote(send)}"
+
+    turns = work.copy()
+    turns[fixer] = {**turns[fixer], "sh": note(b"fix")}
+    return fakeadapter.install(home, claude=turns, codex={
+        "sh": note(b"review"), "final": "Handed in.", "hand_in": [["done"]]})
+
+
+def handed(notes):
+    rounds = [[]]
+    for note in notes[:notes.index("suite whole")]:
+        if note == "fix":
+            rounds.append([])
+        elif note != "review":
+            rounds[-1].extend(note.removeprefix("suite ").split())
+    return rounds
+
+
 class ThreeRuns(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -80,11 +102,7 @@ class ThreeRuns(unittest.TestCase):
             "tests/gadget.sh": "grep -qx v1 widget.txt\n", "tests/gizmo.sh": "test -f widget.txt\n"})
         GitHub(cls.home).grant(cls.rig.slug, "WRITE")
         akconfig.write(cls.home, ["opus", "astra"])
-        review = ("import socket; socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)"
-                  f".sendto(b'review', {said.address!r})")
-        cls.fakes = fakeadapter.install(cls.home, claude=WORK, codex={
-            "sh": f"python3 -c {shlex.quote(review)}", "final": "Handed in.",
-            "hand_in": [["done"]]})
+        cls.fakes = install_turns(cls.home, said, WORK, fixer=3)
         cls.done, cls.notes, cls.states = {}, {}, {}
         for name in TASKS:
             task = taskfile.write(cls.home, cls.rig.path, f"Add {name}",
@@ -104,12 +122,15 @@ class ThreeRuns(unittest.TestCase):
     def test_a_project_with_no_time_record_runs_none_of_its_tests(self):
         self.assertEqual(self.notes["one"], ["review", "suite whole"])
 
-    def test_a_change_that_edits_no_timed_test_runs_none_of_its_tests(self):
-        self.assertEqual(self.notes["two"], ["review", "suite whole"])
+    def test_a_change_that_edits_no_timed_test_runs_both_timed_tests(self):
+        (got,) = handed(self.notes["two"])
+        self.assertCountEqual(got, ["./tests/gadget.sh", "./tests/gizmo.sh"])
 
     def test_an_edited_timed_test_runs_during_review_and_its_failing_exit_fails_the_round(self):
-        ran = "suite ./tests/gadget.sh"
-        self.assertCountEqual(self.notes["three"], ["review", ran, ran, "review", ran, "suite whole"])
+        self.assertEqual(self.notes["three"].count("review"), 2)
+        first, second = handed(self.notes["three"])
+        self.assertEqual(first.count("./tests/gadget.sh"), 2)
+        self.assertCountEqual(second, ["./tests/gadget.sh", "./tests/gizmo.sh", "./tests/new.sh"])
         self.assertEqual([run["role"] for run in self.fakes["claude"].runs()],
                          ["executor", "executor", "executor", "fixer"])
         run_dir, state = self.states["three"]

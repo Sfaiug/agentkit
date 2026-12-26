@@ -124,7 +124,7 @@ class TestFileDistinctLandingRanking(Sandbox):
             self._record("spell", ["t/f.sh#1"])
             self._record("spell", ["./t/f.sh::test_a"])
         self._record("spell", ["t/g.sh::test_b"])
-        self.assertEqual(self._handed("spell", {"t/f.sh": 10.0, "t/g.sh": 10.0}), ["t/g.sh"])
+        self.assertEqual(self._handed("spell", {"t/f.sh": 10.0, "t/g.sh": 10.0}), ["t/g.sh", "t/f.sh"])
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""A test a landing was red on runs once a reviewer passed a round, as the name the time record
+"""A test a landing was red on runs during review, as the name the time record
 times it by: its own, else its file, for a runner that reports a file's seconds while its landings
 name the test that failed (`./tests/often.sh::stays_v1`).  A name runs once, at its time, placed by
 the most runs one red of it stopped, and its failing exit fails the round.  A file holding a test
@@ -20,20 +20,18 @@ pieces and the record times often.sh and quick.sh both whole and by a test of ea
 
 import json
 from pathlib import Path
-import shlex
 import sqlite3
 import sys
 import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures import akconfig, clock, fakeadapter, taskfile
+from fixtures import akconfig, clock, taskfile
 from fixtures.akbin import Home
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 from fixtures.notes import Notes
-from test_key_a_round_runs_its_changes_tests import SUITE
-from test_key_a_round_runs_the_tests_that_fail_most_at_landing import handed
+from test_key_a_round_runs_its_changes_tests import SUITE, handed, install_turns
 
 DAY = 86400
 NOW = 1_900_000_000
@@ -84,13 +82,7 @@ class ThreeRuns(unittest.TestCase):
         cls.rig.git("config", "ak.repository", "0123456789ab")
         GitHub(cls.home).grant(cls.rig.slug, "WRITE")
         akconfig.write(cls.home, ["opus", "astra"])
-        review = ("import socket; socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)"
-                  f".sendto(b'review', {said.address!r})")
-        fix = review.replace("b'review'", "b'fix'")
-        work = [*WORK[:2], {**WORK[2], "sh": f"python3 -c {shlex.quote(fix)}"}, WORK[3]]
-        cls.fakes = fakeadapter.install(cls.home, claude=work, codex={
-            "sh": f"python3 -c {shlex.quote(review)}", "final": "Handed in.",
-            "hand_in": [["done"]]})
+        cls.fakes = install_turns(cls.home, said, WORK, fixer=2)
         cls.done, cls.notes, cls.states = {}, {}, {}
         for name, before in zip(TASKS, (None, cls.landed_before, cls.cut_in_pieces)):
             if before:
@@ -142,7 +134,6 @@ class ThreeRuns(unittest.TestCase):
             self.assertEqual((state["state"], state["merged"]), ("pass", True), name)
 
     def test_runs_as_its_file_once_and_its_failing_exit_sends_the_round_back(self):
-        # after the review, failing, its re-run failing, then passing after the next turn's review
         want = {"./tests/often.sh", "./tests/quick.sh", "./tests/other.sh"}
         first, second = handed(self.notes["two"])
         self.assertEqual((set(first), first.count("./tests/often.sh"), self.notes["two"][-1]),

@@ -56,10 +56,7 @@ def _chosen(wt, base, record, red=(), reds=None):
 class RenamedTestFileInQuickSet(unittest.TestCase):
     def _renamed_repo(self, edit=True):
         tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="ak-renamed-"))
-        wt, base = _repo(tmp, {
-            "tests/test_old.py": BODY,
-            "tests/test_other.py": "unrelated\n",
-        })
+        wt, base = _repo(tmp, {"tests/test_old.py": BODY})
         _git(wt, "mv", "tests/test_old.py", "tests/test_new.py")
         if edit:
             (wt / "tests/test_new.py").write_text(BODY + "def test_more():\n    pass\n")
@@ -68,7 +65,7 @@ class RenamedTestFileInQuickSet(unittest.TestCase):
         return wt, base
 
     def test_renamed_file_edited_or_not_is_handed_under_new_path(self):
-        record = {"tests/test_old.py": 1.5, "tests/test_other.py": 2.0}
+        record = {"tests/test_old.py": 1.5}
         for edit in (True, False):
             with self.subTest(edit=edit):
                 wt, base = self._renamed_repo(edit=edit)
@@ -76,12 +73,12 @@ class RenamedTestFileInQuickSet(unittest.TestCase):
 
     def test_renamed_file_timed_in_parts_is_handed_whole_under_new_path(self):
         wt, base = self._renamed_repo()
-        record = {"tests/test_old.py::test_1": 0.5, "tests/test_other.py": 2.0}
+        record = {"tests/test_old.py::test_1": 0.5}
         self.assertEqual(_chosen(wt, base, record), (LINE, ["tests/test_new.py"]))
 
     def test_renamed_file_held_red_by_old_name_or_part_is_left_out(self):
         wt, base = self._renamed_repo()
-        record = {"tests/test_old.py": 1.5, "tests/test_other.py": 2.0}
+        record = {"tests/test_old.py": 1.5}
         for red in (("tests/test_old.py",), ("tests/test_old.py::test_3",)):
             with self.subTest(red=red):
                 self.assertIsNone(_chosen(wt, base, record, red=red))
@@ -92,7 +89,7 @@ class RenamedTestFileInQuickSet(unittest.TestCase):
         for spelling in ("./tests/test_old.py", "tests//test_old.py",
                          "tests/../tests/test_old.py", "link/test_old.py"):
             with self.subTest(spelling=spelling):
-                record = {spelling: 1.5, "tests/test_other.py": 2.0}
+                record = {spelling: 1.5}
                 self.assertIsNone(_chosen(wt, base, record))
 
     def test_in_place_edit_keeps_existing_spelling_beside_rename(self):

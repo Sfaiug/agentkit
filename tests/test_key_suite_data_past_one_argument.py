@@ -27,7 +27,8 @@ PART = "part-%04d-" + "x" * 52
 # Each piece of the landing's suite logs its share and the parts the record in the file AK_TIMES
 # names holds, in its clone's Git storage; then it, and the task's own check (`check`, which a
 # helper runs as a piece too), pass each part as suite_times.passed prints it.
-SUITE_SH = ('[ -n "$1" ] || echo "$AK_SHARD" "$(grep -o "suite\\.sh::" "$AK_TIMES" | wc -l)"'
+SUITE_SH = ('if [ -n "$AK_ONLY" ]; then cp "$AK_ONLY" "$AK_RAN"; exit; fi\n'
+            '[ -n "$1" ] || echo "$AK_SHARD" "$(grep -o "suite\\.sh::" "$AK_TIMES" | wc -l)"'
             ' >>"$(git rev-parse --git-common-dir)/suite.log"\n'
             f"awk 'BEGIN {{ for (i = 1; i <= {PARTS}; i++)"
             f' printf "PASS  suite.sh::{PART} (1.0s)\\n", i }}\'\n')

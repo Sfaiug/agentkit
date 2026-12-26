@@ -63,10 +63,10 @@ class ThreeRuns(unittest.TestCase):
         cls.rig = Rig(cls.home, "widgets", files={
             "AGENTS.md": "---\nhealth: none\ntests: python3 suite.py\n---\n# widgets\n",
             "suite.py": SUITE.format(said=said.address), "widget.txt": "v1\n",
-            "tests/often.sh": OFTEN, "tests/other.sh": "true\n"})
+            "tests/often.sh": OFTEN})
         cls.rig.git("config", "ak.repository", "0123456789ab")
         cls.home.write(".agentkit/state/test-times-0123456789ab.json",
-                       {"./tests/often.sh": 1, "./tests/other.sh": 1})
+                       {"./tests/often.sh": 1})
         GitHub(cls.home).grant(cls.rig.slug, "WRITE")
         akconfig.write(cls.home, ["opus", "astra"])
         cls.fakes = fakeadapter.install(cls.home, claude=WORK, codex=[

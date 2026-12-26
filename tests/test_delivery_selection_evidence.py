@@ -122,10 +122,11 @@ class SelectionEvidence(Selection):
         with (patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(times))),
               patch.object(land, "red_tests", return_value=())):
             got = round_tests.chosen(self.loop())
-        self.assertEqual(got, (LINE, ["renamed.py", long_recent]))
+        self.assertEqual(got, (LINE, ["renamed.py", long_recent, "alias.py"]))
         self.assertEqual(strict_json(self.round_dir / f"selection-{self.head()}.json")["tests"], [
             {"name": "renamed.py", "reason": "edited", "estimated_seconds": None},
             {"name": long_recent, "reason": "ranked", "estimated_seconds": 2.5},
+            {"name": "alias.py", "reason": "ranked", "estimated_seconds": 3.0},
         ])
 
     def test_missing_context_legacy_states_and_pre_selection_capture(self):
@@ -297,7 +298,7 @@ class SelectionEvidence(Selection):
                          "recent.py": 1.0, "part.py": 0.1, "linked.py": 0.1, "whole_edit.py": 0.1})
         self._commit({"notes.txt": "unrelated\n"}, "unrelated change")
         with patch.object(land, "red_tests", return_value=()):
-            self.assertIsNone(round_tests.chosen(self.loop()))
+            initial = round_tests.chosen(self.loop())
         self.assertNotIn("pattern_matches", strict_json(self.round_dir / f"selection-{self.head()}.json"))
         self.git(self.wt, "mv", "linked.py", "moved_rule.py")
         self._commit({"specs/core.rs": "fn main() {}\n", "example_widget.js": "ok\n",
@@ -307,7 +308,10 @@ class SelectionEvidence(Selection):
         head = self.head()
         with patch.object(land, "red_tests", return_value=("part.py",)):
             got = round_tests.chosen(self.loop(head=head))
-        self.assertEqual(got, (LINE, ["moved_rule.py", "whole_edit.py", "recent.py"]))
+        rules = ["./rules/dots.py", "rules/local_only.py", "rules/plus.py", "limit.py",
+                 "rules/spec_check.py", "rules/space.py"]
+        self.assertCountEqual(initial[1], ["linked.py", "part.py", "whole_edit.py", "recent.py", *rules])
+        self.assertEqual(got, (LINE, ["moved_rule.py", "whole_edit.py", "recent.py", *rules]))
         self.assertEqual(strict_json(self.round_dir / f"selection-{head}.json")["pattern_matches"],
                          ["./rules/dots.py", "rules/plus.py", "limit.py", "rules/spec_check.py",
                           "rules/space.py", "recent.py"])
@@ -321,14 +325,15 @@ class SelectionEvidence(Selection):
         self.keep_times({"limit.py": 0.2, "recent.py": 0.1, "late_rule.py": 0.05, "whole_edit.py": 1.5})
         self._commit({"example_widget.js": "ok\n", "whole_edit.py": "changed\n"}, "change")
         (self.wt / "limit.py").write_text("pass\n")
+        expected = (LINE, ["whole_edit.py", "late_rule.py", "recent.py", "limit.py"])
         with patch.object(land, "red_tests", return_value=()):
-            self.assertEqual(round_tests.chosen(self.loop(target=target)), (LINE, ["whole_edit.py"]))
+            self.assertEqual(round_tests.chosen(self.loop(target=target)), expected)
         self.assertEqual(strict_json(self.round_dir / f"selection-{self.head()}.json")["pattern_matches"],
                          ["limit.py"])
         for head, override in (("1" * 40, patch.object(verification_patterns, "matches", side_effect=RuntimeError)),
                                ("2" * 40, patch.object(verification_patterns, "MAX_BYTES", 1))):
             with override, patch.object(land, "red_tests", return_value=()):
-                self.assertEqual(round_tests.chosen(self.loop(head=head, target=target)), (LINE, ["whole_edit.py"]))
+                self.assertEqual(round_tests.chosen(self.loop(head=head, target=target)), expected)
             data = strict_json(self.round_dir / f"selection-{head}.json")
             self.assertEqual((data["tests"][0]["name"], "pattern_matches" in data), ("whole_edit.py", False))
         for idx, exc in enumerate((record.StopRequested("stop"), gitcall.Stopped("stopped")), 3):
