@@ -79,11 +79,6 @@ class ConfigWithoutModels(unittest.TestCase):
         self.assertIn(f"workers {workers}", done.out.splitlines())
         self.assertEqual(self.config.read_text(), OLD)
 
-    def test_max_runs_is_still_the_home_file_s(self):
-        done = self.home.ak("run", "status", env={"AK_MAX_RUNS": None})
-        self.assertEqual(done.code, 0, done.out + done.err)
-        self.assertIn("at most 2 runs at once", done.out.splitlines()[0])
-
     @unittest.skipUnless(REAL_TMUX, "no tmux installed")
     def test_the_first_seat_writes_the_shipped_models_and_keeps_max_runs(self):
         fakeadapter.install(self.home, claude="pass")

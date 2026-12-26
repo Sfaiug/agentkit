@@ -170,7 +170,8 @@ class SlotWaiter(unittest.TestCase):
         # one run at a time, and the slot asked every second rather than every half minute;
         # a calm host injected, so a small machine (a suite helper's VM) admits the first run
         home = Home()
-        home.env.update(AK_MAX_RUNS="1", AK_SLOT_POLL="1", AK_HOST_READINGS=json.dumps(
+        del home.env["AK_MAX_RUNS"]
+        home.env.update(AK_SLOT_POLL="1", AK_HOST_READINGS=json.dumps(
             {"cpus": 4, "load": 0, "free_mb": 16000}))
         self.addCleanup(home.close)
         first, second = Rig(home, "widgets"), Rig(home, "gadgets")
@@ -181,6 +182,7 @@ class SlotWaiter(unittest.TestCase):
         until("the first run started", lambda: claude.n == 1, bound=120, running=holding)
         holder, = taskfile.runs(home)
         self.addCleanup(home.ak, "run", "stop", holder.name)
+        akconfig.write(home, ["opus"], settings={"min_free_mb": 99999})
         waiter = home.spawn("run", str(taskfile.write(home, second.path, "Add gadget file")),
                             "--no-merge")
 

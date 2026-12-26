@@ -88,13 +88,11 @@ $run_budget
 $rounds_refusal
 --no-worktree uses the repo's current branch; --no-merge keeps work local.
 --bg detaches and prints a launch receipt, run ID and result path.
---first admits the run ahead of every queued run without it, skipping the count cap and a pinned load gate; a heavy suite turn still goes by wait.
+--first admits the run ahead of every queued run without it, skipping a pinned load gate; a heavy suite turn still goes by wait.
 From a seat, --exec, --review, --anyway and --first are refused: ak picks the models,
 decides what goes first and refuses a second run of a change under way.
 Several task files run as one job of independent pieces; --parallel caps it.
 --in-order starts each task once the one before it merged, and none after one that did not.
-max_runs caps the count when positive; 0 leaves host memory as the gate
-(config.toml or AK_MAX_RUNS).
 $pr_delivery
 Task size: $executor_size.
 Seat's work: $orchestrator_size.

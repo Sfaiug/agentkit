@@ -159,7 +159,6 @@ class CapacityCpuWake(Sandbox):
 
     def test_ordinary_timing_and_damaged_readings(self):
         for name, env, hold, extra, between, validate, holder, steady in (
-            ("count", {"AK_MAX_RUNS": "1"}, HOST, {}, ..., None, True, False),
             ("load-injected", {"AK_MAX_LOAD": "4", "AK_HOST_READINGS": "{}"}, LOADED, {}, ..., None, False, False),
             ("load-frozen", {"AK_MAX_LOAD": "4"}, {**HOST, "load": 4.0}, {}, ..., None, True, False),
             ("load-no-between", {"AK_MAX_LOAD": "4"}, LOADED, {}, None, None, False, False),

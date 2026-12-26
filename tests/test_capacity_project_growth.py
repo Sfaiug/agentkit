@@ -85,14 +85,14 @@ class CapacityProjectGrowth(Sandbox):
             if (run_dir / "run.json").exists():
                 record.save_state(run_dir, {"run_id": run_id, "state": "pass"})
 
-    def probe(self, repo, readings, *, limit=8, extra=None):
+    def probe(self, repo, readings, *, extra=None):
         state = {"run_id": "caller", "run_depth": 0, "state": "queued", "slot_waiting": True}
         if repo is not ...:
             state["repo"] = repo
         if extra:
             state.update(extra)
         with gate.admission():
-            admitted = gate.claim_slot(state, limit, readings)
+            admitted = gate.claim_slot(state, readings)
         return admitted, state
 
     def unit_readings(self, room, *, cpus=8, shared=False, free_mb=32768, total_mb=65536):
@@ -213,8 +213,6 @@ class CapacityProjectGrowth(Sandbox):
                                                  "building_cpu_waited": 2})[1]["slot_wait_kind"], "cpu")
         self.assertEqual(self.probe(SMALL_REPO, {**roomy, "slice_memory_pressure": 15})[1]["slot_wait_kind"],
                          "unit memory")
-        self.assertEqual(self.probe(SMALL_REPO, roomy, limit=1)[1]["slot_wait_kind"], "count")
-        self.assertTrue(self.probe(SMALL_REPO, roomy, limit=1, extra={"first": True})[0])
         with patch.object(stuck, "slot_stall", return_value="caller"):
             ok, st = self.probe(LARGE_REPO, self.unit_readings(1000))
             self.assertTrue(ok)

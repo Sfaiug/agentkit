@@ -127,7 +127,7 @@ class MemoryGate(unittest.TestCase):
                 patch.object(config, "RUNS", root.parent), \
                 patch.object(record, "process_owner", return_value={"pid": 1}), \
                 patch.object(host, "host_readings", return_value=readings):
-            self.assertFalse(gate.claim_slot(state, 1))
+            self.assertFalse(gate.claim_slot(state))
         self.assertEqual(state["slot_wait_kind"], "unit memory")
         self.assertIn("in use", state["slot_wait_reason"])
         self.assertIn("with cache", state["slot_wait_reason"])

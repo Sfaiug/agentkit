@@ -33,7 +33,7 @@ class HandedBackBehindTheFirst(unittest.TestCase):
             back.append(counted)
             raise Replaced
 
-        with patch.object(config, "RUNS", runs), patch.object(config, "max_runs", return_value=0), \
+        with patch.object(config, "RUNS", runs), \
                 patch.dict(os.environ, {waiter.SLOT_WAIT_ENV: "1000.0 5.0"}), \
                 patch.object(gate, "slot_lock", side_effect=AssertionError("took the slot lock")), \
                 self.assertRaises(Replaced):

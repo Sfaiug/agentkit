@@ -53,7 +53,7 @@ class AMachinesPageSaysWhatItRanShortOfFirstIn7Days(unittest.TestCase):
                 term.keys("Enter")
                 screen = term.wait(lambda s: f"config · machines · {title}" in s and "last 7 days" in s and "esc back" in s)
                 rows = [" ".join(line.replace("›", "").split()) for line in screen.splitlines() if line.strip()]
-                at = next(i for i, line in enumerate(rows) if line.startswith("runs at once"))
+                at = next(i for i, line in enumerate(rows) if line.startswith("tests"))
                 self.assertEqual(rows[at + 1], f"short of first {want}", rows)
                 if leave:
                     term.keys("Escape")
@@ -66,7 +66,7 @@ class AMachinesPageSaysWhatItRanShortOfFirstIn7Days(unittest.TestCase):
             before = cfg.read_bytes()
             check("this one", "memory in 2 of 4 hours · processors in 1", leave=False)
             add(this, [(12 * H + 1800, 6.0)])        # kept while open -> shown only on reopen
-            term.keys("Down", "Down", "Down")
+            term.keys("Down", "Down")
             on_row = term.wait("› short of first")
             self.assertIn("short of first memory in 2 of 4 hours · processors in 1", " ".join(on_row.split()))
             keys = next(line for line in reversed(on_row.splitlines()) if line.strip())

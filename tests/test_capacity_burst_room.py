@@ -52,10 +52,10 @@ class CapacityBurstRoom(Sandbox):
         record.save_state(directory, state)
         return directory
 
-    def claim(self, name, readings, *, limit=0):
+    def claim(self, name, readings):
         directory = config.RUNS / name
         state = record.read_state(directory)
-        admitted = gate.claim_slot(state, limit, readings)
+        admitted = gate.claim_slot(state, readings)
         record.save_state(directory, state)
         return admitted, record.read_state(directory)
 
@@ -188,7 +188,6 @@ class CapacityBurstRoom(Sandbox):
             self.assertEqual(state["slot_wait_kind"], "unit memory")
             self.assertTrue(self.claim("l4", {**large, "free_mb": 200})[0])
         self.queued("l5", NOW + 5)
-        self.assertEqual(self.claim("l5", large, limit=3)[1]["slot_wait_kind"], "count")
         with patch.dict(os.environ, {"AK_MAX_LOAD": "2"}):
             self.assertEqual(self.claim("l5", {**large, "load": 4})[1]["slot_wait_kind"], "load")
         self.assertEqual(
@@ -240,18 +239,17 @@ class CapacityBurstRoom(Sandbox):
         self.assertEqual(self.claim("fresh", VM)[1]["slot_wait_kind"], "count")
         self.assertEqual(self.claim("round2", VM)[1]["slot_wait_kind"], "count")
         with patch.dict(os.environ, {"AK_MAX_LOAD": "1"}):
-            admitted, state = self.claim("urgent", {**VM, "load": 9}, limit=1)
+            admitted, state = self.claim("urgent", {**VM, "load": 9})
             self.assertFalse(admitted)
             self.assertEqual(state["slot_wait_kind"], "memory")
             self.assertIn("above 1 G reserve", state["slot_wait_reason"])
-            self.assertTrue(self.claim("urgent", {**VM, "free_mb": 2500, "load": 9}, limit=1)[0])
+            self.assertTrue(self.claim("urgent", {**VM, "free_mb": 2500, "load": 9})[0])
         self.finish("urgent")
         self.queued("fix", NOW + 9,
                     waiting_on={"line": "land-acme.lock", "joined": 1, "fix": {"line": "failed"}})
-        self.assertEqual(self.claim("fix", VM, limit=1)[1]["slot_wait_kind"], "memory")
+        self.assertEqual(self.claim("fix", VM)[1]["slot_wait_kind"], "memory")
         self.finish("fix")
         self.assertEqual(self.claim("fresh", VM)[1]["slot_wait_kind"], "count")
-        self.assertEqual(self.claim("round2", VM, limit=2)[1]["slot_wait_kind"], "count")
         self.assertEqual(self.claim("round2", VM)[1]["slot_wait_kind"], "memory")
 
 

@@ -80,12 +80,12 @@ class TheHomesWorkWordsPlaceTurns(unittest.TestCase):
                 self.assertIn(": work must list only turns and tests", done.err)
 
     @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-    def test_top_work_is_saved_in_the_top_order_beside_max_runs(self):
+    def test_top_work_is_saved_in_the_top_order_beside_max_gates(self):
         home = Home()
         self.addCleanup(home.close)
         home.env["AGENTKIT_ADAPTER_DIR"] = str(ADAPTERS)
         path = akconfig.write(home, {"one": "echo", "two": "echo"},
-                              settings={"acme_knob": "on", "max_runs": 3, "work": ["turns"]})
+                              settings={"acme_knob": "on", "max_gates": 3, "work": ["turns"]})
         (home.path / "code").mkdir()
         done = home.ak("orch", "demo", "--model", "two", "--workers", "one", tty=True,
                        cwd=home.path / "code")
@@ -94,7 +94,7 @@ class TheHomesWorkWordsPlaceTurns(unittest.TestCase):
         self.assertEqual(tomllib.loads(text)["work"], ["turns"])
         top = [line.split(" = ", 1)[0]
                for line in text.split("\n[", 1)[0].splitlines() if " = " in line]
-        self.assertEqual(abs(top.index("work") - top.index("max_runs")), 1, top)
+        self.assertEqual(abs(top.index("work") - top.index("max_gates")), 1, top)
         self.assertLess(top.index("work"), top.index("acme_knob"), top)
 
 

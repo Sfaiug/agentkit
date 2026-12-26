@@ -1725,9 +1725,6 @@ def run_job_loop(cfg, job_dir, job):
     last_picker = [0.0]
     opts = job.get("opts") or {}
     parallel = job.get("parallel")
-    limit = config.max_runs()
-    if limit:
-        parallel = min(parallel, limit) if parallel else limit
     # This process owns the receipt from here on, so a kill reads as unfinished, not
     # running. Under the recovery lock a `--bg` child starts only after its launcher's
     # handoff save, the way a run child waits on its own receipt.

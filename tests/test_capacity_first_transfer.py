@@ -146,11 +146,6 @@ class FirstTransfer(ResumeSandbox):
             state["process_identity"] = None
         self.expect_full_poll()
 
-    def test_count_refusal_at_the_head(self):
-        self.receipt("holder", state="running", **self.other_owner)
-        self.expect_full_poll()
-        self.assertEqual(gate.slot_queue()[1:3], (1, ["acme"]))
-
     def test_queue_went_stale_during_announcement(self):
         self.receipt("first", queued_at=BASE - 10)
         self.announce.side_effect = lambda _: setattr(self, "elapsed", 60)
@@ -167,10 +162,10 @@ class FirstTransfer(ResumeSandbox):
         self.enterContext(patch.object(history, "recent_peak_rss_mb", return_value=None))
         leader = self.receipt("leader", queued_at=BASE - 10)
         with gate.admission(self.target), record.record(self.target) as state:
-            self.assertFalse(gate.claim_slot(state, 3, launch=True))
+            self.assertFalse(gate.claim_slot(state, launch=True))
             self.assertEqual(state["slot_wait_kind"], "count")
         with gate.admission(leader), record.record(leader) as state:
-            self.assertTrue(gate.claim_slot(state, 3))
+            self.assertTrue(gate.claim_slot(state))
 
         def move_ahead(_):
             queued = record.read_state(self.target)

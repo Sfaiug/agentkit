@@ -86,7 +86,7 @@ class FrozenAdmission(unittest.TestCase):
     def test_frozen_runs_hold_the_load_gate(self):
         self.hold(7)
         state = record.read_state(self.queued("20250925-1300-waiter"))
-        self.assertFalse(gate.claim_slot(state, 32))
+        self.assertFalse(gate.claim_slot(state))
         self.assertEqual(state["slot_wait_reason"],
                          "waiting for the host to calm · load 2 + 7 frozen runs, limit 8")
         self.assertEqual(state["slot_wait_kind"], "load")
@@ -94,17 +94,17 @@ class FrozenAdmission(unittest.TestCase):
     def test_thawed_runs_admit_as_usual(self):
         self.hold(7)
         state = record.read_state(self.queued("20250925-1300-waiter"))
-        self.assertFalse(gate.claim_slot(state, 32))
+        self.assertFalse(gate.claim_slot(state))
         self.assertEqual(state["slot_wait_kind"], "load")
         for n in range(7):
             self.thaw(f"20250925-120{n}-held")
-        self.assertTrue(gate.claim_slot(state, 32))
+        self.assertTrue(gate.claim_slot(state))
         self.assertEqual(state["state"], "running")
 
     def test_first_ignores_frozen_runs(self):
         self.hold(7)
         state = record.read_state(self.queued("20250925-1300-first", first=True))
-        self.assertTrue(gate.claim_slot(state, 32))
+        self.assertTrue(gate.claim_slot(state))
         self.assertEqual(state["state"], "running")
 
     def test_one_frozen_run_reads_singular(self):
@@ -112,7 +112,7 @@ class FrozenAdmission(unittest.TestCase):
         with patch.dict(os.environ,
                         {"AK_HOST_READINGS": json.dumps({**HEALTHY, "load": 8})}):
             state = record.read_state(self.queued("20250925-1300-waiter"))
-            self.assertFalse(gate.claim_slot(state, 32))
+            self.assertFalse(gate.claim_slot(state))
         self.assertEqual(state["slot_wait_reason"],
                          "waiting for the host to calm · load 8 + 1 frozen run, limit 8")
 
@@ -121,7 +121,7 @@ class FrozenAdmission(unittest.TestCase):
         with patch.dict(os.environ,
                         {"AK_HOST_READINGS": json.dumps({**HEALTHY, "load": 41})}):
             state = record.read_state(self.queued("20250925-1300-waiter"))
-            self.assertFalse(gate.claim_slot(state, 32))
+            self.assertFalse(gate.claim_slot(state))
         self.assertEqual(state["slot_wait_reason"],
                          "waiting for the host to calm · load 41, limit 8")
 

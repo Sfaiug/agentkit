@@ -44,7 +44,7 @@ class TheMachinesPagesKeysDoWhatTheGuideSays(unittest.TestCase):
             # Home's page: Enter leaves work as it was, and the key line names no Enter.
             term.keys("Enter")
             for row, after in (("builds and reviews ● on", "tests ○ off"),
-                               ("tests ○ off", "runs at once")):
+                               ("tests ○ off", "short of first")):
                 keys = key_line(term.wait(lambda s, row=row: "config · machines · this one" in s
                                           and f"› {row}" in " ".join(s.split()) and "esc back" in s))
                 self.assertTrue("␣ mark" in keys and "⏎" not in keys, keys)
@@ -55,7 +55,7 @@ class TheMachinesPagesKeysDoWhatTheGuideSays(unittest.TestCase):
             term.wait(on_list)
 
             # Stand-in's pages (listed and apart): `⏎ pick` and `⏎ take back`.
-            for title, downs in (("acme-box", 6), ("acme-mini", 0)):
+            for title, downs in (("acme-box", 5), ("acme-mini", 0)):
                 term.keys("Down", "Enter")
                 term.wait(lambda s, title=title: f"config · machines · {title}" in s
                           and "make this the home" in s and "esc back" in s)

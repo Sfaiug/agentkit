@@ -96,7 +96,7 @@ class CapacityThreadRoom(Sandbox):
 
     def claim(self, readings=None, **extra):
         """Whether a queued run goes in, ended once it does, and its state."""
-        if admitted := gate.claim_slot(state := self.queued(**extra)[1], 0, readings):
+        if admitted := gate.claim_slot(state := self.queued(**extra)[1], readings):
             self.save("w", state="pass")
         return admitted, state
 
