@@ -314,20 +314,29 @@ def transcript(record, cwd, conversation):
     Codex names it through the seat's home, whose `sessions` is a link the seat's removal takes
     away; where the link leads stays (tools/codex-seat.py `seat_home`), so that is the path.
     The one the seat is in (`claimed`), whichever thread is asked about: a thread it left keeps
-    its own in its `left` entry (`notify.left`).  A run's turn has no record, None: its thread's
-    is found by its id, the last written, in every home a turn runs on (adapters/codex.sh): the
-    usual one, where a machine's turn comes home too, an account's or `$CODEX_HOME`."""
-    from glob import escape, iglob
+    its own in its `left` entry (`notify.left`).  A run's turn, whose record names its `turn`, has
+    its thread's by its id (`_turn_rollout`)."""
     if not conversation:
         return None
-    if record is None:
-        usual = str(Path.home() / ".codex")
-        # Unlike Path.glob on 3.11, iglob skips a day removed during the scan.
-        return max((path for home in (f"{escape(usual)}*", escape(os.environ.get("CODEX_HOME") or usual))
-                    for path in iglob(f"{home}/sessions/*/*/*/rollout-*-{escape(conversation)}.jsonl")),
-                   key=os.path.getmtime, default=None)
+    if record.get("turn"):
+        return _turn_rollout(record.get("account"), cwd, conversation)
     path = saved_transcript(record) or (read(record).get("event") or {}).get("transcript_path")
     return str(Path(path).resolve()) if isinstance(path, str) and path else None
+
+
+def _turn_rollout(account, cwd, thread):
+    """That thread's rollout in the home a turn in `cwd` on that login ran on, the one
+    adapters/codex.sh picks, else in the usual one, where a turn on a machine comes home."""
+    from glob import escape, iglob
+    usual = Path.home() / ".codex"
+    own = os.environ.get("CODEX_HOME") or usual
+    if named := config.account_env(account)[config.ACCOUNT_ENV]:
+        own = f"{usual}-{named}"
+    elif str(own).startswith(f"{usual}-"):    # another account's, handed down by a seat
+        own = usual
+    # Unlike Path.glob on 3.11, iglob skips a day removed during the scan.
+    return next((path for home in (Path(cwd, own), usual) for path in iglob(
+        f"{escape(str(home))}/sessions/*/*/*/rollout-*-{escape(thread)}.jsonl")), None)
 
 
 def _remote_of(path):

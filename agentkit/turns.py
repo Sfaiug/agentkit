@@ -1169,7 +1169,7 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
     if base:
         env[worker.BASE_ENV] = base
     rules = (config.workspace_rules(entry["harness"]) or ()) if role.startswith("reviewer") else ()
-    attempt, calls, last_kill, account, span = 1, 0, None, None, None
+    attempt, calls, last_kill, account, span, refused = 1, 0, None, None, None, False
     last_dir, last_sid = Path(previous) if previous is not None else None, session
 
     def turn(text, target, session):
@@ -1179,7 +1179,7 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         it, so a retry that outlived the sweep would otherwise run a whole turn no
         record wants anymore.
         """
-        nonlocal account, span, last_dir, last_sid
+        nonlocal account, span, last_dir, last_sid, refused
         run_record.stop_check(run_dir)
         account = usage.account(cfg, entry["provider"], model=name)[0]
         began = time.time()
@@ -1216,6 +1216,12 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
                 result = worker.turn(cfg, name, text, cwd, target, role, session, env=named,
                                      limit=limit, log=log, places=places, where=where,
                                      hidden=[Path(cwd, name) for name in hidden])
+                refused = False
+                if handover is not None and attempt == 2:    # the turn `again` may offer
+                    # here, as a reviewer's copy may hold the record and goes with the turn
+                    with suppress(OSError):    # unread, it goes on as any other failure
+                        refused = harness_plugin(entry["harness"]).safety_paused(
+                            {"turn": str(target), "account": account}, cwd, result[2] or session)
         except worker.LoginExpired as expired:
             log(f"{role} {name} cannot authenticate: {expired.why}; the run waits for that "
                 "login rather than retrying into it")
@@ -1279,9 +1285,7 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         """Wait out that failure, its second in a row offered to another worker first."""
         nonlocal attempt
         if handover is not None and attempt == 2:
-            detail, refused = f"{why} (twice in a row)", False
-            with suppress(OSError):     # unread, it goes on as any other failure
-                refused = harness_plugin(entry["harness"]).safety_paused(None, workspace, session)
+            detail = f"{why} (twice in a row)"
             if not refused and (new := handover(detail)) is not None:
                 raise TransientHandover(name, new, session, detail)
             log(f"WARN {role} {name} {detail}; " + (
