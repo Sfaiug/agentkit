@@ -62,6 +62,20 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual(sum(self.name in line and "through its own server" in line
                              for line in self.lines), len(self.tries))
 
+    def test_its_owner_is_asked_only_once_a_try_brings_nothing(self):
+        told = lambda: bool(self.state["stalls"][self.name].get("told"))
+        self.seat_refused()
+        watch.seat_write(self.name, safety_pause={"since": 0, "tried": self.now})   # refused for long
+        for _ in range(60):     # three hours of tries refused anew, on a screen that shows none
+            if self.look(180):
+                self.refuse_again()
+        self.assertEqual((len(self.tries), told()), (3, False))
+        for _ in range(21):
+            self.look(180)      # the next try goes in, and nothing comes of it
+        self.assertEqual((len(self.tries), told()), (4, False))
+        self.look(180)
+        self.assertTrue(told())
+
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()
         # Lines went in as the refused turn ended: two were done within its window of two seconds.

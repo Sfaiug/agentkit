@@ -8803,6 +8803,11 @@ def health(cfg, state, dry_run, log, names=None):
                 stalls.pop(name)    # a quiet or login episode is over; this stall is a new one
             entry = stalls.setdefault(name, {"since": now})
             observe(entry, pane, harness, now)
+            if continued:
+                # A new refusal says ak's tries do reach it, whatever its screen shows: the hour starts
+                # over, plus six minutes, as the next try goes in up to an hour later.
+                entry["since"] = max(entry["since"],
+                                     (recorded_error_at(harness, name)[1] or 0) + 2 * STALL_WAIT)
             entry["signature"] = mark
             stood = now - entry["since"]
             quiet = now - max(entry["stall_at"], entry["changed_at"])
