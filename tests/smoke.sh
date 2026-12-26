@@ -1071,8 +1071,10 @@ SH
 # --- offline_session: notices ---------------------------------------------
   session_state_check || no "offline_session notices"
 # --- offline_seat: seat states --------------------------------------------
-  python3 "$REPO/tests/test_seat_doing_and_who_says.py" || no "offline_seat seat states"
-  seat_state_check || no "offline_seat seat states"
+  seat_rc=0
+  python3 "$REPO/tests/test_seat_doing_and_who_says.py" || seat_rc=1
+  seat_state_check || seat_rc=1
+  [ "$seat_rc" = 0 ] || no "offline_seat seat states"
 # --- offline_projects: project menu ---------------------------------------
   python3 "$REPO/tests/test_project_menus.py" || no "offline_projects project menu"
 # --- offline_desktop: desktop notices -------------------------------------
