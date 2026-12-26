@@ -7,7 +7,8 @@ from unittest.mock import Mock, patch
 
 import test_key_every_change_lands_through_the_whole_suite as whole
 import test_merge_step as step
-from agentkit import behind, config, deliver, gitcall, history, land, record, roundloop, run, watch
+from agentkit import (behind, config, deliver, gitcall, history, land, record, roundloop, run, versions,
+                      watch)
 from fixtures.clock import Clock
 
 RULES = whole.RULES.replace("health:", "users: none\nhealth:")
@@ -161,6 +162,8 @@ class Join(unittest.TestCase):
 
     def goes_at_once(self, lp, suite="true"):
         self.assertEqual(self.next_pass(lp, suite), (True, False))
+        # The ak it was started on may not know what it is told: it goes on with the installed one.
+        self.assertIsNone(versions.pinned({**lp.state, "ak_checkout": "/older"}))
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
 

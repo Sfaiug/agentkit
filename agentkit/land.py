@@ -275,6 +275,11 @@ def green_delivery(wait):
     return "land" in wait and "fix" not in wait
 
 
+def joins_anew(wait):
+    """Whether a pass told `wait`'s member to join anew (`_join_anew`)."""
+    return "anew" in (wait.get("fix") or {})
+
+
 def red_stack(wait):
     """Whether the lander found `wait`'s member red on top of runs ahead of it, named in its
     `after`.  Its fixer works on the member's branch rebased onto the target, which holds

@@ -1612,7 +1612,7 @@ def land_from_line(lp, upstream, deliver):
     if "fix" not in wait:
         return rejoin_line(lp, upstream, "waiting for the lander")
     failure = wait["fix"]
-    if failure.get("anew"):
+    if landing.joins_anew(wait):
         # The branch as origin has it: this clone's own ref can be stale, or a tag take its name.
         tip = _fetch_target_tip(lp, upstream, saved_turn_path(wait["line"]))
         if tip is None:
