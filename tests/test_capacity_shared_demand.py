@@ -28,7 +28,7 @@ class SharedDemandFixture:
         self.worker_dir, self.run_scope = self.runs_dir / "lander.scope", self.runs_dir / "run1.scope"
         for p in (self.proc, self.repo, self.worker_dir, self.run_scope, *(self.root / n for n in ("home", "runs", "state"))):
             p.mkdir(parents=True, exist_ok=True)
-        for p, t in ((self.worker_dir / "cpu.weight", f"{host.CPU_WEIGHT_MAX}\n"), (self.run_scope / "cpu.weight", "40\n"),
+        for p, t in ((self.worker_dir / "cpu.weight", f"{host.CPU_WEIGHT_MAX}\n"), (self.run_scope / "cpu.weight", "1\n"),
                      (self.proc / "loadavg", "0.00 0.00 0.00 1/100 1\n"), (self.root / "cgroup", "0::/agentkit.slice/agentkit-runs.slice/lander.scope\n"),
                      (self.proc / "meminfo", "MemTotal: 67108864 kB\nMemAvailable: 67108864 kB\n")):
             p.write_text(t)
@@ -221,7 +221,7 @@ class SharedDemandAdmission(SharedDemandFixture, unittest.TestCase):
             self.now, live[0] = 1000.0, True
             self.assertEqual([self.write_waiter(**ok) or self.slots() for ok in (
                 {"drop": ("run_depth",)}, {"run_depth": None}, {"pid": 12345}, {"pid": pid, "process_identity": me})], [9, 9, 9, 9])
-        (self.worker_dir / "cpu.weight").write_text("40\n")
+        (self.worker_dir / "cpu.weight").write_text("1\n")
         self.assertEqual(self.slots(), 14)
 
     def test_subsecond_grants_at_long_uptime(self):

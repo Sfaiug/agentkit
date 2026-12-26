@@ -43,26 +43,26 @@ class FirstSeatsHaveTheCpuFirst(Sandbox):
     def test_the_mark_moves_the_weight_of_what_is_going(self):
         self.going("mine", "acme", 1)
         self.going("other", "fix-api", 1)
-        self.going("delivering", "fix-api", 10000, waiting_on={"line": "x", "land": "tree"})
-        self.going("merged", "fix-api", 10000, merged=True)
+        self.going("delivering", "fix-api", host.CPU_WEIGHT_MAX, waiting_on={"line": "x", "land": "tree"})
+        self.going("merged", "fix-api", host.CPU_WEIGHT_MAX, merged=True)
         before = self.weights()
         front.once()
         self.assertEqual((self.weights(), self.asked), (before, []))
         config.set_seat_first("acme", True)
         config.rename_session("acme", "build")
         front.once()
-        self.assertEqual(self.weights(), {**before, "mine": 10000})
+        self.assertEqual(self.weights(), {**before, "mine": host.CPU_WEIGHT_MAX})
         front.once()
         self.assertEqual(len(self.asked), 1)
         config.set_seat_first("build", False)
         front.once()
         self.assertEqual(self.weights(), before)
-        self.assertEqual(self.asked, [("agentkit-run-mine.scope", "CPUWeight=10000"),
+        self.assertEqual(self.asked, [("agentkit-run-mine.scope", f"CPUWeight={host.CPU_WEIGHT_MAX}"),
                                       ("agentkit-run-mine.scope", "CPUWeight=idle")])
 
     def test_a_run_has_its_weight_from_its_start(self):
         config.set_seat_first("acme", True)
-        for name, seat, weight in ("mine", "acme", "10000"), ("other", "fix-api", "idle"):
+        for name, seat, weight in ("mine", "acme", host.CPU_WEIGHT_MAX), ("other", "fix-api", "idle"):
             self.going(name, seat, 100)
             unit = f"agentkit-run-{name}.scope"
             with patch.object(run, "own_unit", return_value=unit), \

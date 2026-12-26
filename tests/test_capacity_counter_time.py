@@ -36,7 +36,7 @@ class CounterTime(unittest.TestCase):
         self.slice, self.membership = self.root / "cg/acme.slice", self.root / "cgroup"
         self.runs = self.slice / "runs.slice"
         check, fix, api = (self.runs / f"{name}.scope" for name in ("check", "fix", "api"))
-        for scope, weight in ((check, host.CPU_WEIGHT_MAX), (fix, 40), (api, 40)):
+        for scope, weight in ((check, host.CPU_WEIGHT_MAX), (fix, 1), (api, 1)):
             scope.mkdir(parents=True)
             (scope / "cpu.weight").write_text(f"{weight}\n")
         (self.root / "pressure").mkdir()

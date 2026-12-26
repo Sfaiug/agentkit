@@ -1132,7 +1132,7 @@ def set_property(unit, name, value, log):
     return not done.returncode
 
 
-RUN_CPU_WEIGHT = 40
+RUN_CPU_WEIGHT = 1    # the kernel's least
 
 
 def own_unit(state):
@@ -1147,10 +1147,13 @@ def yield_cpu(unit, log):
     delivery leave, and a thread of theirs that wakes takes its core at once.
 
     A weight shares CPU over time; it does not decide who runs next.  A check's tests wake
-    thousands of times a second, and beside runs at RUN_CPU_WEIGHT each wake stood behind a run
+    thousands of times a second, and beside runs at weight 40 each wake stood behind a run
     thread until its time slice ended: a check took 84 minutes beside busy runs, 43 beside none
     (13 Nov 2026).  Idle is read against the unit's siblings: runs share alike, and the runs'
-    slice keeps its weight beside the seats'.  Asked of a running unit, not among its start's
+    slice keeps its weight beside the seats'.  A slice has that weight on each core by what its
+    units there weigh, and an idle one weighs 3 where 100 weighs 1024: beside a check at 10000
+    the runs got 0.4 of 8 cores and seats' own tests 3.8; at `host.CPU_WEIGHT_MAX` 2.5 and 2.1,
+    the check as fast as before (26 Dec 2026).  Asked of a running unit, not among its start's
     properties: a manager that does not know the word (systemd before 252) refuses a whole
     start, and here only the word, at no WARN line, as the unit then has a run's weight.
     """
@@ -1173,7 +1176,7 @@ def weigh(unit, state, log):
 def run_scope_limits(ceiling_mb=None, *, cap_mb=None, cpu_weight=RUN_CPU_WEIGHT):
     """(cap in MiB, systemd properties) for one run scope.
 
-    CPU and I/O weight stay above the seats', and swap is capped at a quarter of the memory
+    I/O weight stays above the seats', and swap is capped at a quarter of the memory
     cap (`host.swap_allowance_mb`), as a seat's is and as admission allows a slice: room for
     the cold pages an idle process parks there, never for a runaway.  With swap as large as
     the cap, a lander and several runs sat at both caps for hours, paging their test pieces in

@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from test_lander import LanderFixture, land, record, run
 from fixtures.akbin import LOG
-from agentkit import config, deliver as delivery
+from agentkit import config, host, deliver as delivery
 
 UNIT = "agentkit-run-fix-api"
 SERVICE = f"user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service"
@@ -82,8 +82,8 @@ class DeliveringRunHasTheLandingWeight(LanderFixture, unittest.TestCase):
     def test_a_green_member_asks_for_the_checks_weight_before_the_lock_and_merges(self):
         member = self.green()
         self.assertTrue(self.deliver(member))
-        self.assertEqual(self.before_lock, [weight(10000)])
-        self.assertEqual(self.asked(), [weight(10000)])
+        self.assertEqual(self.before_lock, [weight(host.CPU_WEIGHT_MAX)])
+        self.assertEqual(self.asked(), [weight(host.CPU_WEIGHT_MAX)])
         self.assertTrue(record.read_state(member)["merged"])
 
     def test_a_member_whose_target_moved_asks_for_a_runs_cpu_again_as_it_rejoins(self):
@@ -91,7 +91,7 @@ class DeliveringRunHasTheLandingWeight(LanderFixture, unittest.TestCase):
         self.advance(**{"moved.txt": "moved\n"})
         self.assertFalse(self.deliver(member))
         self.assertEqual(record.read_state(member)["state"], "waiting")
-        self.assertEqual(self.asked(), [weight(10000), weight("idle")])
+        self.assertEqual(self.asked(), [weight(host.CPU_WEIGHT_MAX), weight("idle")])
 
     def test_a_first_seats_member_keeps_it_as_it_rejoins(self):
         config.save_session(config.load(), "acme", "opus", ["opus"])
@@ -101,7 +101,7 @@ class DeliveringRunHasTheLandingWeight(LanderFixture, unittest.TestCase):
             state["launched_session"] = "acme"
         self.advance(**{"moved.txt": "moved\n"})
         self.assertFalse(self.deliver(member))
-        self.assertEqual(self.asked(), [weight(10000)])
+        self.assertEqual(self.asked(), [weight(host.CPU_WEIGHT_MAX)])
 
     def test_a_member_in_no_unit_of_its_own_asks_nothing(self):
         member = self.green(scope="none")
@@ -113,7 +113,7 @@ class DeliveringRunHasTheLandingWeight(LanderFixture, unittest.TestCase):
         member = self.green()
         self.assertTrue(self.deliver(member))
         self.assertTrue(record.read_state(member)["merged"])
-        self.assertEqual(self.asked(), [weight(10000)])
+        self.assertEqual(self.asked(), [weight(host.CPU_WEIGHT_MAX)])
         self.assertEqual(len([line for line in self.lines if line.startswith("WARN")]), 1,
                          self.lines)
 

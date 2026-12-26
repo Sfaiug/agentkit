@@ -1525,12 +1525,12 @@ EOF
     *) runs_tasks=$((slice_ceiling * (100 - seats_share) / 100)) ;;
   esac
   for child in agentkit-seats.slice agentkit-runs.slice; do
-    weight=10 own="MemoryLow=$seats_share%"
-    [ "$child" = agentkit-runs.slice ] && weight=40 own="TasksMax=$runs_tasks"
+    weight=10 cpu=10 own="MemoryLow=$seats_share%"
+    [ "$child" = agentkit-runs.slice ] && weight=40 cpu=60 own="TasksMax=$runs_tasks"
     dropin="$HOME/.config/systemd/user/$child.d/weights.conf"
     want="# Written by agentkit's install.sh: seats yield CPU and I/O to runs and keep their share.
 [Slice]
-CPUWeight=$weight
+CPUWeight=$cpu
 IOWeight=$weight
 $own"
     if [ -e "$dropin" ]; then
@@ -1545,8 +1545,8 @@ $own"
       WEIGHTS_CHANGED=1
     fi
     # Updating the file alone must not leave already open seats with the old share.
-    systemctl --user set-property --runtime "$child" "CPUWeight=$weight" "IOWeight=$weight" "$own" 2>/dev/null ||
-      note "run \`systemctl --user set-property --runtime $child CPUWeight=$weight IOWeight=$weight $own\` to apply the shares"
+    systemctl --user set-property --runtime "$child" "CPUWeight=$cpu" "IOWeight=$weight" "$own" 2>/dev/null ||
+      note "run \`systemctl --user set-property --runtime $child CPUWeight=$cpu IOWeight=$weight $own\` to apply the shares"
   done
   # Each seat and each tmux pane holds a run's cap, so a runaway dies alone, long before the
   # slice fills: agentkit-seat-*.scope is a seat's harness with all it starts (and a server

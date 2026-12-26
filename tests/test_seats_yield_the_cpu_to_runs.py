@@ -96,6 +96,10 @@ class SeatsYieldCpu(unittest.TestCase):
                 _, properties = run.run_scope_limits(cap_mb=1000)
                 self.assertLess(int(next(p.split("=")[1] for p in properties if p.startswith("CPUWeight="))),
                                 host.CPU_WEIGHT_MAX)
+                # A slice has its weight on a core by what its units there weigh: with a check
+                # beside eight runs, idle at 3 where 100 weighs 1024, theirs still beats the seats'.
+                idle, check = 8 * 3, host.CPU_WEIGHT_MAX * 10.24
+                self.assertGreater(int(runs["CPUWeight"]) * idle / (idle + check), int(seats["CPUWeight"]))
 
     def readings_by_slice(self, runs):
         parent = self.root / "agentkit.slice"

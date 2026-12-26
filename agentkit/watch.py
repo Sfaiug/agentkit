@@ -10875,7 +10875,8 @@ def start_live_probe(run_dir):
                 orch.start_in_slice(
                     [sys.executable, str(versions.installed_ak()), "watch", "--live", run_dir.name],
                     f"agentkit-live-{run_dir.name}-{time.time_ns()}", env, run_dir / "live.log",
-                    target_slice=orch.run_slice_name(), stdin=follower)
+                    target_slice=orch.run_slice_name(), stdin=follower,
+                    properties=("-p", f"CPUWeight={host.CPU_WEIGHT_MAX}"))
     except (OSError, config.Error):
         pass  # the tick still follows it
 
