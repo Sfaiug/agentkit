@@ -64,6 +64,31 @@ COMMAND_SECONDS = 1800
 HEALTH_PAUSE_SECONDS = 0.5
 FAILED = "refs/release/failed/"     # a ref per failed commit keeps it, and its history, from gc
 
+# What a release's own Python runs to compile its virtualenv on every processor at once, where
+# pip compiles a file at a time (10 of an install's 31 s, 26 Dec 2026).  Its processes share no
+# pipe or lock that one could wait on: the first compiles what the others left, all of it on a
+# host with no room for them.  Like pip it passes over a file that is no Python of this version.
+COMPILE = """\
+import sys
+sys.path = [path for path in sys.path if path]      # not the working directory: project code
+import compileall, os, pathlib
+files = [str(path) for path in pathlib.Path(sys.argv[1]).rglob("*.py")]
+shares, children = len(os.sched_getaffinity(0)), []
+try:
+    for share in range(shares):
+        child = os.fork()
+        if not child:
+            files, children = files[share::shares], []
+            break
+        children.append(child)
+except OSError:
+    pass
+for child in children:
+    os.waitpid(child, 0)
+for file in files:
+    compileall.compile_file(file, quiet=2)
+"""
+
 
 class Failed(Exception):
     """A tick that must end red, with the line that says why."""
@@ -162,8 +187,8 @@ def run(release, argv, seconds=COMMAND_SECONDS, env=None):
     return (124, f"killed after {seconds:.1f}s\n{text}", True) if late else (code, text, False)
 
 
-def must(release, what, argv):
-    code, out, _ = run(release, argv)
+def must(release, what, argv, env=None):
+    code, out, _ = run(release, argv, env=env)
     if code:
         tail = "\n".join(out.splitlines()[-20:])
         raise Failed(f"{what} failed (exit {code}): `{' '.join(argv)}`\n{tail}")
@@ -192,16 +217,9 @@ def prepare(root, sha, migrate=True):
         must(release, "virtualenv", [python, "-m", "venv", ".venv"])
         must(release, "pip install",
              [".venv/bin/pip", "install", "-q", "-r", requirements, "--no-compile"])
-        # On every processor at once, where pip compiles a file at a time (26 Dec 2026: 2 s for
-        # 10); what that leaves, as on a host out of processes or open files, one at a time.
-        # Like pip it passes over a file that is no Python of this version, and runs no code of
-        # the release: imports leave out the working directory and PYTHONPATH, and -S packages'
-        # .pth.  Any other variable still says where compiled files go, as it does for pip.
-        env = {**os.environ, "PYTHONSAFEPATH": "1", "PYTHONPATH": ""}
-        for jobs in ("0", "1"):
-            if run(release, [".venv/bin/python", "-S", "-m", "compileall", "-qq", "-j", jobs,
-                             str(release / ".venv")], env=env)[0] == 0:
-                break
+        # Without PYTHONPATH and, by -S, packages' .pth, it runs no code of the release.
+        must(release, "compile", [".venv/bin/python", "-S", "-c", COMPILE, str(release / ".venv")],
+             env={**os.environ, "PYTHONPATH": ""})
     if config.get("install"):
         must(release, "install", ["bash", "-c", config["install"]])
     if migrate and config.get("migrate"):

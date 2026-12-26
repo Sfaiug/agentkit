@@ -6,6 +6,7 @@ import io
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -29,6 +30,10 @@ keep = {keep}
 """
 
 
+def compiled(path):
+    return Path(importlib.util.cache_from_source(path)).is_file()
+
+
 class ReleaseKit(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix=".ak-test-release-kit-", dir=REPO)
@@ -38,14 +43,21 @@ class ReleaseKit(unittest.TestCase):
         self.restarts = base / "restarts"     # the release each restart ran in, one per line
         self.failing = base / "fail"          # a file named after a release fails its restart once
         self.failing.mkdir()
-        # a stand-in interpreter: `python -m venv DIR` makes a virtualenv whose pip logs the
-        # requirements file it was given and what follows, and its python where it ran,
-        # its import path's variables and what it was asked, to fail
+        # a stand-in interpreter: `python -m venv DIR` makes a virtualenv of this Python whose pip
+        # logs the requirements file it was given and what follows, and installs two modules
         self.python = base / "python"
-        self.python.write_text('#!/bin/sh\nmkdir -p "$3/bin"\n'
-                               'printf \'#!/bin/sh\\necho "$4 $5" >> %s/installs\\n\' "$PWD/$3" > "$3/bin/pip"\n'
-                               'printf \'#!/bin/sh\\necho "$PWD $PYTHONSAFEPATH-$PYTHONPATH $*" >> %s/installs; exit 1\\n\' "$PWD/$3" '
-                               '> "$3/bin/python"\nchmod +x "$3"/bin/*\n')
+        self.python.write_text(f"""#!/bin/sh
+mkdir -p "$3/bin"
+ln -s "{sys.executable}" "$3/bin/python"
+cat > "$3/bin/pip" <<'END'
+#!/bin/sh
+cd .venv
+echo "$4 $5" >> installs
+echo "VALUE = 1" > acme.py
+echo "VALUE =" > broken.py
+END
+chmod +x "$3/bin/pip"
+""")
         self.python.chmod(0o755)
         self.branch = "main"                  # the branch ak lands on, as origin/HEAD names it
         self.git(base, "init", "-q", "--bare", "-b", "main", str(self.origin))
@@ -338,25 +350,34 @@ class ReleaseKit(unittest.TestCase):
         code, out = self.tick()
         self.assertIn(f"{broken[:12]} failed and {self.first[:12]} is back live", out)
 
-    @patch.dict(os.environ, PYTHONPATH="tools:")
+    @patch.dict(os.environ, PYTHONPATH="helpers:")
     def test_each_release_installs_its_own_fresh_virtualenv(self):
         self.tick("--adopt")
         name = "production requirements.txt"
-        one = self.commit(extra=f'requirements = "{name}"', files={name: "acme==1\n"})
+        # its packages are compiled by Python's own compileall, never by one of the project's
+        files = {name: "acme==1\n", "compileall.py": "raise SystemExit(1)\n",
+                 "helpers/compileall.py": "raise SystemExit(1)\n"}
+        one = self.commit(extra=f'requirements = "{name}"', files=files)
         self.assertEqual(self.tick()[0], 0)
         # a virtualenv committed by mistake is never reused
         two = self.commit(extra=f'requirements = "{name}"',
-                          files={name: "acme==1\n", ".venv/stale.py": "stale\n"})
+                          files={**files, ".venv/stale.py": "stale\n"})
         self.assertEqual(self.tick()[0], 0)
         for sha in (one, two):
             venv = self.root / "releases" / sha / ".venv"
             self.assertTrue(venv.is_dir() and not venv.is_symlink())
-            # all of it compiled after pip, importing none of the release's own code: on every
-            # processor, then one at a time what that left; a file that will not is passed over
-            self.assertEqual((venv / "installs").read_text().splitlines(), [
-                f"{name} --no-compile",
-                *(f"{venv.parent} 1- -S -m compileall -qq -j {jobs} {venv}" for jobs in (0, 1))])
+            self.assertEqual((venv / "installs").read_text(), f"{name} --no-compile\n")
+            self.assertTrue(compiled(venv / "acme.py"))
+            self.assertFalse(compiled(venv / "broken.py"))      # passed over
         self.assertFalse((self.root / "releases" / two / ".venv" / "stale.py").exists())
+
+    def test_a_host_out_of_processes_still_compiles_every_file(self):
+        for number in range(3):
+            (self.root / f"acme{number}.py").write_text("VALUE = 1\n")
+        refused = "import os\ndef refused(): raise BlockingIOError\nos.fork = refused\n"
+        subprocess.run([sys.executable, "-S", "-c", refused + release.COMPILE, str(self.root)],
+                       check=True)
+        self.assertTrue(all(compiled(self.root / f"acme{number}.py") for number in range(3)))
 
     def test_a_command_s_leftover_children_end_with_it(self):
         self.tick("--adopt")
