@@ -1883,15 +1883,23 @@ def goal_stopped(record):
     return _asked(record, lambda client, thread: _goal_on(client, thread) is False)
 
 
-def goal_goes_on(path, thread, log):
+def goal_goes_on(path, name, thread, log):
     """Sets the goal Codex stopped when its login's usage ran out active again, before the seat's
     screen opens: left so, Codex 0.179.0 asks `Resume paused goal?` over the composer, and the line
     that goes on with the cut turn lands nowhere.  Rehearsed 22 Dec 2026 on a spent week come back:
-    three tries, then the seat stood still.  A goal its owner paused stays paused, and asks."""
+    three tries, then the seat stood still.  A goal its owner paused stays paused, and asks.
+
+    So with one its provider's safety check stopped (`Harness.goal_refused`), where ak goes on after
+    those (`continue_safety_pause`) and the seat is not paused: on Codex 0.179.0 and 0.180.0, 26 Dec
+    2026, a seat whose process ended at such a stop came back behind that question for good."""
+    from . import load
     try:
         with contextlib.closing(Client(path)) as client:
             goal = client.call("thread/goal/get", {"threadId": thread}).get("goal") or {}
-            if goal.get("status") == "usageLimited":
+            if goal.get("status") == "usageLimited" or (
+                    config.continue_safety_pause(config.load())
+                    and not config.seat_paused(seat := config.resolved_record(name) or {})
+                    and load("codex").goal_refused(seat, seat.get("cwd"), thread)):
                 client.call("thread/goal/set", {"threadId": thread, "status": "active", "origin": "automatic"})
     except (OSError, ValueError, config.Error) as exc:
         print(f"Codex goal: {exc}", file=log, flush=True)

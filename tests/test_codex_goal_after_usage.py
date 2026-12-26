@@ -1,4 +1,5 @@
-"""A goal Codex stopped for a spent login goes on as its seat reopens; its owner's pause stands.
+"""A goal Codex stopped for a spent login goes on as its seat reopens, and one a safety check stopped
+where ak goes on after those; its owner's pause stands.
 A seat moved off Codex hands its goal over: its conversation held 4 of one goal's 22 sentences."""
 import json
 from pathlib import Path
@@ -17,13 +18,26 @@ class GoalAfterUsage(unittest.TestCase):
         self.addCleanup(seat.doCleanups)
         seat.stop(*seat.start()[:2])
 
-    def test_only_a_goal_stopped_for_usage_is_active_before_the_screen_opens(self):
-        seat, goal = self.seat, self.seat.root / 'goal.json'
-        for left, found in (({'status': 'usageLimited'}, {'status': 'active', 'open': False}),
-                            ({'status': 'paused'}, {'status': 'paused'})):
+    def test_a_goal_stopped_for_usage_or_a_safety_check_is_active_before_the_screen_opens(self):
+        seat, goal, ended = self.seat, self.seat.root / 'goal.json', 1798276886
+        rollout, = config.STATE.glob('codex-remote-*/sessions/rollout-acme-thread.jsonl')
+        with rollout.open('a') as fh:
+            fh.write(json.dumps({'timestamp': '2026-12-26T09:21:26.004Z', 'type': 'event_msg',
+                                 'payload': {'type': 'task_complete', 'error': {
+                                     'message': 'Declined.', 'codex_error_info': 'cyber_policy'}}}) + '\n')
+        refused, by_model = ({'status': 'blocked', 'updatedAt': at} for at in (ended, ended + 60))
+        for left, switch, paused, goes_on in (({'status': 'usageLimited'}, 'false', False, True),
+                                              ({'status': 'paused'}, 'true', False, False),
+                                              (refused, 'true', False, True),
+                                              (refused, 'false', False, False),
+                                              (refused, 'true', True, False),
+                                              (by_model, 'true', False, False)):
+            (config.HOME / 'config.toml').write_text(f'continue_safety_pause = {switch}\n')
+            config.set_seat_paused('acme-seat', paused)
             goal.write_text(json.dumps(left))
             seat.stop(*seat.start('acme-thread')[:2])
-            self.assertEqual(json.loads(goal.read_text()), found)
+            self.assertEqual(json.loads(goal.read_text()), {
+                **left, **({'status': 'active', 'open': False} if goes_on else {})}, (left, switch, paused))
 
     def test_a_seat_moved_off_codex_hands_over_the_goal_its_server_holds(self):
         seat, plugin = self.seat, harness.load('codex')

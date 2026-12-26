@@ -301,7 +301,8 @@ def connected(cmd, home, alive, launch):
             part.replace(home / "connection.json")
             part = None
             if "resume" in cmd:
-                goal_goes_on(str(path), cmd[cmd.index("resume") + 1], log)
+                goal_goes_on(str(path), os.environ.get(config.SESSION_ENV, ""),
+                             cmd[cmd.index("resume") + 1], log)
             # --remote is global and must precede the resume subcommand. The server above
             # holds the seat's permissions; since 0.160 a remote resume whose TUI asks for
             # its own is refused.
