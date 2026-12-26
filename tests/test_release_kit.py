@@ -5,11 +5,12 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 REPO = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("release", REPO / "tools" / "release.py")
@@ -122,6 +123,23 @@ class ReleaseKit(unittest.TestCase):
         self.assertEqual(self.current(), f"releases/{stamped}")
         self.assertEqual(self.restarted(), [stamped])
         self.assertEqual(self.tick(), (0, ""))        # nothing newer: a quiet tick
+
+    def test_a_failed_look_ends_two_minutes_late_however_it_failed(self):
+        def look(*args):
+            """How the kit started as a program ended, and how often it slept two minutes."""
+            with (patch("sys.argv", ["release.py", *map(str, args)]), patch("time.sleep") as sleep,
+                  redirect_stdout(io.StringIO())):
+                try:
+                    runpy.run_path(release.__file__, run_name="__main__")
+                except BaseException as ended:  # noqa: BLE001 - a crash is an ending too
+                    return getattr(ended, "code", type(ended)), sleep.mock_calls.count(call(120))
+
+        self.assertEqual(look(self.root, "--adopt"), (0, 0))
+        self.assertEqual(look(self.root), (0, 0))                   # nothing new
+        self.commit(healthy=False)
+        self.assertEqual(look(self.root), (1, 1))
+        self.assertEqual(look(self.root, "--adopt"), (1, 0))        # by hand: adopted already
+        self.assertEqual(look(self.root / "gone"), (FileNotFoundError, 1))
 
     def test_a_failing_health_puts_the_live_release_back(self):
         self.tick("--adopt")
