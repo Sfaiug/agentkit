@@ -482,7 +482,7 @@ class DeliveryProjectMatch(ProjectMatchFixture):
             argv, child_env = children[-1]
             with patch.dict(os.environ, env or child_env, clear=True), \
                     patch.object(gate, "wait_for_slot", side_effect=admit) as waited, \
-                    patch.object(run.gc, "before_run", side_effect=config.Error("setup")) as setup:
+                    patch.object(run.jobs, "forget_owner_words", side_effect=config.Error("setup")) as setup:
                 with self.assertRaises((config.Error, OSError, replaced)) as ended:
                     run.main(argv)
             return ended.exception, waited.call_count, setup.call_count
@@ -571,7 +571,7 @@ class DeliveryProjectMatch(ProjectMatchFixture):
             return outcome, [call.args[0] for call in prep.call_args_list]
 
         with patch.object(run, "drive", side_effect=use_slot), patch.object(run, "place_here", return_value=None), \
-                patch.object(run.gc, "before_run"), patch.object(run, "history_start"), \
+                patch.object(run.jobs, "forget_owner_words"), patch.object(run, "history_start"), \
                 patch.dict(os.environ, {config.SESSION_ENV: "",
                                         "GIT_CEILING_DIRECTORIES": str(self.root.parent)}):
             # Capture interrupted before preflight pins inherited, relative and scratch launches.

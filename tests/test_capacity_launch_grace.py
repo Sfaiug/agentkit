@@ -245,7 +245,7 @@ class LaunchGrace(LaunchSandbox):
                               watch.dead_loop(unknown, fg_unknown, STAMP + GRACE) is not None), (True, True))
         with patch.object(record, "process_owner", return_value={"pid": os.getpid(), "process_identity": self.child}), \
                 patch.dict(os.environ, {"AK_MAX_RUNS": "4", "AK_HOST_READINGS": '{"cpus": 8, "free_mb": 20000, "load": 0}'}), \
-                patch.object(time, "time", return_value=STAMP + 2), patch.object(run.gc, "before_run"), patch.object(run, "history_start"), \
+                patch.object(time, "time", return_value=STAMP + 2), patch.object(run.jobs, "forget_owner_words"), patch.object(run, "history_start"), \
                 patch.object(host, "host_readings", new=READINGS), patch.object(run, "join_session_project", side_effect=Died):
             with run.run_slot(fg_unknown, unknown), self.assertRaises(Died):
                 self.assertNoHandoff(record.read_state(fg_unknown))

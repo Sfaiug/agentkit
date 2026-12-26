@@ -692,7 +692,7 @@ def _flaky_hint(checks, suite, marks, red, parts, exits, flaky, over=()):
     part, total = map(int, piece.split("/"))
     if not (part <= total and len(exits) == total
             and all(isinstance(c, list) and all(type(x) is int for x in c) for c in exits)
-            and exits.count([1, 0, 1]) == 1 and exits.count([0]) == total - 1):
+            and exits.count([1, 0] * gate.WHOLE_AGAIN + [1]) == 1 and exits.count([0]) == total - 1):
         return None
     return _file(flaky[0]) or None
 

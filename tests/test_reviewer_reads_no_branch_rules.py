@@ -142,7 +142,7 @@ class ReviewerReadsNoBranchRules(Sandbox):
                 patch.multiple(run.run_record, process_owner=lambda *_: {},
                                read_state=lambda _: dict(receipt),
                                save_state=lambda _, state: receipt.update(state)), \
-                patch.object(run.gc, "before_run"), \
+                patch.object(run.jobs, "forget_owner_words"), \
                 patch.object(run.gitcall, "declared_suite", return_value=None), \
                 patch.object(config, "repo_env", return_value={}):
             def review():

@@ -9196,10 +9196,10 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
     on a row moves the highlight there, and on a key-line item lights it (`draw`).  ↑ past the
     first seat, or from under the grid with none, reaches the meters, and Enter or a click on
     one opens its row on `Subscriptions` (config_subscriptions), the highlight on it back from
-    there.  A digit waits half a second for a second one, a resize or not, and a key read while
-    it waits is kept for after, with the screen it was read on.  The highlight is the seat's
-    name, so it stays on its seat whatever comes or goes above it, and a meter's its
-    subscription's.  A key that does nothing here is let go without a word, `i` among them, and
+    there.  A digit waits half a second for a second one, a resize or not; any other key, or a
+    click, opens the seat at once and is spent, or it would act on the menu the owner comes back
+    to, whenever that is.  The highlight is the seat's name, so it stays on its seat whatever
+    comes or goes above it, and a meter's its subscription's.  A key that does nothing here is let go without a word, `i` among them, and
     every key that does something gives the terminal back
     before it does it -- but the row's options, `c` and `n`, read with the keys on the screen the
     menu has: `stop` closes a done seat at once and
@@ -9215,7 +9215,7 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
     """
     restarted = "AK_MENU_CURSOR" in os.environ    # by the exec below: the same screen, on new code
     cursor = restored(os.environ.pop("AK_MENU_CURSOR", ""))
-    page, ahead, look, updating, updated = 0, None, False, None, False
+    page, look, updating, updated = 0, False, None, False
     pointing = False                      # the highlight is where the owner points (`draw`)
     option = None                         # the lit row's option it is on, None the row itself
     updates = []                         # this loop's inbox, independent of the usage/read worker
@@ -9337,9 +9337,7 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
             if tidy is not None:
                 live.tidy(tidy)           # maintenance too: the first draw is as recorded
                 tidy = None
-            if ahead is not None:
-                (key, shown), ahead = ahead, None
-            elif wanted and option == "stop" and left is None:     # clicked on its bar, its row lit
+            if wanted and option == "stop" and left is None:       # clicked on its bar, its row lit
                 key, shown = "stop", drawn
             else:
                 key, shown = moving(clock, live.wake_fds(),
@@ -9456,8 +9454,6 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                             pointing = drawn["pointing"]
                     if isinstance(more, terminal.Key) and "0" <= more.char[:1] <= "9":
                         key += more.char
-                    elif more is not None:
-                        ahead = (more, drawn)     # read early: kept, with the screen it was read on
                 # whatever the key opens, the menu back replays nothing; the digit wait before
                 # it is still the menu, where the highlight fades as anywhere on it, and so is
                 # the card `stop` asks on, the key ending what moves as one does on a page

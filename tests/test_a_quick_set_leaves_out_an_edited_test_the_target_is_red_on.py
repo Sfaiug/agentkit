@@ -28,7 +28,7 @@ class AnEditedTestTheTargetIsRedOn(unittest.TestCase):
                   patch.object(gitcall, "declared_suite", return_value=UNCUT),
                   patch.object(suite_times, "snapshot", return_value=("acme", json.dumps(TIMES))),
                   patch.object(suite_times, "origins", return_value=dict.fromkeys(TIMES)),
-                  patch.object(history, "test_audit", return_value=({}, None, 1)),
+                  patch.object(history, "round_audit", return_value=({}, None, [])),
                   patch.object(gitcall, "git", return_value="tree"),
                   patch.object(deliver, "turn_path", return_value=Path("/acme-wt/turn")),
                   patch.object(land, "red_tests", return_value=red)):

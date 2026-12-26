@@ -3,7 +3,7 @@ two of its tests stopping different runs count each run, two failing in the same
 Everything else stays as it is: which name a failure counts for (its own, else its file's before
 `::`, as the record times it), what is held, and how names are spelled.
 
-In-process against `history.test_audit` and `round_tests.chosen` on a sandbox HOME with real
+In-process against `history.round_audit` and `round_tests.chosen` on a sandbox HOME with real
 `history.db` rows and injected clock (`AK_ROUND_CLOCK`).
 """
 
@@ -83,10 +83,10 @@ class TestFileDistinctLandingRanking(Sandbox):
         r4 = self._record("overlap", ["t/f.py"])
         for _ in range(3):
             self._record("overlap", ["t/g.py::test_c"])
-        reds, _, _ = history.test_audit("overlap", NOW - round_tests.WINDOW)
-        self.assertEqual(reds["t/f.py::test_a"]["landings"], {r1, r2})
-        self.assertEqual(reds["t/f.py::test_b"]["landings"], {r2, r3})
-        self.assertEqual(reds["t/f.py"]["landings"], {r1, r4})
+        reds, _, _ = history.round_audit("overlap", NOW - round_tests.WINDOW)
+        self.assertEqual(reds["t/f.py::test_a"], {r1, r2})
+        self.assertEqual(reds["t/f.py::test_b"], {r2, r3})
+        self.assertEqual(reds["t/f.py"], {r1, r4})
         self.assertEqual(self._handed("overlap", {"t/f.py": 10.0, "t/g.py": 10.0}), ["t/f.py"])
 
     def test_window_flaky_and_non_landing_rows_are_excluded(self):
@@ -103,9 +103,9 @@ class TestFileDistinctLandingRanking(Sandbox):
         self._record("filt", ["t/f.py::test_b"], run_id=shared, at=edge)
         for _ in range(2):
             self._record("filt", ["t/g.py::test_c"])
-        reds, _, _ = history.test_audit("filt", edge)
-        self.assertEqual(reds["t/f.py::test_a"]["landings"], set())
-        self.assertEqual(reds["t/f.py::test_b"]["landings"], {shared})
+        reds, _, _ = history.round_audit("filt", edge)
+        self.assertNotIn("t/f.py::test_a", reds)
+        self.assertEqual(reds["t/f.py::test_b"], {shared})
         self.assertEqual(self._handed("filt", {"t/f.py": 10.0, "t/g.py": 10.0}), ["t/g.py"])
 
     def test_timed_subtest_counts_for_itself_and_unmatched_spellings_stay_uncounted(self):

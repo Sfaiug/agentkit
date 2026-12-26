@@ -221,17 +221,19 @@ def job_make_id(first_title):
 def forget_owner_words(report):
     """Take the owner's words, and the cursor that followed them, out of every job receipt and
     seat record that still holds them.  Receipts once saved them for a delivery check that was
-    never built; nothing read them, and one held a key the owner had pasted.  Every collection
-    pass runs it: a job of an older install still running saves its copy again, and the next
-    pass takes it out again.  A record is rewritten only when retention proves it, and the lock
-    and temporary file its write opens, ours (no link, no hard link); one that cannot be read
-    or written stays as it is for the next pass, and the rest go on."""
+    never built; nothing read them, and one held a key the owner had pasted.  Every run's start
+    and every collection runs it: a job of an older install still running saves its copy again,
+    and the next pass takes it out again.  A busy receipt waits for that pass too: a collection
+    holds a job's lock while it reads every run, and no start may wait for one.  A record is
+    rewritten only when retention proves it, and the lock and temporary file its write opens,
+    ours (no link, no hard link); one that cannot be read or written stays as it is for the
+    next pass, and the rest go on."""
     for job_dir in retention.children(config.JOBS):
         path = receipt_path(job_dir)
         try:
             if not _ours(path, job_dir / record.RECOVERY_LOCK, path.with_suffix(".tmp")):
                 continue
-            with record.recovery_lock(job_dir):
+            with record.recovery_lock(job_dir, wait=False):
                 receipt = read_job_safely(job_dir)
                 if not receipt or not {"owner_words", "owner_words_cursor"} & receipt.keys():
                     continue
