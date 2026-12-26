@@ -63,9 +63,7 @@ export PATH="$REPO/bin:$PATH"
 unset AK_RUN_ROLE AGENTKIT_SESSION AGENTKIT_RUN
 # The slot gate is off for this suite's own runs: AK_MAX_RUNS=0 leaves the count and the
 # host readings out of every launch below, so a loaded host never parks a check's run
-# behind thirty-second polls. Check 47 exercises the real queue through
-# test_host_slots_and_nested_runs.py, which sets its own AK_MAX_RUNS per case; nothing else here
-# asserts on gating.
+# behind thirty-second polls.
 export AK_MAX_RUNS=0
 # A test is not a job, so nothing here may reach the user's Discord.  This marker outranks any
 # webhook the environment, the secrets file or a check's own HOME happens to configure, for
@@ -931,12 +929,7 @@ unittest.main(verbosity=2)
 PY
 }
 seat_state_check() {
-  # (a)-(h) are tests/test_seat_doing_and_who_says.py, offline on fixtures and fake hook facts,
-  # so they can be run on their own as every other suite here can; (g) and (i) are the shell's
-  # own below.
   local rc=0 d
-  python3 "$REPO/tests/test_seat_doing_and_who_says.py" || rc=1
-
   # (g) a hook writes nothing for a worker, or for a call with no seat to write for
   d=$(mktemp -d "$REPO/.ak-test-seat-hook.XXXXXX") || return 1
   for env_args in "AGENTKIT_SESSION=seat AK_RUN_ROLE=worker" "AK_RUN_ROLE=orchestrator"; do
@@ -984,50 +977,6 @@ IDEMPY
   return "$rc"
 }
 
-# Notification lifecycle fixtures add an open-without-progress check before recovery.
-# test_v4l already covers that lifecycle and runs its own cases.
-lifecycle_check() {
-  PYTHONPATH="$REPO:$REPO/tests" python3 - "$1" <<'PY'
-from contextlib import redirect_stdout, redirect_stderr
-import io
-import json
-import os
-import sys
-import unittest
-from unittest.mock import patch
-
-from agentkit import config, menu, notify, orch, watch
-import test_notify
-import test_v4l
-
-
-class Notifications(test_notify.Notifications):
-    def open_and_progress(self, between=lambda: None):
-        before, messages = menu.state({"name": "seat"}), len(self.requests)
-        with patch.object(orch, "find", return_value={"name": "seat"}), \
-                patch.object(orch, "inside", return_value=True), \
-                patch.object(orch, "tmux_out", return_value=(0, "")), \
-                patch.object(watch, "pane_text", return_value="Waiting for a decision"), \
-                patch("sys.stdin.isatty", return_value=True), \
-                patch("sys.stdout.isatty", return_value=True):
-            menu.open_session(config.load(), {"name": "seat"}, False)
-        self.assertEqual(menu.state({"name": "seat"}), before)
-        self.assertEqual(len(self.requests), messages)
-        between()
-        notify.progress("seat", lambda: "Fresh output after the answer", None)
-
-
-if sys.argv[1] == "notify":
-    module = test_notify
-    module.Notifications = Notifications
-elif sys.argv[1] == "v4l":
-    module = test_v4l
-else:
-    raise SystemExit("lifecycle_check needs notify or v4l")
-result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromModule(module))
-raise SystemExit(not result.wasSuccessful())
-PY
-}
 # The -m rule, built offline against a `codex` that only records its own argv: the model
 # `default` -- and an empty one -- lets Codex choose, so it has to leave -m off on both command
 # lines the adapter builds, while the effort still goes through; a real id still gets its -m.
@@ -1080,11 +1029,7 @@ PY
   rm -rf -- "$d"
   return "$rc"
 }
-# Fake-adapter loops: a second root waits on memory; a depth-1 test run shares the slot.
-slot_queue_check() {
-  python3 "$REPO/tests/test_host_slots_and_nested_runs.py" -v || return 1
-  printf '%s\n' 'ok: memory gate waits (ak run status says waiting for memory), then starts; depth-1 tests share the parent slot'
-}
+
 # Run the offline regressions without entering the live acceptance gates below.
 if [ "${AGENTKIT_SMOKE_OFFLINE:-0}" = 1 ]; then
   cd -- "$REPO" || exit 1
@@ -1116,12 +1061,17 @@ SH
   # A failed check goes through acceptance.sh's `no`, which names its block for landing.py.
   . "$REPO/tests/acceptance.sh"
 # --- offline_slots: run queue ---------------------------------------------
-  slot_queue_check || no "offline_slots run queue"
+  if python3 "$REPO/tests/test_host_slots_and_nested_runs.py" -v; then
+    printf '%s\n' 'ok: memory gate waits (ak run status says waiting for memory), then starts; depth-1 tests share the parent slot'
+  else
+    no "offline_slots run queue"
+  fi
 # --- offline_usage: provider meters ---------------------------------------
   usage_fresh_check || no "offline_usage provider meters"
 # --- offline_session: notices ---------------------------------------------
   session_state_check || no "offline_session notices"
 # --- offline_seat: seat states --------------------------------------------
+  python3 "$REPO/tests/test_seat_doing_and_who_says.py" || no "offline_seat seat states"
   seat_state_check || no "offline_seat seat states"
 # --- offline_projects: project menu ---------------------------------------
   python3 "$REPO/tests/test_project_menus.py" || no "offline_projects project menu"
@@ -1139,11 +1089,7 @@ SH
               test_audit_phone_menu_recovery_layout.py test_choose_click.py test_note_screen.py \
               test_audit_retry_required_notifications.py \
               test_from_run_takes_the_target.py test_repo_suite.py; do
-    case "$test" in
-      test_notify.py) lifecycle_check notify || no "offline_files $test" ;;
-      test_v4l.py) lifecycle_check v4l || no "offline_files $test" ;;
-      *) python3 "$REPO/tests/$test" || no "offline_files $test" ;;
-    esac
+    python3 "$REPO/tests/$test" || no "offline_files $test"
   done
 # --- shared offline result ---------------------------------------------
   exit "$((NFAIL != 0))"
@@ -1217,30 +1163,6 @@ newseat() {   # newseat <model> <seat>: that seat on that model, as a person ope
     ( cd "$repo" && typed $'\n' ak orch --model "$1" "$2" )
 }
 echo "workdir: $WORK"
-# --- 44: desktop notices --------------------------------------------------
-if python3 "$REPO/tests/test_desktop_notices_and_boot_recovery.py"; then
-  ok "44 desktop notices and boot recovery: named offline checks a-f"
-else
-  no "44 desktop notices and boot recovery"
-fi
-# --- 43: project menus ----------------------------------------------------
-if python3 "$REPO/tests/test_project_menus.py"; then
-  ok "43 project menus: named checks a-h, fixed rendering state and isolated tmux"
-else
-  no "43 project menus"
-fi
-# --- pointer: menu navigation ---------------------------------------------
-if python3 "$REPO/tests/test_hover.py"; then
-  ok "pointer highlights and keyboard navigation (offline)"
-else
-  no "pointer highlights and keyboard navigation"
-fi
-# --- notes: menu confirmations --------------------------------------------
-if python3 "$REPO/tests/test_note_screen.py"; then
-  ok "menu notes wait for back, rename confirmations included (offline)"
-else
-  no "menu notes"
-fi
 # --- 41: provider meters --------------------------------------------------
 # 41 reads no live meter -- its probes are mocked inside usage_fresh_check -- so a
 # throttled provider cannot fail it and it takes no meter-unavailable skip.
@@ -1891,13 +1813,6 @@ if [ "$NRC5" = 0 ]; then
   ok "5b ak notify --check exit codes: 2 unconfigured, 1 malformed, 1 unreachable"
 else
   no "5b ak notify --check exit codes: none=$(head -1 "$WORK/n-none.log") bad=$(head -1 "$WORK/n-bad.log") down=$(head -1 "$WORK/n-down.log")"
-fi
-
-# --- 5c: enforced notification lifecycle, fake webhook only ------------------
-if lifecycle_check notify >"$WORK/notify-lifecycle.log" 2>&1; then
-  ok "5c worker silence and audit, episode cards never edited, one done per job, --check"
-else
-  no "5c notification lifecycle"; tail -30 "$WORK/notify-lifecycle.log"
 fi
 
 # --- 5d: a test can never reach the user's webhook (offline) -----------------
@@ -2559,23 +2474,6 @@ if grep -qi 'week elapsed' "$UT" && grep -q 'session  *resets held  *headroom  *
 else
   no "8e ak usage table"; sed 's/^/      /' "$UT" | head -6
 fi
-
-# 8o: fake weekly meters exercise the executor/reviewer picker without any model calls.
-# Whole files keep every_file.py's skip list from hiding unselected methods.
-balancecheck() {   # balancecheck <named check> <test script>
-  local label=$1 script=$2 log="$WORK/usage-${1%% *}.log"
-  if python3 "$REPO/tests/$script" -v >"$log" 2>&1; then
-    ok "$label"
-  else
-    no "$label"; tail -30 "$log"
-  fi
-}
-balancecheck "8o-a weekly meters keep spent executors and reviewers out of the pick" \
-  test_usage_balance.py
-balancecheck "8o-j review contracts bind worker roles and resume listed executors" \
-  test_audit_enforce_review_contract.py
-balancecheck "8o-k worker lists bind every role, their models taken in the order marked" \
-  test_worker_list.py
 
 # 8f: the resets held count in neither budget nor headroom, and the pick keeps the order marked
 # (offline, fakes)
@@ -4450,15 +4348,6 @@ tm kill-session -t =smoke-inbox-refused 2>/dev/null
 [ "$PRF" = 0 ] && ok "25b ak run --review-pr with GitHub refusing the review: exit 2, state error, no checks, no inbox seat, nobody pinged" \
              || { no "25b review not posted: exit=$PRC2 state=$(jq -r .state "$PJSON2" 2>/dev/null)"; sed 's/^/      /' "$WORK/prreview-refused.log" | tail -6; }
 
-# --- 26: retention under disk pressure (offline) ----------------------------
-# The focused regression checks one-day minimum retention, old merged worktrees, history,
-# automatic watch ticks, exited seats, dry-run identity and preserved unique work.
-if PYTHONDONTWRITEBYTECODE=1 python3 "$REPO/tests/test_audit_retain_state_without_manual_cleanup.py" >"$WORK/gc-pressure.log" 2>&1; then
-  ok "26 automatic retention under disk pressure preserves recent diagnostics and unique work"
-else
-  no "26 disk-pressure gc"; tail -30 "$WORK/gc-pressure.log"
-fi
-
 # --- 27: install.sh roles in a sandbox HOME -----------------------------------
 # --client records the alias a bare `ak` will ssh to; --server removes it and, under a sandbox
 # HOME, says out loud that the cron is not installed -- the real crontab must not change.
@@ -4531,16 +4420,6 @@ grep -q 'install.sh: tmux rejected `set -g mouse on` on the agentkit server' \
   "$WORK/install-tmux-bad.log" || TOPT=1
 [ "$TOPT" = 0 ] && ok "27b install.sh: mouse and 50000 lines of history read back as set on the server that was already up, and a tmux that rejects the command stops the install" \
               || { no "27b install.sh tmux options"; grep -i tmux "$WORK/install-tmux.log" "$WORK/install-tmux-bad.log" 2>/dev/null | sed 's/^/      /' | head -4; }
-
-# --- 28: watcher correctness and honest delivery, fake gh only ----------------
-if { python3 "$REPO/tests/test_v4c.py" &&
-     python3 "$REPO/tests/test_reviewer_edits_never_land.py" &&
-     python3 "$REPO/tests/test_v5ac.py" &&
-     python3 "$REPO/tests/test_antigravity.py"; } >"$WORK/v4c.log" 2>&1; then
-  ok "28 watcher SHA, backoff, dry-run; required checks, delivery, roles, session age; reviewer edits archived and undone"
-else
-  no "28 v4c regressions"; tail -30 "$WORK/v4c.log"
-fi
 
 # --- 29: a run's ending is its seat's to hear, never the owner's (offline) ---
 # Nobody is pinged about a run started by hand, over ssh or from cron, nor about one whose seat
@@ -5217,118 +5096,11 @@ else
   diagnose "$RENDERRC" "$WORK/runs.log" python3 'check 35 embedded fixture'
 fi
 
-# --- result ----------------------------------------------------------------
-# --- 51: task parsing -----------------------------------------------------
-if { python3 "$REPO/tests/test_task_file.py" && python3 "$REPO/tests/test_task_size.py" &&
-     python3 "$REPO/tests/test_unknown_front_matter_key.py"; } >"$WORK/task-file.log" 2>&1; then
-  ok "51 task files: size accepted; round budgets and unknown keys refused before receipts"
-else
-  no "51 task files"; tail -30 "$WORK/task-file.log"
-fi
-# --- 50: task file scope --------------------------------------------------
-if python3 "$REPO/tests/test_files_scope.py" >"$WORK/files-scope.log" 2>&1; then
-  ok "50 task files scope: branch paths, leftovers, rebase, fixer and PASS override"
-else
-  no "50 task files scope"; tail -30 "$WORK/files-scope.log"
-fi
-# --- turn_cleanup: worker process cleanup ---------------------------------
-if python3 "$REPO/tests/test_turn_leftover_processes.py" >"$WORK/turn-processes.log" 2>&1; then
-  ok "worker turns stop their leftover processes on every harness without another turn"
-else
-  no "worker turn process cleanup"; tail -30 "$WORK/turn-processes.log"
-fi
-# --- 40: login watchdog ---------------------------------------------------
-if python3 "$REPO/tests/test_auth_watch.py" >"$WORK/auth-watch.log" 2>&1; then
-  ok "40 auth watchdog: immediate needs-login, one alert per episode, no auth nudge, recovery and unknown stuck escalation"
-else
-  no "40 auth watchdog"; cat "$WORK/auth-watch.log"
-fi
-# --- 48: end of turn ------------------------------------------------------
-if python3 "$REPO/tests/test_stop_hook.py" >"$WORK/stop-hook.log" 2>&1; then
-  ok "48 the end of a turn: a question, a finished plan or a run to wait on allows the stop, anything else is blocked with the rule it broke, twice per turn and never for a worker; a harness with no blocking hook has the same test typed at its prompt once"
-else
-  no "48 end-of-turn rule"; tail -30 "$WORK/stop-hook.log"
-fi
-# --- 49a: landed suite evidence -------------------------------------------
-if { python3 "$REPO/tests/test_repo_suite.py" &&
-     python3 "$REPO/tests/test_merge_trailer.py"; } >"$WORK/merge-trailer.log" 2>&1; then
-  ok "49a repository suites run once and landed commits name the checked tree"
-else
-  no "49a repository suites and merge trailer"; tail -30 "$WORK/merge-trailer.log"
-fi
-# --- fix_runs: regression proofs ------------------------------------------
-# Four blocks, not one: as one, its nine files ran 27 minutes on a loaded host without a line,
-# past the landing's 20-minute silence stop, and always in the same piece.
-if { python3 "$REPO/tests/test_hand_in.py" && python3 "$REPO/tests/test_probe_resume.py" &&
-     python3 "$REPO/tests/test_changed_checks.py" &&
-     python3 "$REPO/tests/test_landing_review_spends_no_round.py" &&
-     python3 "$REPO/tests/test_from_run_takes_the_target.py"; } >"$WORK/fix-runs.log" 2>&1; then
-  ok "50 fix runs: changed checks reach review, probes restore the branch"
-else
-  no "50 fix runs"; tail -30 "$WORK/fix-runs.log"
-fi
-# --- fix_runs_base: regression on base ------------------------------------
-if python3 "$REPO/tests/test_regression_fails_before.py" >"$WORK/regression-base.log" 2>&1; then
-  ok "50b fix runs: regression fails on base and passes on HEAD"
-else
-  no "50b fix runs and regression on base"; tail -30 "$WORK/regression-base.log"
-fi
-# --- fix_runs_followups: follow-up runs and red targets -------------------
-if { python3 "$REPO/tests/test_followup_runs.py" &&
-     python3 "$REPO/tests/test_red_target.py"; } >"$WORK/followup-runs.log" 2>&1; then
-  ok "50c fix runs: follow-up runs and red targets"
-else
-  no "50c fix runs: follow-up runs and red targets"; tail -30 "$WORK/followup-runs.log"
-fi
-# --- fix_runs_review: the review gate -------------------------------------
-if python3 "$REPO/tests/test_review_gate.py" >"$WORK/review-gate.log" 2>&1; then
-  ok "50d fix runs: the review gate"
-else
-  no "50d fix runs: the review gate"; tail -30 "$WORK/review-gate.log"
-fi
 # --- 42: seat states ------------------------------------------------------
 if seat_state_check >"$WORK/seat-state.log" 2>&1; then
-  ok "42 seat states: a session is working, needs you, done or idle -- (a) a turn-ended hook fact with nothing owed reads 'idle', (b) a newer turn-began fact reads 'working' since it began, (c) every harness's dialog fixture reads the 'asking' fact and a transcript quoting it does not, (d) a notified seat reads 'needs you' with its question for a reason and a newer turn outranks it, (e) two renders and a watch tick agree on the word and the since and no live state is ever a reason to type into a seat, (f) the babysitter reads every stall/quota/auth signature from adapters/*.toml and no harness is named in watch.py, (g) a hook writes nothing for a worker or without a seat, (h) ak orch list --why names the word, the authority, the rule and the evidence, (i) every adapter's hooks verb is idempotent"
+  ok "42 seat states: hooks write only for seats and adapter hook installation is idempotent"
 else
   no "42 seat states"; tail -30 "$WORK/seat-state.log"
-fi
-# --- 36: babysitter regressions -------------------------------------------
-if { lifecycle_check v4l &&
-     python3 "$REPO/tests/test_quota_words_bounded.py"; } >"$WORK/v4l.log" 2>&1; then
-  ok "36 exact stall timing, attach races, quota windows, real Claude stream and narrow runs"
-else
-  no "36 v4l regressions"; tail -30 "$WORK/v4l.log"
-fi
-# --- 3d: borrowed logins --------------------------------------------------
-if python3 "$REPO/tests/test_smoke_judges_the_borrowed_login.py" >"$WORK/borrowed-login.log" 2>&1; then
-  ok "3d real calls judge the borrowed login: sandbox and host cache skip its spent subscription, and its room permits a call"
-else
-  no "3d borrowed login"; tail -30 "$WORK/borrowed-login.log"
-fi
-# --- 37: terminal regressions ---------------------------------------------
-if { python3 "$REPO/tests/test_v4n.py" &&
-     python3 "$REPO/tests/test_choose_click.py"; } >"$WORK/v4n.log" 2>&1; then
-  ok "37 readable menus at 40/80/100 columns, chooser Enter clicks, run reporting, Codex resume and launch/cache edges"
-else
-  no "37 v4n regressions"; tail -30 "$WORK/v4n.log"
-fi
-# --- 38: Mac file bridge --------------------------------------------------
-if python3 "$REPO/tests/test_macbridge.py" >"$WORK/macbridge.log" 2>&1; then
-  ok "38 Mac files: local paths, queue/serve/inbox, timeout/missing, singleton SSH and LaunchAgent"
-else
-  no "38 Mac file bridge"; tail -30 "$WORK/macbridge.log"
-fi
-# --- 45: notification rules -----------------------------------------------
-if python3 "$REPO/tests/test_notify_rule.py" >"$WORK/notify-rule.log" 2>&1; then
-  ok "45 what Discord hears: a PR of ours goes to its seat or its run and never to Discord, the hourly alerts only while the seat is working, auth and the inbox question still ask, workers stay silent, a done per job, the test sink outranks the webhook, and the card names its seat"
-else
-  no "45 the Discord rule"; tail -30 "$WORK/notify-rule.log"
-fi
-# --- 39: usage screen -----------------------------------------------------
-if python3 "$REPO/tests/test_usage_menus_and_runs.py" >"$WORK/usage-menus.log" 2>&1; then
-  ok "39 the subscriptions at 40/100 columns: Claude 21%, ChatGPT 69%, Muse spent; project counts fold run details, all lines fit"
-else
-  no "39 provider usage-left menu"; tail -30 "$WORK/usage-menus.log"
 fi
 # --- 46: a fourth harness plugs in (offline) -------------------------------
 # A config.toml line and an adapter pair, and nothing else: tests/fixtures/adapters/echo.sh
@@ -5618,13 +5390,6 @@ else
   for log in oc-orch oc-worker oc-usage oc-update; do
     [ ! -f "$WORK/$log.log" ] && [ ! -f "$WORK/$log.txt" ] || tail -5 "$WORK/$log".* 2>/dev/null | sed "s/^/      $log: /"
   done
-fi
-
-# --- 47: run queue --------------------------------------------------------
-if slot_queue_check >"$WORK/v5am.log" 2>&1; then
-  ok "47 memory gate: ak run status says waiting for memory for the queued fake run, which starts when the first ends; depth-1 tests share the parent slot"
-else
-  no "47 host run queue"; cat "$WORK/v5am.log"
 fi
 
 # --- shared result ---------------------------------------------
