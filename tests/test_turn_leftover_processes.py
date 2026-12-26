@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -116,8 +117,12 @@ class TurnLeftoverProcesses(unittest.TestCase):
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL)
         self.children.append(proc)
-        self.assertIn(f"{worker.RUN_MARKER}={marker}".encode(),
-                      Path(f"/proc/{proc.pid}/environ").read_bytes().split(b"\0"))
+        # Popen returns inside the kernel's exec, a moment before the new environment is there to
+        # read: until then it is empty or still this process's own
+        while f"{worker.RUN_MARKER}={marker}".encode() not in Path(
+                f"/proc/{proc.pid}/environ").read_bytes().split(b"\0"):
+            self.assertIsNone(proc.poll(), "the helper ended")
+            time.sleep(0.01)
         return proc
 
     def test_non_claude_nohup_is_stopped_without_another_call(self):
