@@ -8471,7 +8471,7 @@ def safety_held(cfg, session, harness, state, dry_run, log):
 
 def safety_continued(cfg, session, harness, dry_run, log):
     """(try, refused, began): what this pass did for that seat, stopped by its provider's safety
-    check at `refused`, in a pause ak began to try at at `began`.  It goes on through its own server
+    check at `refused`, in a pause whose tries began at `began`.  It goes on through its own server
     (`Harness.continue_main`), so nothing is typed into it: "sent", or "unsent" where that server did
     not take it, which is tried there again.  "waits" until the next try is due, and False where one
     is and its launch takes only keys, which `health` types.  None where no check stopped it or it is
