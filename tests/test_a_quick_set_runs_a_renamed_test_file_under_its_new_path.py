@@ -74,18 +74,30 @@ class RenamedTestFileInQuickSet(unittest.TestCase):
                 wt, base = self._renamed_repo(edit=edit)
                 self.assertEqual(_chosen(wt, base, record), (LINE, ["tests/test_new.py"]))
 
-    def test_a_file_whose_new_name_is_no_test_s_is_no_test_to_run(self):
+    def test_a_file_that_left_its_test_name_and_folder_is_a_helper(self):
         # The suite would not name it as run, which reads as red in every round.
-        for old, new, handed in (("tests/test_cart.py", "tests/fixtures/cart.py", None),
-                                 ("tests/cart.sh", "tests/basket.sh", ["tests/basket.sh"])):
-            with self.subTest(old=old):
-                tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="ak-renamed-"))
-                wt, base = _repo(tmp, {old: BODY, "tests/test_other.py": "unrelated\n"})
-                (wt / new).parent.mkdir(exist_ok=True)
-                _git(wt, "mv", old, new)
-                _git(wt, "commit", "-qm", "rename")
-                self.assertEqual(_chosen(wt, base, {old: 1.5, "tests/test_other.py": 2.0}),
-                                 handed and (LINE, handed))
+        related = "tests/test_checkout.py"
+        for old, new, helper in (("tests/test_cart.py", "tests/fixtures/cart.py", True),
+                                 ("tests/test_cart.py", "tests/unit/test_cart.py", False),
+                                 ("tests/test_cart.py", "tests/testCart.py", False),
+                                 ("tests/test_cart.sh", "tests/basket.sh", False),
+                                 ("tests/cart.sh", "tests/shop/cart.sh", False)):
+            tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="ak-renamed-"))
+            wt, base = _repo(tmp, {old: BODY + "quantity = 2\n", related: "quantity = 2\n"})
+            (wt / new).parent.mkdir(exist_ok=True)
+            _git(wt, "mv", old, new)
+            _git(wt, "commit", "-qm", "rename")
+            # A time or a failure an earlier file left at the new path changes nothing.
+            for stale in (None, new, f"./{new}", f"{new}::test_1") if helper else (None,):
+                with self.subTest(new=new, stale=stale):
+                    left = {stale: 0.5} if stale else {}
+                    # A helper's words choose the test that shares them.
+                    self.assertEqual(
+                        _chosen(wt, base, {old: 1.5, related: 1.0, **left},
+                                reds={name: {"r1"} for name in left}),
+                        (LINE, [related if helper else new]))
+                    if helper:
+                        self.assertIsNone(_chosen(wt, base, left))
 
     def test_renamed_file_timed_in_parts_is_handed_whole_under_new_path(self):
         wt, base = self._renamed_repo()

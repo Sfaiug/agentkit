@@ -371,15 +371,21 @@ def chosen(lp):
     # for blocks among the stoppers too: "Stop here"; the whole suite at landing caught both.
     # A renamed file's old path is matched as git spells it, not normalized, for the same reason:
     # other spellings (`./`, `//`, `..`, links) left unhanded (owner's "Stop here").
-    timed = _files(times)
     same = {new for new, old in origins.items() if old in (None, new)}
     renamed = {new: old for new, old in origins.items() if old not in (None, new)}
+    # A test file that left both its test's name and its folder (`tests/test_a.py`, now
+    # `tests/fixtures/a.py`) is a helper: no runner names it as run, so every round would be red,
+    # and a time recorded at its new path is an earlier file's.  One renamed within its folder
+    # stays a test, as a runner may find it by another pattern (`tests/*.sh`).
+    helpers = {new for new, old in renamed.items()
+               if prompts.test_named(old) and not prompts.test_named(new)
+               and os.path.dirname(old) != os.path.dirname(new)}
+    times = {name: cost for name, cost in times.items()
+             if os.path.normpath(name.partition("::")[0]) not in helpers}
+    timed = _files(times)
     moved = set(renamed.values())
     edited_in_place = {file for file in timed - held if os.path.normpath(file) in same}
-    # A test file that became a helper (`tests/test_a.py`, now `tests/fixtures/a.py`) is no test:
-    # no runner names it as run, so every round would be red.
-    renamed_tests = {new for new, old in renamed.items() if old in timed
-                     and (prompts.test_named(new) or not prompts.test_named(old))}
+    renamed_tests = {new for new, old in renamed.items() if old in timed and new not in helpers}
     edited_renamed = {new for new in renamed_tests if renamed[new] not in held}
     tests = sorted(edited_in_place | edited_renamed)
     proposals = [(name, "edited", None if name in edited_renamed else times.get(name))
@@ -390,7 +396,7 @@ def chosen(lp):
     # Decimal keeps decimal-second times (e.g. 10.1 + 30.2 in 40.3) from dropping an exact fit.
     sharded = gate.names_shard(line)
     budget = Decimal(str(min(LONGEST, piece if piece is not None and sharded
-                             else max(times.values()))))
+                             else max(times.values(), default=0))))
 
     files = alike_tests.changed_files(lp.wt, lp.base_sha)
     likeness = alike_tests.scores(lp.wt, lp.base_sha, times, files, renamed_tests)
