@@ -2533,10 +2533,11 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                                if form[1] or lacks(*form) <= 0)
         if 1 + len(asked) > _room(meters, paged, compact, 0):
             # too short even for its row's name alone: the lines under the usage go and the line
-            # to spare is taken, then the usage is cut, its last line after the blank above the keys
+            # to spare is taken, then the usage is cut, its last line after the blank above the keys.
+            # Under 12 lines the card stays whole and may be longer than the screen.
             notice, standing = [], ""
             kept = height - 2 - len(key_lines) - len(asked)
-            if kept < 1:
+            if kept < 1 and height >= 12:
                 asked.pop()
                 kept = max(0, kept + 1)
             meters = usage_summary(cfg, layout, max(1, kept), rows, cells=cells)[:kept]
