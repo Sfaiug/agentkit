@@ -14,7 +14,7 @@ import re
 import subprocess
 import tempfile
 
-from . import config, gitcall, history
+from . import config, gitcall, history, host
 
 TIMED = re.compile(r"PASS  (\S+) \(")
 PASSED = re.compile(TIMED.pattern + r"(\d+(?:\.\d+)?)s\)$")
@@ -50,6 +50,27 @@ def handed(cwd, *, limit=None):
     """The record of the repository `cwd` checks out, as the file AK_TIMES names holds it: ""
     before any or beyond `limit` bytes."""
     return snapshot(cwd, limit=limit)[1]
+
+
+# The owner, 25 Dec 2026: "I hypothetically run the AK system for one year and do 10,000 tasks for
+# Atlas, I don't want to be in the worst place than where we started, and this is your task to make
+# sure that it doesn't happen for any repo and any user".
+def at_ceiling(cwd, base):
+    """Do the test files on `base` take ten minutes of all this machine's processors?  A time counts
+    under the file's own path there, whole or before `::`."""
+    from . import prompts
+    times = read(handed(cwd))
+    if not times:
+        return False
+    held = set(gitcall.git_bytes(cwd, "ls-tree", "-r", "--name-only", "-z", base).split("\0"))
+    found = {}
+    for name, took in times.items():
+        path, _, part = name.removeprefix("./").partition("::")
+        if took < math.inf and path in held and prompts.test_named(path):
+            found[path, part] = took
+    # A file timed whole needs no estimate from its parts, as in roundloop._deal_chosen.
+    return math.fsum(took for (path, part), took in found.items()
+                     if not part or (path, "") not in found) >= 600 * host.cpu_count()
 
 
 def unreported(repo):

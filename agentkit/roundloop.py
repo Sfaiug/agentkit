@@ -239,7 +239,11 @@ def settled_gate(lp):
     elif not lp.scratch:
         return None
     ok = (passed == len(cmds)) if cmds else passed == total
-    return ok and not files_scope(lp) and not rules_check(lp), text
+    refused = "\n\n".join(filter(None, (files_scope(lp), rules_check(lp))))
+    noted = filter(prompts.LOOP_NOTE.match, text.splitlines())
+    if refused not in text or any(note not in refused for note in noted):
+        return None     # the answer moved since (`at_ceiling`): the review reads only what holds now
+    return ok and not refused, text
 
 
 def round_continuation(state, round_dir):
@@ -351,8 +355,26 @@ def files_scope(lp):
     return change_rules.files_scope(lp.wt, lp.base_sha, getattr(lp, "files", ()))
 
 
+def at_ceiling(lp):
+    """Whether this change may add no test file, asked anew for each turn and check.  One a review
+    passed, on any run of it, is asked nothing more, whatever its landing still changes; with
+    review off its passed checks stand for the review."""
+    state = lp.state
+    return (not (lp.scratch or passed_review_head(state) or state.get("landing_fix")
+                 or (state.get("review_pr") and not state.get("own_pr")))
+            and suite_times.at_ceiling(lp.wt, lp.base_sha)
+            and not transitions.change_reviewed(pr=state.get("pr") or state.get("review_pr"),
+                                                change=transitions.change_of(state), passed=True))
+
+
+def reverts(lp):
+    """The release this run was started to revert, else None."""
+    return (lp.state.get("repair") or {}).get("revert")
+
+
 def rules_check(lp):
-    return change_rules.rules_check(lp.wt, None if lp.scratch else lp.base_sha, lp.scratch)
+    return change_rules.rules_check(lp.wt, None if lp.scratch else lp.base_sha, lp.scratch,
+                                    at_ceiling=at_ceiling(lp), reverts=reverts(lp))
 
 
 def needs_base_proof(lp):
@@ -1339,6 +1361,8 @@ def execute(lp, role, text, name):
                                                              lp.log, lp.turn_limit,
                                                              checks={"commands": own_checks(lp),
                                                                      "base": None if lp.scratch else lp.base_sha,
+                                                                     "at_ceiling": at_ceiling(lp),
+                                                                     "reverts": reverts(lp),
                                                                      "upstream": getattr(lp, "upstream", None),
                                                                      "files": getattr(lp, "files", ()),
                                                                      "scratch": lp.scratch,

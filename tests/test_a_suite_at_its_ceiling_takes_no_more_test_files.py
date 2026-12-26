@@ -1,0 +1,225 @@
+"""A suite taking ten minutes of all processors takes no more test files.
+
+Real commits in a throwaway repository. The loop has eight processors and a time record,
+the worker only the checks passed to its turn.
+"""
+
+import json
+import os
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_lander as lander
+import test_prose_only_shrinks as fixture
+from agentkit import config, hand_in, host, land, prompts, record, roundloop, run, suite_times, transitions, turns
+
+CART = "tests/test_cart.py"
+LOGIN = "tests/test_login.py"
+RECEIPT = "tests/test_receipt.py"
+NEW = "tests/test_cart_rounding.py"
+CASES = "def test_rounding(): assert cart_total(receipt_lines) == rounded_cents\n"
+
+
+class ASuiteAtItsCeiling(unittest.TestCase):
+    git, commit = (vars(fixture.ProseOnlyShrinks)[name] for name in ("git", "commit"))
+
+    def setUp(self):
+        fixture.ProseOnlyShrinks.setUp(self)
+        self.root = self.repo / ".git" / "ak"
+        self.root.mkdir()
+        for patcher in (patch.object(host, "cpu_count", return_value=8),
+                        patch.dict(os.environ, {"AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "",
+                                                "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0"}),
+                        *(patch.object(config, name, self.root / name.lower()) for name in (
+                            "HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"))):
+            self.enterContext(patcher)
+        self.base = self.commit({
+            CART: "def test_cart(): assert cart_total([]) == 0\n",
+            RECEIPT: "def test_receipt(): assert receipt_lines and rounded_cents\n",
+            LOGIN: "def test_login(): assert session\n",
+            "web/login.spec.js": CASES,
+            "tests/helper.py": CASES})
+        self.times = {CART: 4800}
+        self.enterContext(patch.object(suite_times, "handed", side_effect=lambda _: json.dumps(self.times)))
+
+    def rules(self, base=None, **state):
+        """What a round says of the checked-out branch, its run's record holding `state`."""
+        return roundloop.rules_check(SimpleNamespace(wt=self.repo, base_sha=base or self.base,
+                                                     scratch=False, state=state))
+
+    def check(self, base, files):
+        """`rules` of a branch from `base` that writes `files` (None deletes one)."""
+        self.git("checkout", "-q", "-B", "fix-api", base)
+        self.commit(files)
+        return self.rules(base)
+
+    def turn(self, base, **held):
+        """A builder's turn on a machine without the times, holding what the loop hands it."""
+        state = {"base": "main", "base_sha": base, "executor": "opus", "reviewer": "astra",
+                 "rounds": 2, "round_summaries": [], **held}
+        lp = roundloop.Loop(config.load(), self.root, state, {}, lambda _: None, self.repo, "", [], "")
+        with (patch.object(lp, "save"), patch.object(lp, "step"),
+              patch.object(transitions, "history_role_tokens"),
+              patch.object(turns, "call_retrying", side_effect=InterruptedError) as turn,
+              self.assertRaises(InterruptedError)):
+            roundloop.execute(lp, "executor", "Fix acme.", "executor")
+        self.times.clear()
+        return self.root / hand_in.FILE, [{"kind": "turn", "workspace": str(self.repo), "role": "executor",
+                                           "checks": turn.call_args.kwargs["checks"]}]
+
+    def test_only_test_files_on_the_base_count_whole_or_in_parts(self):
+        self.times.clear()
+        self.assertEqual(self.check(self.base, {NEW: CASES}), "")
+        self.times.update({CART: 2100, "./" + CART + "::old": 50, "./web/login.spec.js": 900, LOGIN + "::a": 700,
+                           LOGIN + "::b": 1099.9, NEW: 5000, "tests/helper.py": 5000,
+                           "test_gone.py": 5000})
+        change = {NEW: CASES, "web/login.spec.js": None, "more_test.py": CASES}
+        self.assertEqual(self.check(self.base, change), "")
+        self.times[LOGIN + "::b"] = 1100
+        self.assertTrue(suite_times.at_ceiling(self.repo, self.base))
+        self.assertIn("adds 2 and takes out 1", self.rules())
+        with patch.object(host, "cpu_count", return_value=9):
+            self.assertEqual(self.rules(), "")
+
+    def test_parts_that_add_up_to_the_ceiling_are_at_it(self):
+        self.times.clear()    # added one by one, floats come out just below
+        self.times.update({f"{CART}::{part}": 472.2 for part in range(8)}, **{CART + "::last": 1022.4})
+        self.assertTrue(suite_times.at_ceiling(self.repo, self.base))
+
+    def test_hand_in_away_refuses_until_the_cases_join_an_existing_file(self):
+        channel, rows = self.turn(self.base)
+        (self.repo / NEW).write_text(CASES)
+        with self.assertRaises(config.Error) as refused:
+            hand_in.check_workspace(channel, rows)
+        said = str(refused.exception)
+        for part in ("adds 1 and takes out 0", f"{NEW} into ", CART, RECEIPT):
+            self.assertIn(part, said)
+        for other in (LOGIN, "web/login.spec.js", "tests/helper.py"):
+            self.assertNotIn(other, said)
+        with (self.repo / CART).open("a") as cart:
+            cart.write(CASES)
+        (self.repo / NEW).unlink()
+        hand_in.check_workspace(channel, rows)
+
+    def test_a_file_taken_out_makes_room_and_a_move_is_one_of_each(self):
+        move = {LOGIN: None, "auth/test_login.py": (self.repo / LOGIN).read_text()}
+        self.assertEqual(self.check(self.base, move), "")
+        self.assertEqual(self.check(self.base, {LOGIN: None, NEW: CASES}), "")
+        self.assertEqual(self.check(self.base, {"tests/util.py": CASES, "cart.py": CASES}), "")
+        note = self.check(self.base, {**move, NEW: CASES})
+        self.assertIn("adds 2 and takes out 1", note)
+        self.assertNotIn(LOGIN, note)
+        self.assertTrue(prompts.LOOP_NOTE.match(note))
+
+    def test_only_a_suffix_with_somewhere_to_put_the_cases_is_counted(self):
+        other = {"cart_test.go": CASES, "receipt_test.go": CASES}
+        self.assertEqual(self.check(self.base, other), "")
+        note = self.check(self.base, {**other, NEW: "", "web/cart.test.js": "xyz"})
+        self.assertIn("adds 2 and takes out 0", note)
+        self.assertIn(f"{NEW} into {CART}", note)
+        self.assertIn("web/cart.test.js into web/login.spec.js", note)
+        self.assertNotIn("cart_test.go", note)
+
+    def test_a_file_whose_name_holds_a_newline_is_compared_too(self):
+        name = "tests/test_two\nlines.py"
+        self.assertIn(f"{name!r} into {LOGIN}", self.check(self.base, {name: (self.repo / LOGIN).read_text()}))
+
+    def test_splitting_the_only_file_of_its_kind_still_grows_the_suite(self):
+        note = self.check(self.base, {"web/login.spec.js": None, "a.test.js": CASES, "b.test.js": CASES})
+        for path in ("a.test.js", "b.test.js"):
+            self.assertIn(f"{path} into web/login.spec.js from the base", note)
+
+    def test_a_branch_behind_its_base_is_counted_as_it_would_merge(self):
+        shared = {"tests/test_shared.py": CASES}
+        base = self.commit({LOGIN: None, **shared})
+        self.check(self.base, {LOGIN: None, NEW: CASES})
+        note = self.rules(base)
+        self.assertIn("adds 1 and takes out 0", note)
+        self.assertNotIn("tests/test_shared.py", note)    # not in this checkout to put a case into
+        self.check(self.base, shared)
+        self.assertEqual(self.rules(base), "")
+
+    def test_an_automatic_revert_restores_a_folded_file_and_adds_no_other(self):
+        for release, grows in (({RECEIPT: None}, True), ({RECEIPT: None, "tests/test_till.py": CASES}, False)):
+            with self.subTest(release):
+                self.times[CART] = 4800
+                self.git("checkout", "-q", "-B", "fix-api", self.base)
+                broken = self.commit(release)
+                self.git("revert", "--no-edit", broken)
+                self.assertEqual(bool(self.rules(broken, repair={"target": "main"})), grows)    # no revert
+                repair = {"target": "main", "revert": broken}
+                self.assertEqual(self.rules(broken, repair=repair), "")
+                channel, rows = self.turn(broken, repair=repair)
+                hand_in.check_workspace(channel, rows)
+                (self.repo / NEW).write_text(CASES)
+                with self.assertRaises(config.Error) as refused:
+                    hand_in.check_workspace(channel, rows)
+                self.assertIn(f"{NEW} into {CART}", str(refused.exception))
+                self.assertNotIn(f"{RECEIPT} into", str(refused.exception))
+                (self.repo / NEW).unlink()
+
+    def test_a_saved_gate_is_run_again_once_its_log_says_another_answer(self):
+        note = self.check(self.base, {NEW: CASES})
+        lp = SimpleNamespace(wt=self.repo, base_sha=self.base, scratch=False, state={"step": "reviewer"},
+                             run_dir=self.root, round_dir=self.root, every=["true"])
+        passed = f"Commit: {self.git('rev-parse', 'HEAD')}\nTree: {self.base}\n\n$ true\n[exit 0]"
+        failed, outside = passed.replace("exit 0", "exit 1"), f"{passed}\n\noutside files: {NEW}"
+        for seconds, files, log, ok in ((4800, [], passed, None), (4800, [], f"{passed}\n\n{note}", False),
+                                        (4800, [CART], f"{outside}\n\n{note}", False),
+                                        (4700, [], passed, True), (4700, [], f"{passed}\n\n{note}", None),
+                                        (4700, [], failed, False), (4700, [], f"{failed}\n\n{note}", None),
+                                        (4700, [CART], outside, False),
+                                        (4700, [CART], f"{outside}\n\n{note}", None)):
+            self.times[CART], lp.files = seconds, files
+            (self.root / "donewhen.log").write_text(log)
+            self.assertEqual(roundloop.settled_gate(lp), None if ok is None else (ok, log), (seconds, log))
+
+    def test_a_change_from_outside_ak_is_refused_nothing(self):
+        self.check(self.base, {NEW: CASES})
+        for state, refused in (({}, True), ({"review_pr": "acme/1", "own_pr": True}, True),
+                               ({"review_pr": "acme/1", "own_pr": False}, False)):
+            self.assertEqual(bool(self.rules(**state)), refused, state)
+
+    def test_a_change_a_review_passed_is_asked_nothing_more(self):
+        self.check(self.base, {NEW: CASES})
+        passed = {"verdict": "PASS", "done_when": True, "head_sha": self.base}
+        for state in ({"round_summaries": [passed]}, {"review": {"no_review": True, **passed}},
+                      {"review_pending": {"passed_head_sha": self.base}},
+                      {"review_pr": "acme/1", "own_pr": True, "landing_fix": True}):
+            self.assertEqual(self.rules(**state), "", state)
+        self.assertNotEqual(self.rules(round_summaries=[{**passed, "verdict": "FAIL"}]), "")
+
+    def test_a_review_that_passed_on_any_run_of_the_change_counts(self):
+        self.check(self.base, {NEW: CASES})
+        url = "https://github.com/acme/widget/pull/1"
+        first = config.RUNS / "first"
+        first.mkdir(parents=True)
+        # a pull request's review runs no check first
+        record.save_state(first, {"run_id": "first", "review_pr": url,
+                                  "round_summaries": [{"round": 1, "verdict": "PASS", "done_when": None}]})
+        for state, refused in (({"review_pr": url, "own_pr": True}, False), ({"change": "first"}, False),
+                               ({"review_pr": url[:-1] + "2", "own_pr": True}, True)):
+            self.assertEqual(bool(self.rules(**state)), refused, state)
+
+
+class AStackAtItsCeiling(lander.LanderFixture, unittest.TestCase):
+    def test_the_landing_line_asks_none_of_its_members(self):
+        self.enterContext(patch.object(suite_times, "at_ceiling", return_value=True))
+        (self.repo / "test_cart.py").write_text(CASES)
+        self.commit("a test file the cases could join")
+        run.git(self.repo, "push", "-q", "origin", "main")
+        self.base = run.git(self.repo, "rev-parse", "HEAD")
+        members = [self.member(name, joined=at, **{f"test_{name}.py": CASES})
+                   for at, name in enumerate(("first", "second"), 1)]
+        self.advance()
+        land.check_line(self.turn)
+        for member in members:
+            self.assertIn("land", self.wait(member))
+
+
+if __name__ == "__main__":
+    unittest.main()

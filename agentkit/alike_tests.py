@@ -1,9 +1,8 @@
-"""How much each timed test resembles the change.
+"""How much a test resembles the change or a new test file.
 
-Hides how likeness is scored: each call reads the change's added and removed lines outside the
-timed test files (`git diff`) and each timed test file's text as the base commit holds it
-(`git cat-file --batch`), keeping no index.  Words (`[A-Za-z_][A-Za-z0-9_]{2,}`) count once per
-file; rare words weigh more, longer files less.
+Compare the change's added and removed lines outside timed tests (`scores`), or each new
+test file's text (`nearest`), with tests as the base commit holds them, keeping no index.
+Words (`[A-Za-z_][A-Za-z0-9_]{2,}`) count once per file. Rare words weigh more, longer files less.
 """
 
 from collections import Counter
@@ -61,8 +60,8 @@ def _changed_words(wt, base, keep):
 
 
 def _file_words(wt, base, files):
-    req = b"".join(os.fsencode(f"{base}:{path}\n") for path in files)
-    out = _run(wt, "cat-file", "--batch", data=req)
+    req = b"".join(os.fsencode(f"{base}:{path}\0") for path in files)
+    out = _run(wt, "cat-file", "--batch", "-z", data=req)
     if out is None:
         return None
     at, found = 0, {}
@@ -98,10 +97,23 @@ def scores(wt, base, times, files, renamed):
     if not entries or not (changed := _changed_words(wt, base, keep)):
         return {}
     words = _file_words(wt, base, list(dict.fromkeys(entries.values())))
+    score = _scores(words, changed)
+    return {name: score[p] for name, p in entries.items() if p in score}
+
+
+def nearest(wt, base, head, existing, added):
+    """The two closest files on the base for each new test, breaking ties by path."""
+    words = _file_words(wt, base, existing)
+    new = _file_words(wt, head, added) or {}
+    for path in added:
+        score = _scores(words, new.get(path, set()))
+        yield path, sorted(score, key=lambda p: (-score[p], p))[:2] or [min(existing)]
+
+
+def _scores(words, changed):
     if not words or not (held := Counter(w for ws in words.values() for w in ws & changed)):
         return {}
     mean = sum(map(len, words.values())) / len(words) or 1
     rare = rarity(len(words), held)
-    score = {p: math.fsum(rare[w] for w in common) / (0.25 + 0.75 * len(ws) / mean + 1 / 1.2)
-             for p, ws in words.items() if (common := ws & changed)}
-    return {name: score[p] for name, p in entries.items() if p in score}
+    return {p: math.fsum(rare[w] for w in common) / (0.25 + 0.75 * len(ws) / mean + 1 / 1.2)
+            for p, ws in words.items() if (common := ws & changed)}
