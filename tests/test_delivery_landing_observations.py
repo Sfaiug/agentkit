@@ -572,6 +572,113 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
             self.rows("SELECT outcome, verification_shadow FROM landing_decisions ORDER BY rowid")[1:],
             [("pass", None), ("pass", None), ("fail", None), *((None, None),) * 4])
 
+    def test_oversized_change_keeps_bounded_direct_sample_without_reading_blobs(self):
+        (self.repo / "link.case").symlink_to("existing.case")
+        (self.repo / "dir.case").mkdir()
+        self.advance(**{"AGENTS.md": f"---\ntests: {NAMING}\n---\n", "dir.case/x": "d",
+                        "existing.case": "x", "other.case": "x" * 20, "again.case": "y"})
+        base = run.git(self.repo, "write-tree")
+        (self.repo / "existing.case").write_text("update")
+        (self.repo / "new.case").write_text("new")
+        self.commit("oversized change")
+        identity = run.commit_identity(self.repo)
+        tree = identity["tree_sha"]
+        prices = {"existing.case": 1, "other.case": 2, "again.case": 3}
+
+        def observe(extra=None, *, stack=None, split=None):
+            raw = json.dumps(prices if extra is None else {**prices, **extra})
+            with (patch.object(suite_times, "handed", return_value=raw),
+                  patch.object(landing_history, "_split", return_value=split)):
+                return landing_history._forecast(self.repo, base, tree, (NAMING,),
+                                                 with_names=True, stack=stack)
+
+        normal = json.loads(observe()[0])
+        self.assertNotIn("limited", normal)
+        self.assertNotIn("scope", normal["sample"])
+
+        with (patch.object(verification_patterns, "MAX_CHANGE_BYTES", 1),
+              patch.object(verification_patterns, "_contents", side_effect=AssertionError)):
+            # Default impact contract stays None; opting in signals only change-bytes and preserves stops.
+            self.assertIsNone(verification_patterns.impact(
+                self.repo, base, tree, prices, ["existing.case", "new.case"], require_files=True))
+            for stop in (record.StopRequested, gitcall.Stopped):
+                with (patch.object(verification_patterns, "_blob_sizes", side_effect=stop("stop")),
+                      self.assertRaises(stop)):
+                    verification_patterns.impact(
+                        self.repo, base, tree, prices, ["existing.case", "new.case"],
+                        require_files=True, allow_change_limit=True)
+
+            # A valid sealed check binds the direct sample and attributes alerts only to computed groups.
+            state = {"waiting_on": {"line": "main"}}
+            with (patch.object(suite_times, "handed", return_value=json.dumps(prices)),
+                  landing_history.check(self.root / "last", state, identity, "check",
+                                        (["first", "last"], 2), shadow=(base, tree, (NAMING,)),
+                                        scratch=self.repo) as attempt):
+                (row, at, seal, raw), = self.rows(
+                    "SELECT rowid, started_at, verification_shadow, verification_forecast "
+                    "FROM landing_decisions ORDER BY rowid DESC LIMIT 1")
+                self.assertEqual(attempt.sample, (row, at, seal, digest(raw), ("existing.case", "new.case")))
+                attempt.outcome, attempt.marks = "fail", [1]
+                attempt.evidence = ([{"tests": ["existing.case", "new.case", "other.case"]}], [], [[1]])
+            data = json.loads(raw)
+            self.assertIsInstance(data.pop("elapsed"), float)
+            self.assertEqual(data, {
+                "v": 1, "limited": "change-bytes",
+                "direct": [digest("existing.case")], "unpriced": [digest("new.case")],
+                "seconds": {"direct": 1},
+                "sample": {"files": sorted(map(digest, ("existing.case", "new.case"))),
+                           "known_seconds": 1, "scope": "direct"}})
+            (comparison,), = self.rows("SELECT verification_comparison FROM landing_decisions")
+            self.assertEqual(json.loads(comparison)["labels"], {
+                digest("existing.case"): ["direct"], digest("new.case"): ["unpriced"],
+                digest("other.case"): []})
+
+            # Split cost applies to the direct sample; oversize direct sets never truncate and keep repair.
+            hint = "h" * 64
+            split_raw, split_names = observe(split=(hint, {"existing.case": 15.0}))
+            self.assertEqual(split_names, ("existing.case", "new.case"))
+            self.assertEqual(json.loads(split_raw)["sample"], {
+                "files": sorted(map(digest, split_names)), "known_seconds": 15,
+                "split_hint": hint, "scope": "direct"})
+            self.assertEqual(json.loads(split_raw)["seconds"], {"direct": 1})
+
+            for cap_patch in (patch.object(verification_patterns, "MAX_OUTPUT", 1),
+                              patch.object(landing_history, "_split", return_value=(hint, {"existing.case": 61.0}))):
+                with cap_patch, patch.object(suite_times, "handed", return_value=json.dumps(prices)):
+                    capped_raw, capped_names = landing_history._forecast(
+                        self.repo, base, tree, (NAMING,), with_names=True)
+                self.assertIsNone(capped_names)
+                capped = json.loads(capped_raw)
+                self.assertEqual((capped["limited"], capped["direct"], capped["unpriced"]),
+                                 ("change-bytes", [digest("existing.case")], [digest("new.case")]))
+                self.assertNotIn("sample", capped)
+
+            with patch.object(verification_repair, "overlap", return_value=(digest("again.case"),)):
+                rep_raw, rep_names = observe(
+                    {"existing.case": 120}, stack=("main", (["first", "last"], 2)))
+            self.assertEqual(rep_names, ("again.case",))
+            self.assertEqual(json.loads(rep_raw)["sample"], {
+                "files": [digest("again.case")], "known_seconds": 3, "scope": "repair"})
+
+            # Stale/non-regular timings, blob-size failures on either pass, and other limits stay None.
+            for bad in ("missing.case", "link.case", "dir.case"):
+                with self.subTest(stale=bad):
+                    self.assertEqual(observe({bad: 4}), (None, None))
+            with patch.object(verification_patterns, "_blob_sizes", return_value=None):
+                self.assertEqual(observe(), (None, None))
+            real_sizes = verification_patterns._blob_sizes
+            seen = []
+            def fail_second(git, oids):
+                seen.append(len(oids))
+                return None if len(seen) == 2 else real_sizes(git, oids)
+            with patch.object(verification_patterns, "_blob_sizes", side_effect=fail_second):
+                self.assertEqual(observe(), (None, None))
+            self.assertEqual(len(seen), 2)
+            with patch.object(verification_patterns, "MAX_BYTES", 15):
+                self.assertEqual(observe(), (None, None))
+            with patch.object(verification_patterns, "impact", return_value={"limited": "other"}):
+                self.assertEqual(observe(), (None, None))
+
     def test_unwritable_history_cannot_stop_a_check(self):
         member = self.member("first")
         self.advance()

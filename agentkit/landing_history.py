@@ -502,17 +502,31 @@ def _forecast(scratch, base, tree, commands=(), *, with_names=False, stack=None)
     delta = verification_delta.direct(scratch, base, tree, prices)
     if not delta or delta["removed"] or not all(map(suite_maintenance._file, delta["unpriced"])):
         return none
-    impact = verification_patterns.impact(scratch, base, tree, prices, delta["paths"], require_files=True)
+    impact = verification_patterns.impact(
+        scratch, base, tree, prices, delta["paths"], require_files=True, allow_change_limit=True)
     if not impact:
         return none
-    groups = {"direct": delta["names"], "patterns": impact["patterns"]}
-    for budget in (10, 30, 60):
-        groups[f"related{budget}"] = _related(impact["related"], prices, budget)
+    limited = impact.get("limited")
+    if limited is not None:
+        if limited != "change-bytes":
+            return none
+        groups = {"direct": delta["names"]}
+    else:
+        groups = {"direct": delta["names"], "patterns": impact["patterns"]}
+        for budget in (10, 30, 60):
+            groups[f"related{budget}"] = _related(impact["related"], prices, budget)
     data = {"v": 1, "unpriced": _digests(delta["unpriced"])}
+    if limited:
+        data["limited"] = limited
     data.update((key, _digests(names)) for key, names in groups.items())
     data["seconds"] = {key: math.fsum(prices[name] for name in names) for key, names in groups.items()}
     split = _split(scratch, base, commands)
-    sample = _sample(delta, impact, prices, split)
+    if limited:
+        sample = _sample(delta, {"related": (), "patterns": ()}, prices, split)
+        if sample is not None:
+            sample = sample[0], {**sample[1], "scope": "direct"}
+    else:
+        sample = _sample(delta, impact, prices, split)
     if sample is None and stack:
         sample = _repair_sample(delta, prices, split, commands, *stack)
     data["elapsed"] = time.monotonic() - started
