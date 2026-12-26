@@ -4778,8 +4778,7 @@ def in_flight(name, repo, stands=None):
              if checkout_of(record.get("repo"), stands) == target}
     seats = {seat: ([], set()) for seat in filed if seat != name}
     rows = []
-    for directory in run_record.run_dirs():
-        state = run_record.read_state(directory) or {}
+    for directory, state in run_record.matching(transitions.may_be_going):
         if not transitions.going(state):
             continue
         seat = transitions.launched_session(state)
