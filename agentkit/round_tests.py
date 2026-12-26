@@ -312,6 +312,13 @@ def _ranked(times, likeness, files, reds, past):
     return sorted(scores, key=lambda n: (-scores[n] / (1 + times[n]), times[n], n))
 
 
+def _file_cost(times, key):
+    if key in times:
+        return Decimal(str(times[key])) if math.isfinite(times[key]) else Decimal("Infinity")
+    return sum((Decimal(str(s)) for k, s in times.items()
+                if k.startswith(f"{key}::") and math.isfinite(s)), Decimal(0))
+
+
 def behind(wt, base_sha, repo, upstream, tip):
     """The likeliest tests for `base_sha...HEAD` in `wt`, as a round would choose (`chosen`),
     fitting an eighth of the suite's recorded time; `[]` where none fit or `suite_times.unreported`."""
@@ -389,9 +396,6 @@ def chosen(lp, *, share=None):
     edited_in_place = {file for file in timed - held if os.path.normpath(file) in same}
     renamed_tests = {new for new, old in renamed.items() if old in timed}
     edited_renamed = {new for new in renamed_tests if renamed[new] not in held}
-    tests = sorted(edited_in_place | edited_renamed)
-    proposals = [(name, "edited", None if name in edited_renamed else times.get(name))
-                 for name in tests]
     # One piece of the suite: a suite cut finer runs fewer.  One the
     # target runs uncut, whatever it ran as before, or no landing ran whole in pieces yet, its
     # slowest entry's time: the finest piece it could be cut into, so the top score fits if any may.
@@ -400,10 +404,25 @@ def chosen(lp, *, share=None):
     budget = (sum((Decimal(str(s)) for s in times.values() if math.isfinite(s)), Decimal(0)) / share
               if share else Decimal(str(min(LONGEST, piece if piece is not None and sharded
                                             else max(times.values())))))
+    spent = Decimal(0)
+    if share:
+        tests = []
+        # Behind merges, edited tests share the eighth budget so edits across merges never grow
+        # the first step toward the whole suite.
+        for name in sorted(edited_in_place | edited_renamed, key=lambda n: (
+                _file_cost(times, renamed[n] if n in edited_renamed else n), n)):
+            cost = _file_cost(times, renamed[name] if name in edited_renamed else name)
+            if spent + cost <= budget:
+                tests.append(name)
+                spent += cost
+    else:
+        tests = sorted(edited_in_place | edited_renamed)
+    proposals = [(name, "edited", None if name in edited_renamed else times.get(name))
+                 for name in tests]
 
     files = alike_tests.changed_files(lp.wt, lp.base_sha)
     likeness = alike_tests.scores(lp.wt, lp.base_sha, times, files, renamed_tests)
-    spent, taken = Decimal(0), {}
+    taken = {}
     for name in _ranked(times, likeness, files, reds, past):
         file = name.partition("::")[0]
         cost = Decimal(str(times[name]))

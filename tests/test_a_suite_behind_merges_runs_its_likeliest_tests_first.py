@@ -148,6 +148,22 @@ class SuiteBehindRunsLikeliestFirst(fixture.LanderFixture, unittest.TestCase):
             land.check_line(self.turn)
         self.assertEqual([kw.get("only") for _, _, kw in self.checks], [None])
 
+    def test_edited_tests_share_the_eighth_budget_and_oversized_ones_are_left_out(self):
+        self.seed_suite()
+        self.merge("fix-a", **{"test_pad.sh": "# pad_only\ntrue # edited\n"})
+        with patch.object(gate, "derived_heavy_limit", return_value=2):
+            land.check_line(self.turn)
+        self.assertEqual([kw.get("only") for _, _, kw in self.checks], [None])
+        self.checks.clear()
+        self.merge("fix-b", **{"test_sums.sh": "# add_sums\ntrue\n",
+                               "test_tax.sh": "# calc_tax\ntrue\n",
+                               "ship.py": "ship_box = 2\n"})
+        with patch.object(gate, "derived_heavy_limit", return_value=2):
+            land.check_line(self.turn)
+        first = [name for _, _, kw in self.checks for name in kw.get("only") or ()]
+        self.assertEqual(first, ["test_sums.sh", "test_tax.sh"])
+        self.assertLessEqual(sum(TIMES[name] for name in first), sum(TIMES.values()) / 8)
+
     def test_unconfirmed_red_in_first_step_climbs_ladder_once_and_runs_whole_suite(self):
         self.seed_suite(suite=': "$AK_SHARD"; exit 1')
         self.merge("fix-a", **{"sums.py": "add_sums = 2\n"})
