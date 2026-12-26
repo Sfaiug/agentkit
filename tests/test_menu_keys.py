@@ -359,7 +359,7 @@ class MenuKeys(unittest.TestCase):
         self.assertEqual(termios.tcgetattr(menu.slave), menu.before)
         self.assertIn("\x1b[?1049l", menu.written().rsplit("\x1b[J", 1)[-1])
 
-    def test_a_second_digit_within_half_a_second_makes_two_and_no_key_is_dropped(self):
+    def test_a_second_digit_within_half_a_second_makes_two_and_any_other_key_ends_the_wait(self):
         menu = Menu(self, [f"seat-{n:02d}" for n in range(1, 13)])
         menu.frame()
         menu.send(b"12")
@@ -370,14 +370,15 @@ class MenuKeys(unittest.TestCase):
         menu.send(b"1")                     # alone: seat 1, once half a second has passed
         menu.saw("<opened seat-01>")
         self.assertGreaterEqual(time.monotonic() - began, 0.45)
-        mark = len(menu.text())
-        menu.send(b"1n")                    # the key read while waiting is still pressed
-        menu.saw("<opened seat-01>", after=mark)
-        menu.frame(born_row, after=mark, tip="tab models")
-        menu.send(b"\r")
-        menu.saw("would start new:", after=mark)
-        menu.frame(lambda lines: "seat-01" in menu.highlighted(lines))
+        for late in (b"\r", b"n", ESC):     # the seat opens on it, and the menu back replays none
+            mark = len(menu.text())
+            menu.send(b"1" + late)
+            menu.saw("<opened seat-01>", after=mark)
+            menu.send(b"4")
+            menu.saw("<opened seat-04>", after=mark)
+            self.assertEqual(menu.text()[mark:].count("<opened"), 2)
         menu.leave()
+        self.assertNotIn("would start new:", menu.text())
         self.assertNotIn("<opened seat-10>", menu.text())
 
     def test_a_resize_while_a_digit_waits_keeps_its_half_second(self):
@@ -394,9 +395,9 @@ class MenuKeys(unittest.TestCase):
         for seat in ("seat-01", "seat-02"):
             self.assertNotIn(f"<opened {seat}>", menu.text())
 
-    def test_a_click_read_while_a_digit_waits_opens_what_was_under_it(self):
-        """The click is read before the digit's seat opens, and kept with the page it was on:
-        on seat-12's folded line, beside its options, where the first page shows a different seat."""
+    def test_a_click_read_while_a_digit_waits_opens_the_digits_seat_alone(self):
+        """The click is read before the digit's seat opens, on seat-12's folded line, beside its
+        options: the seat opens on it, and nothing opens by itself once the menu is back."""
         menu = Menu(self, [f"seat-{n:02d}" for n in range(1, 13)], rows=14, cols=40,
                     drafts={"seat-12": "Please choose the longest available option for this one."})
         menu.frame()
@@ -406,11 +407,10 @@ class MenuKeys(unittest.TestCase):
         row = lines.index(menu.highlighted(lines)) + 2
         menu.send(b"1")
         menu.click(3, row)
-        text = menu.saw("<opened seat-01>", "<opened seat-12>")
-        self.assertLess(text.index("<opened seat-01>"), text.index("<opened seat-12>"))
-        menu.frame(lambda lines: "seat-12" in menu.highlighted(lines))
+        menu.saw("<opened seat-01>")
+        menu.frame(lambda lines: "seat-01" in menu.highlighted(lines))
         menu.leave()
-        self.assertEqual(menu.text().count("<opened"), 2)
+        self.assertEqual(menu.text().count("<opened"), 1)
 
     def test_a_key_pressed_while_the_button_is_down_hands_on_none_of_the_click(self):
         """Down, a key, and up whenever: the key acts at once, and whatever reads next is handed

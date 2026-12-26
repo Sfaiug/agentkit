@@ -16,6 +16,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, Home
+from fixtures.akscreen import seat_models
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
 
@@ -26,8 +27,9 @@ SUBSCRIPTIONS = ("Claude", "ChatGPT", "Gemini", "Grok", "MiMo", "Muse")
 WORDS = {"acme": "working", "beta": "needs you", "fix-api": "idle"}
 START = ["› acme", "  beta", "  fix-api"]
 # beta asks on its screen, a Claude chooser, and opens who builds and reviews, never the question
-OPUS = "build and review: Opus 5.5 xhigh"       # acme's and beta's crew
-ON_BETA = ["  acme", "› beta", "  fix-api", OPUS]
+OPUS = ["acme            build   Opus 5.5 xhigh", "Opus 5.5 xhigh  review  Opus 5.5 xhigh"]
+ON_BETA = ["  acme", "› beta", "  fix-api",
+           "beta            build   Opus 5.5 xhigh", "Opus 5.5 xhigh  review  Opus 5.5 xhigh"]
 POINT = "\x1b[<35;8;{row}M"           # the pointer moved, no button down, at column 8 of a row
 WHEEL_DOWN = "\x1b[<65;10;10M"
 
@@ -43,12 +45,12 @@ def last(shown):
 
 def body(shown):
     """The lines between the project's heading and the key line: `› name` for the highlighted
-    seat's row, `  name` for another seat's, and the line above the keys as it reads."""
+    seat's row, `  name` for another seat's, any other as it reads; then the models at the top."""
     if PROJECT not in shown:
         return None
-    return [f"{row[1]} {row[2]}" if row else line.strip()
-            for line in filter(None, shown[shown.index(PROJECT) + 1:last(shown)])
-            for row in [ROW.match(line)]]
+    return ([f"{row[1]} {row[2]}" if (row := ROW.match(line)) else line.strip()
+             for line in shown[shown.index(PROJECT) + 1:last(shown)] if line]
+            + [line.strip() for line in seat_models(shown) if line])
 
 
 def row_of(shown, name):
@@ -118,12 +120,13 @@ class Highlight(Menu):
         term.keys("j")
         self.shows(term, ON_BETA)
         term.keys("Up")
-        self.shows(term, [*START, OPUS])
+        self.shows(term, [*START, *OPUS])
         term.keys("Down")
         self.shows(term, ON_BETA)
         term.type(WHEEL_DOWN)
         self.shows(term, ["  acme", "  beta", "› fix-api",
-                          "build and review: 6 Astra xhigh"])
+                          "fix-api         build   6 Astra xhigh",
+                          "Opus 5.5 xhigh  review  6 Astra xhigh"])
         # ↓ and the wheel on the last row stay there, or k would not land on beta
         term.keys("Down")
         term.type(WHEEL_DOWN)

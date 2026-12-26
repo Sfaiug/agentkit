@@ -49,14 +49,14 @@ class ClaimOnce(Sandbox):
     def test_growth_and_parent_freeze_on_small_and_large_hosts(self):
         self.holders()
         with gate.admission():
-            self.assertFalse(gate.claim_slot(self.me, 8, SMALL))
+            self.assertFalse(gate.claim_slot(self.me, SMALL))
             self.assertEqual(self.me["slot_wait_reason"],
                              "waiting for memory · 2 G free, 1 starting run may take 0.8 G more, "
                              "a run needs 1 G above 1 G reserve")
-            self.assertFalse(gate.claim_slot(self.me, 8, LARGE))
+            self.assertFalse(gate.claim_slot(self.me, LARGE))
             self.assertEqual(self.me["slot_wait_reason"],
                              "waiting for the host to calm · load 2 + 1 frozen run, limit 2")
-            self.assertTrue(gate.claim_slot(self.me, 8, dict(SMALL, free_mb=2816)))
+            self.assertTrue(gate.claim_slot(self.me, dict(SMALL, free_mb=2816)))
             self.assertNotIn("slot_wait_reason", self.me)
             self.assertEqual(gate.slot_queue()[1:3], (3, []))
 
@@ -67,11 +67,11 @@ class ClaimOnce(Sandbox):
                  process_identity=dict(BIRTH, ticks=2))
         with gate.admission():
             self.assertEqual(gate.slot_counts(self.me), (1, 0, ["dead", "second"]))
-            self.assertTrue(gate.claim_slot(self.me, 8, dict(LARGE, load=1)))
+            self.assertTrue(gate.claim_slot(self.me, dict(LARGE, load=1)))
             record.save_state(config.RUNS / "me", self.me)
             self.assertEqual(gate.slot_queue()[1:3], (2, ["dead", "second"]))
             self.assertEqual(sorted(gate.slot_queue()[5].values()), [(0, ("dead",)), (1, ("second",))])
-            self.assertFalse(gate.claim_slot(second, 8, LARGE))
+            self.assertFalse(gate.claim_slot(second, LARGE))
             self.assertEqual(second["slot_wait_reason"], "waiting for a slot · 1 ahead")
             self.peak.assert_called_once_with({})
 
@@ -79,20 +79,20 @@ class ClaimOnce(Sandbox):
         with look.one_look(), gate.admission():
             record.runs()
             with patch.object(record, "unended", wraps=record.unended) as census:
-                self.assertFalse(gate.claim_slot(self.me, 8, LARGE, launch=True))
+                self.assertFalse(gate.claim_slot(self.me, LARGE, launch=True))
                 census.assert_called_once_with()
             self.assertNotIn("slot_wait_reason", self.me)
             self.put("old", 1)
             with patch.object(history, "recent_peak_rss_mb", side_effect=RuntimeError), \
                     self.assertRaises(RuntimeError):
-                gate.claim_slot(self.me, 8, LARGE)
+                gate.claim_slot(self.me, LARGE)
             with patch.object(host, "process_identity", return_value=dict(BIRTH, ticks=2)):
-                self.assertFalse(gate.claim_slot(self.me, 8, LARGE, launch=True))
+                self.assertFalse(gate.claim_slot(self.me, LARGE, launch=True))
                 self.assertEqual(gate.slot_queue()[1], 0)
-            self.assertFalse(gate.claim_slot(self.me, 8, LARGE))
+            self.assertFalse(gate.claim_slot(self.me, LARGE))
             self.assertEqual(self.me["slot_wait_kind"], "load")
             self.put("old", 1, state="pass")
-            self.assertTrue(gate.claim_slot(self.me, 8, LARGE))
+            self.assertTrue(gate.claim_slot(self.me, LARGE))
 
     def test_one_locked_read_and_membership_check_per_record(self):
         self.put("dead", 3, process_identity=dict(BIRTH, ticks=2))
@@ -114,7 +114,7 @@ class ClaimOnce(Sandbox):
                 patch.object(gate, "slot_lock", arriving), gate.admission(), \
                 patch.object(record, "read_matching", wraps=record.read_matching) as reads, \
                 patch.object(gate, "slot_place", wraps=gate.slot_place) as places:
-            self.assertFalse(gate.claim_slot(self.me, 8, LARGE))
+            self.assertFalse(gate.claim_slot(self.me, LARGE))
             self.assertEqual(self.me["slot_wait_kind"], "load")
             self.assertEqual(gate.slot_queue()[1:3], (2, ["me", "wait"]))
             self.assertEqual([Path(c.args[0]).name for c in reads.call_args_list],
@@ -132,11 +132,11 @@ class ClaimOnce(Sandbox):
         def during_peak(by_repo=None):
             self.put("old", 1, state="pass")
             with patch.object(history, "recent_peak_rss_mb", return_value=1024):
-                self.assertTrue(gate.claim_slot(dict(self.me), 8, LARGE))
+                self.assertTrue(gate.claim_slot(dict(self.me), LARGE))
             return 1024
 
         with gate.admission(), patch.object(history, "recent_peak_rss_mb", during_peak):
-            self.assertFalse(gate.claim_slot(self.me, 8, LARGE))
+            self.assertFalse(gate.claim_slot(self.me, LARGE))
             self.assertEqual(self.me["slot_wait_kind"], "load")
             self.peaks.assert_called_with(["old"])
             self.assertEqual(gate.frozen_runs(self.me), 0)
@@ -146,9 +146,9 @@ class ClaimOnce(Sandbox):
         self.holders()
         self.peak.return_value = None
         with gate.admission():
-            self.assertFalse(gate.claim_slot(self.me, 8, dict(LARGE, load=3)))
+            self.assertFalse(gate.claim_slot(self.me, dict(LARGE, load=3)))
             self.assertEqual(self.me["slot_wait_reason"], "waiting for the host to calm · load 3, limit 2")
-            self.assertTrue(gate.claim_slot(dict(self.me, first=True), 1, LARGE))
+            self.assertTrue(gate.claim_slot(dict(self.me, first=True), LARGE))
         self.frozen.assert_not_called()
         self.peaks.assert_not_called()
 

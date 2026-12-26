@@ -44,32 +44,6 @@ CREATE TABLE IF NOT EXISTS landing_decisions (
 """
 
 
-def past_edits(repo, paths, since, before):
-    """Distinct merges per test blamed in [since, before) whose run also edited a path.
-    A shared edit suggests a test to run, without attributing the failure to that file.
-    """
-    merges = {}
-    if not paths:
-        return merges
-    try:
-        with closing(history._connect(readonly=True)) as db:
-            for test, sha, files in db.execute(
-                    "SELECT t.test, r.merge_sha, r.task_files FROM test_reds t "
-                    "JOIN runs r USING (run_id) WHERE r.repo=? AND t.kind='landing' "
-                    "AND t.flaky=0 AND t.at>=? AND t.at<? AND r.finished_at IS NOT NULL "
-                    "AND r.merge_sha!='' AND r.task_files IS NOT NULL", (repo, since, before)):
-                try:
-                    changed = json.loads(files)
-                except (TypeError, ValueError, RecursionError):
-                    continue
-                if isinstance(changed, list) and any(
-                        isinstance(path, str) and path in paths for path in changed):
-                    merges.setdefault(test, set()).add(sha)
-    except (OSError, sqlite3.Error):
-        return {}
-    return merges
-
-
 def _observe(db, row, stack, now):
     if "batch_estimate" not in {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}:
         db.execute("ALTER TABLE landing_decisions ADD COLUMN batch_estimate TEXT")

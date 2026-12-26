@@ -95,7 +95,6 @@ RENAME_HOPS = 8                            # how many renames a session name is 
 DEFAULT_MODEL = "default"                  # config.toml: the harness runs its own model, no -m
 SESSION_STALE = 7 * 86400                  # a record whose session has been gone this long goes
 WATCH_INTERVAL = 3 * 60                    # install.sh's */3 cron line
-RUN_DEFAULTS = {"max_runs": 0}
 CONFIG_NAME = "config.toml"                # the one config file, under HOME: never in the checkout
 DEFAULT_CONFIG_NAME = "config.default.toml"   # ... whose shipped default install.sh copies there
 # Everything ak keeps at the top of HOME.  Anything else there is a session's own, and the
@@ -167,32 +166,6 @@ class Error(Exception):
     """A user-facing error: printed as `ak: <message>` with no traceback."""
 
 
-def max_runs():
-    """Positive host count ceiling; zero means no count cap (or no gates for AK_MAX_RUNS)."""
-    override = os.environ.get("AK_MAX_RUNS")
-    if override is not None:
-        if not override.isascii() or not override.isdigit():
-            raise Error("AK_MAX_RUNS must be a non-negative integer (0 disables the cap for tests)")
-        return read_whole(override)
-    return max_runs_at()[1]
-
-
-def max_runs_at():
-    """(the keys of config.toml's table whose `max_runs` caps this host, the cap in force, 0 for
-    none): the top's, but on a host that is a listed machine (machines.itself) that machine's,
-    the top line then a stand-in's copy of the home's, another machine's number; AK_MAX_RUNS's
-    where it is set, the table's then unread.  Both from one reading of the file and of the
-    record, so a save or a tick meanwhile is read whole."""
-    from . import machines      # here, not at the top: machines imports this module
-    cfg = _read_toml(HOME / CONFIG_NAME) or {}
-    own = machines.itself(cfg)
-    if "AK_MAX_RUNS" in os.environ:
-        return ("machines", own) if own else (), max_runs()
-    if own:
-        return ("machines", own), machines.max_runs(own, cfg) or 0
-    return (), _count_setting("max_runs", cfg)
-
-
 def max_gates(cfg=None):
     """Pinned heavy-suite turns, or None when the config leaves the count derived.
 
@@ -207,15 +180,6 @@ def max_gates(cfg=None):
     value = data["max_gates"]
     if type(value) is not int or value < 0:
         raise Error(f"{path}: max_gates must be a non-negative integer")
-    return value
-
-
-def _count_setting(key, cfg):
-    """A non-negative integer at the top of `cfg`, the home config file, or the shipped
-    default."""
-    value = cfg.get(key, RUN_DEFAULTS[key])
-    if type(value) is not int or value < 0:
-        raise Error(f"{HOME / CONFIG_NAME}: {key} must be a non-negative integer")
     return value
 
 
@@ -758,9 +722,9 @@ def load():
     owner has edited survives every later install, and a checkout nobody has installed from
     still reads -- silently, because there is nothing to fix.
 
-    It is the same file max_runs() reads, and an install from before the models moved into it
-    left only that key there.  A file that configures no models at all is not a broken config:
-    what it holds stays the host's, and the shipped default answers for the rest.
+    An install from before the models moved into it left only host settings there.  A file
+    that configures no models at all is not a broken config: what it holds stays the host's,
+    and the shipped default answers for the rest.
 
     Every model is offered as orchestrator and as worker; `[defaults]` names the orchestrator
     and the workers a new seat starts with, the last created seat's (remember_defaults): a
@@ -867,8 +831,7 @@ def _load(check_defaults=True):
 
 
 def _work_in(cfg):
-    """Refuse work marks no machine knows, and bad machine caps, even on a table not used for
-    placement.  Errors omit the value, since a huge hex integer has no decimal repr."""
+    """Refuse work marks no machine knows, even on a table not used for placement."""
     named = cfg.get("machines")
     tables = named.items() if isinstance(named, dict) else ()
     for where, table in [("", cfg), *((f"[machines.{name}].", table)
@@ -877,11 +840,6 @@ def _work_in(cfg):
             value = table["work"]
             if not isinstance(value, list) or any(word not in ("turns", "tests") for word in value):
                 raise Error(f"{HOME / CONFIG_NAME}: {where}work must list only turns and tests")
-        if where and "max_runs" in table:
-            value = table["max_runs"]
-            if type(value) is not int or value < 1:
-                raise Error(f"{HOME / CONFIG_NAME}: {where}max_runs must be a whole "
-                            "number of 1 or more")
 
 
 def model_entries(cfg):
@@ -1574,7 +1532,7 @@ def _ordered(items, first):
 SAVE_HEADER = ("# agentkit's config, written by the menu's `c` screen. It is rewritten whole on "
                "every change,",
                "# so a comment left here would not survive it; unknown keys are kept as they are.")
-_TOP_ORDER = ("work", "max_runs", "max_gates", "min_free_mb", "max_load", "run_memory_max_mb",
+_TOP_ORDER = ("work", "max_gates", "min_free_mb", "max_load", "run_memory_max_mb",
               "pace_margin")
 _DEFAULTS_ORDER = ("orchestrator", "workers", "reviewers")
 _MODEL_ORDER = ("harness", "model", "effort", "exec_effort", "review_effort", "provider",

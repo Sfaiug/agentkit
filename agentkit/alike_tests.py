@@ -1,0 +1,107 @@
+"""How much each timed test resembles the change.
+
+Hides how likeness is scored: each call reads the change's added and removed lines outside the
+timed test files (`git diff`) and each timed test file's text as the base commit holds it
+(`git cat-file --batch`), keeping no index.  Words (`[A-Za-z_][A-Za-z0-9_]{2,}`) count once per
+file; rare words weigh more, longer files less.
+"""
+
+from collections import Counter
+import math
+import os
+import re
+
+from . import gitcall
+
+WORD = re.compile(rb"[A-Za-z_][A-Za-z0-9_]{2,}")
+_BATCH = 500
+
+
+def _git_path(name):
+    if not isinstance(name, str):
+        return None
+    file = name.partition("::")[0]
+    while file.startswith("./"):
+        file = file[2:]
+    bad = not file or file.startswith("/") or any(c in file for c in "\0\n\r")
+    return None if bad or any(p in ("", ".", "..") for p in file.split("/")) else file
+
+
+def _run(wt, *args, data=None):
+    try:
+        code, out, _ = gitcall.tool_run(["git", "-C", str(wt), *args], decode=bytes, data=data)
+    except OSError:
+        return None
+    return out if code == 0 else None
+
+
+def changed_files(wt, base):
+    """Both sides of a rename and deletions too, as in runs.task_files."""
+    names = _run(wt, "diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD")
+    return {os.fsdecode(raw) for raw in (names or b"").split(b"\0") if raw}
+
+
+def _changed_words(wt, base, keep):
+    changed = set()
+    for i in range(0, len(keep), _BATCH):
+        diff = _run(wt, "diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff",
+                    "--no-textconv", f"{base}...HEAD", "--",
+                    *(f":(top,literal){p}" for p in keep[i:i + _BATCH]))
+        if diff is None:
+            return None
+        in_hunk = False
+        for line in diff.split(b"\n"):
+            if line.startswith(b"diff --git "):
+                in_hunk = False
+            elif line.startswith(b"@@ "):
+                in_hunk = True
+            elif in_hunk and line[:1] in (b"+", b"-") and b"\0" not in line:
+                changed.update(WORD.findall(line[1:]))
+    return changed
+
+
+def _file_words(wt, base, files):
+    req = b"".join(os.fsencode(f"{base}:{path}\n") for path in files)
+    out = _run(wt, "cat-file", "--batch", data=req)
+    if out is None:
+        return None
+    at, found = 0, {}
+    for path in files:
+        end = out.find(b"\n", at)
+        if end < 0:
+            return None
+        head = out[at:end].split()
+        if len(head) != 3 or head[1] not in (b"blob", b"tree", b"commit", b"tag") or not head[2].isdigit():
+            at = end + 1
+            continue
+        size = int(head[2])
+        body = out[end + 1:end + 1 + size]
+        at = end + 2 + size
+        if at > len(out) or out[end + 1 + size:at] != b"\n":
+            return None
+        if head[1] == b"blob" and b"\0" not in body:
+            try:
+                body.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            found[path] = set(WORD.findall(body))
+    return found
+
+
+def rarity(n, counts):
+    return {w: math.log(1 + (n - k + 0.5) / (k + 0.5)) for w, k in counts.items()}
+
+
+def scores(wt, base, times, files, renamed):
+    entries = {name: p for name in times if (p := _git_path(name))}
+    keep = sorted(files - set(entries.values()) - renamed)
+    if not entries or not (changed := _changed_words(wt, base, keep)):
+        return {}
+    words = _file_words(wt, base, list(dict.fromkeys(entries.values())))
+    if not words or not (held := Counter(w for ws in words.values() for w in ws & changed)):
+        return {}
+    mean = sum(map(len, words.values())) / len(words) or 1
+    rare = rarity(len(words), held)
+    score = {p: math.fsum(rare[w] for w in common) / (0.25 + 0.75 * len(ws) / mean + 1 / 1.2)
+             for p, ws in words.items() if (common := ws & changed)}
+    return {name: score[p] for name, p in entries.items() if p in score}

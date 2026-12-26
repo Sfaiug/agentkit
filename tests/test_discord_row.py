@@ -123,7 +123,7 @@ class DiscordRow(unittest.TestCase):
         self.assertEqual(self.row(), "id …5432 · webhook …a1B2c3")
         self.page(USER, self.base + "tokenZ9y8x7")    # the named user again, a new webhook
         self.assertEqual(self.row(), "@acme-owner · webhook …Z9y8x7")
-        for name in ("discord_webhook", "discord_user_id"):    # written as install.sh writes them
+        for name in ("discord_webhook", "discord_user_id"):    # their owner's alone to read
             self.assertEqual(stat.S_IMODE((config.SECRETS / name).stat().st_mode), 0o600)
         self.page("", "")                             # Enter with nothing typed keeps both
         self.assertEqual(self.row(), "@acme-owner · webhook …Z9y8x7")

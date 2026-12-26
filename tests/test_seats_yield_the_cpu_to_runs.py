@@ -112,7 +112,7 @@ class SeatsYieldCpu(unittest.TestCase):
     def test_busy_seats_do_not_hold_a_queued_run(self):
         self.readings_by_slice(CALM)
         state = {"run_id": "acme", "state": "queued"}
-        self.assertTrue(gate.claim_slot(state, 1), state)
+        self.assertTrue(gate.claim_slot(state), state)
 
     def test_heavy_room_reads_runs_cpu(self):
         self.readings_by_slice(CALM)
@@ -121,7 +121,7 @@ class SeatsYieldCpu(unittest.TestCase):
     def test_host_memory_still_holds_a_run(self):
         self.readings_by_slice({**CALM, "free_mb": 1024})
         state = {"run_id": "acme", "state": "queued"}
-        self.assertFalse(gate.claim_slot(state, 1))
+        self.assertFalse(gate.claim_slot(state))
         self.assertEqual(state["slot_wait_kind"], "memory")
 
     def test_sampler_keeps_shared_memory_and_excludes_seats_from_outside_cpu(self):

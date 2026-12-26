@@ -26,10 +26,10 @@ RESET_DROP = 5          # a fall past this under the week's high is a reset seen
 
 
 def days(cfg, since, until, *, meters=None):
-    """[(provider, plan, points, {model: {"input", "cache_write", "cache_read", "output"}})] for
-    each login, plan and UTC day with a step that counts between `since` and `until`.  A step
-    belongs to the day of its second reading.  Its points are summed exactly, so that days summed
-    and rounded once are what `math.fsum` makes of their steps.
+    """[(provider, plan, day, points, {model: {"input", "cache_write", "cache_read", "output"}})]
+    for each login, plan and UTC day (counted from the epoch) with a step that counts between
+    `since` and `until`.  A step belongs to the day of its second reading.  Its points are summed
+    exactly, so that days summed and rounded once are what `math.fsum` makes of their steps.
 
     A login's readings are its kept countable readings of its shared week (`_readings`), in the
     order of `at`, then of the row; any other row, and any late echo of an earlier week, is no
@@ -95,8 +95,8 @@ def days(cfg, since, until, *, meters=None):
             if named:
                 for _, model, counts in step:
                     day[1][model].update(counts)
-    return [(provider, plan, points, tokens)
-            for (provider, _, plan, *_), (points, tokens) in found.items()]
+    return [(provider, plan, day, points, tokens)
+            for (provider, _, plan, day, _), (points, tokens) in found.items()]
 
 
 def run_usage(cfg, since, until, fitted, *, meters=None):

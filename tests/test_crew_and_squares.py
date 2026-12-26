@@ -94,12 +94,13 @@ class CrewAndSquares(Sandbox):
                                   None, NOW)
         info["word"] = "working"
         with patch.object(terminal, "colour_depth", return_value=0):
-            [line] = menu.detail(info, 100)
+            self.assertEqual(menu.detail(info, 100), [])
+            line = menu.crew(info, room=100)
         self.assertEqual(line, "build: 6 Astra xhigh   review: Fable 5.1 xhigh")
         # a model in two roles is named under each; two roles holding the same are one
         info["crew"] = (["opus", "astra"], ["fable", "opus"])
         with patch.object(terminal, "colour_depth", return_value=0):
-            self.assertEqual(menu.detail(info, 100), ["build: opus, astra   review: fable, opus"])
+            self.assertEqual(menu.crew(info, room=100), "build: opus, astra   review: fable, opus")
             self.assertEqual(menu.crew({"crew": (["opus", "astra"], ["astra", "opus"])}),
                              "build and review: opus, astra")
         # the names are the colour of the row's orchestrator, their roles with them
@@ -109,7 +110,10 @@ class CrewAndSquares(Sandbox):
         # a narrow line cuts the crew
         info["crew"] = (["astra", "opus"], ["fable", "spark"])
         with patch.object(terminal, "colour_depth", return_value=0):
-            self.assertEqual(menu.detail(info, 33), ["build: astra, opus   review:…"])
+            self.assertEqual(menu.crew(info, room=33), "build: astra, opus   review:…")
+            # and a phone's longest name leaves the lists nine cells of its lines at the top
+            self.assertEqual(menu.crew_lines(info, {"names": 7, "name": 33, "orch": 14}, 40)[0],
+                             "       acme-api        build   astra,…")
 
     def test_an_orchestrator_building_alone_is_no_builder_on_the_line(self):
         """The owner's word of 21 Oct 2026: with no executor marked, no `build` names the
@@ -122,7 +126,7 @@ class CrewAndSquares(Sandbox):
                                       None, NOW)
             info["word"] = "working"
             with patch.object(terminal, "colour_depth", return_value=0):
-                [lines[bool(workers)]] = menu.detail(info, 80)
+                lines[bool(workers)] = menu.crew(info, room=80)
         self.assertEqual(lines, {
             False: "review: Fable 5.1 xhigh",
             True: "build: 6 Astra xhigh   review: Fable 5.1 xhigh"})

@@ -4,8 +4,10 @@ read, a mark pressed on the page staying as pressed, every other following what 
 the highlight on its model, nothing written; a run moved, history written (its write-ahead log too)
 or config.toml read again counts the history again off the drawing thread, keys read meanwhile,
 drawn as it lands, a change during that count counted once more after it and nothing counted
-where nothing changed.  In-process, `terminal.read_key` a script of steps."""
+where nothing changed, what runs did once the last count rested 19 times its processor time.
+In-process, `terminal.read_key` a script of steps, the clock moved by the waits it is given."""
 
+import itertools
 import os
 from pathlib import Path
 import select
@@ -29,7 +31,7 @@ class YourRunsLiveSync(Sandbox):
         self.ours, self.theirs = socket.socketpair()     # ours: the page's hub closes it
         self.ours.setblocking(False)
         self.addCleanup(self.theirs.close)
-        self.frames, self.wakes, self.counts = [], [], []
+        self.frames, self.wakes, self.counts, self.rested, self.now = [], [], [], [], 1000.0
         self.counting, self.gate = threading.Event(), threading.Event()
         self.gate.set()
 
@@ -45,9 +47,12 @@ class YourRunsLiveSync(Sandbox):
         """The page read off `steps`, each what read_key answers, Esc after."""
         steps = iter([*steps, lambda: ESC])
 
-        def read_key(_timeout=None, wake=None):
+        def read_key(timeout=None, wake=None):
             self.wakes.append(wake)
-            return next(steps)()
+            if not timeout:
+                return next(steps)()
+            self.rested.append(timeout)
+            self.now += timeout
 
         def frame(_title, body=(), *_a, **_kw):
             self.frames.append(list(body))
@@ -55,6 +60,7 @@ class YourRunsLiveSync(Sandbox):
         with patch.object(matrix, "counted", self.counted), \
                 patch.object(warm, "subscribe", return_value=self.ours), \
                 patch.object(terminal, "read_key", read_key), \
+                patch.object(menu, "CLOCK", lambda: self.now), \
                 patch.object(terminal, "frame", frame), \
                 patch.object(terminal, "on_screen", return_value=[]), \
                 patch.object(menu, "blink"), \
@@ -125,6 +131,19 @@ class YourRunsLiveSync(Sandbox):
         # the key read while the count was held moved the highlight onto the first builder
         self.assertEqual(self.table(self.frames[2], "BUILDER"),
                          "> ■ Opus 5.5 xhigh 0, ■ 6 Astra xhigh 0")
+
+    def test_what_runs_did_waits_out_the_last_count_s_rest_and_a_config_read_again_does_not(self):
+        def moved():
+            with Path(f"{history.path()}-wal").open("ab") as log:
+                log.write(b"run")
+
+        def saved():
+            moved()
+            config.save(config.load(), defaults={"orchestrator": "opus", "workers": ["fable"]})
+        with patch.object(menu.time, "thread_time", itertools.count(0, 2).__next__):    # 2 s a count
+            self.opened(self.woken(moved), self.landed, self.woken(moved), self.landed,
+                        self.woken(saved), self.landed)
+        self.assertEqual((self.rested, len(self.counts)), ([38], 4))
 
 
 if __name__ == "__main__":

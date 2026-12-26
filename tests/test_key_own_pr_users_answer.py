@@ -94,26 +94,16 @@ class OwnPrUsersAnswer(unittest.TestCase):
     def test_a_launch_that_waited_while_its_head_lost_the_line_ends_blocked_unturned(self):
         del self.home.env["AK_MAX_RUNS"]
         self.home.env.update(AK_SLOT_POLL="0.5", AK_HOST_READINGS=json.dumps(READINGS))
-        akconfig.write(self.home, ["opus", "astra"], settings={"max_runs": 1})
-        release = self.fakes["claude"].dir / "release"
-        self.addCleanup(release.touch)
-        # bounded, so a turn the test never released cannot outlive it
-        self.fakes["claude"].behave({**fakeadapter.WORDS["blocked"]["executor"], "sh": (
-            f"for i in $(seq 900); do [ -f {shlex.quote(str(release))} ] && break; "
-            "sleep 0.1; done")})
-        held = self.home.ak("run", str(taskfile.write(self.home, self.rig.path, "Add retry")),
-                            "--no-merge", "--bg", "--exec", "opus")
-        self.assertEqual(held.code, 0, held.out + held.err)
-        wait(lambda: self.fakes["claude"].n == 1, "the held run's executor turn")
+        akconfig.write(self.home, ["opus", "astra"], settings={"min_free_mb": 99999})
         done, run = self.review(self.open_pr({"AGENTS.md": ANSWERED}), "--bg")
         self.assertEqual(done.code, 0, done.out + done.err)
         state = lambda: json.loads((run / "run.json").read_text())
-        wait(lambda: state().get("slot_wait_kind") == "count", "the review queued on the count")
+        wait(lambda: state().get("slot_wait_kind") == "memory", "the review queued on memory")
         self.push(UNANSWERED)
-        release.touch()
+        akconfig.write(self.home, ["opus", "astra"])
         wait(lambda: state()["state"] not in ("queued", "running"), "the review's end")
         self.assertEqual((state()["state"], state()["error"]), ("blocked", self.asked))
-        self.assertEqual((self.fakes["claude"].n, self.fakes["codex"].n), (1, 0))
+        self.assertEqual((self.fakes["claude"].n, self.fakes["codex"].n), (0, 0))
 
     def test_a_pr_reviewed_with_the_line_then_pushed_without_it_is_refused(self):
         url = self.open_pr({"AGENTS.md": ANSWERED})

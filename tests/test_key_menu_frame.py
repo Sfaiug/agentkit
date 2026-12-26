@@ -1,7 +1,7 @@
 """The menu's main screen is its frame and nothing else: the `agentkit` header with the clock,
-a rule the full width, the usage grid, two blank lines, each project's heading over its seat
-rows, and the key line last, above the two rows every draw keeps; with no seat it says how to
-start one.
+a rule the full width, the usage grid, four blank lines, the middle two for the models of the
+seat pointed at, each project's heading over its seat rows, and the key line last, above the two
+rows every draw keeps; with no seat it says how to start one.
 
 This is the screen the owner approved: the usage stays on top, the keys at the bottom, and no
 line names what a seat works on, though its plan is read for the `N of M` on its row.  A build
@@ -82,11 +82,11 @@ class Frame(unittest.TestCase):
         self.assertEqual(len(self.shown[0]), WIDTH)
         self.assertEqual(self.shown[1], "─" * WIDTH)
 
-    def test_two_blank_lines_part_the_usage_grid_from_the_project_and_its_seats(self):
+    def test_four_blank_lines_part_the_usage_grid_from_the_project_and_its_seats(self):
         end = grid_end(self.shown)
         self.assertGreater(end, 2, self.shown)
-        self.assertEqual(self.shown[end:end + 3], ["", "", "atoll"])
-        seats = self.shown[end + 3:end + 5]
+        self.assertEqual(self.shown[end:end + 5], ["", "", "", "", "atoll"])
+        seats = self.shown[end + 5:end + 7]
         self.assertEqual(sorted(name for row in seats for name in ("atoll-fix", "atoll-ask")
                                 if name in row), ["atoll-ask", "atoll-fix"])
         self.assertTrue(seats[0].startswith("›"), seats)
@@ -96,7 +96,7 @@ class Frame(unittest.TestCase):
         self.assertEqual(self.shown[-3], KEY_LINE)
         self.assertEqual(self.shown[-2:], ["", ""])
         # Nothing between the last seat and the key line: no tip, no task, no other line.
-        self.assertFalse(any(self.shown[end + 5:-3]), self.shown)
+        self.assertFalse(any(self.shown[end + 7:-3]), self.shown)
 
     # with a plan, a smooth line of how much is done with `N of M`.
     # [2, 14, 19, 23, 26 Oct 2026]
@@ -109,7 +109,7 @@ class Frame(unittest.TestCase):
     # never a percentage or a finish time. [2, 14, 19, 23, 26 Oct 2026]
     def test_no_seat_row_shows_a_percentage_or_a_time(self):
         end = grid_end(self.shown)
-        for row in self.shown[end + 3:end + 5]:
+        for row in self.shown[end + 5:end + 7]:
             self.assertNotIn("%", row)
             self.assertNotRegex(row, r"\d\d:\d\d")
 
@@ -123,9 +123,9 @@ class Empty(unittest.TestCase):
             menu = Terminal(home, size=(WIDTH, height))
             shown = rows(menu.wait(KEY_LINE, bound=60), height)
             end = grid_end(shown)
-            self.assertEqual(shown[end:end + 3], ["", "", EMPTY])
+            self.assertEqual(shown[end:end + 5], ["", "", "", "", EMPTY])
             # no project heading, nor anything else, between it and the keys
-            self.assertEqual(shown[end + 3:], [""] * (height - end - 6) + [KEY_LINE, "", ""])
+            self.assertEqual(shown[end + 5:], [""] * (height - end - 8) + [KEY_LINE, "", ""])
             menu.keys("Escape")
             self.assertEqual(menu.exit_code(), 0)
 

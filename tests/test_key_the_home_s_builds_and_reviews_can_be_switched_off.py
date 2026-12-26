@@ -63,7 +63,7 @@ class TheHomesBuildsAndReviewsCanBeSwitchedOff(unittest.TestCase):
                             and "› builds and reviews ● on" in " ".join(screen.split())
                             and "esc back" in screen)
         flat = " ".join(on.split())
-        self.assertLess(flat.index("builds and reviews"), flat.index("runs at once"))
+        self.assertLess(flat.index("builds and reviews"), flat.index("tests"))
         self.assertEqual(self.config.read_bytes(), before)
 
         off = self.flipped("○ off")

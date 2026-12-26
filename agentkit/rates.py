@@ -80,27 +80,39 @@ def counted(rise, tokens, fit):
 
 def fitted(days):
     """{(provider, plan): {model: rate}} in points per million input tokens, each kind weighed by
-    `WEIGHTS`.  Fit non-negative rates by least squares over `week_meters.days`.  Where the days
-    cannot tell the plan's models apart, the plan has no rates."""
+    `WEIGHTS`.  Fit non-negative rates by least squares over `week_meters.days`, each day counting
+    half as much as one seven days later, in whole weeks before the plan's newest day with a token.
+    Where the days cannot tell the plan's models apart, the plan has no rates."""
+    # A provider changes what a token takes without saying so: one's model fell from 0.4-0.75
+    # points per million tokens to 0.13 in a day (28 Nov 2026), and days weighed alike kept its
+    # rate wrong for weeks.  Usage from before a change is valued at the rate of now.
     plans = {}
-    for provider, plan, rise, tokens in days:
-        weighed = {model: _weighed(counts) for model, counts in tokens.items()}
-        plans.setdefault((provider, plan), []).append((Fraction(rise), weighed))
-    return {plan: _least(found) for plan, found in plans.items()}
+    for provider, plan, day, rise, tokens in days:
+        found = plans.setdefault((provider, plan), [])
+        if tokens:
+            weighed = {model: _weighed(counts) for model, counts in tokens.items()}
+            found.append((day, Fraction(rise), weighed))
+    fits = {}
+    for plan, found in plans.items():
+        newest = max((day for day, *_ in found), default=None)
+        fits[plan] = _least([(Fraction(1, 2 ** ((newest - day) // 7)), rise, weighed)
+                             for day, rise, weighed in found])
+    return fits
 
 
 def _least(days):
-    """`fitted`'s rates of one plan's [(points, {model: twentieths})], by Lawson and Hanson's
-    non-negative least squares: free one rate at a time, the one whose rise lowers the sum most,
-    fit the free ones, and walk back to zero any that fit below it, until no held rate's rise
-    lowers the sum.  Exact, so each step lowers the sum and it ends."""
-    models = sorted({model for _, tokens in days for model in tokens})
-    # The sum's normal equations: gram[i][j] the days' tokens of models i and j multiplied and
-    # summed, aimed[i] their points by model i's tokens; the sum's slope along rate i is twice
-    # gram[i] by the rates less aimed[i].
-    gram = [[Fraction(sum(tokens.get(one, 0) * tokens.get(other, 0) for _, tokens in days))
+    """`fitted`'s rates of one plan's [(weight, points, {model: twentieths})], by Lawson and
+    Hanson's non-negative least squares: free one rate at a time, the one whose rise lowers the
+    sum most, fit the free ones, and walk back to zero any that fit below it, until no held rate's
+    rise lowers the sum.  Exact, so each step lowers the sum and it ends."""
+    models = sorted({model for *_, tokens in days for model in tokens})
+    # The sum's normal equations: gram[i][j] the days' tokens of models i and j multiplied,
+    # weighed and summed, aimed[i] their points by model i's tokens likewise; the sum's slope along
+    # rate i is twice gram[i] by the rates less aimed[i].
+    gram = [[sum(weight * tokens.get(one, 0) * tokens.get(other, 0) for weight, _, tokens in days)
              for other in models] for one in models]
-    aimed = [sum(points * tokens.get(model, 0) for points, tokens in days) for model in models]
+    aimed = [sum(weight * points * tokens.get(model, 0) for weight, points, tokens in days)
+             for model in models]
     if _solved(gram, aimed, range(len(models))) is None:
         return {}
     rates, free = [Fraction(0)] * len(models), []

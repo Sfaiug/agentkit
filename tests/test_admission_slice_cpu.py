@@ -51,7 +51,7 @@ class AdmissionSliceCpu(unittest.TestCase):
     def claim(self, readings, state=None):
         state = {"run_id": "r", "run_depth": 0, **(state or {})}
         with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps(readings)}):
-            return gate.claim_slot(state, 1), state
+            return gate.claim_slot(state), state
 
     def test_high_host_load_and_slice_pressure_admit(self):
         loaded = {**READINGS, "load": 41, "slice_cpu_pressure": 90}
@@ -297,13 +297,13 @@ class AdmissionSliceCpu(unittest.TestCase):
         with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps(READINGS)}):
             self.assertEqual(gate.host_status_line(),
                              "host: 8 cpus · 4 G free · "
-                             "a run is admitted while ≥ 3 G free · at most 1 run at once\n"
+                             "a run is admitted while ≥ 3 G free\n"
                              "heavy suites: 2 at once (derived)")
         with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps(READINGS),
                                      "AK_MAX_LOAD": "8"}):
             self.assertEqual(gate.host_status_line().splitlines()[0],
                              "host: 8 cpus · load 1 · 4 G free · "
-                             "a run is admitted while ≥ 3 G free and load ≤ 8 · at most 1 run at once")
+                             "a run is admitted while ≥ 3 G free and load ≤ 8")
 
 
 if __name__ == "__main__":

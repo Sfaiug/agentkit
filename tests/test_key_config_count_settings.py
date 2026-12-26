@@ -19,8 +19,6 @@ from fixtures.akbin import Home
 from fixtures import akconfig, taskfile
 
 PROXIES = ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
-LAUNCHES = ((), ("--bg",))
-ENV_REFUSED = "ak run: AK_MAX_RUNS must be a non-negative integer (0 disables the cap for tests)\n"
 
 
 def offline(home):
@@ -43,37 +41,6 @@ class CountSettings(unittest.TestCase):
     def launch(self, *flags, settings=None, env=None):
         akconfig.write(self.home, ["opus"], settings=settings)
         return self.home.ak("run", str(self.task), *flags, env=env, timeout=60)
-
-    def records(self):
-        return [run / "run.json" for run in taskfile.runs(self.home)
-                if (run / "run.json").is_file()]
-
-    def test_a_max_runs_that_is_no_count_refuses_the_launch_before_its_record(self):
-        for value in (-1, "3", 1.5, True):
-            for flags in LAUNCHES:
-                with self.subTest(value=value, flags=flags):
-                    done = self.launch(*flags, settings={"max_runs": value},
-                                       env={"AK_MAX_RUNS": None})
-                    self.assertEqual(done.code, 2, done.out)
-                    self.assertEqual(done.err, f"ak run: {self.config}: max_runs must be a "
-                                               "non-negative integer\n")
-                    self.assertEqual(self.records(), [])
-
-    def test_an_ak_max_runs_that_is_no_count_refuses_the_launch_before_its_record(self):
-        for value in ("abc", "-1", ""):
-            for flags in LAUNCHES:
-                with self.subTest(value=value, flags=flags):
-                    done = self.launch(*flags, env={"AK_MAX_RUNS": value})
-                    self.assertEqual(done.code, 2, done.out)
-                    self.assertEqual(done.err, ENV_REFUSED)
-                    self.assertEqual(self.records(), [])
-
-    def test_ak_max_runs_stands_in_for_the_config_setting(self):
-        # The Home's AK_MAX_RUNS=0 is a good count: the bad max_runs is never read, the
-        # launch is admitted and writes its record, and goes on to fail for want of a harness.
-        done = self.launch(settings={"max_runs": -1})
-        self.assertNotIn("must be a non-negative integer", done.err)
-        self.assertEqual(len(self.records()), 1, done.err)
 
     def test_a_run_memory_cap_that_is_not_positive_refuses_the_launch(self):
         for value in (0, -5, "512"):

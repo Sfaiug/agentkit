@@ -3,7 +3,8 @@ own meters.  Here the seats kept only totals, so all tokens count as input.
 
 - The rates are fitted on the plan's days, one a login, plan and day, as `week_meters` sums them:
   they are the rates, none below zero, with the least sum over the days of the squared difference
-  between a day's points and what its tokens take at them, so a day with no token changes none.
+  between a day's points and what its tokens take at them, a week-old day counting half
+  (tests/test_a_recent_day_counts_more_in_a_rate.py), so a day with no token changes none.
 - The fit is exact, so no tolerance decides it, and each rate is rounded once from it to six
   significant digits.
 - Where the days cannot tell the plan's models apart, their token counts by model linearly

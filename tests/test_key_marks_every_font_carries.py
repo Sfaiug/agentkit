@@ -21,6 +21,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
+from fixtures.akscreen import seat_models
 from fixtures.akseat import Seat
 from fixtures.measured import measured_menu
 
@@ -70,10 +71,10 @@ class MarksEveryFontCarries(unittest.TestCase):
     def test_a_seat_out_of_usage_offers_nothing_and_a_draft(self):
         term = self.terminal()
         term.wait(lambda screen: MAIN_KEYS in lines(screen))
-        term.keys("Down")       # the highlight on acme-spent opens its line, and nothing under it
-        opened = rf"\n› +\d +acme-spent .*  back {BACK} .*\n+ +build and review: \S.*\n\n"
+        term.keys("Down")       # the highlight on acme-spent opens its models, and nothing under it
+        opened = rf"\n› +\d +acme-spent .*  back {BACK} .*\n\n+{re.escape(MAIN_KEYS)}"
         screen = term.wait(lambda screen: re.search(opened, "\n".join(lines(screen)))
-                           and "¶ unsent" in screen)
+                           and "build   " in seat_models(lines(screen))[0] and "¶ unsent" in screen)
         rows = {found[1]: line for line in lines(screen)
                 if (found := re.match(r"[ ›] +\d +(\S+)", line))}
         self.assertRegex(rows["acme-spent"], rf"  ○ out of usage  back {BACK}  ")

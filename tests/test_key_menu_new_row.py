@@ -19,13 +19,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akscreen import seat_line, words
+from fixtures.akscreen import seat_models, words
 from fixtures.akterm import Terminal
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
 ROW_KEYS = "  ⏎ start   tab models   esc back"
 UNFILED = "not assigned yet"
-CREW = "       build and review: Fable 5.1 xhigh, 6 Astra xhigh"
+CREW = (" " * 24 + "build   Fable 5.1 xhigh, 6 Astra xhigh",
+        "       Fable 5.1 xhigh  review  Fable 5.1 xhigh, 6 Astra xhigh")
 SHIPPED = 'orchestrator = "opus"\nworkers = ["opus", "astra"]'
 DEFAULTS = 'orchestrator = "fable"\nworkers = ["fable", "astra"]'
 
@@ -39,7 +40,7 @@ def highlighted(screen):
     """The highlighted row and its crew above the keys."""
     rows = screen.splitlines()
     at = next(n for n, row in enumerate(rows) if row.startswith("›"))
-    return rows[at], seat_line(rows)
+    return rows[at], seat_models(rows)
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -120,7 +121,7 @@ class NewRow(unittest.TestCase):
                 screen = menu.wait(shown(refusal))
                 row, crew = highlighted(screen)
                 self.assertRegex(words(row), rf"^› 3 {name}▏ Fable 5.1 xhigh new$")
-                self.assertEqual(crew, "")
+                self.assertEqual(crew, CREW)
                 lines = screen.splitlines()
                 self.assertEqual(lines[lines.index(row) + 1], refusal)
                 menu.keys("Enter")

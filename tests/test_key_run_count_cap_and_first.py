@@ -23,7 +23,7 @@ from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home
 from fixtures.gitrig import Rig
 
-READINGS = {"free_mb": 64000, "mem_total_mb": 128000, "cpus": 8, "load": 0.1,
+READINGS = {"free_mb": 64000, "mem_total_mb": 128000, "cpus": 8, "load": 4.0,
             "slice_cpu_pressure": 0, "slice_memory_pressure": 0}
 WAITING = ("queued", "running")
 
@@ -44,7 +44,7 @@ class CountCapAndFirst(unittest.TestCase):
         del home.env["AK_MAX_RUNS"]
         home.env.update(AK_SLOT_POLL="0.5", AK_HOST_READINGS=json.dumps(READINGS))
         rig = Rig(home, "widgets")
-        akconfig.write(home, ["opus", "astra"], settings={"max_runs": 1})
+        akconfig.write(home, ["opus", "astra"])
         cls.fakes = fakeadapter.install(home, claude="work", codex="pass")
         release = cls.fakes["claude"].dir / "release"
         # Bounded, so a turn the test never released cannot outlive it.
@@ -67,13 +67,15 @@ class CountCapAndFirst(unittest.TestCase):
             cls.ids[name] = (set(taskfile.runs(home)) - known).pop()
             if name == "held":
                 wait(lambda: cls.fakes["claude"].n == 1, "the held run's executor turn")
+                akconfig.write(home, ["opus", "astra"], settings={"max_load": 1})
             if name == "queued":
                 wait(lambda: cls.state("queued").get("state") == "queued"
-                     and cls.state("queued").get("slot_wait_kind") == "count",
-                     "the second run queued on the count")
+                     and cls.state("queued").get("slot_wait_kind") == "load",
+                     "the second run queued on load")
         wait(lambda: cls.state("first").get("state") not in WAITING, "the --first run's end")
         cls.during = {name: cls.state(name) for name in cls.ids}
         cls.ended_turns = cls.turns()
+        akconfig.write(home, ["opus", "astra"])
         release.touch()
         wait(lambda: all(cls.state(name).get("state") not in WAITING for name in cls.ids),
              "every run's end")
@@ -106,12 +108,12 @@ class CountCapAndFirst(unittest.TestCase):
                 self.assertEqual(done.code, 0, done.out + done.err)
                 self.assertIn(self.ids[name].name, done.out)
 
-    def test_a_run_past_the_cap_waits_queued_on_the_count_while_the_first_works(self):
+    def test_a_run_past_the_load_gate_waits_queued_while_the_first_works(self):
         held, queued = self.during["held"], self.during["queued"]
         self.assertEqual(held.get("state"), "running")
-        self.assertEqual((queued.get("state"), queued.get("slot_wait_kind")), ("queued", "count"))
+        self.assertEqual((queued.get("state"), queued.get("slot_wait_kind")), ("queued", "load"))
 
-    def test_a_first_run_skips_the_cap_and_the_queue_and_ends_while_they_wait(self):
+    def test_a_first_run_skips_the_load_gate_and_the_queue_and_ends_while_they_wait(self):
         self.assertEqual(self.during["first"].get("verdict"), "PASS")
         # turn 1, the held run's, has not ended
         self.assertEqual(self.ended_turns, {2: self.ids["first"].name})
@@ -124,7 +126,7 @@ class CountCapAndFirst(unittest.TestCase):
                                         3: self.ids["queued"].name})
         first_lines = {name: (self.ids[name] / "log.txt").read_text().split("\n", 1)[0]
                        for name in self.ids}
-        self.assertRegex(first_lines["queued"], r"\bslot\b.*\bcount\b")
+        self.assertRegex(first_lines["queued"], r"\bslot\b.*\bload\b")
         for name in ("held", "first"):
             self.assertNotRegex(first_lines[name], r"\bwaited\b")
 

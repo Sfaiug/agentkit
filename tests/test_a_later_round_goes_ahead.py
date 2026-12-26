@@ -53,7 +53,7 @@ class LaterRoundGoesAhead(unittest.TestCase):
     def claim(self, directory, readings=HEALTHY):
         with gate.slot_lock():
             state = record.read_state(directory)
-            admitted = gate.claim_slot(state, 1, readings)
+            admitted = gate.claim_slot(state, readings)
             record.save_state(directory, state)
         return admitted
 
@@ -120,21 +120,6 @@ class LaterRoundGoesAhead(unittest.TestCase):
                 first = self.queued(f"repair-{index}", 40 + index, first=True)
                 self.assertTrue(self.claim(first, busy))
                 self.finish(first)
-
-    def test_the_count_cap_holds_both_kinds_of_finished_work(self):
-        holder = self.queued("holder", 1)
-        with record.record(holder) as state:
-            state["state"] = "running"
-        for index, extra in enumerate((ROUND, OWN_FIX, OWN_REVIEW), 20):
-            with self.subTest(extra=extra):
-                directory = self.queued(f"carried-{index}", index, **extra)
-                self.assertFalse(self.claim(directory))
-                self.assertFalse(self.claim(directory))
-                self.assertEqual(record.read_state(directory)["slot_wait_kind"], "count")
-                self.assertIn("limit full (1 running)", gate.slot_note(record.read_state(directory)))
-                self.finish(directory)
-        first = self.queued("repair", 40, first=True)
-        self.assertTrue(self.claim(first))
 
 
 if __name__ == "__main__":

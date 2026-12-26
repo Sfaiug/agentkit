@@ -113,16 +113,13 @@ class AdmissionRecords(Sandbox):
                     {seat: run.claimed_plan_lines(seat) for seat in SEATS})
 
     def admits(self):
-        """(cap, admitted, why not) of ME under owner caps of 1 and 2 and none, on each reading."""
+        """(admitted, why not) of ME on each reading."""
         found = []
-        for cap in ("1", "2", None):
-            with patch.dict(os.environ, {"AK_MAX_RUNS": cap} if cap else {}):
-                limit = config.max_runs()
-                for readings in READINGS:
-                    (config.RUNS / ".slots.queue").unlink(missing_ok=True)
-                    me = dict(ME)
-                    with patch.object(host, "host_readings", return_value=readings), gate.admission():
-                        found.append((limit, gate.claim_slot(me, limit), me.get("slot_wait_reason")))
+        for readings in READINGS:
+            (config.RUNS / ".slots.queue").unlink(missing_ok=True)
+            me = dict(ME)
+            with patch.object(host, "host_readings", return_value=readings), gate.admission():
+                found.append((gate.claim_slot(me), me.get("slot_wait_reason")))
         return found
 
     def same(self, opened=()):
@@ -145,9 +142,7 @@ class AdmissionRecords(Sandbox):
         (counts, holders, _, before, _, claims), admits = self.same()
         self.assertEqual((counts, holders, before), ((1, 0, [DEAD_WAITER, WAITS]), [HOLDS], True))
         self.assertEqual(claims, {"acme": {"ship widget": HOLDS, "fix dial": WAITS}, "fix-api": {}})
-        self.assertEqual([(cap, admitted) for cap, admitted, _ in admits],
-                         [(1, False)] * 4 + [(cap, admitted) for cap in (2, 0)
-                                             for admitted in (True, False, False, False)])
+        self.assertEqual([admitted for admitted, _ in admits], [True, False, False, False])
         self.assertEqual(self.whole(), [HOLDS, DEAD_HOLDER, DEAD_WAITER, WAITS, EXHAUSTED])
         for name in ended:
             self.assertNotIn("notes", parsed.kept(config.RUNS / name / "run.json", record._named)[1])

@@ -14,7 +14,7 @@ class QueuedOwner(ReturningResume):
         admission, expected = gate.admission, 2 if later else 1
         now = float(self.counted.split()[1])
         if later:
-            self.receipt("holder", state="running", **self.other_owner)
+            os.environ["AK_MIN_FREE_MB"] = "99999"
 
         def release(delay):
             nonlocal now

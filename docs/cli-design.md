@@ -47,8 +47,8 @@ Words are plain and explain themselves.
 - **Over time:** hourly marks run oldest first in eighths (`▁`–`█`, full at 1 or more), `·` with
   no reading, else `no readings yet`.
 
-Nothing explains itself on hover. The lit row's models show above the keys, so none moves (owner,
-9, 17 Nov, 21 Dec 2026).
+Nothing explains itself on hover. The lit row's models sit under usage so none moves (owner, 9,
+17 Nov, 21, 25 Dec 2026).
 
 ## Characters
 
@@ -102,7 +102,7 @@ Something moves only on work, change, or under the pointer: work breathes,
 news pulses, settles, nudges, lines and meters grow and glide, highlights glow.
 One time each (`motion.py`):
 
-- **Coming up:** a row's line, page, card, screens opening.
+- **Coming up:** unsent text, page, card, screens opening.
 - **Fading out:** left highlights, removed rows, cards, a seat gone alone.
 - **Blinking:** a press's change.
 - **Filling:** a mark, an effort's cell.

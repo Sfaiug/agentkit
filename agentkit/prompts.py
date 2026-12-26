@@ -750,7 +750,7 @@ def replay_section(replayed, left, since):
             + "\nA finding still failing blocks whatever you hand in; one you hand in again at its "
               "site with its proof is weighed as ak's replay is; one fixed needs no word. "
             + (f"A new finding blocks only inside the fix delta since {since[:12]}, or with a "
-               "proof that passes on that commit: the fix broke it." if since else
+               "proof that passes on that commit or on base: the change broke it." if since else
                "A new finding blocks wherever it is in the change."))
 
 
@@ -758,9 +758,9 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
     """The reviewer's editable copy cannot decide what blocks the reviewed commit.
 
     In a later round (`since` names the commit the last review judged) a new finding blocks
-    only inside the fix delta, or with a proof that passes on `since`; one handed in again at
-    an earlier finding's site upholds it (a dispute the reviewer rejects) and is weighed as
-    ever.  ak's own replay of the earlier findings (`replayed`) is weighed with the
+    only inside the fix delta, or with a proof that passes on `since` or on base; one handed in
+    again at an earlier finding's site upholds it (a dispute the reviewer rejects) and is weighed
+    as ever.  ak's own replay of the earlier findings (`replayed`) is weighed with the
     reviewer's, each where the fix left its line (`placed`): one still failing as proven blocks
     whether or not the reviewer handed it in again; one fixed, failing otherwise or unable to
     run is a note.
@@ -814,9 +814,12 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                 elif base["returncode"] != 0 or base["killed"]:
                     kind = "note"
         # a defect from before the task is a follow-up above, whichever round finds it: only
-        # what would still block is held to the fix delta, and a proof passing on the commit
-        # the last review judged shows the fix broke that line, wherever it is
-        outside = (kind == "finding" and since and (row["path"], row["line"]) not in earlier
+        # what would still block is held to the fix delta, and a proof passing on base or on the
+        # commit the last review judged shows what the change or its fix broke, wherever it is
+        on_base = evidence.get("base")
+        broke = on_base and on_base["returncode"] == 0 and not on_base["killed"]
+        outside = (kind == "finding" and since and not broke
+                   and (row["path"], row["line"]) not in earlier
                    and not changed_line(lp, row, head, since))
         if outside:
             # a proof that cannot run or finish there shows no break, as on base above

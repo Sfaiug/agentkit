@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import parses
 from agentkit import config, gate, history, orch, parsed, record
 
-ROOMY = {"free_mb": 64000, "mem_total_mb": 128000, "cpus": 32, "load": 1}
+ROOMY = {"free_mb": 7000, "mem_total_mb": 10000, "cpus": 32, "load": 1}
 BASE = ["active", "broken"]
 
 
@@ -43,7 +43,7 @@ def probe(mode, extra_mb, repo="acme"):
             with patch.object(history, "recent_peak_rss_mb", return_value=2048), \
                     patch.object(history, "peaks_so_far", return_value={}), gate.admission(), parses() as under:
                 result = [gate.slot_counts(me), [s["run_id"] for s in gate._holders(me)],
-                          gate.claim_slot(me, 2, readings=ROOMY), under]
+                          gate.claim_slot(me, readings=ROOMY), under]
         else:
             result = sorted(record.branches(repo))
     whole = sorted(Path(p).parent.name for p, fn in parsed._KEPT if fn is record._state)

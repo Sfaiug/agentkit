@@ -4,17 +4,22 @@ from contextlib import closing
 import hashlib
 import json
 import os
+from pathlib import Path
 import sqlite3
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from test_delivery_past_edits import BEFORE, NOW, SINCE, blame
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fixtures.live_runs import LiveRuns
 from agentkit import (config, gitcall, history, land, landing_history, local_objects, record,
                       round_tests, suite_times, verification_history, verification_patterns,
                       verification_result, verification_service, verification_trial, waiter)
 
+NOW = 1_900_000_000
+BEFORE = NOW - round_tests.WINDOW
+SINCE = BEFORE - round_tests.WINDOW
 LINE = "sh suite.sh --token=secret-value"
 SHARDED = ': "$AK_SHARD"; sh suite.sh'
 
@@ -25,7 +30,7 @@ def strict_json(path):
     return json.loads(path.read_text(encoding="utf-8"), parse_constant=reject)
 
 
-class SelectionEvidence(LiveRuns):
+class Selection(LiveRuns):
     def setUp(self):
         super().setUp()
         (self.repo / "AGENTS.md").write_text(f"---\ntests: {LINE}\n---\n")
@@ -42,7 +47,8 @@ class SelectionEvidence(LiveRuns):
     def landed(self, run, *tests, at=SINCE, paths=("api.py",)):
         history.start_run(run, repo=self.repo, task_files=json.dumps(paths))
         history.update_run(run, merge_sha=run, finished_at=at)
-        blame(run, *tests, at=at)
+        with patch.object(history.time, "time", return_value=at):
+            history.test_reds((run, None, "landing", "tree"), {"suite": tests}, [])
 
     def keep_times(self, times):
         log = self.root / "measured.log"
@@ -65,6 +71,8 @@ class SelectionEvidence(LiveRuns):
             wt=self.wt, scratch=False, upstream="origin/main", base_sha=self.base,
             rnd=rnd, round_dir=self.round_dir if round_dir is None else round_dir, state=state)
 
+
+class SelectionEvidence(Selection):
     def test_mixed_reasons_costs_and_real_pending_review_identity(self):
         for name in ("api.py", "whole_edit.py", "dot_edit.py", "case_edit.py"):
             self.edit(self.wt, name, 1, "changed", commit=True)
@@ -91,9 +99,9 @@ class SelectionEvidence(LiveRuns):
                 {"name": "./dot_edit.py", "reason": "edited", "estimated_seconds": 1.2},
                 {"name": "case_edit.py", "reason": "edited", "estimated_seconds": None},
                 {"name": "whole_edit.py", "reason": "edited", "estimated_seconds": 2.5},
-                {"name": "part.py::c1", "reason": "recent_landing_stop", "estimated_seconds": 1.0},
-                {"name": "recent.py", "reason": "recent_landing_stop", "estimated_seconds": 3.0},
-                {"name": "linked.py", "reason": "past_shared_edit", "estimated_seconds": 4.0},
+                {"name": "part.py::c1", "reason": "ranked", "estimated_seconds": 1.0},
+                {"name": "recent.py", "reason": "ranked", "estimated_seconds": 3.0},
+                {"name": "linked.py", "reason": "ranked", "estimated_seconds": 4.0},
             ],
         })
         self.assertFalse(history.check_passed("edit", "chosen", head))
@@ -117,7 +125,7 @@ class SelectionEvidence(LiveRuns):
         self.assertEqual(got, (LINE, ["renamed.py", long_recent]))
         self.assertEqual(strict_json(self.round_dir / f"selection-{self.head()}.json")["tests"], [
             {"name": "renamed.py", "reason": "edited", "estimated_seconds": None},
-            {"name": long_recent, "reason": "recent_landing_stop", "estimated_seconds": 2.5},
+            {"name": long_recent, "reason": "ranked", "estimated_seconds": 2.5},
         ])
 
     def test_missing_context_legacy_states_and_pre_selection_capture(self):
@@ -132,8 +140,8 @@ class SelectionEvidence(LiveRuns):
                 self.assertEqual(round_tests.chosen(lp), (LINE, ["whole_edit.py"]))
         self.assertFalse(self.round_dir.exists())
         lp = self.loop()
-        with (patch.object(history, "test_audit",
-                           side_effect=lambda *_: (lp.state.pop("review_pending", None) and {}, None, 0)),
+        with (patch.object(history, "round_audit",
+                           side_effect=lambda *_: (lp.state.pop("review_pending", None) and {}, None, [])),
               patch.object(land, "red_tests", return_value=())):
             self.assertEqual(round_tests.chosen(lp), (LINE, ["whole_edit.py"]))
         self.assertEqual(strict_json(self.round_dir / f"selection-{self.head()}.json")["head_sha"],
@@ -199,7 +207,7 @@ class SelectionEvidence(LiveRuns):
         for line in (LINE, SHARDED):
             with (patch.object(round_tests.gitcall, "declared_suite", return_value=line),
                   patch.object(suite_times, "snapshot", return_value=("repoid123456", inf_times)),
-                  patch.object(history, "test_audit", return_value=({}, 5.0, 1)),
+                  patch.object(history, "round_audit", return_value=({}, 5.0, [])),
                   patch.object(land, "red_tests", return_value=())):
                 self.assertEqual(round_tests.chosen(self.loop()), (line, ["whole_edit.py"]))
             self.assertEqual(strict_json(receipt)["tests"], [

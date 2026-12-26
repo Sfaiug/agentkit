@@ -263,7 +263,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
              "task": str(task_path)}), log, on_dependency)
     if not prior and (why := reserved_check_refusal(receipt, cmds, task_path)):
         raise config.Error(why)
-    gc.before_run(log, reuse=bool(prior))
+    jobs.forget_owner_words(log)
     if prior:
         state = stamp_origin(prior)
         state.update(state="running", **run_record.process_owner(), finished_at=None, error=None,
@@ -1537,7 +1537,6 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
                    if key not in ("workers", "reviewers")}
     else:
         groups = launch_lists(cfg)
-    limit = config.max_runs()
     url = (opts or {}).get("--review-pr")
     plan_line = receipt.get("plan_line")
     path = run_dir / "task.md" if run_dir else (Path(task_file) if task_file else None)
@@ -1611,7 +1610,7 @@ def capture_launch(run_dir, opts=None, job_id=None, cfg=None, task_file=None, re
         if not bound:
             # A fix run waits for its slot from its first record on: whatever cuts its handoff
             # off before the launch, it is a slot wait, which the tick resumes.
-            gate.claim_slot(state, limit, launch=True)
+            gate.claim_slot(state, launch=True)
         run_record.save_state(run_dir, state)
     history_start(state)
     redress_seat(session_at_launch)   # the seat's bar says it from the start
@@ -3453,7 +3452,7 @@ def review_pr_round(cfg, run_dir, url, opts, log):
         why = own_pr_base_refusal(repo, number, base)
         if why:
             raise config.Error(why)
-    gc.before_run(log, reuse=bool(prior.get("worktree")))
+    jobs.forget_owner_words(log)
     fetch_pr(repo, number, base, log)
     git(repo, "rev-parse", "--verify", "--quiet", f"{head}^{{commit}}")
     target_sha = git(repo, "rev-parse", f"origin/{base}^{{commit}}")

@@ -24,7 +24,8 @@ from .harness import (conversation_stores, end_conversation, idle_conversations,
                       load as harness_plugin, recorded_conversations)
 
 GC_INTERVAL = 86400             # background retention inspects old state at most once a day
-HOUSEKEEPING_INTERVAL = 3600    # the tick's git housekeeping runs at most once an hour
+HOUSEKEEPING_INTERVAL = 3600    # the tick's git housekeeping runs at most once an hour, and so
+                                # does retention while the disk is full (`gc_due`)
 GC_LOG_LIMIT = 1024 * 1024      # retain two bounded automatic-collection logs
 GC_AGE = 7 * 86400              # failed/blocked/stopped checkouts, finished jobs, the status window
 RUN_DIR_AGE = 30 * 86400        # a run directory whose session is gone is removed whole after this
@@ -1064,9 +1065,13 @@ def gc_plan(now=None):
 
 
 def gc_due():
+    """A full disk is the tick's to clear, never a starting run's: a pass reads every record
+    (5 minutes in the median of 39 starts in a week, 30 at most), and while the disk stays near
+    its limit every start would hold its place for one."""
     last = retention.read_json(config.STATE / "gc.json") or {}
     at, now = last.get("started_at"), time.time()
-    return not (type(at) in (int, float) and now - GC_INTERVAL < at <= now)
+    every = HOUSEKEEPING_INTERVAL if disk_pressure() else GC_INTERVAL
+    return not (type(at) in (int, float) and now - every < at <= now)
 
 
 def own_process_dirs():
@@ -1342,14 +1347,6 @@ def stop_ended_logins(log):
                     f"still running: {commands}")
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             continue
-
-
-def before_run(log, *, reuse):
-    """Forget saved words on every start. On a full disk, collect before adding a checkout,
-    without holding up a run that already has one."""
-    jobs.forget_owner_words(log)
-    if not reuse and disk_pressure():
-        gc(log)
 
 
 def gc(report, automatic=False):

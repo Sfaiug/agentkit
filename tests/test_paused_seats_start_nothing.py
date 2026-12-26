@@ -50,9 +50,9 @@ class PausedSeatsStartNothing(AdmissionFixture, unittest.TestCase):
         self.queued("seatless", 5)
         self.queued("missing", 6, "no-such-seat")
         self.assert_order(["land", "first", "fix", "seatless", "missing"])
-        self.assertTrue(gate.claim_slot({"run_id": "nested", "run_depth": 1, "launched_session": "acme"}, 1))
+        self.assertTrue(gate.claim_slot({"run_id": "nested", "run_depth": 1, "launched_session": "acme"}))
         with patch.dict(os.environ, {"AK_MAX_RUNS": "0"}):
-            self.assertTrue(gate.claim_slot({"run_id": "ungated", "run_depth": 0, "launched_session": "acme"}, 1))
+            self.assertTrue(gate.claim_slot({"run_id": "ungated", "run_depth": 0, "launched_session": "acme"}))
         config.session_path("build").write_text("{")
         self.assert_order(["land", "first", "fix", "seatless", "missing", "renamed"])
 

@@ -223,9 +223,8 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     work, trees = "turns" if turn else "tests", {} if trees is None else trees
     try:
         aliases = _takers(work)
-        caps = {alias: machines.max_runs(alias) for alias in aliases} if turn else {}
     except config.Error:  # a config.toml mid-edit fails no run's suite: it runs here
-        aliases, caps = [], {}
+        aliases = []
     if not aliases:
         return None, "no suite helper set up"
     if commit and gitcall.git_out(cwd, "cat-file", "-e", f"{commit}^{{commit}}")[0]:
@@ -301,8 +300,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                                 commit=commit)
                         parcel.seek(0)
                         # a new recipe's build fetches packages, a first suite sends the whole history
-                        holds = ([piece_cpus, *([caps[alias]] if caps.get(alias) else [])] if turn
-                                 else [fit[1]] if one else [])
+                        holds = [piece_cpus] if turn else [fit[1]] if one else []
                         sent = _remote(alias, "prepare", away.key, image, repo, *holds,
                                        stdin=parcel, timeout=1800).returncode
                     # The copy went since `known` answered: the whole history, once.

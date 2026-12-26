@@ -385,7 +385,7 @@ class CheckCpuCeiling(unittest.TestCase):
             self.assertNotIn("check_cpu_limit", host.host_readings())
             self.assertNotIn("check_cpu_limit", gate._run_readings())
             self.assertEqual((self.derived(unit=False), gate.whole_checks_that_fit(),
-                              gate.claim_slot({"run_id": "new", "run_depth": 0}, 0, launch=True)),
+                              gate.claim_slot({"run_id": "new", "run_depth": 0}, launch=True)),
                              (12, int(6 / gate.HEAVY_CPUS), False))
             self.assertIn(f"heavy suites: {int(6 / gate.HEAVY_CPUS)} at once", gate.host_status_line())
             snap = {"cpus": 8, "load": 0, "free_mb": 32000}

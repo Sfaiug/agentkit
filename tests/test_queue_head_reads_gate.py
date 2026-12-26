@@ -41,7 +41,8 @@ class QueueHeadReadsGate(unittest.TestCase):
             "HOME": str(root), "AK_MAX_RUNS": "1", "AK_MIN_FREE_MB": "3072",
             "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "", "AK_RUN_DEPTH": "0"}))
         os.environ.pop("AK_MAX_LOAD", None)
-        stack.enter_context(patch.object(host, "host_readings", return_value=READINGS))
+        self.opening = False
+        stack.enter_context(patch.object(host, "host_readings", side_effect=self.readings))
         stack.enter_context(patch.object(handback, "redress_seat"))
         stack.enter_context(patch("sys.stdout", StringIO()))
         self.now = 1000.0
@@ -86,9 +87,14 @@ class QueueHeadReadsGate(unittest.TestCase):
         history.start_run(name, repo="acme", started_at=queued_at)
         return directory
 
+    def readings(self, **_kw):
+        free, self.opening = (4096, False) if self.opening else (1024, False)
+        return {**READINGS, "free_mb": free}
+
     def end(self, name):
         directory = config.RUNS / name
         record.save_state(directory, {**record.read_state(directory), "state": "pass"})
+        self.opening = True
 
     def queue(self, name, queued_at, **extra):
         """A waiter's thread, back asleep after its first poll, the one that queues it."""
@@ -138,8 +144,7 @@ class QueueHeadReadsGate(unittest.TestCase):
             self.assertEqual(self.poll("fix-api", "fix-ui", "fix-db"),
                              {"fix-api": full, "fix-ui": [], "fix-db": []})
         self.assertIn("admission", history.gate_holds())
-        self.assertEqual(self.note("fix-db"),
-                         "waiting for a slot · limit full (1 running) · 2 ahead")
+        self.assertEqual(self.note("fix-db"), "waiting for a slot · 2 ahead")
 
         # Each freed slot goes to the next in line at its next poll.
         for name, behind, before in (("fix-api", ["fix-ui", "fix-db"], "holder"),
@@ -154,10 +159,10 @@ class QueueHeadReadsGate(unittest.TestCase):
             self.assertEqual(opened, expected)
             if behind:
                 self.assertEqual(self.note(behind[-1]),
-                                 f"waiting for a slot · limit full (1 running) · "
-                                 f"{len(behind) - 1} ahead")
+                                 f"waiting for a slot · {len(behind) - 1} ahead"
+                                 if len(behind) > 1 else "waiting for memory · 1 G free, needs 3 G")
             self.assertRegex((config.RUNS / name / "log.txt").read_text().splitlines()[0],
-                             r"^waited \d+ min for a slot \(count\)$")
+                             r"^waited \d+ min for a slot \(memory\)$")
 
     def test_a_first_that_stops_polling_hands_its_turn_on_within_two_polls(self):
         self.receipt("holder", 1, word="running")
@@ -172,8 +177,7 @@ class QueueHeadReadsGate(unittest.TestCase):
                          {"fix-api": [], "fix-ui": [], "fix-db": []})
         self.assertEqual(self.poll("fix-ui", "fix-db"),
                          {"fix-ui": [".slots.lock", "run.json"], "fix-db": []})
-        self.assertEqual(self.note("fix-db"),
-                         "waiting for a slot · limit full (1 running) · 1 ahead")
+        self.assertEqual(self.note("fix-db"), "waiting for a slot · 1 ahead")
         self.end("holder")
         self.poll("fix-ui", "fix-db")
         self.assertTrue(self.admitted("fix-ui"))

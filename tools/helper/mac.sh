@@ -41,16 +41,8 @@ darwin() {
     echo "load $(sysctl -n vm.loadavg | awk '{print $2}')"
     echo "turns 1"    # it takes a model's turn (agentkit/machine_turn.py)
   }
-  # admit KEY [CPUS [CAP]]: a Mac takes every suite; its VMs share it by `left`. With CAP, a
-  # turn is counted as on Linux.
-  admit() {
-    rm -f "$ROOT/$1/cap"
-    if [ -n "${3:-}" ]; then
-      held=$(turns) || exit 253
-      printf '%s\n' "$held" | under_cap "$3" || exit 252
-      mkdir -p "$ROOT/$1" && echo "$3" >"$ROOT/$1/cap" || exit 253
-    fi
-  }
+  # admit KEY [CPUS]: a Mac takes every suite; its VMs share it by `left`.
+  admit() { :; }
   started() { :; }
   preparing() { :; }    # only a machine ak rents is asked how long it has held nothing
   # left: the MiB ak's VMs here may still be given. Together they get at most half of what would
@@ -73,12 +65,6 @@ darwin() {
   running() {
     container list --all --format json | jq -e --arg id "$1" \
       'any(.[]; .configuration.id == $id and .status.state == "running")' >/dev/null
-  }
-  # turns: running turn VMs, by their keys (`ak-KEY-turn`), one per line.
-  turns() {
-    vms=$(container list --all --format json) || return
-    printf '%s\n' "$vms" | jq -r '.[] | select(.status.state == "running") | .configuration.id' |
-      sed -n 's/^ak-\(.*\)-turn$/\1/p'
   }
   # tags NAME: the images of the repository NAME, as NAME:TAG.
   tags() (
@@ -225,17 +211,7 @@ held() { rm "$1"; until [ -e "$1" ] || ! kill -0 "$2"; do sleep 0.1; done; rm -f
 # names it its own way.
 named() { echo "$1"; }
 awake() { :; }
-# under_cap CAP: stdin lists active turn keys, one per line; exits 0 while fewer than CAP distinct
-# keys are listed, else 252. Compares decimal digits as text so any TOML integer works.
-under_cap() {
-  awk -v cap="$1" 'NF && !seen[$0]++ {n++} END {
-    n = sprintf("%.0f", n + 0)
-    sub(/^0+/, "", cap)
-    exit !(length(n) < length(cap) || (length(n) == length(cap) && "a" n < "a" cap))
-  }' || exit 252
-}
-# admitted START ARGS..., from `run` and `turn`: START ARGS, container $name, once $memory MiB fit
-# and, for a capped turn, fewer than $cap turns run here.
+# admitted START ARGS..., from `run` and `turn`: START ARGS, container $name, once $memory MiB fit.
 admitted() {
   session=$PPID
   until [ "$session" -le 1 ] || ps -o comm= -p "$session" | grep -q sshd; do
@@ -248,10 +224,6 @@ admitted() {
   while [ -e "$flag" ]; do kill -0 $! 2>/dev/null || exit 253; sleep 0.1; done
   room=$(left) || exit 253
   [ "$memory" -le "$room" ] || exit 252
-  if [ -n "${cap:-}" ]; then
-    running_turns=$(turns) || exit 253
-    printf '%s\n' "$running_turns" | under_cap "$cap" || exit 252
-  fi
   "$@" &
   vm=$!
   # It stops once ak's ssh session ends or the machine leaves its charger or closes its lid; the
@@ -564,10 +536,10 @@ keep)      # KEY REPO: a list's next command runs on the suite's tree, so the tr
     local_paths "$M" && [ -d "$M" ] && try_locked "$M.lock" pinned "$M" "$2" "$tree" "$base" &&
     locked "$ROOT/suites.lock" intact "$ROOT/$2"
   } 2>/dev/null || exit 253 ;;
-prepare)   # KEY IMAGE REPO [CPUS a turn holds [CAP]], the parcel on stdin
+prepare)   # KEY IMAGE REPO [CPUS a turn holds], the parcel on stdin
   # Suites are admitted one at a time, before anything of theirs is unpacked.
   mkdir -p "$ROOT" || exit 253
-  locked "$ROOT/suites.lock" admit "$2" "$5" "$6" && preparing "$2" || exit
+  locked "$ROOT/suites.lock" admit "$2" "$5" && preparing "$2" || exit
   # -p: the recipe's files keep HEAD's modes, whatever umask the machine's shell has. `run` and
   # `turn` use the image named here, so a suite prepared before an update keeps its image.
   image=$(named "$3") && mkdir -p "$ROOT/$2" && tar -x -p -C "$ROOT/$2" &&
@@ -592,7 +564,7 @@ prepare)   # KEY IMAGE REPO [CPUS a turn holds [CAP]], the parcel on stdin
   building "$2" "$image" || exit
   locked "$M.lock" history "$2" "$M" ;;
 run)       # KEY _ NAME CPUS MEMORY_MB REPO, then piece.sh's arguments
-  D="$ROOT/$2" name=$4 cpus=$5 memory=$6 M="$MIRRORS/$7" cap=
+  D="$ROOT/$2" name=$4 cpus=$5 memory=$6 M="$MIRRORS/$7"
   shift 7
   on_power || exit 251
   awake
@@ -611,8 +583,7 @@ turn)      # KEY _ MEMORY_MB REPO, volumes PART:PATH[:ro] of its parcel, `home` 
   # ended with ak's ssh session. It exits as turn.sh did: 0 once the turn's exit is in `code`. By
   # then, however it ended, the paths `lent` names, read before the turn could change them, are
   # gone, so `collect` cannot send them.
-  D="$ROOT/$2" memory=$4 M="$MIRRORS/$5" name="ak-$2-turn" volumes=() lent=() cap=
-  [ ! -f "$D/cap" ] || cap=$(cat "$D/cap") || exit 253
+  D="$ROOT/$2" memory=$4 M="$MIRRORS/$5" name="ak-$2-turn" volumes=() lent=()
   H="$ROOT/harness/$(dirname "$(cat "$D/harness")")"
   shift 5
   while IFS= read -r -d '' path; do lent+=("$D/home/$path"); done <"$D/lent"

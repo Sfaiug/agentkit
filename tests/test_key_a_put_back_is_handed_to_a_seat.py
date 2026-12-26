@@ -28,7 +28,7 @@ from fixtures.akbin import REAL_TMUX, Home, rerun_boxed
 from fixtures.akinstall import Install
 from fixtures.akseat import plan_line
 
-READINGS = {"free_mb": 64000, "mem_total_mb": 128000, "cpus": 8, "load": 0.1,
+READINGS = {"free_mb": 64000, "mem_total_mb": 128000, "cpus": 8, "load": 4.0,
             "slice_cpu_pressure": 0, "slice_memory_pressure": 0}
 WAITING = ("queued", "running")
 AGENTS = "---\ntests: true\nhealth: none\nusers: none\n---\n"
@@ -49,7 +49,7 @@ class APutBackIsHandedToASeat(unittest.TestCase):
         self.home = home = self.enterContext(Home())
         del home.env["AK_MAX_RUNS"]
         home.env.update(AK_SLOT_POLL="0.5", AK_HOST_READINGS=json.dumps(READINGS))
-        akconfig.write(home, ["opus", "astra"], settings={"max_runs": 2})
+        akconfig.write(home, ["opus", "astra"])
         self.install = Install(home)
         before, after = self.install.head(), self.install.advance()
         self.tick()
@@ -116,14 +116,16 @@ class APutBackIsHandedToASeat(unittest.TestCase):
         runs = []
         self.addCleanup(wait, lambda: all(self.state(run).get("state") not in WAITING
                                           for run in runs), "every run's end", bound=600)
+        self.addCleanup(akconfig.write, self.home, ["opus", "astra"])
         self.addCleanup(release.touch)
         for slot in (1, 2):
             runs.append(self.launch(project, f"Hold slot {slot}", seat.name))
             wait(lambda: fakes["claude"].n == slot, f"held run {slot}'s executor turn")
+        akconfig.write(self.home, ["opus", "astra"], settings={"max_load": 1})
         runs.append(self.launch(project, "Fix it early", seat.name))
         earlier = runs[-1]
-        wait(lambda: self.state(earlier).get("slot_wait_kind") == "count",
-             "the earlier run queued on the count")
+        wait(lambda: self.state(earlier).get("slot_wait_kind") == "load",
+             "the earlier run queued on load")
 
         self.back()
         self.tick()

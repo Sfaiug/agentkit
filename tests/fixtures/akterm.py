@@ -13,6 +13,7 @@ terminal a person started it from.
         menu.keys("q")
 """
 
+import re
 import shlex
 import sys
 import tempfile
@@ -81,15 +82,16 @@ class Terminal:
 
     def press(self, seat, option):
         """Click `option` of the row of `seat` on the main screen: a row pointed at shows its."""
+        row_of = re.compile(rf"[›> ] +\d+ [■# ] {re.escape(seat)}")
         def shown(screen):
             at, row = next(((at, row) for at, row in enumerate(screen.splitlines(), 1)
-                            if seat in row), (0, ""))
+                            if row_of.match(row)), (0, ""))
             if at and option not in row:
                 self.type(f"\033[<35;9;{at}M")
             return option in row
 
         rows = self.wait(shown).splitlines()
-        at = next(at for at, row in enumerate(rows) if seat in row)
+        at = next(at for at, row in enumerate(rows) if row_of.match(row))
         place = f"{rows[at].index(option) + 1};{at + 1}"
         self.type(f"\033[<0;{place}M\033[<0;{place}m")
 

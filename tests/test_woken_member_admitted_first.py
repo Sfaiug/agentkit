@@ -57,21 +57,21 @@ class WokenMemberAdmission(unittest.TestCase):
         (directory / "log.txt").touch()
         return directory
 
-    def claim(self, directory, limit=1, readings=READINGS):
+    def claim(self, directory, readings=READINGS):
         with gate.slot_lock():
             state = record.read_state(directory)
-            admitted = gate.claim_slot(state, limit, readings)
+            admitted = gate.claim_slot(state, readings)
             record.save_state(directory, state)
         return admitted
 
-    def test_woken_members_pass_queue_count_cap_and_load_gate(self):
+    def test_woken_members_pass_queue_and_load_gate(self):
         self.stack.enter_context(patch.dict(os.environ, {"AK_MAX_LOAD": "8"}))
         self.receipt("holder", 1, word="running")
         ordinary = self.receipt("ordinary", 10)
         later = self.receipt("later", 20)
-        self.assertFalse(self.claim(ordinary, limit=0))
+        self.assertFalse(self.claim(ordinary))
         self.assertEqual(record.read_state(ordinary)["slot_wait_kind"], "load")
-        self.assertFalse(self.claim(later, limit=0))
+        self.assertFalse(self.claim(later))
         self.assertEqual(record.read_state(later)["slot_wait_kind"], "count")
 
         for verdict in ("land", "fix"):
@@ -86,7 +86,7 @@ class WokenMemberAdmission(unittest.TestCase):
                 self.assertGreater(state["queued_at"], 20)
                 self.assertEqual(state["waiting_on"], waiting)
                 self.assertNotIn("first", record.read_state(directory))
-                self.assertFalse(self.claim(ordinary, limit=0))
+                self.assertFalse(self.claim(ordinary))
                 self.assertEqual(record.read_state(ordinary)["slot_wait_kind"], "load")
 
     def test_land_is_admitted_before_earlier_fix(self):

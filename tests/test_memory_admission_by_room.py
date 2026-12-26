@@ -55,7 +55,7 @@ class MemoryAdmissionByRoom(unittest.TestCase):
 
     def claim(self, state, **readings):
         with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps({**READINGS, **readings})}):
-            return gate.claim_slot(state, 8)
+            return gate.claim_slot(state)
 
     def test_measured_run_fits_above_old_share(self):
         self.measured()

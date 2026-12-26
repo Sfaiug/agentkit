@@ -113,12 +113,6 @@ class WaitingRunSaysWhereItWaits(unittest.TestCase):
                          [[REASONS[QUEUED[0]]], ["waiting for a slot · 1 ahead"],
                           ["waiting for a slot · 2 ahead"]])
 
-    def test_a_full_limit_holds_every_run_behind_the_first_but_one_marked_first(self):
-        said = self.waits([*FIRST, QUEUED[0]], running=2, limit=2)
-        self.assertEqual([said.get(run) for run in [*FIRST, QUEUED[0]]],
-                         [[REASONS[FIRST[0]]], ["waiting for a slot · 1 ahead"],
-                          ["waiting for a slot · limit full (2 running) · 2 ahead"]])
-
     def test_a_queued_run_the_queue_does_not_list_reads_its_own_reason(self):
         self.assertEqual(self.waits(QUEUED).get(UNLISTED), [REASONS[UNLISTED]])
 

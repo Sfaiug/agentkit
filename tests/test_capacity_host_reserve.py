@@ -47,12 +47,12 @@ class CapacityHostReserve(unittest.TestCase):
             db.execute("INSERT INTO runs (run_id, repo, final_state, finished_at, peak_rss_mb) "
                        "VALUES (?, 'acme', 'pass', ?, ?)", (f"m{self.samples}", NOW - 60, peak))
 
-    def claim(self, readings, *, state=None, limit=0):
+    def claim(self, readings, *, state=None):
         state = {"run_id": "r", "run_depth": 0} if state is None else state
         state.setdefault("run_id", "r")
         state.setdefault("run_depth", 0)
         with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps(readings)}):
-            return gate.claim_slot(state, limit), state
+            return gate.claim_slot(state), state
 
     def write_config(self, text):
         (config.HOME / config.CONFIG_NAME).write_text(text)
@@ -198,14 +198,8 @@ class CapacityHostReserve(unittest.TestCase):
                 admitted, state = self.claim(readings, state=extra)
                 self.assertFalse(admitted)
                 self.assertEqual(state["slot_wait_kind"], kind)
-        with patch.object(gate, "_slot_census", return_value=([{}], 0, [])), \
-                patch.object(gate, "_shows_nothing_yet", return_value=False):
-            admitted, state = self.claim(SMALL, limit=1)
-            self.assertFalse(admitted)
-            self.assertEqual(state["slot_wait_kind"], "count")
-            self.assertTrue(self.claim(SMALL, state={"first": True}, limit=1)[0])
         with patch.object(gate, "_slot_census", return_value=([], 1, [])):
-            admitted, state = self.claim(SMALL, limit=1)
+            admitted, state = self.claim(SMALL)
             self.assertFalse(admitted)
             self.assertEqual(state["slot_wait_kind"], "count")
 

@@ -143,7 +143,7 @@ class WorkingDot(unittest.TestCase):
                 # the key that moved it (tests/test_highlight_glows.py), the watch after none
                 deadline = time.monotonic() + 15
                 while (row := next((drawn for drawn in lines(term.screen(colours=True))
-                                    if IDLE in "".join(char for char, _ in drawn)), None)
+                                    if f"3   {IDLE}" in "".join(char for char, _ in drawn)), None)
                        ) is None or row[0] != rest:
                     self.assertLess(time.monotonic(), deadline, row and (row[0], rest))
                     time.sleep(0.05)
