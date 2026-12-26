@@ -1,9 +1,11 @@
-"""A Codex seat relaunched on its conversation is typed its line, with no launch prompt.
+"""A Codex seat relaunched on its conversation is typed its line, its launch prompt an empty one.
 
 Codex 0.172.0 drops a launch prompt when resuming a thread whose last turn ended on 429
 usage_limit_reached, while a line typed into its composer is sent every time.  So
 `adapters/codex.toml` declares no `[launch] first_prompt` and `adapters/codex.sh` ignores
-`$AGENTKIT_FIRST_PROMPT`.  Black-box (`AK_BIN`, tests/fixtures/akbin.py), on the fixtures of
+`$AGENTKIT_FIRST_PROMPT`.  It hands over an empty one: at a line without any, Codex 0.179.0 asks
+over that composer whether a goal that stands still goes on, and what is typed then lands
+nowhere.  Black-box (`AK_BIN`, tests/fixtures/akbin.py), on the fixtures of
 tests/test_key_usage_return_resumes_every_harness.py.
 """
 
@@ -69,7 +71,7 @@ class ACodexSeatRelaunchedOnItsConversationIsTypedItsLine(unittest.TestCase):
             self.assertEqual((typed.count(ACCOUNT_LINE.encode()),
                               typed.count(b"\r") + typed.count(b"\n")), (1, 1), typed)
 
-    def test_interactive_hands_codex_no_prompt_when_first_prompt_is_set(self):
+    def test_interactive_hands_a_resumed_codex_an_empty_prompt_alone(self):
         with Home() as home:
             recorded = home.root / "recorded-argv.json"
             home.fake("codex", "#!/usr/bin/env python3\nimport json, sys\n"
@@ -84,7 +86,7 @@ class ACodexSeatRelaunchedOnItsConversationIsTypedItsLine(unittest.TestCase):
             argv = json.loads(recorded.read_text())
             self.assertEqual(argv[:2], ["resume", THREAD], argv)
             self.assertNotIn(ACCOUNT_LINE, argv)
-            self.assertEqual(positionals(argv[2:]), [], argv)
+            self.assertEqual(positionals(argv[2:]), [""], argv)
 
 
 if __name__ == "__main__":
