@@ -48,13 +48,7 @@ class AMachineOnBatterySaysItTakesNoWorkNow(unittest.TestCase):
         """Each listed machine's row, its words one space apart: from its name to the next row's,
         as a row longer than the layout folds under its value."""
         self.term = Terminal(self.home, size=(160, 40), env={"NO_COLOR": "1", **env})
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        self.term.wait(lambda screen: "agentkit · config " in screen
-                       and "Machines" in screen and "esc back" in screen)
-        self.term.keys(*(["Down"] * 4))       # one model, then the fourth config row
-        self.term.wait("› Machines")
-        self.term.keys("Enter")
+        self.term.open("Machines")
         # A new title can still have the preceding config body beneath it.
         screen = self.term.wait(lambda screen: "config · machines" in screen
                                 and "+ add a machine" in screen and "esc back" in screen)

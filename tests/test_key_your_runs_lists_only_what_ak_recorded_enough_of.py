@@ -63,10 +63,7 @@ class YourRunsListsOnlyWhatAkRecordedEnoughOf(unittest.TestCase):
         term = Terminal(self.home, size=(100, 30), env=COLOURED)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
-        term.wait("agentkit · config")
-        term.keys(*["Down"] * 20, "Enter")
+        term.open("Your runs")
         self.assertEqual(last_line(rested(term, body[3:4], body)), ORCH_KEYS)
         return term
 

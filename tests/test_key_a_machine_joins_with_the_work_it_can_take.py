@@ -41,12 +41,7 @@ class AMachineJoinsWithTheWorkItCanTake(unittest.TestCase):
 
     def page(self, *rows):
         self.term = Terminal(self.home, size=(120, 40), env={"NO_COLOR": "1"})
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        self.term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen)
-        self.term.keys(*(["Down"] * 4))       # one model, then the fourth config row
-        self.term.wait("› Machines")
-        self.term.keys("Enter")
+        self.term.open("Machines")
         return self.term.wait(lambda screen: "config · machines" in screen and all(
             row in " ".join(screen.split()) for row in rows))
 

@@ -19,10 +19,7 @@ class DeliveryReviewStatistics(unittest.TestCase):
         self.addCleanup(home.close)
         term = Terminal(home, size=(40, 60), env=ENV)
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400", server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
-        term.wait("Your runs")
-        term.keys(*["Down"] * 20, "Enter")
+        term.open("Your runs")
         screen = term.wait(lambda s: "esc back" in s and "REVIEWER" in s)
         # Keep each pair together whether the row folds before or after its issue count.
         shown = lines(screen.replace("  issues ", "\n  issues ")
