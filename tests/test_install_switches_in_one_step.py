@@ -171,16 +171,25 @@ class InstallSwitchesInOneStep(unittest.TestCase):
         self.live(fourth)
         self.assertEqual(self.swapped_out(), [third])
 
-    def test_no_move_starts_before_the_last_is_final_and_what_it_owes_installs(self):
+    def test_a_newer_move_replaces_an_owed_install_and_keeps_the_last_final_version(self):
         (self.root / "broken").write_text("")
         self.go_live(final=False)
         (self.root / "broken").unlink()
         third = self.push("third")
-        self.assertEqual(self.go_live(), [])
-        self.live(self.new)
-        self.assertEqual(self.installs(), 2)
-        self.assertEqual(self.go_live(), [f"agentkit is live at {third[:12]}"])
+        self.assertEqual(self.go_live(final=False), [f"agentkit is live at {third[:12]}"])
         self.live(third)
+        self.assertEqual(self.installs(), 2)
+        self.assertEqual(self.swapped_out(), [self.old])
+        self.assertEqual(git(versions.kept(), "rev-parse", "HEAD"), self.old)
+
+    def test_a_tick_completing_during_checkout_sets_the_new_way_back(self):
+        self.go_live(final=False)
+        third = self.push("third")
+        with patch.object(config, "BEGAN", os.stat(self.clone)), \
+                patch.object(versions, "keep_times", lambda *_: versions.final(time.time())):
+            self.go_live(final=False)
+        self.live(third)
+        self.assertEqual(git(versions.kept(), "rev-parse", "HEAD"), self.new)
 
     def test_a_tick_of_the_version_replaced_ending_mid_move_leaves_its_link(self):
         real, ending = versions.exchange, []
@@ -206,7 +215,7 @@ class InstallSwitchesInOneStep(unittest.TestCase):
         ak.write_text("#!/bin/sh\n")
         ak.chmod(0o755)
         third = self.push("third")
-        self.go_live(final=False)
+        self.assertEqual(update.update_agentkit(), 0)
         self.live(third)
         self.assertIsNone(versions.kept())
 

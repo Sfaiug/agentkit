@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_go_live_retries_install as base
-from agentkit import config, gc, versions
+from agentkit import config, gc, update, versions
 
 git = base.git
 REPO = base.REPO
@@ -106,6 +106,7 @@ class ALandingRestartsAMenuOnce(unittest.TestCase):
         with patch.object(versions, "exchange", exchange), \
                 patch.object(gc, "tmp_processes", lambda: (set(), {})):
             self.assertEqual(versions.switch(self.clone, commit), "")
+            (config.STATE / update.PENDING).unlink()    # a successful install
 
     def updated(self, name):
         """`name` changed, and `startup()`'s `moved` as the menu's update reports it, live by it."""
