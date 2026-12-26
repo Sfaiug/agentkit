@@ -14,9 +14,8 @@ take it, and without it no git works there and nothing moves it again.
 
 A move is final only once a tick of the version it put live completes with its install.sh passed,
 or on a standby a pass of it ends well (`final`), on any other client, which runs neither, once
-that version starts after it (`update.update_agentkit`): until then the version it replaced is
-kept (`kept`), for the way back (`back`) to run from, and where a keeper puts it back (`keeper`)
-nothing else moves.
+that version starts after it (`update.update_agentkit`): until then the last final version is kept
+(`kept`) for the way back (`back`), however many moves follow.
 
 A clone at ~/agentkit is adopted at its first move, once it is main as origin left it
 (`update.left_as_is`): its repository goes to `REPOSITORY`, a link left in its place, and each
@@ -49,7 +48,7 @@ LOCKED = "a version of ak's"   # why each version's record is locked, kept from 
 NOT_RUN = (":!tests", ":!docs", ":!*.md")   # what no running process holds
 CODE_ENV = "AK_RUN_CODE"        # the checkout a run's processes run: `enter`'s
 GRANTED_ENV = "AK_SLOT_GRANTED"  # one exec's: the slot a resume holds, for the version it enters (`granted`)
-KEEP = "keep/ak"                # under config.TMP: a link to the bin/ak the last move swapped out
+KEEP = "keep/ak"                # under config.TMP: a link to the last final version's bin/ak
 
 
 def repository():
@@ -99,7 +98,7 @@ def checkout(code=None):
 
 
 def keep_link():
-    """Where a move keeps the version it replaced."""
+    """Where moves keep the last final version."""
     return config.TMP / KEEP
 
 
@@ -113,7 +112,7 @@ def keeper():
 
 
 def kept():
-    """The version the last move replaced, while that move is not final: the folder of the bin/ak
+    """The last final version while a move is not final: the folder of the bin/ak
     `keep_link` names, else None."""
     try:
         return Path(os.readlink(keep_link())).parents[1]
@@ -141,9 +140,8 @@ def final(ended, completed=True):
     """A tick's end at `ended`, or a standby's pass's.  Only a tick that began from the folder at
     ~/agentkit now proves that version runs, and one that `completed` makes the move that put it
     live final, once no install.sh is owed (`update.PENDING`): a version that never installs is
-    put back.  One that began in the version the move replaced, the tick that made it among them,
-    sets the link's time to its end however it ends: no tick of the version live runs while it
-    holds the tick lock, so `back` counts its hour from there."""
+    put back. Only a standby counts the hour from the end of the pass that moved it.
+    On a home the first move starts the hour, even if a tick is still running."""
     from . import update     # here, not at the top: it imports this module
     link = keep_link()
     if not (config.BEGAN and os.path.lexists(link)):
@@ -151,7 +149,7 @@ def final(ended, completed=True):
     with holding():     # as `switch` holds it from a move's link to its exchange
         replaced = kept()
         try:
-            if replaced and os.path.samestat(config.BEGAN, os.stat(replaced)):
+            if config.server_alias() and replaced and os.path.samestat(config.BEGAN, os.stat(replaced)):
                 os.utime(link, (ended, ended), follow_symlinks=False)
             elif (completed and os.path.samestat(config.BEGAN, os.stat(update.agentkit_dir()))
                     and not (config.STATE / update.PENDING).exists()):
@@ -428,6 +426,7 @@ def keep_times(live, new, commit):
 def switch(live, commit, *, rollback=False):
     """Put `commit` live at `live`, swapped in whole: "" once it is or there is nothing to move,
     else why not, `live` then as it was. Forward only, except a rollback to an ancestor."""
+    from . import update
     live = live.resolve()       # a link at ~/agentkit stays, and what it names is swapped
     if rollback:
         if git(live, "merge-base", "--is-ancestor", commit, "HEAD")[0]:
@@ -439,32 +438,42 @@ def switch(live, commit, *, rollback=False):
     why = adopt(live)
     if why:
         return why
-    tidy(live)
-    (config.HOME / VERSIONS).mkdir(parents=True, exist_ok=True)
+    # An intermediate version can only be tidied once the exchange has moved it out.
+    intermediate = not rollback and kept()
+    if not intermediate:
+        tidy(live)
     new = Path(tempfile.mkdtemp(prefix=f"{commit[:12]}.", dir=config.HOME / VERSIONS))
     code, said = git(repository(), "worktree", "add", "--quiet", "--detach", "--lock", "--reason",
                      LOCKED, str(new), commit)
     if code:
         remove(new)
         return f"{commit[:12]} could not be checked out in {new}: {said}"
-    keep = keep_link()
+    keep, pending = keep_link(), config.STATE / update.PENDING
+    owed = pending.exists()
     try:
         new.chmod(live.stat().st_mode & 0o7777)    # mkdtemp's is the owner's alone
         keep_times(live, new, commit)
         with holding():     # a tick of the version replaced, completing between them, would take it
+            # Until now a tick completing on the current install can still make it final.
+            # From the exchange on, even a move cut short owes the new install.
+            pending.touch()
             # before the exchange, which leaves the version replaced at `new`: a move cut off
-            # right after it is kept too.  A client moves on from one not final, its install.sh
-            # failing, and the way back stays the version last final.
+            # right after it is kept too. Further moves keep both the link and its time.
             if not rollback and not os.path.lexists(keep):
                 keep.parent.mkdir(parents=True, exist_ok=True)
                 keep.symlink_to(new / "bin" / "ak")
             exchange(live, new)
     except OSError as exc:
+        if not owed:
+            pending.unlink(missing_ok=True)
         if kept() == new:       # nothing was replaced
             keep.unlink(missing_ok=True)
         remove(new)
         return f"{new} could not be swapped in for {live}: {exc}"
     if rollback:
         keep.unlink(missing_ok=True)
-    repair(live, new)
+    if intermediate:
+        tidy(live)
+    else:
+        repair(live, new)
     return ""

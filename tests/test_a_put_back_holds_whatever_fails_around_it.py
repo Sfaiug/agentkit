@@ -3,7 +3,7 @@
 A tick that chose its move before the put back looks at it again under the move lock, and goes
 nowhere near the commit put back.  A ref git refuses to write puts nothing back, and the next try
 does.  A page the webhook refuses is retried by the watcher, as no caller asks for it again.  The
-tick that made a move restarts the keeper's hour at its end even when its state cannot be saved.
+tick that made a move leaves the keeper's hour alone even when its state cannot be saved.
 
 The Home is tests/test_go_live_retries_install.py's: an offline origin and its clone at
 ~/agentkit, one commit behind.
@@ -82,19 +82,24 @@ class APutBackHoldsWhateverFailsAroundIt(unittest.TestCase):
             self.assertEqual([json.loads(event.read_text())[key] for key in ("status", "attempts")],
                              ["delivered", 2])
 
-    def test_the_hour_starts_at_the_moving_ticks_end_though_its_state_is_not_saved(self):
+    def test_the_moving_tick_does_not_restart_the_hour_when_its_state_is_not_saved(self):
         ended = time.time() + 40 * 60
         clock = Clock(time.sleep)
         clock.time = lambda: ended
+
+        def move():
+            self.move()
+            self.began = versions.keep_link().lstat().st_mtime_ns
+
         (config.STATE / "watch.tmp").mkdir()        # where the state is written whole first
         with patch.object(config, "BEGAN", os.stat(self.clone)), \
                 patch.object(watch, "time", clock), \
-                patch.object(watch, "local_passes", return_value=[("move", self.move, False)]), \
+                patch.object(watch, "local_passes", return_value=[("move", move, False)]), \
                 patch.object(watch, "gh_json", return_value=(None, "offline")), \
                 patch.dict(os.environ, QUIET), self.assertRaises(IsADirectoryError):
             watch.main([])
         self.assertEqual(self.head(), self.new)
-        self.assertAlmostEqual(os.lstat(versions.keep_link()).st_mtime, ended, places=3)
+        self.assertEqual(versions.keep_link().lstat().st_mtime_ns, self.began)
 
 
 if __name__ == "__main__":

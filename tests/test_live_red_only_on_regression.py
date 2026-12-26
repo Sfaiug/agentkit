@@ -45,7 +45,7 @@ class LiveRedOnlyOnRegression(Sandbox):
             return 0, TIP
         return 0, "https://github.com/acme/agentkit.git"
 
-    def move(self, _where, *, pull):
+    def move(self, _where, *, pull, **_kw):
         self.moves.append(pull)
         self.head = pull
         return 0, []

@@ -10861,6 +10861,31 @@ def live_runs(repo, handed=None):
     return runs
 
 
+def start_go_live(run_dir, state):
+    """Only ak's merges wake its install. The run can be pinned to any version."""
+    from .deliver import remote_key
+    live = update.agentkit_dir()
+    ak = live / "bin" / "ak"
+    if (config.HOME != Path.home() / ".agentkit" or run_dir.parent != config.HOME / config.PLACES["RUNS"]
+            or config.server_alias() or not ak.is_file()):
+        return
+
+    def origin(repo):
+        return remote_key(gitcall.git(repo, "remote", "get-url", "origin"))
+
+    pr = after_merge_repo(state.get("pr") or state.get("review_pr"))
+    key = pr[3] if pr else state.get("repo") and origin(state["repo"])
+    if not key or key != origin(live):
+        return
+    # Don't wait for the manager to confirm the start. A lost start costs one tick.
+    cmd, env = orch.detached_in_slice(
+        [sys.executable, str(ak), "watch", "--go-live"], f"agentkit-go-live-{time.time_ns()}",
+        {**_tick_env(), "AK_RUN_DEPTH": "0"}, log_path())
+    with log_path().open("a") as out:
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                         cwd=Path.home(), start_new_session=True, env=env)
+
+
 def start_live_probe(run_dir):
     """Hand this merge to its project's live follower (`live_follower`), started where none holds
     the follower lock; a missed start leaves the tick as backstop."""
@@ -12086,8 +12111,8 @@ def local_passes(state, dry_run, log):
         # ... and whether a project's night failed, which its own host read: a fix run, unasked
         ("night reads", lambda: nightly.tick(log), False),
         ("night review", lambda: night_review.tick(log), False),
-        # Merged agentkit goes live after every local pass, so as little of this tick's old
-        # code as can be is left to run over new files; GitHub imports nothing new.
+        # Catch merges made elsewhere and missed starts late in the tick, so little of
+        # this tick's old code is left to run over new files.
         ("live update", lambda: update.go_live(log), False),
         # ... and then every harness: a newer release is upgraded by a child started on that
         # new code, gated and put back where a gate fails, and no tick waits on it.
@@ -12118,6 +12143,10 @@ def _follow_asking(held, followed):
 
 
 def main(argv):
+    if argv == ["--go-live"]:
+        stamp_log()
+        update.go_live(tick_log)
+        return 0
     if argv[:1] == ["--live"]:
         if len(argv) != 2 or Path(argv[1]).name != argv[1] or argv[1] in (".", ".."):
             raise config.Error("usage: ak watch --live RUN")

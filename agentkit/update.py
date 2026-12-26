@@ -22,7 +22,7 @@ upgrade runs: its gates test one agentkit commit from start to end.  The tick st
 only once the logins it lends will outlast it (`_waits_for_login`), `ak update` at once.
 """
 
-from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout, suppress
 import fcntl
 import io
 import json
@@ -682,17 +682,7 @@ def startup():
     return failed
 
 
-def switch(directory, target, **kw):
-    pending = config.STATE / PENDING
-    owed = pending.exists()
-    pending.touch()     # a tick cut off once it is swapped in still owes the install
-    why = versions.switch(directory, target, **kw)
-    if why and not owed:
-        pending.unlink(missing_ok=True)
-    return why
-
-
-def update_agentkit(progress=None, pull=True):
+def update_agentkit(progress=None, pull=True, *, locked=False):
     """Move ~/agentkit forward and reinstall from it; the exit code.
 
     Forward on main only, the new version swapped in whole (`versions.switch`): a clone with
@@ -714,10 +704,10 @@ def update_agentkit(progress=None, pull=True):
     """
     from . import back   # here, before the move: after it, ~/agentkit holds the new version's code
     config.ensure_dirs()
-    with (config.TMP / MOVING).open("a") as lock:
-        # one at a time, the tick's retry included: otherwise an install.sh that passes clears
-        # the pending mark of another still running, which then fails with nothing to retry it
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    # go_live already holds the lock from fetch through the last look at origin.
+    with nullcontext() if locked else (config.TMP / MOVING).open("a") as lock:
+        if lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
         directory = agentkit_dir()
         why = left_as_is()
         if why:
@@ -732,14 +722,9 @@ def update_agentkit(progress=None, pull=True):
         if config.server_alias() and pending.exists() and not versions.kept():
             # before a move on from it, whose tidy would remove the version to put back
             versions.relink(directory)
-        if pull and versions.kept() and versions.keeper():
-            # no move starts before the last is final (versions.final); an owed install still
-            # runs.  A client with no keeper to put back one whose install.sh keeps failing moves
-            # on with its home, a fix to that install.sh included: until one passes, the version
-            # it moved to stays live there, each update that follows its home (follow) running its
-            # install.sh again, nothing put back and nobody paged.  The owner, asked on 7 Dec 2026
-            # whether such a move should be put back and paged instead: "Leave it".
-            say("update: agentkit: moves once a tick of the version live now completes")
+        if pull and config.server_alias() and versions.kept() and versions.keeper():
+            # A standby waits for a successful pass of the version it copied.
+            say("update: agentkit: moves once a pass of the version live now completes")
             if not pending.exists():
                 return 0
             pull = False
@@ -772,7 +757,7 @@ def update_agentkit(progress=None, pull=True):
                         "update: agentkit: no new version to move to")
                     return 0
                 say(f"update: {directory} goes to {target[:12]}")
-                if why := switch(directory, target):
+                if why := versions.switch(directory, target):
                     say(f"update: {why}")
                     return 1
                 if hold:    # this move holds the fix, so from here on nothing is held
@@ -941,42 +926,46 @@ def update_once(where, **kw):
 def go_live(log, now=None):
     """Install main before checking it. Hosts following live still check it without model calls.
 
-    Only the checkout this tick runs from moves -- the cron line runs ~/agentkit/bin/ak --
-    so a tick from a worktree, a test's above all, never touches the live one.  A fetch that
+    The merge and the tick both run ~/agentkit/bin/ak. A pass from a worktree,
+    a test's above all, never touches the live one.  A fetch that
     fails is offline, silent, and the next tick fetches again.  An install.sh that has not
     passed since the last pull runs again every tick, without a pull and offline too, until it
     passes; an origin/main that moved meanwhile is pulled and installed instead, so a merge
     that fixes install.sh goes live.  The last put-back's line (`put_back_hand_back`) is
     delivered here too, each tick until a seat has it.
     """
-    if agentkit_dir().resolve() != config.REPO:
+    if agentkit_dir().resolve() != config.REPO or config.server_alias():
         return
-    versions.finish(agentkit_dir())
-    # The wildcard also works before the first pass creates live.
-    fetched = not _git("fetch", "--quiet", "--prune", "origin", "main",
-                       "+refs/heads/live*:refs/remotes/origin/live*", timeout=FETCH_CAP)[0]
-    pushes = may_push()
-    _tell_put_back(log)
-    if pushes:
-        _move(log, fetched, pushes)
-    live_tick(log, time.time() if now is None else now, fetched, pushes)
-    if not pushes:
-        _move(log, fetched, pushes)
+    with (config.TMP / MOVING).open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        versions.finish(agentkit_dir())
+        pushes = may_push()
+        _tell_put_back(log)
+        previous = None
+        while True:
+            # A merge during this pass left the move to us. Only a new tip gets another
+            # pass, so a failed install is still tried just once per tick.
+            fetched = not _git("fetch", "--quiet", "--prune", "origin", "main",
+                               "+refs/heads/live*:refs/remotes/origin/live*", timeout=FETCH_CAP)[0]
+            tip = _git("rev-parse", "origin/main")[1] if fetched else ""
+            if previous is not None and (not fetched or tip == previous):
+                return
+            previous = tip
+            if pushes:
+                _move(log, fetched, pushes)
+            live_tick(log, time.time() if now is None else now, fetched, pushes)
+            if not pushes:
+                _move(log, fetched, pushes)
 
 
 def _tell_put_back(log):
     put_back = config.TMP / PUT_BACK
-    if put_back.exists():
-        with (config.TMP / MOVING).open("a") as lock:
-            try:
-                # the lock its put-back writes it under, so a later one's is never written over
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                pass    # a move holds it: a later tick tells
-            else:
-                if ((record := _handed(put_back))
-                        and _gate_hand_back(put_back, record, log, first=True)):
-                    log(f"handed agentkit's put-back of {record['commit'][:12]} back to fix")
+    if ((record := _handed(put_back))
+            and _gate_hand_back(put_back, record, log, first=True)):
+        log(f"handed agentkit's put-back of {record['commit'][:12]} back to fix")
 
 
 def _move(log, fetched, pushes):
@@ -987,7 +976,7 @@ def _move(log, fetched, pushes):
     if not (moved or pending.exists()):
         return
     head = target if moved else _git("rev-parse", "HEAD")[1]
-    failed, lines = update_once("watch", pull=moved and target)
+    failed, lines = update_once("watch", pull=moved and target, locked=True)
     if not failed:
         code, at = _git("rev-parse", "--verify", "--quiet", "HEAD^{commit}")
         if not pending.exists() and not code and at == head:
