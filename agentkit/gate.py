@@ -4119,7 +4119,7 @@ def checkout_artifacts(cwd, artifacts):
 def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=None,
                   run_dir=None, heavy=False, marks=None, shard=None, pieces=None, only=None,
                   confirmed=None, flaky=None, checked=None, exits=None, timings=None,
-                  took=None, absent=None, known=(), blamed=False, chosen=False,
+                  took=None, absent=None, known=(), blamed=False, chosen=False, own=None,
                   clean_timings=None, inventory_seconds=None):
     """Run commands while they produce output, with a ceiling on the whole list.
 
@@ -4191,9 +4191,12 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     if any, go once more.  Otherwise, where the first go was
     not killed and named failed tests (`AK_FAILED`) among those left or a part of one (`<test>::...`
     or `<test>#...`) not named as not there and not as run (`AK_NOT_THERE`), the re-run is handed
-    just those, as named, and those left it did not name as run (`AK_RAN`), as a runner stopping
-    at its first failure never reaches them; where that re-run was handed less than those left
-    and passes, those failed tests are flaky on record and the command runs once more handed all
+    just the files of those, whole, and those left it did not name as run (`AK_RAN`), as a runner
+    stopping at its first failure never reaches them; where that re-run was handed less than those
+    left and passes, those failed tests are flaky on record.  It decides where it named none as
+    failed or not there and none of them is in a file the change touches (`own`, None where not
+    known): of 117 such in 28 days 18 were red whole again, each by a test flaky elsewhere too or
+    a slow host.  Else the command runs once more handed all
     that were left, and that go decides the check (a failing one noting `NEEDS_BEFORE` above its
     output when the re-run ran just the failed tests and this go failed one of them again,
     `PASSED_ALONE` when it did not, or `PASSED_WITH_UNRUN` when the re-run ran unrun ones too), as
@@ -4282,8 +4285,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 if left <= 0:
                     break
                 # a suite split into pieces leaves a row for each piece (`run_suite`)
-                chosen_go = [test for test in handed
-                             if whole is None or test not in again] if chosen else None
+                chosen_go = [item for item in handed if whole is None or not any(
+                    _in_tests(test, [item]) for test in again)] if chosen else None
                 with log_path.open("ab") as progress, history.check(
                         None if split(cmd) else checked, cmd, asked,
                         narrow=whole is not None) as ended:
@@ -4336,6 +4339,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         if not split(cmd):
                             history.test_reds(checked, {}, fresh, known)
                         del flakes[:]
+                    if own is not None and not failures and not missing and not any(
+                            _in_tests(os.path.normpath(test), own) for test in again):
+                        break
                     handed, whole, alone = (
                         whole, None, PASSED_WITH_UNRUN if chosen_go else PASSED_ALONE)
                     del named[:]
@@ -4380,8 +4386,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 again = chosen and not killed and [test for test in first if _in_tests(test, handed)]
                 if again:
                     # a test it named as run and not as failed passed: not so one it never reached
-                    narrow = again + [item for item in handed
-                                      if item not in seen and item not in again]
+                    # nor the rest of a file its runner left at a failed case
+                    narrow = [item for item in handed if item not in seen
+                              or any(_in_tests(test, [item]) for test in again)]
                     if set(handed) - set(narrow):
                         whole, handed = handed, narrow
                 # A whole retry can clear an interruption without proving any named test failed.

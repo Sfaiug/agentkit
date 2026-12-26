@@ -37,7 +37,7 @@ class RoundsTestsSideBySide(Sandbox):
     def run_chosen(self, tests, *, places=4, fits=True, fake=None):
         lp = SimpleNamespace(wt=self.repo, run_dir=self.run_dir, round_dir=self.run_dir,
                              done_when_limit=60, turn_limit=30, rnd=1, state=self.state,
-                             artifacts=set(), log=lambda _: None)
+                             artifacts=set(), log=lambda _: None, base_sha=self.head)
         fit = patch.object(gate, "_piece_fits", **({"side_effect": fits} if callable(fits) else {"return_value": fits}))
         with patch.object(gate, "places", return_value=places), fit, \
                 (patch.object(gate, "run_done_when", side_effect=fake) if fake else nullcontext()):
@@ -99,6 +99,14 @@ class RoundsTestsSideBySide(Sandbox):
             it = iter(outcomes)
             self.assertIs(self.run_chosen(["fast", "slow"], fake=lambda *a, **k: (next(it), "$ s\n[exit 0]"))[0], want)
 
+    def test_a_flaky_test_in_a_file_the_change_touches_goes_through_the_whole_set(self):
+        # `b` fails in `a`'s company and passes alone
+        (self.repo / "suite.sh").write_text(
+            'cp "$AK_ONLY" "$AK_RAN"; grep -qx a "$AK_ONLY" || exit 0; echo b >"$AK_FAILED"; exit 1\n')
+        for touched, passes in (("a", True), ("b", False)):
+            with patch.object(suite_times, "origins", return_value={touched: None}):
+                self.assertIs(self.run_chosen(["a", "b"], places=1)[0], passes)
+
     def test_check_passed_requires_every_group_green(self):
         with closing(sqlite3.connect(history.path())) as db:
             for rows, want in (([("t1:1/2", 0, 2.0, 0)], False),
@@ -132,7 +140,7 @@ class RoundsTestsSideBySide(Sandbox):
         head, real = gitcall.git(self.repo, "rev-parse", "HEAD"), gate.run_done_when
         lp = SimpleNamespace(wt=self.repo, run_dir=self.run_dir, round_dir=self.run_dir,
                              done_when_limit=60, turn_limit=30, rnd=1, state=self.state,
-                             artifacts=set(), log=lambda _: None)
+                             artifacts=set(), log=lambda _: None, base_sha=self.head)
         def watch(*args, **kwargs):
             res = real(*args, **kwargs)
             if kwargs.get("only") == ["b"]:

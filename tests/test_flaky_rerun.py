@@ -435,8 +435,8 @@ class FlakyRerun(unittest.TestCase):
                          (True, [[143, 1, 0]], [["live", "file::gone"]] * 2 + [["live"]], []))
 
     def test_a_red_chosen_go_runs_again_just_the_tests_it_named_failed(self):
-        # A red chosen go hands its second go only the handed tests (or parts of them) it named
-        # failed, once every handed test ran; failed parts named in AK_NOT_THERE are left out.
+        # A red chosen go hands its second go only the handed tests it named failed, or a part of,
+        # whole, once every handed test ran; failed parts named in AK_NOT_THERE are left out.
         q, seen, goes = shlex.quote, self.root / "seen", self.root / "goes.txt"
 
         def run(body, only=("a", "b"), chosen=True):
@@ -451,8 +451,8 @@ class FlakyRerun(unittest.TestCase):
                                           flaky=flaky, chosen=chosen)
             return ok, text, flaky, [line.split() for line in goes.read_text().splitlines()]
 
-        for failed, chosen, second in (("a", True, ["a"]), ("b::case", True, ["b::case"]),
-                                       ("b#block", True, ["b#block"]), ("", True, ["a", "b"]),
+        for failed, chosen, second in (("a", True, ["a"]), ("b::case", True, ["b"]),
+                                       ("b#block", True, ["b"]), ("", True, ["a", "b"]),
                                        ("c", True, ["a", "b"]), ("a", False, ["a", "b"])):
             with self.subTest(failed=failed, chosen=chosen):
                 label = failed or "unknown"
@@ -479,10 +479,10 @@ class FlakyRerun(unittest.TestCase):
         # falling back to the whole set if none remain; an interrupted go (128) hands all again
         # and makes no test flaky.
         for names, code, second in ((["a::gone"], 1, ["a", "b", "c"]), (["a::gone", "b"], 1, ["b"]),
-                                    (["a::gone", "a::real"], 1, ["a::real"]),
-                                    (["a::gone", "a::real", "b"], 1, ["a::real", "b"]),
-                                    (["a::gone", "a::gone::sub"], 1, ["a::gone::sub"]),
-                                    (["a::gone", "a::gone#sub"], 1, ["a::gone#sub"]),
+                                    (["a::gone", "a::real"], 1, ["a"]),
+                                    (["a::gone", "a::real", "b"], 1, ["a", "b"]),
+                                    (["a::gone", "a::gone::sub"], 1, ["a"]),
+                                    (["a::gone", "a::gone#sub"], 1, ["a"]),
                                     (["a"], 128, ["a", "b", "c"])):
             with self.subTest(names=names, code=code):
                 ok, text, flaky, handed = run(
@@ -520,7 +520,7 @@ class FlakyRerun(unittest.TestCase):
         self.assertEqual(handed, [["a", "b", "c"], ["b", "c"], ["a", "b", "c"]])
         self.assertTrue(ok, text)
         self.assertEqual(flaky, ["b"])
-        self.assertEqual(run("b::case")[3], [["a", "b", "c"], ["b::case", "c"], ["a", "b", "c"]])
+        self.assertEqual(run("b::case")[3], [["a", "b", "c"], ["b", "c"], ["a", "b", "c"]])
 
     def test_a_chosen_go_naming_a_test_run_and_failed_is_red_whatever_it_exited(self):
         # Exiting 0 naming `a` both as run and as failed, a chosen go is red as a runner's red

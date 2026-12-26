@@ -43,7 +43,7 @@ class QuickSetRunsWholeOnceMore(Sandbox):
         history.start_run(self.run_id, repo="acme")
         self.goes = self.root / "goes.txt"
 
-    def run_quick(self, body, *, only=("a", "b"), tree=SHA, limit=30):
+    def run_quick(self, body, *, only=("a", "b"), tree=SHA, limit=30, own=None):
         q = shlex.quote
         self.goes.write_text("")
         (self.root / "suite.sh").write_text(
@@ -52,7 +52,7 @@ class QuickSetRunsWholeOnceMore(Sandbox):
         ok, text = gate.run_done_when(
             ["exec bash suite.sh"], self.root, self.run_dir / "donewhen.log", set(),
             limit=limit, run_dir=self.run_dir, shard="1/1", only=list(only),
-            flaky=flaky, checked=(self.run_dir, 1, "chosen", tree), chosen=True)
+            flaky=flaky, checked=(self.run_dir, 1, "chosen", tree), chosen=True, own=own)
         handed = [line.split() for line in self.goes.read_text().splitlines()]
         return ok, text, flaky, handed
 
@@ -106,6 +106,17 @@ class QuickSetRunsWholeOnceMore(Sandbox):
         self.assertEqual(self.check_rows(), [(1, 0), (0, 1), (0, 0)])
         self.assertTrue(history.check_passed(self.run_id, "chosen", SHA))
         self.assertEqual(self.red_rows(), [("b", 1)])
+
+    def test_the_lone_go_decides_where_all_is_clear_and_the_flaky_test_is_not_the_changes(self):
+        # `b` names its case failed in `a`'s company; `b` whole passes alone, then says `lone`
+        for own, lone, decides in (([], ":", True), (["a"], ":", True), (["b"], ":", False),
+                                   ([], 'echo b::late >"$AK_FAILED"', False),   # failed again
+                                   ([], 'echo b::late >"$AK_NOT_THERE"', False)):
+            with self.subTest(own=own, lone=lone):
+                ok, text, flaky, handed = self.run_quick(own=own, body='cp "$AK_ONLY" "$AK_RAN"\n'
+                    'if grep -qx a "$AK_ONLY"; then echo b::late >"$AK_FAILED"; exit 1; fi\n' + lone)
+                self.assertEqual((ok, flaky, text.count("\nflaky: ")), (decides, ["b::late"], 1), text)
+                self.assertEqual(handed, [["a", "b"], ["b"], ["a", "b"]][:2 if decides else 3])
 
     def test_lacked_test_stays_out_of_the_last_go(self):
         # `gone` is named not there on go 1; go 2 gets `b` and passes; go 3 gets `a` and `b` only.

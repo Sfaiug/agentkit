@@ -651,7 +651,8 @@ def chosen_tests(lp, named, head):
     times = suite_times.read(suite_times.handed(lp.wt)) if len(tests) > 1 else {}
     cost = gate.suite_cost(command, lp.wt, lp.run_dir)[1:] if len(tests) > 1 else None
     groups = _deal_chosen(tests, times, lambda: gate.places(*cost))
-    common = dict(silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", chosen=True)
+    common = dict(silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", chosen=True,
+                  own=[*suite_times.origins(lp.wt, lp.base_sha)])
     if len(groups) == 1:
         return gate.run_done_when(
             [command], lp.wt, lp.round_dir / "donewhen.log", lp.artifacts, lp.done_when_limit,
