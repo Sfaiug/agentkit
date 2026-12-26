@@ -4,7 +4,9 @@ else moved."""
 
 import itertools
 import json
+import os
 import re
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -112,7 +114,8 @@ class Drawn(Sandbox):
     SEATS = {"acme-api": ("working", (3, 8)), "acme-billing-export-2026": ("working", None),
              "checkout-redesign": ("needs you", None), "acme-web": ("out of usage", None)}
 
-    def row(self, width, name, pointing=True, utf8=True, names=tuple(SEATS), first=None, clock=None):
+    def row(self, width, name, pointing=True, utf8=True, names=tuple(SEATS), first=None, clock=None,
+            option=None):
         """The screen drawn `width` columns wide among `names`, `name` lit, and which of its lines
         that seat's row starts on."""
         infos = [dict(seat(n, each, self.SEATS[each][0], ""), bar=self.SEATS[each][1], first=each == first,
@@ -123,7 +126,8 @@ class Drawn(Sandbox):
                 patch.object(terminal, "width", return_value=width), \
                 patch.object(terminal, "height", return_value=40):
             drawn = {}
-            menu.draw(self.cfg, [], drawn=drawn, look=False, cursor=name, pointing=pointing, clock=clock,
+            menu.draw(self.cfg, [], terminal.keys(menu.KEYS, enter="open"), drawn=drawn, look=False,
+                      cursor=name, pointing=pointing, clock=clock, option=option,
                       groups=([{"name": "acme", "checkout": None, "seats": infos}], infos, 0, 0))
             return ([terminal.plain(line, spaced=True) for line in terminal.on_screen()],
                     min(at for at, (what, *_) in drawn["spots"].items() if what == name) - 1)
@@ -166,18 +170,27 @@ class Drawn(Sandbox):
             self.assertRegex(terminal.selected(terminal.highlight("  hello world"), 3, 7),
                              r"hello\x1b\[39;48;2;[\d;]+m world")
 
-    def test_a_press_is_none_once_a_draw_moved_its_option_or_made_stop_close(self):
+    def test_a_press_is_none_once_a_draw_changed_what_it_acts_on(self):
         both = "acme-api", "acme-billing-export-2026"
-        for after, none in ([(both, "working")], False), ([(both[:1], "working")], True), (
-                [(both, "done")], True), ([(both[:1], "working"), (both, "working")], True):
-            with self.subTest(after=after, none=none), patch.object(terminal, "_PRESSED", False):
-                for shown, now in [(both, "working"), *after]:
-                    with patch.dict(self.SEATS, {"acme-api": (now, (3, 8))}):
-                        lines, at = self.row(100, "acme-api", names=shown)
-                    if not terminal._PRESSED:        # the button goes down on this one
-                        click = terminal.Key("click", "", lines[at].index("stop") + 1, at + 1)
-                        terminal._PRESSED = click, terminal.under(click, terminal._SPOTS).identity
-                self.assertEqual(terminal._release(click) is None, none)
+        same, less, done, gone = (both, "working"), (both[:1], "working"), (both, "done"), (both[1:], "")
+        read, write = os.pipe()
+        self.addCleanup(os.close, write)
+        with os.fdopen(read) as stdin, patch.object(sys, "stdin", stdin):
+            for said, after, none in (
+                    ("[stop]", [same], False), ("[stop]", [less], True), ("[stop]", [done], True),
+                    ("[stop]", [less, same], True), ("acme-api", [done], False), ("acme-api", [gone], True),
+                    ("working", [gone], True), ("⏎ stop", [same], False), ("⏎ stop", [done], True),
+                    ("⏎ stop", [gone], True), ("n new", [done, gone], False)):
+                with self.subTest(said=said, after=after), patch.object(terminal, "_PRESSED", False):
+                    lines, at = self.row(120, both[0], names=both, option="stop")
+                    at = at if said in lines[at] else len(lines) - 1
+                    click = terminal.Key("click", "", lines[at].index(said) + 3, at + 1)
+                    with patch.object(terminal, "_KEYED", f"\033[<0;{click.col};{click.row}M".encode()):
+                        self.assertIsNone(terminal.read_key(0))      # the button goes down on it
+                    for shown, now in after:
+                        with patch.dict(self.SEATS, {"acme-api": (now, (3, 8))}):
+                            self.row(120, shown[0], names=shown, option="stop")
+                    self.assertEqual(terminal._release(click), None if none else click)
 
     def test_a_row_moves_on_while_its_options_stand_over_its_state(self):
         """The light on its line without a plan, and the one over a line just done."""

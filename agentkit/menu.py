@@ -2614,14 +2614,14 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
             first = terminal.cells(text[:text.index(terminal.state_text(word))]) + 1
             moves.append((("word", name), word, (len(out), first), lit))
             explains[len(out)] = [(first, first + terminal.cells(terminal.state_text(word)) - 1,
-                                   ("state", word))]
+                                   ("state", word), name, name)]
         elif word and len(out) == stand:    # its options stand over its state: the rest moves on
             moves.append((("word", name), word, (len(out), None), lit))
         if len(out) == stand:     # a click anywhere else on it opens the seat, as on every row
             # a draw that moves them, or makes `stop` `close`, before the button is up makes a press none
             explains[len(out)] = [*((*place, cell, name, (name, cell, word == "done"))
                                     for cell, place in places.items()),
-                                  *explains.get(len(out), []), (1, layout, None)]
+                                  *explains.get(len(out), [])]
     if owned:
         # The reserved lines end just above the keys.  Unused lines stay blank and none
         # belong to the clickable rows in `body`.
@@ -2646,12 +2646,13 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         print("\n".join(out))
         return page, (len(pages) if ordered else 1)
     heads = {}      # each row's first line: its others say which of them they are from it
+    # a row's name is its identity: a click on another than its button went down on is none
     spots = {top + number: ((None, [(1, layout, name)]) if isinstance(name, tuple)
-                            else (name, explains.get(top + number, []),
+                            else (name, [*explains.get(top + number, []), (1, layout, None, name, name)],
                                   number - heads.setdefault(name, number)))
              for number, (_, name) in enumerate(body, 1) if name}
     spots.update(usage_spots)
-    spots.update(terminal.key_spots(key_lines, keys_top + 1))
+    spots.update(terminal.key_spots(key_lines, keys_top + 1, (cursor, option)))
     # a project's only seat is right under its heading, after a blank line unless it heads the page
     only = {project["seats"][0]["name"] for project in ordered if len(project["seats"]) == 1}
     leaving = {}
@@ -9219,7 +9220,7 @@ def pressed(key, drawn, found):
         if spot.what is not None:
             return spot.cell if isinstance(spot.cell, str) else opens(spot.what)
         item = spot.cell or ""
-        if item not in ("⏎", "enter", "␣", "space", "esc"):
+        if item not in (*terminal.ACTS, "esc"):
             return item if len(item) == 1 else ""
         key = terminal.Key({"⏎": "enter", "␣": "space"}.get(item, item))
     if drawn.get("option") and key.name in ("enter", "space"):

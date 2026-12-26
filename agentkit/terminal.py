@@ -603,6 +603,7 @@ MOVE_KEYS = ("↑↓←→ move", "arrows move")
 ARROWS = (("↑↓", "←→"), ("up/down", "left/right"))   # ... where each pair moves its own thing
 # Their keys: words for what the arrows do, which no click presses (`key_spans`).
 MOVING = {*(text.split()[0] for text in MOVE_KEYS), *ARROWS[0], *ARROWS[1]}
+ACTS = "⏎", "enter", "␣", "space"       # the keys that act on what is lit
 
 
 def keys(*rest, space=None, enter, move=True):
@@ -1464,7 +1465,7 @@ def read_key(timeout=None, wake=None):
         return key
     _AWAY, _POINTER, _POINTED = False, key if key.name == "click" and not _UNSEEN else None, spot
     if _UNSEEN and (key.name in ("enter", "space") or spot.what is None
-                    and spot.cell in ("⏎", "enter", "␣", "space")):
+                    and spot.cell in ACTS):
         _ASKED = True
         return None                # the highlight back where the keys left it, and drawn
     return key
@@ -1606,7 +1607,7 @@ def _off(spot):
     """Whether `spot` is on no row of a screen up that has rows, lines or cells that are rows of
     their own (`under`), unless the screen keeps a row lit (`keep_lit`)."""
     return not _KEEP and spot.what is None and any(
-        what is not None or any(own for _, _, _, *own in places)
+        what is not None or any(any(own[:1]) for _, _, _, *own in places)
         for what, places, *_ in _SPOTS.values())
 
 
@@ -1764,8 +1765,9 @@ def key_spans(line, enter_identity=None):
     counted from 1: its text with one cell before and after, as it is lit (`lit`), the one after
     never past the layout's last column, where it would wrap onto the row under it.  The words
     for what the arrows do (MOVING) and the page's place between its arrows press nothing.
-    A clickable Enter can share its action's identity across draws (`under`), every other item
-    then its key's, so a press on none is no click on one a draw moves under it."""
+    With `enter_identity`, what Enter and space act on, each has an identity across draws
+    (`under`): theirs that and their words, every other's its key, so a press on none is no
+    click on one a draw moves under it, nor on theirs once it acts on something else."""
     text, spans = ANSI.sub("", line), []
     for item in re.finditer(r"\S+(?: \S+)*", text):
         key = key_parts(item.group())[0][0]
@@ -1773,7 +1775,7 @@ def key_spans(line, enter_identity=None):
             continue
         span = (cells(text[:item.start()]), min(cells(text[:item.end()]) + 1, layout_width()), key)
         if enter_identity is not None:
-            span = (*span, None, enter_identity if key in ("⏎", "enter") else key)
+            span = (*span, None, (item.group(), enter_identity) if key in ACTS else key)
         spans.append(span)
     return spans
 
@@ -2287,7 +2289,7 @@ def choose(choices, default=None, around=None, wait=None, warn=None, above=list)
             # its screen's key line and its own choices are what the pointer lands on; that
             # screen's rows -- the seats under a question, a meter that is a row of its own --
             # are nothing while it is asked
-            relight({**{row: (None, [cell for cell in spot[1] if len(cell) == 3])
+            relight({**{row: (None, [cell for cell in spot[1] if not any(cell[3:4])])
                         for row, spot in _SPOTS.items() if spot[0] is None}, **rows})
         else:
             over("", (f"\033[{drawn}A" if drawn else "")
