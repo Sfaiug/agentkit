@@ -92,8 +92,10 @@ def take(seat, owner, event, said, fact, say, go, records=None):
         return
     if event == "publish":
         from . import handback, menu
+        # none found may be a listing that failed, no proof the seat's work is done: the bar's
+        # own read then tells the two apart (`watch._session_state`)
         handback.publish_seat(seat, **({} if records is None else {
-            "read": lambda: menu.run_records(cache=False, rest_may_lag=True)}))
+            "read": lambda: menu.run_records(cache=False, rest_may_lag=True) or None}))
         return
     answered = ""
     if fact:

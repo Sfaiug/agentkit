@@ -22,7 +22,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 
-from . import config, gitcall, hand_in, host, look, notify, orch, plan, prompts, record as run_record, task as taskfile, terminal, transitions, turns
+from . import config, gitcall, hand_in, host, look, notify, orch, plan, prompts, record as run_record, task as taskfile, terminal, transitions, turns, versions
 
 
 DECISION_MOST = 399     # under 400 characters: one read tells a seat what it decides
@@ -570,7 +570,9 @@ def redress_seat(session):
         config.runs_moved_path().touch()
     except OSError:
         pass   # the next draw's own read, or the menu's timer, catches up
-    publish = shlex.join([sys.executable, str(config.REPO / "agentkit/looker.py"), session, "",
+    # the live install's, whichever version the run is on: its looker is the one up, and no other
+    # code writes a bar (`update.publishes`)
+    publish = shlex.join([sys.executable, str(versions.live() / "agentkit/looker.py"), session, "",
                           "publish"])
     try:
         # silent and always 0: tmux shows a job's output, or its failure, in the seat's pane

@@ -2,8 +2,9 @@
 
 With the warm server up, the hook's look is its looker's fork, on the runs it read: the word is
 published with no run.json of a run at rest opened, nor the runs listed again.  A run's step
-reaches its seat's bar the same way.  With none up, the same event is looked at cold, reading every run.  A looker older than the install takes no event:
-it goes cold, or to the looker of the server the install's starts.
+reaches its seat's bar the same way, from whichever version of ak the run is on.  With none up,
+the same event is looked at cold, reading every run.  A looker older than the install takes no
+event: it goes cold, or to the looker of the server the install's starts.
 
 Black-box: Claude's hooks as ak's adapter registers them, fired as Claude fires them
 (tests/fixtures/hookdrive.py), at a seat of tests/fixtures/akseat.py; the warm server is the
@@ -15,6 +16,7 @@ audit hook, and the hook's waits on no clock for the server (`warm.WAIT`).
 import os
 from pathlib import Path
 import shlex
+import shutil
 import sys
 import time
 import unittest
@@ -28,6 +30,22 @@ from test_key_a_turn_s_end_is_looked_at_warm import AUDIT, WarmAudit
 
 NAME = "acme"
 BOUND = 120       # seconds a look may take on a loaded host
+# The looker's fork showing a step, its first listing of the runs since they were read failing
+FAILED_LISTING = """
+import errno, os, sys
+sys.path.insert(0, sys.argv[1])
+from agentkit import config, looker, menu
+records, scan, failed = menu.run_records(cache=False, rest_may_lag=True), os.scandir, []
+def flaky(path):
+    if not failed and os.path.samefile(path, config.RUNS):
+        failed.append(path)
+        raise OSError(errno.EIO, "listing failed")
+    return scan(path)
+os.scandir = flaky
+os.utime(config.RUNS, (1, 1))       # the listing held is no longer the runs'
+looker.take(sys.argv[2], "", "publish", "", (), None, None, records)
+assert records and failed
+"""
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -95,21 +113,46 @@ class Warm(WarmAudit, unittest.TestCase):
         self.assertNotIn(("os.scandir", str(self.runs)), forked, "the runs are listed once")
         self.assertEqual(self.cold(), set(), "nothing looked cold")
 
-    def test_a_run_s_step_is_shown_on_the_bar_by_the_looker_too(self):
-        looker = self.warm()
+    def title(self):
+        return self.home.tmux("show-options", "-qv", "-t", f"={NAME}:", "set-titles-string").out
+
+    def step(self):
         self.home.write(".agentkit/runs/20261113-1400-parser/run.json", {
             "run_id": "20261113-1400-parser", "title": "Fix the parser", "launched_session": NAME,
             "state": "running", "step": "reviewer", "started_at": time.time()})
-        # as a run's step has the seats' tmux server run it, outside every pane
-        done = self.home.run("python3", str(ROOT / "agentkit/looker.py"), NAME, "", "publish",
-                             env={"LOOK_READS": str(self.reads)})
+
+    def test_a_run_s_step_is_shown_on_the_bar_by_the_looker_too(self):
+        looker = self.warm()
+        self.step()
+        # a run is on the version it was launched with, and the looker up is the live install's
+        (self.home.path / "agentkit").symlink_to(ROOT)
+        pinned = self.home.path / ".agentkit/versions" / ("a" * 40)
+        shutil.copytree(ROOT / "agentkit", pinned / "agentkit",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        (pinned / "adapters").symlink_to(ROOT / "adapters")
+        # the job is the tmux server's, in its environment: its Python writes down what it opens
+        self.home.tmux("set-environment", "-g", "LOOK_READS", str(self.reads))
+        done = self.home.run("python3", "-c", "import shutil, sys; sys.path.insert(0, sys.argv[1]); "
+                             "sys.executable = shutil.which('python3'); "
+                             "from agentkit import handback; handback.redress_seat(sys.argv[2])",
+                             str(pinned), NAME)
         self.assertEqual(done.code, 0, done.err)
-        self.assertIn("working", self.home.tmux("show-options", "-qv", "-t", f"={NAME}:",
-                                                "set-titles-string").out)
+        deadline = time.monotonic() + BOUND
+        while "working" not in self.title():
+            self.assertLess(time.monotonic(), deadline, "the step never showed")
+            time.sleep(0.05)
         forks, forked = self.forks(looker)
         self.assertTrue(forks, "the looker's fork showed it")
         self.assertEqual({what for event, what in forked if event == "open"} & self.resting, set())
-        self.assertEqual(self.cold(), set(), "no other process read the runs")
+        self.assertFalse([what for what in self.cold() if what.startswith(str(self.runs))],
+                         "no other process read the runs")
+
+    def test_a_listing_that_fails_the_looker_does_not_make_a_seat_done(self):
+        self.home.write(f".agentkit/state/plan-{NAME}.md", "- [x] Fix the parser\n")
+        self.step()
+        done = self.home.run("python3", "-c", FAILED_LISTING, str(ROOT), NAME)
+        self.assertEqual(done.code, 0, done.err)
+        self.assertIn("working", self.title())
 
     def test_with_no_looker_up_the_event_is_looked_at_cold(self):
         self.prompt()
