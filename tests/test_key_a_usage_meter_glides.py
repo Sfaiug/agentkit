@@ -23,8 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.measured import COLOURS, GLIDE, MovingMeters, measured_menu
 
-METER = re.compile(r"([━╸─]+)  (\d+)% left")
-OWN = re.compile(r"Claude I +([━╸─]+)  (\d+)% left")        # the login whose reading moves
+METER = re.compile(r"([━╸─]+)  +(\d+)% left")
+OWN = re.compile(r"Claude I +([━╸─]+)  +(\d+)% left")        # the login whose reading moves
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -52,7 +52,7 @@ class MeterGlides(MovingMeters, unittest.TestCase):
         term = self.opened(home)
         still = self.line(term, colours=True)
         other = still[still.index("Claude II"):]
-        self.assertEqual(OWN.search(self.line(term)).groups(), ("━━────────", "20"))
+        self.assertEqual(OWN.search(self.line(term)).groups(), ("━" * 5 + "─" * 21, "20"))
         self.read(home, 80)
         self.drawn(term, "80% left")
         term.wait(lambda _: self.line(term, colours=True) == still, bound=10)  # its first frame
@@ -70,18 +70,16 @@ class MeterGlides(MovingMeters, unittest.TestCase):
         self.read(home, 30)
         self.drawn(term, "30% left")
         self.at(home, 1002 + GLIDE / 2)
-        _, half = self.between(term, 30, 80)
+        self.between(term, 30, 80)
+        half = self.line(term)              # in each wait, as tmux may be read part way through one
         term.keys("Up", "Right")
         term.wait(lambda screen: any(row.strip() == "Claude II" for row in screen.splitlines())
-                  and "48;" in (line := self.line(term, colours=True))[line.index("Claude II"):],
-                  bound=10)                 # Claude II, lit
-        self.assertEqual(OWN.search(self.line(term))[2], str(half))
-        lit = self.line(term)               # Claude II, the last cell, lit over its whole width
-        term.keys("Left")                   # onto Claude I: Claude II fades from that width
+                  and re.search(r"48;[\d;]*mClaude II", self.line(term, colours=True))
+                  and self.line(term) == half, bound=10)    # lit, its share at its cell's edge
+        term.keys("Left")
         term.wait(lambda screen: any(row.strip() == "Claude I" for row in screen.splitlines())
-                  and (line := self.line(term, colours=True)).find("48;")
-                  < line.find("Claude I "), bound=10)
-        self.assertEqual(self.line(term), lit)
+                  and (line := self.line(term, colours=True)).find("48;") < line.find("Claude I ")
+                  and self.line(term) == half, bound=10)
         self.at(home, 1002 + GLIDE + 0.05)
         term.wait(lambda _: "30% left" in self.line(term), bound=10)
 

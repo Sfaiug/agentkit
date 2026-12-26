@@ -132,12 +132,7 @@ class AddAMachineShowsTheLine(unittest.TestCase):
         home.fake("ssh", SSH.format(python=sys.executable, ssh=REAL_SSH, config=str(self.config),
                                     asked=str(self.ssh_log)))
         self.term = Terminal(home, size=(80, 40), env={"NO_COLOR": "1"})
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        self.term.wait(lambda screen: "agentkit · config " in screen and "Machines" in screen)
-        self.term.keys(*(["Down"] * 4))       # one model, then the fourth config row
-        self.term.wait("› Machines")
-        self.term.keys("Enter")
+        self.term.open("Machines")
         self.term.wait(lambda screen: "config · machines" in screen and ADD in screen)
         self.term.keys("Down", "Down")        # past this one and acme-box
         self.term.wait(f"› {ADD}")

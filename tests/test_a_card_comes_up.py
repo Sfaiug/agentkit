@@ -16,6 +16,7 @@ from agentkit import menu, motion, terminal
 
 Key = terminal.Key
 QUESTION = menu.STOP_ASK.format("fix-api")
+BACK = re.compile(r"\x1b\[48;2;[\d;]+m|;48;2;\d+;\d+;\d+")       # a background
 
 
 def light(kind):
@@ -101,7 +102,7 @@ class ComingUp(test_breathing.MainScreen):
                            if QUESTION in terminal.ANSI.sub("", written))
 
     def test_the_card_comes_up_on_the_main_screens_clock(self):
-        waits, asked = self.ask(*[None] * 8)
+        waits, asked = self.ask(*[None] * 10)
         up = [n for n, (_, _, written) in enumerate(waits) if "✓ Keep" in written]
         self.assertEqual(up, list(range(asked, up[-1] + 1)))         # a write each frame
         keep, stop = ([ink(waits[n][2], word) for n in up] for word in ("✓ Keep", "× Stop"))
@@ -122,12 +123,14 @@ class ComingUp(test_breathing.MainScreen):
         self.assertTrue(keep[0] < keep[1] < keep[-1] and stop[0] < stop[1] < stop[-1])
         self.assertEqual({row(waits[n][2], "✓ Keep") for n in up[1:]},
                          {row(waits[landed][2], "✓ Keep")})
-        # the seat's dot breathes through it, in one phase, and alone once it is up
-        for n in up[2:]:
-            found = test_breathing.DOT.findall(waits[n][2])
+        # the seats' dots breathe through it and after it, in one phase, their row's light going out
+        for _, _, written in waits[up[2]:-1]:
+            found = test_breathing.DOT.findall(BACK.sub("", written))
             self.assertEqual({(int(r), int(c)) for r, c, *_ in found}, self.dots(waits[landed][2]))
             self.assertEqual(len({dot[2:] for dot in found}), 1)
-        self.assert_breathing(waits[landed][2], waits[up[-1] + 1:-1])
+        dark = next(n for n, (_, now, _) in enumerate(waits)
+                    if now > waits[asked][1] + motion.LEAVES + motion.FRAME)
+        self.assert_breathing(waits[landed][2], waits[dark:-1])
 
     def remove(self, *script, at=-1, news=None):
         """`− remove` under Claude II, the card's waits answered from `script` (`answering`) and

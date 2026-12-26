@@ -7,6 +7,7 @@ from contextlib import redirect_stdout
 import io
 import json
 import os
+import re
 import sys
 import time
 import unittest
@@ -38,6 +39,7 @@ class SubscriptionPriceQuestion(Sandbox):
                         patch.dict(money._BEFORE, clear=True)):
             self.stack.enter_context(patcher)
         time.tzset()
+        self.amber = terminal.styled("━", "amber")[:-4]     # a bar in amber, however long
 
     def write_state(self, accounts, readings):
         (config.STATE / "usage.json").write_text(json.dumps({"fetched_at": 10000, "providers": {
@@ -53,10 +55,19 @@ class SubscriptionPriceQuestion(Sandbox):
         return next(line for line in menu.usage_lines(cfg, 60)
                     if terminal.plain(line).startswith(label + " "))
 
+    def amber_bar(self, line):
+        """The whole amber-filled and border-empty bar expected for `line`'s 50% reading."""
+        bar = re.search(r"  ([━╸─]+)  +50% left", terminal.ANSI.sub("", line))
+        self.assertIsNotNone(bar, line)
+        n = len(bar[1])
+        full, rest = "━" * (n // 2) + "╸" * (n % 2), "─" * (n // 2)
+        return "  " + terminal.styled(full, "amber") + terminal.styled(rest, "border") + "  "
+
     def test_cue_on_drawn_grid_quiet_neighbor_and_cached_across_draws(self):
-        amber = terminal.styled("━" * 5, "amber")
-        self.assertNotIn(amber, self.cell(self.cfg, "Claude I"))
-        self.assertTrue(all(amber in self.cell(self.cfg, n) for n in ("Claude II", "Claude III")))
+        self.assertNotIn(self.amber, self.cell(self.cfg, "Claude I"))
+        for name in ("Claude II", "Claude III"):
+            shown = self.cell(self.cfg, name)
+            self.assertIn(self.amber_bar(shown), shown)
         self.assertNotIn("needs you", terminal.plain(
             menu.usage_detail(self.cfg, number(self.cfg, "Claude I"), 120)))
         detail_ii = menu.usage_detail(self.cfg, number(self.cfg, "Claude II"), 120)
@@ -80,7 +91,7 @@ class SubscriptionPriceQuestion(Sandbox):
 
     def test_click_opens_act_esc_keeps_cue_and_price_clears_every_login_and_counts(self):
         draws, frames, real_draw, real_frame = [], [], menu.draw, terminal.frame
-        amber, cell = terminal.styled("━" * 5, "amber"), ("usage", ("anthropic", "second"))
+        cell = ("usage", ("anthropic", "second"))
         click_ii = lambda: next(terminal.Key("click", col=(a + b) // 2, row=r)
                                 for r, (_, ps, *_) in draws[-1]["spots"].items()
                                 for a, b, at, *_ in ps if at == cell)
@@ -111,12 +122,12 @@ class SubscriptionPriceQuestion(Sandbox):
         self.assertIn("⏎ enter its price", sub[0][1])
         self.assertIn("a month · empty: the list price", terminal.plain(sub[1][0]))
         self.assertIn("→ enter its price", terminal.plain(sub[4][0]))   # Esc kept cue and act
-        self.assertNotIn(amber, sub[-1][0])
+        self.assertNotIn(self.amber, sub[-1][0])
         self.assertFalse(any(w in terminal.plain(sub[-1][0])
                              for w in ("enter its price", "needs you:")))
         saved = config.load()
         self.assertEqual(saved["money"]["paid"], {"EUR": {"anthropic": {"Max 40x": 360}}})
-        self.assertNotIn(amber, self.cell(saved, "Claude II") + self.cell(saved, "Claude III"))
+        self.assertNotIn(self.amber, self.cell(saved, "Claude II") + self.cell(saved, "Claude III"))
         rows = menu.plan_rows(saved, {("anthropic", "pro"): 1, ("anthropic", "Max 40x"): 2},
                               {}, lambda *_: "")
         self.assertEqual(rows[-1][:2], ("In all", "€738 a month"))
@@ -149,7 +160,7 @@ class SubscriptionPriceQuestion(Sandbox):
                           "free": ("free", None), "none": (None, None)},
                          [("other", 9000, "pro"), ("same", 9000, "Max 40x"),
                           ("same", 8000, None), ("free", 9000, "pro"), ("none", 9000, "pro")])
-        self.assertNotIn(terminal.styled("━" * 5, "amber"), "\n".join(menu.usage_lines(self.cfg, 120)))
+        self.assertNotIn(self.amber, "\n".join(menu.usage_lines(self.cfg, 120)))
         for idx in range(1, 5):
             self.assertNotIn("needs you", terminal.plain(menu.usage_detail(self.cfg, idx, 120)))
         with patch.object(history, "_connect", side_effect=AssertionError("history queried")):

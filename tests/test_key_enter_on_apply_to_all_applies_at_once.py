@@ -13,16 +13,16 @@ from test_key_defaults_apply_to_all import KEYS, key_line, lines
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class EnterOnApplyToAllAppliesAtOnce(Sessions):
     def two(self):
-        shown = lines(self.term.wait(lambda s: "  2 of 2 sessions will change" in lines(s)
+        shown = lines(self.term.wait(lambda s: "  2 sessions  → Fable 5.1 xhigh" in lines(s)
                                      and key_line(s) == PAGE_KEYS))
-        end = shown.index("  2 of 2 sessions will change")
+        end = shown.index("  2 sessions  → Fable 5.1 xhigh")
         self.assertEqual(shown[end + 1], QUESTION[1])
         return shown[next(n for n, line in enumerate(shown) if "↓ Choose" in line) + 1:end]
 
     def test_enter_gives_only_the_ticked_seats_the_defaults(self):
         self.page("Down", "Down", "Space")
         self.assertEqual(self.two(), [
-            "  − All (3)", "  − Fable 5.1 (2)  Only Fable 5.1", PAGE[2],
+            "  − All (3)  Current orchestrator", "  − Fable 5.1 (1 of 2)  Only Fable 5.1", PAGE[2],
             "  › □ acme-api", *PAGE[4:]])
         self.applied("acme-web", "acme-docs")
 
@@ -31,7 +31,7 @@ class EnterOnApplyToAllAppliesAtOnce(Sessions):
         stopped = self.home.ak("orch", "stop", "acme-api")
         self.assertEqual(stopped.code, 0, stopped.err)
         self.assertEqual(self.two(), [
-            "› ■ All (2)", *PAGE[-3:], "  ■ Fable 5.1 max (1)  Only Fable 5.1",
+            "› ■ All (2)  Current orchestrator", *PAGE[-3:], "  ■ Fable 5.1 max (1)  Only Fable 5.1",
             "    builds: Opus 5.5 low · reviews: Fable 5.1 max", "    ■ acme-web"])
         self.assertEqual(self.records(), self.before)
         self.applied("acme-web", "acme-docs")
@@ -43,7 +43,7 @@ class EnterOnApplyToAllAppliesAtOnce(Sessions):
         shown = lines(self.term.wait("› □ Fable 5.1"))
         at = shown.index("  ↓ Choose sessions  None selected") + 1
         self.assertEqual(shown[at:at + len(PAGE)], [
-            "  □ All (3)", "› □ Fable 5.1 (2)  Only Fable 5.1", PAGE[2], "    □ acme-api",
+            "  □ All (3)  Current orchestrator", "› □ Fable 5.1 (2)  Only Fable 5.1", PAGE[2], "    □ acme-api",
             PAGE[4], "    □ acme-web", "  □ 6 Astra low (1)  Only 6 Astra", PAGE[7], "    □ acme-docs"])
         self.term.keys("Escape", "Escape")
         self.term.wait(lambda screen: key_line(screen) == KEYS)

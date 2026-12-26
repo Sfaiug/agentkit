@@ -289,7 +289,7 @@ class CloseAndInfo(unittest.TestCase):
         menu.stop()
         before, _ = menu.choices(after=mark)
         mark = menu.mark()
-        menu.resize(30, 40)                       # the question now wraps onto three lines,
+        menu.resize(24, 40)                       # the question now wraps onto three lines,
                                                   # and what it means onto two
         asked = menu.frame(lambda lines: "  and everything it runs?" in lines, keys="esc back",
                            after=mark)

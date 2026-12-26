@@ -30,8 +30,8 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import (behind, config, gitcall, landing_history, look, prompts, record, suite_maintenance,
-               suite_times, transitions, turns, update, versions)
+from . import (behind, change_rules, config, gitcall, landing_history, look, prompts, record,
+               suite_maintenance, suite_times, transitions, turns, update, versions)
 
 KEEP = 24 * 3600    # a recorded tree older than a day lands through its own suite again
 CHECKED = 60        # a pass shorter than a minute checked nothing: it says nothing of the pace
@@ -371,6 +371,25 @@ def deliver_next(turn, log=lambda _: None, launched=None, members=None):
         return False
 
 
+def _lander_name(turn):
+    return f"agentkit-lander-{turn.stem.removeprefix('.merge-')}-"
+
+
+def _lander_weight(turn, log):
+    """An older caller can start today's checker at yesterday's much higher CPU weight."""
+    from . import host, orch, run
+    if not (relative := host._usable_cgroup(host.process_cgroup())):
+        return
+    unit = host.cgroup_path(relative)
+    if (re.fullmatch(re.escape(_lander_name(turn)) + r"[0-9]+\.(scope|service)", unit.name)
+            and unit.parent == orch.run_slice_cgroup()
+            and (host._direct_weight(host._read_counter(unit / "cpu.weight")) or 0) > host.CPU_WEIGHT_MAX):
+        try:
+            run.set_property(unit.name, "CPUWeight", host.CPU_WEIGHT_MAX, log)
+        except OSError as exc:
+            log(f"WARN could not set CPU weight on {unit.name}: {exc}")
+
+
 def start_line(turn, log=lambda _: None):
     """Start a fresh checker when no pass is running; the tick and every follower of a
     member (`job.job_await`) retry a missed start."""
@@ -412,7 +431,7 @@ def start_line(turn, log=lambda _: None):
         env["AK_RUN_DEPTH"] = "0"
         return orch.start_in_slice(
             [sys.executable, str(versions.installed_ak()), "run", "--lander", turn.name],
-            f"agentkit-lander-{turn.stem.removeprefix('.merge-')}-{time.time_ns()}",
+            f"{_lander_name(turn)}{time.time_ns()}",
             env, turn.with_suffix(".log"), log, target_slice=orch.run_slice_name(),
             properties=properties)
     except (OSError, config.Error) as exc:
@@ -540,6 +559,8 @@ def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece,
                      "text": prompts.red_target_text(suite, upstream, tip, probe, directory,
                                                      piece=piece)},
            "at": time.time(), "probes": probes,
+           **({"run": held["run"]} if held.get("run")
+              and (held.get("probe") or {}).get("sha") == tip else {}),
            **({"tests": sorted({*held.get("tests", ()), *again})} if again else {})}
     # A stack found red on this tip may have been red in nothing but the tip's own red.
     note(turn, [], directory.name, red={tree: red}, red_stacks={})
@@ -861,6 +882,7 @@ def check_line(turn, log=lambda _: None):
     with _pass(turn) as held, ExitStack() as waking:
         if not held:
             return
+        _lander_weight(turn, log)
         _clear_left()
         # Checks may return after their first group; no saved red waits for that walk to reach it.
         wake = waking.enter_context(_waking(turn, log))
@@ -1061,7 +1083,7 @@ def check_line(turn, log=lambda _: None):
         _prove_tip(turn, held, log)
 
 
-def _fetch_target(state):
+def _fetch_target(state, *, merged=False):
     """`state`'s project, the branch it lands on, and that branch's commit and tree, fetched now."""
     from . import run
     # The project's checkout, not the member's: a member delivers as soon as it
@@ -1071,15 +1093,80 @@ def _fetch_target(state):
     # The repository's machine-side settings, as a run's own checks get them.
     os.environ.update(config.repo_env(repo))
     upstream = _upstream(state)
-    run.fetch(repo, "origin", "--prune", check=True)
+    if merged:
+        # A narrow clone's ordinary fetch can leave this branch before the merges we owe.
+        branch = upstream.removeprefix("origin/")
+        run.fetch(repo, "origin", f"+refs/heads/{branch}:refs/remotes/{upstream}", check=True)
+    else:
+        run.fetch(repo, "origin", "--prune", check=True)
     tip = run.git(repo, "rev-parse", f"{upstream}^{{commit}}")
     return repo, upstream, tip, run.git(repo, "rev-parse", f"{tip}^{{tree}}")
 
 
+def _owed_base(scratch, tip, owed):
+    """The target commit before the oldest owed merge, or None when none is an ancestor of `tip`."""
+    from . import run
+    bases = []
+    for merge in owed:
+        commit = merge.get("commit")
+        state = record.read_state(config.RUNS / merge["run"]) or {}
+        if commit and run.git_out(scratch, "merge-base", "--is-ancestor", f"{commit}^", tip)[0] == 0:
+            bases.append(run.git(scratch, "rev-parse", f"{commit}^"))
+            if state.get("merge_method") != "rebase":
+                continue
+        base = state.get("base_sha")
+        if base and run.git_out(scratch, "merge-base", "--is-ancestor", base, tip)[0] == 0:
+            bases.append(run.git(scratch, "rev-parse", f"{base}^{{commit}}"))
+    unique = list(dict.fromkeys(bases))
+    if len(unique) <= 1:
+        return unique[0] if unique else None
+    code, out = run.git_out(scratch, "merge-base", "--octopus", *unique)
+    return out.strip() if code == 0 and out.strip() else unique[0]
+
+
+def _check_likely(turn, directory, state, scratch, tip, upstream, tree, suite, tests, log):
+    """Run the likeliest `tests` of `suite` on `scratch` at `tip`, side by side as a round's are;
+    a red is handled at once (`_red_tip`), returning `(was_red, confirmed_tests)` so the whole
+    suite that follows does not re-handle or re-blame the same failure."""
+    from . import roundloop, run
+    log_path = directory / "target-probe.log"
+    confirmed, flaky = {}, []
+    lp = SimpleNamespace(
+        wt=scratch, run_dir=None, round_dir=directory, artifacts=None, state=state, log=log,
+        rnd=None, done_when_limit=3600 * state.get("ceiling_hours", record.CEILING_HOURS),
+        turn_limit=60 * state.get("silence_minutes", record.SILENCE_MINUTES))
+    ok, text = roundloop.chosen_tests(
+        lp, (suite, tests), tip, log_path=log_path, checked=(directory, None, "tip", tip),
+        heavy=True, confirmed=confirmed, flaky=flaky)
+    moved = (gitcall.commit_identity(scratch) != {"head_sha": tip, "tree_sha": tree}
+             or run.git_out(scratch, "diff", "--quiet", "HEAD")[0])
+    if moved:
+        ok = False
+        confirmed.clear()
+        text += ("\n\nCheckout changed during the final check; "
+                 "these commands do not verify the pinned commit.")
+    text = f"Commit: {tip}\nTree: {tree}\n\n{text}"
+    log_path.write_text(text)
+    again = ([test for names in confirmed.get(suite, {}).values() for test in names]
+             if ok is False else [])
+    if not moved:
+        _flaked(turn, directory, state, scratch, tree, log_path, log, flaky,
+                {suite: again}, {suite: tests} if ok is True else {})
+    if ok is False:
+        _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
+                 "1/1" if again else "", text, again or None, log)
+        return True, tuple(again)
+    return False, ()
+
+
 def _prove_tip(turn, held, log):
     """Run the target's whole suite on its tip for the merges the line owes that (`behind`), under
-    the newest of their runs still on disk.  A pass, or an earlier one's evidence, settles those
-    owed before the fetch, as the tip holds them; a red is the target's own (`_red_tip`)."""
+    the newest of their runs still on disk, after first running the likeliest tests (`round_tests`)
+    for the owed merges together where ak can run the project's tests by name.  A pass of the
+    whole suite, or an earlier one's evidence, settles those owed before the fetch, as the tip
+    holds them; a red in either step is handled at once as the target's own (`_red_tip`), and the
+    whole suite still runs after a red first step."""
+    from . import round_tests
     owed = behind.owed(turn)
     # Merged, each left the line, and a PR's seat mends the target no more: a repair run does.
     runs = [(directory, {**state, "review_pr": None, "waiting_on": {
@@ -1088,7 +1175,7 @@ def _prove_tip(turn, held, log):
     if not runs:
         return owed and log(f"WARN {turn.name} owes a suite with no run left to check it under")
     directory, state = runs[0]
-    repo, upstream, tip, tree = _fetch_target(state)
+    repo, upstream, tip, tree = _fetch_target(state, merged=True)
     kept, (root, red) = _answering(turn, "trees").get(tree, {}), _red(turn, tree)
     if red and kept.get("tested") != tree:
         repair = red.get("run") and record.read_state(config.RUNS / red["run"])
@@ -1108,12 +1195,20 @@ def _prove_tip(turn, held, log):
                                              (suite,), suite, log, owed[0]["at"])
             if held.waited:
                 return
+            first_red, known = False, ()
+            if tests := round_tests.behind(scratch, _owed_base(scratch, tip, owed),
+                                           repo, upstream, tip):
+                first_red, known = _check_likely(
+                    turn, directory, state, scratch, tip, upstream, tree, suite, tests, log)
+                _put_back(scratch, tip)
             ok, text, red = _check(directory, state, scratch, [suite], directory / "target-probe.log",
-                                   log, suite=suite, kind="tip")
+                                   log, suite=suite, kind="tip", over=known)
             if not ok:
                 again = red.get("tests")
-                return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
-                                red["piece"] if again else "", text, again, log)
+                if again or not first_red:
+                    return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
+                                    red["piece"] if again else "", text, again, log)
+                return False
             note(turn, [tree], directory.name, checks=[suite], red={tree: None})
     behind.settle(turn, owed)
     log(f"{upstream} at {tip[:12]} settles the {len(owed)} merged ahead of its whole suite")
@@ -1351,15 +1446,9 @@ def _stack_member(repo, state, top, upstream, opened, scratch=None):
     return scratch, text
 
 
-def _landing_checks(directory, state, scratch, tip):
-    """The member's own landing checks on `scratch`: its `# once` commands and the suite.
-
-    The target's suite judges the change, and a `tests:` line the change rewrites must pass
-    too: once on the target it is the only suite every later change lands through, and one
-    that cannot run there would refuse them all (owner rule, 21 Oct 2026: "landing also runs a
-    branch's changed tests: line, besides main's, and refuses the branch if that new line
-    fails")."""
-    from . import gate, task
+def once_commands(directory, state, scratch, tip):
+    """The task's landing commands, including the target suite even if the task omitted it."""
+    from . import task
     _, body, _ = task.parse_task(directory / "task.md")
     # A review PR owes the target's suite, never an earlier head's suite too.
     cmds = [] if state.get("review_pr") else task.done_when(body, directory / "task.md")
@@ -1370,7 +1459,19 @@ def _landing_checks(directory, state, scratch, tip):
     earlier = [(gitcall.declared_at(scratch, state[commit], "tests"), True)
                for commit in ("base_sha", "repair_tip") if state.get(commit)]
     cmds = [cmd for cmd in cmds if task.split_once(cmd) not in earlier]
-    once = task.group_commands(gitcall.with_suite(cmds, scratch, ref=tip))[1]
+    return task.group_commands(gitcall.with_suite(cmds, scratch, ref=tip))[1]
+
+
+def _landing_checks(directory, state, scratch, tip):
+    """The member's own landing checks on `scratch`: its `# once` commands and the suite.
+
+    The target's suite judges the change, and a `tests:` line the change rewrites must pass
+    too: once on the target it is the only suite every later change lands through, and one
+    that cannot run there would refuse them all (owner rule, 21 Oct 2026: "landing also runs a
+    branch's changed tests: line, besides main's, and refuses the branch if that new line
+    fails")."""
+    from . import gate
+    once = once_commands(directory, state, scratch, tip)
     # Added after grouping: a shell line with an odd quote would hide a `# once` marker.
     own = gitcall.declared(scratch, "tests")
     suite = gitcall.declared_suite(scratch, ref=tip)
@@ -1417,9 +1518,9 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
     box as the single step runs them: True where each was named as run (`AK_RAN`) or as not
     there (`gate.passes_what_it_holds`), False where the run failed naming one of them both as
     run and as failed (`AK_FAILED`), or silence stopped it before it ended one of them
-    (`gate.unfinished`), and None where it proved neither -- no helper took it, it was stopped
-    otherwise, its runner did not end it (`gate.ran_to_end`: the shell, a signal, a helper that
-    lost it or had no room), the helper handed back no names, a test was not named as run.
+    (`gate.unfinished`).  A failed run naming a requested test as failed but neither run nor
+    absent gives only a "hint" to try earlier stacks.  None otherwise, including a runner
+    that did not end (`gate.ran_to_end`) or a helper that lost a report.
     It takes no turn and keeps no flaky sighting: a red only a probe shows is no evidence
     (`_check_tests` decides)."""
     from . import gate, helper, history, run, worker
@@ -1466,9 +1567,12 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
         if None in (ran, failed, absent):
             return None
         attempt.marks.append(code)
-        if code and set(tests) & set(ran) & set(failed):
-            attempt.outcome = "fail"
-            return False
+        if code and (reported := set(tests).intersection(failed)):
+            if reported.intersection(ran):
+                attempt.outcome = "fail"
+                return False
+            if reported.difference(absent):
+                return "hint"
         if gate.passes_what_it_holds(code, tests, ran, failed, absent):
             attempt.outcome = "pass"
             return True
@@ -1492,10 +1596,16 @@ def _round(stacks, floor, high, command, tests, log, batch):
                   for index in picked}
     answers = {index: probe.result() for index, probe in probes.items()}
     if answers:
-        said = {True: "passes", False: "fails", None: "proves nothing"}
+        said = {True: "passes", False: "fails", "hint": "reports an unconfirmed failure",
+                None: "proves nothing"}
         log(f"{' '.join(tests)} {'on the suite helpers' if away else 'on this host'}: " +
             ", ".join(f"{said[answer]} up to {stacks[index][0].name}"
                       for index, answer in answers.items()))
+    # A hint can shorten the search only beyond the deepest pass in this round.
+    passed = max((index for index, answer in answers.items() if answer is True), default=floor)
+    for index, answer in answers.items():
+        if answer == "hint":
+            answers[index] = False if index > passed else None
     return answers
 
 
@@ -1627,7 +1737,7 @@ def _idle_mean(held):
 
 def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, prefix=(),
                    tip_green=None, over=None):
-    from . import gate, roundloop, run
+    from . import gate, run
     if prefix:
         wait = prefix[-1][1]["waiting_on"]
         # A cut-short batch must finish delivering before its target can be probed.
@@ -1691,7 +1801,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         continue
                 # AGENTS.md is measured on the tree that lands, before any evidence answers it: a
                 # tree green on a target with larger rules says nothing about the ceiling.
-                failure = roundloop.rules_check(SimpleNamespace(wt=scratch, base_sha=tip, scratch=False))
+                failure = change_rules.rules_check(scratch, tip)
                 if failure:
                     # Changes ahead of it can lengthen or shorten the file: it waits for their
                     # verdicts, and only with none ahead is the size its own to fix.

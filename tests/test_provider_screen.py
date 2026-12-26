@@ -105,7 +105,7 @@ def title(lines):
 
 def providers(lines):
     """The subscriptions whose meters are over the page, by name."""
-    return sorted(re.findall(r"(\S+(?: \S+)*) {2,}[━╸─]+  80% left",
+    return sorted(re.findall(r"(\S+(?: \S+)*) {2,}[━╸─]+  +80% left",
                              "\n".join(lines[2:headings(lines)])))
 
 

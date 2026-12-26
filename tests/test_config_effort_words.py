@@ -146,7 +146,7 @@ class ConfigEffortWords(ConfigBodyHelpers):
                 keys = [terminal.Key("click", row=line + 3, col=first + offset), terminal.Key("esc")]
                 keys += [terminal.Key("esc")] * (key is None)       # the first folds the list
                 with patch.object(terminal, "read_key", side_effect=keys) as read, redirect_stdout(io.StringIO()):
-                    menu.config_matrix(self.cfg, None, "abc1234", selected=picked, born=True)
+                    menu.config_matrix(self.cfg, None, selected=picked, born=True)
                 self.assertEqual(read.call_count, len(keys))
             self.assertEqual(picked, {**record, "efforts": picked["efforts"]} if key else record)
             self.assertEqual(picked.get("efforts", {}).get("opus", {}).get(key), want)

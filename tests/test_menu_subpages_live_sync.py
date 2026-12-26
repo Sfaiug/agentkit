@@ -191,9 +191,9 @@ class Pages(Sandbox):
         self.addCleanup(menu._SWITCHES.pop, str(acme), None)
         self.stack.enter_context(patch.object(menu, "features_run", return_value=(None, "")))
         for name, screen in (
-                ("c", lambda: menu.config_matrix(self.cfg, None, "abc1234")),
+                ("c", lambda: menu.config_matrix(self.cfg, None)),
                 ("new session", lambda: menu.config_matrix(
-                    self.cfg, None, "abc1234", born=True, providers={},
+                    self.cfg, None, born=True, providers={},
                     selected={"orchestrator": "opus", "workers": ["opus"], "reviewers": []})),
                 ("subscriptions", lambda: menu.config_subscriptions(self.cfg, None)),
                 ("features", lambda: menu.show_features(acme)),

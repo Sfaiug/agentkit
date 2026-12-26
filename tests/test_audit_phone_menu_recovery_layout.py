@@ -715,7 +715,7 @@ class Phone(Sandbox):
         self.stop_answered(phone)
         # the stopped seat is off its project and on the past screen, numbered from 1 there, where
         # `x` asks first
-        screen = phone.until("1   phone-audit", "p past", absent=["acme"], prompt="esc leave")
+        screen = phone.until("1   phone-au", "p past", absent=["acme"], prompt="esc leave")
         self.whole_page(screen, width, height)
         self.assertFalse(self.has_seat("acme"))
         self.assertEqual(self.marked(screen), 1)
@@ -725,7 +725,7 @@ class Phone(Sandbox):
         self.assertEqual(self.marked(screen), 1)
         phone.press("x")
         phone.keys("Down", "Enter")       # Remove, on the card it asks on
-        screen = phone.until("1   phone-audit", "esc leave", absent=["acme", "p past"],
+        screen = phone.until("1   phone-au", "esc leave", absent=["acme", "p past"],
                              prompt="esc leave")
         self.whole_page(screen, width, height)
         # eleven more seats, one named at the cap: ten first launched before phone-audit, as

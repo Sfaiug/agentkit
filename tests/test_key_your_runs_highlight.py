@@ -69,10 +69,7 @@ class YourRunsHighlight(unittest.TestCase):
         self.term = Terminal(home, size=size, env=COLOURED)
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", self.term.pane, "sleep 86400",
                         server=SERVER)
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        self.term.wait("agentkit · config")
-        self.term.keys(*["Down"] * 20, "Enter")
+        self.term.open("Your runs")
 
     def page(self, rows, body, *keys):
         return rested(self.term, rows, body, *keys)

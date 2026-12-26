@@ -17,8 +17,8 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from fixtures.sandbox import Sandbox
-from agentkit import config, orch, plan
+from fixtures.sandbox import Sandbox, parses
+from agentkit import config, orch, parsed, plan, transitions
 from agentkit import record as run_record
 
 TASK = "---\nfiles: {}\n---\n# t\n"
@@ -60,6 +60,23 @@ class InFlightByRepo(Sandbox):
         self.assertEqual(orch.in_flight("fix-api", self.acme),
                          [("growth", [self.line("removed model loads", self.acme)[6:].strip()],
                            {"config.py"})])
+
+    def test_finished_runs_stay_compact_until_they_return(self):
+        self.stack.enter_context(patch.dict(parsed._KEPT, clear=True))
+        self.stack.enter_context(patch.object(parsed, "FRESH", 0))
+        self.add_run("r1", "growth", self.acme, "config.py")
+        directory = config.RUNS / "r1"
+        state = run_record.read_state(directory)
+        run_record.save_state(directory, dict(state, state="pass"))
+        run_record.prewarm_unended()
+        with parses() as read:
+            self.assertEqual(orch.in_flight("fix-api", self.acme), [])
+            self.assertEqual(read, [])
+        run_record.save_state(directory, dict(state, state="error", error_retry_at=1))
+        with patch.object(transitions, "tick_admission", return_value=False):
+            self.assertEqual(orch.in_flight("fix-api", self.acme), [])
+        with patch.object(transitions, "tick_admission", return_value=True):
+            self.assertEqual(orch.in_flight("fix-api", self.acme), [("growth", [], {"config.py"})])
 
     def test_a_run_on_another_checkout_changes_nothing_here(self):
         self.add_run("r1", "design", self.bramble, "landing.py")

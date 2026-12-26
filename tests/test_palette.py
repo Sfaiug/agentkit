@@ -164,13 +164,13 @@ class Bars(Sandbox):
             with self.subTest(depth=depth), \
                     patch.object(terminal, "colour_depth", return_value=depth):
                 rest = "\n".join(menu.usage_lines(self.cfg, 120))
-                # 50% left is five cells of ten, 15% one and a half, 3% a half, none in a colour
-                for left in ("━━━━━", "━╸", "╸"):
-                    self.assertIn(left + terminal.styled("─" * (10 - len(left)), "border"), rest)
+                # 50% left is nine cells of eighteen, 15% two and a half, 3% a half, none in a colour
+                for left in ("━" * 9, "━━╸", "╸"):
+                    self.assertIn(left + terminal.styled("─" * (18 - len(left)), "border"), rest)
                 # the one pointed at is lit as any cell is, every colour in it kept
                 lines = menu.usage_lines(self.cfg, 120)
                 self.assertEqual(menu.usage_lines(self.cfg, 120, lit=1), [terminal.selected(
-                    lines[0], 3, 2 + menu.COLUMN), *lines[1:]])
+                    lines[0], *menu.usage_cell(120, 0)), *lines[1:]])
 
 
 if __name__ == "__main__":

@@ -40,7 +40,7 @@ os.environ["AK_CGROUP_FILE"] = str(membership)
 {starts}os.execvp(args[at], args[at:])
 '''
 # The target moves the first time a delivery asks for the check's weight: before it fetches.
-MOVE = ('case " $* " in *" CPUWeight=10000 "*) [ -e {done} ] || {{ : >{done}; cd {clone} && '
+MOVE = ('case " $* " in *" CPUWeight=10 "*) [ -e {done} ] || {{ : >{done}; cd {clone} && '
         'echo moved >moved.txt && git add moved.txt && git commit -qm moved && '
         'git push -q origin HEAD:main; }} ;; esac\n')
 
@@ -111,12 +111,12 @@ class DeliveringRunHasTheLandingWeight(Delivery, unittest.TestCase):
     def test_a_green_member_merges_at_the_checks_weight(self):
         unit = self.deliver()["scope"]
         self.assertTrue(unit.startswith("agentkit-run-"), unit)
-        idle, top = weight(unit, "idle"), weight(unit, 10000)
+        idle, top = weight(unit, "idle"), weight(unit, 10)
         self.assertEqual(self.asked(unit), [idle, top, top])
 
     def test_a_refusing_manager_costs_a_warn_line_a_weight_but_idle_and_the_run_merges(self):
         unit = self.deliver('*" set-property "*) exit 1 ;; ')["scope"]
-        idle, run, top = weight(unit, "idle"), weight(unit, 40), weight(unit, 10000)
+        idle, run, top = weight(unit, "idle"), weight(unit, 1), weight(unit, 10)
         self.assertEqual(self.asked(unit), [idle, run, top, top])
         self.assertEqual(len(self.warned()), 3, self.warned())
 

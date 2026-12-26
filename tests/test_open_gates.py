@@ -289,7 +289,8 @@ git config --global user.name sandbox
 
     def test_smoke_never_reads_callers_config(self):
         setup = SMOKE[SMOKE.index('smoke_share_probes()'):SMOKE.index('# A bounded way')]
-        flags = SMOKE[SMOKE.index('codex_model_flag_check()'):SMOKE.index('# Fake-adapter loops:')]
+        start = SMOKE.index('codex_model_flag_check()')
+        flags = SMOKE[start:SMOKE.index('\n}\n', start) + 3]
         shipped = (REPO / 'config.default.toml').read_text()
         with tempfile.TemporaryDirectory(prefix=".ak-test-open-gates-", dir=REPO) as tmp:
             root = Path(tmp)

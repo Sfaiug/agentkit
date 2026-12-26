@@ -138,6 +138,24 @@ class TransientHandover(unittest.TestCase):
         outs = [Path(args[4]).name for args in calls]
         self.assertIn("reviewer-bravo", outs)
 
+    def test_a_turn_a_safety_check_refused_keeps_its_model(self):
+        self.cfg["models"]["alpha"]["harness"] = "codex"
+        refused, busy = "cyber_policy", "server_overloaded"
+        for kinds, who in (((refused, refused), "alpha"), ((refused, busy), "alpha"),
+                           ((busy, refused), "alpha"), ((busy, busy), "bravo")):
+            lp = self.loop(executor="charlie", reviewer="alpha", reviewers=["alpha", "bravo"])
+            calls, fake = self.worker([(1, "", "sess-r"), (1, "", "sess-r"),
+                                       (0, "VERDICT: PASS\n\n## Findings\n- none\n", "sess-r")])
+            left = lambda *a, **kw: (fake(*a, **kw), Path(a[4], "error_kind").write_text(
+                (*kinds, "")[len(calls) - 1]))[0]
+            with self.subTest(kinds=kinds), patch.object(run.time, "sleep"), \
+                    patch.object(run.worker, "call", side_effect=submitting(left)), \
+                    patch.object(staffing, "collect_usage", return_value=self.providers):
+                self.assertEqual(run.review(lp, "Work done.", True, "$ true\n[exit 0]"), "PASS")
+                self.assertEqual([(args[1], args[6]) for args in calls], [
+                    ("alpha", None), ("alpha", "sess-r"),
+                    (who, "sess-r" if who == "alpha" else None)])
+
     def test_no_other_worker_retries_the_same_session_with_the_growing_waits(self):
         lp = self.loop(executor="alpha", reviewer="bravo", reviewers=["bravo"])
         calls, fake = self.worker([

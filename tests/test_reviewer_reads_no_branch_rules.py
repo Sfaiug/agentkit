@@ -87,10 +87,10 @@ class ReviewerReadsNoBranchRules(Sandbox):
                 patch.object(config, "selection", return_value={
                     "workers": ["beta-plain"], "reviewers": ["acme-reads"]}):
             self.assertEqual(picked()[1]["reviewers"], ["acme-reads"])
-            self.assertEqual(done_check.checker(self.cfg, "fix-api"), "acme-reads")
+            self.assertEqual(done_check.checkers(self.cfg, "fix-api"), [["acme-reads"]])
             self.malformed()
             self.assertIsNone(picked())
-            self.assertRaises(config.Error, done_check.checker, self.cfg, "fix-api")
+            self.assertRaises(config.Error, done_check.checkers, self.cfg, "fix-api")
 
     def test_no_reviewer_pick_takes_one_whose_entry_is_malformed(self):
         self.malformed()

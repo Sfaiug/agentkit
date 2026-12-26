@@ -54,7 +54,7 @@ class CodexSeatKeepsEveryThread(unittest.TestCase):
         self.checked = model.dir / "checked.md"
         model.behave({"sh": f"cp conversation.md {shlex.quote(str(self.checked))}; "
                            f"{shlex.quote(AK)} hand-in finding \"$(grep -rlF -- "
-                           f"{shlex.quote(SECOND)} . | head -n 1):1\" 'no receipt email' "
+                           f"{shlex.quote(SECOND)} owner | head -n 1):1\" 'no receipt email' "
                            f"'the owner asked for it' --quote {shlex.quote(SECOND)}",
                      "final": "Checked.", "hand_in": [["done"]]})
 

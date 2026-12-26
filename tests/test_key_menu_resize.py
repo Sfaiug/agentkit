@@ -2,8 +2,8 @@
 
 A person resizes a window, or opens ak on a phone at 40 columns: the menu redraws at once in its
 narrow form, every line within the screen, each subscription on a line of its own, a seat's
-progress line under its row and the keys wrapped whole.  On a wide monitor the frame stops at 120
-columns and a seat's row at 100, so a row reads the same as on an ordinary terminal.  The
+progress line under its row and the keys wrapped whole.  On a wide monitor the frame and every
+seat's row stop at 120 columns, all on one right edge (the owner, 25 Dec 2026).  The
 terminal is tmux (tests/fixtures/akterm.py), resized as a person's window is.
 """
 
@@ -22,7 +22,8 @@ from fixtures.measured import measured_menu
 WEEK = 7 * 24 * 3600
 CLOCK = re.compile(r"^agentkit +\d\d:\d\d$")
 RULE = "^─{%d}$"           # the rule under the header
-FIX = "atoll-fix  Fable 5.1 xhigh  ● working"
+# what its state is kept beside: the room of the options, which stand there once it is lit
+FIX = "atoll-fix  Fable 5.1 xhigh" + " " * 19 + "● working"
 NARROW_FIX = "atoll-fix  Fable 5.1  ● working"     # its effort gives way, whole
 
 
@@ -51,8 +52,8 @@ def narrow(screen):
     """The menu drawn whole at 40 columns in its narrow form: each subscription on a line of its
     own, a seat's progress line under its row and the keys wrapped whole."""
     lines = shown(screen)
-    return (framed(40)(screen) and "  Claude   ━━────────  21% left" in lines
-            and "  ChatGPT  ━━━━━━━───  69% left" in lines
+    return (framed(40)(screen) and "  Claude   ━━━━──────────────   21% left" in lines
+            and "  ChatGPT  ━━━━━━━━━━━━╸─────   69% left" in lines
             and re.search(rf"^›  1   {re.escape(NARROW_FIX)}\n    ━+╸?─* 3 of 7$", screen, re.M)
             and [line for line in lines if line.strip()][-2:]
             == ["  ↑↓←→ move   ⏎ open   n new   c config", "  esc leave"])
@@ -88,14 +89,14 @@ class MenuWidth(unittest.TestCase):
         term.resize(40, 30)
         term.wait(narrow)
 
-    def test_past_120_columns_the_frame_stops_at_120_and_a_seat_row_at_100(self):
+    def test_past_120_columns_the_frame_and_every_seat_s_row_stop_at_120(self):
         _, lines = self.menu(170, framed(120))
         wide = next(line for line in lines if FIX in line)
         self.assertTrue(wide.endswith(" 3 of 7"), wide)
-        self.assertEqual(len(wide), 100)
+        self.assertEqual(len(wide), 120)
         # A terminal of its own: one shrunk from 170 keeps the old row, cut by tmux, until a draw.
         # A working seat's line fills smoothly, so only where it runs is the same.
-        _, lines = self.menu(100)
+        _, lines = self.menu(120)
         self.assertEqual(layout(next(line for line in lines if FIX in line)), layout(wide))
 
 

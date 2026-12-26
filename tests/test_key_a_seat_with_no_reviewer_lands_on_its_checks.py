@@ -33,7 +33,7 @@ class SeatWithNoReviewer(unittest.TestCase):
                         AK_HOST_READINGS=json.dumps({"cpus": 4, "load": 0, "free_mb": 16000}))
         akconfig.write(home, ["opus", "astra"], workers=["opus"], reviewers=["astra"],
                        settings={"review_rounds": 3})
-        rules = "---\ntests: test ! -f bad.txt\nhealth: none\nusers: none\nreview_rounds: 3\n---\n# Widgets\n"
+        rules = "---\ntests: test ! -f bad.txt\nhealth: none\nusers: real\nreview_rounds: 3\n---\n# Widgets\n"
         rig = Rig(home, "widgets", files={"AGENTS.md": rules})
         rig.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
         gh = GitHub(home)
@@ -131,7 +131,7 @@ class SeatWithNoReviewer(unittest.TestCase):
                         AK_HOST_READINGS=json.dumps({"cpus": 4, "load": 0, "free_mb": 16000}))
         akconfig.write(home, ["opus", "astra"], workers=["opus"], reviewers=["astra"],
                        settings={"review_rounds": 3})
-        rules = "---\ntests: test ! -f bad.txt\nhealth: none\nusers: none\nreview_rounds: 3\n---\n# Widgets\n"
+        rules = "---\ntests: test ! -f bad.txt\nhealth: none\nusers: real\nreview_rounds: 3\n---\n# Widgets\n"
         rig = Rig(home, "widgets", files={"AGENTS.md": rules})
         rig.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
         GitHub(home).grant(rig.slug, "WRITE")

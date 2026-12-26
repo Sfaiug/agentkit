@@ -37,10 +37,7 @@ class TheOrchestratorInUseOffersNoPressOnYourRuns(unittest.TestCase):
         term = Terminal(self.home, size=(100, 30), env=COLOURED)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
-        term.wait("Your runs")
-        term.keys(*["Down"] * 20, "Enter")
+        term.open("Your runs")
         return term
 
     def calm(self, term, ready):

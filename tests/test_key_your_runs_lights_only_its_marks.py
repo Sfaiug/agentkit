@@ -38,10 +38,7 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
         term = Terminal(self.home, size=size, env={**COLOURED, **(env or {})})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
-        term.wait("Your runs")
-        term.keys(*["Down"] * 20, "Enter")
+        term.open("Your runs")
         return term
 
     def settled(self, term, rows, *keys, body=AT_100, width=100, tail=KEYS):

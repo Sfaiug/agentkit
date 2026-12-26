@@ -1,21 +1,21 @@
 agentkit                                                                                       14:02
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-  Claude   ━━────────  21% left      ChatGPT  ━━━━━━━───  69% left
-  Muse     ━━━━━─────  50% left
+  Claude   ━━━━━━──────────────────────   21% left  ChatGPT  ━━━━━━━━━━━━━━━━━━━╸────────   69% left
+  Muse     ━━━━━━━━━━━━━━──────────────   50% left
 
 
 ATOLL
-   1   atoll-fix   Fable 5.1 xhigh  ● working    ────────────────────────────── no plan yet · 1 task
+   1   atoll-fix   Fable 5.1 xhigh                   ● working    ───────────── no plan yet · 1 task
        build and review: Opus 5.5 xhigh
-   2   atoll-plan  Fable 5.1 xhigh  ! needs you
+   2   atoll-plan  Fable 5.1 xhigh                   ! needs you
        build and review: Opus 5.5 xhigh
 
 agentkit
-   3   menu        Fable 5.1 xhigh  ○ idle
+   3   menu        Fable 5.1 xhigh                   ○ idle
        build and review: Opus 5.5 xhigh
 
 newsletter-tool
-   4   rent        Fable 5.1 xhigh  ○ idle
+   4   rent        Fable 5.1 xhigh                   ○ idle
        build and review: Opus 5.5 xhigh
 
   n new   c config   esc leave

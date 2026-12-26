@@ -2276,8 +2276,12 @@ def follow_model(cfg, name, asked=None):
             or any(owed.get("switch") for owed in live.get("owed_lines") or ())):
         return
     plugin, cwd = orch.harness_plugin(entry["harness"]), record.get("cwd")
+    held = config.model(config.at_efforts(cfg, record), record["orchestrator"])
     try:
-        ran = plugin.running(record, cwd, plugin.conversation(record, cwd))
+        conversation = plugin.conversation(record, cwd)
+        if plugin.still_runs(record, cwd, conversation, held["model"], held.get("effort")):
+            return
+        ran = plugin.running(record, cwd, conversation)
     except OSError:
         return
     since = [at for at in (_stamp(record.get("launched")), _stamp(live.get("switched")))
@@ -3754,7 +3758,7 @@ def unsent(name, harness, found, session, cfg=None):
 def session_state(name, now=None, session=None, cfg=None, records=None, number=None,
                   run_numbers=None, index=None, silent=None, live=None, harness=None,
                   previous=None, auth_out=None, gh_out=None, token_out=None, card=False,
-                  stalls=None, mine=None, paused=None):
+                  stalls=None, mine=None, paused=None, for_bar=None):
     """`working`, `needs you`, `done`, `idle`, `out of usage` or `paused`, and why.  The one
     decision.
 
@@ -3849,7 +3853,7 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
             harness = None
     answer = _session_state(name, at, session, cfg, records, number, run_numbers, index,
                             silent, live, harness, auth_out, gh_out, token_out,
-                            menu_mod, run_mod, terminal_mod, stalls, mine, card, paused)
+                            menu_mod, run_mod, terminal_mod, stalls, mine, card, paused, for_bar)
     # `since` is the beginning of this run of this word, the way the classifier carries
     # `began`: unchanged, it keeps counting from where it started; changed, it starts now,
     # because a fact older than the change is not when the word began.  Only the first
@@ -3892,14 +3896,20 @@ def announce_state(session, cfg=None, look=False, **facts):
     All of it happens under `announcing`, and `look` has the seat's screen and hooks read
     there too (`look_at`), so the record and the bar always carry the same word, and it is
     the one the newest facts say.  `held` says the caller holds the seat's lock, under which
-    that look asks a question the seat kept back (`look_at`).
+    that look asks a question the seat kept back (`look_at`).  `read` reads the runs there too, so
+    a run a draw before this one saw is in them; where it fails, the decision and the bar each
+    read them.
     """
     name = session["name"]
+    read = facts.pop("read", None)
     on_look = facts.pop("on_look", None)
     looked = facts.pop("looked", False)
     dismissed = facts.pop("dismissed", None)
     held = facts.pop("held", False)
     with announcing(name):
+        if read:
+            with suppress(config.Error, OSError, ValueError):
+                facts["records"] = read()
         if look:
             facts["harness"], facts["live"] = look_at(session, cfg=cfg, held=held, **({"saw": on_look} if on_look is not None else {}))
             if dismissed:
@@ -3912,7 +3922,7 @@ def announce_state(session, cfg=None, look=False, **facts):
         # since (a typing preflight's), or an answer or skip, is a reading nobody has published yet
         # (`unseen`)
         decided = word_from(facts["live"], _first_asks(name, previous))
-        answer = session_state(name, session=session, cfg=cfg, previous=previous, **facts)
+        answer = session_state(name, session=session, cfg=cfg, previous=previous, for_bar=facts, **facts)
         if (previous.get("word") != answer["word"] or previous.get("reason") != answer["reason"]
                 or (previous.get("unsent") or "") != answer.get("unsent", "")
                 or previous.get("word_since") != answer["since"]
@@ -4420,7 +4430,7 @@ def owed_login(run_dir, state):
 
 def _session_state(name, at, session, cfg, records, number, run_numbers, index, silent_map,
                    found, harness, auth_out, gh_out, token_out, menu_mod, run_mod,
-                   terminal_mod, stalls, mine, card=False, paused=False):
+                   terminal_mod, stalls, mine, card=False, paused=False, for_bar=None):
     """The ladder itself, top rung first, from the facts its caller gathered.
 
     The seat's own runs are gathered before the first rung, because a login the top rung
@@ -4434,12 +4444,16 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     if records is None and (mine is None or index is None):
         for _ in range(2):      # a scan that failed may read on a second try
             try:
-                records, unread = menu_mod.run_records(), False
+                records = menu_mod.run_records() if for_bar is None else menu_mod.seat_records(name)
+                unread = False
                 break
             except (config.Error, OSError, ValueError):
                 records = []
     if mine is None:
         mine = own_runs(name, records)
+        if for_bar is not None and not unread:
+            # The task squares belong to the same reading as the word beside them.
+            for_bar["mine"] = mine
     # 1. a login expired: the seat cannot move and only he can move it.  What decides it for
     # this seat is its harness's own `auth seat` verb, as the last tick asked it -- never the
     # pane, which a queued input redraws between ticks, and which is how `needs login` and
@@ -8385,10 +8399,12 @@ def safety_refusal(plugin, name, queues=False):
 
 def refused_goes_on(plugin, name, cfg=None):
     """Whether that seat's last turn is one its provider's safety check refused and ak is to go on
-    with: not with the switch off, nor where its owner closed the seat or stopped its goal."""
+    with: not with the switch off, nor where its owner paused or closed the seat or stopped its
+    goal."""
     with suppress(OSError, config.Error):       # unread, or the switch mistyped: off
         return bool(config.continue_safety_pause(config.load() if cfg is None else cfg)
-                    and not seat_closed_by_owner(name) and safety_refusal(plugin, name)
+                    and not (config.paused(name) or seat_closed_by_owner(name))
+                    and safety_refusal(plugin, name)
                     and not plugin.goal_stopped(config.session_record(name) or {}))
     return False
 
@@ -8471,9 +8487,9 @@ def safety_continued(cfg, session, harness, dry_run, log):
     plugin = orch.harness_plugin(harness)
 
     def refusal(name, queues=True):
-        """`safety_refusal`, or None where its owner closed the seat."""
+        """`safety_refusal`, or None where its owner paused or closed the seat."""
         with suppress(OSError):
-            if not seat_closed_by_owner(name):
+            if not (config.paused(name) or seat_closed_by_owner(name)):
                 return safety_refusal(plugin, name, queues=queues)
         return None
 
@@ -8491,9 +8507,9 @@ def safety_continued(cfg, session, harness, dry_run, log):
     if dry_run:
         log(f"would continue {name} through its own server: a safety check stopped it")
         return True
-    with notify.session_lock(name) as held:
+    with notify.session_lock(name) as held, look.aside():
         sent = plugin.continue_main(held, found[0], safety_line(held), str(uuid.uuid4()),
-                                    # the switch as it stands now: this pass read it earlier
+                                    # the switch and seat as they stand now: this pass read them earlier
                                     lambda: config.continue_safety_pause(config.load())
                                     and refusal(held) == found,
                                     deadline=time.monotonic() + SENT_WAIT)
@@ -8620,6 +8636,9 @@ def health(cfg, state, dry_run, log, names=None):
             if safety_held(cfg, session, harness, state, dry_run, log):
                 continue
             continued = safety_continued(cfg, session, harness, dry_run, log)
+            if config.paused(name):
+                clear_stall(name, stalls.get(name, {}))
+                continue
             at_prompt = (live or seat_read(name)).get("state") == "at_prompt"
             # Whether a login is expired is the `auth` verb's answer and never the pane's: a
             # pane showing that harness's own logout words is a trigger, and makes the verb
@@ -9465,10 +9484,9 @@ def resume_dead_loops(cfg=None, dry_run=False, log=print, now=None):
     this pass resumes, so no per-run card is sent for them.
     """
     now = time.time() if now is None else now
-    for run_dir in run_record.run_dirs():
+    for run_dir, state in run_record.matching(run_record.not_ended):
         try:
-            state = run_record.read_state(run_dir)
-            plan = state and dead_loop(state, run_dir, now)
+            plan = dead_loop(state, run_dir, now)
             if not plan:
                 continue
             if dry_run:
@@ -9588,11 +9606,8 @@ def recover_runs(cfg=None, dry_run=False, log=print, now=None):
     from . import run as run_mod
     now = time.time() if now is None else now
     cfg = config.load() if cfg is None else cfg
-    for run_dir in run_record.run_dirs():
+    for run_dir, state in run_record.matching(run_record.not_ended):
         try:
-            state = run_record.read_state(run_dir)
-            if not state:
-                continue
             if state.get("state") == "queued" and state.get("slot_waiting"):
                 # A waiter the dead-loop pass holds for its backoff -- on the record, or about
                 # to be this tick, which a dry run never writes -- waits the quiet minutes out.
@@ -9752,10 +9767,9 @@ def resume_waiting_login(dry_run=False, log=print, now=None):
     from . import run as run_mod
     now = time.time() if now is None else now
     answers = {}
-    for run_dir in run_record.run_dirs():
+    for run_dir, state in run_record.matching(run_record.not_ended):
         try:
-            state = run_record.read_state(run_dir)
-            if not state or state.get("state") != "waiting_login":
+            if state.get("state") != "waiting_login":
                 continue
             harness = state.get("waiting_for")
             if harness not in answers:
@@ -10846,6 +10860,31 @@ def live_runs(repo, handed=None):
     return runs
 
 
+def start_go_live(run_dir, state):
+    """Only ak's merges wake its install. The run can be pinned to any version."""
+    from .deliver import remote_key
+    live = update.agentkit_dir()
+    ak = live / "bin" / "ak"
+    if (config.HOME != Path.home() / ".agentkit" or run_dir.parent != config.HOME / config.PLACES["RUNS"]
+            or config.server_alias() or not ak.is_file()):
+        return
+
+    def origin(repo):
+        return remote_key(gitcall.git(repo, "remote", "get-url", "origin"))
+
+    pr = after_merge_repo(state.get("pr") or state.get("review_pr"))
+    key = pr[3] if pr else state.get("repo") and origin(state["repo"])
+    if not key or key != origin(live):
+        return
+    # Don't wait for the manager to confirm the start. A lost start costs one tick.
+    cmd, env = orch.detached_in_slice(
+        [sys.executable, str(ak), "watch", "--go-live"], f"agentkit-go-live-{time.time_ns()}",
+        {**_tick_env(), "AK_RUN_DEPTH": "0"}, log_path())
+    with log_path().open("a") as out:
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                         cwd=Path.home(), start_new_session=True, env=env)
+
+
 def start_live_probe(run_dir):
     """Hand this merge to its project's live follower (`live_follower`), started where none holds
     the follower lock; a missed start leaves the tick as backstop."""
@@ -10865,9 +10904,20 @@ def start_live_probe(run_dir):
                 orch.start_in_slice(
                     [sys.executable, str(versions.installed_ak()), "watch", "--live", run_dir.name],
                     f"agentkit-live-{run_dir.name}-{time.time_ns()}", env, run_dir / "live.log",
-                    target_slice=orch.run_slice_name(), stdin=follower)
+                    target_slice=orch.run_slice_name(), stdin=follower,
+                    properties=("-p", f"CPUWeight={host.CPU_WEIGHT_MAX}"))
     except (OSError, config.Error):
         pass  # the tick still follows it
+
+
+def inherited_lock(path):
+    """Move a lock handed over on stdin off it, so no child keeps it."""
+    with suppress(OSError):
+        if os.path.samestat(os.fstat(0), os.stat(path)):
+            with open(os.devnull) as null:
+                lock = os.dup(0)
+                os.dup2(null.fileno(), 0)
+                return lock
 
 
 def live_follower(run):
@@ -10876,16 +10926,8 @@ def live_follower(run):
     host (6 Nov 2026).  Each run on a thread of its own, so a slow probe moves no other's times."""
     if not (repo := (run_record.read_state(config.RUNS / run) or {}).get("repo")):
         return 0    # no project, so nothing proves it live (`awaiting_live`)
-    follower, following, runs, census = None, [], [run], Census()
-    try:
-        # The follower lock on stdin from the merge that started it (`start_live_probe`), held
-        # since its fork; moved off stdin, so no command it runs keeps it.
-        if os.path.samestat(os.fstat(0), os.stat(live_path(repo, "follower"))):
-            follower = os.dup(0)
-            with open(os.devnull) as null:
-                os.dup2(null.fileno(), 0)
-    except OSError:
-        pass
+    follower = inherited_lock(live_path(repo, "follower"))
+    following, runs, census = [], [run], Census()
     while True:
         live = live_lock(repo, "lock")
         follower = live_lock(repo, "follower", wait=False) if follower is None else follower
@@ -11433,6 +11475,50 @@ def after_merge_revert(statuses, probes, key, now, dry_run, log):
     return None
 
 
+def undone_line(run_dir, run_state, mark, *, save=True):
+    """One line for a reverted run's seat: which change, and which run took it back out."""
+    title = " ".join((run_state.get("title") or "").split())
+    short, run_id = str(mark.get("commit") or "")[:12], run_state.get("run_id") or run_dir.name
+    what = f"{title} ({short}, run {run_id})" if title else f"Commit {short} (run {run_id})"
+    target, by = mark.get("target") or after_merge_target(run_state), str(mark.get("by") or "")
+    by_title = " ".join((mark.get("title") or "").split()).rstrip(".")
+    who = f"run {by}, {by_title}" if by_title else f"run {by}"
+    line = f"{what} was taken back out of {target} by {who}. Decide the next step."
+    brief = f"Commit {short} (run {run_id}) was taken back out of {target} by run {by}."
+    return handback.seat_notice(line, {}, run_dir, brief, save=save)
+
+
+def _tell_undone(run_dir, st, dry_run, log, now):
+    """Tell a reverted run's seat once, at its prompt, falling back as after-merge breaks do."""
+    def pending(mark):
+        return (isinstance(mark, dict) and mark.get("notified") in (None, False, "")
+                and isinstance(mark.get("by"), str) and bool(mark["by"])
+                and isinstance(mark.get("commit"), str) and bool(mark["commit"]))
+
+    mark = st.get("undone")
+    if not pending(mark):
+        return
+    if dry_run:
+        log(f"would tell {run_dir.name}'s seat: {undone_line(run_dir, st, mark, save=False)}")
+        return
+    if not (run_dir / "run.json").is_file():
+        return
+    with handback.delivery_lock(run_dir):
+        current = run_record.read_state(run_dir)
+        if not current or not handback.same_attempt(st, current) or not pending(mark := current.get("undone")):
+            return
+        line = undone_line(run_dir, current, mark)
+        repo_key = (after_merge_repo(current.get("pr")) or (None,) * 4)[3]
+        seat = after_merge_deliver(
+            None, current, repo_key, line, log, typed=mark.get("typed"),
+            receipt=lambda m: handback.mark_delivery(run_dir, current, undone={**mark, "typed": m}))
+        if seat:
+            handback.mark_delivery(run_dir, current, undone={**mark, "notified": now, "typed": None})
+            log(f"told the {seat} seat: {line}")
+        st.clear()
+        st.update(current)
+
+
 def after_merge_checks(state, dry_run, log, now=None):
     """Follow live health, and hand one break per repository back to fix.
 
@@ -11477,6 +11563,11 @@ def after_merge_checks(state, dry_run, log, now=None):
     for run_dir in directories:
         st = run_record.read_state(run_dir)
         records.append((run_dir, st or {}))
+        if st and isinstance(st.get("undone"), dict):
+            try:
+                _tell_undone(run_dir, st, dry_run, log, now)
+            except PASS_ERRORS as exc:
+                log(f"WARN run {run_dir.name}'s revert notice could not be delivered: {exc}")
         if not st or not st.get("merged"):
             continue
         finished = st.get("finished_at")
@@ -11828,6 +11919,13 @@ def offer_endings(log):
     ended, records = [], []     # `records`: this pass's census, each seat's question answered from it
     for run_dir in run_record.run_dirs():
         try:
+            # The retry passes have read this archive. Only a reap needs a private copy.
+            saved = run_record.read_state(run_dir, shared=True)
+            if not saved:
+                continue
+            if handback.settled_ending(saved):
+                records.append((run_dir, saved))
+                continue
             receipt = run_record.read_state(run_dir)
             if receipt:
                 receipt = handback.reap(run_dir, receipt)
@@ -12021,8 +12119,8 @@ def local_passes(state, dry_run, log):
         # ... and whether a project's night failed, which its own host read: a fix run, unasked
         ("night reads", lambda: nightly.tick(log), False),
         ("night review", lambda: night_review.tick(log), False),
-        # Merged agentkit goes live after every local pass, so as little of this tick's old
-        # code as can be is left to run over new files; GitHub imports nothing new.
+        # Catch merges made elsewhere and missed starts late in the tick, so little of
+        # this tick's old code is left to run over new files.
         ("live update", lambda: update.go_live(log), False),
         # ... and then every harness: a newer release is upgraded by a child started on that
         # new code, gated and put back where a gate fails, and no tick waits on it.
@@ -12053,6 +12151,10 @@ def _follow_asking(held, followed):
 
 
 def main(argv):
+    if argv == ["--go-live"]:
+        stamp_log()
+        update.go_live(tick_log)
+        return 0
     if argv[:1] == ["--live"]:
         if len(argv) != 2 or Path(argv[1]).name != argv[1] or argv[1] in (".", ".."):
             raise config.Error("usage: ak watch --live RUN")

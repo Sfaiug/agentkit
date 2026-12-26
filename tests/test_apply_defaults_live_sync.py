@@ -358,7 +358,7 @@ class ApplyLive(Sandbox):
         self.assertIn("fix-cache:", " ".join(over_seen[1]))
         self.assertIn("workers must be a non-empty list of model names", " ".join(over_seen[1]))
         self.assertEqual((said, over_seen[0], self.switch.call_args_list),
-                         ({}, ["1 of 2 sessions will change"], []))
+                         ({}, ["1 of 2 sessions + Fable 5.1 xhigh"], []))
         self.assertEqual((config.load_session(self.cfg, "fix-api")["reviewers"],
                           damaged["workers"], damaged.get("back_to")), ([lead, self.old], "damaged", self.old))
 
@@ -408,8 +408,8 @@ class ApplyLive(Sandbox):
                 redirect_stdout(io.StringIO()):
             menu.apply_defaults(self.cfg, GRID, roles=("orchestrator",))
         self.assertEqual(len(counted), 2)
-        self.assertIn("3 of 3 sessions will change", counted[0])
-        self.assertIn("3 of 3 sessions will change", counted[1])
+        self.assertRegex(counted[0], rf"(?m)^ ?3 sessions {config.model_name(self.cfg, self.old)} xhigh → ")
+        self.assertRegex(counted[1], rf"(?m)^ ?3 sessions {config.model_name(self.cfg, self.old)} xhigh → ")
         self.assertNotIn("signed out", counted[1])
 
 

@@ -153,7 +153,7 @@ class NewRowPage(unittest.TestCase):
             Seat(home, name, model="fable", record={"created": 1730000000 + i})
         term = Terminal(home, size=(100, 19))
         first_page = lambda screen: "1 / 2" in screen and "acme" in screen
-        meter = lambda screen: any(line.startswith("  ChatGPT  ")
+        meter = lambda screen: any(line.startswith("       ChatGPT  ")
                                    for line in screen.splitlines())
         term.wait(lambda screen: first_page(screen) and "esc leave" in screen and "›" in screen)
         term.keys("Up", "Right")

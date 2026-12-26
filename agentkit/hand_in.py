@@ -198,9 +198,9 @@ class Review:
     @property
     def followup_checks(self):
         """Each follow-up's failing command by its text, without its reviewer's bound
-        (`unbounded`): its fix run's done-when.  A finding ak made a follow-up, its
-        defect older than the task, may carry a proof that cannot be one (`plan_check`): its fix
-        run writes a regression test of its own instead."""
+        (`unbounded`): its fix run's done-when.  A finding ak made a follow-up may carry a
+        proof that cannot be one (`plan_check`): its fix run writes a regression test of its own
+        instead."""
         return {item_text(row): unbounded(row["evidence"]) for row in self.records
                 if row["kind"] == "follow-up" and "run" in row["evidence"]
                 and plan_check(row["evidence"]["run"])}
@@ -305,6 +305,9 @@ def start(out_dir, workspace, previous=None, role="reviewer", findings=None, che
     if disputes:
         rows[0]["disputes"] = disputes
     if checks is not None:
+        if "asks" in checks:
+            # read here, not by the turn: its box shows the temporary folders empty
+            checks = {**checks, "asks": json.loads(Path(checks["asks"]).read_text(encoding="utf-8"))}
         rows[0]["checks"] = checks
     if review:
         rows += [row for row in review.records if row["kind"] not in CLOSING]
@@ -404,7 +407,7 @@ def owner_check(role, shared_quote_dir):
 
 
 def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=(), *,
-            shared_quote_dir=None, masked=(), commit=None):
+            shared_quote_dir=None, lines=(), masked=(), commit=None):
     # bytes a shell passed that are not UTF-8 reach Python as lone surrogates, which the
     # channel keeps but no report can write
     if not all(word.encode(errors="replace").decode() == word for word in argv):
@@ -444,9 +447,15 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
         kind, site, what, why, *args = argv
     if not what.strip() or not why.strip():
         raise config.Error("supply both what is wrong and why it matters")
+    on_line = False     # whether the site is a line of the owner's asks (`asks.words`)
     if owner_check(role, shared_quote_dir):
+        from . import asks
+        named, _, number = site.rpartition(":")
+        on_line = Path(workspace, named).resolve() == Path(workspace, asks.FILE).resolve()
+        if on_line:     # ak takes the owner's words from that line, never from the turn
+            args = [] if args else ["--quote", asks.words(lines, number)]
         if kind != "finding" or len(args) != 2 or args[0] != "--quote" or not args[1].strip():
-            raise config.Error('use finding with --quote "exact words from the owner\'s message or answer"')
+            raise config.Error('use finding with asks.md:N alone, or with --quote "exact words from the owner\'s message or answer"')
     flags = {}
     for i in range(0, len(args), 2):
         flag = args[i]
@@ -502,7 +511,8 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
     # finding upholds one (`dispute_answers`).
     upholds = kind == "finding" and "--run" in flags and any(
         row["path"] == name and line in row["lines"] for row in disputes)
-    if kind == "finding" and "--quote" in flags and str(Path(name).parent) == shared_quote_dir:
+    if on_line or (kind == "finding" and "--quote" in flags
+                   and str(Path(name).parent) == shared_quote_dir):
         records = (row for row in records if row["kind"] != "finding"
                    or (row["what"], row["why"]) == (what, why))
     same = name, line, flags.get("--run"), flags.get("--quote")
@@ -657,7 +667,8 @@ def check_workspace(channel, rows):
     base = gitcall.integrated_base(wt, base, checks.get("upstream"))
     with gitcall.leftover_tree(wt, checks.get("artifacts", ()), channel.parent) as (head, index):
         scope = change_rules.files_scope(wt, base, checks.get("files", ()), head=head)
-        rules = change_rules.rules_check(wt, base, head=head, env=index)
+        rules = change_rules.rules_check(wt, base, head=head, env=index, at_ceiling=checks.get("at_ceiling"),
+                                         reverts=checks.get("reverts"))
         size, over = oversize(wt, base, head, checks.get("lines", "no limit"))
     if over is not None and turn.get("role") == "executor":
         turn["size_refusals"] = turn.get("size_refusals", 0) + 1
@@ -685,15 +696,18 @@ def main(argv):
             if any(row.get("kind") in CLOSING for row in rows):
                 raise config.Error("this turn is already closed; hand in records before done, blocked or not-needed")
             checks = rows[0].get("checks", {})
-            if "asks" in checks and argv != ["done"]:
+            asked = checks.get("asks", {})
+            if "said" in asked and argv != ["done"]:
                 raise config.Error("write asks.md and finish with `ak hand-in done`")
             row = checked(argv, rows[0]["workspace"], rows[0].get("role", "reviewer"),
                           rows[0].get("findings", []), rows[0].get("disputes", []), rows[1:],
                           shared_quote_dir=checks.get("shared_quote_dir"),
+                          lines=asked.get("lines", ()),
                           masked=checks.get("masked", ()), commit=checks.get("commit"))
-            if row["kind"] == "done" and "asks" in checks:
+            if row["kind"] == "done" and asked:
                 from . import asks
-                if why := asks.refusal(rows[0]["workspace"], checks["asks"]):
+                if why := (asks.refusal(rows[0]["workspace"], asked["said"]) if "said" in asked
+                           else asks.unanswered(asked, rows[1:])):
                     raise config.Error("done refused: " + why)
             if row["kind"] == "done" and rows[0].get("role", "reviewer").startswith("reviewer"):
                 check_disputes(rows[0], rows[1:])

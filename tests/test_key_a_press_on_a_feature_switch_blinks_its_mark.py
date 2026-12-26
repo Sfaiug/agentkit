@@ -44,7 +44,7 @@ class APressOnAFeatureSwitchBlinksItsMark(unittest.TestCase):
         term = features_screen.FeaturesScreen.menu(
             self, COLORTERM="truecolor", AK_MOTION_CLOCK=str(self.clock))
         term.keys("k")
-        features_screen.steady(term, "› ACME")
+        features_screen.steady(term, "ACME ›")
         term.keys("Enter")
         term.wait("esc back")
         return term

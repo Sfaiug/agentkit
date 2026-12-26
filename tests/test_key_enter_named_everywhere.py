@@ -75,13 +75,7 @@ class EnterNamedEverywhere(unittest.TestCase):
         self.menu.keys("Escape")
 
     def test_a_field_typed_in_on_discord_saves_on_enter(self):
-        self.menu.keys("c")
-        for _ in range(30):         # down the matrix, a row at a time, onto Discord
-            shown = self.menu.wait(lambda screen: "\n› " in screen)
-            if "\n› Discord" in shown:
-                break
-            self.menu.keys("Down")
-            self.menu.wait(lambda screen: screen != shown)
+        self.menu.open("Notifications")
         self.menu.keys("Enter")
         self.menu.wait(lambda screen: "\n› Mention" in screen)
         self.menu.keys("Enter")

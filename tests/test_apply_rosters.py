@@ -96,7 +96,7 @@ class ApplyRosters(unittest.TestCase):
                 (self.fable - {"s01"}, "9 of 16 selected"),
                 (self.fable | {"corrupt-seat"}, "11 of 16 selected"),
                 (self.records, "All 16 selected"),
-                ({"real-odd"}, "real-odd")):
+                ({"real-odd"}, "real-odd · Unreadable only")):
             lines, _, _ = self.panel(checked)
             self.assertEqual(lines[-2].strip(), f"▸ Choose sessions  {summary}")
         for label in ("Café", "Unreadable record"):

@@ -25,6 +25,16 @@ OLD_FIX_THE_COMMAND = (
     "Otherwise fix the root cause so it passes, and show it failing before the "
     "fix and passing afterwards in your summary. If only the owner can decide, "
     'run `ak hand-in blocked "<question>"`.')
+# A red target's repair is told this too: the target is everybody's, a change can come back.  Five
+# of the last eight passed their first review with a fix (Dec 2026).  It says the end and what must
+# have been seen before it, and no step: each step tried here (the command to repeat, the piece,
+# the boundary to look for) misled in some history.  `-m 1` reverts a merge and any other commit.
+TAKE_IT_OUT = (
+    "Once a review has failed your fix, put back what worked: find the commit that broke the "
+    "target and replace your fix with `git revert --no-edit -m 1` of it, unless it changed a "
+    "database schema. Do so only when you have seen the failure above on the target as it stands, "
+    "and seen it gone with that one revert and every check kept; until then keep mending. Run "
+    "whatever shows you that, the whole suite too, though you are told to leave it to landing.")
 # One behaviour a reviewer holds in one read; past it, split the task.
 MAX_CHECKS = 3
 # A command or comment may hold ```, so only a line of backticks closes the block, at any
@@ -76,6 +86,13 @@ def parse_task(path, text=None):
 def goal_text(body):
     """Keep the Goal's indentation and examples; headings inside fences are its text."""
     return next(_sections(body, "Goal"), "")
+
+
+def fenced(text):
+    """Wrap raw text in a tilde fence longer than any tilde run it holds, so nothing
+    inside reads as a task heading, fence or HTML comment (`_lines`)."""
+    fence = "~" * (max((len(run) for run in re.findall(r"~{3,}", text)), default=2) + 1)
+    return f"{fence}\n{text}" + ("" if text.endswith("\n") else "\n") + fence
 
 
 def _lines(text):
@@ -213,10 +230,7 @@ def done_when_groups(body, path):
 
 def task_points(body):
     """Numbered points in the task's `## Goal` section: `1.` or `1)` with text after it."""
-    section = re.search(r"^##\s+Goal\s*$(.*?)(?=^##\s|\Z)", body, re.S | re.M | re.I)
-    if not section:
-        return 0
-    return len(re.findall(r"^[ \t]*\d+[.)][ \t]+\S", section.group(1), re.M))
+    return len(re.findall(r"^[ \t]*\d+[.)][ \t]+\S", goal_text(body), re.M))
 
 
 def task_words(body):

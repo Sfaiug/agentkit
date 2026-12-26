@@ -65,6 +65,19 @@ class RunnablePriority(unittest.TestCase):
         (acme / "peer.scope").rename(self.cg / "retired")
         self.group(acme / "peer.scope", weight, 4545)
 
+    def test_a_run_without_its_own_scope_keeps_its_seats_priority(self):
+        def place(parent):
+            group = parent / name
+            self.group(group / "caller.scope", weight)
+            self.group(group / "peer.scope", peer, 4545)
+            self.member(group / "caller.scope")
+
+        for name, weight, peer, room in (("agentkit-runs.slice", host.CPU_WEIGHT_MAX, 1, 1),
+                                         ("agentkit-seats.slice", 100, 100, None),
+                                         ("agentkit-seats.slice", host.KERNEL_WEIGHT_MAX, 100, 1)):
+            with self.subTest(name=name, weight=weight):
+                self.assertEqual(self.room(setup=place), room)
+
     def test_a_sibling_gives_its_thread_back_from_the_look_it_yields_on_both_sides_of(self):
         promote = lambda acme: self.group(acme / "peer.scope", 10000)
         demote = lambda acme: self.group(acme / "check.scope", 100)

@@ -1592,11 +1592,12 @@ def pr_keys(state):
     return {pr_key(state.get("pr")), pr_key(state.get("review_pr"))} - {None}
 
 
-def change_reviewed(*, pr=None, change=None):
-    """Whether a review of that pull request or change handed in its verdict
-    (`round_summaries`) on any run of it (`runs_on`): a round under way holds its place in the
+def change_reviewed(*, pr=None, change=None, passed=False):
+    """Whether a review of that pull request or change handed in its verdict, with `passed` a PASS
+    (`round_summaries`), on any run of it (`runs_on`): a round under way holds its place in the
     budget (`rounds_spent`), but no reviewer has judged the change yet."""
-    return any(state.get("round_summaries") for state in runs_on(pr=pr, change=change))
+    return any(not passed or row.get("verdict") == "PASS" for state in runs_on(pr=pr, change=change)
+               for row in state.get("round_summaries") or ())
 
 
 def round_budget(asked, budget, *, pr=None, change=None, exclude=None, what, own=0, reserved=True):

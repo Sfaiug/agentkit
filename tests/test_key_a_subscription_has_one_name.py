@@ -80,7 +80,7 @@ class OneName(unittest.TestCase):
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         screen = term.wait(lambda screen: MAIN_KEYS in screen and "Acme Plan" in screen)
-        grid = re.findall(r"(\S+(?: \S+)*)  +[━╸─]+  \d+% left", screen)
+        grid = re.findall(r"(\S+(?: \S+)*)  +[━╸─]+  +\d+% left", screen)
         self.assertEqual(sorted(grid), sorted(NAMES))
 
 

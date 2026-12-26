@@ -22,7 +22,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 
-from . import config, gitcall, hand_in, host, look, notify, orch, plan, prompts, record as run_record, task as taskfile, terminal, transitions, turns
+from . import config, gitcall, hand_in, host, look, notify, orch, plan, prompts, record as run_record, task as taskfile, terminal, transitions, turns, versions
 
 
 DECISION_MOST = 399     # under 400 characters: one read tells a seat what it decides
@@ -570,20 +570,23 @@ def redress_seat(session):
         config.runs_moved_path().touch()
     except OSError:
         pass   # the next draw's own read, or the menu's timer, catches up
-    publish = shlex.join([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
-                          "from agentkit import handback; handback.publish_seat(sys.argv[2])",
-                          str(config.REPO), session])
     try:
+        # the live install's, whichever version the run is on: its looker is the one up, and no
+        # other code writes a bar (`update.publishes`)
+        publish = shlex.join([sys.executable, str(versions.live() / "agentkit/looker.py"), session,
+                              "", "publish"])
         # silent and always 0: tmux shows a job's output, or its failure, in the seat's pane
         orch.tmux_out("run-shell", "-b", "-t", f"={session}:",
-                      orch.tmux_text(f"{publish} >/dev/null 2>&1; true"),
+                      orch.tmux_text(f"{publish} </dev/null >/dev/null 2>&1; true"),
                       socket=orch.socket_name(), timeout=1)
     except Exception:  # noqa: BLE001 - the bar is dressing; the run beneath it is what matters
         pass
 
 
-def publish_seat(session):
+def publish_seat(session, read=None):
     """`redress_seat`'s job: that seat's bar, if tmux still holds it on agentkit's own server.
+    The warm looker hands over how it `read`s the runs (`looker.take`): a fresh Python takes
+    seconds and half a gigabyte to read them all, and every step of every run sends one here.
     Under the lock of that very name, which a rename of the seat takes: a rename between finding
     the seat and announcing it would write its seat file back under the name it retired.
 
@@ -625,7 +628,7 @@ def publish_seat(session):
         # that seat alone: `find` falls back to the name's slug, another seat's lock
         if (seat is not None and config.normalize_session(seat["name"]) == session
                 and orch.on_own_server(seat)):
-            watch.announce_state(seat)
+            watch.announce_state(seat, read=read)
 
 
 def seat_tallies(records, now=None):
@@ -918,6 +921,10 @@ def waits(state):
     return undelivered(state) and not state.get("handback_typed")
 
 
+def _heard(state):
+    return state.get("state") == "stopped" or already_handed_back(state) or state.get("reported")
+
+
 def owes_ending(state):
     """Whether this ending still has to be said, and nothing has said it.
 
@@ -942,12 +949,9 @@ def owes_ending(state):
     person being needed when they are not.  The stamp going away -- the worktree
     gone, the task unparsable -- is what starts the telling again.
     """
-    if state.get("state") == "stopped":
-        return False
     if state.get("state") == "error" and transitions.going(state):
         return False
-    return (state.get("state") in run_record.ENDED and not already_handed_back(state)
-            and not state.get("reported"))
+    return state.get("state") in run_record.ENDED and not _heard(state)
 
 
 def clear_delivery(state):
@@ -1488,8 +1492,10 @@ def start_followups(state, run_dir, log, cfg=None, repair=None, split=None):
             try:
                 directory.mkdir(parents=True)
                 check = shlex.quote(str(directory / turns.REGRESSION))
+                # raw review or flake evidence may hold headings, fences or comments of its own
+                body = item if request else taskfile.fenced(item)
                 task = (f"---\nrepo: {repo}\nbase: origin/{target}\ntarget: {target}\n---\n"
-                        f"# {title}\n\n{item}\n\n")
+                        f"# {title}\n\n{body}\n\n")
                 if split or repair and (repair.get("flaky") or repair.get("revert")):
                     task += f"## Done when\n```bash\n{request['check']}\n```\n"
                 elif repair or item in checks:
@@ -1497,6 +1503,7 @@ def start_followups(state, run_dir, log, cfg=None, repair=None, split=None):
                     # reviewer's for a follow-up, and the run makes it pass: one task for both
                     task += (
                         f"{taskfile.FIX_THE_COMMAND}\n\n"
+                        + (f"{taskfile.TAKE_IT_OUT}\n\n" if repair else "") +
                         f"## Done when\n```bash\n{repair['check'] if repair else checks[item]}\n```\n")
                 else:
                     task += (
@@ -1562,7 +1569,8 @@ def record_decision(run_dir, state, reason, merged=False):
     from . import deliver  # here, not at the top: it imports this module
     state["merge_note"] = note = " ".join(reason.split())
     if merged:
-        deliver.mark_merged(state, state.get("worktree"), state.get("delivery_sha"))
+        deliver.mark_merged(state, state.get("worktree"), state.get("delivery_sha"),
+                            log=gitcall.logger(run_dir))
     run_record.save_state(run_dir, state)
     if merged:
         transitions.history_finish(state)
@@ -2233,6 +2241,18 @@ def launch_grace(state, now):
     return started is not None and now - started < QUEUED_GRACE
 
 
+def _tree_stamp(state):
+    return [state.get("pid"), state.get("process_identity")]
+
+
+def settled_ending(state):
+    """The tick still counts this run beside its seat's other work. Nothing needs reaping or sending."""
+    status = state.get("state")
+    return (status in run_record.ENDED and not transitions.needs_recovery(state)
+            and not state.get("pending_inbox") and _heard(state)
+            and (status in ("stopped", "not_needed") or state.get("tree_stopped") == _tree_stamp(state)))
+
+
 def reap(run_dir, state, memory_probe=None, dead=None):
     """Keep dead loops and abandoned launch receipts as unfinished, explicitly recoverable work.
 
@@ -2299,7 +2319,7 @@ def reap(run_dir, state, memory_probe=None, dead=None):
             run_record.save_state(run_dir, state)
         if status in ("pass", *run_record.FAILED, "exhausted", "waiting_login",
                       "interrupted") and not run_record.process_active(state):
-            swept = [state.get("pid"), state.get("process_identity")]
+            swept = _tree_stamp(state)
             if state.get("tree_stopped") != swept:
                 # The loop recorded its ending and died before its final cleanup, so the
                 # reaper ends what it left behind. Stamped with the loop it swept for:

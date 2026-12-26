@@ -32,9 +32,8 @@ class AMachinesPageShowsItsLast24Hours(unittest.TestCase):
 
     def open_machine(self, *expect):
         self.term = Terminal(self.home, size=(120, 40), env={"NO_COLOR": "1"})
-        for wait, keys in (("esc leave", ("c",)),
-                           (lambda s: "agentkit · config " in s and "Machines" in s, ("Down",) * 4),
-                           ("› Machines", ("Enter",)), ("config · machines", ("Down",)), ("› acme-linux", ("Enter",))):
+        self.term.open("Machines")
+        for wait, keys in (("config · machines", ("Down",)), ("› acme-linux", ("Enter",))):
             self.term.wait(wait)
             self.term.keys(*keys)
         return self.term.wait(lambda s: "config · machines · acme-linux" in s and "esc back" in s

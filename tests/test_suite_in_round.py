@@ -130,7 +130,7 @@ class SuiteInRound(unittest.TestCase):
                       (directory / "result.md").read_text())
 
     def test_suite_runs_once_at_landing_on_a_still_target(self):
-        self.commit(f"---\nusers: none\ntests: {SUITE}\n---\n# acme\n")
+        self.commit(f"---\nusers: real\ntests: {SUITE}\n---\n# acme\n")
         directory, state = self.launch("in-round", ["true"])
         self.assertEqual(state["state"], "pass", self.logs)
         kinds = [name for name, _ in self.gates]

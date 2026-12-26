@@ -1,6 +1,6 @@
 """The `tests:` suite runs every test file smoke.sh does not: each once, clean, a failure named.
 
-Offline: isolated suites and smoke lifecycle tests.
+Offline: isolated suites and the real smoke script's file selection.
 """
 
 import os
@@ -12,6 +12,9 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "tests"))
+import every_file
+
 RUNNER = REPO / "tests" / "every_file.py"
 
 # Each fake file notes that it ran; the host readings keep the runner off the real host.
@@ -111,40 +114,10 @@ class SuiteRunsEveryFile(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("PASS  tests/test_clean.py", proc.stdout)
 
-    def test_smoke_does_not_hide_unselected_failures(self):
-        smoke = (REPO / "tests" / "smoke.sh").read_text()
-        slot = smoke[smoke.index("slot_queue_check() {"):smoke.index("# Run the offline regressions")]
-        balance = smoke[smoke.index("balancecheck() {"):smoke.index("# 8f:")]
-        harness = ('#!/usr/bin/env bash\nREPO=$1\nWORK=$REPO\nFAILED=0\n'
-                   'ok() { :; }\nno() { FAILED=1; }\n' + slot +
-                   '\nslot_queue_check || FAILED=1\n' + balance + '\nexit "$FAILED"\n')
-        names = ("test_host_slots_and_nested_runs", "test_usage_balance",
-                 "test_audit_enforce_review_contract")
-        # Chosen methods pass; only the omitted method can make the suite fail.
-        broken = '''import pathlib, sys, unittest
-class Acme(unittest.TestCase):
-    def test_ok(self):
-        pass
-    def test_broken(self):
-        self.fail(pathlib.Path(__file__).stem)
-for spec in sys.argv[1:]:
-    if ".test_" in spec:
-        name, method = spec.split(".", 1)
-        globals()[name] = Acme
-        setattr(Acme, method, Acme.test_ok)
-unittest.main()
-'''
-        root = self.checkout(dict.fromkeys(names, broken) | {"test_worker_list": PASSES},
-                             smoke=harness)
-        smoked = subprocess.run(["bash", str(root / "tests" / "smoke.sh"), str(root)],
-                                env=dict(os.environ, HOME=str(root), ACME_LOG=str(self.log)),
-                                stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                timeout=120)
-        rest = self.suite(root)
-        out = smoked.stdout + smoked.stderr + rest.stdout + rest.stderr
-        self.assertNotEqual(smoked.returncode or rest.returncode, 0, out)
-        for name in names:
-            self.assertIn(f"AssertionError: {name}", out)
+    def test_smoke_starts_no_file_that_can_run_on_its_own(self):
+        tests = REPO / "tests"
+        smoke = every_file.smoke_runs((tests / "smoke.sh").read_text(), offline=False)
+        self.assertEqual(smoke.intersection(path.stem for path in tests.glob("test_*.py")), set())
 
     def test_every_file_smoke_does_not_run_runs_once(self):
         # smoke.sh's offline mode runs its offline block and exits there; the plain mode skips it,
@@ -160,37 +133,6 @@ unittest.main()
                 proc = self.suite(root, offline)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertEqual(self.ran(), ran)
-
-    def test_lifecycle_runs_the_original_alias_regression(self):
-        # The base probe overlays smoke.sh as a changed check; read the commit under test.
-        smoke = subprocess.check_output(["git", "show", "HEAD:tests/smoke.sh"],
-                                        cwd=REPO, text=True)
-        start = smoke.index("lifecycle_check() {")
-        body = smoke[smoke.index("from contextlib", start):smoke.index("\nPY\n", start)]
-        name = "test_pruning_an_alias_preserves_the_live_seats_notice_and_latch"
-        # A red assertion in the file must reach the runner that marks it as run.
-        probe = '''import sys, unittest
-import test_v4l
-name = sys.argv[1]
-original = getattr(test_v4l.Babysitter, name)
-def broken(self):
-    original(self)
-    self.fail("original alias regression ran")
-setattr(test_v4l.Babysitter, name, broken)
-unittest.defaultTestLoader.loadTestsFromModule = lambda module: (
-    unittest.defaultTestLoader.loadTestsFromName("Babysitter." + name, module))
-sys.argv = ["-", "v4l"]
-''' + body
-        root = self.checkout({})
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("AGENTKIT_", "AK_"))}
-        env.update(HOME=str(root), PYTHONPATH=f"{REPO}:{REPO / 'tests'}",
-                   AK_RUN_DEPTH="0", AK_MAX_RUNS="0")
-        proc = subprocess.run([sys.executable, "-c", probe, name], cwd=REPO, env=env,
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                              timeout=60)
-        out = proc.stdout + proc.stderr
-        self.assertIn("AssertionError: original alias regression ran", out)
-        self.assertEqual(proc.returncode, 1, out)
 
 
 if __name__ == "__main__":

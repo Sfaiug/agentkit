@@ -193,6 +193,16 @@ class MergeTrailer(unittest.TestCase):
                 self.assertEqual(self.git("log", "-1", "--format=%(trailers:key=Co-authored-by)"),
                                  "Co-authored-by: Acme <acme@localhost>")
 
+    def test_a_merge_replaces_both_old_stamps_in_githubs_body(self):
+        lp = self.loop()
+        lp.state["waiting_on"] = {"behind": True}
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        body = "The change.\n\nCo-authored-by: Acme <acme@localhost>"
+        old = f"{body}\nsuite-PASSED-tree: stale\nSUITE-follows-Tree: older"
+        with patch.object(self, "default_body", return_value=old):
+            message = self.land(lp)
+        self.assertEqual(message, f"Fix API\n\n{body}\nSuite-Follows-Tree: {tree}")
+
     def test_a_rebase_loses_the_trailers_an_older_landing_wrote(self):
         # an older ak's lane of looks alone wrote one of its own, and its merges are on targets
         self.git("checkout", "-q", "ak/fix-api")

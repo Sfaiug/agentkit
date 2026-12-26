@@ -1,5 +1,5 @@
 """A check's box keeps Go's build cache in its home, and names the account's to a command that
-moves HOME; a turn's box shows the account's beneath writes of its own, kept in its run until
+moves HOME; a turn's box shows the account's beneath writes of its own, kept in memory until
 the box ends (tests/test_key_a_turn_builds_on_the_accounts_go_cache.py). Each test's home is on
 a tmpfs of its own (`rerun_on_tmpfs()`)."""
 
@@ -85,7 +85,7 @@ class GoCache(unittest.TestCase):
             {"XDG_CACHE_HOME": str(hidden)}, hidden=(hidden,))
         self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
 
-    def test_a_turn_reads_the_accounts_cache_and_writes_in_its_run(self):
+    def test_a_turn_reads_the_accounts_cache_and_writes_in_memory(self):
         cache = self.home / ".cache/go-build"
         cache.mkdir(parents=True)
         (cache / "held").write_text(HELD)
@@ -93,25 +93,10 @@ class GoCache(unittest.TestCase):
         result = self.turned(["sh", "-c", 'cat "$GOCACHE/held" && echo turn > "$GOCACHE/own" '
                                           '&& find "$0" ! -readable -prune -o -name own -print',
                              str(out)])
-        self.assertEqual(result.returncode, 0, result.stderr)
-        held, own = result.stdout.splitlines()
-        # In the turn's run, never in the box's memory, and gone with the box.
-        self.assertEqual((held + "\n", Path(own).is_relative_to(out)), (HELD, True))
+        # In the box's memory, never in the turn's run on disk, and gone with the box.
+        self.assertEqual((result.returncode, result.stdout), (0, HELD), result.stderr)
         self.assertEqual((sorted(path.name for path in cache.iterdir()),
                           list(self.home.rglob("own"))), (["held"], []))
-
-    def test_a_turn_is_shown_the_cache_in_a_checkout_that_holds_go_alone(self):
-        cache, checkout = self.home / ".cache/go-build", self.home / "workspace"
-        cache.mkdir(parents=True)
-        (cache / "held").write_text(HELD)
-        module = checkout / "tools" / "go.mod"
-        module.parent.mkdir()
-        module.write_text("module acme\n")
-        subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
-        shown = ["sh", "-c", 'cat "$GOCACHE/held"']
-        self.assertNotEqual(self.turned(shown).returncode, 0)
-        subprocess.run(["git", "add", "."], cwd=checkout, check=True)
-        self.assertEqual(self.turned(shown).stdout, HELD)
 
     def test_a_turn_is_not_shown_a_cache_holding_a_hidden_place(self):
         # The overlay shows the cache as the host holds it, past the masks.
@@ -132,8 +117,8 @@ class GoCache(unittest.TestCase):
         result = self.turned(["sh", "-c", 'test ! -e "$GOCACHE/id_fixture"'])
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_a_turn_whose_run_takes_no_overlay_has_a_cache_of_its_own(self):
-        # The kernel keeps no overlay's writes on another overlay, as the out dir is here.
+    def test_a_turn_whose_cache_takes_no_overlay_has_one_of_its_own(self):
+        # The kernel stacks no overlay on two others, as the cache lies on here.
         cache = self.home / ".cache/go-build"
         cache.mkdir(parents=True)
         (cache / "held").write_text(HELD)
@@ -145,9 +130,10 @@ class GoCache(unittest.TestCase):
         env = {**{key: value for key, value in os.environ.items()
                   if key not in ("GOCACHE", "XDG_CACHE_HOME")},
                "HOME": str(self.home), "GOTOOLCHAIN": "local", "OUT": out}
+        over = ["bwrap", "--unshare-user", "--dev-bind", "/", "/", "--overlay-src", str(cache),
+                "--tmp-overlay", str(cache), "--"]
         result = subprocess.run(
-            ["bwrap", "--unshare-user", "--dev-bind", "/", "/", "--overlay-src", out,
-             "--tmp-overlay", out, "--", sys.executable, "-I", "-c", turn, "sh", "-c",
+            [*over, *over, sys.executable, "-I", "-c", turn, "sh", "-c",
              'test ! -e "$GOCACHE/held" && mkdir "$GOCACHE" && echo turn > "$GOCACHE/own"'],
             env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -42,7 +42,7 @@ class OwnPrLineFixture(LanderFixture):
         self.stack.enter_context(redirect_stdout(io.StringIO()))
         self.cfg = config.load()
         config.save_session(self.cfg, "fix-api", "opus", ["opus", "astra"])
-        (self.repo / "AGENTS.md").write_text(f"---\nusers: none\ntests: {SUITE}\n---\n")
+        (self.repo / "AGENTS.md").write_text(f"---\nusers: real\ntests: {SUITE}\n---\n")
         self.commit("suite for the combined changes")
         run.git(self.repo, "push", "origin", "main")
         self.base = run.git(self.repo, "rev-parse", "HEAD")
@@ -181,7 +181,7 @@ class OwnPrLine(OwnPrLineFixture, unittest.TestCase):
         return "FAIL"
 
     def test_red_wording_reports_the_current_failure(self):
-        (self.repo / "AGENTS.md").write_text("---\nusers: none\ntests: test ! -f README.md\n---\n")
+        (self.repo / "AGENTS.md").write_text("---\nusers: real\ntests: test ! -f README.md\n---\n")
         self.commit("fixture suite")
         run.git(self.repo, "push", "origin", "main")
         self.base = run.git(self.repo, "rev-parse", "HEAD")
@@ -259,7 +259,7 @@ class OwnPrLine(OwnPrLineFixture, unittest.TestCase):
         self.assertFalse(list(config.WT.glob("land-*")))
 
     def test_two_rule_changes_that_fit_alone_never_land_past_the_ceiling(self):
-        rules = "---\nusers: none\ntests: true\n---\n" + "".join(f"rule {i}: acme.\n" for i in range(10))
+        rules = "---\nusers: real\ntests: true\n---\n" + "".join(f"rule {i}: acme.\n" for i in range(10))
         self.on_main(lambda: (self.repo / "AGENTS.md").write_text(rules), "acme rules")
         limit = len(rules.encode()) + 30
         prs = []
@@ -289,7 +289,7 @@ class OwnPrLine(OwnPrLineFixture, unittest.TestCase):
     def test_a_stack_whose_tree_passed_before_is_measured_against_its_target(self):
         # the reviewer's case: two longer rules together rebuild a tree that went green while
         # main's rules were already that long, so its evidence answers the stack
-        rules = "---\nusers: none\ntests: true\n---\n" + "".join(f"rule {i}: acme.\n" for i in range(10))
+        rules = "---\nusers: real\ntests: true\n---\n" + "".join(f"rule {i}: acme.\n" for i in range(10))
         longer = {rule: f"rule {rule}: acme{'x' * 20}." for rule in (0, 9)}
         both = rules.replace("rule 0: acme.", longer[0]).replace("rule 9: acme.", longer[9])
         limit = len(rules.encode()) + 30
@@ -320,7 +320,7 @@ class OwnPrLine(OwnPrLineFixture, unittest.TestCase):
         self.assertLessEqual(len(gitcall.git_bytes(self.remote, "show", "main:AGENTS.md")), limit)
 
     def test_a_change_past_the_ceiling_only_behind_a_failed_one_lands_alone(self):
-        rules = "---\nusers: none\ntests: test ! -f probe.txt || test ! -f broken.txt\n---\n" + "".join(
+        rules = "---\nusers: real\ntests: test ! -f probe.txt || test ! -f broken.txt\n---\n" + "".join(
             f"rule {i}: acme.\n" for i in range(10))
         self.on_main(lambda: (self.repo / "AGENTS.md").write_text(rules), "acme rules")
         limit = len(rules.encode()) + 30
@@ -344,7 +344,7 @@ class OwnPrLine(OwnPrLineFixture, unittest.TestCase):
     def test_a_change_past_the_ceiling_alone_lands_behind_one_that_shortens_the_rules(self):
         # each fits its base; the target grows after, so the longer one is past the ceiling on
         # the target alone and fits on the stack it lands on
-        rules = "---\nusers: none\ntests: true\n---\n" + "".join(
+        rules = "---\nusers: real\ntests: true\n---\n" + "".join(
             f"rule {i}: acme{'x' * 20 if i == 0 else ''}.\n" for i in range(10))
         self.on_main(lambda: (self.repo / "AGENTS.md").write_text(rules), "acme rules")
         limit = len(rules.encode()) + 30
@@ -503,8 +503,8 @@ class OwnPrLine(OwnPrLineFixture, unittest.TestCase):
         self.advance()
         rebase = roundloop.integrate
 
-        def killed(lp, upstream):
-            rebase(lp, upstream)
+        def killed(lp, upstream, **kw):
+            rebase(lp, upstream, **kw)
             raise InterruptedError("killed after its rebase")
 
         with patch.object(roundloop, "integrate", side_effect=killed):
@@ -723,7 +723,7 @@ class OwnPrLine(OwnPrLineFixture, unittest.TestCase):
         # a solo seat's PR, which no repair run could ever serve
         seat = config.session_path("fix-api")
         seat.write_text(json.dumps({**json.loads(seat.read_text()), "solo": True}))
-        (self.repo / "AGENTS.md").write_text("---\nusers: none\ntests: test ! -f broken.txt\n---\n")
+        (self.repo / "AGENTS.md").write_text("---\nusers: real\ntests: test ! -f broken.txt\n---\n")
         self.commit("declare the target check")
         run.git(self.repo, "push", "origin", "main")
         self.base = run.git(self.repo, "rev-parse", "HEAD")
@@ -767,7 +767,7 @@ class OwnPrLine(OwnPrLineFixture, unittest.TestCase):
 
     def test_a_pr_mending_the_target_lands_past_a_repair_that_failed(self):
         suite = "test ! -f broken.txt"
-        (self.repo / "AGENTS.md").write_text(f"---\nusers: none\ntests: {suite}\n---\n")
+        (self.repo / "AGENTS.md").write_text(f"---\nusers: real\ntests: {suite}\n---\n")
         self.commit("declare the target check")
         run.git(self.repo, "push", "origin", "main")
         self.base = run.git(self.repo, "rev-parse", "HEAD")

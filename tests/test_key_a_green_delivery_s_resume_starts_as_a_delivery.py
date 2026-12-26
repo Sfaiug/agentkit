@@ -32,7 +32,7 @@ class AGreenDeliverySResumeStartsAsADelivery(Delivery, unittest.TestCase):
         before = json.loads((self.home.root / "resumed").read_text())
         weights = [argv[-1] for argv in self.home.calls("systemctl")[before["systemctl.log"]:]
                    if argv[:4] == ["--user", "set-property", "--runtime", f"{unit}.scope"]]
-        self.assertEqual(weights[:1], ["CPUWeight=10000"], weights)
+        self.assertEqual(weights[:1], ["CPUWeight=10"], weights)
         self.assertNotIn("CPUWeight=idle", weights)
         started = [call for log in (self.home.root / "adapters").glob("*.calls")
                    for call in log.read_text().splitlines()[before.get(log.name, 0):]]

@@ -239,7 +239,11 @@ def settled_gate(lp):
     elif not lp.scratch:
         return None
     ok = (passed == len(cmds)) if cmds else passed == total
-    return ok and not files_scope(lp) and not rules_check(lp), text
+    refused = "\n\n".join(filter(None, (files_scope(lp), rules_check(lp))))
+    noted = filter(prompts.LOOP_NOTE.match, text.splitlines())
+    if refused not in text or any(note not in refused for note in noted):
+        return None     # the answer moved since (`at_ceiling`): the review reads only what holds now
+    return ok and not refused, text
 
 
 def round_continuation(state, round_dir):
@@ -351,8 +355,26 @@ def files_scope(lp):
     return change_rules.files_scope(lp.wt, lp.base_sha, getattr(lp, "files", ()))
 
 
+def at_ceiling(lp):
+    """Whether this change may add no test file, asked anew for each turn and check.  One a review
+    passed, on any run of it, is asked nothing more, whatever its landing still changes; with
+    review off its passed checks stand for the review."""
+    state = lp.state
+    return (not (lp.scratch or passed_review_head(state) or state.get("landing_fix")
+                 or (state.get("review_pr") and not state.get("own_pr")))
+            and suite_times.at_ceiling(lp.wt, lp.base_sha)
+            and not transitions.change_reviewed(pr=state.get("pr") or state.get("review_pr"),
+                                                change=transitions.change_of(state), passed=True))
+
+
+def reverts(lp):
+    """The release this run was started to revert, else None."""
+    return (lp.state.get("repair") or {}).get("revert")
+
+
 def rules_check(lp):
-    return change_rules.rules_check(lp.wt, None if lp.scratch else lp.base_sha, lp.scratch)
+    return change_rules.rules_check(lp.wt, None if lp.scratch else lp.base_sha, lp.scratch,
+                                    at_ceiling=at_ceiling(lp), reverts=reverts(lp))
 
 
 def needs_base_proof(lp):
@@ -637,7 +659,8 @@ def _deal_chosen(tests, times, room):
     return groups
 
 
-def chosen_tests(lp, named, head):
+def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
+                 confirmed=None, flaky=None):
     """`(ok, log)` of the target's `tests:` line on the tests `round_tests` chose (`named`), run on
     `head` once its reviewer passed it (`_review`).
 
@@ -651,11 +674,16 @@ def chosen_tests(lp, named, head):
     times = suite_times.read(suite_times.handed(lp.wt)) if len(tests) > 1 else {}
     cost = gate.suite_cost(command, lp.wt, lp.run_dir)[1:] if len(tests) > 1 else None
     groups = _deal_chosen(tests, times, lambda: gate.places(*cost))
-    common = dict(silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", chosen=True)
+    log_path = log_path or lp.round_dir / "donewhen.log"
+    checked = checked or (lp.run_dir, lp.rnd, "chosen", head)
+    common = dict(silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", chosen=True,
+                  **({"heavy": True} if heavy else {}))
     if len(groups) == 1:
+        extra = {key: value for key, value in (("confirmed", confirmed), ("flaky", flaky))
+                 if value is not None}
         return gate.run_done_when(
-            [command], lp.wt, lp.round_dir / "donewhen.log", lp.artifacts, lp.done_when_limit,
-            lp.log, only=groups[0], checked=(lp.run_dir, lp.rnd, "chosen", head), **common)
+            [command], lp.wt, log_path, lp.artifacts, lp.done_when_limit,
+            lp.log, only=groups[0], checked=checked, **common, **extra)
     token = secrets.token_hex(12)
     parent = getattr(gitcall._RUN_CONTEXT, "state", {})
     run_id = parent.get("run_id") or lp.state.get("run_id") or (lp.run_dir and Path(lp.run_dir).name)
@@ -667,15 +695,20 @@ def chosen_tests(lp, named, head):
         with log_lock:
             lp.log(message)
     log_fn = safe_log if lp.log is not None else None
-    logs = [lp.round_dir / f"chosen-{token[:8]}-{i + 1}.log" for i in range(len(groups))]
+    logs = [log_path.parent / f"chosen-{token[:8]}-{i + 1}.log" for i in range(len(groups))]
+    group_confirmed = [{} if confirmed is not None else None for _ in groups]
+    group_flaky = [[] if flaky is not None else None for _ in groups]
     def run_group(index):
         gitcall._RUN_CONTEXT.state = state
         gitcall._RUN_CONTEXT.process_suffix = f"{root_suffix}/{index}"
+        extra = {key: value for key, value in (
+            ("confirmed", group_confirmed[index]), ("flaky", group_flaky[index]))
+            if value is not None}
         return gate.run_done_when(
             [command], lp.wt, logs[index], None, lp.done_when_limit, log_fn,
             only=groups[index],
-            checked=(lp.run_dir, lp.rnd, "chosen", head, f"{token}:{index + 1}/{len(groups)}"),
-            **common)
+            checked=(*checked, f"{token}:{index + 1}/{len(groups)}"),
+            **common, **extra)
     next_group, running, results, next_fit = 0, {}, [None] * len(groups), 0.0
     # One checkout listing before the first group and one after the last: per-group reads race
     # with siblings' temporary files and directories in the shared checkout.
@@ -712,7 +745,14 @@ def chosen_tests(lp, named, head):
                 for path in logs:
                     path.unlink(missing_ok=True)
         text = "\n\n".join(part for _, part in results if part)
-        (lp.round_dir / "donewhen.log").write_text(text)
+        log_path.write_text(text)
+    if confirmed is not None:
+        seen = [test for index, (ok, _) in enumerate(results) if ok is False
+                for names in group_confirmed[index].get(command, {}).values() for test in names]
+        confirmed[command] = {"1/1": list(dict.fromkeys(seen))}
+    if flaky is not None:
+        flaky.extend(t for t in dict.fromkeys(t for names in group_flaky for t in names)
+                     if t not in flaky)
     return (False if any(ok is False for ok, _ in results)
             else None if all(ok is None for ok, _ in results) else True), text
 
@@ -1321,6 +1361,8 @@ def execute(lp, role, text, name):
                                                              lp.log, lp.turn_limit,
                                                              checks={"commands": own_checks(lp),
                                                                      "base": None if lp.scratch else lp.base_sha,
+                                                                     "at_ceiling": at_ceiling(lp),
+                                                                     "reverts": reverts(lp),
                                                                      "upstream": getattr(lp, "upstream", None),
                                                                      "files": getattr(lp, "files", ()),
                                                                      "scratch": lp.scratch,
@@ -2440,7 +2482,7 @@ def resolve_conflicts(lp, upstream, out, how, tip=None, *, recheck=True):
     return True
 
 
-def integrate(lp, upstream):
+def integrate(lp, upstream, *, tip=None):
     """Integrate one pinned target tip, resolving conflicts and rechecking changed work.
 
     A rebase, unless `how_to_integrate` says this branch's history has to survive.
@@ -2451,16 +2493,19 @@ def integrate(lp, upstream):
     A stopped fetch, merge or rebase propagates after aborting integration, so the
     run stays retryable rather than spending a conflict round on a tool failure.
     """
-    # --prune: a merged PR's branch, deleted on origin, otherwise leaves its tracking ref
-    # behind, and push's lease holds a later run that reuses the name to that dead head
-    rc, out = gitcall.fetch(lp.wt, "origin", "--prune")
-    if rc != 0:
-        return note(lp, f"git fetch origin failed: {out[-400:]}", failed=True)
-    if not gitcall.git(lp.wt, "rev-parse", "--verify", "--quiet", f"{upstream}^{{commit}}",
-               check=False):
-        return note(lp, f"{upstream} does not exist on origin; nothing to merge into",
-                    failed=True)
-    tip = gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}")
+    # Delivery may already have fetched the exact commit that conflicted. A narrow
+    # clone's ordinary fetch need never update the tracking branch to that commit.
+    if tip is None:
+        # --prune: a merged PR's branch, deleted on origin, otherwise leaves its tracking ref
+        # behind, and push's lease holds a later run that reuses the name to that dead head
+        rc, out = gitcall.fetch(lp.wt, "origin", "--prune")
+        if rc != 0:
+            return note(lp, f"git fetch origin failed: {out[-400:]}", failed=True)
+        if not gitcall.git(lp.wt, "rev-parse", "--verify", "--quiet", f"{upstream}^{{commit}}",
+                   check=False):
+            return note(lp, f"{upstream} does not exist on origin; nothing to merge into",
+                        failed=True)
+        tip = gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}")
     how = how_to_integrate(lp)
     try:
         pre_identity = gitcall.commit_identity(lp.wt)

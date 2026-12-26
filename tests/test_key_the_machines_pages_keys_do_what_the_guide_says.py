@@ -34,11 +34,7 @@ class TheMachinesPagesKeysDoWhatTheGuideSays(unittest.TestCase):
                 self.assertEqual((began.code, done.code), (0, 0), began.err + done.err)
 
             term = Terminal(home, size=(160, 40), env={"NO_COLOR": "1", "AK_NOW": LATER})
-            for want, pressed in (("esc leave", ("c",)),
-                                  (lambda s: "Machines" in s and "esc back" in s, ("Down",) * 4),
-                                  ("› Machines", ("Enter",))):
-                term.wait(want)
-                term.keys(*pressed)
+            term.open("Machines")
             term.wait(on_list)
 
             # Home's page: Enter leaves work as it was, and the key line names no Enter.

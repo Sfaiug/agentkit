@@ -5,7 +5,7 @@ A temporary HOME holds config.toml and the secrets.  The matrix is driven in-pro
 drives it on a real pty), and the meters are an empty reading.  What is pinned is the round
 trip: a mark writes the seat `fix-api`'s record and never `[defaults]`, effort steps within its
 model's own words, `Models` ticks a whole block in off a list, and Version asks no harness
-anything.  Discord's page is test_discord_row's.
+anything.
 """
 
 from contextlib import ExitStack, redirect_stdout
@@ -67,6 +67,8 @@ class Editor(unittest.TestCase):
         # The build under `c`'s rows is a git call; it is pinned, not the checkout.
         self.stack.enter_context(patch.object(update, "agentkit_version",
                                               return_value="2816 · 2026-09-29"))
+        # ... and waited for, so every draw has it
+        self.stack.enter_context(patch.object(menu.Fetch, "is_alive", return_value=False))
         self.path = self.home / "config.toml"
         self.path.write_text((REPO / "config.default.toml").read_text())
         config.ensure_dirs()
@@ -175,6 +177,7 @@ class Editor(unittest.TestCase):
                 patch.object(update, "behind") as asked:
             self.drive("down", "down", "right")   # four draws
             self.drive("x")                       # a key that does nothing: two draws
+            self.drive("x", session="fix-api")    # a session's models ask nothing
         self.assertEqual((versions.call_count, build.call_count, asked.call_count), (0, 2, 0))
 
     def test_a_failed_save_changes_nothing_and_says_why_on_a_phone(self):
@@ -199,18 +202,18 @@ class Editor(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), before)
 
     def test_a_model_called_like_a_row_is_a_model(self):
-        self.path.write_text(self.path.read_text() + '\n[models.Discord]\nharness = "claude"\n'
+        self.path.write_text(self.path.read_text() + '\n[models.Notifications]\nharness = "claude"\n'
                              'model = "m"\neffort = "high"\nprovider = "anthropic"\n')
-        with patch.object(menu, "config_discord") as step:
-            # fable, opus, then Discord, a Claude
+        with patch.object(menu.notifications_page, "show") as step:
+            # fable, opus, then Notifications, a Claude
             self.drive("down", "down", "right", "space", session="fix-api")
         self.assertEqual(step.call_count, 0)
-        self.assertEqual(self.record()["workers"], ["opus", "astra", "Discord"])
+        self.assertEqual(self.record()["workers"], ["opus", "astra", "Notifications"])
 
     def test_main_screen_lists_values(self):
         _, screen = self.drive()
         self.assertTrue(screen.startswith("agentkit · config "), screen)
-        for bit in ("orch", "Claude", "■", "□", "━━━━─", "Models", "Discord",
+        for bit in ("orch", "Claude", "■", "□", "━━━━─", "Models", "Notifications",
                     "Version 2816 · 2026-09-29", "esc back"):
             self.assertIn(bit, screen)
         opus = config.model_name(config.load(), "opus")      # by its full name, orchestrating

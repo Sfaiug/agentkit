@@ -102,15 +102,7 @@ class ReadingAMachinesHistoryMovesTheRule(unittest.TestCase):
         term = Terminal(home, size=(120, 40), env=env)
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
-        term.wait("esc leave")
-        term.keys("c")
-        term.wait("Machines")
-        if clock is not None:
-            self.at(clock, 1001.0)
-        term.wait(lambda s: "agentkit · config " in s and "Machines" in s)
-        term.keys(*(["Down"] * 4))
-        term.wait("› Machines")
-        term.keys("Enter")
+        term.open("Machines")
         if clock is not None:
             term.wait("› this one")
             self.at(clock, 1002.0)

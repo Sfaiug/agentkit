@@ -49,7 +49,7 @@ check gamma
 finish
 '''
 # smoke.sh's own offline blocks run queue and provider meters, the run queue's check failing.
-OFFLINE = (ENTRY + "slot_queue_check() { return 1; }\nusage_fresh_check() { :; }\n"
+OFFLINE = (ENTRY + "REPO=$PWD; python3() { return 1; }\nusage_fresh_check() { :; }\n"
            + "".join(body for name, body in smoke_blocks((REPO / "tests/smoke.sh").read_text())
                      if name in ("offline_slots", "offline_usage"))
            + "# --- shared offline result\nfinish\n")

@@ -11,7 +11,7 @@ from unittest.mock import patch
 from test_lander import LanderFixture, ONCE, SUITE, gate, land, record, run, worker
 from test_landing_red_on_the_tip_pauses import NAMING
 from agentkit import (config, delivery_latency, gitcall, history, landing_history, suite_times,
-                      verification_delta, verification_patterns, verification_repair)
+                      verification_delta, verification_patterns, verification_repair, verification_result)
 
 PIECES = (" FROM checks c LEFT JOIN landing_decisions d "
           "ON c.run_id=d.run_id AND c.tree=d.head_sha AND c.rowid>d.after_check "
@@ -376,6 +376,79 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         check(["first", "later"])
         self.assertIsNone(ask()[0])
 
+    def test_case_alerts_project_files_for_repair_and_keep_exact_evidence(self):
+        self.advance(**{"AGENTS.md": f"---\ntests: {NAMING}\n---\n",
+                        "repeat.zz": "w", "also.zz": "z", "flaky.zz": "y", "costly.zz": "x"})
+        base = run.git(self.repo, "write-tree")
+        (self.repo / "costly.zz").write_text("changed")
+        self.commit("change costly")
+        identity = run.commit_identity(self.repo)
+        tree = identity["tree_sha"]
+        state, shadow = {"waiting_on": {"line": "main"}}, (base, tree, (NAMING,))
+        names = ["repeat.zz::test_x[p q]", "repeat.zz#other", "also.zz#check", "flaky.zz::late"]
+        prices = json.dumps({"repeat.zz": 2, "also.zz": 3, "flaky.zz": 1, "costly.zz": 120})
+        landing_history.hold("main", "last", tree, (["one", "last"], 2))
+
+        def failed(which, *, flake=("flaky.zz::late",)):
+            with landing_history.check(self.root / "first", state, identity, "check",
+                                       (["one", "first"], 2), shadow=shadow) as attempt:
+                attempt.outcome, attempt.marks = "fail", [1]
+                attempt.evidence = ([{"tests": which}], list(flake), [[1, 1]])
+            return self.rows("SELECT rowid, verification_alert FROM landing_decisions "
+                             "ORDER BY rowid DESC LIMIT 1")[0]
+
+        def sample():
+            with (patch.object(suite_times, "handed", return_value=prices),
+                  landing_history.check(self.root / "last", state, identity, "check",
+                                        (["other", "one", "last"], 2), shadow=shadow,
+                                        scratch=self.repo) as attempt):
+                attempt.outcome, attempt.marks, attempt.evidence = "pass", [0], ([], [], [[0]])
+                return attempt.sample
+
+        row, raw = failed(names)
+        self.assertNotIn(".zz", raw)
+        data = json.loads(raw)
+        self.assertEqual((data["v"], data["files"]), (2, {
+            digest("repeat.zz::test_x[p q]"): digest("repeat.zz"),
+            digest("repeat.zz#other"): digest("repeat.zz"),
+            digest("also.zz#check"): digest("also.zz"),
+            digest("flaky.zz::late"): digest("flaky.zz")}))
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("UPDATE landing_decisions SET through_check=after_check+1 WHERE rowid=?", (row,))
+        ref = verification_result.reference(row)
+        self.assertNotIn("files", ref)
+        self.assertEqual((ref["labels"], ref["flaky"]), (sorted(map(digest, names)), [digest("flaky.zz::late")]))
+        self.assertEqual(verification_repair.labels("main", "one", NAMING, landing_history.time.time()),
+                         tuple(sorted(map(digest, names[:-1]))))
+        offered = sample()
+        self.assertEqual(set(offered[4]), {"repeat.zz", "also.zz"})
+        (forecast,), = self.rows("SELECT verification_forecast FROM landing_decisions ORDER BY rowid DESC LIMIT 1")
+        self.assertEqual(json.loads(forecast)["sample"],
+                         {"files": sorted(map(digest, ("repeat.zz", "also.zz"))), "known_seconds": 5, "scope": "repair"})
+        self.assertIsNone(sample())
+
+        _, mixed = failed(["repeat.zz", "also.zz#check"], flake=())
+        self.assertEqual(json.loads(mixed)["files"], {digest("also.zz#check"): digest("also.zz")})
+        self.assertEqual(set(sample()[4]), {"repeat.zz", "also.zz"})
+
+        _, unpriced = failed(names + ["unknown.zz::missing"])
+        self.assertEqual(json.loads(unpriced)["v"], 2)
+        self.assertIsNone(sample())
+
+        for extra in ("../bad.zz#case", "repeat.zz::bad\ufffdcase", " ::case"):
+            _, fallback = failed(names + [extra])
+            parsed = json.loads(fallback)
+            self.assertEqual((parsed["v"], "files" in parsed, parsed["labels"]),
+                             (1, False, sorted(map(digest, names + [extra]))))
+            self.assertIsNone(sample())
+        bare = len(json.dumps({"v": 1, "labels": sorted(map(digest, names)),
+                               "flaky": [digest("flaky.zz::late")], "attempts": [2]}, separators=(",", ":")))
+        with patch.object(landing_history, "_PAYLOAD_BYTES", bare):
+            _, tight = failed(names)
+        self.assertEqual(json.loads(tight)["v"], 1)
+        self.assertNotIn("files", json.loads(tight))
+        self.assertIsNone(sample())
+
     def test_sample_requires_the_original_open_check_after_triggers(self):
         base = run.git(self.repo, "write-tree")
         (self.repo / "one.zz").write_text("new")
@@ -571,6 +644,113 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         self.assertEqual(
             self.rows("SELECT outcome, verification_shadow FROM landing_decisions ORDER BY rowid")[1:],
             [("pass", None), ("pass", None), ("fail", None), *((None, None),) * 4])
+
+    def test_oversized_change_keeps_bounded_direct_sample_without_reading_blobs(self):
+        (self.repo / "link.case").symlink_to("existing.case")
+        (self.repo / "dir.case").mkdir()
+        self.advance(**{"AGENTS.md": f"---\ntests: {NAMING}\n---\n", "dir.case/x": "d",
+                        "existing.case": "x", "other.case": "x" * 20, "again.case": "y"})
+        base = run.git(self.repo, "write-tree")
+        (self.repo / "existing.case").write_text("update")
+        (self.repo / "new.case").write_text("new")
+        self.commit("oversized change")
+        identity = run.commit_identity(self.repo)
+        tree = identity["tree_sha"]
+        prices = {"existing.case": 1, "other.case": 2, "again.case": 3}
+
+        def observe(extra=None, *, stack=None, split=None):
+            raw = json.dumps(prices if extra is None else {**prices, **extra})
+            with (patch.object(suite_times, "handed", return_value=raw),
+                  patch.object(landing_history, "_split", return_value=split)):
+                return landing_history._forecast(self.repo, base, tree, (NAMING,),
+                                                 with_names=True, stack=stack)
+
+        normal = json.loads(observe()[0])
+        self.assertNotIn("limited", normal)
+        self.assertNotIn("scope", normal["sample"])
+
+        with (patch.object(verification_patterns, "MAX_CHANGE_BYTES", 1),
+              patch.object(verification_patterns, "_contents", side_effect=AssertionError)):
+            # Default impact contract stays None; opting in signals only change-bytes and preserves stops.
+            self.assertIsNone(verification_patterns.impact(
+                self.repo, base, tree, prices, ["existing.case", "new.case"], require_files=True))
+            for stop in (record.StopRequested, gitcall.Stopped):
+                with (patch.object(verification_patterns, "_blob_sizes", side_effect=stop("stop")),
+                      self.assertRaises(stop)):
+                    verification_patterns.impact(
+                        self.repo, base, tree, prices, ["existing.case", "new.case"],
+                        require_files=True, allow_change_limit=True)
+
+            # A valid sealed check binds the direct sample and attributes alerts only to computed groups.
+            state = {"waiting_on": {"line": "main"}}
+            with (patch.object(suite_times, "handed", return_value=json.dumps(prices)),
+                  landing_history.check(self.root / "last", state, identity, "check",
+                                        (["first", "last"], 2), shadow=(base, tree, (NAMING,)),
+                                        scratch=self.repo) as attempt):
+                (row, at, seal, raw), = self.rows(
+                    "SELECT rowid, started_at, verification_shadow, verification_forecast "
+                    "FROM landing_decisions ORDER BY rowid DESC LIMIT 1")
+                self.assertEqual(attempt.sample, (row, at, seal, digest(raw), ("existing.case", "new.case")))
+                attempt.outcome, attempt.marks = "fail", [1]
+                attempt.evidence = ([{"tests": ["existing.case", "new.case", "other.case"]}], [], [[1]])
+            data = json.loads(raw)
+            self.assertIsInstance(data.pop("elapsed"), float)
+            self.assertEqual(data, {
+                "v": 1, "limited": "change-bytes",
+                "direct": [digest("existing.case")], "unpriced": [digest("new.case")],
+                "seconds": {"direct": 1},
+                "sample": {"files": sorted(map(digest, ("existing.case", "new.case"))),
+                           "known_seconds": 1, "scope": "direct"}})
+            (comparison,), = self.rows("SELECT verification_comparison FROM landing_decisions")
+            self.assertEqual(json.loads(comparison)["labels"], {
+                digest("existing.case"): ["direct"], digest("new.case"): ["unpriced"],
+                digest("other.case"): []})
+
+            # Split cost applies to the direct sample; oversize direct sets never truncate and keep repair.
+            hint = "h" * 64
+            split_raw, split_names = observe(split=(hint, {"existing.case": 15.0}))
+            self.assertEqual(split_names, ("existing.case", "new.case"))
+            self.assertEqual(json.loads(split_raw)["sample"], {
+                "files": sorted(map(digest, split_names)), "known_seconds": 15,
+                "split_hint": hint, "scope": "direct"})
+            self.assertEqual(json.loads(split_raw)["seconds"], {"direct": 1})
+
+            for cap_patch in (patch.object(verification_patterns, "MAX_OUTPUT", 1),
+                              patch.object(landing_history, "_split", return_value=(hint, {"existing.case": 61.0}))):
+                with cap_patch, patch.object(suite_times, "handed", return_value=json.dumps(prices)):
+                    capped_raw, capped_names = landing_history._forecast(
+                        self.repo, base, tree, (NAMING,), with_names=True)
+                self.assertIsNone(capped_names)
+                capped = json.loads(capped_raw)
+                self.assertEqual((capped["limited"], capped["direct"], capped["unpriced"]),
+                                 ("change-bytes", [digest("existing.case")], [digest("new.case")]))
+                self.assertNotIn("sample", capped)
+
+            with patch.object(verification_repair, "overlap", return_value=(digest("again.case"),)):
+                rep_raw, rep_names = observe(
+                    {"existing.case": 120}, stack=("main", (["first", "last"], 2)))
+            self.assertEqual(rep_names, ("again.case",))
+            self.assertEqual(json.loads(rep_raw)["sample"], {
+                "files": [digest("again.case")], "known_seconds": 3, "scope": "repair"})
+
+            # Stale/non-regular timings, blob-size failures on either pass, and other limits stay None.
+            for bad in ("missing.case", "link.case", "dir.case"):
+                with self.subTest(stale=bad):
+                    self.assertEqual(observe({bad: 4}), (None, None))
+            with patch.object(verification_patterns, "_blob_sizes", return_value=None):
+                self.assertEqual(observe(), (None, None))
+            real_sizes = verification_patterns._blob_sizes
+            seen = []
+            def fail_second(git, oids):
+                seen.append(len(oids))
+                return None if len(seen) == 2 else real_sizes(git, oids)
+            with patch.object(verification_patterns, "_blob_sizes", side_effect=fail_second):
+                self.assertEqual(observe(), (None, None))
+            self.assertEqual(len(seen), 2)
+            with patch.object(verification_patterns, "MAX_BYTES", 15):
+                self.assertEqual(observe(), (None, None))
+            with patch.object(verification_patterns, "impact", return_value={"limited": "other"}):
+                self.assertEqual(observe(), (None, None))
 
     def test_unwritable_history_cannot_stop_a_check(self):
         member = self.member("first")

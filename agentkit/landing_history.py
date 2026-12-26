@@ -474,7 +474,9 @@ def _repair_sample(delta, prices, split, commands, line, batch):
         return None
     members, size = batch
     runs = batch_replay._batch(json.dumps(members), size) or ()
-    alerts = verification_repair.overlap(line, runs, commands[0], time.time())
+    alerts = verification_repair.overlap(line, runs, commands[0], time.time(), files=True)
+    if not alerts:
+        return None
     known = {hashlib.sha256(name.encode()).hexdigest(): name for name in prices}
     if not known.keys() >= set(alerts):
         return None
@@ -502,17 +504,31 @@ def _forecast(scratch, base, tree, commands=(), *, with_names=False, stack=None)
     delta = verification_delta.direct(scratch, base, tree, prices)
     if not delta or delta["removed"] or not all(map(suite_maintenance._file, delta["unpriced"])):
         return none
-    impact = verification_patterns.impact(scratch, base, tree, prices, delta["paths"], require_files=True)
+    impact = verification_patterns.impact(
+        scratch, base, tree, prices, delta["paths"], require_files=True, allow_change_limit=True)
     if not impact:
         return none
-    groups = {"direct": delta["names"], "patterns": impact["patterns"]}
-    for budget in (10, 30, 60):
-        groups[f"related{budget}"] = _related(impact["related"], prices, budget)
+    limited = impact.get("limited")
+    if limited is not None:
+        if limited != "change-bytes":
+            return none
+        groups = {"direct": delta["names"]}
+    else:
+        groups = {"direct": delta["names"], "patterns": impact["patterns"]}
+        for budget in (10, 30, 60):
+            groups[f"related{budget}"] = _related(impact["related"], prices, budget)
     data = {"v": 1, "unpriced": _digests(delta["unpriced"])}
+    if limited:
+        data["limited"] = limited
     data.update((key, _digests(names)) for key, names in groups.items())
     data["seconds"] = {key: math.fsum(prices[name] for name in names) for key, names in groups.items()}
     split = _split(scratch, base, commands)
-    sample = _sample(delta, impact, prices, split)
+    if limited:
+        sample = _sample(delta, {"related": (), "patterns": ()}, prices, split)
+        if sample is not None:
+            sample = sample[0], {**sample[1], "scope": "direct"}
+    else:
+        sample = _sample(delta, impact, prices, split)
     if sample is None and stack:
         sample = _repair_sample(delta, prices, split, commands, *stack)
     data["elapsed"] = time.monotonic() - started
@@ -527,9 +543,28 @@ def _forecast(scratch, base, tree, commands=(), *, with_names=False, stack=None)
     return none
 
 
+def _file_map(names):
+    """Exact digest -> file digest for valid `names`, or None on invalid or ambiguous input."""
+    from . import land
+    mapped = {}
+    for name in names:
+        # A case suffix can hold the only trace of a decoding error.
+        if "\ufffd" in name:
+            return None
+        file = land._file(name)
+        if not suite_maintenance._file(file):
+            return None
+        try:
+            key, target = _digests([name])[0], _digests([file])[0]
+        except ValueError:
+            return None
+        if (file != name) != (key != target) or mapped.setdefault(key, target) != target:
+            return None
+    return mapped
+
+
 def _record_comparison(db, forecast, alert, labels, flaky, where, args):
     """Which groups selected each alerted file, independent of what actually ran."""
-    from . import land
     data = json.loads(forecast)
     selected = {}
     for group in sorted((*data["seconds"], "unpriced")):
@@ -537,13 +572,9 @@ def _record_comparison(db, forecast, alert, labels, flaky, where, args):
             selected.setdefault(digest, []).append(group)
 
     def matches(names):
-        # A case suffix can hold the only trace of a decoding error.
-        if any("\ufffd" in name for name in names):
-            raise ValueError("invalid test name")
-        files = {land._file(name) for name in names}
-        if not all(map(suite_maintenance._file, files)):
+        if (mapped := _file_map(names)) is None:
             raise ValueError("invalid test file")
-        return {key: selected.get(key, []) for key in _digests(files)}
+        return {key: selected.get(key, []) for key in sorted(set(mapped.values()))}
 
     payload = json.dumps({"v": 1, "alert": hashlib.sha256(alert.encode()).hexdigest(),
                           "forecast": hashlib.sha256(forecast.encode()).hexdigest(),
@@ -583,15 +614,21 @@ def _record_verification_alert(db, result, row, stack, head, started, finished, 
     if outcome == "pass":
         labels, confirmed = [], []
     flaky = flaky.copy()
-    payload = json.dumps({"v": 1, "labels": confirmed,
-                          "flaky": _digests(flaky), "attempts": list(map(len, exits))},
-                         separators=(",", ":"))
-    if len(payload) <= _PAYLOAD_BYTES:
-        where = _CHECK + "AND finished_at=? AND outcome=? AND verification_shadow=? " + _BOUNDS
-        args = row, *stack, head, started, finished, outcome, seal, after, through
-        alert = _attach(db, "verification_alert", payload, where, args)
-        if alert and forecast and (labels or flaky):
-            _optional(db, _record_comparison, forecast, alert, labels, flaky, where, args)
+    base = {"v": 1, "labels": confirmed, "flaky": _digests(flaky), "attempts": list(map(len, exits))}
+    payload = json.dumps(base, separators=(",", ":"))
+    if len(payload) > _PAYLOAD_BYTES:
+        return
+    if outcome == "fail" and (mapped := _file_map(labels)):
+        files = {key: target for key, target in sorted(mapped.items()) if key != target}
+        if files and files.keys().isdisjoint(files.values()):
+            projected = json.dumps({**base, "v": 2, "files": files}, separators=(",", ":"))
+            if len(projected) <= _PAYLOAD_BYTES:
+                payload = projected
+    where = _CHECK + "AND finished_at=? AND outcome=? AND verification_shadow=? " + _BOUNDS
+    args = row, *stack, head, started, finished, outcome, seal, after, through
+    alert = _attach(db, "verification_alert", payload, where, args)
+    if alert and forecast and (labels or flaky):
+        _optional(db, _record_comparison, forecast, alert, labels, flaky, where, args)
 
 
 def _optional(db, writer, *args):

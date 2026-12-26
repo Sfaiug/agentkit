@@ -1,4 +1,4 @@
-"""The `c` screen's Discord row names who a card pings and which webhook it goes to. Offline.
+"""The `c` screen's Notifications row names who a card pings and which webhook it goes to. Offline.
 
 The name is learned from Discord itself, with no bot: a delivered card's receipt, the created
 message, carries the mentioned user in `mentions`. A local webhook answers the way Discord does,
@@ -79,10 +79,10 @@ class DiscordRow(unittest.TestCase):
             (config.SECRETS / name).write_text(value + "\n")
 
     def row(self):
-        """The Discord row's value, as the `c` screen draws it."""
+        """The Notifications row's value, as the `c` screen draws it."""
         lines, _ = menu.config_body(config.load())
-        return next(re.fullmatch(r"  Discord +(.*)", line).group(1) for line in lines
-                    if line.startswith("  Discord "))
+        return next(re.fullmatch(r"  Notifications +(.*)", line).group(1) for line in lines
+                    if line.startswith("  Notifications "))
 
     def page(self, *typed):
         """The Discord page with each of `typed` typed under its row in turn, a row down from
@@ -101,7 +101,7 @@ class DiscordRow(unittest.TestCase):
     def deliver(self):
         receipt = {}
         self.assertEqual(notify.post(channels.card_payload(notify.title("needs", "seat")),
-                                     [], "Merge?", receipt), 0)
+                                     notify.webhook(), "Merge?", receipt), 0)
         self.assertEqual(receipt["status"], "delivered")
 
     def test_the_name_is_learned_from_a_receipt_and_drawn_with_the_webhook_tail(self):

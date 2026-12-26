@@ -3,7 +3,7 @@
 The origin is a bare repository on disk, `<root>/remotes/<owner>/<name>.git`, so a run can
 branch, push, fetch and land with no network, and ak reads `<owner>/<name>` off the origin's
 path as it reads a GitHub slug off its URL.  `main` starts with one commit, `init`, holding an
-empty `.keep`, an AGENTS.md declaring a passing suite, no live product and no real users, and
+empty `.keep`, an AGENTS.md declaring a passing suite, no live product and real users, and
 the files given, pushed and tracked. Git runs in the Home's environment, so commits carry its
 placeholder name.
 
@@ -23,7 +23,7 @@ class Rig:
         self.path = home.path / "code" / name
         self._git(home.path, "init", "-q", "--bare", "-b", "main", str(self.bare))
         self._git(home.path, "clone", "-q", str(self.bare), str(self.path))
-        self.commit({".keep": "", "AGENTS.md": "---\ntests: true\nhealth: none\nusers: none\n---\n",
+        self.commit({".keep": "", "AGENTS.md": "---\ntests: true\nhealth: none\nusers: real\n---\n",
                      **(files or {})}, "init", push=False)
         self.git("push", "-q", "-u", "origin", "main")
         self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")

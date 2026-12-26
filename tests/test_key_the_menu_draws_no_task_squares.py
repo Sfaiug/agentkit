@@ -86,7 +86,7 @@ class TheMenuDrawsNoTaskSquares(unittest.TestCase):
                            and got[0].startswith("›") and any(got[1]), bound=OPENS)
         self.assertIsNone(SQUARES.search(screen), screen)
         row, line = opened(screen, "fix-api")
-        self.assertRegex(row, r" · 2 tasks  ")      # then the row's options
+        self.assertRegex(row, r" · 2 tasks$")
         self.assertEqual(line, (f"{UNDER}{'fix-api':<14}  build   Spark 1.3 Contributor xhigh",
                                 f"{UNDER}Opus 5.5 xhigh  review  Opus 5.5 xhigh"))
 

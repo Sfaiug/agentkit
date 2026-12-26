@@ -67,7 +67,7 @@ class OwnPr(unittest.TestCase):
         self.git("config", "user.name", "Fixture")
         self.git("config", "user.email", "fixture@localhost")
         self.git("remote", "add", "origin", str(self.remote))
-        (self.repo / "AGENTS.md").write_text("---\nusers: none\ntests: test -f fence.txt\nhealth: none\n---\n# acme\n")
+        (self.repo / "AGENTS.md").write_text("---\nusers: real\ntests: test -f fence.txt\nhealth: none\n---\n# acme\n")
         (self.repo / "fence.txt").write_text("base\n")
         self.git("add", ".")
         self.git("commit", "-qm", "Base")

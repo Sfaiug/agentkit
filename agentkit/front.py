@@ -83,7 +83,7 @@ def _weigh():
         first[unit] = True
     try:
         for path, ahead in first.items():
-            weight = host.CPU_WEIGHT_MAX if ahead else BEHIND
+            weight = host.KERNEL_WEIGHT_MAX if ahead else BEHIND
             if host._cpu_weight(path) != weight:
                 subprocess.run(["systemctl", "--user", "set-property", "--runtime", path.name,
                                 f"CPUWeight={weight}"],

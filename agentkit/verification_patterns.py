@@ -121,7 +121,7 @@ class _GitPath(str):
         return super().encode(encoding, errors)
 
 
-def _query(git, empty, base_tree, tree, changed):
+def _query(git, empty, base_tree, tree, changed, allow_change_limit=False):
     changed = list(map(_GitPath, changed))
     if any(len(path.encode()) > 4096 for path in changed):
         raise ValueError("oversized Git path")
@@ -131,8 +131,12 @@ def _query(git, empty, base_tree, tree, changed):
         raise ValueError("missing changed files")
     oids = [*before.values(), *after.values()]
     sizes = _blob_sizes(git, dict.fromkeys(oids))
-    if sizes is None or sum(sizes[oid] for oid in oids) > MAX_CHANGE_BYTES:
-        raise ValueError("unavailable or excessive change")
+    if sizes is None:
+        raise ValueError("unavailable change")
+    if sum(sizes[oid] for oid in oids) > MAX_CHANGE_BYTES:
+        if allow_change_limit:
+            return None, None, "change-bytes"
+        raise ValueError("excessive change")
     blobs = dict(_contents(git, sizes, {}))
     query = Counter()
     for path in changed:
@@ -151,7 +155,7 @@ def _query(git, empty, base_tree, tree, changed):
                 query[word] += abs(count)
                 if len(query) > MAX_QUERY_TERMS:
                     raise ValueError("excessive query")
-    return query, blobs
+    return query, blobs, None
 
 
 def _rank(query, hits, lengths):
@@ -194,18 +198,22 @@ def matches(checkout, tree, times, changed_paths, excluded=()):
     return result["patterns"] if result is not None else None
 
 
-def impact(checkout, base_tree, tree, times, changed_paths, *, require_files=False):
+def impact(checkout, base_tree, tree, times, changed_paths, *, require_files=False,
+           allow_change_limit=False):
     """Pattern matches and ranked tests for all regular-file edits between two known trees.
 
     Binary blobs (containing NUL) contribute no words. Return None if unavailable or over bounds.
-    With require_files, every unchanged timing name must be a regular file in tree.
+    With require_files, every unchanged timing name must be a regular file in tree. With
+    allow_change_limit, exceeding MAX_CHANGE_BYTES returns {"limited": "change-bytes"} after
+    validating changed and unchanged blob sizes without reading contents.
     """
     if not isinstance(base_tree, str) or not local_objects._oid(base_tree := base_tree.lower()):
         return None
-    return _scan(checkout, tree, times, changed_paths, (), base_tree, require_files)
+    return _scan(checkout, tree, times, changed_paths, (), base_tree, require_files, allow_change_limit)
 
 
-def _scan(checkout, tree, times, changed_paths, excluded, base_tree, require_files=False):
+def _scan(checkout, tree, times, changed_paths, excluded, base_tree,
+          require_files=False, allow_change_limit=False):
     if (not isinstance(tree, str) or not local_objects._oid(tree := tree.lower())
             or not isinstance(times, Mapping)
             or isinstance(changed_paths, (str, bytes, bytearray))
@@ -249,12 +257,15 @@ def _scan(checkout, tree, times, changed_paths, excluded, base_tree, require_fil
                 return None
             if tree == empty:
                 return result
-            query, cached = {}, {}
+            query, cached, limited = {}, {}, None
             if base_tree is not None:
-                query, cached = _query(git, empty, base_tree, tree, changed)
+                query, cached, limited = _query(git, empty, base_tree, tree, changed, allow_change_limit)
             files = _lookup(git, empty, tree, by_path)
             if require_files and times.keys() - skip != files.keys():
                 return None
+            if limited:
+                return ({"limited": limited}
+                        if _blob_sizes(git, dict.fromkeys(files.values())) is not None else None)
             return _evaluate(git, files, by_path, changed, query, cached)
     except (gitcall.Stopped, record.StopRequested):
         raise

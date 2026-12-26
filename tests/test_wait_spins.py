@@ -15,6 +15,7 @@ import sys
 import termios
 import threading
 import tty
+from contextlib import nullcontext
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -163,6 +164,25 @@ class Spins(unittest.TestCase):
             self.assertEqual(menu.waited(work, "config · restarting", back=False), "done")
         self.assertEqual(reads, 1)
 
+    def test_esc_as_a_job_s_answer_lands_is_back_and_no_other_key_typed_at_it_goes_on(self):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        tty.setcbreak(slave)
+        with os.fdopen(slave, "r") as keyboard, patch.object(sys, "stdin", keyboard), \
+                patch.object(terminal, "_TAKEN", SimpleNamespace(fd=slave, again=(None,))), \
+                patch.object(terminal, "frame", return_value={}):
+            # Of two ^Ds either side of Esc, only the one back on the page ends input.
+            for typed, after in (b"\r", None), (b"\x1b\x1b[C", "right"), (b"\x04\x1b\x04", "eof"):
+                polled = threading.Event()
+                fetch = menu.Fetch(lambda: (polled.wait(5), os.write(master, typed)))
+                # the wait's last look at the keyboard finds nothing: what is typed comes after it
+                with self.subTest(typed=typed), patch.object(
+                        menu, "moving", lambda *_a, **_kw: (polled.set(), fetch.join(5))[1]), \
+                        self.assertRaises(menu.Back) if after else nullcontext():
+                    menu._wait_job(fetch, "signing in", "checking Acme", back=True)
+                key = terminal.read_key(0)
+                self.assertEqual(key and key.name, after)
+
     def test_drop_keys_flushes_large_pty_queue_and_no_control_clears_ixon(self):
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
@@ -200,6 +220,14 @@ class Spins(unittest.TestCase):
                 patch.object(select, "select", side_effect=count_select):
             terminal.drop_keys()
         self.assertEqual(calls, 0)
+
+    def test_a_word_while_a_still_page_waits_on_a_fetch_ends_its_wait_once(self):
+        looks = iter([True] * 3)
+        # its wake is readable, before a frame is due however loaded the host is
+        with patch.object(menu, "time", SimpleNamespace(monotonic=lambda: 0.0)), \
+                patch.object(menu, "wait_key", return_value=None) as waited:
+            self.assertIsNone(menu.moving(motion.Clock(), wake=0, going=lambda: next(looks, False)))
+        self.assertEqual(waited.call_count, 1)
 
     def test_default_after_reads_current_motion_frame(self):
         joins, drawn = [], []

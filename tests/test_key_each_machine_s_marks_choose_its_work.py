@@ -36,10 +36,7 @@ class EachMachinesMarks(unittest.TestCase):
     def marks(self, row, *, keys=("Space",)):
         """acme-linux's page flips a mark at `keys`, and Machines then shows its `row`."""
         term = Terminal(self.home, size=(120, 35), env={"NO_COLOR": "1"})
-        term.wait("esc leave")
-        term.keys("c")
-        term.wait("Machines")
-        term.keys(*(["Down"] * 5), "Enter")
+        term.open("Machines")
         term.wait("config · machines")
         term.keys("Down", "Enter")
         term.wait("builds and reviews")

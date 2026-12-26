@@ -35,12 +35,15 @@ def _lenders():
             if data.get("worker", {}).get("logins") and config.adapter_path(harness).exists()]
 
 
-def into(home, subscriptions=False):
+def into(home, subscriptions=False, renew=False):
     """Lend `home` each harness's login: ({harness: [files placed]}, the epoch second the first
     of them stops authenticating and its harness, None where none does), and with
-    `subscriptions` a third value, {provider: account} of each subscription lent by name.  Where a
-    lend fails or a place it takes is taken it raises, leaving none lent: no caller is told what
-    to keep out of what it saves."""
+    `subscriptions` a third value, {provider: account} of each subscription lent by name.  With
+    `renew` each login's `auth seat` runs before its lend, in this HOME: where an adapter renews a
+    lapsed login in place, it is lent fresh.  Where a lend fails or a place it takes is taken it
+    raises, leaving none lent: no caller is told what to keep out of what it saves."""
+    if renew:
+        from . import worker    # here, not at the top: a check's own lend would load all of ak
     home = Path(home)
     home.mkdir(parents=True, exist_ok=True)
     listed = _listed() if subscriptions else {}
@@ -48,6 +51,8 @@ def into(home, subscriptions=False):
     try:
         for harness in _lenders():
             for provider, account in [(None, None), *listed.get(harness, ())]:
+                if renew:
+                    worker.auth_ok(harness, seat=True, account=account, provider=provider)
                 env = {**os.environ, **config.account_env(account),
                        **config.provider_env([provider] if provider else ())}
                 # Lent into a folder of its own, so what it placed is known without its
@@ -100,16 +105,14 @@ def _listed():
 
 
 def first_lapse():
-    """`into`'s first lapse for a check started now; None where a lend fails, which that check
-    reports.  Each harness's `auth seat` runs first, in this HOME: where an adapter renews a lapsed
-    login in place, it is lent fresh.  So only the tick asks this: a gate's own lending, `into`
-    alone, must not renew a real login from the landing suite."""
-    from . import worker    # here, not at the top: a check's own lend would load all of ak
+    """`into`'s first lapse for a check started now, subscriptions lent by name as tests/live.sh
+    borrows them; None where a lend fails, which that check reports.  On 26 Dec 2026 that check
+    started on a Grok login lent by name with two minutes left, which nothing had looked at, and
+    its failure put ak back.  Only the tick asks this: a gate's own lending must not `renew` a
+    real login from the landing suite."""
     try:
-        for harness in _lenders():
-            worker.auth_ok(harness, seat=True)
         with tempfile.TemporaryDirectory(prefix="lend-", dir=config.TMP) as home:
-            return into(home)[1]
+            return into(home, subscriptions=True, renew=True)[1]
     except FAILED:
         return None
 

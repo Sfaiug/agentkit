@@ -2,7 +2,7 @@
 
 from pathlib import PurePosixPath
 
-from . import config, gitcall
+from . import alike_tests, config, gitcall
 
 
 # The front matter lines ak reads; any other name (a typo of `tests:` included) is read by nothing.
@@ -62,15 +62,17 @@ def files_scope(wt, base_sha, specs=(), scratch=False, *, head="HEAD"):
     return "outside files: " + ", ".join(outside) if outside else ""
 
 
-def rules_check(wt, base_sha, scratch=False, *, head="HEAD", env=None):
-    """Refuse a branch that grows prose past what it may hold (`prose_grown`), or changes
+def rules_check(wt, base_sha, scratch=False, *, head="HEAD", env=None, at_ceiling=False,
+                reverts=None):
+    """Refuse a branch that grows prose (`prose_grown`) or, `at_ceiling`, its suite (`tests_grown`), or changes
     AGENTS.md so workers would not get it as written: a link, a Git filter, more than a harness
     reads of it, or a front matter line ak does not read; or grows its body past `BODY_WORDS` and
     past what the base holds.  A branch
     that leaves the file alone, or deletes it, passes that part."""
     if scratch:
         return ""
-    failure = prose_grown(wt, base_sha, head)
+    failure = prose_grown(wt, base_sha, head) or (
+        tests_grown(wt, base_sha, head, reverts) if at_ceiling else "")
     if failure:
         # a name `git_bytes` keeps whole can hold bytes no log or prompt written as UTF-8 takes
         return failure.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
@@ -135,6 +137,53 @@ def prose_grown(wt, base_sha, head="HEAD"):
                     "this adds into a test, a check or a comment at the code it is about; words that are "
                     "the product itself need the base's `content:` to name them first.")
     return ""
+
+
+def tests_grown(wt, base_sha, head="HEAD", reverts=None):
+    """A case sharing a file's setup costs 3% to 15% of a file of its own (5,500 files,
+    Dec 2026). A move counts once each way. A new suffix has nowhere to put its cases."""
+    from . import prompts
+
+    def listed(ref):
+        return set(gitcall.git_bytes(wt, "ls-tree", "-r", "--name-only", "-z", ref).split("\0"))
+
+    def tests(paths):
+        return set(filter(prompts.test_named, paths))
+
+    held, here = listed(base_sha), listed(head)
+    fork = listed(gitcall.git(wt, "merge-base", base_sha, "HEAD"))
+    # What merging leaves on the base, which may have gone on since the fork.
+    added, removed = tests(here - fork - held), tests((fork & held) - here)
+    if len(added) <= len(removed):
+        return ""
+    existing = {}
+    for path in tests(held):
+        existing.setdefault(PurePosixPath(path).suffix, set()).add(path)
+    added = {path for path in added if PurePosixPath(path).suffix in existing}
+    restored, room = set(), len(removed)
+    if reverts:
+        # watch.after_merge_revert requires the exact reverted tree, so the files its release took
+        # out come back; whatever else the branch adds counts as in any change.
+        before, after = listed(f"{reverts}^"), listed(reverts)
+        restored = added & (before - after)
+        room += max(0, len(restored) - len(removed & (after - before)))
+    if len(added) <= room:
+        return ""
+
+    def shown(path):
+        return path if path.isprintable() else repr(path)    # keep the refusal one loop note
+
+    into = []
+    for suffix, paths in sorted(existing.items()):
+        new = sorted(path for path in added - restored if PurePosixPath(path).suffix == suffix)
+        # If the last file of its kind is being split, keep it and extend it.
+        kept = paths & here
+        for path, alike in alike_tests.nearest(wt, base_sha, head, kept or paths, new) if new else ():
+            targets = " or ".join(map(shown, alike))
+            into.append(f"Put the cases from {shown(path)} into {targets}{'' if kept else ' from the base'}.")
+    return ("The suite is at its ceiling. A change adds no more test files than it takes out. "
+            f"This one adds {len(added)} and takes out {len(removed)}. "
+            f"{' '.join(into)} Or take out a file the new cases make needless.")
 
 
 def unknown_front_lines(text):

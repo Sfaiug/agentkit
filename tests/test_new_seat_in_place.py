@@ -109,7 +109,7 @@ class Keys(unittest.TestCase):
         mark = shown.mark()
         shown.send(ENTER + ESC)
         lines = shown.frame(after=mark)
-        self.assertEqual([line for line in lines if "fix-api-review" in line],
+        self.assertEqual([line for line in lines if "fix-api-r" in line],
                          [shown.highlighted(lines)])
         self.assertNotIn("<made", shown.text())
         shown.leave()
@@ -169,13 +169,13 @@ class Row(unittest.TestCase):
 
     def test_on_a_phone_its_crew_is_one_muted_line_cut_to_its_room(self):
         info = {"born": {}, "orchestrator": "opus", "crew": (["astra"], ["fable"])}
-        with patch.object(terminal, "colour_depth", lambda: 24):
+        with patch.multiple(terminal, colour_depth=lambda: 24, utf8=lambda: True):
             self.assertEqual(menu.crew(info, room=25),
                              terminal.styled("build: astra   review:…", "muted"))
             dim, mut = lambda s: terminal.styled(s, "dim"), lambda s: terminal.styled(s, "muted")
-            self.assertEqual(menu.crew_lines(info, {"names": 7, "name": 5, "orch": 4}, 40),
-                             [f"{' ' * 14}{dim('build')}   {mut('astra')}",
-                              f"       {mut('opus')}   {dim('review')}  {mut('fable')}"])
+            self.assertEqual(menu.crew_lines(info, {"names": 7, "left": 5}, 40),
+                             [f"{' ' * 9}{dim('build')}   {mut('astra')}",
+                              f"  {mut('opus')}   {dim('review')}  {mut('fable')}"])
 
     def test_a_seat_left_unnamed_is_named_off_the_names_taken_now(self):
         born = {"cfg": {}, "typed": "", "taken": set(), "name": "new",

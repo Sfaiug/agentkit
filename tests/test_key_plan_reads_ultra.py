@@ -77,7 +77,8 @@ class PlanReadsUltra(unittest.TestCase):
                         server=SERVER)
         term.wait(lambda screen: MAIN_KEYS in lines(screen))
         term.keys("c")
-        term.wait("› Fable 5.1")
+        # git's answer landed: past here only a key changes the screen
+        term.wait(lambda screen: "› Fable 5.1" in screen and "Version " in screen)
         for _ in range(10):
             if "› Subscriptions" in term.screen():
                 break

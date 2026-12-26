@@ -103,9 +103,10 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
     def wait_rule(self, term, test, why, bound=30):
         return self.wait_coloured(term, lambda s: test(s.splitlines()[1]), why, bound).splitlines()[1]
 
-    def apply_on(self, term, move=("Right", "Right")):
+    def apply_on(self, term, move=("Right", "Right", "Enter", "Escape"),
+                 says="1 session  + Fable 5.1 xhigh"):
         term.keys(*move, "a")
-        term.wait("1 session will change")
+        term.wait(says)
         term.keys("Enter")
         term.wait("✓ 1 session updated")
         term.keys("Escape")
@@ -169,7 +170,8 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
                          ("fable", ["opus", "fable"], ["opus"]))
         began = self.now + 1.0
         self.at(began)
-        self.apply_on(term, ("Up", "Up", "Right", "Right"))
+        self.apply_on(term, ("Up", "Up", "Right", "Right", "Enter", "Escape"),
+                      "1 session  + 6 Astra medium")
         self.at(began + SWEEP / 2)
         again = self.wait_rule(
             term,
@@ -188,7 +190,7 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
         self.at(self.now + SWEEP / 2)
         self.wait_rule(term, lambda r: lit_cells(r, border), "no light before reopening the page")
         began = self.now
-        term.keys("Right", "Right", "a")
+        term.keys("Down", "Down", "Right", "Enter", "Escape", "a")
         term.wait("⏎ apply to 1")
         self.assertEqual(lit_cells(self.rule(term), border), {})
         term.keys("Escape")

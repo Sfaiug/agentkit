@@ -47,6 +47,11 @@ STARTING = 6 * SLOT_POLL    # seconds past launching a worker that a run counts 
 
 
 GATE_POLL = 15      # seconds between a waiting gate's tries for a turn; each rewrites its log line
+# Seconds after which a piece that has a turn asks for no free core at its next look.  The turn's
+# cores were counted as it was taken (`_more`); a look since counts whatever anyone on the host has
+# ready, and in the night of 26 December 2026 found no core free 160 times of 173: 11 turns were
+# held and 6 ran a piece.
+CORE_WAIT = 30
 HEAVY_CPUS = 0.7      # initial measured estimates; a repository's pieces may cost more
 HEAVY_MEM_MB = 410
 SUITE_BUSY = 75       # sysexits' EX_TEMPFAIL: a heavy suite's own host-wide lock is another copy's
@@ -1528,9 +1533,9 @@ class _GateHold:
         the `wanted()` pieces that wait for one, its own among them: the others go at once to
         the next holder in rank.
         Beside a piece of its own it takes an idle turn only while CPU and memory still fit
-        one more piece (`_piece_fits`). It waits for room without joining the host's line,
-        since it already holds a turn. The next piece looks once this one has its
-        turn, as a piece shows its threads only in a later look.  A turn joining mid-suite, or
+        one more piece (`_piece_fits`), a free core only until `CORE_WAIT`. It waits for room without
+        joining the host's line, since it already holds a turn. The next piece looks once this one
+        has its turn, as a piece shows its threads only in a later look.  A turn joining mid-suite, or
         one left idle for room, leaves the suite's pieces at once `uneven`.  A taker that exits
         without claiming a turn sheds any idle surplus before releasing `taking`, retaining one
         turn for the suite.
@@ -1545,7 +1550,7 @@ class _GateHold:
                     return None
             slot = None
             try:
-                fits = running_at_check = busy = None
+                fits = running_at_check = busy = since = None
                 while not stopped():
                     if busy:    # waited for out of `self.lock`, then all is looked at afresh
                         busy()
@@ -1593,7 +1598,11 @@ class _GateHold:
                                 self.shown = True
                     if idle:
                         running_at_check = running
-                        fits = _piece_fits(*cost, self.landing_since)
+                        now = time.monotonic()
+                        if since is None:
+                            since = now
+                        fits = _piece_fits(*cost, self.landing_since,
+                                           waited=now - since >= CORE_WAIT)
                         continue
                     if cost:
                         freed = self.more(self.slots, len(self.idle), cost)[0]
@@ -1891,12 +1900,14 @@ def _memory_candidates(memory, cost):
     return [_fits(room, cost) for room in rooms if run_record.finite_number(room)]
 
 
-def _piece_fits(cpus, mem_mb, landing_since):
-    """An idle turn is already reserved. Only live room can have gone away."""
+def _piece_fits(cpus, mem_mb, landing_since, waited=False):
+    """An idle turn is already reserved. Only live room can have gone away: memory, the line's
+    share of the CPU beside a waiting run, and a free core, unless it has `waited` for one."""
     if landing_since is None:
-        room, shared = host.cpu_room(), None
+        room, shared = (None if waited else host.cpu_room()), None
     else:
-        room, usage = host.cpu_room_with_usage(orch.slice_cgroup, orch.run_slice_cgroup)
+        room, usage = host.cpu_room_with_usage(orch.slice_cgroup, orch.run_slice_cgroup,
+                                               room=not waited)
         shared = _shared_cpu_free(usage, _effective_cpu(usage), landing_since)
     if any(free is not None and _fits(free, cpus) < 1 for free in (room, shared)):
         return False
@@ -2756,10 +2767,13 @@ def check_suite_pieces(_argv=()):
     the target's fallback, as pieces 1/3, 2/3 and 3/3 at once, each naming what it ran in a file
     of its own (`AK_RAN`), then as one piece (1/1), passing and naming its tests in another: each
     test once there and once among the pieces (`unlike`), so a split proves itself against its
-    own whole run.  Then as one piece given a test they named and one none of them did
-    (`AK_ONLY`), to name just the first as run and just the second as not there
-    (`AK_NOT_THERE`): ak retries a red piece's tests so, and narrows a red line by them.  That
-    run's exit is not read, as a runner may fail there (`passes_what_it_holds`)."""
+    own whole run.  Then as one piece with `AK_ONLY` listing named tests (one, and two where the
+    suite holds them), which must pass and name just those as run (`AK_RAN`) with none failed
+    (`AK_FAILED`) or not there (`AK_NOT_THERE`); listing just a test none of them named, ended by
+    its runner (`ran_to_end`) and naming just it as not there; and listing both together, naming
+    just the first as run, just the second as not there, and nothing else as failed, exiting 0 or
+    ending by its runner attributing the failure to just that absent test in `AK_FAILED`: ak
+    retries a red piece's tests so, and narrows a red line by them (`passes_what_it_holds`)."""
     command = gitcall.declared(Path.cwd(), "tests")
     if not command or not names_shard(command):
         raise SystemExit("The branch's tests: line must name AK_SHARD")
@@ -2776,8 +2790,7 @@ def check_suite_pieces(_argv=()):
             errors="surrogateescape")) if line.strip()]
 
     with tempfile.TemporaryDirectory() as scratch:
-        files = {name: Path(scratch, name) for name in
-                 ("1", "2", "3", "whole", "AK_ONLY", "AK_RAN", "AK_NOT_THERE")}
+        files = {name: Path(scratch, name) for name in ("1", "2", "3", "whole")}
         pieces = [subprocess.Popen(["bash", "-c", command], env={
             **env, "AK_SHARD": f"{index}/3", "AK_RAN": str(files[str(index)])})
             for index in range(1, 4)]
@@ -2794,16 +2807,40 @@ def check_suite_pieces(_argv=()):
             raise SystemExit("Pieces 1/3, 2/3 and 3/3 together, and the line run as one piece "
                              "(1/1), must each name every test once in AK_RAN; times named by "
                              "the pieces/the whole: " + off)
+
+        def only(label, tests):
+            box = {key: Path(scratch, f"{label}-{key}")
+                   for key in ("AK_ONLY", "AK_RAN", "AK_FAILED", "AK_NOT_THERE")}
+            box["AK_ONLY"].write_bytes(
+                "".join(f"{test}\n" for test in tests).encode(errors="surrogateescape"))
+            code = subprocess.run(["bash", "-c", command], env={
+                **env, "AK_SHARD": "1/1", **{key: str(path) for key, path in box.items()}
+            }).returncode
+            return code, {key: set(reported(box[key]))
+                          for key in ("AK_RAN", "AK_FAILED", "AK_NOT_THERE")}
+
         asked, lacked = named[0], max(named, key=len) + "-not-there"   # longer than any named
-        files["AK_ONLY"].write_bytes(f"{asked}\n{lacked}\n".encode(errors="surrogateescape"))
-        subprocess.run(["bash", "-c", command], env={
-            **env, "AK_SHARD": "1/1", **{key: str(files[key]) for key in
-                                         ("AK_ONLY", "AK_RAN", "AK_NOT_THERE")}})
         # which tests, not how often: a suite of parts may name an absent test once in each
-        if [set(reported(files[key])) for key in ("AK_RAN", "AK_NOT_THERE")] != [{asked}, {lacked}]:
+        for label, tests in (("one", [asked]), *(("two", named[:2]),) * (len(named) >= 2)):
+            code, got = only(label, tests)
+            if code or got["AK_RAN"] != set(tests) or got["AK_FAILED"] or got["AK_NOT_THERE"]:
+                raise SystemExit(f"Given AK_ONLY listing {tests!r}, the line must pass, running "
+                                 "just those and naming them in AK_RAN (none in AK_FAILED or "
+                                 "AK_NOT_THERE)")
+        code, got = only("missing", [lacked])
+        if (not ran_to_end(code) or got["AK_RAN"]
+                or got["AK_NOT_THERE"] != {lacked} or got["AK_FAILED"] - {lacked}):
+            raise SystemExit(f"Given AK_ONLY listing {lacked!r}, the line must end by its runner, "
+                             f"running nothing and naming just {lacked!r} in AK_NOT_THERE "
+                             "(nothing else in AK_FAILED)")
+        code, got = only("both", [asked, lacked])
+        if (got["AK_RAN"] != {asked} or got["AK_NOT_THERE"] != {lacked}
+                or got["AK_FAILED"] - {lacked}
+                or code and not (ran_to_end(code) and got["AK_FAILED"] == {lacked})):
             raise SystemExit(f"Given AK_ONLY listing {asked!r} and {lacked!r}, the line must run "
                              f"just {asked!r}, naming it in AK_RAN, and name just {lacked!r} in "
-                             "AK_NOT_THERE")
+                             "AK_NOT_THERE (exiting 0, or ending by its runner naming just "
+                             f"{lacked!r} in AK_FAILED)")
     return 0
 
 
@@ -2837,16 +2874,16 @@ def split_suite_run(lp, command):
             "no temp dir, port, database or other file; together they run every test exactly "
             "once.\n\n"
             "Make it name its tests too, one a line, in the names the suite itself writes: "
-            "each test it ran in the file `AK_RAN` names, and each that failed, a test file "
-            "that cannot be loaded among them, in the file `AK_FAILED` names. With `AK_ONLY` "
+            "each test it ran in the file `AK_RAN` names, each that failed in the file "
+            "`AK_FAILED` names, and a test file that cannot be loaded in both. With `AK_ONLY` "
             "set it runs just the tests that file lists, by those same names, and names each "
             "of them it does not have in the file `AK_NOT_THERE` names. Each of these happens "
             "only where its variable is set.\n\n"
             "Keep the check below: it reads this branch's own `tests:` line and runs pieces "
             "1/3, 2/3 and 3/3 at the same time, then the whole line as one piece, "
             "`AK_SHARD=1/1`, which must pass and name each of its tests once: the pieces "
-            "together must name just those, each once. Last, the line as one piece given a test they named and "
-            "one none of them did.\n")
+            "together must name just those, each once. Last, the line as one piece with `AK_ONLY` "
+            "listing named tests (which must pass), one none of them named, and both together.\n")
     try:
         handback.start_followups(lp.state, lp.run_dir, lp.log, lp.cfg,
                             split={"command": command, "text": text, "check": check,
