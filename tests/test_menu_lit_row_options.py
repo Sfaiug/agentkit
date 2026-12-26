@@ -170,39 +170,44 @@ class Drawn(Sandbox):
             self.assertRegex(terminal.selected(terminal.highlight("  hello world"), 3, 7),
                              r"hello\x1b\[39;48;2;[\d;]+m world")
 
-    def sent(self, click, *ends):
-        """What is read of the button at `click`, down (`M`) or up (`m`), or of the wheel there."""
+    def read(self, *reports):
+        """The keys read of these mouse `reports`, (button, column, row, `M` or `m`), sent at once."""
         read, write = os.pipe()
-        self.addCleanup(os.close, write)
-        with os.fdopen(read) as stdin, patch.object(sys, "stdin", stdin):
-            os.write(write, "".join(f"\033[<{end[:-1] or 0};{click.col};{click.row}{end[-1]}"
-                                    for end in ends).encode())
-            return terminal.read_key(0)
+        with os.fdopen(read) as stdin, os.fdopen(write, "wb", 0) as sent, \
+                patch.object(sys, "stdin", stdin):
+            sent.write("".join("\033[<{};{};{}{}".format(*report) for report in reports).encode())
+            return [key for key in (terminal.read_key(0) for _ in reports) if key]
 
     def press(self, said, line, row):
         """The button gone down on `said` of the screen's `row`, which says `line`: its click, if it
         comes up there."""
-        click = terminal.Key("click", "", line.index(said) + 3, row)
-        self.assertIsNone(self.sent(click, "M"))
+        click = terminal.Key("click", "", line.index(said) + 1, row)
+        self.assertEqual(self.read((0, click.col, row, "M")), [])
         return click
 
     def test_a_press_is_none_once_a_draw_changed_what_it_acts_on(self):
         both = "acme-api", "acme-billing-export-2026"
         same, less, done, gone = (both, "working"), (both[:1], "working"), (both, "done"), (both[1:], "")
-        for option, said, after, none in (
-                *((option, said, after, none) for option, said in (("stop", "[stop]"), (None, "stop"))
-                  for after, none in (([same], False), ([less], True), ([done], True), ([less, same], True))),
-                ("stop", "acme-api", [done], False), ("stop", "acme-api", [gone], True),
-                ("stop", "working", [gone], True), ("stop", "⏎ stop", [same], False),
-                ("stop", "⏎ stop", [done], True), ("stop", "⏎ stop", [gone], True),
-                ("stop", "n new", [done, gone], False)):
-            with self.subTest(said=said, after=after), patch.object(terminal, "_PRESSED", False):
-                lines, at = self.row(120, both[0], names=both, option=option)
+        marked = both, "working", "acme-api"
+        for width, option, said, after, none in (
+                # 100 columns: the options cover the state, and `stop` starts where `working` ends
+                *((width, option, said, after, none) for after, none in (
+                    ([same], False), ([less], True), ([done], True), ([less, same], True))
+                  for width, option, said in ((100, None, "stop"), (100, "stop", "[stop]"),
+                                              (120, None, "stop"), (120, "stop", "[stop]"))),
+                (100, None, "□ first", [done], False), (100, None, "□ first", [marked], True),
+                (120, "stop", "acme-api", [done], False), (120, "stop", "acme-api", [gone], True),
+                (120, "stop", "working", [gone], True), (120, "stop", "⏎ stop", [same], False),
+                (120, "stop", "⏎ stop", [done], True), (120, "stop", "⏎ stop", [gone], True),
+                (120, "stop", "n new", [done, gone], False)):
+            with self.subTest(said=said, width=width, after=after), \
+                    patch.object(terminal, "_PRESSED", False):
+                lines, at = self.row(width, both[0], names=both, option=option)
                 at = at if said in lines[at] else len(lines) - 1
                 click = self.press(said, lines[at], at + 1)
-                for shown, now in after:
+                for shown, now, *first in after:
                     with patch.dict(self.SEATS, {"acme-api": (now, (3, 8))}):
-                        self.row(120, shown[0], names=shown, option=option)
+                        self.row(width, shown[0], names=shown, option=option, first=both[0] if first else None)
                 self.assertEqual(terminal._release(click), None if none else click)
 
     def test_a_press_on_the_key_line_is_none_on_a_session_named_as_its_key(self):
@@ -221,17 +226,21 @@ class Drawn(Sandbox):
                 terminal.lit([], terminal.key_spots([after], 1, "acme-api"))
                 self.assertEqual(terminal._release(click), None if none else click)
 
-    def test_a_press_that_could_only_bring_the_highlight_back_opens_nothing_once_it_is(self):
-        lines, _ = self.row(120, "acme-api")
-        for between in (), ("64M",):        # the wheel brings it back before the button comes up
-            with self.subTest(between=between), patch.multiple(
-                    terminal, _PRESSED=False, _AWAY=True, _UNSEEN=False, _ASKED=False, _POINTER=None,
-                    _POINTED=terminal.Spot()):
-                click = self.press("⏎ open", lines[-1], len(lines))
-                for wheel in between:
-                    self.assertEqual(self.sent(click, wheel).name, "wheel-up")
-                self.assertIsNone(self.sent(click, "m"))
-                self.assertFalse(terminal.away())
+    def test_a_press_while_the_highlight_is_out_only_brings_it_back(self):
+        lines, at = self.row(120, "acme-api")
+        here = lines[-1].index("⏎ open") + 1, len(lines)
+        onto, down, up = (35, *here, "M"), (0, *here, "M"), (0, *here, "m")
+        wheel, drag = (64, *here, "M"), (32, here[0], at + 1, "M")
+        for reports, clicks in (([down, up], True), ([onto, down, up], False),
+                                ([onto, down, wheel, up], False), ([onto, down, drag, up], False)):
+            for apart in False, True:       # the pointer's move answered before the button goes down
+                with self.subTest(reports=reports, apart=apart), patch.multiple(
+                        terminal, _PRESSED=False, _AWAY=False, _UNSEEN=False, _ASKED=False, _HELD=None,
+                        _NEXT=None, _MOVED=0.0, _POINTER=None, _POINTED=terminal.Spot()):
+                    keys = [key for part in ([reports[:1], reports[1:]] if apart else [reports])
+                            for key in self.read(*part)]
+                    self.assertEqual("click" in [key.name for key in keys], clicks)
+                    self.assertFalse(terminal.away())
 
     def test_a_row_moves_on_while_its_options_stand_over_its_state(self):
         """The light on its line without a plan, and the one over a line just done."""

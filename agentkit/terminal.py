@@ -904,6 +904,7 @@ _GIVEN = False     # one gave it back, and no screen is ak's: what is written ke
 _KEYED = b""       # what a keyboard sent past the key it was read for, or while `sense` asked
 _WAIT_BYTES = None  # bytes decoded inside `waiting_input`, None on a screen that scrolls
 _PRESSED = False   # (Key, identity) while the left button is down, True once a draw invalidates it
+_DOWN_AWAY = False  # it went down with the highlight out (`_AWAY`), or behind a move putting it out
 _ASKED = False     # a resize or a return from ^Z asked for a draw (`asked_again`)
 _RESIZES = 0       # ... how many were read so far: one between two draws is told (`put_back`)
 _STALE = False     # one read, the terminal taken or a draw held back since the last (`as_drawn`)
@@ -1395,7 +1396,7 @@ def read_key(timeout=None, wake=None):
     answered as a draw.
     """
     global _PRESSED, _ASKED, _POINTER, _POINTED, _MOVED, _NEXT, _HELD, _AWAY, _UNSEEN, _UP
-    global _RESIZES, _STALE
+    global _RESIZES, _STALE, _DOWN_AWAY
     key, _NEXT = _NEXT, None
     if key is not None and key.name == "click":
         key = _release(key, buffered=True)
@@ -1425,7 +1426,9 @@ def read_key(timeout=None, wake=None):
                 return None
         key = _key(fd)
         if key.name == "press":
-            _PRESSED, key = (key, under(key, _SPOTS).identity), None
+            spot = under(key, _SPOTS)
+            _DOWN_AWAY = _AWAY if _HELD is None else _off(spot)
+            _PRESSED, key = (key, spot.identity), None
         elif coalesce and key.name.startswith("wheel"):
             key = _notches(key, fd)
         elif key.name == "answer":     # the terminal's, to `sense` or `follow`, and no key at all
@@ -1456,15 +1459,14 @@ def read_key(timeout=None, wake=None):
         _point(key)
         return key
     spot = under(key, _SPOTS) if key.name == "click" else Spot()
-    _UNSEEN = _AWAY and spot.what is None     # a click on a row names its own
+    # a click on a row names its own, and any other is pressed as its button goes down
+    _UNSEEN = (_AWAY or key.name == "click" and _DOWN_AWAY) and spot.what is None
     if key.name == "click" and spot == Spot():
         # on nothing: one the keys hold stays theirs, so the next move takes it wherever it goes;
         # the pointer's goes out, as a move there puts it out
         if _POINTER:
             _point(key)
         return key
-    if _UNSEEN and isinstance(_PRESSED, tuple) and under(_PRESSED[0], _SPOTS).cell in ACTS:
-        _PRESSED = True            # its release could only do what this key does: bring it back
     _AWAY, _POINTER, _POINTED = False, key if key.name == "click" and not _UNSEEN else None, spot
     if _UNSEEN and (key.name in ("enter", "space") or spot.what is None
                     and spot.cell in ACTS):
@@ -1762,14 +1764,15 @@ def selected(line, first, last):
     return backed(line, colour("selection"), first, last) if colour_depth() else line
 
 
-def key_spans(line, enter_identity=None):
+def key_spans(line, enter_identity=None, turns={}):
     """(first column, last column, key) for each item of a drawn key line a click presses,
     counted from 1: its text with one cell before and after, as it is lit (`lit`), the one after
     never past the layout's last column, where it would wrap onto the row under it.  The words
     for what the arrows do (MOVING) and the page's place between its arrows press nothing.
-    With `enter_identity`, what Enter and space act on, each has an identity across draws
-    (`under`), a tuple as no row's name is: its words, and theirs that too, so a press on none
-    is no click on one a draw moves under it, nor on one that does something else by then."""
+    With `enter_identity`, what Enter and space act on, and `turns`, {arrow: where it leads},
+    each has an identity across draws (`under`), a tuple as no row's name is: its words and that
+    of them, so a press on none is no click on one a draw moves under it, nor on one that does
+    something else by then."""
     text, spans = ANSI.sub("", line), []
     for item in re.finditer(r"\S+(?: \S+)*", text):
         key = key_parts(item.group())[0][0]
@@ -1777,15 +1780,15 @@ def key_spans(line, enter_identity=None):
             continue
         span = (cells(text[:item.start()]), min(cells(text[:item.end()]) + 1, layout_width()), key)
         if enter_identity is not None:
-            span = (*span, None, (item.group(), key in ACTS and enter_identity))
+            span = (*span, None, (item.group(), enter_identity if key in ACTS else turns.get(key)))
         spans.append(span)
     return spans
 
 
-def key_spots(lines, row, enter_identity=None):
+def key_spots(lines, row, enter_identity=None, turns={}):
     """Where the items of a drawn key line are, its first line on the screen's `row`: each a
     cell of no row (`under`)."""
-    return {row + number: (None, key_spans(line, enter_identity))
+    return {row + number: (None, key_spans(line, enter_identity, turns))
             for number, line in enumerate(lines)}
 
 

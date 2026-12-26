@@ -2618,8 +2618,9 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         elif word and len(out) == stand:    # its options stand over its state: the rest moves on
             moves.append((("word", name), word, (len(out), None), lit))
         if len(out) == stand:     # a click anywhere else on it opens the seat, as on every row
-            # a draw that moves them, or makes `stop` `close`, before the button is up makes a press none
-            explains[len(out)] = [*((*place, cell, name, (name, cell, word == "done"))
+            # a draw that moves them, or turns one -- `stop` to `close`, `pause` to `play` --
+            # before the button is up makes a press none
+            explains[len(out)] = [*((*place, cell, name, (name, cell, seat_options.OPTIONS[cell][3](offers)))
                                     for cell, place in places.items()),
                                   *explains.get(len(out), [])]
     if owned:
@@ -2652,7 +2653,15 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                                   number - heads.setdefault(name, number)))
              for number, (_, name) in enumerate(body, 1) if name}
     spots.update(usage_spots)
-    spots.update(terminal.key_spots(key_lines, keys_top + 1, (cursor, option)))
+    # each page's first seat or heading drawn on no page before it, so the highlight resting
+    # there has that page up: a heading over its project's next page, or a tall seat's rest, is not
+    turns, before = [], set()
+    for each in pages:
+        turns.append(next((name for _, name in each
+                           if isinstance(name, (str, Path)) and name not in before), None))
+        before.update(name for _, name in each)
+    spots.update(terminal.key_spots(key_lines, keys_top + 1, (cursor, option), {
+        arrow: turned(turns, page, None, step) for arrow, step in TURNS.items()}))
     # a project's only seat is right under its heading, after a blank line unless it heads the page
     only = {project["seats"][0]["name"] for project in ordered if len(project["seats"]) == 1}
     leaving = {}
@@ -2804,13 +2813,6 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         terminal.doing(doing, not compact)
     else:
         terminal.written(out, moved, rising, screen=page)     # another page is another screen
-    # each page's first seat or heading drawn on no page before it, so the highlight resting
-    # there has that page up: a heading over its project's next page, or a tall seat's rest, is not
-    turns, before = [], set()
-    for lines in pages:
-        turns.append(next((name for _, name in lines
-                           if isinstance(name, (str, Path)) and name not in before), None))
-        before.update(name for _, name in lines)
     drawn.update(order=order, cursor=cursor, pointing=pointing,
                  ask=top + at + 1 if at else None, spots=spots, turns=turns, titled=not compact,
                  seats=listed_seats(ordered), leaving=leaving, option=option, offers=offers)
@@ -9190,6 +9192,9 @@ def page_mark(page, pages, arrows=True, needs=(False, False), fixed=False):
         f"{terminal.styled(ahead, tone[1])}" if arrows else f"{page + 1} / {pages}")
 
 
+TURNS = {"←": -1, "<": -1, "→": 1, ">": 1}      # the way each arrow of `page_mark` turns
+
+
 def turned(turns, page, cursor, step):
     """Where ← (`step` -1) or → (1) takes the highlight from `page`: to the first thing it can
     rest on (`turns`, each page's) of the nearest page that way holding one, passing a page
@@ -9495,7 +9500,7 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                     look, pointing, option = False, True, None   # it moves over what is in hand
                     continue
                 # ← and → go along the row's options, else turn the page, as a click on an arrow does
-                turn = ({"←": -1, "<": -1, "→": 1, ">": 1}.get(pressed(key, shown, found), 0)
+                turn = (TURNS.get(pressed(key, shown, found), 0)
                         if key.name == "click" else {"left": -1, "right": 1}.get(key.name, 0))
                 if turn:
                     look, at = False, seat_options.ALONG.index(option) + turn

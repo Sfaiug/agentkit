@@ -105,6 +105,19 @@ class KeyLine(Sandbox):
         self.assertEqual(menu.turned(["a", None], 0, "a", 1), "a")          # nowhere to go
         self.assertEqual(menu.turned(["a", "b"], 0, "a", -1), "a")
 
+    def test_a_press_on_an_arrow_with_nowhere_to_go_is_none_once_it_has(self):
+        turns = self.screen(100, 14)[1]["turns"]
+        for arrow, *cursors, clicks in (("←", turns[0], turns[1], False), ("→", turns[-1], turns[0], False),
+                                        ("→", turns[0], turns[0], True)):
+            with self.subTest(arrow=arrow, cursors=cursors), patch.object(terminal, "_PRESSED", False):
+                for cursor in cursors:
+                    lines, drawn = self.screen(100, 14, cursor=cursor)
+                    if not terminal._PRESSED:       # the button goes down on this one
+                        row, line = next((n, line) for n, line in enumerate(lines, 1) if page_of([line]))
+                        click = terminal.Key("click", "", line.index(arrow) + 1, row)
+                        terminal._PRESSED = click, terminal.under(click, drawn["spots"]).identity
+                self.assertEqual(terminal._release(click), click if clicks else None)
+
     def test_a_heading_over_each_of_its_projects_pages_turns_to_every_one(self):
         # a project naming its feature switches heads each of its pages with a row of its own,
         # which the highlight rests on only on the first
