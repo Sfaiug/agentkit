@@ -125,11 +125,12 @@ class UsageRowsAccounts(Sandbox):
         """A line break or a tab kept with it drew its note over two rows, and all below it one lower."""
         for email, said in (("docs@acme.test", True), ("key …1234", True),
                             ("docs@acme.test\n", False), ("docs\r\n@acme.test", False),
-                            ("docs\u2028@acme.test", False), ("docs@acme.test\u2029", False),
-                            ("\tdocs@acme.test", False)):
-            with self.subTest(email=email), patch("agentkit.logins.email", return_value=email):
-                [(_, note, _)] = menu.login_notes(menu.usage_rows(self.cfg)[:1])
-                self.assertEqual(note, email if said else None)
+                            ("docs\x85@acme.test", False), ("docs\u2028@acme.test", False),
+                            ("docs@acme.test\u2029", False), ("\tdocs@acme.test", False)):
+            for kept in (email, email.encode().decode("ascii", "surrogateescape")):
+                with self.subTest(kept=kept), patch("agentkit.logins.email", return_value=kept):
+                    [(_, note, _)] = menu.login_notes(menu.usage_rows(self.cfg)[:1])
+                    self.assertEqual(note, email if said else None)
 
     def test_the_grid_fits_at_40_100_and_170(self):
         for width in (40, 100, 170):
