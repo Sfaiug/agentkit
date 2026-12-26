@@ -5,13 +5,13 @@ the moment it is pressed, and from a pipe it is a line.
     ────────────────────────────────────────────────────────────────────────
       Acme I  ━━━────────────   21% left  Zeta    ━━━━━━━━━━╸────   69% left
 
-         atoll-speed-check   build   opus
-         fable               review  astra
+           atoll-speed-check  build   opus
+           fable              review  astra
 
     atoll
-    › 1  atoll-speed-check   fable   ! needs you   ━━━━━━━━━━━━━──────── 3 of 5
-      2  fix-api             fable   ● working     ━━━━╸───────────────── 2 of 9
-      3  web-portal          fable   ✓ done
+    ›  1   atoll-speed-check  ║ pause  models  □ first  stop  3 of 5  ━━━╸──
+       2   fix-api            fable  ● working                2 of 9  ━╸────
+       3   web-portal         fable  ✓ done
 
       ↑↓←→ move   ⏎ open   n new   c config   esc leave
 
@@ -29,12 +29,11 @@ turn in flight, a seat nobody is in any more, what it last said with `ak notify`
 screen here reads that one answer: the row, the top line, `ak orch list`, `ak orch why`, the
 seat's own status bar and its window title.  `ak orch why <seat>` says what decided it.
 
-A row is one line: number, name, orchestrator, state, and one last column, its progress line
-in the room the row has (`terminal.plan_bar`, from `~/.agentkit/state/plan-<session>.md`, under
+A row is one line, each cell of it in a column of its own (`seat_cells`): number, name,
+orchestrator, state, its progress (`progress`, from `~/.agentkit/state/plan-<session>.md`, under
 any name a rename led from, else from its unfinished jobs) while it is not at rest, its work
-waiting to land too, else empty, then whatever its word how many tasks it has in flight
-(`own_tasks`), `3 of 8 · 2 tasks`, `2 tasks` -- and `¶ unsent` after it where the owner left
-text unsent.
+waiting to land too, whatever its word how many tasks it has in flight (`own_tasks`), `2 tasks`,
+`¶ unsent` where the owner left text unsent, and the line of that progress.
 What the owner left unsent appears below the list (`detail`), and who builds and reviews in two
 fixed lines under the usage (`crew_lines`), never what a seat said nor a task's squares.  Never
 two state words on a row, never `N running`, and never a time estimate.
@@ -1473,23 +1472,26 @@ def grow_line(clock, row, line, span, moving, counted=None):
     """Move `span` of a seat's `line` on screen `row` by `moving` (its cells to their animations
     and when still), and its count with it, counting up from `counted` (motion.counting)."""
     written = terminal.cell_texts(line)
+    plain = "".join(terminal.ANSI.sub("", text)[0] for text in written)     # a letter a cell
     animations, until = moving(written[span])
     clock.span(row, terminal.cells("".join(written[:span.start])) + 1, animations, until)
-    after = terminal.ANSI.sub("", "".join(written[span.stop:]))
-    if count := re.match(r" \d+ of \d+", after):
-        cells = written[span.stop + 1:span.stop + count.end()]
-        clock.span(row, terminal.cells("".join(written[:span.stop])) + 2, *(
-            motion.counting(cells, *counted) if counted else
+    # the last that reads so: a past session's project may be named `lesson 3 of 8`
+    if count := re.search(r".*(?<!\S)(\d+ of \d+)(?!\S)", plain):
+        cells = written[count.start(1):count.end(1)]
+        clock.span(row, terminal.cells(plain[:count.start(1)]) + 1, *(
+            # before its line it is a column of its own, which it starts; after it, it ends the row
+            motion.counting(cells, *counted, left=count.start(1) < span.start) if counted else
             ([lambda now, text=text: text for text in cells], until)))
 
 
 def line_at(line):
-    """Slice of `terminal.cell_texts` holding the rendered progress line, before highlighting.
+    """Slice of `terminal.cell_texts` holding the rendered progress line, before highlighting:
+    a row ends in it, or on the past screen in its count and more.
 
     Its coloured spans distinguish it from completion prose holding the same glyphs.
     """
-    count = rf"(?= (?:\033\[[\d;]+m)?(?:\d+ of \d+|{terminal.NO_PLAN}))"
-    match = re.search(r"(?:\033\[[\d;]+m[━╸=─-]+\033\[0m)+" + count, line)
+    count = r" (?:\033\[[\d;]+m)?\d+ of \d+"
+    match = re.search(rf"(?:\033\[[\d;]+m[━╸=─-]+\033\[0m)+(?=$|{count})", line)
     if match:
         start = len(terminal.cell_texts(line[:match.start()]))
         return slice(start, start + len(terminal.cell_texts(match.group())))
@@ -1714,14 +1716,11 @@ def v5o_needs_look(state, all_states=None, index=None, now=None):
 
 def v5o_seat_info(cfg, number, session, records, silent_map, jobs_cache, now, index=None,
                   run_numbers=None, look=True, mine=None):
-    """Number, name, orchestrator, state and one last column for one offered seat.
+    """What one offered seat's row says (`seat_cells`) and opens: the text the owner left unsent
+    (`detail`), and who builds and reviews (`crew_lines`).
 
     The word is `watch.session_state`'s and no screen's own: `working`, `needs you` or
-    `done`. The last column is its progress line from `seat_progress` -- its plan, else its
-    unfinished jobs -- while it is not at rest, and for `working` its place in the landing line,
-    else empty, then whatever its word how many `tasks` it has in flight (`_last_text`), then
-    `¶ unsent` where the owner left text unsent.  The text itself and who builds and reviews
-    appear separately (`detail`).
+    `done`. Its progress is `seat_progress`' -- its plan, else its unfinished jobs.
     Every seat `orch.listing` offers gets a row: the ones tmux holds, and the ones only their
     record does -- a seat whose tmux instance is gone keeps its row and its number opens the
     conversation where it stopped.
@@ -2086,57 +2085,34 @@ def back_at(when, now=None):
 
 def unsent_mark(text="unsent"):
     """`¶ <text>`, `* <text>` without UTF-8: what the owner left unsent, which never changes the
-    word (owner, 20 Oct 2026).  The mark ends its row and `detail` shows the text."""
+    word (owner, 20 Oct 2026).  Its row has the mark and `detail` shows the text."""
     return f"{'¶' if terminal.utf8() else '*'} {text}"
 
 
-def last_column(word, done, total, room=8, narrow=False, tmux=False, unsent="", back=None,
-                tasks=0):
-    """The one last column of a seat's row, and of its status bar's line one: its progress
-    (`terminal.plan_bar`, a smooth line and `done of total`) in `room` cells, in its word's
-    colour, while `seat_progress` finds a plan or an unfinished job and it is not at rest, its
-    work waiting in the line to land too, which its bar's squares say; a `working` seat
-    with neither draws that line with nothing done and `no plan yet`, a light going round it
-    on the menu alone (`motion.circling`).  A seat out of usage says when it comes back,
-    `back 19:20` (`back`), in its word's colour, in its progress's place; any other is empty
-    -- never `N running`, and no other sentence.  Then, whatever its word, a row's `tasks` in
-    flight, `· 2 tasks`, alone where nothing is before them (`terminal.with_tasks`); a bar's
-    line one leaves them to its squares.  Where the owner left text `unsent`, `¶ unsent`
-    follows two cells after, in the needs-you colour.  The line keeps 8 cells at least; where
-    `room` is all there is (`narrow`) -- a row's last column, each width of a seat's bar -- it
-    takes that room and never more, the count alone where no cell of line fits, without its
-    tasks where they do not fit either, the mark alone where neither count does; a `room` of
-    None, the fewest cells that hold the plan's count and mark both.
-    `tmux` draws it for a seat's bar.  The row and the bar read this one function, so their
-    progress can never disagree."""
+def progress(word, done, total, back=None):
+    """How far a seat is, as its row and its own bar say it, and the share of its line that is
+    full: `3 of 8` of its plan or else its unfinished jobs, `no plan yet` of a `working` or `paused`
+    seat with neither; `back 19:20` (`back`) of one out of usage; else "".  Those last two have none."""
+    if word not in (None, "idle", "out of usage") and (total or word in ("working", "paused")):
+        done = min(done, total)
+        return f"{done} of {total}" if total else terminal.NO_PLAN, done / (total or 1)
+    return f"back {back_at(back)}" if word == "out of usage" and back_at(back) else "", None
+
+
+def last_column(word, done, total, room=8, narrow=False, tmux=False, unsent="", back=None):
+    """The last column of a seat's status bar's line one: its `progress`, a smooth line and its
+    count (`terminal.plan_bar`), in `room` cells, in its word's colour, and two cells after them
+    `¶ unsent` where the owner left text `unsent`.  The line keeps 8 cells at least; where `room`
+    is all there is (`narrow`) it takes that room and never more, the count alone where no cell of
+    line fits, the mark alone where the count does not either.  `tmux` draws it for a seat's bar."""
+    said, share = progress(word, done, total, back)
     mark = unsent_mark() if unsent else ""
-    left = (room or 0) - (terminal.cells(mark) + 2 if mark else 0)
-    if word not in (None, "idle", "out of usage") and (total or word == "working"):
-        text = terminal.plan_bar(done, total, left, 0, tasks=tasks)
-        bar = terminal.plan_bar(done, total, left, 0 if narrow else 8, word, tmux, tasks)
-    else:
-        said = f"back {back_at(back)}" if word == "out of usage" and back_at(back) else ""
-        text = terminal.with_tasks(said, tasks, left if narrow else None)
-        bar = _paint(said, word, tmux) + _paint(text[len(said):], "muted", tmux)
-    if narrow and mark and room is not None and terminal.cells(text) > left:
-        bar = ""
-    if not mark:
-        return bar
-    mark = _paint(mark, "needs you", tmux)
-    return f"{bar}  {mark}" if bar else mark
-
-
-def _last_text(info, room, narrow=False):
-    """The row's one last column in `room` cells (`last_column`), counting its tasks in flight
-    (`own_tasks`), the ones its seat's bar draws as squares.
-
-    The owner, 17 Nov 2026: "on the menu screen, we never show the task status but just
-    have the 'x task' indicator, and then when we open the seat it shows the actual task
-    status"."""
-    bar = info.get("bar")
-    done, total = bar if bar and len(bar) == 2 else (0, 0)
-    return last_column(info.get("word"), done, total, room, narrow, unsent=info.get("unsent"),
-                       back=info.get("back"), tasks=len(info.get("tasks") or ()))
+    left = room - (terminal.cells(mark) + 2 if mark else 0)
+    if narrow and mark and terminal.cells(said) > left:
+        said, share = "", None
+    bar = (_paint(said, word, tmux) if share is None else
+           terminal.plan_bar(done, total, left, 0 if narrow else 8, word, tmux))
+    return "  ".join(filter(None, (bar, _paint(mark, "needs you", tmux))))
 
 
 def detail(info, room):
@@ -2150,15 +2126,18 @@ def detail(info, room):
             for line in terminal.wrap(unsent_mark(info["unsent"]), room)]
 
 
+TASKS, LINE = 8, 8      # the cells of a row's tasks going, `12 tasks`, and of its shortest line
+
+
 def v5o_column_widths(infos, term_width):
     """A seat row's columns, sized once per draw from every row on screen so that the table never
     steps sideways between projects: how wide each is, and where it starts, from 0 (`seat_cells`).
 
-    The model has the room of the options (`seat_options`), which stand in it on the lit row, so
-    nothing moves as one is pointed at (the owner, 25 Dec 2026: "Everything should have its
-    place").  In a window without that room they reach over the lit row's state, then over its
-    last column, so that no row at rest says less for them; then every row's last column goes
-    under it, and last the name and the model are cut.
+    The owner, 25 Dec 2026: "Everything should have its place".  The state has the longest state's
+    room, and the model the options' (`seat_options`), which stand in it on the lit row, so nothing
+    moves as a seat's state changes, or as a row is pointed at or pressed.  Short of room the lit
+    row's options stand over its state too, then the line takes the tasks' place, then it goes; then
+    what follows the state goes under every row, and last the name and the model are cut.
     """
     room, narrow = terminal.layout_width(term_width), term_width < 60
     size = sum(seat_options.rooms(room).values())
@@ -2168,21 +2147,29 @@ def v5o_column_widths(infos, term_width):
                    for info in infos] + [1])
     # Beside it the options fit; under the 40 columns ak is drawn for it keeps 8 cells.
     name_w = min(longest, max(8, min(24, room - names - 1 - size)))
-    state_w = max([terminal.cells(terminal.state_text(info["count"])) for info in infos] + [1])
-    # The return-to name gives way first, then the running model's effort (`_orchestrator`).
+    words = [info["count"] for info in infos] + [*terminal.STATES] * (not narrow)
+    state_w = max([terminal.cells(terminal.state_text(word)) for word in words] + [1])
+    # of every seat's count, shown or not, so none moves as a seat comes to rest
+    said = [progress("working", *(info.get("bar") or (0, 0)))[0] for info in infos]
+    count_w = max(map(terminal.cells, [terminal.NO_PLAN, *said]))
     fits = room - (names + name_w + 2 + 2 + state_w)
-    most = fits if narrow else min(size - 1, fits)
-    orch_w = max([terminal.cells(_orchestrator(info, most)) for info in infos] + [0])
+    runs = max([terminal.cells(_orchestrator(dict(info, main=None), room)) for info in infos] + [0])
+    # What follows the state stands beside it, or -- on a phone, or where that room would not hold
+    # a count or a return, whichever is longer, and a draft's `¶` -- under every row: never some
+    # rows one way and some the other (the owner, 29 Oct 2026).
+    least = 2 + max(count_w, len("back Sat 22:59")) + 3
+    under = narrow or runs + least > fits
+
+    def beside(more):   # the model's cells where a row has its count and `more` after its state
+        return fits - (0 if under else max(least, 2 + count_w + more))
+    # The return-to name gives way before the line, the running model's effort last (`_orchestrator`).
+    orch_w = max([terminal.cells(_orchestrator(info, min(fits, max(runs, beside(2 + LINE)))))
+                  for info in infos] + [0])
+    whole = size - 1 <= beside(2 + TASKS + 2 + LINE)
+    slot = max(orch_w, min(size - 1 if whole else size - 4 - state_w, beside(0)))
     # The two lines at the top (`top_names`) say its name and model whole, its main as here.
     left = max([min(longest, 24)] + [terminal.cells(said) for info in infos for said in (
         info.get("orchestrator") or info.get("worker") or "", _orchestrator(info, fits))])
-    # Every row's last column stands beside it, its line taking what its count leaves, or --
-    # on a phone, or where that room would not hold some row's count or mark -- every row's
-    # goes under it: never some rows one way and some the other (the owner, 29 Oct 2026).
-    least = 2 + max([10] + [terminal.cells(_last_text(info, None, narrow=True)) for info in infos])
-    under = narrow or orch_w + least > fits
-    whole = 2 + max([10] + [terminal.cells(_last_text(info, None)) for info in infos])
-    slot = max(orch_w, min(size - 1, fits - (0 if under else whole)))
     while names + name_w + 2 + slot + 2 + state_w > room and max(name_w, slot) > 1:
         if name_w >= slot:
             name_w -= 1
@@ -2190,9 +2177,13 @@ def v5o_column_widths(infos, term_width):
             slot -= 1
     models = names + name_w + 2
     states = models + slot + 2
+    counts = 4 if under else states + state_w + 2
+    tasks = lines = counts + count_w + 2
+    if lines + TASKS + 2 + LINE <= room:
+        lines += TASKS + 2
     return {"room": room, "num": num_w, "name": name_w, "orch": min(orch_w, slot),
             "state": state_w, "names": names, "models": models, "states": states, "under": under,
-            "lasts": 4 if under else states + state_w + 2, "left": left}
+            "counts": counts, "tasks": tasks, "lines": lines, "left": left}
 
 
 def _orchestrator(info, room):
@@ -2205,7 +2196,7 @@ def _orchestrator(info, room):
 
 def seat_cells(info, widths, over=None):
     """A seat's row as `placed` draws it: for each of its lines -- one, or two where `under` puts
-    the last column on its own -- its cells, (column, text) each in `widths`' columns.
+    what follows the state on its own -- its cells, (column, text) each in `widths`' columns.
     `over`, a cell too, the lit row's options, stands on the first in place of each one whole it
     reaches: no word moves and none is cut for it."""
     # The owner, 21 Dec 2026, of a seat put first: "some kind of visual indication int he menu so
@@ -2222,9 +2213,25 @@ def seat_cells(info, widths, over=None):
             (widths["states"], terminal.styled(terminal.cut(
                 terminal.state_text(info["count"]), widths["state"]),
                 terminal.state_colour(info["count"])))]
-    last = widths["lasts"], _last_text(info, widths["room"] - widths["lasts"], narrow=True)
+    said, share = progress(info.get("word"), *(info.get("bar") or (0, 0)), back=info.get("back"))
+    # The owner, 17 Nov 2026: "on the menu screen, we never show the task status but just have the
+    # 'x task' indicator, and then when we open the seat it shows the actual task status"
+    tasks = len(info.get("tasks") or ()) if widths["lines"] > widths["tasks"] else 0
+    going = f"{tasks} task{'s' * (tasks != 1)}" if tasks else ""
+    own = max(widths["tasks"], widths["counts"] + terminal.cells(said) + 2)     # past a longer count
+    line, room = widths["lines"], widths["room"]
+    kind = info.get("word") if share is None else "muted"
+    last = [(widths["counts"], terminal.styled(said, kind)), (own, terminal.styled(going, "muted"))]
+    if info.get("unsent"):      # in the place of its row's tasks, else after them
+        at, mark = max(line, own + terminal.cells(going) + 2) if going else own, unsent_mark()
+        if at + terminal.cells(mark) + (2 + LINE) * (share is not None) > room:
+            mark = mark[0]      # its word gives way to the row's line, its sign to nothing
+        last.append((at, terminal.styled(mark, "needs you")))
+        line = max(line, at + terminal.cells(mark) + 2)
+    if share is not None and line + LINE <= room:
+        last.append((line, terminal.share_line(share, room - line, info["word"])))
     lines = [[cell for cell in cells if cell[1]]
-             for cells in ((head, [last]) if widths["under"] else (head + [last],))]
+             for cells in ((head, last) if widths["under"] else (head + last,))]
     lines = [cells for cells in lines if cells]
     if over:
         first, end = over[0], over[0] + terminal.cells(over[1])
@@ -4560,7 +4567,7 @@ def _model_status(line, last, status, room):
 
 def _model_note(selected, name, spent):
     """What the marks of a seat a tick moved leave unsaid (orch.role_texts): the model it runs is
-    `in use`, its main why not, in a seat row's own words (`last_column`)."""
+    `in use`, its main why not, in a seat row's own words (`progress`)."""
     main, runs = selected.get("back_to"), selected["orchestrator"]
     if not main or main == runs:
         return ""

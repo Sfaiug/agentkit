@@ -277,11 +277,11 @@ def circling(cells):
     return [cell(n, text) for n, text in enumerate(cells)], None
 
 
-def counting(cells, before, began, took=GROW):
+def counting(cells, before, began, took=GROW, left=False):
     """A progress line's count, `cells` each of its cells as the draw wrote it -- `3 of 8` --
     counting up from `before` done, of the same total, to what it says in `took` seconds from
     `began`, eased as its line grows (`growing`) so that at every frame it says what the line
-    shows, a narrower number at the right of its cells, each in its cell's own style; an
+    shows, a narrower number at the right of its cells, or `left`, each in its cell's own style; an
     animation for each cell, and when it is still."""
     drawn = "".join(terminal.ANSI.sub("", text) for text in cells)
     done, total = map(int, drawn.split(" of "))
@@ -291,7 +291,8 @@ def counting(cells, before, began, took=GROW):
 
         def at(now):
             shown = round(before + (done - before) * eased((now - began) / took))
-            char = f"{shown} of {total}".rjust(len(drawn))[n]
+            said = f"{shown} of {total}"
+            char = (said.ljust if left else said.rjust)(len(drawn))[n]
             return "".join((char if piece else "") + code for piece, code in zip(pieces, codes))
         return at
     return [cell(n, text) for n, text in enumerate(cells)], began + took

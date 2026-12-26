@@ -3820,7 +3820,7 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
     the last word. `run_numbers` is kept for callers that still hand it down and is read no more.
 
     Typed text nobody sent is never a word nor a reason: once no client is attached, the answer
-    carries it as `unsent`, which a row marks (`menu.last_column`) and opens under it
+    carries it as `unsent`, which a row marks (`menu.seat_cells`) and opens under it
     (`menu.detail`).  Never a `card`'s: what the owner never sent is not Discord's.
 
     Deciding is the whole of it: nothing here captures a pane, writes a record, sets an
