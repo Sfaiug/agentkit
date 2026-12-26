@@ -1,9 +1,11 @@
 """With "Continue after safety pause" off, a seat a safety check stopped is left to its owner."""
+from datetime import datetime, timezone
+import json
 import unittest
 from unittest.mock import patch
 
 import test_seat_error_record as seats
-from agentkit import harness, notify, watch
+from agentkit import config, harness, notify, watch
 
 
 class SafetyPauseSetting(unittest.TestCase):
@@ -33,6 +35,21 @@ class SafetyPauseSetting(unittest.TestCase):
             self.assertEqual(self.look(after, on), first)
         row = watch.session_state(self.name, stalls=self.state["stalls"])
         self.assertEqual((self.typed, self.taken.called, row["word"]), ([], False, "needs you"))
+
+    def test_off_its_row_says_so_too_where_a_line_was_refused(self):
+        row = lambda: watch.session_state(self.name, stalls=self.state["stalls"])["word"]
+        self.refused()
+        rollout, = self.root.glob("rollout-*")
+        for _ in range(2):      # a prompt of ak's own leaves the notice, and its turn is refused too
+            # no hook but this one runs in such a turn
+            config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now})
+            self.look(60)
+            self.assertEqual(row(), "working")      # that turn is not on record yet
+            stamp = datetime.fromtimestamp(self.now, timezone.utc).isoformat()
+            with rollout.open("a") as out:
+                out.writelines(json.dumps({**entry, "timestamp": stamp}) + "\n" for entry in
+                               seats.failed("codex", "cyber_policy", None, "Declined."))
+            self.assertEqual(row(), "needs you")
 
     def test_switched_on_it_goes_on_and_the_notice_goes_until_it_is_off_again(self):
         for sent in "accepted", "unsent":
