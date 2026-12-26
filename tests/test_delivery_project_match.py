@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fixtures.live_runs import LiveRuns
-from agentkit import box, config, gate, gitcall, handback, job as jobs, orch, plan, record, run
+from agentkit import box, config, gate, gitcall, handback, job as jobs, orch, plan, record, run, watch
 
 SPAWN_BG = run.spawn_bg
 SEAT, CHECK, OTHER, SUITE = "fix-api", "test -f api.txt", "test -f web.txt", "test -f suite.txt"
@@ -31,6 +31,8 @@ class ProjectMatchFixture(LiveRuns):
             (box, "check", None), (gate, "seat_full", None), (run, "spawn_bg", 0),
             (run, "preset_models", ("opus", "astra")), (run, "redress_seat", None),
             (handback, "redress_seat", None), (jobs, "spawn_job_bg", 0),
+            # the end of a refused run would reopen its seat for real and leave its model's program running
+            (watch, "tell_gone", "orchestrator"),
         ):
             self.stack.enter_context(patch.object(obj, attr, return_value=value))
         self.stack.enter_context(redirect_stdout(io.StringIO()))
