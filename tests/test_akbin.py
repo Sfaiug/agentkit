@@ -4,6 +4,7 @@ A test of the answer key runs a whole ak program, which reaches for tmux, GitHub
 units on its own; tests/fixtures/akbin.py is all that stands between it and the real ones.
 """
 
+from contextlib import chdir
 import os
 import shutil
 import subprocess
@@ -68,6 +69,34 @@ class Runner(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "still running after 1 s"):
             self.home.run("sh", "-c", "setsid sleep 60 & sleep 60", timeout=1)
         self.assertTrue(_strays(self.home.root, self.home.tmux_dir))
+
+    def test_a_home_put_in_a_folder_leaves_what_else_is_there(self):
+        def killed(home):     # its test: its reaper clears it
+            home._reaper.stdin.close()
+            home._reaper.wait()
+
+        # a folder named as a Home's own is no less the caller's: another Home's root, say
+        self.home.write("notes.md", "mine")
+        for end in (Home.close, killed):
+            with self.subTest(end.__name__):
+                before = self.home.tree()
+                home = Home(at=self.home.root)
+                end(home)
+                self.assertFalse(home.root.exists())
+                self.assertEqual(self.home.tree(), before)
+
+    def test_a_folder_handed_over_goes_with_its_last_home_and_only_once(self):
+        shared = self.home.root / "shared"
+        shared.mkdir()
+        with chdir(self.home.root):
+            homes = [Home(at="shared", at_goes=True) for _ in range(2)]
+        for home, left in zip(homes, (True, False)):
+            home.close()
+            self.assertEqual(shared.exists(), left)
+        shared.mkdir()      # another's by now
+        for home in homes:
+            home.close()
+        self.assertTrue(shared.exists())
 
     @unittest.skipUnless(Path("/proc/self/environ").exists(), "no /proc to find strays in")
     def test_a_process_the_program_detached_ends_with_the_home(self):

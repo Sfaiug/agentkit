@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import _end, boxable
 from fixtures.akinstall import ORIGIN, agentkit_refs
-from fixtures.twohomes import Machines
+from fixtures.twohomes import Machine, Machines
 
 REFUSED = "systemctl: not scripted in this test\n"
 
@@ -328,6 +328,14 @@ class TwoHomes(unittest.TestCase):
             vm.close()
             with self.assertRaises(ProcessLookupError):
                 os.kill(pid, 0)
+            self.assertFalse(vm.at.exists())    # what they shared goes with the last of them
+
+    def test_a_machine_put_in_a_folder_by_itself_leaves_the_folder(self):
+        mini = self.machines[0]
+        folder = mini.root / "folder"
+        folder.mkdir()
+        Machine("acme-nas", folder, mini.at).close()
+        self.assertEqual([*folder.iterdir()], [])
 
 
 if __name__ == "__main__":
