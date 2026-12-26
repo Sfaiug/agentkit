@@ -144,6 +144,20 @@ class WaitsForLastingLogins(unittest.TestCase):
             self.assertEqual(self.live_tick(T + 400), [waits("tests/live.sh", T + 601)])
         self.assertEqual(self.live_tick(T + 400), [CHECKING])
 
+    def test_the_logins_are_asked_after_whatever_else_can_wait(self):
+        update._note_pass("live", T - 110, T - 10)          # 200, and 400 for the fresh check
+        update._note_pass("fresh", T - 210, T - 10)
+        minute = lambda *_: setattr(self, "now", self.now + 60)
+        self.write(ends=int(T + 201))
+        with patch.object(update.gitcall, "no_auto_gc", minute):    # another's git lock
+            self.assertEqual(self.live_tick(T), [waits("tests/live.sh", T + 201)])
+        self.write(ends=int(T + 601))
+        update._write_state(update._spent_path("acme"), str(int(T - 1)))
+        with patch.object(update, "_probe_spent", minute):          # and a turn, which passed
+            self.assertEqual(self.upgrade_tick(T), [waits("acme's upgrade", T + 601)])
+        self.checks.assert_not_called()
+        self.upgrades.assert_not_called()
+
     def test_a_login_auth_seat_renews_is_lent_fresh(self):
         self.write(ends=int(T + 60), renewed=int(T + 8 * 3600))
         self.assertEqual(self.live_tick(T), [CHECKING])

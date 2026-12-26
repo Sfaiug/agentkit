@@ -1509,6 +1509,7 @@ def live_tick(log, now, fetched, pushes=None):
     if measured and (failed := _failed(strict=True)) is not None and tip not in failed:
         can_wait = release_batch.wait_budget(agentkit_dir(), "origin/main", tip, measured[1],
                                              config.WATCH_INTERVAL, now)
+    gitcall.no_auto_gc(agentkit_dir())      # may wait for another's git lock: before the logins
     need_margin = margin("live") if pushes else None    # without model calls it uses no login
     if _waits_for_login("live", "tests/live.sh", need_margin, log, now):
         return
@@ -1522,7 +1523,6 @@ def live_tick(log, now, fetched, pushes=None):
         if ((rescanned or (time.monotonic(), time.time()) != checked or margin("live") > need_margin)
                 and _waits_for_login("live", "tests/live.sh", margin("live"), log, now)):
             return
-    gitcall.no_auto_gc(agentkit_dir())
     log(f"checking agentkit at {tip[:12]} with tests/live.sh")
     check = config.STATE / LIVE / f"{tip}-{int(now)}"
     check.mkdir(parents=True)
@@ -2041,9 +2041,7 @@ def keep_current(log, now=None):
         go = behind and not spent and (entry.get("tried") != newest or now - started >= RETRY_AFTER
                                        or started < until)
         held = go and left_as_is()
-        waits = go and not held and _waits_for_login(
-            "upgrade", f"{name}'s upgrade", margin("live") + margin("fresh"), log, now)
-        if until and go and not (held or waits):
+        if until and go and not held:
             if probed := _probe_spent(name, now, log):
                 probed = float(f"{probed:.0f}")
                 _write_state(_spent_path(name), f"{probed:.0f}")
@@ -2054,6 +2052,9 @@ def keep_current(log, now=None):
                 go = False
             elif current == until:
                 _unlink(_spent_path(name))
+        # after that turn, which can take a minute of a login's life
+        waits = go and not held and _waits_for_login(
+            "upgrade", f"{name}'s upgrade", margin("live") + margin("fresh"), log, now)
         asked[name] = {**entry, "asked": now, "found": newest,
                        **({"tried": newest, "started": now} if go and not (held or waits) else {})}
         record.write_text(json.dumps(asked))
