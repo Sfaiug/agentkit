@@ -2,9 +2,8 @@
 
 import json
 import os
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -143,9 +142,10 @@ class TransientHandover(unittest.TestCase):
 
     def test_a_turn_a_safety_check_refused_keeps_its_model(self):
         self.cfg["models"]["alpha"]["harness"] = "codex"
-        subprocess.run(["git", "init", "-q", self.root / "work"], check=True)
+        work = self.root / "work"
+        subprocess.run(["git", "init", "-q", work], check=True)
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q",
-                        "--allow-empty", "-m", "base"], cwd=self.root / "work", check=True)
+                        "--allow-empty", "-m", "base"], cwd=work, check=True)
         scan, empty = os.scandir, None
 
         def cleanup(path):    # an empty day goes away as the scan reaches it
@@ -154,40 +154,45 @@ class TransientHandover(unittest.TestCase):
             return scan(path)
 
         # the homes adapters/codex.sh picks: the usual login's, an account's with sessions of its
-        # own, `$CODEX_HOME`, and one inside the checkout, which for a reviewer is a private copy
-        for account, home, own, kind, who in (
-                (None, self.root / ".codex", "", "cyber_policy", "alpha"),
-                (None, self.root / ".codex", f"{self.root}/.codex-second", "cyber_policy", "alpha"),
-                (None, self.root / ".codex", "", "server_overloaded", "bravo"),
-                ("second", self.root / ".codex-second", "", "cyber_policy", "alpha"),
-                (None, self.root / "custom", f"{self.root}/custom", "cyber_policy", "alpha"),
-                (None, ".acme-codex", ".acme-codex", "cyber_policy", "alpha")):
-            lp = self.loop(executor="charlie", reviewer="alpha", reviewers=["alpha", "bravo"])
-            calls, fake = self.worker([(1, "", "sess-r"), (1, "", "sess-r"),
-                                       (0, "VERDICT: PASS\n\n## Findings\n- none\n", "sess-r")])
+        # own, `$CODEX_HOME`, and one inside the checkout, a private copy gone with each turn
+        for account, home, own, kind, kept in (
+                (None, ".codex", "", "cyber_policy", True),
+                (None, ".codex", "", "server_overloaded", False),
+                (None, ".codex", f"{self.root}/.codex-second", "cyber_policy", True),
+                ("second", ".codex-second", f"{self.root}/custom", "cyber_policy", True),
+                ("second", ".codex", "", "cyber_policy", True),    # a machine's turn, come home
+                (None, "custom", f"{self.root}/custom", "cyber_policy", True),
+                (None, None, ".acme-codex", "cyber_policy", True)):
+            case = Path(tempfile.mkdtemp(dir=self.root))
+            own = own.replace(str(self.root), str(case))
+            calls, fake = self.worker([(1, "", "sess-r"), (1, "", "sess-r"), (0, "Done.", "sess-r")])
+            # a restored copy of the home, written last, is nobody's
+            stale = case / ".codex.bak/sessions/2026/12/21/rollout-2026-12-21T10-00-00-sess-r.jsonl"
+            stale.parent.mkdir(parents=True)
+            stale.touch()
+            os.utime(stale, (1 << 32, 1 << 32))
 
             def codex(*args, **kwargs):
                 nonlocal empty
-                month = Path(args[3], home, "sessions/2026/12")
-                shutil.rmtree(month, ignore_errors=True)
-                for day in ("21", "22"):
-                    (month / day).mkdir(parents=True)
-                empty, day = month.iterdir()    # the scan's own order: the empty one first
-                (day / f"rollout-2026-12-{day.name}T10-00-00-sess-r.jsonl").write_text(json.dumps({
+                month = (case / home if home else Path(args[3], own)) / "sessions/2026/12"
+                for name in ("21", "22"):
+                    (month / name).mkdir(parents=True, exist_ok=True)
+                empty, full = month.iterdir()    # the scan's own order: the empty one first
+                (full / f"rollout-2026-12-{full.name}T10-00-00-sess-r.jsonl").write_text(json.dumps({
                     "type": "event_msg", "payload": {"type": "task_complete", "error": {
                         "message": "No.", "codex_error_info": kind}}}) + "\n")
                 return fake(*args, **kwargs)
 
-            with self.subTest(home=home, own=own, kind=kind), patch.object(run.time, "sleep"), \
-                    patch.dict(os.environ, {"CODEX_HOME": own}), \
-                    patch.object(os, "scandir", cleanup), \
+            with self.subTest(account=account, home=home, own=own, kind=kind), \
+                    patch.dict(os.environ, {"HOME": str(case), "CODEX_HOME": own}), \
+                    patch.object(run.time, "sleep"), patch.object(os, "scandir", cleanup), \
                     patch.object(usage, "account", return_value=(account, True)), \
-                    patch.object(run.worker, "call", side_effect=submitting(codex)), \
-                    patch.object(staffing, "collect_usage", return_value=self.providers):
-                self.assertEqual(run.review(lp, "Work done.", True, "$ true\n[exit 0]"), "PASS")
-                self.assertEqual([(args[1], args[6]) for args in calls], [
-                    ("alpha", None), ("alpha", "sess-r"),
-                    (who, "sess-r" if who == "alpha" else None)])
+                    patch.object(run.worker, "call", side_effect=codex), \
+                    nullcontext() if kept else self.assertRaises(turns.TransientHandover):
+                turns.call_retrying(self.cfg, "alpha", "Review it.", work,
+                                    case / "run/round-1/reviewer-alpha", "reviewer", None,
+                                    self.logs.append, handover=lambda detail: "bravo")
+            self.assertEqual([args[6] for args in calls], [None, "sess-r", "sess-r"][:3 if kept else 2])
 
     def test_no_other_worker_retries_the_same_session_with_the_growing_waits(self):
         lp = self.loop(executor="alpha", reviewer="bravo", reviewers=["bravo"])
