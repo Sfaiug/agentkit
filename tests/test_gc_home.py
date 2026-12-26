@@ -142,6 +142,17 @@ class GcHome(Sandbox):
         self.assertGreater(len(names), 5, names)
         self.assertEqual({name for name in names if name not in config.OWN}, set())
 
+    def test_a_full_disk_is_collected_every_hour_and_any_other_every_day(self):
+        for percent, wait in (("100", DAY), ("0", 3600)):
+            with self.subTest(percent=percent), \
+                    patch.dict(os.environ, {"AGENTKIT_GC_DISK_PERCENT": percent}):
+                self.now += DAY + 1
+                gc.gc(lambda _: None, automatic=True)
+                self.now += wait - 1
+                self.assertFalse(gc.gc_due())
+                self.now += 2
+                self.assertTrue(gc.gc_due())
+
     def test_without_an_openable_state_dir_no_pass_runs_or_is_scheduled(self):
         stray = self.made(config.HOME / "handover.md")
         self.now += 8 * DAY
