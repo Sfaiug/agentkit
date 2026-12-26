@@ -19,7 +19,8 @@ at once.  Agentkit itself moves after the harnesses either way, and the three-mi
 it on its own, to main where this host may push and to origin's checked `live` elsewhere
 (`live_target`), on a client only to its home's (`follow`), and never while a harness
 upgrade runs: its gates test one agentkit commit from start to end.  The tick starts a check
-only once the logins it lends will outlast it (`_waits_for_login`), `ak update` at once.
+that makes model calls only once the logins it lends will outlast it (`_waits_for_login`),
+`ak update` at once.
 """
 
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout, suppress
@@ -988,6 +989,7 @@ def go_live(log, now=None):
 
 
 def _live_passes(lock, log, now=None, previous=None):
+    config.migrate_policy()     # `ak watch --go-live` comes here without bin/ak's or the tick's
     versions.finish(agentkit_dir())
     pushes = may_push()
     _tell_put_back(log)
@@ -1500,7 +1502,8 @@ def live_tick(log, now, fetched, pushes=None):
         can_wait = release_batch.wait_budget(agentkit_dir(), "origin/main", tip, measured[1],
                                              config.WATCH_INTERVAL, now)
     need_margin = margin("live")
-    if _waits_for_login("live", "tests/live.sh", need_margin, log, now):
+    # Without model calls a check uses no login, and asking can pay a turn: `auth seat` may renew.
+    if pushes and _waits_for_login("live", "tests/live.sh", need_margin, log, now):
         return
     if can_wait and can_wait(time.monotonic() - began):
         checked, rescanned = (time.monotonic(), time.time()), False

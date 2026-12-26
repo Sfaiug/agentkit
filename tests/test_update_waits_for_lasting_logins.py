@@ -83,10 +83,10 @@ class WaitsForLastingLogins(unittest.TestCase):
                                     (config, "load", self.cfg),
                                     (update, "left_as_is", ""), (update, "_alive", False)):
             stack.enter_context(patch.object(module, name, return_value=value))
-        # of the commits named here, only OLD is in HEAD
+        # TIP is installed and on origin's main, past HEAD, origin's `live`, which holds OLD alone
         stack.enter_context(patch.object(update, "_git", side_effect=lambda *args, **_kw: (
-            (int(OLD not in args and args[-2] != args[-1]), "") if args[0] == "merge-base"
-            else (0, HEAD if args[-1] == "HEAD" else TIP))))
+            (int(OLD not in args and args[-1] not in (args[-2], "origin/main")), "")
+            if args[0] == "merge-base" else (0, TIP if args[-1] == "HEAD" else HEAD))))
         stack.enter_context(patch.object(update.gitcall, "no_auto_gc"))
         self.now = T
         stack.enter_context(patch.object(update, "time", Mock(wraps=time, time=lambda: self.now)))
@@ -101,9 +101,9 @@ class WaitsForLastingLogins(unittest.TestCase):
         path = self.root / name
         return path.read_text().splitlines() if path.exists() else []
 
-    def live_tick(self, now):
+    def live_tick(self, now, pushes=True):
         said, self.now = [], now
-        update.live_tick(said.append, now, fetched=True)
+        update.live_tick(said.append, now, fetched=True, pushes=pushes)
         return said
 
     def upgrade_tick(self, now):
@@ -158,6 +158,12 @@ class WaitsForLastingLogins(unittest.TestCase):
         self.write(**{"renewed-second": int(T + 8 * 3600)})
         self.assertEqual(self.live_tick(T + TICK), [CHECKING])
         self.assertEqual(self.read("auths"), ["auth seat", "auth seat-second"] * 3)   # none unlent
+
+    def test_a_check_without_model_calls_asks_for_no_login(self):
+        self.write(ends=int(T + 60), renewed=int(T + 8 * 3600))
+        self.assertEqual(self.live_tick(T, pushes=False), [CHECKING.replace(TIP[:12], HEAD[:12])])
+        self.assertEqual(self.checks.call_args.args[2]["AK_LIVE_NO_MODEL_CALLS"], "1")
+        self.assertEqual((self.read("auths"), self.read("homes")), ([], []))
 
     def test_a_harness_upgrade_waits_against_the_live_margin_plus_the_fresh_one(self):
         update._note_pass("live", T - 110, T - 10)
