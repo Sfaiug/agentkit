@@ -7,6 +7,7 @@ verdict in that record and wakes its owner to act.
 import codecs
 import contextvars
 import copy
+import errno
 import fcntl
 import hashlib
 import json
@@ -159,13 +160,19 @@ def _parsed(text):
         return state
 
 
-def read_state(run_dir, shared=False):
+GONE = errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.ELOOP   # a run.json no retry reads: none, or a loop
+
+
+def read_state(run_dir, shared=False, strict=False):
     """The run's record, None for none or an unreadable one; `shared` is what it held when last
-    parsed while it has not changed since (`parsed`), every reader's, so its caller only reads it."""
+    parsed while it has not changed since (`parsed`), every reader's, so its caller only reads it.
+    With `strict`, one that a retry may read raises."""
     path = run_dir / "run.json"
     try:
         return parsed.read(path, _state, from_text=_parsed) if shared else _state(path)
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError, RecursionError) as error:
+        if strict and isinstance(error, OSError) and error.errno not in GONE:
+            raise
         return None
 
 
@@ -274,12 +281,12 @@ def run_dirs():
     return [Path(name) for name in _run_paths()]
 
 
-def runs_now():
+def runs_now(strict=False):
     """Every run's (directory, record), those with a readable one, each every reader's
     (`read_state`), so only read: each record's stat asked now, and parsed again only once its
-    file changed since this process last parsed it."""
+    file changed since this process last parsed it.  `strict` is `read_state`'s."""
     return [(directory, state) for directory in run_dirs()
-            if (state := read_state(directory, shared=True)) is not None]
+            if (state := read_state(directory, shared=True, strict=strict)) is not None]
 
 
 def runs():

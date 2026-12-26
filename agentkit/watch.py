@@ -3897,7 +3897,8 @@ def announce_state(session, cfg=None, look=False, **facts):
     there too (`look_at`), so the record and the bar always carry the same word, and it is
     the one the newest facts say.  `held` says the caller holds the seat's lock, under which
     that look asks a question the seat kept back (`look_at`).  `read` reads the runs there too, so
-    a run a draw before this one saw is in them; where it fails, the decision reads them itself.
+    a run a draw before this one saw is in them; where it fails, the decision and the bar each
+    read them.
     """
     name = session["name"]
     read = facts.pop("read", None)

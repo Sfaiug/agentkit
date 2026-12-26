@@ -30,18 +30,18 @@ from test_key_a_turn_s_end_is_looked_at_warm import AUDIT, WarmAudit
 
 NAME = "acme"
 BOUND = 120       # seconds a look may take on a loaded host
-# The looker's fork showing a step, its first listing of the runs failing
-FAILED_LISTING = """
+# The looker's fork showing a step, the first `os` call of that name on that path failing
+FAILED_READ = """
 import errno, os, sys
 sys.path.insert(0, sys.argv[1])
 from agentkit import config, looker, menu
-records, scan, failed = menu.run_records(cache=False), os.scandir, []
-def flaky(path):
-    if not failed and os.path.samefile(path, config.RUNS):
+records, call, failed = menu.run_records(cache=False), getattr(os, sys.argv[3]), []
+def flaky(path, *args, **kw):
+    if not failed and str(path) == str(config.RUNS / sys.argv[4]):
         failed.append(path)
-        raise OSError(errno.EIO, "listing failed")
-    return scan(path)
-os.scandir = flaky
+        raise OSError(errno.EIO, "failed as a disk may")
+    return call(path, *args, **kw)
+setattr(os, sys.argv[3], flaky)
 looker.take(sys.argv[2], "", "publish", "", (), None, None, records)
 assert records and failed
 """
@@ -146,12 +146,20 @@ class Warm(WarmAudit, unittest.TestCase):
         self.assertFalse([what for what in self.cold() if what.startswith(str(self.runs))],
                          "no other process read the runs")
 
-    def test_a_listing_that_fails_the_looker_does_not_make_a_seat_done(self):
+    def shown_past_a_failed(self, call, path):
+        """A step's word and squares reach the bar though the looker's read fails there once."""
         self.home.write(f".agentkit/state/plan-{NAME}.md", "- [x] Fix the parser\n")
         self.step()
-        done = self.home.run("python3", "-c", FAILED_LISTING, str(ROOT), NAME)
+        done = self.home.run("python3", "-c", FAILED_READ, str(ROOT), NAME, call, path)
         self.assertEqual(done.code, 0, done.err)
         self.assertIn("working", self.title())
+        self.assertIn("■■", self.home.tmux("show-options", "-qv", "-t", f"={NAME}:", "@ak_why").out)
+
+    def test_a_listing_of_the_runs_that_fails_the_looker_loses_no_run(self):
+        self.shown_past_a_failed("scandir", "")
+
+    def test_a_record_that_fails_the_looker_loses_no_run(self):
+        self.shown_past_a_failed("stat", "20261113-1400-parser/run.json")
 
     def test_with_no_looker_up_the_event_is_looked_at_cold(self):
         self.prompt()

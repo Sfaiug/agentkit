@@ -94,7 +94,7 @@ def take(seat, owner, event, said, fact, say, go, records=None):
         from . import handback, menu
         # never on `records`, read before its turn: every run again, through what the looker parsed
         handback.publish_seat(seat, None if records is None else
-                              lambda: menu.run_records(cache=False))
+                              lambda: menu.run_records(cache=False, strict=True))
         return
     answered = ""
     if fact:
