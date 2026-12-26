@@ -809,7 +809,8 @@ def check(checked, command, requested_at, place=None, narrow=False):
     returns -- killed, interrupted, its process gone -- keeps one: the caller sets in the dict
     this yields the `exit` it returned and, for a command reaped here, what it used
     (`box.reaped`, and `box_cpu_seconds` for a supervised box), and its end is written however
-    the block ends.
+    the block ends, in one write with the tests it sets as `flaky` (`test_reds`): a resumed round
+    skips a green check, so one kept without them loses them.
     `checked` is its `(run directory, round, kind, tree)`, optional `split_id` last (written on insert), None for a check that leaves none,
     `place` this host unless named, and `narrow` true for a narrowed re-run that hands back to
     the whole set if it passes (so `check_passed` never reads it as a pass of the whole check).
@@ -826,12 +827,14 @@ def check(checked, command, requested_at, place=None, narrow=False):
         yield ended
     finally:
         if row:
-            _write(lambda connection: connection.execute(
-                "UPDATE checks SET exit=?, cpu_seconds=?, peak_mb=?, prepare_seconds=?, "
-                "repository_id=?, split_id=?, box_cpu_seconds=?, finished_at=? WHERE rowid=?",
-                (*map(ended.get, ("exit", "cpu_seconds", "peak_mb", "prepare_seconds",
-                                  "repository_id", "split_id", "box_cpu_seconds")),
-                 time.time(), row)))
+            def end(connection, at=time.time()):
+                connection.execute(
+                    "UPDATE checks SET exit=?, cpu_seconds=?, peak_mb=?, prepare_seconds=?, "
+                    "repository_id=?, split_id=?, box_cpu_seconds=?, finished_at=? WHERE rowid=?",
+                    (*map(ended.get, ("exit", "cpu_seconds", "peak_mb", "prepare_seconds",
+                                      "repository_id", "split_id", "box_cpu_seconds")), at, row))
+                _keep_tests(connection, checked, [(test, 1) for test in ended.get("flaky", ())], at)
+            _write(end)
 
 
 def _started(connection, values):
@@ -907,13 +910,17 @@ def test_reds(checked, confirmed, flaky, known=()):
     tests.extend((test, 1) for test in flaky if test not in known)
     if not tests:
         return
-    run_dir, round_no, kind, tree, *_ = checked
     at = time.time()
-    _write(lambda connection: connection.executemany(
+    _write(lambda connection: _keep_tests(connection, checked, tests, at))
+
+
+def _keep_tests(connection, checked, tests, at):
+    run_dir, round_no, kind, tree, *_ = checked
+    connection.executemany(
         "INSERT INTO test_reds (run_id, round, kind, tree, test, flaky, at) "
         "SELECT run_id, ?, ?, ?, ?, ?, ? FROM runs WHERE run_id=?",
         [(round_no, kind, tree, test, flake, at, Path(run_dir).name)
-         for test, flake in dict.fromkeys(tests)]))
+         for test, flake in dict.fromkeys(tests)])
 
 
 _TIMED_SHARDS = (f"{_SHARD_TIMES} "

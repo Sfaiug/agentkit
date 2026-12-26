@@ -44,7 +44,7 @@ class ARedQuickSetRunsAgainJustTheTestsItNamedFailed(unittest.TestCase):
         run_dir = self.start(line, every.PROSE)
         self.until(run_dir, lambda state: state.get("merged"))
         goes = [sorted(run[1].split()) for run in line.runs() if run[0] == "alone"]
-        self.assertEqual(goes, [[FLAKY, OK], [FLAKY], [FLAKY, OK]])
+        self.assertEqual(goes, [[FLAKY, OK], [FLAKY]])
 
 
 if __name__ == "__main__":

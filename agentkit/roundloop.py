@@ -637,6 +637,29 @@ def _deal_chosen(tests, times, room):
     return groups
 
 
+def _added(lp):
+    """Whether the change adds a test, by the name its runner gives it: one in a file it adds, or
+    a `<file>::<name>` in one it edits, some part of whose name stands as a word in the file now
+    and not on the base.  Any other, a `<file>#...` say, is not told from its older neighbours."""
+    from . import gate  # here, not at the top: it reaches run
+    origins = suite_times.origins(lp.wt, lp.base_sha)
+    fork = gitcall.git(lp.wt, "merge-base", lp.base_sha, "HEAD")    # what `origins` compares with
+
+    def holds(ref, file, word):
+        return gitcall.git_out(lp.wt, "grep", "-qwaF", "-e", word, ref, "--",
+                               f":(top,literal){file}")[0] == 0
+
+    def added(test):
+        file, parts, name = test.partition("::")
+        test = os.path.normpath(file) + parts + name    # `./tests/a.py` is git's `tests/a.py`
+        file = next((file for file in origins if gate._in_tests(test, [file])), None)
+        if file is None or origins[file] is None:
+            return file is not None
+        return any(word and holds("HEAD", file, word) and not holds(fork, origins[file], word)
+                   for word in test[len(file):].partition("[")[0].split("::")[1:])
+    return added
+
+
 def chosen_tests(lp, named, head):
     """`(ok, log)` of the target's `tests:` line on the tests `round_tests` chose (`named`), run on
     `head` once its reviewer passed it (`_review`).
@@ -651,8 +674,8 @@ def chosen_tests(lp, named, head):
     times = suite_times.read(suite_times.handed(lp.wt)) if len(tests) > 1 else {}
     cost = gate.suite_cost(command, lp.wt, lp.run_dir)[1:] if len(tests) > 1 else None
     groups = _deal_chosen(tests, times, lambda: gate.places(*cost))
-    common = dict(silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", chosen=True, added=[
-        file for file, old in suite_times.origins(lp.wt, lp.base_sha).items() if old is None])
+    common = dict(silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", chosen=True,
+                  added=_added(lp))
     if len(groups) == 1:
         return gate.run_done_when(
             [command], lp.wt, lp.round_dir / "donewhen.log", lp.artifacts, lp.done_when_limit,

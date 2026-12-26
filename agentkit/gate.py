@@ -54,7 +54,7 @@ ASKING = "ak-asks-the-suite-helper"    # a suite's late question to it, which no
 OUT_OF_MEMORY = "ran out of memory"   # `run_suite(pieces=)`: no exit tells it (`_SuiteMeasure.starved`)
 NEEDS_BEFORE = "its failed tests passed run alone: the failure needs the tests that ran before them"
 PASSED_ALONE = "an earlier go's failed tests passed run alone"
-NEW_ONES = "failed, then passed, in a file this change adds"
+NEW_ONES = "failed, then passed, and this change adds it"
 QUIET_RUNS = 20       # a suite's pace: the longest any of its last runs went without output;
 QUIET_TIMES = 3       # three times that stops it, room for a slower host than those runs had,
 QUIET_FLOOR = 5 * 60  # and never under five minutes, however chatty the suite
@@ -4119,7 +4119,7 @@ def checkout_artifacts(cwd, artifacts):
 def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=None,
                   run_dir=None, heavy=False, marks=None, shard=None, pieces=None, only=None,
                   confirmed=None, flaky=None, checked=None, exits=None, timings=None,
-                  took=None, absent=None, known=(), blamed=False, chosen=False, added=(),
+                  took=None, absent=None, known=(), blamed=False, chosen=False, added=None,
                   clean_timings=None, inventory_seconds=None):
     """Run commands while they produce output, with a ceiling on the whole list.
 
@@ -4189,13 +4189,15 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     holds and named failed only tests it named as not there and not as run, or parts of them, that
     no go showed ran, none named as run on any go nor with a part so named (`replayed`): the rest,
     if any, go once more.  Otherwise, where the first go was
-    not killed and named failed tests (`AK_FAILED`) among those left or a part of one (`<test>::...`
-    or `<test>#...`) not named as not there and not as run (`AK_NOT_THERE`), the re-run is handed
-    just those, as named, and those left it did not name as run (`AK_RAN`), as a runner stopping
-    at its first failure never reaches them, and decides: passing, those left have each passed on
-    this tree, the failed ones flaky on record, but one in a file of `added`, the change's new
-    ones, is red, its author's to mend.  (Until 26 Dec 2026 the whole set went once more to decide:
-    of 22 such goes red in 28 days, one was the change's doing, by its own new tests.)  Its `flaky:`
+    not killed and each failed test it named (`AK_FAILED`), but those named as not there and not as
+    run (`AK_NOT_THERE`), is one of those left or a part of one (`<test>::...` or `<test>#...`), the
+    re-run is handed just those left that failed, whole where a part did, and those it did not name
+    as run (`AK_RAN`): a runner stopping at its first failure reaches neither the rest of that file
+    nor the tests after it.  The re-run decides: passing, those left have each passed on this tree.
+    (Until 26 Dec 2026 the whole set went once more to decide: of 22 such goes red in 28 days, one
+    was the change's doing, by its own new tests.)  A test that failed, then passed, by these goes
+    or as its runner says (`AK_FLAKY`), is flaky on record, and red where `added(test)` says the
+    change adds it: its author's to mend.  Its `flaky:`
     record names what the first go lacked, and nothing named as not there and not as run is a
     flaky test: a first go that named no other failure and passed all else its tree holds
     (`passes_what_it_holds`) leaves none, as a follow-up could fix nothing.  A lander's check
@@ -4251,7 +4253,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             rest = silence - (window or 0)
             how = "failed"
             handed = only
-            again, owed = [], []    # those its first go failed; of them, `added`'s passing since
+            again, flaked = [], None    # those handed that its first go failed; its `flaky:` record
             lacked, seen, missing, failures = ([], [], [], []) if chosen else (None,) * 4
             replayed = None     # after an interrupted first go, what its goes named as run
             flake = True        # a red go then a green one
@@ -4304,10 +4306,16 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         failures=failures, replayed=replayed, used=ended,
                         known=known, blamed=blamed, clean_timings=sample_clean,
                         inventory_seconds=inventory_seconds)
-                    owed = [test for test in again if code == 0 and _in_tests(test, added)]
-                    if owed:
-                        code = 1
-                        progress.write(f"FAIL  {' '.join(owed)}: {NEW_ONES}\n".encode())
+                    passed = code == 0
+                    if passed and not split(cmd):
+                        if first_span is not None and flake:
+                            progress.flush()
+                            flaked = record_flake((offset, progress.tell()), first)
+                        ended["flaky"] = [test for test in flakes or () if test not in known]
+                        owed = [test for test in dict.fromkeys(flakes or ()) if added and added(test)]
+                        if owed:
+                            code = 1
+                            progress.write(f"FAIL  {' '.join(owed)}: {NEW_ONES}\n".encode())
                     ended["exit"] = None if killed else code
                     end = progress.tell()
                 go = left - (deadline - time.monotonic())
@@ -4332,7 +4340,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         how += f", lacking {' '.join(held)}"
                         if handed:
                             continue
-                if code == 0 or first_span is not None or split(cmd):
+                if passed or first_span is not None or split(cmd):
                     break
                 if killed:
                     if not window or reason[-1:] != ["silence"]:
@@ -4360,13 +4368,11 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     # red by what no change fixes, where it named no other failure and passed
                     # all else: a file handed whole names a failure as one of its parts
                     flake = bool(first) or not held
-                if chosen and not killed:
-                    again = [test for test in first if _in_tests(test, handed)]
-                    # a test it named as run and not as failed passed: not so one it never reached
-                    narrow = again + [item for item in handed
-                                      if item not in seen and item not in again]
-                    if again and set(handed) - set(narrow):
-                        handed = narrow
+                if chosen and first and all(_in_tests(test, handed) for test in first):
+                    again = [item for item in handed
+                             if any(_in_tests(test, [item]) for test in failures)]
+                    # one it named as run with no failure passed: not so one it never reached
+                    handed = [item for item in handed if item in again or item not in seen]
                 # A whole retry can clear an interruption without proving any named test failed.
                 if killed or not ran_to_end(code):
                     first = []
@@ -4397,14 +4403,14 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                                          log_path.stem)
             chunks.append(f"$ {cmd}\n[{'killed at the limit' if killed else f'exit {code}'}]\n"
                           f"{out}".rstrip())
-            if first_span is not None and (code == 0 and flake or owed):
-                chunks.append(record_flake((offset, end), first))
+            if flaked is not None:
+                chunks.append(flaked)
             fresh = list(dict.fromkeys(flakes)) if flakes is not None else ()
             if confirmed is not None:
                 confirmed.setdefault(cmd, {}).update(reds)
             if flaky is not None:
                 flaky.extend(fresh)
-            if not split(cmd):
+            if not split(cmd) and not passed:
                 history.test_reds(checked, {} if blamed else reds, fresh, known)
             if killed:
                 spent, kept = cmd, out

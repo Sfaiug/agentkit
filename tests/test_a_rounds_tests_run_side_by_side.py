@@ -1,7 +1,7 @@
 """Chosen tests after a passing review are dealt longest-first into groups that run side by side.
 Offline in-process on Sandbox HOME with real Git, history.db, gate.run_done_when and shell suites."""
 
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 import os, shlex, sqlite3, sys, threading, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -100,7 +100,8 @@ class RoundsTestsSideBySide(Sandbox):
             self.assertIs(self.run_chosen(["fast", "slow"], fake=lambda *a, **k: (next(it), "$ s\n[exit 0]"))[0], want)
 
     def test_a_test_the_change_adds_is_red_though_it_passed_run_alone(self):
-        # `b` fails in `a`'s company and passes alone: flaky, and its author's once it is new.
+        # `b` fails in `a`'s company and passes alone: flaky, and its author's once it is new,
+        # on record as flaky the moment its go ends, as a resumed round skips a green check.
         (self.repo / "suite.sh").write_text(
             'cp "$AK_ONLY" "$AK_RAN"; grep -qx a "$AK_ONLY" || exit 0\n'
             'echo b >"$AK_FAILED"; echo "FAIL  b needs a"; exit 1\n')
@@ -108,11 +109,49 @@ class RoundsTestsSideBySide(Sandbox):
             (self.repo / new).touch()
             gitcall.git(self.repo, "add", new)
             gitcall.git(self.repo, "-c", "user.name=A", "-c", "user.email=a@b", "commit", "-qm", new)
-            ok, text = self.run_chosen(["a", "b"], places=1)
+            kept, real = [], history.check
+            @contextmanager
+            def check(*args, **kwargs):
+                with real(*args, **kwargs) as ended:
+                    yield ended
+                with closing(sqlite3.connect(history.path())) as db:
+                    kept.append(db.execute("SELECT test, flaky FROM test_reds").fetchall())
+            with patch.object(history, "check", check):
+                ok, text = self.run_chosen(["a", "b"], places=1)
+            self.assertEqual(kept[-1], [("b", 1)] * (len(kept[0]) + 1))
             self.assertEqual((ok, text.count("\nflaky: ")), (passes, 1), text)
             self.assertIs(history.check_passed(self.run_id, "chosen", self.head), passes)
             self.assertIn("FAIL  b needs a", text)      # what its author reads
         self.assertIn(f"b: {gate.NEW_ONES}", prompts.first_failure(text))
+
+    def test_a_test_is_new_by_its_file_or_its_name_however_its_runner_says_it_failed_first(self):
+        def commit(**files):
+            for name, body in files.items():
+                (self.repo / name).write_text(body)
+            gitcall.git(self.repo, "add", *files)
+            gitcall.git(self.repo, "-c", "user.name=A", "-c", "user.email=a@b", "commit", "-qm", "x")
+            return gitcall.git(self.repo, "rev-parse", "HEAD")
+        self.head = commit(old="def test_a(): pass\n")
+        commit(old="def test_a(): pass\ndef test_ab(): pass\n", new="")
+        for test, passes in (("old", True), ("old::test_a", True), ("old::test_a[test_ab]", True),
+                             ("old#2", True), ("old::made_up", True), ("old::test_ab", False),
+                             ("old::Case::test_ab[1]", False), ("new", False), ("./new", False),
+                             ("new::x", False), ("new#2", False)):
+            (self.repo / "suite.sh").write_text(
+                f'cp "$AK_ONLY" "$AK_RAN"; echo {shlex.quote(test)} >"$AK_FLAKY"\n')
+            ok, text = self.run_chosen(["old", "new"], places=1)
+            self.assertEqual((ok, gate.NEW_ONES in text), (passes, not passes), test)
+            self.assertEqual(text.count("--- AK_SHARD="), 1, text)     # its runner ran it again
+
+    def test_a_file_that_stopped_at_a_failed_part_runs_again_whole(self):
+        # `f` stops at its first failure: `f::late`, always failing, shows on its next go alone.
+        (self.repo / "suite.sh").write_text(
+            'cp "$AK_ONLY" "$AK_RAN"; grep -qx f "$AK_ONLY" || exit 0\n'
+            'part=late; [ -f sync/seen ] || { : >sync/seen; part=early; }\n'
+            'echo "f::$part" >"$AK_FAILED"; echo "FAIL  f::$part"; exit 1\n')
+        ok, text = self.run_chosen(["a", "f"], places=1)
+        self.assertFalse(ok, text)
+        self.assertIn("FAIL  f::late", text)
 
     def test_check_passed_requires_every_group_green(self):
         with closing(sqlite3.connect(history.path())) as db:
