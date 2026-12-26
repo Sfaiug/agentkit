@@ -42,7 +42,7 @@ class SafetyPauseSetting(unittest.TestCase):
             self.assertIsNone(self.look(60, on=True))
             self.look(watch.STALL_WAIT, on=True)
             self.assertEqual((self.taken.called, self.typed), (True, []))
-            self.assertIn("for an hour", self.look(watch.GIVE_UP, on=True)["text"])
+            self.assertIn("for an hour", self.look(2 * watch.GIVE_UP, on=True)["text"])
             watch.save_state(self.state)
             self.assertIn("safety check", self.look(60)["text"])
             self.assertEqual(watch.load_state()["stalls"][self.name].get("kind"), "safety")

@@ -8673,6 +8673,13 @@ def health(cfg, state, dry_run, log, names=None):
                                    harness):
                     forget(name, acknowledge=False)
                     sync_seen(state, load_state())
+            alert = notify.last(name) or {}
+            if str(alert.get("source")).startswith("stall:") and not dry_run:
+                # over once its record ends otherwise, or on what a later try of ak's came to
+                error, at = recorded_error_at(harness, name)
+                if error == "" or continued is not None and (at or 0) > (alert.get("time") or 0):
+                    forget(name, acknowledge=False, notice=alert["text"])
+                    sync_seen(state, load_state())
             entry = stalls.get(name, {})
             if blocked and listed:
                 with nullcontext() if dry_run else state_lock():
@@ -8769,7 +8776,8 @@ def health(cfg, state, dry_run, log, names=None):
             # Suspected auth takes the quiet escalation path even when `API Error` coexists.
             # Only verified auth messages get an immediate needs-login notice, but neither
             # known nor unknown logout wording can receive a capacity nudge.
-            mark = stall_mark(harness, pane, name, log)
+            error, at = recorded_error_at(harness, name)
+            mark = stall_mark(harness, pane, name, log, recorded=error)
             if not mark:
                 if entry.get("signature"):
                     log(f"{name}: moving again")
@@ -8852,8 +8860,10 @@ def health(cfg, state, dry_run, log, names=None):
                     observe(entry, current, harness, time.time())
                     continue
                 now = time.time()
-                stood = now - entry["since"]
-                if stood >= GIVE_UP and not after_reset:
+                stood, patience = now - entry["since"], GIVE_UP
+                if continued is not None:       # ak's own tries are up to an hour apart
+                    stood, patience = min(stood, now - (at or 0)), 2 * GIVE_UP
+                if stood >= patience and not after_reset:
                     # asked at its prompt too: an error that ends a turn leaves the harness at
                     # its composer, which says nothing of anyone having opened the seat
                     text = (f"{name} is stalled on {mark} for an hour and typing has not moved it; "
