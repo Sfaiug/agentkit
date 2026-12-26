@@ -193,8 +193,14 @@ def prepare(root, sha, migrate=True):
         must(release, "pip install",
              [".venv/bin/pip", "install", "-q", "-r", requirements, "--no-compile"])
         # On every processor at once, where pip compiles a file at a time (26 Dec 2026: 2 s for
-        # 10).  Like pip it passes over a file that is no Python of this version.
-        run(release, [".venv/bin/python", "-m", "compileall", "-qq", "-j", "0", ".venv/lib"])
+        # 10); what that leaves, as on a host out of processes or open files, one at a time.
+        # Like pip it passes over a file that is no Python of this version, and runs no code of
+        # the release: -m looks in the working directory first, and -S skips packages' .pth.
+        venv = str(release / ".venv")
+        for jobs in ("0", "1"):
+            if run(release.parent, [f"{venv}/bin/python", "-S", "-m", "compileall", "-qq",
+                                    "-j", jobs, venv])[0] == 0:
+                break
     if config.get("install"):
         must(release, "install", ["bash", "-c", config["install"]])
     if migrate and config.get("migrate"):

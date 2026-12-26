@@ -39,11 +39,12 @@ class ReleaseKit(unittest.TestCase):
         self.failing = base / "fail"          # a file named after a release fails its restart once
         self.failing.mkdir()
         # a stand-in interpreter: `python -m venv DIR` makes a virtualenv whose pip logs the
-        # requirements file it was given and what follows, and its python what it was asked, to fail
+        # requirements file it was given and what follows, and its python where it
+        # ran and what it was asked, to fail
         self.python = base / "python"
         self.python.write_text('#!/bin/sh\nmkdir -p "$3/bin"\n'
                                'printf \'#!/bin/sh\\necho "$4 $5" >> %s/installs\\n\' "$PWD/$3" > "$3/bin/pip"\n'
-                               'printf \'#!/bin/sh\\necho "$*" >> %s/installs; exit 1\\n\' "$PWD/$3" '
+                               'printf \'#!/bin/sh\\necho "$PWD $*" >> %s/installs; exit 1\\n\' "$PWD/$3" '
                                '> "$3/bin/python"\nchmod +x "$3"/bin/*\n')
         self.python.chmod(0o755)
         self.branch = "main"                  # the branch ak lands on, as origin/HEAD names it
@@ -349,9 +350,11 @@ class ReleaseKit(unittest.TestCase):
         for sha in (one, two):
             venv = self.root / "releases" / sha / ".venv"
             self.assertTrue(venv.is_dir() and not venv.is_symlink())
-            # its packages compiled after pip, on every processor; one that will not is passed over
-            self.assertEqual((venv / "installs").read_text(), f"{name} --no-compile\n"
-                             "-m compileall -qq -j 0 .venv/lib\n")
+            # all of it compiled after pip, away from the release's own code: on every processor,
+            # then one at a time what that left; a file that will not compile is passed over
+            self.assertEqual((venv / "installs").read_text().splitlines(), [
+                f"{name} --no-compile",
+                *(f"{venv.parent.parent} -S -m compileall -qq -j {jobs} {venv}" for jobs in (0, 1))])
         self.assertFalse((self.root / "releases" / two / ".venv" / "stale.py").exists())
 
     def test_a_command_s_leftover_children_end_with_it(self):
