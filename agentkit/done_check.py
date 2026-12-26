@@ -32,17 +32,18 @@ import json
 import locale
 import os
 import re
+import shutil
 import struct
 import sys
 import tempfile
 import threading
 import time
 import traceback
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
-from . import (asks, command_help, config, hand_in, harness, history, notify, owner, plan,
-               record, staffing, transitions, usage, worker)
+from . import (asks, command_help, config, hand_in, harness, history, macbridge, notify, owner,
+               plan, record, staffing, transitions, usage, worker)
 
 ASK = """\
 # Does seat {name}'s work hold everything its owner asked of it?
@@ -430,7 +431,15 @@ def gaps(cfg, name, launch):
             seats = notify.conversations_of(name)
             if not seats:
                 raise config.Error(f"no seat named {name} whose conversation ak can read")
-            owner = owner_words(name, seats)
+            # a check without its owner's screenshots took the seat's word for their "here" (25 Dec 2026)
+            owner, copies = owner_words(name, seats), {}
+            for n, (at, words, text, *_) in enumerate(owner):
+                for path in macbridge.pasted(words):
+                    for fetched, copy in macbridge.held(path):
+                        copies[copy.name] = copy
+                        text += (f"\n\nak: {path} is sent/{copy.name}, fetched {stamp(fetched)}: "
+                                 "open it, it shows what their words point at")
+                owner[n] = at, words, text      # a list made before a file came is made again
             pictures = [*harness.entries(config.seat_file("pictures", name))]
             if not owner:
                 return [], None, None       # asked nothing, so no checking turn
@@ -451,6 +460,10 @@ def gaps(cfg, name, launch):
                 path = f"{hand_in.OWNER_DIR}/{n}.md"
                 files[path] = text
                 said[path] = words
+            (workspace / "sent").mkdir(parents=True)
+            for sent, copy in copies.items():
+                with suppress(FileNotFoundError):   # collected since; a recording can outgrow memory
+                    shutil.copyfile(copy, workspace / "sent" / sent)
             shown = []
             for n, picture in enumerate(pictures, 1):
                 # numbered, never named: a name the filesystem took leaves no room for more;

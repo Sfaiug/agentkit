@@ -13,7 +13,9 @@ tests/fixtures/akseat.py whose transcript the test writes, with a fake harness o
 for the model.
 """
 
+import hashlib
 import json
+import os
 import re
 import resource
 import shlex
@@ -37,11 +39,11 @@ class DoneCheckSeesPictures(unittest.TestCase):
     def setUp(self):
         self.home = home = Home()
         self.addCleanup(home.close)
-        fake = fakeadapter.install(home, claude="pass")["claude"]
+        self.fake = fake = fakeadapter.install(home, claude="pass")["claude"]
         akconfig.write(home, ["opus"])
         self.seat = seat = Seat(home, "acme", alive=False, record={"conversation": CONVERSATION})
         folder = re.sub(r"[^A-Za-z0-9]", "-", str(seat.cwd))
-        home.write(f".claude/projects/{folder}/{CONVERSATION}.jsonl", json.dumps({
+        self.said = home.write(f".claude/projects/{folder}/{CONVERSATION}.jsonl", json.dumps({
             "type": "user", "timestamp": "2026-11-05T10:00:00Z",
             "message": {"role": "user", "content": ASKED}}) + "\n")
         home.write(".agentkit/state/plan-acme.md", f"- [x] {PLANNED} · check: `true` · acme · "
@@ -72,6 +74,22 @@ class DoneCheckSeesPictures(unittest.TestCase):
         self.look(CHART)
         done = self.home.ak("orch", "check", "acme")
         self.assertEqual(done.code, 0, done.out + done.err)
+
+    def test_a_screenshot_the_owner_sent_is_there_beside_their_message(self):
+        shot, seen, lists = "/Users/acme/shot.png", self.fake.dir / "seen", set()
+        self.said.write_text(self.said.read_text().replace(ASKED, f"{ASKED} Like here: {shot}"))
+        self.fake.behave({"sh": "for f in $(sed -n 's|^ak: .* is \\(sent/.*\\), fetched .*|\\1|p' "
+                                f"owner/1.md); do wc -c < $f; done > {seen}", "hand_in": [["done"]]})
+        for sizes in [], [9], [9, 160 << 20]:       # the last one more than the check may hold
+            for size in sizes[-1:]:
+                name = f"{hashlib.sha256(shot.encode()).hexdigest()[:8]}{size:08x}.png"
+                os.truncate(self.home.write(f".agentkit/macbridge/inbox/{name}", ""), size)
+            done = subprocess.run([AK, "orch", "check", "acme"], cwd=self.home.path, env=self.home.env,
+                                  capture_output=True, text=True, timeout=120, preexec_fn=lambda:
+                                  resource.setrlimit(resource.RLIMIT_AS, (128 << 20, 128 << 20)))
+            self.assertEqual((done.returncode, [*map(int, seen.read_text().split())]), (0, sizes), done.stderr)
+            lists.add((self.home.path / ".agentkit/state/asks-acme.md").read_text())
+        self.assertEqual(len(lists), 3)     # what a file that came later asks for is listed too
 
     def test_a_picture_named_as_long_as_the_filesystem_allows_is_seen(self):
         self.look(CHART, name="s" * 250 + ".png")      # 254 bytes: no room for a prefix

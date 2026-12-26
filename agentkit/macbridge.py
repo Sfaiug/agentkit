@@ -1,6 +1,6 @@
 """Files requested on the VM, delivered over a connection initiated by the Mac."""
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 import fcntl
 import hashlib
@@ -226,6 +226,17 @@ def pasted_context(said):
     return "\n".join(lines)
 
 
+def held(path):
+    """When each copy of the Mac's `path` ak still has was fetched, and where it is, oldest first."""
+    found = []
+    for copy in (home() / "inbox").glob(f"{mark(path)}*{extension(path)}"):
+        with suppress(FileNotFoundError):       # collected since it was listed
+            # An empty .missing is the Mac's word that it has no such file, left by an answer too late.
+            if (info := copy.stat()).st_size or copy.suffix != ".missing":
+                found.append((info.st_mtime, copy))
+    return sorted(found)
+
+
 def copies(said):
     """Where each Mac file pasted in `said` is, a line each, for a model that was not told with its
     prompt: the copy fetched here last, else the command that fetches one.  None for a file ak can
@@ -235,11 +246,8 @@ def copies(said):
     for path in pasted(said):
         if os.path.exists(path) or any(c in path for c in "\0\r\n\t"):
             continue
-        # An empty .missing is the Mac's word that it has no such file, left by an answer too late.
-        held = sorted((copy for copy in (home() / "inbox").glob(f"{mark(path)}*{extension(path)}")
-                       if copy.suffix != ".missing" or copy.stat().st_size),
-                      key=lambda copy: copy.stat().st_mtime)
-        lines.append(f"{path} is at {held[-1]}" if held else
+        fetched = held(path)
+        lines.append(f"{path} is at {fetched[-1][1]}" if fetched else
                      f"{path} is on the Mac: {fetch_command(path)}")
     return lines
 
