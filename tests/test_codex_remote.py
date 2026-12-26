@@ -219,6 +219,20 @@ Path.write_text = paused_write
         self.assertEqual(codex.conversation(config.session_records()['acme-seat']), 'acme-thread')
         self.stop(proc, home)
 
+    def test_launch_and_resume_answer_every_model_upgrade_for_the_screen(self):
+        (self.root / 'models.json').write_text(json.dumps([
+            {'model': 'acme-2', 'upgrade': None}, {'model': 'acme-1.5', 'upgrade': 'acme-2'},
+            {'model': 'acme-mini', 'upgrade': 'acme-2-mini'}]))
+        for thread in (None, 'acme-thread'):
+            with self.subTest(thread=thread):
+                proc, home, _ = self.start(thread)
+                argv = json.loads((home / 'fake-tui.json').read_text())['argv']
+                options, _prompt = codex.first_prompt(argv)
+                self.assertIn(('-c', 'notice.model_migrations='
+                               '{"acme-1.5"="acme-2","acme-mini"="acme-2-mini"}'),
+                              list(zip(options, options[1:])))
+                self.stop(proc, home)
+
     def test_opening_or_resuming_unpaired_sends_no_notice(self):
         with patch.dict(os.environ, {'FAKE_PAIRING': '1'}):
             proc, home, _ = self.start()

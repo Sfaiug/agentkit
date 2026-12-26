@@ -55,6 +55,7 @@ class DeliveryIntentUsage(Sandbox):
         with patch.object(done_check.time, "time", return_value=at), \
                 patch.object(worker, "turn", turn), \
                 patch.object(done_check.asks, "listed", return_value=[]), \
+                patch.object(done_check.asks, "again", return_value=(None, [], [])), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             self.assertEqual(done_check.check(*config.followed_session(name))[0], int(gap))
 

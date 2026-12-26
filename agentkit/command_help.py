@@ -140,7 +140,7 @@ Task fields: repo, base, target, from, merge (squash|merge|rebase), rounds.""",
                  "the evidence line and when that state began.",
                  "ak orch why parser-fix"),
     "orch check": ("usage: ak orch check SEAT",
-                   "Ask one model whether a seat's work holds everything its owner asked of it.\n"
+                   "Ask a model of each of two labs whether a seat's work holds all its owner asked of it.\n"
                    "Exits 1 naming each gap in the owner's words, 0 with none, 2 if it could not check.\n"
                    "What it ran or saw for each stays in ~/.agentkit/state/answers-SEAT.json.",
                    "ak orch check parser-fix"),
@@ -185,7 +185,7 @@ Task fields: repo, base, target, from, merge (squash|merge|rebase), rounds.""",
              "check N puts your own test in place of line N's check, such as a review\n"
              "follow-up's probe; it must fail on the commit the line names, where its check failed.\n"
              "Listing ticks each check line that now passes on its project's default branch;\n"
-             "with every line ticked, a model checks the work against what the owner asked,\n"
+             "with every line ticked, the work is checked against what the owner asked,\n"
              "and with nothing missing the session's work is done.\n"
              "This check takes minutes and goes on when the command ends.",
              "ak plan add \"export only active names in input order\" --check "
