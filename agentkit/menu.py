@@ -3587,9 +3587,9 @@ def subscription(row):
     return row[0], row[3] or config.DEFAULT_ACCOUNT
 
 
-def key_harness(whose):
+def key_harness(whose, runs=None):
     """The harness waiting for this subscription's security key, until recovery releases it."""
-    for _, state in run_records(rest_may_lag=True):
+    for _, state in run_records(rest_may_lag=True) if runs is None else runs:
         if state.get("state") != "waiting_login" or "login_back_at" in state:
             continue
         wait = state.get("login_wait")
@@ -6470,7 +6470,8 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         here = here if here in ids else ids[-1]      # its row removed: onto the last
         # a subscription's line, whichever row it is on now, opens lit as SUBSCRIPTION_ACTS says
         whose = subscription(subs[here[1] - 1]) if here[0] == "sub" else None
-        key = key_harness(whose) if whose else None
+        runs = [run for run in run_records(rest_may_lag=True) if "login_wait" in run[1]]
+        key = key_harness(whose, runs)
         if here[0] != "sub":
             opened, on = None, None
         elif (key and on is None) or (on and on[0] == "login"):
@@ -6493,15 +6494,13 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                            usage.reset_when(week, now) or none))
             notes = [note.removeprefix(terminal.plain(why or resets_note(week, now)))
                      .removeprefix(" · ") for _, note in limit_notes(cfg, name, prov, now)]
-            told.append(told_lines([
-                ((key if login == whose else key_harness(login))
-                 and "physical security key required", "amber"),
-                (ending_note(email, ends) if ends else email, "amber" if ends else "dim"),
-                (was_plan and f"needs you: {price_note(cfg, name, was_plan, raw_plan)}, no price "
-                 f"in {CURRENCY_NAMES[money.currency(cfg)]}", "amber"),
-                (in_hand(prov).replace("in hand", "saved"), "info"),
-                *((note, "dim") for note in notes
-                  if note not in (in_hand(prov), cells[number - 1][3]))], width - 2))
+            says = [(key_harness(login, runs) and "physical security key required", "amber"),
+                    (ending_note(email, ends) if ends else email, "amber" if ends else "dim"),
+                    (f"needs you: {price_note(cfg, name, was_plan, raw_plan)}, no price in "
+                     f"{CURRENCY_NAMES[money.currency(cfg)]}" if was_plan else "", "amber"),
+                    (in_hand(prov).replace("in hand", "saved"), "info")]
+            told.append(told_lines([*says, *((note, "dim") for note in notes if note not in (
+                in_hand(prov), cells[number - 1][3]))], width - 2))
             if number != lit:
                 continue
 
@@ -6574,13 +6573,13 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             return start
         moves += [(spot, key := ("added", subscription(sub)), True, came(key, body[spot]))
                   for spot, sub in enumerate(subs, 1)]
-        keys = terminal.keys("esc back", enter="open" if here[0] == "row" else act_word(on)
-                             if on in acts else None)
         # as many lines whichever is lit, the lit row's own
         body += ["", *(told[lit - 1] if lit else []), *[""] * tall][:tall + 1] + [""]
         places[len(body)] = (("row", "add"), [(1, width, None, ("row", "add"), ("row", "add"))])
         add = "  + add a subscription"
         body.append(terminal.highlight(add) if at == ("row", "add") else add)
+        keys = terminal.keys("esc back", enter="open" if here[0] == "row" else act_word(on)
+                             if on in acts else None)
         # every STIR as the main screen and `c`, so a reading that lands -- one just added --
         # shows, gliding there
         act, moved, clicked, top = matrix_key("config · subscriptions", body, places, ids, here,

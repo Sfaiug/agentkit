@@ -119,6 +119,7 @@ class SubscriptionPriceQuestion(Sandbox):
         sub = [(b, k) for t, b, k in frames if t == "config · subscriptions"]
         self.assertIn("needs you: plan changed from ULTRA to Max 40x, no price in euros",
                       " ".join(terminal.plain(sub[0][0]).split()))
+        self.assertIn("⏎ price", sub[0][1])
         self.assertIn("a month · empty: the list price", terminal.plain(sub[1][0]))
         self.assertIn("price remove", terminal.plain(sub[4][0]))   # Esc kept cue and act
         self.assertNotIn(self.amber, sub[-1][0])
@@ -147,7 +148,7 @@ class SubscriptionPriceQuestion(Sandbox):
                 redirect_stdout(io.StringIO()):
             menu.config_subscriptions(self.cfg, None)
         self.assertLess(frames[1][0].index("ends "), frames[1][0].index("needs you: plan changed"))
-        self.assertIn("⏎ price", frames[2][1])
+        self.assertTrue("⏎ sign in" in frames[1][1] and "⏎ price" in frames[2][1])
         self.assertIn("a month · empty: the list price", frames[3][0])
 
     def test_never_asked_cases_stay_quiet_and_priced_skips_history(self):

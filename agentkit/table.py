@@ -6,8 +6,7 @@ from . import terminal
 def laid(columns, going, rows, width, lit=None, words=(), on=None):
     """(lines, `matrix_key`'s places) of `rows`, (row, a text a column), under the names `columns`,
     those numbered in `going` going in that order as `width` narrows.  Row `lit` ends in `words`,
-    (text, identity), number `on` lit, over what cells they need but its name's, or those by `on`
-    that fit."""
+    (text, identity), number `on` lit: those by `on` that fit beside its name, over other cells."""
     kept, rows = list(range(len(columns))), [(None, columns), *rows]
     wide = [max(terminal.cells(cells[n]) for _, cells in rows) for n in kept]
     most = width - 4 - min(wide[0], width // 3)     # a name keeps its place, a third at most
@@ -24,7 +23,7 @@ def laid(columns, going, rows, width, lit=None, words=(), on=None):
         faces = [f"[{words[n][0]}]" if n == on and not terminal.colour_depth() else
                  f" {terminal.styled(words[n][0], 'muted')} " for n in shown]
         room = (start := width - sum(map(terminal.cells, faces))) - bool(shown)
-        line = "  " + terminal.pad(cells[0], max(0, min(wide[0], room - 2)))
+        line = "  " + terminal.pad(cells[0], min(wide[0], room - 2))
         for n in kept[1:]:
             if terminal.cells(line + cells[n]) + 2 > room:
                 break
