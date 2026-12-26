@@ -622,7 +622,7 @@ class Screens(Sandbox):
         screens = run(screen, move(col, row), click, click, b"\x1b[B", b"\r", ESC)[1]
         hidden = next(number for number, grid in enumerate(screens) if not highlighted(grid))
         self.assertIn("alpha", highlighted(screens[hidden + 1])[0])     # the first click
-        self.assertEqual(closed.call_args_list, [call("alpha", False)])    # and the second
+        self.assertEqual(closed.call_args_list, [call("alpha", False, forget=True)])  # and the second
 
     def test_a_click_on_enter_reopen_reopens_the_highlighted_past_session(self):
         seats = [{"name": "alpha", "repo": None, "closed": 1}]

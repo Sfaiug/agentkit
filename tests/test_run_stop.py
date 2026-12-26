@@ -49,6 +49,7 @@ class RunStop(Sandbox):
         self.stack.enter_context(patch.dict(os.environ, {"AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0"}))
         for name in ("AGENTKIT_SESSION", "AGENTKIT_RUN", "AK_PARENT_RUN", "AK_RUN_LOG"):
             os.environ.pop(name, None)
+        self.stack.enter_context(patch.object(orch, "user_manager", return_value=False))
 
     def running(self, name, owner="seat", **extra):
         """A running receipt with a dead pid, unless the caller names a live one."""
@@ -70,8 +71,7 @@ class RunStop(Sandbox):
             directory = self.running("fix-api", state="waiting",
                                      waiting_on={"line": turn.name, "joined": 1})
             start.reset_mock()
-            with (patch.object(orch, "user_manager", return_value=False),
-                  patch.object(stop, "marker_pids", return_value=[]),
+            with (patch.object(stop, "marker_pids", return_value=[]),
                   patch.object(worktrees, "stop_checkout", return_value=True),
                   patch("agentkit.browser.close_owned"), redirect_stdout(io.StringIO())):
                 self.assertEqual(stop.cmd_stop([directory.name]), 0)
@@ -556,6 +556,25 @@ class RunStop(Sandbox):
         self.assertEqual(record.read_state(done)["state"], "pass")
         self.assertEqual(order, [("seat", f"={seat}"), ("run", mine.name)],
                          "the seat's run stopped before the seat ended")
+
+    def test_a_menu_stop_on_a_stopped_seat_stops_the_run_the_first_could_not_and_keeps_the_seat(self):
+        seat = "atoll-fix"
+        repo = self.repo()
+        left = self.running("20260101-0900-stop-left", owner=seat)
+        wt, branch = run.make_worktree(repo, "20260101-0900-stop-kept", "kept", "main")
+        kept = self.running("20260101-0900-stop-kept", owner=seat, repo=str(repo),
+                            worktree=str(wt), branch=branch, base="main")
+        (wt / "draft.txt").write_text("draft\n")
+        config.save_session(self.cfg, seat, "opus", ["astra"], {"cwd": str(self.root)})
+        with patch("agentkit.browser.close_owned"), patch("agentkit.notify.forget_card"):
+            with patch.object(stop, "cmd_stop", side_effect=OSError):
+                menu.close_seat(seat, False)
+            self.assertEqual(stop.cmd_stop([kept.name, "--keep"]), 0)
+            self.assertEqual(record.read_state(left)["state"], "running")
+            menu.close_seat(seat, False)
+        self.assertEqual(record.read_state(left)["state"], "stopped")
+        self.assertTrue((wt / "draft.txt").exists(), "the second stop took a checkout kept since")
+        self.assertIn(seat, orch.records())
 
     def test_from_cuts_the_worktree_from_the_named_branch(self):
         repo = self.repo()

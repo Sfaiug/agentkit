@@ -40,7 +40,7 @@ class StopSeat(Sandbox):
         """A warm server in this HOME whose forks record each stop to `log`."""
         log = self.log
 
-        def close_seat(name, dry_run, refused=None):
+        def close_seat(name, dry_run, refused=None, **_kw):
             with open(log, "a") as file:
                 file.write(json.dumps({"name": name, "dry_run": dry_run,
                                        "refused": refused is orch.leave_notice,
