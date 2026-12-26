@@ -781,8 +781,9 @@ def _last_entry(saved, thread, pick, reset=lambda: None):
 
 def error_at(record, cwd, conversation, field="message", ended=None):
     """(error, moment) from the same `task_complete` entry `error` reads, or from the first with an
-    error stamped in the whole second `ended` or the next, whatever turns ended since; the moment is
-    the entry's own `timestamp`, or None where there is no such error or that entry names none."""
+    error stamped in the whole second `ended` or the next, of a turn begun by `ended`, whatever turns
+    ended since; the moment is the entry's own `timestamp`, or None where there is no such error or
+    that entry names none."""
     # Codex 0.172.0 writes `completed_at` in whole seconds and `timestamp` to the millisecond.
     # Measured 1 Dec 2026 on a real Codex 0.172.0 seat across three logins (loopback refusing
     # the first two in the same words): after moving at 1.26 s, the continue prompt stamped at
@@ -801,7 +802,8 @@ def error_at(record, cwd, conversation, field="message", ended=None):
         event = entry.get("type") == "event_msg" and isinstance(payload, dict) and payload.get("type")
         if ended:
             at = moment(entry.get("timestamp")) or ended + 2
-            if ended <= at < ended + 2 and event == "task_complete" and payload.get("error"):
+            if (ended <= at < ended + 2 and event == "task_complete" and payload.get("error")
+                    and (payload.get("started_at") or 0) <= ended):    # whole seconds, as `ended`
                 errors.append(entry)
             return at < ended
         return entry.get("type") == "response_item" or event in ("task_started", "task_complete")
@@ -1895,11 +1897,14 @@ def goal_goes_on(path, name, thread, log):
     from . import load
     try:
         with contextlib.closing(Client(path)) as client:
-            goal = client.call("thread/goal/get", {"threadId": thread}).get("goal") or {}
-            if goal.get("status") == "usageLimited" or (
-                    config.continue_safety_pause(config.load())
-                    and not config.seat_paused(seat := config.resolved_record(name) or {})
-                    and load("codex").goal_refused(seat, seat.get("cwd"), thread)):
+            def status():
+                return (client.call("thread/goal/get", {"threadId": thread}).get("goal") or {}).get("status")
+            # A long rollout takes a while to read: what the owner can stop meanwhile is asked after it.
+            if status() == "usageLimited" or (
+                    load("codex").goal_refused(
+                        seat := config.resolved_record(name) or {}, seat.get("cwd"), thread)
+                    and status() == "blocked" and config.continue_safety_pause(config.load())
+                    and not config.seat_paused(config.resolved_record(name))):
                 client.call("thread/goal/set", {"threadId": thread, "status": "active", "origin": "automatic"})
     except (OSError, ValueError, config.Error) as exc:
         print(f"Codex goal: {exc}", file=log, flush=True)
