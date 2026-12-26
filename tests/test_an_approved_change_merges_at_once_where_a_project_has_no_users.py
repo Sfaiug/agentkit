@@ -7,7 +7,8 @@ from unittest.mock import Mock, patch
 
 import test_key_every_change_lands_through_the_whole_suite as whole
 import test_merge_step as step
-from agentkit import behind, config, deliver, gitcall, land, record, roundloop, run
+from agentkit import behind, config, deliver, gitcall, history, land, record, roundloop, run
+from fixtures.clock import Clock
 
 RULES = whole.RULES.replace("health:", "users: none\nhealth:")
 
@@ -74,6 +75,75 @@ class Join(unittest.TestCase):
         self.assertEqual(lp.state["state"], "waiting")
         self.assertTrue(land.unchecked(lp.state["waiting_on"]))
 
+    def merge(self, lp):
+        return deliver.push(lp) and deliver.do_merge(lp, step.URL, lp.upstream)
+
+    def test_github_is_asked_ever_later_while_it_calls_an_up_to_date_head_behind(self):
+        lp, asked, waits = self.passed(), [], []
+        clock, run_id = Clock(waits.append), lp.state["run_id"]
+        clock.time = lambda: 1000 + sum(waits)
+
+        def gh(cwd, *args, **_kw):
+            asked.append(args[:2])
+            answers = {("pr", "merge"): (1, "Pull Request is not mergeable"), ("pr", "view"): (0, "BEHIND")}
+            return answers.get(args[:2], (0, json.dumps("Work")))
+
+        with patch.object(gitcall, "gh", side_effect=gh), patch.object(deliver, "time", clock), \
+                patch.object(history, "time", clock):
+            history.start_run(run_id, repo="acme")
+            history.open_step(run_id, "merge", 990)
+            self.assertFalse(deliver.join_line(lp, lp.upstream, lambda: self.merge(lp)))
+            history.close_step(run_id, clock.time() + 5)
+        self.assertEqual(waits, [60, 300, 900])
+        self.assertEqual(history.get(run_id)["merge_seconds"], 15)     # the waits are no work
+        self.assertEqual(asked.count(("pr", "merge")), 5)
+        self.assertEqual((lp.state["state"], lp.state["error"]), ("waiting", "the PR is BEHIND"))
+        self.assertTrue(land.green_delivery(lp.state["waiting_on"]))
+
+    def test_a_target_that_moved_is_tried_at_once_and_our_own_merge_owes_its_suite(self):
+        lp, merges, waits = self.passed(), [], []
+
+        def gh(cwd, *args, **_kw):
+            if "graphql" in args:
+                return 0, json.dumps("Work")
+            if args[:2] == ("pr", "merge"):
+                merges.append(len(waits))
+                if len(merges) == 2:
+                    (self.owner / "other").write_text("another change")
+                    self.advance()
+                return 1, step.IN_PROGRESS if len(merges) == 7 else step.NOT_YET
+            if args[:2] == ("pr", "view"):
+                return 0, "BEHIND"
+            opened = step.on_github(self.root / "origin.git")
+            run.git(self.owner, "fetch", "origin")
+            run.git(self.owner, "merge", "--squash", "origin/ak/test")
+            self.advance()
+            return 0, opened
+
+        with patch.object(gitcall, "gh", side_effect=gh), \
+                patch.object(deliver, "time", Clock(waits.append)):
+            deliver.join_line(lp, lp.upstream, lambda: self.merge(lp))
+        # how many waits came before each merge call: none before the new target's first two
+        self.assertEqual(merges, [0, 0, 0, 0, 1, 2, 3])
+        self.assertTrue(lp.state["on_target"])
+        owed, = behind.owed(deliver.turn_path(lp, lp.upstream))
+        self.assertEqual(owed["commit"], run.git(self.owner, "rev-parse", "HEAD"))
+
+    def test_an_origin_replaced_while_github_refuses_is_not_read(self):
+        lp = self.passed()
+        lp.state.update(review_pr=step.URL, head_sha=lp.state["delivery_sha"])
+        run.git(self.owner, "commit", "--allow-empty", "-m", "another repository's")
+        tip = run.git(self.owner, "rev-parse", "HEAD")
+
+        def refused():
+            run.git(lp.wt, "remote", "set-url", "origin", str(self.owner))
+            return deliver.rejoin_line(lp, lp.upstream, "the PR is BEHIND")
+
+        self.assertFalse(deliver.join_line(lp, lp.upstream, refused))
+        self.assertTrue(lp.state["merge_failed"])
+        self.assertIn(lp.state["waiting_on"]["line"], lp.state["merge_note"])
+        self.assertNotEqual(gitcall.git_out(lp.wt, "cat-file", "-e", tip)[0], 0)
+
     def test_own_once_still_needs_the_line(self):
         self.parked(self.passed(once="test -f work.txt"))
 
@@ -105,11 +175,8 @@ class Join(unittest.TestCase):
             self.advance()
             return 0, step.on_github(self.root / "origin.git")
 
-        def merge():
-            return deliver.push(lp) and deliver.do_merge(lp, step.URL, lp.upstream)
-
         with patch.object(gitcall, "gh", side_effect=gh), patch.object(deliver.time, "sleep"):
-            deliver.join_line(lp, lp.upstream, merge)
+            deliver.join_line(lp, lp.upstream, lambda: self.merge(lp))
         self.assertEqual(len(merges), 1)
         self.assertTrue(lp.state["on_target"])
         owed = behind.owed(deliver.turn_path(lp, lp.upstream))
