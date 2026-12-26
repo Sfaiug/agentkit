@@ -4638,9 +4638,9 @@ def cmd_stop(argv, forget=True):
             if not session and not record:
                 known = ", ".join(s["name"] for s in listing()) or "none"
                 raise config.Error(f"no orchestrator session {name!r} (running: {known})")
-            if not session and watch.seat_closed_by_owner(name):
-                # stopped already: off the list now rather than when the sweep comes; without
-                # `forget` it is kept, and the runs its first stop left running end below
+            again = not session and watch.seat_closed_by_owner(name)
+            if again:
+                # stopped already: off the list now rather than when the sweep comes
                 if forget:
                     forget_seat(name, record, warn)
                     removed = True
@@ -4671,7 +4671,8 @@ def cmd_stop(argv, forget=True):
                 quiet.enter_context(redirect_stderr(io.StringIO()))
             # outside the lock: nothing a run's stop touches is the seat's state, and a slow
             # Discord holds up no tick
-            if removed:
+            if again:
+                # what its first stop left running, no more: a checkout kept since is kept on purpose
                 stop.stop_owned_runs(name)
             else:
                 watch.forget(name)   # its stall record and open question go with the owner's stop
