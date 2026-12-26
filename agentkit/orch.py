@@ -4595,8 +4595,9 @@ def session_owned_files(name):
     return found
 
 
-def cmd_stop(argv, forget=True):
-    """Stop a seat and everything it runs; stop it again and it is gone, but not without `forget`.
+def cmd_stop(argv, forget=None):
+    """Stop a seat and everything it runs; stop it again and it is gone: whichever is next, or with
+    `forget` False only the first and with True only the second, as a menu asked for it.
 
     The first stop ends the seat and keeps it: the tmux session goes -- under the seat's own
     typing lock, so a line being typed into it finishes first -- and then every run it launched
@@ -4639,9 +4640,11 @@ def cmd_stop(argv, forget=True):
                 known = ", ".join(s["name"] for s in listing()) or "none"
                 raise config.Error(f"no orchestrator session {name!r} (running: {known})")
             again = not session and watch.seat_closed_by_owner(name)
+            if forget and not again:
+                raise config.Error(f"{name} was opened again, so it stays")
             if again:
                 # stopped already: off the list now rather than when the sweep comes
-                if forget:
+                if forget is not False:
                     forget_seat(name, record, warn)
                     removed = True
             else:
