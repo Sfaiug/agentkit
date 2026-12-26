@@ -27,6 +27,7 @@ CONVERSATION = "d6fae368-678c-444e-8032-9c5c5338c84e"
 READ = watch.recorded_error
 # Refusals over the empty input field their harness keeps drawn: a move waits for one empty.
 LIMIT = "Usage limit reached\n❯"
+LOGGED_OUT = "● Login expired · Please run /login\n❯"
 CODEX_LIMIT = "You've hit your usage limit\n›"
 
 
@@ -1508,6 +1509,177 @@ print(json.dumps({"login": json.loads((home / "auth.json").read_text()), "args":
                 self.assertEqual((outcome, record["orchestrator"], record["account"],
                                   record.get("back_to"), len(self.commands)),
                                  ("relaunched", "acme-two", "second", "opus", 1))
+
+
+class LeavesALoginThatEnded(unittest.TestCase):
+    """It goes on with another login of its provider, and waits for its owner only once none of
+    them opens a session."""
+
+    def setUp(self):
+        self.seat = seat = SeatAccount()
+        self.addCleanup(seat.doCleanups)
+        seat.setUp()
+        seat.meters(20, 20)
+        self.out = {"default"}      # the logins that ended
+        self.unanswered = set()
+        seat.auth.side_effect = self.auth
+        seat.pane = LOGGED_OUT
+
+    def auth(self, _harness, seat=False, account=None, provider=None):
+        login = account or "default"
+        if login in self.unanswered:
+            return None, ""
+        return (False, "no login") if login in self.out else (True, "a login")
+
+    def held(self):
+        """Whether its row says it waits for a login."""
+        said = self.seat.answer()
+        return said["word"] == "needs you" and "login" in said["reason"]
+
+    def on(self, login):
+        config.update_session(NAME, account=login, home_account=login)
+
+    def account(self):
+        return config.session_record(NAME)["account"]
+
+    def cards(self):
+        return len(list(notify.outbox().glob("*.json")))
+
+    def moved(self, to, cards=0):
+        """The same conversation, reopened once on `to` and told to go on."""
+        self.assertEqual((self.account(), len(self.seat.commands), self.seat.typed, self.cards()),
+                         (to, 1, [], cards))
+        self.assertIsNone(notify.last(NAME))
+        command = self.seat.commands[0]
+        self.assertEqual(command[command.index("--resume") + 1], CONVERSATION)
+        self.assertIn(watch.ACCOUNT_LINE, command)
+        self.assertFalse(self.held())
+
+    def test_it_goes_on_with_another_login_of_its_provider(self):
+        self.seat.tick()
+        self.moved("second")
+        self.seat.tick()
+        self.moved("second")
+
+    def test_one_that_ran_on_a_second_login_goes_on_with_the_usual_one(self):
+        self.on("second")
+        self.out = {"second"}
+        self.seat.tick()
+        self.moved("default")
+
+    def test_one_listed_login_is_still_asked_only_once(self):
+        self.seat.cfg["providers"]["anthropic"]["accounts"] = ["default"]
+        self.out.clear()
+        self.seat.tick()
+        self.seat.auth.assert_called_once_with("claude", seat=True)
+
+    def test_an_unanswered_spare_neither_holds_the_harness_nor_says_usage_ran_out(self):
+        self.unanswered = {"second"}
+        for order in (["default", "second"], ["second", "default"]):
+            with self.subTest(order=order):
+                self.seat.cfg["providers"]["anthropic"]["accounts"] = order
+                self.seat.tick()
+                self.assertNotIn("claude", watch.load_state()["auth_out"])
+                self.assertIsNone(watch.seat_read(NAME).get("usage_wait"))
+                self.assertEqual((self.cards(), self.seat.commands, self.seat.typed), (0, [], []))
+        self.asked_after_an_hour()
+
+    def test_a_working_spare_does_not_answer_for_the_seats_own_login(self):
+        self.unanswered = {"default"}
+        self.seat.tick()
+        self.seat.now += watch.STALL_WAIT
+        self.seat.tick()
+        self.assertEqual((self.cards(), self.seat.commands, self.seat.typed), (0, [], []))
+        self.asked_after_an_hour()
+
+    def asked_after_an_hour(self):
+        self.assertEqual(self.seat.answer()["word"], "working")
+        for _ in range(2):
+            self.seat.now += watch.GIVE_UP
+            self.seat.meters(20, 20)
+            self.seat.tick()
+            self.assertEqual(self.seat.answer()["word"], "needs you")
+            self.assertEqual(notify.last(NAME)["text"], watch.stuck_notice(NAME, "claude"))
+            self.assertEqual((self.cards(), self.seat.commands, self.seat.typed), (1, [], []))
+        self.unanswered.clear()
+        self.seat.tick()
+        self.moved("second", cards=1)
+
+    def test_one_on_a_login_that_works_is_left_alone(self):
+        self.on("second")
+        self.seat.pane = "❯"
+        state = watch.load_state()
+        watch.record_auth(state, "claude", cfg=self.seat.cfg)
+        watch.save_state(state)
+        for _ in range(3):
+            self.seat.tick()
+        self.assertEqual((self.account(), self.seat.commands, self.seat.typed, self.cards()),
+                         ("second", [], [], 0))
+        self.assertFalse(self.held())
+
+    def waits_for_its_owner(self):
+        self.out = {"default", "second"}
+        for _ in range(3):
+            self.seat.tick()
+        self.assertEqual((self.held(), self.seat.commands, self.seat.typed, self.cards()),
+                         (True, [], [], 1))
+        self.assertIn("needs login", notify.last(NAME)["text"])
+
+    def test_with_none_left_it_waits_for_its_owner_and_goes_on_once_its_own_is_back(self):
+        self.waits_for_its_owner()
+        self.out = {"second"}
+        self.seat.tick()
+        self.assertIsNone(notify.last(NAME))
+        self.seat.now += watch.STALL_WAIT
+        self.seat.tick()
+        self.assertEqual((self.account(), self.seat.commands, self.seat.typed),
+                         ("default", [], ["continue"]))
+
+    def test_with_none_left_it_goes_on_with_whichever_is_back_first(self):
+        self.waits_for_its_owner()
+        self.out = {"default"}
+        self.unanswered = {"second"}
+        self.seat.tick()
+        self.assertTrue(self.held())
+        self.assertEqual(self.cards(), 1)
+        self.unanswered.clear()
+        self.seat.tick()
+        self.assertIsNone(notify.last(NAME))
+        self.assertEqual((self.account(), len(self.seat.commands), self.seat.typed),
+                         ("second", 1, []))
+
+    def test_the_others_spent_it_goes_on_once_one_has_room(self):
+        self.seat.meters(20, 100)
+        for _ in range(3):
+            self.seat.tick()
+            watch.usage_waits(self.seat.cfg, watch.load_state(), self.seat.logs.append)
+            self.assertEqual(self.seat.answer()["word"], "out of usage")
+        self.assertEqual((self.account(), self.seat.commands, self.seat.typed), ("default", [], []))
+        # The turn has stood for hours. The login check has only just missed.
+        self.seat.now += 3 * watch.GIVE_UP
+        self.seat.meters(20, 20)
+        self.unanswered = {"second"}
+        self.seat.tick()
+        watch.usage_waits(self.seat.cfg, watch.load_state(), self.seat.logs.append)
+        self.assertIsNone(notify.last(NAME))
+        self.unanswered.clear()
+        watch.usage_waits(self.seat.cfg, watch.load_state(), self.seat.logs.append)
+        self.moved("second")
+
+    def test_one_whose_conversation_is_not_its_own_waits_for_its_login(self):
+        with patch.object(orch, "resumable", return_value=False):
+            for pane in (LOGGED_OUT, "", LOGGED_OUT):
+                self.seat.pane = pane
+                self.seat.tick()
+                self.assertEqual(self.seat.answer()["reason"], watch.login_reason("claude"))
+            self.assertEqual((self.held(), self.seat.commands, self.seat.typed, self.cards()),
+                             (True, [], [], 1))
+            self.out = set()
+            self.seat.tick()
+            self.seat.now += watch.STALL_WAIT
+            self.seat.tick()
+        self.assertIsNone(notify.last(NAME))
+        self.assertEqual((self.account(), self.seat.typed), ("default", ["continue"]))
 
 
 if __name__ == "__main__":
