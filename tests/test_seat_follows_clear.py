@@ -362,7 +362,7 @@ class SeatFollowsClear(Sandbox):
 
     def test_launch_binds_the_pane_and_respawn_keeps_it_when_another_pane_is_active(self):
         self.bound_pane = ""
-        orch.start("lagoon", self.root, ["claude"], "opus")
+        orch.start("lagoon", self.root, ["claude"])
         self.assertEqual(self.bound_pane, "%7")
         self.active_pane = "%8"
         with patch.dict(os.environ, {"TMUX_PANE": "%8"}):
@@ -410,7 +410,7 @@ class SeatFollowsClear(Sandbox):
     def test_fresh_server_launch_without_stdout_still_follows_clear(self):
         self.server_up, self.bound_pane = False, ""
         with patch.object(orch, "tmux_out", side_effect=self.tmux) as tmux:
-            orch.start("lagoon", self.root, ["claude"], "opus")
+            orch.start("lagoon", self.root, ["claude"])
         launch = next(call for call in tmux.call_args_list if "new-session" in call.args)
         self.assertEqual(launch.kwargs["unit"], "agentkit-seat-lagoon")
         self.assertEqual(self.bound_pane, "%7")

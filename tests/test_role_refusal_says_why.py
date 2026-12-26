@@ -44,7 +44,6 @@ class RoleRefusalSaysWhy(Sandbox):
         self.cfg, self.manifests = make_cfg()
         self.stack.enter_context(patch.object(config, "manifest", side_effect=lambda h, *a, **kw: self.manifests.get(h, {})))
         self.stack.enter_context(patch.object(config, "harness_present", return_value=True))
-        self.stack.enter_context(patch.object(menu.handback, "redress_seat"))
         config.save(self.cfg)
 
     def _broken_beacon(self):

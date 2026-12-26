@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, look, orch, statusbar, watch
+from agentkit import look, orch, statusbar, watch
 from agentkit.guard import commands
 
 SEATS = ("acme", "beta", "gamma")
@@ -52,7 +52,7 @@ class NamesWhatItTold(Sandbox):
 
     def look(self, word="idle"):
         for name in SEATS:
-            statusbar._write(name, "fable", word, cfg=self.cfg)
+            statusbar._write(name, word)
 
     def option(self, name, option):
         return self.tmux("show-options", "-qv", "-t", f"={name}:", option)[1]
@@ -79,21 +79,11 @@ class NamesWhatItTold(Sandbox):
         self.look()      # each own options' digest is true still, and each right end's
         self.assertEqual(self.written(), set())
 
-    def test_an_effort_change_is_told_once_with_the_same_word_and_model(self):
-        config.save_session(self.cfg, "acme", "fable", ["fable"])
-        config.change_efforts("acme", lambda record: {"fable": {"effort": "low"}})
-        self.look()
-        self.assertEqual(self.written(), {"=acme:"})
-        self.assertIn("Fable 5.1 low#[default]", self.option("acme", statusbar.TOP))
-        self.calls.clear()
-        self.look()
-        self.assertEqual(self.written(), set())
-
     def test_a_word_that_moves_mid_pass_is_read_by_the_write_after_it(self):
         with look.one_look():
-            statusbar._write("acme", "fable", "idle", cfg=self.cfg)
+            statusbar._write("acme", "idle")
             watch.seat_write("beta", word="needs you", reason="", word_since=None)
-            statusbar._write("gamma", "fable", "working", cfg=self.cfg)
+            statusbar._write("gamma", "working")
         self.assertIn("1 other seat needs you", self.option("gamma", statusbar.NEED))
 
     def test_own_options_refused_part_way_come_right_on_the_next_look_whatever_it_says(self):

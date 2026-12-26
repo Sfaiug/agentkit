@@ -2,45 +2,23 @@
 
 The seat's tmux status bar carries the menu row's own values -- the state word and the
 last column -- written through the one writer by the tick and every menu draw; no run
-tally is written anywhere, and a launch says where to look.  tmux writes go through the
-fake seam the status-bar tests use --
-`orch.tmux_out` patched -- except the real-client tests, which show the bar's text on a
-throwaway `agentkit-test` server the way the isolated tmux test does.
+tally is written anywhere, and a launch says where to look.  `orch.tmux_out` is patched.
 """
 
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import os
 from pathlib import Path
-import re
-import shutil
-import subprocess
 import sys
 import time
 import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import REPO, Sandbox
-from agentkit import config, gc, gitcall, menu, orch, run, staffing, statusbar, terminal, usage
+from agentkit import config, gc, gitcall, menu, orch, run, staffing, usage
 from agentkit import host, record
 
 TALLY = "2 running · 1 needs a look"
-
-
-def drawn(value):
-    """A bar option's text as tmux draws it: no styles, `#` single again."""
-    return re.sub(r"#\[[^\]]*\]", "", value).replace("##", "#")
-
-
-def colours_on(case):
-    """Colours on, the way the pinned-format tests hold the environment.
-
-    `patch.dict` only updates, so `NO_COLOR` the sandbox sets has to go by hand;
-    the sandbox restores the environment on the way out.
-    """
-    env = {"TERM": "xterm-256color", "LC_ALL": "C.UTF-8"}
-    case.stack.enter_context(patch.dict(os.environ, env))
-    os.environ.pop("NO_COLOR", None)
 
 
 def offline(case):
@@ -59,99 +37,6 @@ def offline(case):
     case.stack.enter_context(patch.object(host, "process_identity", side_effect=lambda pid, **_kw: (
         {"boot": "fixture-boot", "ticks": 1, "started_at": 1.0} if pid == os.getpid() else None)))
     case.stack.enter_context(patch.object(gc, "disk_pressure", return_value=None))
-
-
-class Bar(Sandbox):
-    def setUp(self):
-        super().setUp()
-        colours_on(self)
-        offline(self)
-
-    def test_v5y_a_line_one_reads_state_and_last_column(self):
-        top, why, key, title = statusbar.lines("herdr", "fable", "working", "tasks x 2/5")
-        self.assertEqual(drawn(top), f"  {terminal.state_text('working')}    herdr   "
-                                     "fable   tasks x 2/5")
-        self.assertEqual(why, "")
-        self.assertEqual(drawn(key), "Ctrl-b m  menu ")
-        self.assertEqual(title, "herdr · working")
-        # the state word is the row's, from the same table
-        for word in terminal.STATES:
-            labelled, _, _, titled = statusbar.lines("herdr", "fable", word)
-            self.assertIn(terminal.state_text(word), labelled)
-            self.assertEqual(titled, f"herdr · {word}")
-
-    def isolated_tmux(self):
-        """Real tmux on `-L agentkit-test`, killed in cleanup, like the bar tests'."""
-        if not shutil.which("tmux"):
-            self.skipTest("tmux not installed")
-        sockets = self.root / "sockets"
-        sockets.mkdir()
-        # Address the socket relative to its own directory, independent of the caller's
-        # cwd and below sockaddr_un's limit even in a deeply nested checkout.
-        env = {**os.environ, "TMUX_TMPDIR": str(sockets), "TERM": "xterm-256color"}
-        env.pop("TMUX", None)
-        argv = ["tmux", "-L", "agentkit-test", "-S", "agentkit-test"]
-
-        def tmux(*args):
-            return subprocess.run([*argv, *args], env=env, cwd=sockets, check=True,
-                                  capture_output=True, text=True).stdout.strip()
-
-        self.addCleanup(subprocess.run, [*argv, "kill-server"], env=env, cwd=sockets,
-                        capture_output=True)
-        return tmux
-
-    def test_v5y_b_bar_is_plain_text_on_a_real_client(self):
-        tmux = self.isolated_tmux()
-        tmux("-f", "/dev/null", "new-session", "-d", "-s", "herdr",
-             "-x", "100", "-y", "30", "sleep", "60")
-        config.save_session(self.cfg, "herdr", "fable", ["opus"])
-        (config.STATE / "plan-herdr.md").write_text("- [x] a\n- [ ] b\n- [ ] c\n")
-        seat = {"name": "herdr", "created": time.time() - 5, "attached": False,
-                "exited": False, "legacy": False, "resumable": False}
-        with patch.object(orch, "tmux_out",
-                          side_effect=lambda *a, **k: (0, tmux(*a))):
-            statusbar.dress("herdr", "fable")
-            statusbar.redress(seat, {"word": "working", "reason": "", "since": None},
-                              cfg=self.cfg)
-        self.assertEqual(tmux("show-options", "-t", "herdr", "-v", "status"), "2")
-        shown = drawn(tmux("display-message", "-p", "-t", "herdr", f"#{{E:{statusbar.TOP}}}"))
-        self.assertIn("herdr   Fable 5.1", shown)
-        self.assertIn("working", shown)
-        self.assertIn("─ 1 of 3", shown)     # the line, then its count
-        key = drawn(tmux("display-message", "-p", "-t", "herdr", f"#{{E:{statusbar.KEY}}}"))
-        self.assertEqual(key.strip(), "Ctrl-b m  menu")
-        title = tmux("show-options", "-t", "herdr", "-v", "set-titles-string")
-        self.assertEqual(title, "herdr · working")
-
-    def test_v5y_j_a_seat_that_needs_you_draws_whole_on_a_wide_client(self):
-        tmux = self.isolated_tmux()
-        name = "customer-portal-integration-sv"   # 30 columns, like a long checkout
-        self.assertEqual(len(name), 30)
-        tmux("-f", "/dev/null", "new-session", "-d", "-s", name,
-             "-x", "150", "-y", "30", "sleep", "60")
-        config.save_session(self.cfg, name, "fable", ["opus"])
-        seat = {"name": name, "created": time.time() - 5, "attached": False,
-                "exited": False, "legacy": False, "resumable": False}
-        reason = "Merge the MOV helper before or after the schema lands?"
-        with patch.object(orch, "tmux_out",
-                          side_effect=lambda *a, **k: (0, tmux(*a))):
-            statusbar.dress(name, "fable")
-            # no length cap: the client's own width is the only cut
-            statusbar.redress(seat, {"word": "needs you", "reason": reason, "since": None},
-                              cfg=self.cfg)
-        self.assertEqual(tmux("show-options", "-t", name, "-v", "status-left-length"), "")
-        top = drawn(tmux("display-message", "-p", "-t", name, f"#{{E:{statusbar.TOP}}}"))
-        self.assertEqual(top, f" ! needs you    {name}   Fable 5.1 xhigh")   # stripped
-        why = drawn(tmux("display-message", "-p", "-t", name, f"#{{E:{statusbar.WHY}}}"))
-        self.assertEqual(why, reason)
-
-    def test_v5y_d_no_runs_draws_no_tally(self):
-        top, why, _, _ = statusbar.lines("herdr", "fable", "working", "")
-        self.assertNotIn("running", top + why)
-        self.assertEqual(drawn(top), f"  {terminal.state_text('working')}    herdr   fable")
-        # without a word yet -- a seat just started -- the bar carries no state at all
-        initial, _, _, _ = statusbar.lines("herdr", "fable")
-        self.assertEqual(drawn(initial), " herdr   fable")
 
 
 class Writes(Sandbox):

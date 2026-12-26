@@ -1,9 +1,8 @@
-"""A seat's bar draws its tasks first: line two opens with their squares, then the crew.
+"""A seat's bar draws its tasks first: line two opens with their squares.
 
 The squares are the only place a task's state shows, so they stand where a narrow client keeps
-them: three cells before who builds and reviews, the key at the line's right end.  Where both do
-not fit beside the key, the crew is cut with one `…` and the squares and the key stay whole.  A
-seat that needs you for a reason no chat shows draws that reason in the crew's place.
+them, with only the keys at the line's right end.  A seat that needs you for a reason no chat shows
+draws it three cells after them, cut with one `…` where the squares and the key leave it too little.
 Black-box: a person attaches to a seat of tests/fixtures/akseat.py by `AK_BIN`'s `ak orch NAME`
 (tests/fixtures/akterm.py), two runs start in flight, records like those `ak run` writes, and
 `ak orch why` writes its bar, read on a wide client and then on one too narrow for all three;
@@ -24,11 +23,10 @@ from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
 
 OPENS = 60      # a loaded host makes a first draw slow
-CREW = "build: Spark 1.3 Contributor xhigh   review: Opus 5.5 xhigh"
 GH = "GitHub is logged out: run `gh auth login -p https -w`"
 KEY = "Ctrl-b m  menu"
 SQUARES = "■□□  ■■□"    # one building, one in review
-WIDE = re.compile(rf"^ *{SQUARES}   {re.escape(CREW)} +{re.escape(KEY)}$")
+WIDE = re.compile(rf"^ *{SQUARES} +Ctrl-b ↑↓  sessions   {re.escape(KEY)}$")
 REASONED = re.compile(rf"^ *{SQUARES}   {re.escape(GH)} +{re.escape(KEY)}$")
 NARROW = re.compile(rf"^ *{SQUARES}   (.+)… *{re.escape(KEY)}$")
 
@@ -37,7 +35,6 @@ def line_two(screen):
     return screen.rstrip("\n").split("\n")[-1].rstrip()
 
 
-# The owner's pick of 17 Nov 2026: `■■□   build: Opus 5.5 xhigh, …   Ctrl-b m  menu`.
 @unittest.skipUnless(REAL_TMUX and Path("/proc/stat").exists(), "no tmux, or no /proc")
 class Attached(unittest.TestCase):
     """The seat attached, its two runs in flight, and its bar written once the tick's `found`
@@ -68,15 +65,9 @@ class Attached(unittest.TestCase):
 
 
 class ABarDrawsItsTasksFirst(Attached):
-    def test_a_wide_client_draws_the_squares_then_the_crew_then_the_key(self):
+    def test_a_wide_client_draws_the_squares_then_the_keys(self):
         self.seat.resize(100, 30)
         self.seat.wait(lambda screen: WIDE.match(line_two(screen)), bound=OPENS)
-
-    def test_a_narrow_client_keeps_the_squares_and_the_key_whole_and_cuts_the_crew(self):
-        self.seat.resize(60, 30)
-        line = line_two(self.seat.wait(lambda screen: NARROW.match(line_two(screen)), bound=OPENS))
-        cut = NARROW.match(line)[1]
-        self.assertTrue(CREW.startswith(cut) and len(cut) < len(CREW), line)
 
 
 class AReasonNoChatShowsFollowsTheSquares(Attached):
@@ -84,6 +75,12 @@ class AReasonNoChatShowsFollowsTheSquares(Attached):
 
     def test_a_wide_client_draws_the_squares_then_the_reason_then_the_key(self):
         self.seat.wait(lambda screen: REASONED.match(line_two(screen)), bound=OPENS)
+
+    def test_then_a_narrow_client_keeps_the_squares_and_the_key_whole_and_cuts_the_reason(self):
+        self.seat.resize(60, 30)
+        line = line_two(self.seat.wait(lambda screen: NARROW.match(line_two(screen)), bound=OPENS))
+        cut = NARROW.match(line)[1]
+        self.assertTrue(GH.startswith(cut) and len(cut) < len(GH), line)
 
 
 if __name__ == "__main__":

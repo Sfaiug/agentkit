@@ -403,7 +403,7 @@ class ClosedSeat(Sandbox):
 
     def test_every_seats_bar_offers_the_menu(self):
         def key(word, last=""):
-            return re.sub(r"#\[[^\]]*\]", "", statusbar.lines("atoll", "fable", word, last)[2])
+            return re.sub(r"#\[[^\]]*\]", "", statusbar.lines("atoll", word, last)[2])
         for word in (None, "working", "needs you", "done"):
             self.assertEqual(key(word), "Ctrl-b m  menu ")
 

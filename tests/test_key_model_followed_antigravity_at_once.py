@@ -14,7 +14,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import Terminal
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -38,11 +37,8 @@ class ModelFollowedAntigravityAtOnce(unittest.TestCase):
         socket = home.tmux("display-message", "-p", "-t", seat.pane, "#{socket_path}").out.strip()
         env = {"AGENTKIT_SESSION": seat.name, "AK_RUN_ROLE": "",
                "TMUX": socket + ",0,0", "TMUX_PANE": seat.pane}
-        term = Terminal(home, "orch", seat.name, size=(100, 30))
-        term.wait(seat.name)
         done = home.ak("orch", "why", seat.name)
         self.assertEqual(done.code, 0, done.err)
-        term.wait("4 Hydrogen high")
 
         def render(conversation, label, effort):
             done = home.run("sh", "-c", command, cwd=seat.cwd, env=env, input=json.dumps({
@@ -60,7 +56,6 @@ class ModelFollowedAntigravityAtOnce(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, path.read_text())
             time.sleep(0.05)
         self.assertEqual(json.loads(path.read_text())["orchestrator"], "argon")
-        term.wait("4 Argon low")
         render("another-conversation", "Gemini 3.8 Flash (High)", "high")
         done = home.ak("orch", "why", seat.name)
         self.assertEqual(done.code, 0, done.err)

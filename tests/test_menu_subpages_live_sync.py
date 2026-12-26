@@ -216,13 +216,13 @@ class Pages(Sandbox):
                 # the word taken, so it wakes the next wait no more; let go as the page closes
                 self.assertEqual((waits, ours.fileno()), ([(ours, False), (ours, False)], -1))
 
-    def test_an_effort_saved_on_c_redraws_the_seats_bar(self):
+    def test_an_effort_saved_on_c_leaves_the_seats_bar_alone(self):
         config.save_session(self.cfg, "fix-api", "opus", ["opus"])
         with patch.object(handback, "redress_seat") as redress:
             self.assertEqual(menu.efforts_saved(self.cfg, "fix-api", {}, []), "")
             config.session_path("acme-docs").write_text("{")     # unreadable: said, not raised
             self.assertIn("acme-docs.json", menu.efforts_saved(self.cfg, "acme-docs", {}, []))
-        redress.assert_called_once_with("fix-api")
+        redress.assert_not_called()
 
 
 if __name__ == "__main__":

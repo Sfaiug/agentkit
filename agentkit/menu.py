@@ -1550,8 +1550,7 @@ def seat_crew(cfg, selection):
     a run draws, weakest first, else at the one it runs that role at (`config.model_at`).
     A seat whose orchestrator builds alone names no builder, and nothing
     says so: no `build` is the seat itself building (the owner's word of 21 Oct 2026).  No
-    selection: nobody.  The menu row and the seat's own bar both read this, as they read
-    `seat_tasks`."""
+    selection: nobody."""
     if not selection:
         return [], []
     workers = list(selection.get("workers") or [])
@@ -1563,7 +1562,7 @@ def seat_crew(cfg, selection):
     return named("executor", workers), named("reviewer", selection.get("reviewers", workers))
 
 
-def crew(info, tmux=False, room=None):
+def crew(info, room=None):
     """`build: Opus 5.5 xhigh, 4 Carbon high   review: 6.1 Sol max`: each role, then who is in it
     at the effort they run it at (`seat_crew`), all muted, as the row's orchestrator is; one
     `build and review:` where both hold the same, and a model in both of two lists that differ
@@ -1571,8 +1570,7 @@ def crew(info, tmux=False, room=None):
     as built").  Never the orchestrator: its row names it.  The
     owner, 17 Nov 2026: "we name the orch double, and name it explicitely which is not needed",
     "it should be the other way around, role and what models are in this role".  Nothing where
-    nobody is beside the orchestrator.  Cut to `room` cells where given; `tmux` draws it as tmux
-    text."""
+    nobody is beside the orchestrator.  Cut to `room` cells where given."""
     builds, reviews = info.get("crew") or ((), ())
     roles = ((("build and review", builds),) if set(builds) == set(reviews)
              else (("build", builds), ("review", reviews)))
@@ -1580,7 +1578,7 @@ def crew(info, tmux=False, room=None):
                        for role, models in roles if models)
     if not text:
         return ""
-    return _paint(text if room is None else terminal.cut(text, room, spaced=True), "muted", tmux)
+    return terminal.styled(text if room is None else terminal.cut(text, room, spaced=True), "muted")
 
 
 def top_names(widths, layout):
@@ -4217,7 +4215,6 @@ def efforts_saved(cfg, name, selected, steps):
         return f"session: {exc}"
     if saved is None:
         return f"session: {name} has no saved models"
-    handback.redress_seat(seat)   # its bar redrawn, as roles_saved redraws it
     if selected is not None:
         seat_read(cfg, seat, selected)
     return ""
@@ -4244,8 +4241,8 @@ def roles_saved(cfg, name, selected, change):
     """Seat `name`'s record as `change` makes it, (record, why not), of the record and the
     config as they stand, saved at once (config.change_session), waited on as `saving <seat>'s
     roles` (_saving): nothing else the screen holds is written, so another window's save since
-    stays.  `selected` then holds the record as the screen reads it (seat_read), its bar
-    redrawn (handback.redress_seat); a refusal or a save that fails leaves all alone.  What to
+    stays.  `selected` then holds the record as the screen reads it
+    (seat_read); a refusal or a save that fails leaves all alone.  What to
     say under the rows, "", Unchanged where the record stood so already, as another window may
     have made it meanwhile, or None where `change` refused unsaid."""
     seat = config.resolve_session(name)     # a screen open across a rename has the old name
@@ -4267,7 +4264,6 @@ def roles_saved(cfg, name, selected, change):
         return f"session: {exc}"
     if saved is None:
         return f"session: {name} has no saved models"
-    handback.redress_seat(seat)
     seat_read(cfg, seat, selected)
     return Unchanged() if same else ""
 
@@ -8264,7 +8260,7 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
                         lead = moving.switch_orchestrator and orch.choose({**cfg, "defaults": draft}, providers)[0]
                         note = lead and orch.switch_orchestrator(
                             cfg, name, lead, providers, effort=role_choices.draw(cfg, draft, "orchestrator", lead))
-                        # after the move, a restart's launch dressing a bar with no roles yet
+                        # after the move, a restart's launch dressing a bar with no word yet
                         handback.redress_seat(name)
                 if note:
                     held.setdefault(terminal.plain(note), []).append(name)

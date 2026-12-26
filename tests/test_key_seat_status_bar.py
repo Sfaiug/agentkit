@@ -1,9 +1,9 @@
-"""A seat's own bar is its row on the ak screen with its line always open: two rows, no percent.
+"""A seat's own bar is two rows that name no model and no percent.
 
 Inside a seat the owner reads what it is from its bar.  Line one is the seat's word, `! needs
-you` or `● working`, then its name and the model that orchestrates it, and while it has a plan
+you` or `● working`, then its name, and while it has a plan
 the line of how much is done with its count, `1 of 2`: never a percentage or a finish estimate.
-Line two is its crew, never the question its screen shows, with
+Line two is empty with no task in flight, never the question its screen shows, with
 `Ctrl-b m  menu` at its right end; a click on line one's right end is bound, where other seats
 needing the owner are named.  `ak orch why` and the tick both write the bar.  Black-box:
 the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, before a seat of
@@ -23,7 +23,7 @@ from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 
 KEY = "Ctrl-b ↑↓  sessions   Ctrl-b m  menu"
-CREW = r"^ *build and review: Opus 5\.5 xhigh +" + KEY + "$"   # line two
+TWO = "^ *" + KEY + "$"   # line two
 
 
 class Bar(unittest.TestCase):
@@ -54,8 +54,6 @@ class Bar(unittest.TestCase):
         return [row.rstrip() for row in self.screen.rstrip("\n").split("\n")[-2:]]
 
 
-# A seat's bar is that row, still, its line open, never repeating chat's question;
-# it also names its orchestrator's effort. [3 Nov 2026]
 # [2, 14, 19, 23, 26 Oct 2026]
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class AQuestionSeat(Bar):
@@ -65,12 +63,12 @@ class AQuestionSeat(Bar):
     def read(home):
         return home.ak("orch", "why", "acme")
 
-    def test_line_one_is_its_word_its_name_and_its_model(self):
-        self.assertRegex(self.bar()[0], r"^ *! needs you +acme +Opus 5\.5 xhigh$")
+    def test_line_one_is_its_word_and_its_name(self):
+        self.assertRegex(self.bar()[0], r"^ *! needs you +acme$")
 
-    def test_line_two_is_who_builds_and_reviews_with_the_menu_key_at_its_end(self):
+    def test_line_two_has_the_menu_key_at_its_end(self):
         line = self.bar()[1]
-        self.assertRegex(line, CREW)
+        self.assertRegex(line, TWO)
         # against the terminal's right edge, whatever margin a build leaves there
         self.assertGreaterEqual(len(line), 100 - 2, line)
 
@@ -92,9 +90,8 @@ class AWorkingSeatWithAPlan(Bar):
         home.write(".agentkit/state/plan-wrk.md",
                    "- [x] the parser parses\n- [ ] the parser reports\n")
 
-    def test_the_tick_draws_its_word_name_model_and_its_plan_as_a_count(self):
-        self.assertRegex(self.bar()[0], r"^ *● working +wrk +Opus 5\.5 xhigh +\S+ 1 of 2$")
-        self.assertRegex(self.bar()[1], CREW)
+    def test_the_tick_draws_its_word_name_and_its_plan_as_a_count(self):
+        self.assertRegex(self.bar()[0], r"^ *● working +wrk +\S+ 1 of 2$")
 
     # never a percentage or a finish time. [2, 14, 19, 23, 26 Oct 2026]
     def test_no_row_of_the_bar_is_a_percentage(self):
