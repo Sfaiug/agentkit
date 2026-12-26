@@ -2,7 +2,7 @@
 together, keeping progress live and outputs separate. Each test that fails is named in the file
 AK_FAILED names; with AK_ONLY set only the tests its file lists run, whatever the share
 (suite_shares.listed), each named in the file AK_RAN names, smoke.sh's blocks as
-`tests/smoke.sh#<check>`."""
+`tests/smoke.sh#<check>`, or in AK_NOT_THERE's where its file is none of the suite's."""
 
 import contextlib
 import errno
@@ -24,6 +24,10 @@ only = listed()
 if only is not None:
     # A listed smoke.sh runs whole: it would otherwise run only this share.
     os.environ["AK_SHARD"] = "1/1"
+    # A file no part here runs, as a helper made of a test file, reads as red in every round
+    # until ak is told that it is not there (gate.run_done_when).
+    mine = {SMOKE, CONTRACT, "tests/every_file.py", *map(str, Path("tests").glob("test_*.py"))}
+    name_failed([test for test in only if test.split("#")[0] not in mine], "AK_NOT_THERE")
 # smoke.sh names in these the block each of its parts starts (suite_shares.smoke_source) and the
 # block of each check that fails (acceptance.sh's `no`).
 started = tempfile.NamedTemporaryFile(prefix="ak-smoke-started-")
