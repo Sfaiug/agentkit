@@ -307,7 +307,7 @@ class V5af(unittest.TestCase):
         prompt = (self.directory / "round-1" / "executor" / "prompt.md").read_text()
         self.assertIn("Done-when commands, all must exit 0", prompt)
         heading = ("The loop runs these once at landing on the commit to be merged; "
-                   "do not run them yourself:")
+                   "do not run them yourself unless the task says to:")
         self.assertIn(heading, prompt)
         self.assertLess(prompt.index("Done-when commands, all must exit 0"),
                         prompt.index(heading))

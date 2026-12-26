@@ -118,7 +118,8 @@ class RedTargetRepair(unittest.TestCase):
         self.assertTrue(repair["first"])
         task = (config.RUNS / name / "task.md").read_text()
         for said in (f"`{FAILS}`", tip, "FAIL 49 harness names 306 > 305", "target: main",
-                     "Once a review has failed your fix, take out what broke the target instead",
+                     "Once a review has failed your fix, undo it and take out what broke the target",
+                     "for this you may run it yourself",
                      f"## Done when\n```bash\n{FAILS}  # once\n```"):
             self.assertIn(said, task)
         # another seat's run on the same red parks on the repair already open

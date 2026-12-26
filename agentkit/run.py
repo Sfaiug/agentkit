@@ -622,7 +622,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                + "\n".join(f"  $ {c}" for c in every))
     if once:
         context += ("\nThe loop runs these once at landing on the commit to be merged; "
-                    "do not run them yourself:\n"
+                    "do not run them yourself unless the task says to:\n"
                     + "\n".join(f"  $ {c}" for c in once))
     lp.body, lp.cmds, lp.context = body, cmds, context
     lp.every, lp.once = every, once
