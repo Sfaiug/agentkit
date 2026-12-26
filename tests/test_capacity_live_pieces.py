@@ -105,13 +105,17 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
     def test_no_free_core_holds_a_piece_for_half_a_minute_and_no_memory_as_long_as_it_lasts(self):
         meminfo = self.proc / "meminfo"
         # A sibling's end brings a look forward, which can fall just short of the half minute.
-        for memory, wake in ((True, None), (True, 29.9), (False, None)):
-            with self.subTest(memory=memory, wake=wake), self.running() as (held, first):
-                (config.RUNS / ".slots.queue").unlink()
+        for held_by, wake in ((None, None), (None, 29.9), ("memory", None), ("share", None)):
+            with self.subTest(held_by=held_by, wake=wake), self.running() as (held, first):
                 self.assertIsNotNone(held.take(lambda: False))
                 (self.proc / "stat").write_text("procs_running 60\n")      # others' tests all night
                 room = meminfo.read_text()
-                if not memory:
+                if held_by == "share":
+                    self.write_waiter(queued_at=500)
+                    self.set_rates(check=4, run=10, wait=5)
+                else:
+                    (config.RUNS / ".slots.queue").unlink()
+                if held_by == "memory":
                     meminfo.write_text("MemTotal: 67108864 kB\nMemAvailable: 1024 kB\n")
 
                 def waited():
@@ -124,15 +128,18 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
                     else:
                         self._advance(seconds)
 
-                with patch.object(gate.time, "monotonic", lambda: self.clock / 1e9), \
-                        patch.object(held.lock, "wait", side_effect=poll):
-                    for _ in range(1 if wake else 2):       # each piece waits for its own time
-                        begun = self.clock
-                        taken = held.take(lambda: waited() > 600)
-                        self.assertEqual(taken is not None, memory)
-                        soonest, latest = (30, 47) if memory else (600, 620)
-                        self.assertTrue(soonest <= waited() <= latest, waited())
-                meminfo.write_text(room)
+                start = self.clock
+                try:
+                    with patch.object(gate.time, "monotonic", lambda: (self.clock - start) / 1e9), \
+                            patch.object(held.lock, "wait", side_effect=poll):
+                        for _ in range(2 if held_by is None and not wake else 1):
+                            begun = self.clock
+                            taken = held.take(lambda: waited() > 600)
+                            self.assertEqual(taken is not None, held_by is None)
+                            soonest, latest = (30, 47) if held_by is None else (600, 620)
+                            self.assertTrue(soonest <= waited() <= latest, waited())
+                finally:
+                    meminfo.write_text(room)
 
     def test_missing_counters_leave_the_runnable_check_intact(self):
         for running in (19, 20):

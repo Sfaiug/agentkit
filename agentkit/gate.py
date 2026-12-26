@@ -1598,9 +1598,11 @@ class _GateHold:
                                 self.shown = True
                     if idle:
                         running_at_check = running
-                        since = since or time.monotonic()
+                        now = time.monotonic()
+                        if since is None:
+                            since = now
                         fits = _piece_fits(*cost, self.landing_since,
-                                           waited=time.monotonic() - since >= CORE_WAIT)
+                                           waited=now - since >= CORE_WAIT)
                         continue
                     if cost:
                         freed = self.more(self.slots, len(self.idle), cost)[0]
@@ -1902,7 +1904,7 @@ def _piece_fits(cpus, mem_mb, landing_since, waited=False):
     """An idle turn is already reserved. Only live room can have gone away: memory, the line's
     share of the CPU beside a waiting run, and a free core, unless it has `waited` for one."""
     if landing_since is None:
-        room, shared = host.cpu_room(), None
+        room, shared = (None if waited else host.cpu_room()), None
     else:
         room, usage = host.cpu_room_with_usage(orch.slice_cgroup, orch.run_slice_cgroup)
         shared = _shared_cpu_free(usage, _effective_cpu(usage), landing_since)
