@@ -4018,10 +4018,7 @@ def sweep(log):
     found = {s["name"]: s for s in sessions()}
     sweep_finished(found, log)
     protected = set()
-    for directory in run_record.run_dirs():
-        state = run_record.read_state(directory)
-        if not state:
-            continue
+    for directory, state in run_record.sweep_records():
         try:
             unfinished = transitions.unfinished(state)
             if unfinished or watch.unheard(((directory, state),)):
