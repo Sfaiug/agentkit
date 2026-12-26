@@ -145,10 +145,38 @@ class Join(unittest.TestCase):
         self.assertFalse(deliver.join_line(lp, lp.upstream, refused))
         self.assertTrue(lp.state["merge_failed"])
         self.assertIn(lp.state["waiting_on"]["line"], lp.state["merge_note"])
+        lp.state["waiting_on"]["fix"] = {"line": "the target moved", "anew": lp.base_sha}
+        self.assertFalse(deliver.join_line(lp, lp.upstream, lambda: self.fail("delivered")))
         self.assertNotEqual(gitcall.git_out(lp.wt, "cat-file", "-e", tip)[0], 0)
 
     def test_own_once_still_needs_the_line(self):
-        self.parked(self.passed(once="test -f work.txt"))
+        self.parked(self.checked(once="test -f work.txt"))
+
+    def checked(self, **project):
+        lp = self.passed(**project)
+        self.parked(lp)
+        lp.state["waiting_on"]["land"] = lp.state["review"]["tree_sha"]
+        (self.owner / "AGENTS.md").write_text("---\nusers: none\ntests: true\n---\nmoved\n")
+        self.advance()
+        return lp
+
+    def test_a_target_that_moved_past_the_check_takes_the_change_as_a_new_approval(self):
+        lp = self.checked(users="real")
+        with patch.object(step.gate, "run_done_when", side_effect=AssertionError("no room for it")):
+            self.assertFalse(deliver.join_line(lp, lp.upstream, lambda: self.fail("delivered")))
+        wait = lp.state["waiting_on"]       # the lander wakes it at once, where the host has room
+        self.assertFalse(land.green_delivery(wait) or land.unchecked(wait) or land.red_stack(wait))
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+        step.gate.run_done_when.assert_called_once()
+
+    def test_a_target_holding_what_the_check_passed_takes_the_change_as_checked(self):
+        lp = self.checked(users="real")
+        gitcall.fetch(lp.wt, "origin")
+        tree = run.git(lp.wt, "merge-tree", "--write-tree", "origin/main", "HEAD")
+        lp.state["waiting_on"]["land"] = tree
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"]["where"], "landing")
 
     def test_a_branch_cannot_switch_off_real_users(self):
         self.parked(self.passed(users="real", **{"AGENTS.md": RULES}))
