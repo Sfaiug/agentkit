@@ -125,9 +125,11 @@ class CodexOwnerSnapshot(Seats):
             self.assertIn("Blue", (workspace / "owner/2.md").read_text())
             self.assertEqual((workspace / "conversation.md").read_text(),
                              "**model:** Ship the banner?\n\n**user:** Yes.\n\n")
+            out.mkdir()
             if _ask.startswith("# What did the owner"):
                 (workspace / "asks.md").write_text("owner/1.md | Yes. | yes\nowner/2.md | Blue | blue\n")
-            out.mkdir()
+            else:
+                (out / "holds.md").write_text("1 | saw it\n2 | saw it\n")
             hand_in.write(out / hand_in.FILE, [{"kind": "turn", "role": "reviewer-scratch"},
                                                {"kind": "done"}])
 
