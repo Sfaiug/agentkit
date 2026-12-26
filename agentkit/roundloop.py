@@ -302,7 +302,7 @@ def worker_result(lp, summary, out):
 
 def _check_checkout(source, checkout, head):
     # Keep fetched target refs without copying local object replacements.
-    gitcall.clone_borrowing(source, checkout, "--no-checkout")
+    gitcall.clone_borrowing(source, checkout, "--no-checkout", "--origin", "origin")
     gitcall.git(checkout, "remote", "remove", "origin")
     if url := gitcall.git(source, "remote", "get-url", "origin", check=False):
         gitcall.git(checkout, "remote", "add", "origin", url)

@@ -71,6 +71,9 @@ class QuickTests(Approving):
         self.assertEqual(sum("memory cap 1 GB hit" in line for line in log), 1)
 
     def test_tests_see_the_target_ref_and_origin_of_the_reviewed_checkout(self):
+        gitconfig = self.root / "gitconfig"
+        gitconfig.write_text("[clone]\n    defaultRemoteName = upstream\n")
+        self.enterContext(patch.dict("os.environ", GIT_CONFIG_GLOBAL=str(gitconfig)))
         url = "https://example.org/acme/api"
         gitcall.git(self.lp.wt, "remote", "add", "origin", url)
         gitcall.git(self.lp.wt, "update-ref", "refs/remotes/origin/main", self.lp.base_sha)
