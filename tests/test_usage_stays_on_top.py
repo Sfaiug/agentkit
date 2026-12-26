@@ -97,18 +97,19 @@ class UsageStaysOnTop(Sandbox):
                         for (first, last), (_, label, _, said) in zip(cells, mine):
                             text = line[first - 1:last]
                             sizes.add(last - first)
-                            self.assertEqual(len(text), last - first + 1)
                             self.assertTrue(text.startswith(label + " "), line)
                             place = re.search(r"[━╸─]+|empty", text)
                             starts.add(place.start())
                             if said.endswith("% left"):
+                                self.assertEqual(len(text), last - first + 1)
                                 self.assertTrue(text.endswith("  " + said), line)
                                 bars.add(len(place[0]))
                                 self.assertEqual(place.end() + 2 + 9, len(text))
                             else:
                                 self.assertTrue(text.rstrip().endswith(said), line)
-                        if len(mine) == columns:
-                            self.assertEqual(len(line), layout)
+                        # a full line ends at the edge, any other at its last word
+                        self.assertEqual(len(line), layout if len(mine) == columns
+                                         else len(line.rstrip()))
                         # nothing is drawn between the cells
                         for first, last in cells:
                             line = line[:first - 1] + " " * (last - first + 1) + line[last:]

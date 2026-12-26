@@ -3860,10 +3860,10 @@ def usage_lines(cfg, width, lit=None, rows=None, ending=None, columns=None, cell
                 full, rest = terminal.share_parts(left / 100, meter)
                 text += ((terminal.styled(full, "amber") if warn else full)
                          + terminal.styled(rest, "border") + "  " + said.rjust(share))
-            first, last = usage_cell(width, number - 1 - start)
+            first, _ = usage_cell(width, number - 1 - start)
             line += " " * (first - 1 - terminal.cells(line)) + text
-            if grid:        # to its last column, whatever it says, as it is lit and clicked
-                line += " " * (last - terminal.cells(line))
+        if grid and start + columns <= len(found):  # a full line ends at the edge, whatever it says
+            line += " " * (width - terminal.cells(line))
         if lit and start < lit <= start + columns:
             line = terminal.selected(line, *usage_cell(width, lit - 1 - start))
         lines.append(line)
