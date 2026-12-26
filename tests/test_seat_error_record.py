@@ -356,6 +356,12 @@ class SeatErrorRecord(unittest.TestCase):
                 self.auth.assert_not_called()
                 self.window.assert_not_called()
 
+    def test_a_safety_check_s_refusal_is_no_limit_whatever_its_words(self):
+        for text in ("Not shown under the cybersecurity rate limit.", "Declined: outside the usage limit's terms."):
+            name = self.record("codex", failed("codex", "cyber_policy", None, text), f"■ {text}")
+            self.account(name)
+            self.assertEqual((self.marked, self.typed), ([], []))
+
     def test_a_goal_stalled_on_a_recorded_error_is_resumed_by_its_own_command(self):
         # the record says why the turn failed, and the screen what starts the goal again
         for kind, text in ((CASES[5][1], CASES[5][3]),

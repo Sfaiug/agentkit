@@ -1,5 +1,5 @@
 """A Codex main conversation its provider's safety check stopped starts again through its own
-server: its unfinished goal is set active, a chat without one or with one at rest queues the line."""
+server: its unfinished goal is set active, a chat without one queues the line, else left."""
 import contextlib
 import json
 import unittest
@@ -37,6 +37,12 @@ class OverTheServer(wire.MainResult):
         self.assertEqual([unframe(packet) for packet in self.sent[3:]], [wire.READ, GET, *writes])
         return [sent["message_id"] for sent in harness.entries(self.inputs)]
 
+    def ends_on(self, kind):
+        """That thread's last turn now failed on an error of that kind."""
+        with self.path.open("a") as out:
+            out.write(json.dumps({"timestamp": "2026-12-22T00:00:00Z", "type": "event_msg", "payload": {
+                "type": "task_complete", "error": {"codex_error_info": kind, "message": "Declined."}}}) + "\n")
+
     def test_an_unfinished_goal_is_set_active(self):
         for status in ("blocked", "active"):
             goal = {"goal": {"status": status}}
@@ -47,18 +53,26 @@ class OverTheServer(wire.MainResult):
         self.offer("unsent", goal)
         self.allow.assert_called_once_with()
 
-    def test_without_an_unfinished_goal_or_beside_a_paused_one_the_line_is_queued(self):
+    def test_without_an_unfinished_goal_the_line_is_queued(self):
         reply = {"queuedSubmission": wire.SUBMISSION}
-        for goal in ({"goal": None}, {"goal": {"status": "complete"}}, {"goal": {"status": "paused"}},
-                     refusal("goals feature is disabled")):
+        for goal in ({"goal": None}, {"goal": {"status": "complete"}}, refusal("goals feature is disabled")):
             self.assertEqual(self.offer("accepted", goal, RECHECK, ADD, again=goal, reply=reply), [wire.MESSAGE])
             self.allow.assert_called_once_with()
 
-    def test_a_goal_out_of_budget_or_none_can_read_is_left(self):
-        for goal in ({"goal": {"status": "budgetLimited"}}, {"goal": {"status": None}}, {"goal": {}}, {},
+    def test_a_goal_its_owner_stopped_or_none_can_read_is_left(self):
+        for goal in ({"goal": {"status": "paused"}}, {"goal": {"status": None}}, {"goal": {}}, {},
                      refusal("thread not found: main")):
             self.assertEqual(self.offer("unsent", goal), [])
             self.allow.assert_not_called()
+
+    def test_beside_a_goal_paused_before_the_refused_turn_the_line_is_queued(self):
+        paused, reply = {"goal": {"status": "paused"}}, {"queuedSubmission": wire.SUBMISSION}
+        self.ends_on("cyber_policy")
+        self.assertEqual(self.offer("accepted", paused, RECHECK, ADD, again=paused, reply=reply), [wire.MESSAGE])
+        receive = codex.Client.receive      # its owner's next turn begins as the goal is read again
+        with patch.object(codex.Client, "receive", lambda c: (
+                unframe(self.sent[-1]) == RECHECK and self.ends_on(None), receive(c))[1]):
+            self.assertEqual(self.offer("unsent", paused, RECHECK, again=paused), [])
 
     def test_a_goal_changed_or_seat_switched_during_recheck_is_left(self):
         self.allow.side_effect = lambda: (
@@ -66,7 +80,7 @@ class OverTheServer(wire.MainResult):
         blocked, paused, none = {"goal": {"status": "blocked"}}, {"goal": {"status": "paused"}}, {"goal": None}
         for first, changed in (
                 *((blocked, c) for c in (paused, {"goal": {"status": "complete"}}, none, {}, None)),
-                (none, paused), (none, blocked), (paused, blocked)):
+                (none, paused), (none, blocked)):
             self.assertEqual(self.offer("unsent", first, RECHECK, again=changed), [])
             self.allow.assert_called_once_with()
         receive = codex.Client.receive
@@ -95,9 +109,7 @@ class OverTheServer(wire.MainResult):
                           (plugin.safety_paused({}, self.root, "missing"), None)):
             self.assertIs(got, want)
         for kind, want in (("server_overloaded", False), ("cyber_policy", True)):
-            with self.path.open("a") as out:
-                out.write(json.dumps({"timestamp": "2026-12-22T00:00:00Z", "type": "event_msg", "payload": {
-                    "type": "task_complete", "error": {"codex_error_info": kind, "message": "Declined."}}}) + "\n")
+            self.ends_on(kind)
             self.assertIs(plugin.safety_paused(record, self.root, "main"), want)
 
 

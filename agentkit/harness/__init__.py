@@ -1292,8 +1292,8 @@ class Harness:
 
     def continue_main(self, name, expected, line, message_id, allow, deadline=None):
         """Start the idle main conversation again, as `queue_result` offers a result and with its
-        answers: its unfinished goal, else `line`, beside which a goal its owner paused stays so.
-        'unsent' too where ak leaves its goal (`goal_left`)."""
+        answers: its unfinished goal, else `line`. A goal its owner stopped stays: 'unsent', but
+        for one paused before a turn its safety check refused, beside which `line` goes on."""
         return self._to_main("continue_submission", name, expected, line, message_id, allow, deadline)
 
     def _to_main(self, hook, name, expected, line, message_id, allow, deadline):
@@ -1325,11 +1325,11 @@ class Harness:
         hook = self._hook("goal")
         return hook(record) if hook else None
 
-    def goal_left(self, record):
-        """Whether that seat's goal stands so that ak leaves it (`continue_main`): its budget spent,
-        or in a state ak does not know; False too where its harness cannot be asked now."""
-        hook = self._hook("goal_left")
-        return bool(hook and hook(record))
+    def goal_on(self, record):
+        """What sets that seat's goal going again (`continue_main`): empty where a line goes on
+        instead, False where ak leaves it stopped, None where its harness cannot be asked now."""
+        hook = self._hook("goal_on")
+        return hook(record) if hook else ()
 
     @property
     def keeps_errors(self):

@@ -9,7 +9,7 @@ from unittest.mock import patch
 from fixtures.sandbox import REPO
 from fixtures.seats import SEAT, Seats
 from test_codex_main_result import MainResult, frame, unframe
-from test_seat_error_record import failed
+from test_seat_error_record import failed, item
 from agentkit import config, handback, job as jobs, looker, notify, orch, record, watch
 from agentkit.harness import codex
 
@@ -56,6 +56,10 @@ class SideChat(MainResult):
         if method == "thread/turns/list":
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
+            if self.goal == "pausing":      # by its owner, as it is asked
+                self.goal = "paused"
+                with self.path.open("a") as out:
+                    out.write(json.dumps(item("developer", 'User set goal status: "paused"')) + "\n")
             return {"goal": None if self.goal is None else {"status": self.goal}}
         if method == "thread/queue/add":
             self.queued.append(params["threadId"])
@@ -170,7 +174,7 @@ class SideChat(MainResult):
         said = lambda: self.turns[-1]["items"][0]["content"][0]["text"]
         for kind, on, self.goal, tail in (("cyber_policy", True, "blocked", watch.REFUSED_TOO),
                                           ("cyber_policy", True, "paused", watch.REFUSED_TOO),
-                                          ("cyber_policy", True, "unheard of", ""),
+                                          ("cyber_policy", True, "pausing", ""),
                                           ("cyber_policy", False, "blocked", ""),
                                           ("cyber_policy", "yes", "blocked", ""),
                                           ("server_overloaded", True, "blocked", "")):
@@ -302,6 +306,9 @@ class SideChat(MainResult):
                            QUIET, lambda: "nudged_at" in stall)
         self.assertTrue(watch.type_into(self.seats[0], "/goal resume", QUIET))      # its composer's command
         self.assertEqual((unframe(self.sent[-1])["method"], self.queued), ("thread/goal/set", []))
+        self.goal = "paused"        # by its owner: no line goes in its place
+        self.assertFalse(watch.type_into(self.seats[0], "/goal resume", QUIET))
+        self.assertEqual(self.queued, [])
         for self.status, told in ("active", False), ("idle", True):     # not yet, and no card
             self.assertIs(watch.tell_parked("20260101-0900-api", "review", "acme", QUIET), told)
 
