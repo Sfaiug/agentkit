@@ -154,7 +154,7 @@ class CheckCpuCeiling(unittest.TestCase):
     def test_background_keeps_rates_of_sampled_groups_the_walk_missed(self):
         # The caller moves into a sibling the building's sum already samples.
         for scope in (self.worker_dir, self.sibling_dir):
-            self.write(scope, "cpu.weight", "100\n")
+            self.write(scope, "cpu.weight", "1\n")
         self.write(self.sibling_dir, "cpu.max", "50000 100000\n")
         moved = f"0::{self.worker_rel.replace('worker', 'sibling')}\n"
         r = self.background({self.sibling_dir: 0.25}, lambda: self.membership.write_text(moved),
@@ -309,7 +309,7 @@ class CheckCpuCeiling(unittest.TestCase):
             ordinary.release()
         self.write(self.worker_dir, "cpu.max", "150000 100000\n")
         self.write(self.worker_dir, "cpu.weight", f"{host.CPU_WEIGHT_MAX}\n")
-        self.write(self.sibling_dir, "cpu.weight", "40\n")
+        self.write(self.sibling_dir, "cpu.weight", "1\n")
         rates = host._Rates.fromkeys((self.runs_dir, self.slice_dir, self.cgroups, self.sibling_dir), 5.0)
         rates.steady = set(rates)
         with patch.object(host, "_cpu_rates", return_value=rates) as sample:
@@ -321,7 +321,7 @@ class CheckCpuCeiling(unittest.TestCase):
         self.write(self.slice_dir, "memory.max", str(2000 * mb))
         self.write(self.slice_dir, "memory.stat", "inactive_file 0\n")
         self.write(self.worker_dir, "cpu.weight", f"{host.CPU_WEIGHT_MAX}\n")
-        self.write(self.sibling_dir, "cpu.weight", "40\n")
+        self.write(self.sibling_dir, "cpu.weight", "1\n")
         calls = []
         def cpu_rates(paths, *window):
             calls.append((list(paths), window))

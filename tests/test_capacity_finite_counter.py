@@ -55,7 +55,7 @@ class FiniteCpuCounter(unittest.TestCase):
         run_ok = runs / "agentkit-run-fix-api.scope"
         run_bad = runs / "agentkit-run-add-retry.scope"
         lander = runs / "agentkit-lander-acme-1.scope"
-        for scope, weight in ((run_ok, 40), (run_bad, 40), (lander, host.CPU_WEIGHT_MAX)):
+        for scope, weight in ((run_ok, 1), (run_bad, 1), (lander, host.CPU_WEIGHT_MAX)):
             scope.mkdir(parents=True)
             (scope / "cpu.weight").write_text(f"{weight}\n")
         for group in (cg, parent, runs, run_ok, run_bad, lander):

@@ -118,7 +118,7 @@ class CpuPriority(unittest.TestCase):
         self.addCleanup(pieces.doCleanups)
         pieces.setUp()
         whole, _ = pieces.cgroups({"lander-widget.scope": (host.CPU_WEIGHT_MAX, 0.0),
-                                    "agentkit-run-build.scope": (40, 3.3)})
+                                    "agentkit-run-build.scope": (1, 3.3)})
         (whole / "cpu.max").write_text("max 100000\n")
         proc = pieces.root / "proc"
         proc.mkdir()
