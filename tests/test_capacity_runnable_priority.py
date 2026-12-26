@@ -88,17 +88,47 @@ class RunnablePriority(unittest.TestCase):
             self.assertEqual(self.room(setup=lambda acme: self.group(acme / "spare.scope", 100),
                                        ready=migrate), 1)
 
-    def test_a_group_the_parent_outweighs_counts_only_the_cores_its_weight_gets_it(self):
-        def beside(acme, weight):
-            (acme / "cpu.weight").write_text("40\n")
-            self.group(acme.parent / "seats.slice", weight)
-            for thread in range(5001, 5006):
-                self.group(acme.parent / f"seats.slice/{thread}.scope", 100, thread)
+    def beside(self, acme, weight=10, threads=range(5001, 5006)):
+        (acme / "cpu.weight").write_text("40\n")
+        self.group(acme.parent / "seats.slice", weight)
+        for thread in threads:
+            self.group(acme.parent / f"seats.slice/{thread}.scope", 100, thread)
 
+    def test_a_group_the_parent_outweighs_counts_only_the_cores_its_weight_gets_it(self):
         # 8 threads want a core: one yields, five are the seats', whose weight gets them 1.6 of 8
         for weight, room in ((10, 4.4), (0, 6), (40, 1), (100, 1)):
             with self.subTest(weight=weight):
-                self.assertAlmostEqual(self.room(setup=lambda acme: beside(acme, weight)), room)
+                self.assertAlmostEqual(self.room(setup=lambda acme: self.beside(acme, weight)), room)
+
+    def test_a_group_on_other_cpus_lends_none(self):
+        def on(acme, cpus):
+            self.beside(acme)
+            (acme / "cpuset.cpus.effective").write_text("0-3\n")
+            (acme.parent / "seats.slice/cpuset.cpus.effective").write_text(cpus)
+
+        for cpus, room in (("0-3\n", 4.4), ("4-7\n", 1)):
+            with self.subTest(cpus=cpus):
+                self.assertAlmostEqual(self.room(setup=lambda acme: on(acme, cpus)), room)
+
+    def test_an_outweighed_group_lends_only_what_it_holds_on_both_sides_of_a_look(self):
+        def replace(acme):
+            (acme.parent / "seats.slice").rename(self.cg / "retired.slice")
+            self.beside(acme)
+
+        def migrate(acme):
+            (acme / "peer.scope/worker/cgroup.threads").write_text("")
+            self.group(acme.parent / "seats.slice/new.scope", 100, 4242)
+
+        # Four looks at 4.4 and a last without the seats' 3.4; a peer's thread that moves counts once.
+        for name, change, room in (
+                ("weight", {"last_count": lambda acme: self.beside(acme, 40)}, 3.72),
+                ("parent", {"last_count": lambda acme: (acme / "cpu.weight").write_text("10\n")}, 3.72),
+                ("replaced", {"last_count": replace}, 3.72),
+                ("migrated", {"last_ready": migrate}, 4.4)):
+            with self.subTest(name):
+                self.assertAlmostEqual(self.room(setup=self.beside, **change), room)
+        self.assertAlmostEqual(self.room(setup=lambda acme: self.beside(acme, threads=()),
+                                         last_count=self.beside), 1)
 
     def test_a_sibling_replaced_in_a_look_gives_back_no_thread_in_that_look(self):
         for at in ("count", "ready"):

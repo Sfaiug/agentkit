@@ -1327,10 +1327,9 @@ def cpu_room():
     """The host's cores less the threads that want one now, or None where it shows no such count.
 
     The threads on a CPU or ready for one on the whole host (`/proc/stat`'s `procs_running`),
-    less those yielding on both sides of each look (`_yielding_now`) and those outweighed
-    (`_outweighed`), the mean of five looks
-    over a second: work waiting for a core costs more CPU, and fails more, the more threads
-    wait, while CPU used never passes the cores.  None below the top CPU weight, where this
+    less those yielding (`_yielding_now`) or outweighed (`_outweighed`) on both sides of each
+    look, the mean of five looks over a second: work waiting for a core costs more CPU, and
+    fails more, the more threads wait, while CPU used never passes the cores.  None below the top CPU weight, where this
     process yields itself, or where the cgroups cannot be read, but where every thread counts
     (`_counts_every_thread`).  Injected readings give the threads as `cpu_wanted`, with no look;
     without it, as their `procs_running` where every thread counts for an injected membership
@@ -1347,7 +1346,10 @@ def cpu_room():
     for look in range(5):
         if look:
             time.sleep(0.25)
-        if (before := _yielding_now()) is None or (running := _procs_running()) is None:
+        if (before := _yielding_now()) is None:
+            return None
+        behind = _outweighed()
+        if (running := _procs_running()) is None:
             return None
         threads = {scope: _ready(scope, identity) for scope, (_, identity) in before.items()}
         if (after := _yielding_now()) is None:
@@ -1355,26 +1357,39 @@ def cpu_room():
         # A thread can appear in two siblings during migration. Either can still yield.
         steady = before.items() & after.items()
         ready = set().union(*(threads[scope] for scope, _ in steady))
-        wanted.append(max(0, running - len(ready) - _outweighed()))
+        lent = len(ready)
+        for group, (state, waiting, kept) in _outweighed().items():
+            was, waited, _ = behind.get(group, (None, set(), 0))
+            if state == was:
+                lent += max(0, len(waited & waiting - ready) - kept)
+        wanted.append(max(0, running - lent))
     return (cpu_count() * len(wanted) - sum(wanted)) / len(wanted)
 
 
 def _outweighed():
-    """How many ready threads wait behind this process's parent group, whatever starts in it: those
-    in each group beside the parent that weighs less, beyond the cores that weight still gets it.
+    """Map each group that waits behind this process's parent group, whatever starts in it, to its
+    state, its ready threads and the cores its weight still gets it: those beside the parent that
+    weigh less and may use the same CPUs, as others lend it none.
     install.sh weighs the sessions' slice under the runs' slice, a line's check in the latter, yet
     a session's own tests, 15 threads on 4 cores, held 13 pieces of a check for 5 minutes on 18
     cores, 2 of them taken by checks (26 Dec 2026)."""
+    def state(group):
+        weights = {}
+        _cpu_weight(group, weights, root=cgroup_path())
+        return weights[group] and (*weights[group], _read_counter(group / "cpuset.cpus.effective"))
+
     own = _usable_cgroup(process_cgroup())
     parent = cgroup_path(own).parent if own else None
-    if not parent or not (weight := _cpu_weight(parent)):
-        return 0
+    if not parent or not (over := state(parent)):
+        return {}
     try:
         beside = [group for group in parent.parent.iterdir() if group != parent and group.is_dir()]
     except OSError:
-        return 0
-    return sum(max(0, len(_ready(group)) - cpu_count() * less / (less + weight))
-               for group in beside if (less := _cpu_weight(group)) is not None and less < weight)
+        return {}
+    return {group: ((over, under), _ready(group, under[1]),
+                    cpu_count() * under[0] / (under[0] + over[0]))
+            for group in beside
+            if (under := state(group)) and under[0] < over[0] and under[2] == over[2]}
 
 
 def _yielding_now():
