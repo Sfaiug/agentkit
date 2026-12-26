@@ -6,11 +6,12 @@ takes it the day the week is out, the way a second stop does -- the record, ever
 but the locks, the stop mark alone written back -- so the name is free again.  The mark is in
 place before the tmux session is killed, so a hand-back meeting the session gone reads it.
 
-Offline: a throwaway HOME, tmux faked, the clock injected, no runs and no real seat.
+Offline: a throwaway HOME, tmux faked, the clock injected, only fixture runs and seats.
 """
 
 from contextlib import redirect_stdout
 import io
+import json
 import os
 import sys
 import unittest
@@ -54,6 +55,27 @@ class StoppedSeatCollected(Sandbox):
     def sweep(self, at):
         self.clock.return_value = at
         orch.sweep(self.swept.append)
+
+    def test_sweep_reuses_unchanged_runs_and_protects_a_returning_owner(self):
+        from agentkit import parsed, record
+
+        self.stop()
+        old = self.ended("old", reported=True)
+        other = self.ended("other", owner=SEAT, reported=True)
+        cold = self.ended("cold", reported=True)
+        with patch.object(parsed, "FRESH", 0):
+            record.read_state(old, shared=True)
+            before = record.read_state(other, shared=True)
+            replacement = other / "new"
+            replacement.write_text(json.dumps({**before, "state": "running"}))
+            replacement.replace(other / "run.json")
+            with patch.object(record, "_parsed", wraps=record._parsed) as read:
+                self.sweep(NOW + config.SESSION_STALE)
+        self.assertIn(SEAT, config.session_records())
+        self.assertEqual(before["state"], "pass")
+        self.assertCountEqual([json.loads(call.args[0])["run_id"] for call in read.call_args_list],
+                              [other.name, cold.name])
+        self.assertIsNone(parsed.kept(cold / "run.json", record._state))
 
     def test_the_week_runs_from_the_stop_and_the_sweep_takes_the_seat_when_it_is_out(self):
         self.stop()
