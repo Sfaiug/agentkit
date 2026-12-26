@@ -8721,6 +8721,13 @@ def health(cfg, state, dry_run, log, names=None):
                 entry = {}
             if session.get("legacy") or session.get("exited"):
                 continue        # auth is read-only on these seats; no catch-all or capacity recovery
+            # A safety stop's alert goes once the seat goes on: ak's last try has had three minutes to
+            # be refused as well.
+            if (entry.get("notice") and not entry.get("kind") and continued is None
+                    and now - (seat_read(name).get("safety_pause") or {}).get("tried", 0) >= STALL_WAIT
+                    and recorded_error(harness, name) is not None):
+                clear_stall(name, entry)
+                entry = {}
             notice = notify.last(name)
             if owner_question(notice) and continued is None:
                 stop_nudge(session, harness, pane, notice, records, dry_run, log)   # its words
@@ -8846,6 +8853,8 @@ def health(cfg, state, dry_run, log, names=None):
                             log(f"WARN {name}: notification was not accepted; retry required")
                             continue
                         entry["told"] = now
+                        if continued is not None:
+                            entry["notice"] = text      # taken back once the seat goes on
                     log(f"{name}: stalled on {mark} for {orch.span(stood)}; asked the user")
                     continue
                 if (continued or (entry.get("reset_nudged_at") and not after_reset) or

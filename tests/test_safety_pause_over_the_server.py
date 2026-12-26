@@ -14,6 +14,9 @@ def load_tests(loader, tests, pattern):
     return unittest.TestSuite(Health(n) for n in vars(Health) if n.startswith("test_"))
 
 
+SHAPED = watch.notify.shaped
+
+
 class Health(seats.SeatErrorRecord):
     def setUp(self):
         super().setUp()
@@ -61,6 +64,26 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual(self.typed, [])
         self.assertEqual(sum(self.name in line and "through its own server" in line
                              for line in self.lines), len(self.tries))
+
+    def test_its_alert_is_over_once_the_session_goes_on(self):
+        self.enterContext(patch.object(watch.notify, "shaped", SHAPED))
+        alert = lambda after: (self.look(after), bool(watch.notify.last(self.name)))[1]
+
+        def then(*entries):
+            with self.rollout.open("a") as out:
+                out.writelines(json.dumps(entry) + "\n" for entry in entries)
+
+        self.seat_refused()
+        self.assertEqual([alert(0), alert(watch.GIVE_UP)], [False, True])
+        then(seats.started("turn-2"))
+        self.assertTrue(alert(60))      # that try's turn may be refused too
+        self.refuse_again()
+        self.assertTrue(alert(watch.GIVE_UP))
+        then(seats.started("turn-3"))
+        self.assertEqual([alert(120), alert(60)], [True, False])
+        then(*seats.failed("codex", "server_overloaded", None, "Busy."))    # typed past, as any is
+        self.assertEqual([alert(0), alert(watch.STALL_WAIT)], [False, False])
+        self.assertEqual(self.typed, [watch.CONTINUE_LINE])
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()
