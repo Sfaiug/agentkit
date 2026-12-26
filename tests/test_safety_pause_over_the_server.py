@@ -37,9 +37,9 @@ class Health(seats.SeatErrorRecord):
         self.name = self.record("codex", self.refused(**kind), "› half a line")
         self.rollout, = self.root.glob(f"rollout-*{self.seats:02d}.jsonl")
 
-    def refuse_again(self):
+    def refuse_again(self, entries=()):
         with self.rollout.open("a") as out:
-            out.writelines(json.dumps(entry) + "\n" for entry in self.refused())
+            out.writelines(json.dumps(entry) + "\n" for entry in entries or self.refused())
 
     def look(self, after=0, cfg={"continue_safety_pause": True}, dry=False):
         """How many tries one look makes, `after` seconds on."""
@@ -61,6 +61,30 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual(self.typed, [])
         self.assertEqual(sum(self.name in line and "through its own server" in line
                              for line in self.lines), len(self.tries))
+
+    def test_its_owner_is_asked_only_once_a_try_brings_nothing(self, shaped=watch.notify.shaped):
+        self.enterContext(patch.object(watch.notify, "shaped", shaped))
+        unread = lambda: (self.rollout.rename(kept), self.rollout.mkdir())
+        goes_on = lambda: (self.rollout.rmdir(), kept.rename(self.rollout), setattr(self, "pane", ""),
+                           self.refuse_again(seats.answered("codex", "Done.")))
+        again = lambda: (setattr(self, "now", self.now + 58 * 60), self.refuse_again())
+        for self.answer in "accepted", "unsent":
+            self.seat_refused()
+            kept = self.rollout.with_suffix(".kept")
+            for minutes, asked, then in [(1, False, again)] * 3 + [
+                    (1, False, bool), (58, False, bool), (3, True, again), (1, False, bool),
+                    (58, False, bool), (3, True, unread), (1, True, goes_on), (1, False, bool)]:
+                self.look(minutes * 60)
+                word = watch.session_state(self.name, stalls=self.state["stalls"])["word"]
+                self.assertEqual((word == "needs you", bool(watch.notify.last(self.name))), (asked, asked))
+                then()
+
+    def test_an_hours_wait_for_the_next_try_is_no_hour_without_an_answer(self):
+        for self.answer, looks in ("unsent", (0, 59, 2, 57, 2)), ("accepted", (0, 120, 59, 2)):
+            self.seat_refused()     # just after a try, in the tenth hour of them
+            watch.seat_write(self.name, safety_pause={"since": self.now - 10 * watch.GIVE_UP, "tried": self.now - 1})
+            told = [(self.look(minutes * 60), "told" in self.state["stalls"][self.name])[1] for minutes in looks]
+            self.assertEqual(told, [False] * (len(looks) - 1) + [True])
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()
@@ -93,6 +117,7 @@ class Health(seats.SeatErrorRecord):
             if self.look(180 if minute else 0):
                 minutes.append(minute)
                 self.refuse_again()     # at once in each turn: still the same pause
+            self.assertNotIn("told", self.state["stalls"].get(self.name, {}))   # nor is its owner asked
         self.assertEqual((minutes[:7], minutes[-1] - minutes[-2]), ([0, 3, 6, 9, 12, 15, 18], 60))
         self.now += 2 * watch.GIVE_UP   # it worked past that wait: a new pause
         self.refuse_again()
