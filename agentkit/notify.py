@@ -626,7 +626,8 @@ def answer_written(name, at=None, wait=0):
     native_answered = False
     if last(name) or watch.seat_read(name).get("unasked"):
         seat = conversation_of(name)
-        if seat and seat[3] and seat[0].reads_messages:
+        # A long conversation takes seconds to read, and every look and tick of its seat asks.
+        if seat and seat[3] and seat[0].names_answered:
             for message in owner_messages(name, seat):
                 if "replies" in message:
                     native_answered = bool(answered(name, at or time.time(), typed=message["at"],
@@ -643,8 +644,8 @@ def answer_written(name, at=None, wait=0):
     deadline = time.monotonic() + wait
     steps = itertools.chain(WRITTEN_STEPS, itertools.repeat(WRITTEN_STEPS[-1]))
     while since is not None and not kept:
-        typed = reply_at(name, since, seat)
-        if typed is not None:
+        typed, kept = reply_at(name, since, seat), watch.seat_read(name).get("unasked")
+        if typed is not None and not kept:
             return answered(name, at or time.time(), typed=typed)
         now = time.monotonic()
         if now >= deadline:

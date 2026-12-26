@@ -599,6 +599,17 @@ def running(record, cwd, conversation):
     return report if report and (not latest or report[2] > (latest[2] or 0)) else latest
 
 
+def still_runs(record, cwd, conversation, model, effort):
+    """Whether that conversation's last answer, and its status-line report where it has one, both
+    name that model and effort: `running` reads back to the line the answer's turn began with,
+    megabytes away in a turn of hours."""
+    from . import last_entry, model_report
+    path, report = transcript(record, cwd, conversation), model_report(conversation)
+    last = path and last_entry(path, lambda entry: not entry.get("isSidechain") and by_model(entry))
+    return bool(last) and (last["message"]["model"], last.get("effort")) == (model, effort) and (
+        not report or report[:2] == (model, effort))
+
+
 def last_request(record, cwd, conversation):
     """When the last request of the seat's own turn went out on that conversation's record
     (`api-request` of `repl_main_thread`, 2.1.332), else when the last tool's result outside a
