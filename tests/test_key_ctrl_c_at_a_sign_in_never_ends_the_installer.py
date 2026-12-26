@@ -81,10 +81,11 @@ class CtrlCAtASignIn(InstallPty):
             self.assertIn(line, out)
 
     def test_ctrl_c_at_a_question_after_sign_ins_ends_the_install(self):
-        # each sign-in puts back the trap it found, so one left by codex's failure outlasts claude's Ctrl-C
+        # one catches Ctrl-C and exits 0, one fails, one dies of Ctrl-C; each puts back the trap it
+        # found, so a trap any of them leaves is still there at the question
         rc, out = self._run_pty([
             ("Which other subscriptions do you have", b"\n"),
-            ("codex is waiting", b"\n"), ("tailscale is waiting", b"\n"), ("claude is waiting", "INTR"),
+            ("codex is waiting", "INTR"), ("tailscale is waiting", b"\n"), ("claude is waiting", "INTR"),
             ("Paste the token it printed", "INTR"),
         ], timeout=60)
         self.assertEqual(rc, 128 + signal.SIGINT, out)
