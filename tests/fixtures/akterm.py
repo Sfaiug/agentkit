@@ -90,13 +90,18 @@ class Terminal:
                     return row
                 self.type("\033[<65;4;5M" * 50)
 
+        def moved(screen):       # another row lit, or one whose label is above the page: none,
+            now = name(screen)   # as part way through a draw, so that one is read twice
+            return now != at and (now or screen == self.screen())
+
         lit = lambda screen: re.search(r"^[›>] (.+?)(?:  .*)?$", screen, re.M)
+        name = lambda screen: (row := lit(screen)) and row[1]
         self.wait("esc leave")
         self.keys("c")
-        name = lit(self.wait(last))[1]
-        while name != page:
+        at = name(self.wait(last))
+        while at != page:
             self.keys("Up")
-            name = lit(self.wait(lambda screen: (now := lit(screen)) and now[1] != name))[1]
+            at = name(self.wait(moved))
         self.keys("Enter")
 
     def press(self, seat, option):
