@@ -586,7 +586,7 @@ class Rule(unittest.TestCase):
         self._fresh_python(f"""
 from contextlib import redirect_stderr
 import io, os, urllib.error
-from agentkit import browser, config, notify, orch, run, usage, watch
+from agentkit import browser, channels, config, notify, orch, run, usage, watch
 HEAVY = ("urllib.request", "http.client", "ssl")
 must(not any(m in sys.modules for m in HEAVY), [m for m in HEAVY if m in sys.modules])
 os.environ["AK_NOTIFY_SINK"] = "off"
@@ -596,7 +596,7 @@ os.environ["AK_NOTIFY_SINK"] = ""
 os.environ["AGENTKIT_DISCORD_WEBHOOK"] = "ftp://acme.invalid/hook"
 receipt = {{}}
 must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1 and receipt["status"] == "blocked")
-must(notify.check() == 1)
+must(channels.check() == 1)
 for bad in ("http:///hook", "http://127.0.0.1:acme-secret-port/hook", "http://[::1/hook"):
     os.environ["AGENTKIT_DISCORD_WEBHOOK"] = bad
     receipt = {{}}
@@ -604,11 +604,11 @@ for bad in ("http:///hook", "http://127.0.0.1:acme-secret-port/hook", "http://[:
     with redirect_stderr(err):
         must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1
              and receipt == {{"status": "blocked", "error": "ValueError"}}, (bad, receipt))
-        must(notify.check() == 1, bad)
+        must(channels.check() == 1, bad)
     must("acme-secret-port" not in err.getvalue(), err.getvalue())
 os.environ["AGENTKIT_DISCORD_WEBHOOK"] = ""
 try:
-    notify.check()
+    channels.check()
     raise RuntimeError("expected config.Error")
 except config.Error:
     pass
@@ -632,24 +632,24 @@ for exc in (TimeoutError("slow"), urllib.error.URLError("down")):
         must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1)
         must(receipt["status"] == "pending")
 """)
-        # 2. A fresh interpreter's first HTTP call can be notify.check(), including errors/timeouts.
+        # 2. A fresh interpreter's first HTTP call can be channels.check(), including errors/timeouts.
         self._fresh_python(f"""
 from contextlib import redirect_stderr
 import io, os, urllib.error
-from agentkit import notify
+from agentkit import channels
 HEAVY = ("urllib.request", "http.client", "ssl")
 must(not any(m in sys.modules for m in HEAVY), [m for m in HEAVY if m in sys.modules])
 os.environ["AGENTKIT_DISCORD_WEBHOOK"] = {check_url!r}
-must(notify.check() == 0)
-must(notify.check() == 1)
+must(channels.check() == 0)
+must(channels.check() == 1)
 err = io.StringIO()
 with redirect_stderr(err):
-    must(notify.check() == 1)
+    must(channels.check() == 1)
 must(err.getvalue().splitlines() == ["notify: fail (no response: BadStatusLine)"], err.getvalue())
 os.environ["AGENTKIT_DISCORD_WEBHOOK"] = "http://127.0.0.1:1/api/webhooks/7/acme-secret token"
 err = io.StringIO()
 with redirect_stderr(err):
-    must(notify.check() == 1)
+    must(channels.check() == 1)
 must("acme-secret" not in err.getvalue(), err.getvalue())
 must(err.getvalue().splitlines() == ["notify: fail (no response: InvalidURL)"], err.getvalue())
 os.environ["AGENTKIT_DISCORD_WEBHOOK"] = {check_url!r}
@@ -657,17 +657,17 @@ from http.client import IncompleteRead
 from unittest.mock import patch
 for exc in (TimeoutError("slow"), urllib.error.URLError("down"), IncompleteRead(b"x", 10)):
     with patch("urllib.request.urlopen", side_effect=exc):
-        must(notify.check() == 1)
+        must(channels.check() == 1)
 """)
         # 3. retry_after() works standalone in a fresh interpreter before any HTTP call.
         self._fresh_python("""
-from agentkit import notify
+from agentkit import channels, notify
 must("http.client" not in sys.modules and "email" not in sys.modules)
 class Fake429:
     headers = {"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}
     def read(self):
         raise OSError("closed")
-must(notify.retry_after(Fake429()) == notify.RETRY_BACKOFF[0])
+must(channels.retry_after(Fake429()) == notify.RETRY_BACKOFF[0])
 """)
 
 

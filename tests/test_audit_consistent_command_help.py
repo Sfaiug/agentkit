@@ -137,7 +137,7 @@ def probe(request):
                 "wait": "watch", "hand-in": "hand_in", "models": "matrix"}.get(args[0], args[0])
         module = importlib.import_module(f"agentkit.{name}")
     elif mode == "notify":
-        from agentkit import notify
+        from agentkit import channels, notify
 
     calls = []
 
@@ -195,8 +195,8 @@ def probe(request):
                     print(json.dumps({"call": name, "args": args, "kwargs": kwargs}))
                     return 0
                 return record
-            for name in ("shaped", "check"):
-                stack.enter_context(patch.object(notify, name, side_effect=parsed(name)))
+            for target, name in ((notify, "shaped"), (channels, "check")):
+                stack.enter_context(patch.object(target, name, side_effect=parsed(name)))
         if mode == "check":
             response = io.BytesIO(b'{}')
             response.status = request["status"]
