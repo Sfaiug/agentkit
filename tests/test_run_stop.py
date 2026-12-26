@@ -557,6 +557,18 @@ class RunStop(Sandbox):
         self.assertEqual(order, [("seat", f"={seat}"), ("run", mine.name)],
                          "the seat's run stopped before the seat ended")
 
+    def test_a_menu_stop_on_a_stopped_seat_stops_the_run_the_first_could_not_and_keeps_the_seat(self):
+        seat = "atoll-fix"
+        run = self.running("20260101-0900-stop-left", owner=seat)
+        config.save_session(self.cfg, seat, "opus", ["astra"], {"cwd": str(self.root)})
+        with patch("agentkit.browser.close_owned"), patch("agentkit.notify.forget_card"):
+            with patch.object(stop, "cmd_stop", side_effect=OSError):
+                menu.close_seat(seat, False)
+            self.assertEqual(record.read_state(run)["state"], "running")
+            menu.close_seat(seat, False)
+        self.assertEqual(record.read_state(run)["state"], "stopped")
+        self.assertIn(seat, orch.records())
+
     def test_from_cuts_the_worktree_from_the_named_branch(self):
         repo = self.repo()
         base = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],

@@ -81,7 +81,7 @@ left.pop(name, None)
 seats.write_text(json.dumps(left))
 os.write(os.open(os.environ["CLOSE_TTY"], os.O_WRONLY | os.O_NOCTTY), f"<stopped {name}>".encode())
 '''
-menu.teardown = lambda name, dry_run: [sys.executable, "-c", STOP, name]
+menu.teardown = lambda name, dry_run, **_kw: [sys.executable, "-c", STOP, name]
 menu.close_seat = lambda name, dry_run, **_kw: subprocess.run(
     menu.teardown(name, dry_run), cwd=os.environ["CLOSE_REPO"])
 menu.open_session = lambda cfg, session, dry_run, **_kw: print(f"<opened {session['name']}>",

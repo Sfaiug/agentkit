@@ -4639,11 +4639,11 @@ def cmd_stop(argv, forget=True):
                 known = ", ".join(s["name"] for s in listing()) or "none"
                 raise config.Error(f"no orchestrator session {name!r} (running: {known})")
             if not session and watch.seat_closed_by_owner(name):
-                if not forget:
-                    return 0         # from another screen, while this one still asked
-                # stopped already: off the list now rather than when the sweep comes
-                forget_seat(name, record, warn)
-                removed = True
+                # stopped already: off the list now rather than when the sweep comes; without
+                # `forget` it is kept, and the runs its first stop left running end below
+                if forget:
+                    forget_seat(name, record, warn)
+                    removed = True
             else:
                 # Under the seat's typing lock, the one a rename takes: a line under way
                 # finishes into this seat before it closes, and one waiting finds it closed.
