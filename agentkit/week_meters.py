@@ -331,37 +331,6 @@ def _readings(db, meters, since, until):
     return logins
 
 
-def weeks_before(cfg, now):
-    """{(provider, account): how far its meter got, None unread, in each of the four whole weeks
-    before `now`'s, oldest first}.  One ends where the meter falls back or its window moves on by
-    a week, both of one reset ending it once; a late echo of an earlier week is no reading."""
-    since, found = now - history.READINGS_KEPT_FOR, {}
-    meters = shared_weeks(cfg, since, now)
-    for provider, account, meter, used, at, resets_at in usage._select(
-            "SELECT provider, account, meter, used, at, resets_at FROM meter_readings "
-            "WHERE source = 'probe' AND window_secs = ? AND at BETWEEN ? AND ? "
-            "AND {added[meter_readings.scope]} IS NULL ORDER BY at, rowid", WEEK, since, now):
-        if not of_week(meters.get((provider, account)), meter, WEEK):
-            continue
-        ends = usage._number(resets_at)
-        start = ends - WEEK if ends else at - RESET_SHIFT
-        weeks = found.setdefault((provider, account), [(used, start, ends)])
-        high, began, end = weeks[-1]
-        moved = ends - end if ends and end else 0
-        if moved < -RESET_SHIFT:
-            continue
-        later = int((start + RESET_SHIFT - began) // WEEK)
-        if later > 0 or high - used > RESET_DROP:
-            # fallen before its end moved, it began now: the move to come is this same reset
-            began = at if ends and end and moved <= RESET_SHIFT else start
-            weeks += [(None, began, end)] * (later - 1) + [(used, began, ends or end)]
-        else:
-            weeks[-1] = max(used, high), began, ends or end
-    return {login: ([None] * 4 + [high for high, *_ in weeks]
-                    + [None] * int((now - weeks[-1][1]) // WEEK))[-5:-1]
-            for login, weeks in found.items()}
-
-
 def _seat(ours, event, tokens, counts):
     """(provider, tokens) of a `seat_usage` row whose `tokens` is a whole number above zero, None
     for any other: the provider of its event's harness (`_tokens`), with any tokens its four kinds

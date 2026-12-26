@@ -50,6 +50,7 @@ class PlanReadsUltra(unittest.TestCase):
             "anthropic": {"mode": "subscription", "accounts": ["default", "two"]}})
         self.tick()          # learns each login's plan, its meters refused
         resets = int(time.time()) + 3 * 86400
+        self.week = time.strftime("%a %H:%M", time.gmtime(resets))
         fake.answer("usage", json.dumps({"meters": [{
             "name": "weekly_all", "used": 40, "resets_at": resets, "window_secs": 604800}]}))
         every = tomllib.loads(fake.manifest.read_text())["usage"]["probe_every"]
@@ -86,11 +87,11 @@ class PlanReadsUltra(unittest.TestCase):
         term.keys("Enter")
         first = term.wait(lambda screen: title(screen) == PAGE
                           and "› Claude I " in screen)
-        self.assertRegex(body(first)[1], "^› Claude I   ULTRA   ━+╸?─+  60%  ")
+        self.assertRegex(body(first)[1], f"^› Claude I   ULTRA   ━+╸?─+  60%  {self.week} ")
         self.assertNotIn("max 20x", first)
         term.keys("Down")
         second = term.wait(lambda screen: "› Claude II" in screen)
-        self.assertRegex(body(second)[2], "^› Claude II  max 5x  ━+╸?─+  60%  ")
+        self.assertRegex(body(second)[2], f"^› Claude II  max 5x  ━+╸?─+  60%  {self.week} ")
 
 
 if __name__ == "__main__":

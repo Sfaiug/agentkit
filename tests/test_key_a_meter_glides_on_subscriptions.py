@@ -31,7 +31,7 @@ class MeterGlidesOnSubscriptions(MovingMeters, unittest.TestCase):
     def read(self, home, one, two=70):
         return MovingMeters.read(self, home, one, two, resets={"default": 1})
 
-    def opened(self, home, size=(60, 40)):
+    def opened(self, home, size=(58, 40)):
         """`Subscriptions` up on the first login in a terminal, the menu's first probe landed,
         come up whole, its pane piped."""
         term = measured_menu(self, home, size=size, env=COLOURS)
@@ -88,8 +88,9 @@ class MeterGlidesOnSubscriptions(MovingMeters, unittest.TestCase):
         term = self.opened(home)
         self.glides(home, term, 1, 70, 30, (20, 30))
         self.at(home, 1005)
-        self.written(home, term, 20, 90, "90%")
+        self.written(home, term, 80, 90, "90%")     # both at once
         self.at(home, 1005 + GLIDE / 2)
+        self.between(term, FIRST, 20, 80)
         self.between(term, SECOND, 30, 90)
         term.keys("Down")                           # half way: at once at the new reading
         term.wait(lambda screen: "› Claude II" in screen and SECOND.search(screen)[2] == "90",

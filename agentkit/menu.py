@@ -3947,7 +3947,7 @@ def meter_spots(width, rows, first):
     return spots
 
 
-def limit_notes(cfg, name, prov, now, week_said=False):
+def limit_notes(cfg, name, prov, now):
     """What provider `name`'s reading `prov` says of its limits, (worth, note) each in the order
     a line reads them (`fitting`), each where it applies: the credits it holds, when its week
     resets and what each cap its provider names has left, the resets in hand (`in_hand`), each
@@ -3955,13 +3955,12 @@ def limit_notes(cfg, name, prov, now, week_said=False):
     a probe beside its week failed (`fault`) and how old the reading is (`usage.as_of`); for one
     with no week or credits, why (`unread`), what each cap its provider names has left and its
     5-hour window, read apart from any week.  A lit meter's lines say them (`usage_notes`), and
-    `Subscriptions` does with `week_said`: its columns say the week's."""
+    so do the lines under Subscriptions' table."""
     week, why, readable, age, credits, _ = reading(cfg, name, prov, now)
     named, claimed = scoped_notes(cfg, name, readable, week)
     # a cap its provider names is one note with the reset time, or with why there is no week to
     # reset: it gives way only with it
-    first = (0, " · ".join(filter(None, ("" if week_said or not week and credits else
-                                         resets_note(week, now) if week else why,
+    first = (0, " · ".join(filter(None, (resets_note(week, now) if week else "" if credits else why,
                                          *named))))
     session = session_note(prov, now) or (0, "")
     notes = [first, session] if week is None and not credits else [
@@ -6459,7 +6458,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
     """config_subscriptions' page over `cfg`, read until Esc."""
     hub = hub or _HubWake()           # none handed: one never subscribed, no word wakes it
     here = ("sub", metered(whose, usage_rows(cfg)) or 1)
-    opened, on, top, said, seen, past = None, None, 0, "", None, (None, {})
+    opened, on, top, said, seen = None, None, 0, "", None
     clock = motion.Clock(page=True)
     while True:
         was, cfg = cfg, _reread(cfg)
@@ -6481,27 +6480,28 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         # one reading of the wall clock, so the lines at rest and each frame are of these cells
         now = time.time()
         ending, cells = login_notes(subs, now), usage_cells(cfg, now, subs)
-        past = past if past[0] == subs else (subs, week_meters.weeks_before(cfg, now))  # read anew
         told, beside, acts, none = [], [], {}, "–" if terminal.utf8() else "-"
         for number, sub in enumerate(subs, 1):
             name, label, prov, _ = sub
+            login, (week, why, *_) = subscription(sub), reading(cfg, name, prov, now)
             # its acts, email and plan from the one read of the logins its meter was drawn by
             ends, email, raw_plan = ending[number - 1]
             was_plan = money.plan_before(cfg, name, sub[3], raw_plan, prov)
             beside.append((terminal.cut(label, 12), terminal.plain(
                                plan_name(cfg, name, raw_plan) or none), ends or was_plan,
-                           usage.reset_when(reading(cfg, name, prov, now)[0], now) or none,
-                           "  ".join((none if most is None else f"{most:.0f}").rjust(3)
-                                     for most in past[1].get(subscription(sub), [None] * 4))))
-            notes = [note for note in limit_notes(cfg, name, prov, now, True)
-                     if note[1] not in (in_hand(prov), cells[number - 1][3])]
+                           week and week.get("window_secs", 0) > week_meters.WEEK,
+                           usage.reset_when(week, now) or none))
+            notes = [note.removeprefix(terminal.plain(why or resets_note(week, now)))
+                     .removeprefix(" · ") for _, note in limit_notes(cfg, name, prov, now)]
             told.append(told_lines([
-                (key_harness(subscription(sub)) and "physical security key required", "amber"),
+                ((key if login == whose else key_harness(login))
+                 and "physical security key required", "amber"),
                 (ending_note(email, ends) if ends else email, "amber" if ends else "dim"),
                 (was_plan and f"needs you: {price_note(cfg, name, was_plan, raw_plan)}, no price "
                  f"in {CURRENCY_NAMES[money.currency(cfg)]}", "amber"),
                 (in_hand(prov).replace("in hand", "saved"), "info"),
-                *((note, "dim") for note in fitting(notes, width - 2))], width - 2))
+                *((note, "dim") for note in notes
+                  if note not in (in_hand(prov), cells[number - 1][3]))], width - 2))
             if number != lit:
                 continue
 
@@ -6532,9 +6532,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
 
         def drawn(cells):
             return tables.laid(
-                ("", "plan", "left this week", "new week", "% used before"), (4, 3, 1),
-                [(row, (label, plan, week_cell(*cell[2:], warn), *rest))
-                 for row, (label, plan, warn, *rest), cell in zip(ids, beside, cells)], width, at,
+                ("", "plan", "left this week", "new week"), (3, 1),
+                [(row, (label, plan, week_cell(*cell[2:], warn, month), when)) for row, cell, (
+                    label, plan, warn, month, when) in zip(ids, cells, beside)], width, at,
                 [(act_word(act), (whose, act)) for act in choices],
                 choices.index(on) if on in acts else None)
         body, places = drawn(cells)
@@ -6576,23 +6576,15 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                   for spot, sub in enumerate(subs, 1)]
         keys = terminal.keys("esc back", enter="open" if here[0] == "row" else act_word(on)
                              if on in acts else None)
-        # as many lines whichever is lit, the lit row's own; where not all fits, the rows scroll
-        # over them, so the arrows still go a row a press and what needs its owner is seen
-        under = ["", *(told[lit - 1] if lit else []), *[""] * tall][:tall + 1]
-        room = page_room(note_lines(said), keys)
-        if len(body) + len(under) + 2 <= room:
-            places.update({len(body) + n: (here, [(1, width, None)])
-                           for n in range(1, tall + 1) if lit})
-            body, under = body + under, []
-        under = under[:max(0, room - LEAST)]
-        body.append("")
+        # as many lines whichever is lit, the lit row's own
+        body += ["", *(told[lit - 1] if lit else []), *[""] * tall][:tall + 1] + [""]
         places[len(body)] = (("row", "add"), [(1, width, None, ("row", "add"), ("row", "add"))])
         add = "  + add a subscription"
         body.append(terminal.highlight(add) if at == ("row", "add") else add)
         # every STIR as the main screen and `c`, so a reading that lands -- one just added --
         # shows, gliding there
         act, moved, clicked, top = matrix_key("config · subscriptions", body, places, ids, here,
-                                              top, said, keys, timeout=STIR, marks=0, under=under,
+                                              top, said, keys, timeout=STIR, marks=0,
                                               clock=clock, moves=moves, wake=hub.fd,
                                               # every draw, Enter shown or not: Esc keeps its own
                                               enter_identity=(("row", "add") if here[0] == "row"
@@ -6636,13 +6628,14 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 clock = motion.Clock(page=True)
 
 
-def week_cell(left, said, warn):
+def week_cell(left, said, warn, month):
     """`usage_cells`' (left, said) as `left this week`, amber where it `warn`s, ever as wide."""
-    if barred(left, said):
+    if barred(left, said) and not month:
         full, rest = terminal.share_parts(left / 100, 14)
         return ((terminal.styled(full, "amber") if warn else full)
                 + terminal.styled(rest, "border") + f"{left}%".rjust(5))
-    said = (terminal.plain(said) if left is not None or said[0] == "—" else "used up").ljust(19)
+    said = (f"{left}% this month" if barred(left, said) else terminal.plain(said)
+            if left is not None or said[0] == "—" else "used up").ljust(19)
     return terminal.styled(said, "amber" if warn else "dim") if warn or left is None else said
 
 

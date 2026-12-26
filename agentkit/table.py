@@ -6,16 +6,19 @@ from . import terminal
 def laid(columns, going, rows, width, lit=None, words=(), on=None):
     """(lines, `matrix_key`'s places) of `rows`, (row, a text a column), under the names `columns`,
     those numbered in `going` going in that order as `width` narrows.  Row `lit` ends in `words`,
-    (text, identity), number `on` lit, over what cells they need, or those by `on` that fit."""
+    (text, identity), number `on` lit, over what cells they need but its name's, or those by `on`
+    that fit."""
     kept, rows = list(range(len(columns))), [(None, columns), *rows]
     wide = [max(terminal.cells(cells[n]) for _, cells in rows) for n in kept]
+    most = width - 4 - min(wide[0], width // 3)     # a name keeps its place, a third at most
+    words = [(terminal.cut(word, most - 2), identity) for word, identity in words]
     for n in going:
         if sum(wide[each] + 2 for each in kept) > width:
             kept.remove(n)
     lines, places = [], {}
     for at, (row, cells) in enumerate(rows):
         shown = list(range(len(words))) if row == lit is not None else []
-        while sum(terminal.cells(words[n][0]) + 2 for n in shown) > width - 2 and shown[1:]:
+        while sum(terminal.cells(words[n][0]) + 2 for n in shown) > most and shown[1:]:
             shown.pop(0 if shown[-1] == on else -1)
         # each has a cell either side, which its light covers, so none moves as it is lit
         faces = [f"[{words[n][0]}]" if n == on and not terminal.colour_depth() else

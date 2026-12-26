@@ -84,7 +84,8 @@ class AddASubscriptionPage(unittest.TestCase):
                           ("OpenCode", "another provider")])
         self.assertNotIn("xAI / Grok Build", self.page)
         for company in ("Anthropic", "OpenAI", "xAI", "OpenCode"):
-            self.assertIn("\x1b[1m", self.drawn(company))        # bold
+            self.assertIn("\x1b[1m" + self.theirs["Claude II"].partition(" ")[0],
+                          self.drawn(company))        # as a login's name at rest, bold
         # a row at rest as Subscriptions draws a subscription's name, and lit as it lights the row
         # Enter acts on whole
         for row in ("ChatGPT II", "Grok", "another provider"):

@@ -1,5 +1,5 @@
-"""The line a row of `Subscriptions` opens is one login's, however often its login is asked anew
-while the page draws: its warning and email are all the login that ends
+"""What `Subscriptions` says of a lit login is one login's, however often its login is asked anew
+while the page draws: its warning, email, plan and `sign in` are all the login that ends
 soon, or all the one that does not, never one beside the other.
 
 Black-box: `AK_BIN`'s menu in a terminal (tests/fixtures/akterm.py), NO_COLOR, its harness the
@@ -34,8 +34,9 @@ while True:
             file.write(state)
         os.replace(path + ".new", path)
 """
-# what each login's line says, and what it never does
-ENDING, LASTING = (("login first@acme.test ends",), ("second",)), (("second@acme.test",), ("ends",))
+# what each login's row and the line under the table say, and what they never do
+ENDING = ("login first@acme.test ends", " pro ", "sign in", "remove"), ("second", "max")
+LASTING = ("second@acme.test", " max 5x ", "remove"), ("first", "ends", "pro", "sign in")
 # each draw is one synchronized update; the pipe can begin or end part way through one
 UPDATE = re.compile(r"\x1b\[\?2026h(.*?)\x1b\[\?2026l", re.S)
 ROW = re.compile(r"\x1b\[\d+;\d+H|\x1b\[[JK]|\n")     # where a row of one is written
@@ -74,12 +75,10 @@ class OneLoginsLine(unittest.TestCase):
         self.assertEqual(piped.code, 0, piped.err)
 
     def lines(self):
-        """Each opened line written since the pipe began, as written, of the updates it holds
-        whole."""
+        """Each update written since the pipe began, whole, that says whose login it is."""
         out = SGR.sub("", self.raw.read_bytes().decode("utf-8", "replace")
                       if self.raw.exists() else "")
-        return [row for update in UPDATE.findall(out) for row in ROW.split(update)
-                if "@acme.test" in row]
+        return [ROW.sub(" ", update) for update in UPDATE.findall(out) if "@acme.test" in update]
 
     def test_each_line_written_is_one_login_s(self):
         swap = subprocess.Popen([sys.executable, "-c", SWAP, str(self.path),
