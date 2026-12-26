@@ -214,18 +214,23 @@ all = ["› 1.", "2. "]
 any = ["press enter to", "enter confirm"]
 newest = '(?i)press enter to|^enter confirm · '
 
-# A Plan-mode turn's question (`request_user_input`) waits in a dialog whose hint row is
-# `  tab to add notes | enter to submit answer | esc to interrupt`, wrapped at any ` | ` in a
-# narrow pane (0.177.4 at 30 columns: each part on a row of its own): before the working rule,
-# which its `esc to interrupt` would match.  The hint is read as drawn, at the bottom, so the
+# A Plan-mode turn's questions (`request_user_input`) wait in a dialog whose hint row is
+# `  tab to add notes | enter to submit answer | esc to interrupt`: before the working rule,
+# which its `esc to interrupt` would match.  Several add `←/→ to navigate questions` and end on
+# `enter to submit all`; a pane too short for every choice opens it on `option 1/3` and may cut
+# its last row.  It wraps at any ` | `, and a part wider than the pane shortens to whole words
+# (0.180.0 at 20 columns: `enter to…`).  The hint is read as drawn, at the bottom, so the
 # words in a draft or a thread title are none; the owner is shown the row saying how to answer,
 # never only how to interrupt the turn and drop the question.
 [[rule]]
 id = "asking.question"
 state = "asking"
-lines = 3
-all = ["enter to submit answer"]
-rows = '^  tab to add notes(?: \| |\n  )enter to submit answer(?: \| |\n  )esc to interrupt\Z'
+lines = 5
+all = ["enter to"]
+rows = '''(?x)
+  ^[ ]{2}(?:option[ ]\d+/\d+(?:[ ]\|[ ]|\n[ ]{2}))?tab[ ]to(?:…|[ ]add(?:…|[ ]notes))
+  (?:[ ]\|[ ]|\n[ ]{2})enter[ ]to(?:…|[ ]submit(?:…|[ ](?:answer|all)))
+  (?:(?:[ ]\|[ ]|\n[ ]{2})(?:←/→|esc)[ ]to(?:…|[ ][a-z ]+…?))*\Z'''
 
 # Questions a turn asked with `request_user_input_async` wait while it works on (0.177.4):
 # queued right over the composer, ruled on one terminal and not another, as `? 2 questions` over
@@ -257,9 +262,9 @@ raw_rows = '''(?mx)
   \x1b\[(?:(?:[34]8;(?:5;\d+|2;\d+;\d+;\d+)|(?!38;|48;)\d+);)*1(?:;[0-9;]*)?m(?:\x1b\[[0-9;]*m)*
   shift\+←[ ]?(?:\x1b\[[0-9;]*m)*
   \x1b\[(?:(?:[34]8;(?:5;\d+|2;\d+;\d+;\d+)|(?!38;|48;)\d+);)*2(?:;[0-9;]*)?m(?:\x1b\[[0-9;]*m)*
-  [ ]?to[ ]answer(?:\x1b\[[0-9;]*m)*$'''
+  [ ]?to(?:[ ]a[nswer]*)?(?:\x1b\[[0-9;]*m)*$'''
 rows = '''(?x)
-  ^[ ]{2}\?[ ]\d+[ ]questions?(?:[ ]·[ ]\d+s)?\n[ ]{4}shift\+←[ ]to[ ]answer\n
+  ^[ ]{2}\?[ ]\d+[ ]questions?(?:[ ]·(?:[ ]\d+s?)?)?\n[ ]{4}shift\+←[ ]to(?:[ ]a[nswer]*)?\n
   (?:─+\n)?[▌›»][ ].*(?:\n(?:─+|[ ]{2}.*))*\Z
 | ^[ ]{2}enter(?:[ ]submit|…)
   [ \n][ ]{2}\^\][ ]skip
