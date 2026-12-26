@@ -1197,7 +1197,7 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
 
 def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=None,
            only=None, kind="landing", exits=None, flaky=None, absent=None, parts=None, over=(),
-           attempt=None, clean_timings=None):
+           attempt=None, clean_timings=None, turnless=False):
     """(whether the checks passed, their output, what they found red as `red_part` reads it,
     with the `commit` checked, `suite` standing for a red no command showed, `parts` getting its
     pieces that confirmed tests where those cost less together than the commands took); with
@@ -1225,8 +1225,8 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     absent = [] if absent is None else absent
     # Tests named alone cost what a model's own test does, which takes no turn: on a host out of
     # CPU none comes until it is idle, and the wait held whole lines up to an hour (30 Oct 2026).
-    with nullcontext() if only else gate.gate_turn(None, log_path, log, sharded, scratch,
-                                                   context=context):
+    with nullcontext() if only or turnless else gate.gate_turn(
+            None, log_path, log, sharded, scratch, context=context):
         started = time.monotonic()      # a wait for the turn is no part of what a check costs
         ok, text = gate.run_done_when(
             cmds, scratch, log_path, set(),
@@ -1370,6 +1370,27 @@ def once_commands(directory, state, scratch, tip):
                for commit in ("base_sha", "repair_tip") if state.get(commit)]
     cmds = [cmd for cmd in cmds if task.split_once(cmd) not in earlier]
     return task.group_commands(gitcall.with_suite(cmds, scratch, ref=tip))[1]
+
+
+def own_red(directory, state, repo, tip, log):
+    """Why `repo`'s HEAD, on `tip`, may not land ahead of the suite, or "": what the suite that
+    follows never checks, the rules and the task's own `# once` commands, on a clean checkout.
+    It takes no heavy turn: its caller holds the merge lock, and a suite ahead would hold up
+    every merge."""
+    from . import change_rules
+    if failure := change_rules.rules_check(repo, tip):
+        return failure
+    suite = gitcall.declared_suite(repo, ref=tip)
+    own = [cmd for cmd in once_commands(directory, state, repo, tip) if cmd != suite]
+    if not own:
+        return ""
+    with ExitStack() as opened:
+        scratch, text = _scratch(repo, gitcall.git(repo, "rev-parse", "HEAD"), opened)
+        if text:
+            return text
+        ok, text, _ = _check(directory, state, scratch, own, directory / "lander.log", log,
+                             turnless=True)
+        return "" if ok else prompts.first_failure(text) or "its own checks fail"
 
 
 def _landing_checks(directory, state, scratch, tip):

@@ -1516,6 +1516,10 @@ def land_from_line(lp, upstream, deliver):
                     return False
                 how = roundloop.how_to_integrate(lp)
                 saved = dict(lp.state["review"])
+                here = gitcall.commit_identity(lp.wt)
+                if here["head_sha"] != saved["head_sha"] and here["tree_sha"] != wait["land"]:
+                    # A checked tree is our own rebase, cut off before its record was written.
+                    raise _Reintegrate("its checkout holds a commit no review passed", tip)
                 try:
                     code, _ = (gitcall.merge(lp.wt, tip) if how == "merge"
                                else gitcall.git_out(lp.wt, "rebase", tip))
@@ -1537,17 +1541,6 @@ def land_from_line(lp, upstream, deliver):
                                       "passed_head_sha": roundloop.passed_review_head(lp.state),
                                       "rebased_from": saved["head_sha"]}
                 lp.write()
-                if identity["tree_sha"] != wait["land"] and _suite_follows(lp.wt, tip):
-                    # Merges ahead of the suite move the target under every pass: checked again,
-                    # it would meet the next ones. Passed whole before, it goes as they do.
-                    wait.update(behind=True, tip=tip)
-                if identity["tree_sha"] != wait["land"] and not wait.get("behind"):
-                    # Its tree alone on the tip is not the stack the lander passed: a change
-                    # stacked ahead of it has not landed yet, or the target moved.
-                    reason = (f"on {upstream} at {tip[:12]} its tree is {identity['tree_sha'][:12]}, "
-                              f"not the {wait['land'][:12]} the lander checked: a change stacked "
-                              f"ahead of it has not landed yet, or {upstream} moved")
-                    return rejoin_line(lp, upstream, reason, checked_turn=turn)
                 if gitcall.git_out(lp.wt, "diff", "--quiet", tip, "HEAD")[0] == 0:
                     if not on_checked_line(lp, upstream, turn):
                         return False
@@ -1556,11 +1549,22 @@ def land_from_line(lp, upstream, deliver):
                     lp.state.pop("waiting_on", None)
                     forget_landing_counts(lp.state)
                     return roundloop.note(lp, f"its work is already on {upstream.removeprefix('origin/')}")
-                # set_base has already saved the new target, even on a retry after a crash.
-                if wait.get("behind") and wait.get("tip", tip) != tip and not _suite_follows(lp.wt, tip):
-                    wait.pop("behind")
-                    return rejoin_line(lp, upstream, "the target now requires the suite before merging",
-                                       checked_turn=turn)
+                # A change let ahead of the suite is cleared for the tip it was judged on.
+                if (wait.get("tip", tip) != tip if wait.get("behind")
+                        else identity["tree_sha"] != wait["land"]):
+                    # Merges ahead of the suite move the target under every pass: checked whole
+                    # again, it would meet the next ones. The suite follows it as it does them.
+                    red = (landing.own_red(lp.run_dir, lp.state, lp.wt, tip, lp.log)
+                           if _suite_follows(lp.wt, tip) else f"{upstream} requires the suite first")
+                    if red:
+                        # Its tree alone on the tip is not the stack the lander passed: a change
+                        # stacked ahead of it has not landed yet, or the target moved.
+                        wait.pop("behind", None)
+                        reason = (f"on {upstream} at {tip[:12]} its tree is {identity['tree_sha'][:12]}, "
+                                  f"not the {wait['land'][:12]} checked: a change stacked ahead of it "
+                                  f"has not landed yet, or {upstream} moved; {red}")
+                        return rejoin_line(lp, upstream, reason, checked_turn=turn)
+                    wait.update(behind=True, tip=tip)
                 final_check = {"where": "behind"} if wait.get("behind") else {
                     "outcome": "passed", "where": "landing",
                     "sha": identity["head_sha"], "tree_sha": identity["tree_sha"],

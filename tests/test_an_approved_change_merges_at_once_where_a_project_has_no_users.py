@@ -7,9 +7,10 @@ from unittest.mock import Mock, patch
 
 import test_key_every_change_lands_through_the_whole_suite as whole
 import test_merge_step as step
-from agentkit import behind, config, deliver, gitcall, land, record, roundloop, run
+from agentkit import behind, config, deliver, gate, gitcall, land, record, roundloop, run, turns
 
 RULES = whole.RULES.replace("health:", "users: none\nhealth:")
+CHECKS = gate.run_done_when     # before the fixture's stand-in
 
 
 class Approved(unittest.TestCase):
@@ -77,8 +78,8 @@ class Join(unittest.TestCase):
     def test_own_once_still_needs_the_line(self):
         self.parked(self.passed(once="test -f work.txt"))
 
-    def passed_by_the_line(self, users):
-        lp = self.passed(users=users, once="test -f work.txt")
+    def passed_by_the_line(self, users="none", once="test -f work.txt"):
+        lp = self.passed(users=users, once=once)
         self.parked(lp)
         lp.state["waiting_on"]["land"] = run.git(lp.wt, "rev-parse", "HEAD^{tree}")
         (self.owner / "other").write_text("merged meanwhile\n")
@@ -92,6 +93,54 @@ class Join(unittest.TestCase):
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
         owed, = behind.owed(deliver.turn_path(lp, lp.upstream))
         self.assertEqual(owed["run"], lp.state["run_id"])
+
+    def test_its_own_once_red_on_the_moved_target_sends_it_back_to_the_line(self):
+        lp = self.passed_by_the_line(once="test ! -f other")
+        with patch.object(gate, "run_done_when", CHECKS):
+            self.parked(lp)
+
+    def test_its_own_once_runs_again_when_the_target_moves_during_delivery(self):
+        lp = self.passed_by_the_line(once="test ! -f later")
+
+        def moved():
+            (self.owner / "later").write_text("merged during delivery\n")
+            self.advance()
+            return deliver.rejoin_line(lp, lp.upstream, "the PR's target moved")
+
+        merge = Mock(side_effect=moved)
+        with patch.object(gate, "run_done_when", CHECKS):
+            self.assertFalse(deliver.join_line(lp, lp.upstream, merge))
+        merge.assert_called_once_with()
+        self.assertTrue(land.unchecked(lp.state["waiting_on"]))
+
+    def test_rules_too_long_together_send_it_back_to_the_line(self):
+        def rules(start="", end=""):
+            return (f"---\nusers: none\ntests: true\n---\n{start}first\n"
+                    + "one two three\n" * 99 + f"last\n{end}")
+
+        lp = self.passed(once="test -f work.txt")
+        (self.owner / "AGENTS.md").write_text(rules())
+        self.advance()
+        run.git(lp.wt, "fetch", "origin")
+        run.git(lp.wt, "rebase", "origin/main")
+        (lp.wt / "AGENTS.md").write_text(rules(start="Build\n"))
+        run.git(lp.wt, "commit", "-am", "change")
+        lp.state["review"].update(gitcall.commit_identity(lp.wt))
+        self.parked(lp)
+        lp.state["waiting_on"]["land"] = run.git(lp.wt, "rev-parse", "HEAD^{tree}")
+        (self.owner / "AGENTS.md").write_text(rules(end="Review\n"))
+        self.advance()
+        self.parked(lp)
+
+    def test_a_commit_made_while_parked_needs_its_own_review(self):
+        lp = self.passed_by_the_line()
+        (lp.wt / "draft").write_text("unreviewed\n")
+        run.git(lp.wt, "add", ".")
+        run.git(lp.wt, "commit", "-m", "next change")
+        reviewed = dict(lp.state["review"])
+        with self.assertRaises(turns.Exhausted):
+            deliver.join_line(lp, lp.upstream, lambda: self.fail("delivered"))
+        self.assertEqual(lp.state["review"], reviewed)
 
     def test_with_real_users_it_goes_back_to_the_line(self):
         self.parked(self.passed_by_the_line("real"))
