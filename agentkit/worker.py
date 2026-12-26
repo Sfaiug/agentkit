@@ -31,6 +31,8 @@ BLOCKED = ("[checked by ak: tests/test_executor_text_ignored.py] ak sends a turn
            "question only its author can answer, because no check can tell. A file it rules out is "
            "neither: change it, saying so.")
 # The reviewer supplies evidence; the loop weighs it outside the reviewer's editable copy.
+# The owner wants faults at rare edges found and fixed (25 Dec 2026: "it really makes like the
+# software bulletproof"), so no count of rounds or tokens alone loosens this gate.
 GATE = ("[worker judgement] Hand in a **blocking** finding only for what a command can show "
         "fails: a correctness defect in the task's outcome, asked-for work missing among them, a "
         "safety, security or data-loss risk, or a check the executor weakened or skipped that the "
