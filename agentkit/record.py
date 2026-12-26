@@ -7,6 +7,7 @@ verdict in that record and wakes its owner to act.
 import codecs
 import contextvars
 import copy
+import errno
 import fcntl
 import hashlib
 import json
@@ -159,13 +160,19 @@ def _parsed(text):
         return state
 
 
-def read_state(run_dir, shared=False):
+GONE = errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.ELOOP   # a run no retry reads: none, or a loop
+
+
+def read_state(run_dir, shared=False, strict=False):
     """The run's record, None for none or an unreadable one; `shared` is what it held when last
-    parsed while it has not changed since (`parsed`), every reader's, so its caller only reads it."""
+    parsed while it has not changed since (`parsed`), every reader's, so its caller only reads it.
+    With `strict`, one that a retry may read raises."""
     path = run_dir / "run.json"
     try:
         return parsed.read(path, _state, from_text=_parsed) if shared else _state(path)
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError, RecursionError) as error:
+        if strict and isinstance(error, OSError) and error.errno not in GONE:
+            raise
         return None
 
 
@@ -242,7 +249,7 @@ def round_shown(state):
     return max(done, begun) if state.get("rounds") and begun > state["rounds"] else done
 
 
-def run_paths(path, fd=None, *, skipped=None):
+def run_paths(path, fd=None, *, skipped=None, strict=False):
     # Sorted as strings: comparing thousands of Paths was most of a tick's reads of the runs.
     paths = []
     with os.scandir(path if fd is None else fd) as entries:
@@ -250,7 +257,9 @@ def run_paths(path, fd=None, *, skipped=None):
             try:
                 if entry.is_dir():
                     paths.append(entry.path)
-            except OSError:
+            except OSError as error:
+                if strict and error.errno not in GONE:
+                    raise
                 if skipped is not None:
                     skipped.append(entry.name)
     if fd is not None:
@@ -263,23 +272,24 @@ def run_paths(path, fd=None, *, skipped=None):
     return paths
 
 
-def _run_paths():
+def _run_paths(strict=False):
     try:
-        return run_paths(config.RUNS)
+        return run_paths(config.RUNS, strict=strict)
     except FileNotFoundError:
         return []
 
 
-def run_dirs():
-    return [Path(name) for name in _run_paths()]
+def run_dirs(strict=False):
+    return [Path(name) for name in _run_paths(strict)]
 
 
-def runs_now():
+def runs_now(strict=False):
     """Every run's (directory, record), those with a readable one, each every reader's
     (`read_state`), so only read: each record's stat asked now, and parsed again only once its
-    file changed since this process last parsed it."""
-    return [(directory, state) for directory in run_dirs()
-            if (state := read_state(directory, shared=True)) is not None]
+    file changed since this process last parsed it.  With `strict`, a run that a retry may read
+    raises, whether its listing or its record failed."""
+    return [(directory, state) for directory in run_dirs(strict)
+            if (state := read_state(directory, shared=True, strict=strict)) is not None]
 
 
 def runs():

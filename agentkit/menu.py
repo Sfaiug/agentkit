@@ -195,7 +195,6 @@ USAGE = ("usage: ak [--client] [--dry-run]   "
 RUN_RECORDS = "run-records.db"   # under STATE: one independently replaceable row per run.json
 _RUN_RECORDS = None
 _SEAT_RECORDS = None
-_GONE = errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.ELOOP   # a run.json no retry reads: none, or a loop
 # The code `found` and `groups` are made and read in: a read crosses a restart only to the same.
 CODE = hashlib.sha256(b"".join(Path(__file__).with_name(name).read_bytes()
                                for name in ("menu.py", "orch.py"))).hexdigest()
@@ -3240,7 +3239,7 @@ class _SeatRecords(_RunRecords):
                     (config.STATE / RUN_RECORDS).as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
                 yield from ((stamp, state) for _, stamp, state in _RunRecords._rows(db, directory.name))
 
-        for found in held() if error.errno not in _GONE else ():     # gone: no proof of it stands, whatever stat finds
+        for found in held() if error.errno not in record.GONE else ():     # gone: no proof of it stands, whatever stat finds
             if found[1] is not None and (now := _receipt(directory)) in (None, found[0]):
                 candidates[directory] = found       # unshown while a stat fails as a disk may
                 return found[1] if now else None
@@ -3269,11 +3268,11 @@ class _SeatRecords(_RunRecords):
 
 
 def _receipt(directory):
-    """Its run.json's stamp, `parsed._ABSENT` where it is `_GONE`, None where a stat failed as a disk may."""
+    """Its run.json's stamp, `parsed._ABSENT` where it is `record.GONE`, None where a stat failed as a disk may."""
     try:
         return parsed._stamp(os.stat(directory / "run.json"))
     except OSError as error:
-        return parsed._ABSENT if error.errno in _GONE else None
+        return parsed._ABSENT if error.errno in record.GONE else None
 
 
 def attended(state, resolved=None):
@@ -3281,7 +3280,7 @@ def attended(state, resolved=None):
     return not state.get("unattended") and not smoke_run(state, resolved)
 
 
-def run_records(*, cache=True, rest_may_lag=False):
+def run_records(*, cache=True, rest_may_lag=False, strict=False):
     """Every run's record, each every reader's (`record.runs`), so only read.
 
     A process's first pass hands `parsed` the census saved in SQLite, so it opens only a run.json
@@ -3299,13 +3298,15 @@ def run_records(*, cache=True, rest_may_lag=False):
     decides from them; an open run's paths are resolved only once its record changed, so a symlink
     that moved shows by the next full read; the list comes back the same object while nothing
     changed.  Every other caller decides on what it reads, and looks at every run.
+
+    With `strict`, a run that a retry may read raises (`record.runs_now`).
     """
     global _RUN_RECORDS
     with parsed.CENSUS_LOCK:
         _RUN_RECORDS = _RunRecords.current(_RUN_RECORDS, cache=cache)
         if rest_may_lag:
             return _RUN_RECORDS.reader.read(attended, _RUN_RECORDS.save)
-        return _RUN_RECORDS.snapshot(record.runs())
+        return _RUN_RECORDS.snapshot(record.runs_now(strict=True) if strict else record.runs())
 
 
 def seat_records(name):

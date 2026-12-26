@@ -30,7 +30,7 @@ os.environ.update(HOME=str(HOME), PATH=f"{HOME / 'bin'}{os.pathsep}{os.environ['
 for key in ("AGENTKIT_RUN", "AK_PARENT_RUN", "AK_RUN_LOG", "AGENTKIT_SESSION", "TMUX"):
     os.environ.pop(key, None)
 sys.path.insert(0, str(REPO))
-from agentkit import config, orch, record, run, statusbar, watch
+from agentkit import config, orch, record, run, statusbar, versions, watch
 from agentkit.guard import commands  # noqa: E402
 
 # Answers list-sessions and list-panes as tmux 3.5a does, from the seats each server holds
@@ -156,10 +156,11 @@ class BarFollowsRuns(unittest.TestCase):
         self.settle()
         self.assertEqual(len(self.bars()), 2)
 
-    def test_a_tmux_that_fails_never_reaches_the_run(self):
-        with patch.object(orch, "tmux_out", side_effect=OSError("no tmux")):
-            self.step("done-when")
-        self.assertEqual(record.read_state(self.run_dir)["step"], "done-when")
+    def test_a_handoff_that_fails_never_reaches_the_run(self):
+        for step, module, name in (("done-when", orch, "tmux_out"), ("reviewer", versions, "live")):
+            with self.subTest(name), patch.object(module, name, side_effect=OSError("gone")):
+                self.step(step)
+            self.assertEqual(record.read_state(self.run_dir)["step"], step)
 
     def test_an_unresponsive_tmux_never_stops_the_run_and_the_next_step_redraws(self):
         stall = HOME / "tmux-stall"
