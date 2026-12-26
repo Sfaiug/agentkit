@@ -8,7 +8,6 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).res
 from fixtures.clock import Clock  # noqa: E402
 from agentkit import host  # noqa: E402
 
-MAX = host.CPU_WEIGHT_MAX
 MANAGER = f"user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service"
 HELD = (MANAGER, "systemd")    # under the manager in the unified row, or only in a hybrid's systemd row
 ROW = f"1:name=systemd:/{MANAGER}/acme.slice/run.scope\n"
@@ -33,7 +32,7 @@ class RunnablePriority(unittest.TestCase):
         self.member = lambda scope, extra=rows: (root / "cgroup").write_text(
             f"{extra}0::/{(acme / scope).relative_to(self.cg)}\n")
         self.member("run.scope")
-        for name, weight, thread in (("run", MAX, None), ("peer", 1, 4242), ("check", MAX, 4343)):
+        for name, weight, thread in (("run", 10000, None), ("peer", 100, 4242), ("check", 10000, 4343)):
             self.group(acme / f"{name}.scope", weight, thread)
         count = Mock(side_effect=lambda: step("count", running))
         ready, iterdir = host._ready, Path.iterdir
@@ -62,14 +61,27 @@ class RunnablePriority(unittest.TestCase):
             self.assertEqual((count.call_count, sleeps), (5, [0.25] * 4))
         return room
 
-    def replace(self, acme, weight=1):
+    def replace(self, acme, weight=100):
         (acme / "peer.scope").rename(self.cg / "retired")
         self.group(acme / "peer.scope", weight, 4545)
 
+    def test_a_run_without_its_own_scope_keeps_its_seats_priority(self):
+        def place(parent):
+            group = parent / name
+            self.group(group / "caller.scope", weight)
+            self.group(group / "peer.scope", peer, 4545)
+            self.member(group / "caller.scope")
+
+        for name, weight, peer, room in (("agentkit-runs.slice", host.CPU_WEIGHT_MAX, 1, 1),
+                                         ("agentkit-seats.slice", 100, 100, None),
+                                         ("agentkit-seats.slice", host.KERNEL_WEIGHT_MAX, 100, 1)):
+            with self.subTest(name=name, weight=weight):
+                self.assertEqual(self.room(setup=place), room)
+
     def test_a_sibling_gives_its_thread_back_from_the_look_it_yields_on_both_sides_of(self):
-        promote = lambda acme: self.group(acme / "peer.scope", MAX)
-        demote = lambda acme: self.group(acme / "check.scope", 1)
-        new = lambda acme: self.group(acme / "late.scope", MAX - 1, 4545)
+        promote = lambda acme: self.group(acme / "peer.scope", 10000)
+        demote = lambda acme: self.group(acme / "check.scope", 100)
+        new = lambda acme: self.group(acme / "late.scope", 50, 4545)
         legacy = lambda acme: self.member("run.scope", "5:memory:/acme\n")    # no CPU row
         for changes, room in (({}, 1), ({"sleep": promote}, 0.2), ({"count": promote}, 0),
                               ({"ready": promote}, 0), ({"sleep": demote}, 1.8), ({"sleep": new}, 1.8),
@@ -81,17 +93,17 @@ class RunnablePriority(unittest.TestCase):
     def test_a_thread_counts_once_through_any_sibling_yielding_on_both_sides(self):
         def migrate(acme):
             (acme / "peer.scope/worker/cgroup.threads").write_text("")
-            self.group(acme / "spare.scope", 1, 4242)
+            self.group(acme / "spare.scope", 100, 4242)
             self.group(acme / "peer.scope", weight)
 
-        self.assertEqual(self.room(setup=lambda acme: self.group(acme / "spare.scope", 1, 4242)), 1)
-        for weight in (1, MAX):
-            self.assertEqual(self.room(setup=lambda acme: self.group(acme / "spare.scope", 1),
+        self.assertEqual(self.room(setup=lambda acme: self.group(acme / "spare.scope", 100, 4242)), 1)
+        for weight in (100, 10000):
+            self.assertEqual(self.room(setup=lambda acme: self.group(acme / "spare.scope", 100),
                                        ready=migrate), 1)
 
     def test_a_sibling_replaced_in_a_look_gives_back_no_thread_in_that_look(self):
         for at in ("count", "ready"):
-            for weight, room in ((MAX, 0), (1, 0.8)):
+            for weight, room in ((10000, 0), (100, 0.8)):
                 with self.subTest(at=at, weight=weight):
                     self.assertEqual(self.room(**{at: lambda acme, w=weight: self.replace(acme, w)}), room)
         # Put back before the look ends, it lends no thread its stand-in held.
@@ -101,8 +113,8 @@ class RunnablePriority(unittest.TestCase):
 
     def test_the_hierarchy_root_has_no_siblings(self):
         def at_root(acme):
-            self.group(self.cg, MAX)
-            self.group(self.cg.parent / "outside", 1, 4545)
+            self.group(self.cg, 10000)
+            self.group(self.cg.parent / "outside", 100, 4545)
             (self.cg.parent / "cgroup").write_text("0::/\n")
 
         self.assertEqual(self.room(setup=at_root), 0)
@@ -130,7 +142,7 @@ class RunnablePriority(unittest.TestCase):
             self.assertEqual(self.room(last_ready=redirect), 0.8)
 
     def demote(self, acme):
-        self.group(acme / "run.scope", 1)
+        self.group(acme / "run.scope", 100)
 
     def test_only_lf_ends_a_membership_row(self):
         for sep in ("\u2028", "\v", "\r"):
@@ -158,7 +170,7 @@ class RunnablePriority(unittest.TestCase):
                 self.group(self.cg / under / "other.scope", weight)
                 self.member(self.cg / under / "other.scope", row)
             return to
-        stay = lambda acme: (self.member("run.scope", ROW), self.group(acme / "run.scope", MAX))
+        stay = lambda acme: (self.member("run.scope", ROW), self.group(acme / "run.scope", 10000))
         for held in (*HELD, False):
             with self.subTest(held=held):
                 for change in ({"count": move}, {"peer": move}, {"peer": move, "count": back},
@@ -166,11 +178,11 @@ class RunnablePriority(unittest.TestCase):
                                {"count": lambda acme: (move(acme), self.demote(acme))}):
                     self.assertEqual(self.room(held=held, **change), 0.8)
                 # Only a separate manager row can leave the old scope's demotion ambiguous.
-                for then, room in ((leave(MAX), 0.8), (leave(MAX, MANAGER), 0.8),
-                                   (leave(MAX, row=ROW), None), (stay, None)):
+                for then, room in ((leave(10000), 0.8), (leave(10000, MANAGER), 0.8),
+                                   (leave(10000, row=ROW), None), (stay, None)):
                     self.assertEqual(self.room(held=held, last_count=self.demote, last_run=then),
                                      None if held else room)
-                self.assertEqual(self.room(held=held, member=leave(1)), 0)
+                self.assertEqual(self.room(held=held, member=leave(100)), 0)
 
 
 if __name__ == "__main__":

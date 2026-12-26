@@ -1167,6 +1167,14 @@ CPU_WEIGHT_MAX = 10    # the top cpu.weight in the runs' slice, a line's check's
 KERNEL_WEIGHT_MAX = 10000
 
 
+def _top_weight(own):
+    """Only the runs slice has a lower top. A run started without a scope can still be in a seat."""
+    # systemd separates slice components with dashes (`orch.run_slice_name`).
+    if own and Path(own).parent.name.rpartition("-")[2] == "runs.slice":
+        return CPU_WEIGHT_MAX
+    return KERNEL_WEIGHT_MAX
+
+
 def _direct_weight(text):
     try:
         value = int(text or "")
@@ -1199,11 +1207,12 @@ def _dir_cpu_weight(fd):
 def _still_yielding(child, parent, caller, cgroup_file, own):
     if process_cgroup(cgroup_file=cgroup_file) != own:
         return False
+    top = _top_weight(own)
     with _cpu_child(parent, caller) as fd:
-        if fd is None or _dir_cpu_weight(fd) != CPU_WEIGHT_MAX:
+        if fd is None or _dir_cpu_weight(fd) != top:
             return False
     weight = _dir_cpu_weight(child)
-    return weight is not None and weight < CPU_WEIGHT_MAX
+    return weight is not None and weight < top
 
 
 def _cpu_weight(cgroup, weights=None, *, root=None):
@@ -1245,11 +1254,13 @@ def _yielding(cgroup_file=None, cgroup_root=None, weights=None, *, within=None, 
     """
     read = _cpu_weight if weights is None else functools.partial(
         _cpu_weight, weights=weights, root=cgroup_path("", cgroup_root) if own else None)
-    if own is None:    # otherwise already measured at top weight
-        own = _usable_cgroup(process_cgroup(cgroup_file=cgroup_file))
-        if not own or read(cgroup_path(own, cgroup_root)) != CPU_WEIGHT_MAX:
-            return None
-    path = cgroup_path(own, cgroup_root)
+    caller = own or _usable_cgroup(process_cgroup(cgroup_file=cgroup_file))
+    if not caller:
+        return None
+    path = cgroup_path(caller, cgroup_root)
+    top = _top_weight(caller)
+    if own is None and read(path) != top:    # otherwise already measured at top weight
+        return None
     try:
         # Walk from the measured slice without following links at either counter read.
         if within is not None:
@@ -1263,10 +1274,10 @@ def _yielding(cgroup_file=None, cgroup_root=None, weights=None, *, within=None, 
                     if sibling.name != path.name and sibling.is_dir()]
     except (OSError, RuntimeError, ValueError):
         return None
-    return {sibling: (within, parts, sibling.name, identity, path.name, cgroup_file, own)
+    return {sibling: (within, parts, sibling.name, identity, path.name, cgroup_file, caller)
             if within is not None else None
             for sibling in siblings
-            if (weight := read(sibling)) is not None and weight < CPU_WEIGHT_MAX}
+            if (weight := read(sibling)) is not None and weight < top}
 
 
 def _priority_layout(cgroup_file, whole, slice_dir, runs):
@@ -1368,13 +1379,14 @@ def _yielding_now():
         weight = _cpu_weight(path, weights, root=cgroup_path()) if path else None
         after = _cgroup_text() or ""
         scope = None
-        if weight == CPU_WEIGHT_MAX and weights[path] and _unified(after) == own:
+        top = _top_weight(own)
+        if weight == top and weights[path] and _unified(after) == own:
             scope = own, weights[path][1]
         # On a move the closing unified row names the destination, not the group weighed.
         # A separate manager row could have held the caller when its weight fell.
         legacy = (row for row in after.split("\n") if not row.startswith("0::"))
         held = _manager_holds(text.split("\n")) or _manager_holds(legacy)
-        return scope, held, weight is not None and weight < CPU_WEIGHT_MAX
+        return scope, held, weight is not None and weight < top
 
     scope, held, below = caller()
     weights = {}

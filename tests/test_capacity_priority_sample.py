@@ -82,12 +82,24 @@ class PrioritySample(unittest.TestCase):
         readings = self.sample(**kw)
         return readings["kept_cpu"], readings["seats_cpu_used"]
 
+    def test_only_the_front_seat_can_take_a_sibling_seats_cpu(self):
+        os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
+        self.tree("agentkit-seats.slice")
+        self.weigh(self.run, 100)
+        self.weigh(self.peer, host.KERNEL_WEIGHT_MAX)
+        self.advance(0)
+        with patch.object(host.time, "sleep", self.advance):
+            self.weigh(self.check, 100)
+            self.assertIsNone(host.kept_cpu(self.slice))
+            self.weigh(self.check, host.KERNEL_WEIGHT_MAX)
+            self.assertEqual(host.kept_cpu(self.slice), 6)
+
     def test_priority_cannot_reclaim_a_sibling_outside_the_measured_slice(self):
         os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
 
         other = self.cg / "another.slice"
         busy = other / "busy.scope"
-        self.weigh(other / "check.scope", MAX)
+        self.weigh(other / "check.scope", host.KERNEL_WEIGHT_MAX)
         self.weigh(busy, RUN_CPU_WEIGHT)
         self.rates[busy] = 2
         (self.runs / busy.name).symlink_to(busy)
