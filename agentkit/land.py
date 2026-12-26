@@ -598,7 +598,7 @@ def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log):
     try:
         commits = run.git(scratch, "rev-list", "--first-parent", "--max-count=64",
                           f"--since=@{int(time.time() - KEEP)} +0000", tip).splitlines()[::-1]
-        low, high = -1, len(commits) - 1
+        low, high, broken = -1, len(commits) - 1, tests
         while high - low > 1:
             mid = (low + high) // 2 if low >= 0 else 0
             sha = commits[mid]
@@ -620,8 +620,8 @@ def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log):
             if ok:
                 low = mid
             else:
-                # Another of the tip's tests, green here, is a later merge's.
-                high, tests = mid, red["tests"]
+                # Another of `tests`, green here, is not this merge's, yet may be red before it.
+                high, broken = mid, red["tests"]
         if not commits:
             return
         if high == 0:
@@ -631,7 +631,7 @@ def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log):
         name = history.blame_merge(sha, "tip", log=log)
         if name:
             # A round's choice learns from what a merge broke as from what a landing stopped.
-            history.test_reds((name, None, "landing", sha), {suite: tests}, ())
+            history.test_reds((name, None, "landing", sha), {suite: broken}, ())
         log(f"{sha[:12]} first turned the target red: {name}" if name else
             f"{sha[:12]} merged outside ak: no history row to blame")
     except (OSError, config.Error) as exc:
