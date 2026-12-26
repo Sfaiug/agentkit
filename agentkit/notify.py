@@ -150,7 +150,7 @@ def diverted(line):
         with suppress(OSError, ValueError), open(path, "a") as fh:
             fh.write(line + "\n")
     with suppress(OSError, ValueError):
-        print(f"notify: {line}", file=sys.stderr)
+        channels.report(line)
 
 
 def webhook():
@@ -1596,9 +1596,11 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         if fresh:
             prior = card.get("terminal_queue")
             already = terminal_queue and isinstance(prior, list) and all(item in prior for item in terminal_queue)
+            enabled = True     # a broken destination blocks delivery, not the seat's own notice
             with suppress(config.Error):
-                if (not already and channels.settings()[kind]
-                        and terminal_notice(session, event["message"]) is True and terminal_queue):
+                enabled = channels.settings()[kind]
+            if enabled and not already:
+                if terminal_notice(session, event["message"]) is True and terminal_queue:
                     card["terminal_queue"] = terminal_queue
                     with suppress(OSError):
                         _card_write(session, card)

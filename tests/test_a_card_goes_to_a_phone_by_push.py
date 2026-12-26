@@ -41,6 +41,18 @@ class Phone(Cards):
         self.assertEqual(self.topic(), topic)
         self.assert_private(topic)
 
+    def test_switching_back_keeps_the_topic_and_marks(self):
+        phone = channels.configured()
+        channels.choose("discord")
+        channels.choose("needs")
+        channels.choose("push")
+        self.assertEqual(channels.configured(), phone)
+        self.assertFalse(channels.settings()["needs"])
+        self.api.script(403)
+        self.assertIn("403", channels.sample("push"))
+        self.assertEqual(self.api.requests[0].path, "/" + phone.topic)
+        self.assertEqual(self.err.getvalue(), "")
+
     def test_retry_after_then_outages_then_a_refusal_blocks_only_that_topic(self):
         topic = channels.configured().topic
         self.api.script((429, {"Retry-After": "900"}, {"retry_after": 10**400}),

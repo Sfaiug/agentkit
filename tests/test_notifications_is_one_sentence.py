@@ -15,7 +15,7 @@ class Notifications(unittest.TestCase):
             login = {"chat": 77, "token": "123:acme"}
             path = home.write(".agentkit/secrets/notify.json", {"on": "telegram", "telegram": login})
             home.write(".agentkit/secrets/discord_webhook", sink.url)
-            term = Terminal(home, env={"NO_COLOR": "1"})
+            term = Terminal(home, size=(100, 16), env={"NO_COLOR": "1"})
             term.open("Notifications")
             first = term.wait("⏎ connect")
             self.assertIn("␣ choose", first)
@@ -36,9 +36,15 @@ class Notifications(unittest.TestCase):
             term.keys("Down", "Enter")
             term.wait("✓ sent")
             self.assertEqual(sink.pages(), ["🙋 Needs you · agentkit"])
-            sink.script(403)
-            term.keys("Enter")
-            term.wait("Could not send the message (HTTP 403).")
+            for height in (16, 12):     # with and without room for the whole card
+                term.resize(100, height)
+                term.wait("⏎ send")
+                sink.script(403)
+                with sink._lock:     # the refusal lands after the waiting page is drawn
+                    term.keys("Enter")
+                    term.wait(lambda s: "esc back" in s and "⏎ send" not in s)
+                refused = term.wait("Could not send the message (HTTP 403).")
+                self.assertTrue(refused.startswith("agentkit · config · notifications"), refused)
 
 
 if __name__ == "__main__":

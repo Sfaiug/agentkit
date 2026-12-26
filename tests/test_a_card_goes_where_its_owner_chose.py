@@ -131,6 +131,7 @@ class Chosen(Cards):
     def test_a_broken_choice_keeps_the_card_until_repaired(self):
         self.choose(chat=True)
         self.assertEqual(self.send(), 1)
+        notify.terminal_notice.assert_called_once()
         for bad in ("null", "{", "{}", '{"on":"telegram"}', '{"on":"other"}'):
             self.path.write_text(bad)
             notify.retry_pending()
@@ -140,6 +141,12 @@ class Chosen(Cards):
         self.api.script(OK)
         notify.retry_pending()
         self.assertEqual(self.event()["status"], "delivered")
+
+    def test_a_sample_reports_failure_only_to_the_page(self):
+        self.api.script(REFUSED, 403)
+        for name in ("telegram", "discord"):
+            self.assertIn("403", channels.sample(name))
+        self.assertEqual(self.err.getvalue(), "")
 
     def test_check_proves_both_bot_and_chat_without_posting_a_card(self):
         self.api.script(BOT, OK, BOT, REFUSED)

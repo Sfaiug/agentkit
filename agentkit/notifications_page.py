@@ -83,6 +83,12 @@ def body(data, name, here):
 @terminal.clicks_its_own
 def show():
     from . import menu
+
+    def sending():
+        lines, spots, _ = body(data, name, SEND)
+        start, room = menu.matrix_page(lines, spots, SEND, top, (), "esc back")
+        return lines[start:start + room]
+
     terminal.keep_lit(True)
     clock, top, said = motion.Clock(page=True), 0, ""
     here = name = channels.settings()["on"]
@@ -102,8 +108,7 @@ def show():
             said = ""
         if here == SEND and act in ("space", "enter"):
             try:
-                error = menu.waited(lambda name=name: channels.sample(name), TITLE,
-                                    lambda: body(data, name, here)[0], doing="sending")
+                error = menu.waited(lambda name=name: channels.sample(name), TITLE, sending, doing="sending")
                 said = error or ("✓ sent" if terminal.utf8() else "sent")
             except menu.Back:
                 pass

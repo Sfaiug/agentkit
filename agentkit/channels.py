@@ -1,5 +1,6 @@
 """Notification channels: each hides a service's address, login, message shape and answers."""
 
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -22,6 +23,12 @@ WEBHOOK_ENV = "AGENTKIT_DISCORD_WEBHOOK"
 USER_ID_ENV = "AGENTKIT_DISCORD_USER_ID"
 ENV_NAMES = (WEBHOOK_ENV, USER_ID_ENV)
 MARKS = {"needs": True, "done": True}
+_SILENT = ContextVar("silent_post", default=False)
+
+
+def report(line):
+    if not _SILENT.get():
+        print(f"notify: {line}", file=sys.stderr)
 
 
 def settings():
@@ -114,7 +121,12 @@ def sample(name):
     if not place:
         return "This service is not connected yet."
     line, receipt = notify.title("needs", None), {}
-    notify.post(card_payload(line), notify.webhook() if notify.sink() else place, line, receipt)
+    # The page owns the terminal even after Esc. Redirecting stderr would affect other threads.
+    token = _SILENT.set(True)
+    try:
+        notify.post(card_payload(line), notify.webhook() if notify.sink() else place, line, receipt)
+    finally:
+        _SILENT.reset(token)
     if receipt["status"] == "disabled":
         return f"Sending is disabled by {notify.SINK_ENV}."
     if receipt["status"] != "delivered":
@@ -252,7 +264,7 @@ def _secret(env_var, filename):
     except (OSError, UnicodeError) as exc:
         if filename == "discord_webhook":
             raise config.Error("notify: cannot read the configured webhook") from None
-        print(f"notify: cannot read {path} ({exc})", file=sys.stderr)
+        report(f"cannot read {path} ({exc})")
         return None
 
 
@@ -314,24 +326,24 @@ def post(url, payload, message, receipt=None):
         answer = url.send(line)
         if "error" in answer:
             result.update(answer)
-            print(f"notify: {type(url).__name__} failed ({answer['error']})", file=sys.stderr)
+            report(f"{type(url).__name__} failed ({answer['error']})")
             return 1
         result["status"] = "delivered"
         return 0
     if not url or url.lower() == "off":
         result["status"] = "disabled"
-        print(f"notify: no webhook configured; message: {message}", file=sys.stderr)
+        report(f"no webhook configured; message: {message}")
         return 0
     if not url.startswith(("https://", "http://")):
         result.update(status="blocked", error="webhook is not an http(s) URL")
-        print("notify: the configured webhook is not an http(s) URL", file=sys.stderr)
+        report("the configured webhook is not an http(s) URL")
         return 1
     try:
         _check_url(url)
         target = webhook_url(url) if receipt is not None else url
     except ValueError as exc:
         result.update(status="blocked", error=type(exc).__name__)
-        print(f"notify: webhook POST failed ({type(exc).__name__})", file=sys.stderr)
+        report(f"webhook POST failed ({type(exc).__name__})")
         return 1
     # Load the HTTP client only when a post goes out; short-lived commands pay none.
     from http.client import HTTPException
@@ -355,13 +367,13 @@ def post(url, payload, message, receipt=None):
                 _learn(data["mentions"])
     except urllib.error.HTTPError as exc:
         result.update(_http_failure(exc))
-        print(f"notify: webhook POST failed (HTTP {exc.code})", file=sys.stderr)
+        report(f"webhook POST failed (HTTP {exc.code})")
         return 1
     except (urllib.error.URLError, OSError, ValueError, HTTPException) as exc:
         # Exception text can contain tokens or query parameters even without the full URL.
         result.update(status="blocked" if isinstance(exc, ValueError) else "pending",
                       error=type(exc).__name__)
-        print(f"notify: webhook POST failed ({type(exc).__name__})", file=sys.stderr)
+        report(f"webhook POST failed ({type(exc).__name__})")
         return 1
     return 0
 
