@@ -1,5 +1,5 @@
 """With "Continue after safety pause" on, health resumes the main conversation through its
-server regardless of the screen. If nothing was sent, the usual typing rules still apply."""
+server regardless of the screen. Only a launch whose server takes no line is typed into."""
 from datetime import datetime, timezone
 import json
 import unittest
@@ -50,7 +50,7 @@ class Health(seats.SeatErrorRecord):
     def test_it_goes_on_through_its_server_and_nothing_is_typed(self):
         self.seat_refused()
         self.assertEqual([self.look(), self.look(60)], [1, 0])
-        self.assertEqual(self.tries, [(self.name, watch.CONTINUE_LINE)])
+        self.assertEqual(self.tries, [(self.name, watch.SAFETY_LINE)])
         self.refuse_again()
         self.assertEqual([self.look(60), self.look(60), self.look(60)], [0, 1, 0])
         self.answer = "uncertain"       # it may have been taken: it counts too
@@ -104,15 +104,51 @@ class Health(seats.SeatErrorRecord):
             self.pane = pane
             self.assertEqual(self.look(), 1)
 
-    def test_unsent_or_unavailable_falls_back_to_typing(self):
+    def test_unsent_is_tried_there_again_and_only_an_older_launch_is_typed_into(self):
         self.answer = "unsent"
         self.seat_refused()
         self.assertEqual([self.look(), self.look(watch.STALL_WAIT)], [1, 1])
-        self.assertEqual(self.typed, [watch.CONTINUE_LINE])
+        self.assertEqual(self.typed, [])
         self.seat_refused()
         config.update_session(self.name, codex_queues=None)     # an older launch
         self.assertEqual([self.look(), self.look(watch.STALL_WAIT)], [0, 0])
-        self.assertEqual(self.typed, [watch.CONTINUE_LINE])
+        self.assertEqual(self.typed, [watch.SAFETY_LINE])
+
+    def test_an_open_question_holds_back_no_try_and_is_not_answered(self, type_into=watch.type_into):
+        typing = lambda _seat, text, *_a, veto, **_kw: not (veto(self.name) or self.typed.append(text))
+        self.enterContext(patch.multiple(watch, type_into=type_into, type_checked=typing))
+        said = watch.SAFETY_LINE + watch.STILL_ASKED
+        for kind, tries, typed in (("cyber_policy", 1, [said]), ("server_overloaded", 0, [])):
+            self.seat_refused(kind=kind)
+            watch.seat_write(self.name, unasked={"text": "Which port?"})    # until its turn's end
+            self.assertEqual((self.look(), self.tries[:1]), (tries, [(self.name, said)] * tries))
+            watch.seat_write(self.name, unasked=None)
+            watch.notify.record(self.name, "needs", "Which port?")
+            self.assertEqual((self.look(watch.STALL_WAIT), self.tries[1:]), (tries, self.tries[:1]))
+            config.update_session(self.name, codex_queues=None)     # an older launch
+            self.assertEqual((self.look(), self.typed), (0, typed))
+            self.assertEqual(watch.notify.last(self.name)["text"], "Which port?")
+            self.tries.clear()
+
+    def test_what_changes_before_the_keys_go_in_holds_them_back(self, type_into=watch.type_into):
+        typing = lambda _seat, text, *_a, veto, **_kw: (
+            self.meanwhile(), not (veto(self.name) or self.typed.append(text)))[1]
+        self.enterContext(patch.multiple(watch, type_into=type_into, type_checked=typing,
+                                         sync_title=lambda *_a, **_kw: None))
+        stopped = self.enterContext(patch.object(harness.Harness, "goal_stopped", return_value=False))
+        ask = lambda: watch.notify.record(self.name, "needs", "Should I go on?")
+        for self.meanwhile in (lambda: self.switch.write_text("continue_safety_pause = false\n"),
+                               lambda: orch.mark_owner_closed(self.name),
+                               lambda: setattr(stopped, "return_value", True), ask):
+            self.switch.write_text("continue_safety_pause = true\n")
+            stopped.return_value = False
+            self.seat_refused()
+            config.update_session(self.name, codex_queues=None)     # an older launch
+            self.look()
+            self.look(watch.STALL_WAIT)
+            self.assertEqual(self.typed, [])
+        self.look(60)       # the next look's line says the question is open
+        self.assertEqual(self.typed, [watch.SAFETY_LINE + watch.STILL_ASKED])
 
     def test_a_line_typed_after_a_refused_turn_asks_for_that_turn_too(self):
         cfg, keyed = self.cfg | {"continue_safety_pause": True}, []
@@ -136,14 +172,12 @@ class Health(seats.SeatErrorRecord):
                 self.assertEqual((keyed, owed()), (said, None))
             keyed.clear()
 
-    def test_no_try_while_off_dry_asked_or_stopped_otherwise(self):
+    def test_no_try_while_off_dry_or_stopped_otherwise(self):
         self.seat_refused()
         for off in ({}, {"continue_safety_pause": False}, {"continue_safety_pause": "yes"}):
             self.assertEqual(self.look(cfg=off), 0)
         self.assertEqual(self.look(dry=True), 0)
         self.assertEqual(sum(f"would continue {self.name}" in line for line in self.lines), 1)
-        watch.notify.record(self.name, "needs", "Which port?")
-        self.assertEqual(self.look(), 0)
         self.seat_refused(kind="server_overloaded")
         self.assertEqual(self.look(), 0)
 
@@ -153,7 +187,6 @@ class Health(seats.SeatErrorRecord):
                 out.write(json.dumps(seats.started("turn-2")) + "\n")
 
         for self.meanwhile in (new_turn, lambda: config.update_session(self.name, codex_queues=None),
-                               lambda: watch.notify.record(self.name, "needs", "Which port?"),
                                lambda: orch.mark_owner_closed(self.name),
                                lambda: self.switch.write_text("continue_safety_pause = false\n")):
             self.seat_refused()

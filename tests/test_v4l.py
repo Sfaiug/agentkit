@@ -485,7 +485,7 @@ class Babysitter(unittest.TestCase):
             self.tail = tail
             order = []
             self.window.side_effect = lambda *_: order.append("window")
-            self.typed.side_effect = lambda _, keys, __: order.append(keys) or True
+            self.typed.side_effect = lambda _, keys, *_a, **_k: order.append(keys) or True
             self.tick()
             self.tick(180)
             self.assertEqual(order, ["window", "/goal resume"])

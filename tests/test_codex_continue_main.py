@@ -15,6 +15,8 @@ RECHECK, ADD = {**GET, "id": 5}, {**wire.ADD, "id": 4}
 SET = {"id": 4, "method": "thread/goal/set",
        "params": {"threadId": "main", "status": "active", "origin": "automatic"}}
 
+refusal = lambda words: {"error": {"code": -32600, "message": words}}
+
 
 def load_tests(loader, tests, pattern):
     return unittest.TestSuite(OverTheServer(n) for n in vars(OverTheServer) if n.startswith("test_"))
@@ -24,7 +26,7 @@ class OverTheServer(wire.MainResult):
     def offer(self, outcome, goal, *writes, again=None, reply=None):
         """That goal's thread, its last turn refused, takes those writes and answers `reply`."""
         self.serve(self.listener)
-        self.chunks += [frame({"id": i, "result": r}) for i, r in (
+        self.chunks += [frame({"id": i, **(r if "error" in r else {"result": r})}) for i, r in (
             (2, {"thread": {"id": "main", "ephemeral": False, "path": str(self.path),
                             "status": {"type": "systemError"}}}), (3, goal), (5, again), (4, reply))
             if r is not None]
@@ -47,12 +49,12 @@ class OverTheServer(wire.MainResult):
 
     def test_without_an_unfinished_goal_the_line_is_queued(self):
         reply = {"queuedSubmission": wire.SUBMISSION}
-        for goal in ({"goal": None}, {"goal": {"status": "complete"}}):
+        for goal in ({"goal": None}, {"goal": {"status": "complete"}}, refusal("goals feature is disabled")):
             self.assertEqual(self.offer("accepted", goal, RECHECK, ADD, again=goal, reply=reply), [wire.MESSAGE])
             self.allow.assert_called_once_with()
 
     def test_a_goal_its_owner_stopped_or_none_can_read_is_left(self):
-        for goal in ({"goal": {"status": "paused"}}, {"goal": {}}, {}):
+        for goal in ({"goal": {"status": "paused"}}, {"goal": {}}, {}, refusal("thread not found: main")):
             self.assertEqual(self.offer("unsent", goal), [])
             self.allow.assert_not_called()
 
