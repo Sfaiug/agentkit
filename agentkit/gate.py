@@ -2770,10 +2770,10 @@ def check_suite_pieces(_argv=()):
     own whole run.  Then as one piece with `AK_ONLY` listing named tests (one, and two where the
     suite holds them), which must pass and name just those as run (`AK_RAN`) with none failed
     (`AK_FAILED`) or not there (`AK_NOT_THERE`); listing just a test none of them named, ended by
-    its runner (`ran_to_end`) and naming just it as not there; and listing both together, exiting
-    0 or as the missing test alone did, naming just the first as run, just the second as not
-    there, and nothing else as failed: ak retries a red piece's tests so, and narrows a red line
-    by them (`passes_what_it_holds`)."""
+    its runner (`ran_to_end`) and naming just it as not there; and listing both together, naming
+    just the first as run, just the second as not there, and nothing else as failed, exiting 0 or
+    ending by its runner attributing the failure to just that absent test in `AK_FAILED`: ak
+    retries a red piece's tests so, and narrows a red line by them (`passes_what_it_holds`)."""
     command = gitcall.declared(Path.cwd(), "tests")
     if not command or not names_shard(command):
         raise SystemExit("The branch's tests: line must name AK_SHARD")
@@ -2827,19 +2827,20 @@ def check_suite_pieces(_argv=()):
                 raise SystemExit(f"Given AK_ONLY listing {tests!r}, the line must pass, running "
                                  "just those and naming them in AK_RAN (none in AK_FAILED or "
                                  "AK_NOT_THERE)")
-        missing_code, got = only("missing", [lacked])
-        if (not ran_to_end(missing_code) or got["AK_RAN"]
+        code, got = only("missing", [lacked])
+        if (not ran_to_end(code) or got["AK_RAN"]
                 or got["AK_NOT_THERE"] != {lacked} or got["AK_FAILED"] - {lacked}):
             raise SystemExit(f"Given AK_ONLY listing {lacked!r}, the line must end by its runner, "
                              f"running nothing and naming just {lacked!r} in AK_NOT_THERE "
                              "(nothing else in AK_FAILED)")
         code, got = only("both", [asked, lacked])
-        if (code not in (0, missing_code) or got["AK_RAN"] != {asked}
-                or got["AK_NOT_THERE"] != {lacked} or got["AK_FAILED"] - {lacked}):
+        if (got["AK_RAN"] != {asked} or got["AK_NOT_THERE"] != {lacked}
+                or got["AK_FAILED"] - {lacked}
+                or code and not (ran_to_end(code) and got["AK_FAILED"] == {lacked})):
             raise SystemExit(f"Given AK_ONLY listing {asked!r} and {lacked!r}, the line must run "
                              f"just {asked!r}, naming it in AK_RAN, and name just {lacked!r} in "
-                             "AK_NOT_THERE (exiting 0 or as the missing test alone did, with "
-                             "nothing else in AK_FAILED)")
+                             "AK_NOT_THERE (exiting 0, or ending by its runner naming just "
+                             f"{lacked!r} in AK_FAILED)")
     return 0
 
 
