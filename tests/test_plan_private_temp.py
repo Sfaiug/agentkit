@@ -13,6 +13,7 @@ sys.path.insert(0, str(REPO))
 from agentkit import config, plan
 
 
+@unittest.skipUnless(REPO == Path("/mnt"), "run the file itself: it gives itself a /tmp of its own")
 class PrivateTemp(unittest.TestCase):
     def setUp(self):
         self.tree = Path("/tmp") / self._testMethodName / "main"
