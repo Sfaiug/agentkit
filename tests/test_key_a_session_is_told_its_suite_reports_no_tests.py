@@ -26,7 +26,7 @@ from fixtures.gitrig import Rig
 WHOLE, PIECES = "bash tests/all.sh", "export AK_SHARD; bash tests/all.sh"
 TOLD = ("this project's suite reports no tests to ak, so a landing cannot retry or narrow a red "
         "by the tests that failed, the suite is cut into pieces by count instead of by time, and "
-        "a round runs none of the change's tests: its runner must print "
+        "a round runs none of the change's tests: its runner must run on after a failure, print "
         "`PASS  <file> (<seconds>s)` for each file that passes and take ak's files AK_ONLY, "
         "AK_RAN, AK_FAILED and AK_NOT_THERE")
 FINISHED, GOING = 1, None

@@ -2618,6 +2618,12 @@ def ran_to_end(code):
     return code in range(worker.TIMEOUT) and code != SUITE_BUSY
 
 
+def ran_on(failed, ran):
+    """Whether a runner went on after the last test it named as failed (`AK_FAILED`), so that no
+    stop at a failure left a part of its piece out: it named another as run (`AK_RAN`) since."""
+    return bool(ran) and set(failed) <= set(ran) and ran[-1] not in failed
+
+
 def _suite_cost_path(command, repo):
     key = hashlib.sha256(f"{repo}\n{command}".encode("utf-8", "surrogateescape")).hexdigest()
     return config.STATE / f"suite-{key}.json"
@@ -3089,7 +3095,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     Callers keep one command and one outcome. Each piece has its own silence window;
     all attempts share the command's ceiling, and live output identifies its piece.
     A red piece whose runner ended it (`ran_to_end`) and that named its failed tests
-    (`AK_FAILED`) retries just those first (`AK_ONLY`), here for one red on the suite helper too.
+    (`AK_FAILED`) retries just those first (`AK_ONLY`), here for one red on the suite helper too:
+    passing alone, they leave it green, a flake, where its runner ran on after them (`ran_on`).
     With `shard` (`k/N`) one piece runs alone with that share set, as the lander probes the
     target's tip: on one turn, never split again, measuring nothing, its cost the suite's;
     with `only` too, just those of its tests, as one share, green only where the runner names
@@ -3719,7 +3726,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             f"what it printed there: {kept}")
                     if ran_to_end(results[index][0]) and (
                             tests := helper.failed(there, f"{index + 1}/{count}")):
-                        named[index] = results[index][1], tests
+                        named[index] = results[index][1], tests, ran_on(
+                            tests, helper.failed(there, f"{index + 1}/{count}", "ran") or ())
                         fresh.append(index)
                 for index in fresh:
                     if settled:
@@ -3760,7 +3768,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 each runs, its named tests or None for the whole piece, and is sent its end."""
                 code, piece, killed, tests, ran = results[index]
                 shard = f"{index + 1}/{count}"
-                failed = only = alone = passed = hung = None
+                failed = only = alone = passed = hung = rest_ran = None
                 how = "failed"
                 if shard in silenced and not cancel.is_set():
                     # stopped at its suite's pace: once more alone, with the rest of the limit
@@ -3770,7 +3778,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 elif shard in starved and not cancel.is_set():
                     code, piece, killed, tests, ran = yield None
                 if index in named:    # its tests the helper named, run alone here
-                    there, only = named[index]
+                    there, only, rest_ran = named[index]
                     there.seek(0)
                     failed = there.read()
                     how = f"failed on the suite helper {where[index].alias}"
@@ -3784,9 +3792,13 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         # Failing again alone (ended by its runner, `ran_to_end`), or stopped for
                         # silence again before they ended, the tests the piece named confirm it
                         # red in a fraction of its time; one the shell or a signal ended confirms
-                        # nothing; passing, the whole piece decides, as a failure can need the
-                        # tests that ran before it, and a runner that stops at its first failure
-                        # names none of those it never reached.
+                        # nothing. Passing, they leave each test of the piece passed on this tree
+                        # where its runner ran on after them (`ran_on`), and one that failed only in
+                        # company a flake, repaired once two trees show it (`land._flaked`). Run
+                        # whole again to decide, 11 of 90 such pieces were red in 28 days, 10 by
+                        # tests flaky on other trees too: a red naming none, which its line narrows
+                        # by whole suites (26 Dec 2026). A runner that stops at a failure names none
+                        # of those it never reached: there the whole piece decides.
                         if code:
                             if killed or ran_to_end(code):
                                 alone = "its failed tests failed again, run alone"
@@ -3809,6 +3821,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             if flaky is not None:
                                 flaky.extend(ran_alone)
                             passed = ran_alone
+                        if rest_ran and ran_alone == only:
+                            break
                         only = None
                     elif killed:
                         if not tests:
@@ -3822,6 +3836,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         # Only a piece whose runner ended it (`ran_to_end`) may narrow to its
                         # named tests: an interrupted piece never reached what follows them.
                         only = tests if tests and ran_to_end(code) else None
+                        rest_ran = ran_on(tests, ran)
                     else:
                         break
                     code, piece, killed, tests, ran = yield only

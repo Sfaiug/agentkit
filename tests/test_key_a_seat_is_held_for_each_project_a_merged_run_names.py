@@ -24,8 +24,8 @@ from fixtures.gitrig import Rig
 from fixtures.hookdrive import ROOT
 
 WHOLE, SILENT = "bash tests/all.sh", "silent app"
-RUNNER = ("its runner must print `PASS  <file> (<seconds>s)` for each file that passes and take "
-          "ak's files AK_ONLY, AK_RAN, AK_FAILED and AK_NOT_THERE")
+RUNNER = ("its runner must run on after a failure, print `PASS  <file> (<seconds>s)` for each "
+          "file that passes and take ak's files AK_ONLY, AK_RAN, AK_FAILED and AK_NOT_THERE")
 PROJECTS = ("timed", SILENT)
 RUN = "20261126-1000-fix-runner"
 

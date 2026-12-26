@@ -31,8 +31,8 @@ from fixtures.hookdrive import ROOT
 WHOLE, PIECES = "bash tests/all.sh", "export AK_SHARD; bash tests/all.sh"
 # a checkout's name a shell would split: the line names its path as filed, in no command
 SILENT = "silent app"
-RUNNER = ("its runner must print `PASS  <file> (<seconds>s)` for each file that passes and take "
-          "ak's files AK_ONLY, AK_RAN, AK_FAILED and AK_NOT_THERE")
+RUNNER = ("its runner must run on after a failure, print `PASS  <file> (<seconds>s)` for each "
+          "file that passes and take ak's files AK_ONLY, AK_RAN, AK_FAILED and AK_NOT_THERE")
 PROJECTS = {
     SILENT: (WHOLE, [("a", WHOLE, 0)]),
     "pieces": (PIECES, [("b", f"AK_SHARD=1/2 {PIECES}", 1), ("b", f"AK_SHARD=2/2 {PIECES}", 0)]),
