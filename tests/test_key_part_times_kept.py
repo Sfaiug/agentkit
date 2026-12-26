@@ -21,10 +21,7 @@ PRINTED = ("PASS  tests/test_acme.py (3.0s)", "PASS  tests/test_acme.py::fix_api
 class PartTimesKept(unittest.TestCase):
     def test_a_part_of_a_file_the_checkout_has_is_kept_and_listed(self):
         with Home() as home:
-            rig = Rig(home, "widgets", files={
-                "AGENTS.md": '---\ntests: python3 tests/test_acme.py && echo tests/test_acme.py >"$AK_RAN"\n'
-                             'health: none\nusers: none\n---\n',
-                "tests/test_acme.py": 'print("TESTS_RUN=1")\n'})
+            rig = Rig(home, "widgets", files={"tests/test_acme.py": 'print("TESTS_RUN=1")\n'})
             akconfig.write(home, ["opus", "astra"])
             fakeadapter.install(home, claude="work", codex="pass")
             task = taskfile.write(home, rig.path, done_when=(

@@ -49,6 +49,33 @@ class RoundsTestsSideBySide(Sandbox):
         (log := self.root / "times.log").write_text("".join(f"PASS  {k} ({v}s)\n" for k, v in items.items()))
         suite_times.keep(self.repo, log)
 
+    def test_only_a_green_group_of_fill_tests_can_go_unreported(self):
+        self.seed_times({"a": 1, "b": 1, "a::part": 1})
+        lp = SimpleNamespace(wt=self.repo, state=self.state, scratch=False,
+                             upstream="origin/main", base_sha=self.head)
+
+        def choose(reds):
+            with (patch.object(gitcall, "declared_suite", return_value="bash suite.sh"),
+                  patch.object(history, "round_audit", return_value=(reds, []))):
+                return round_tests.chosen(lp)[1]
+
+        fill = choose({})
+        scored = choose({"a::part": {"r1"}})
+        self.assertEqual(fill, ["a", "b"])
+        self.assertEqual(scored, fill)
+        suite = self.repo / "suite.sh"
+        suite.write_text("true\n")
+        self.assertIsNone(self.run_chosen(fill)[0])
+        self.assertFalse(history.check_passed(self.run_id, "chosen", self.head))
+        self.assertIs(self.run_chosen(scored)[0], False)
+        self.assertIs(self.run_chosen(scored, places=1)[0], False)
+        for body in ('echo a >"$AK_RAN"', 'echo a >"$AK_FAILED"', 'exit 1',
+                     'if [ ! -e tried ]; then touch tried; exit 1; fi'):
+            suite.write_text(body + "\n")
+            self.assertIs(self.run_chosen(fill, places=1)[0], False, body)
+        suite.write_text('cp "$AK_ONLY" "$AK_RAN"\n')
+        self.assertTrue(self.run_chosen(fill)[0])
+
     def test_dealing_longest_first_and_group_cap(self):
         t = {"a": 10.0, "b": 6.0, "c": 5.0, "d": 4.0}
         for tests, times, room, want in (

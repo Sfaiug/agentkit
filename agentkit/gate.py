@@ -4173,7 +4173,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                   run_dir=None, heavy=False, marks=None, shard=None, pieces=None, only=None,
                   confirmed=None, flaky=None, checked=None, exits=None, timings=None,
                   took=None, absent=None, known=(), blamed=False, chosen=False,
-                  clean_timings=None, inventory_seconds=None):
+                  clean_timings=None, inventory_seconds=None, fill=()):
     """Run commands while they produce output, with a ceiling on the whole list.
 
     Each command gets its own silence window. The list's ceiling never resets,
@@ -4235,8 +4235,11 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     its file exists and no change fixes one its file lost; where that leaves none, no re-run goes,
     as a go of none would end green on nothing: the first go's red row stands, and where it passed
     all else its tree holds (`passes_what_it_holds`), which is none, the go is neither pass nor
-    fail, the list answering None where nothing else failed.  A first go killed or not ended by its
-    runner (`ran_to_end`) named what it reached, not what its tree lacks, and makes no test flaky:
+    fail, the list answering None where nothing else failed. The same holds for a group added
+    only to fill spare time if its first go exits 0 without reporting any tests. Times can
+    come from another check even when the suite ignores AK_ONLY and AK_RAN.
+    A first go killed or not ended by its runner (`ran_to_end`) named what it reached,
+    not what its tree lacks, and makes no test flaky:
     its re-run is handed them all, whatever it named as not there, in order, then each part of one
     it named failed and showed ran (`_shown_run`), and decides, unless it passed all else its tree
     holds and named failed only tests it named as not there and not as run, or parts of them, that
@@ -4266,7 +4269,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     limit = 3600 * run_record.CEILING_HOURS if limit is None else limit
     silence = 60 * run_record.SILENCE_MINUTES if silence is None else silence
     before = _before_artifacts(cwd, artifacts)
-    chunks, ok, held_none = [], True, False  # whether a chosen go's tree held none of its tests
+    chunks, ok, held_none = [], True, False
+    fill_only = chosen and only and all(test in fill for test in only)
     spent, killed, kept = None, False, ""   # the command the limit ran out on, whether it had
                                             # begun, and the output it had produced by then
     reason, running = [], []
@@ -4313,7 +4317,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             lacked, seen, missing, failures = ([], [], [], []) if chosen else (None,) * 4
             replayed = None     # after an interrupted first go, what its goes named as run
             flake = True        # a red go then a green one
-            raw = {} if exits is not None or timings is not None else None
+            raw = {} if exits is not None or timings is not None or fill_only else None
             first_attempt = True
 
             def record_flake(rerun_span, tests):
@@ -4403,7 +4407,10 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         how += f", lacking {' '.join(held)}"
                         if handed:
                             continue
-                if code == 0 or first_span is not None or split(cmd):
+                # Keep unnamed's failed coverage check on record, never a cached pass.
+                unreported = (fill_only and first_span is None and raw.get(shard) == [0]
+                              and not (seen or missing or failures or flakes))
+                if unreported or code == 0 or first_span is not None or split(cmd):
                     break
                 if killed:
                     if not window or reason[-1:] != ["silence"]:
@@ -4452,7 +4459,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 if marks is not None:
                     marks.append(None)
                 break
-            if lacked and held and not handed:
+            if unreported or (lacked and held and not handed):
                 held_none = True
             else:
                 ok &= code == 0

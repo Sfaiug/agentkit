@@ -325,6 +325,14 @@ def behind(wt, base_sha, repo, upstream, tip):
     return (chosen(lp, share=BEHIND_SHARE) or (None, []))[1]
 
 
+class _Chosen(list):
+    """Keep the names added just to fill spare time through the deal into parallel groups."""
+
+    def __init__(self, names, fill):
+        super().__init__(names)
+        self.fill = fill
+
+
 def chosen(lp, *, share=None):
     """(the target's `tests:` line, the tests of it the round runs), or None where the round has
     none to run or does not answer for this change: it answers for a task run and for the review
@@ -443,6 +451,8 @@ def chosen(lp, *, share=None):
             except Exception:
                 pass
             take(extra, "repair_batch_alert")
+        # A whole file can replace a scored part. It still owes proof the part ran.
+        required = taken.keys() | _files(taken)
         if not share:
             take(sorted(set(times).difference(ranked, extra), key=lambda n: (times[n], n)))
     for name, reason in taken.items():
@@ -470,4 +480,4 @@ def chosen(lp, *, share=None):
         except Exception:
             patterns = ()
         _publish(context, decided_at, repository_id, line, proposals, matches, patterns)
-    return (line, tests) if tests else None
+    return (line, _Chosen(tests, taken.keys() - required)) if tests else None
