@@ -1537,6 +1537,10 @@ def land_from_line(lp, upstream, deliver):
                                       "passed_head_sha": roundloop.passed_review_head(lp.state),
                                       "rebased_from": saved["head_sha"]}
                 lp.write()
+                if identity["tree_sha"] != wait["land"] and _suite_follows(lp.wt, tip):
+                    # Merges ahead of the suite move the target under every pass: checked again,
+                    # it would meet the next ones. Passed whole before, it goes as they do.
+                    wait.update(behind=True, tip=tip)
                 if identity["tree_sha"] != wait["land"] and not wait.get("behind"):
                     # Its tree alone on the tip is not the stack the lander passed: a change
                     # stacked ahead of it has not landed yet, or the target moved.

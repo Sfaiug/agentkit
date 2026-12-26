@@ -77,6 +77,25 @@ class Join(unittest.TestCase):
     def test_own_once_still_needs_the_line(self):
         self.parked(self.passed(once="test -f work.txt"))
 
+    def passed_by_the_line(self, users):
+        lp = self.passed(users=users, once="test -f work.txt")
+        self.parked(lp)
+        lp.state["waiting_on"]["land"] = run.git(lp.wt, "rev-parse", "HEAD^{tree}")
+        (self.owner / "other").write_text("merged meanwhile\n")
+        self.advance()
+        return lp
+
+    def test_a_change_the_line_passed_merges_though_others_merged_meanwhile(self):
+        lp = self.passed_by_the_line("none")
+        self.assertTrue(deliver.join_line(lp, lp.upstream,
+                                          lambda: not deliver.owe_suite(lp.state, lp.wt)))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+        owed, = behind.owed(deliver.turn_path(lp, lp.upstream))
+        self.assertEqual(owed["run"], lp.state["run_id"])
+
+    def test_with_real_users_it_goes_back_to_the_line(self):
+        self.parked(self.passed_by_the_line("real"))
+
     def test_a_branch_cannot_switch_off_real_users(self):
         self.parked(self.passed(users="real", **{"AGENTS.md": RULES}))
 
