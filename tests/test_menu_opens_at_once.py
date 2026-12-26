@@ -1,8 +1,8 @@
 """`ak` draws its main screen at once and Esc leaves at once, however slow what is behind it.
 
 `menu.main` in-process on a keyboard it has taken, every seat's look a fake taking two seconds:
-the first frame is out within 100 ms of starting, and no read of the runs' records comes with it or
-lands after it, and Esc leaves within 100 ms with a 600 ms read of the seats still going.
+the first frame is out within 100 ms of starting, its rows from the saved census of the runs: no
+run.json unchanged since is opened for it or behind it, and no dead loop reaped.  Esc leaves within 100 ms with a 600 ms read of the seats still going.
 Offline, in a throwaway HOME: the update, the Mac bridge and the boot resume do nothing, the
 probe is never started, and every thread the menu leaves behind is waited for before the fakes
 go.
@@ -18,7 +18,7 @@ from unittest.mock import patch
 import unittest
 
 from fixtures.sandbox import Sandbox, menu_input
-from agentkit import config, macbridge, menu, orch, record, terminal, watch
+from agentkit import config, macbridge, menu, orch, parsed, record, terminal, watch
 
 SLOW = 2.0        # what each seat's look takes
 READ = 0.6        # what a read of the seats takes once the first is drawn
@@ -64,7 +64,6 @@ class OpensAtOnce(Sandbox):
 
         for target, name, fake in (
                 (orch, "listing", listing),
-                (menu, "run_records", lambda **_kw: []),
                 (menu, "seat_row_state", row_state),
                 (menu, "seat_progress", lambda name: (1, 3)),
                 (orch, "job_notices", lambda: []),
@@ -104,13 +103,26 @@ class OpensAtOnce(Sandbox):
                 redirect_stdout(io.StringIO()):
             return menu.main([])
 
-    def test_the_first_frame_comes_at_once_and_no_run_record_is_read(self):
+    def test_the_first_frame_comes_at_once_and_opens_no_unchanged_run_record(self):
+        self.ended("rested", owner="fix-api")
+        dead = self.ended("dead", owner="fix-api", state="running", verdict=None,
+                          finished_at=None, pid=99999999)
+        before = (dead / "run.json").read_bytes()
         waits = []
-        with patch.object(record, "run_dirs", return_value=[]) as read:
-            self.assertEqual(self.menu(lambda: waits.append(time.monotonic()) or Key("esc")), 0)
-            self.settle()                     # what it left behind has ended, and read none either
+        with patch.object(parsed, "FRESH", 0), patch.object(parsed, "_KEPT", {}), \
+                patch.object(menu, "_RUN_RECORDS", None):
+            self.assertEqual(len(menu.run_records()), 2)     # the census an earlier `ak` saved
+            menu._RUN_RECORDS.close()
+            menu._RUN_RECORDS = None                         # and this one a new process
+            parsed._KEPT.clear()
+            with patch.object(record, "_parsed", wraps=record._parsed) as opened:
+                self.assertEqual(self.menu(lambda: waits.append(time.monotonic()) or Key("esc")), 0)
+                self.settle()                 # what it left behind has ended, and opened none either
+            self.assertEqual(len(menu.run_records()), 2)
+            menu._RUN_RECORDS.close()
         self.assertLess(waits[0] - self.began, FRAME, "the first frame")
-        read.assert_not_called()              # the tick alone finds the dead runs
+        opened.assert_not_called()
+        self.assertEqual((dead / "run.json").read_bytes(), before)    # the tick alone reaps it
 
     def test_esc_leaves_at_once_with_a_read_going(self):
         pressed = []

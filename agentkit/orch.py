@@ -51,7 +51,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections import Counter, deque
+from collections import deque
 from collections.abc import Mapping
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout, suppress
 from datetime import datetime
@@ -1792,9 +1792,9 @@ def listing(reconcile=True):
     harness's own fresh-start explanation.
 
     `reconcile=False` is the reading one: deciding what a seat is may not rewrite its record
-    on the way, so it takes the records exactly as they stand and infers no project for an old
-    one.  The names and their order (`numbered`) are the same either way, which is what keeps a
-    seat's number the same on every screen.
+    on the way, so it takes the records exactly as they stand.  The names and
+    their order (`numbered`) are the same either way, which is what keeps a seat's number the
+    same on every screen.
     """
     found, cfg = sessions(), loaded()
     kept = records(cfg=cfg) if reconcile else config.session_records()
@@ -1829,10 +1829,8 @@ def listing(reconcile=True):
                     "starts fresh" if row["closed"] else "starts fresh; unread question retained")
             ghosts.append(row)
     found = found + ghosts
-    projects = (session_projects(kept) if reconcile else
-                {name: record.get("repo") for name, record in kept.items()})
     for session in found:
-        session["repo"] = projects.get(session["name"])
+        session["repo"] = kept.get(session["name"], {}).get("repo")
     return numbered(found, kept)
 
 
@@ -2026,27 +2024,6 @@ def home_key(checkout):
     """Where the seats filed under `checkout` sort on the menu: projects by name, then the seats
     filed under none, which are not yet where they will be."""
     return checkout is None, project_name(checkout), str(checkout or "")
-
-
-def session_projects(kept):
-    """Infer old records once, from launched runs; ties use the checkout's name."""
-    from . import menu  # here, not at the top: menu imports this module
-    missing = {name for name, record in kept.items() if "repo" not in record}
-    votes = {name: Counter() for name in missing}
-    if missing:
-        for directory in run_record.run_dirs():
-            state = run_record.read_state(directory) or {}
-            if menu.smoke_run(state):
-                continue
-            name = transitions.launched_session(state)
-            repo = state.get("repo")
-            if name in votes and isinstance(repo, str) and repo:
-                votes[name][repo] += 1
-        for name, counts in votes.items():
-            repo = min(counts, key=lambda repo: (-counts[repo], project_name(repo), repo)) if counts else None
-            config.update_session(name, repo=repo)
-            kept[name] = {**kept[name], "repo": repo}      # a record is every reader's
-    return {name: record.get("repo") for name, record in kept.items()}
 
 
 def file_projectless(found, runs):

@@ -274,24 +274,20 @@ class Projects(Sandbox):
             orch.cmd_list([])
         self.assertRegex(out.getvalue(), r"atoll-fix\s+ATOLL\s+")
 
-    def test_f_legacy_records_infer_majority_once_including_none_and_renamed_owners(self):
-        config.save_session(self.cfg, "legacy", "fable", ["opus"])
-        config.save_session(self.cfg, "unassigned", "fable", ["opus"])
+    def test_f_an_old_record_is_listed_reading_no_run_and_filed_from_the_runs_the_menu_reads(self):
+        config.save_session(self.cfg, "legacy", "fable", ["opus"], {"cwd": str(self.root)})
         self.running("old-a", "ATOLL", "legacy")
         self.running("old-b", "ATOLL", "legacy")
         self.running("old-c", "agentkit", "legacy")
         config.rename_session("legacy", "renamed")
-        with patch.object(run_record, "read_state", wraps=run_record.read_state) as read, \
-                patch.object(config, "ensure_dirs", side_effect=AssertionError("inference prepared directories")):
-            found = orch.session_projects(config.session_records())
-            self.assertGreater(read.call_count, 0)
-        self.assertEqual(found["renamed"], str(config.CODE / "ATOLL"))
-        self.assertIn("repo", config.load_session(self.cfg, "unassigned"))
-        self.assertIsNone(found["unassigned"])
-        before = config.session_path("renamed").read_bytes()
-        with patch.object(run_record, "run_paths", side_effect=AssertionError("inference repeated")):
-            orch.session_projects(config.session_records())
-        self.assertEqual(config.session_path("renamed").read_bytes(), before)
+        with patch.object(orch, "tmux_out", return_value=(0, "")), \
+                patch.object(orch, "needs_owner", return_value=True):     # which keeps its row
+            with patch.object(run_record, "read_state", side_effect=AssertionError("a run was read")):
+                found = {seat["name"]: seat["repo"] for seat in orch.listing()}
+                self.assertIn("legacy", orch.alias_names())    # as a seat opened by name asks
+            self.assertIsNone(found["renamed"])
+            menu.rows(self.cfg)
+        self.assertEqual(config.load_session(self.cfg, "renamed")["repo"], str(config.CODE / "ATOLL"))
 
     def test_cli_none_keeps_external_checkout_cwd_and_menu_none_opens_code(self):
         repo = self.root / "external"

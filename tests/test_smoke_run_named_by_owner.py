@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, orch, run, transitions, watch
+from agentkit import config, menu, orch, run, transitions, watch
 from agentkit import record
 
 WEEK = 604800
@@ -103,13 +103,16 @@ class SmokeRunNamedByOwner(unittest.TestCase):
         self.assertEqual(transitions.superseded_by(parked), "20260925-1713-fix-the-smoke-test-flake")
 
     def test_an_owner_smoke_run_votes_for_its_seat(self):
+        (config.CODE / "acme" / ".git").mkdir(parents=True)
         config.save_session(self.cfg, "suite", "fable", ["opus"])
         self.merged("20260925-1713-fix-the-smoke-test-flake")
         self.merged("20260925-1800-smoke-fix", launched_session="suite",
                     repo=str(config.TMP / "smoke-abc" / "acme"))
-        found = orch.session_projects(config.session_records())
-        self.assertEqual(found["seat"], self.repo)
-        self.assertIsNone(found["suite"])
+        orch.file_projectless([{"name": "seat"}, {"name": "suite"}],
+                              [state for _, state in menu.run_records()])
+        found = config.session_records()
+        self.assertEqual(found["seat"].get("repo"), self.repo)
+        self.assertIsNone(found["suite"].get("repo"))
 
 
 if __name__ == "__main__":
