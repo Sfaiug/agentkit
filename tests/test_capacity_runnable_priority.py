@@ -48,7 +48,7 @@ class RunnablePriority(unittest.TestCase):
         env = {"AK_CGROUP_FILE": str(root / "cgroup"), "AK_CGROUP_ROOT": str(self.cg)}
         with patch.dict(os.environ, env, clear=True), \
                 patch.object(host, "PROC", self.proc), patch.object(host, "cpu_count", return_value=8), \
-                patch.object(host, "_own_wait", return_value=None), \
+                patch.object(host, "_check_room", return_value=None), \
                 patch.object(host, "_procs_running", count), \
                 patch.object(host, "_ready", lambda scope, *a: step(
                     "ready" if scope.name == "peer.scope" else None, ready(scope, *a))), \

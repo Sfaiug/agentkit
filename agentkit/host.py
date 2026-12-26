@@ -1326,10 +1326,8 @@ def kept_cpu(slice_dir, delay=0.1):
 def cpu_room():
     """The host's cores less the threads that want one now, or None where it shows no such count.
 
-    A line's check has every core while its own threads wait less than half of the time
-    (`_own_wait`), none from there on: its pieces kept 98% of their speed below that and 67%
-    above, whatever ran beside them (42 looks on four cores, 26 Dec 2026), while the count below
-    held 13 pieces for five minutes, the checks on 2 of 18 cores.
+    A line's check has the cores that no check uses (`_check_room`), as the count below held 13
+    pieces for five minutes, the checks on 2 of 18 cores (26 Dec 2026).
 
     That count: the threads on a CPU or ready for one on the host (`/proc/stat`'s `procs_running`),
     less those yielding on both sides of each look (`_yielding_now`), the mean of five looks
@@ -1347,8 +1345,8 @@ def cpu_room():
             name = "procs_running"
         wanted = _reading(readings, name)
         return None if wanted is None else (_reading(readings, "cpus", "nproc") or 1) - wanted
-    if (waited := _own_wait()) is not None:
-        return cpu_count() if waited < 50 else 0
+    if (room := _check_room()) is not None:
+        return room
     wanted = []
     for look in range(5):
         if look:
@@ -1365,43 +1363,54 @@ def cpu_room():
     return (cpu_count() * len(wanted) - sum(wanted)) / len(wanted)
 
 
-def _own_wait():
-    """The percentage of a second in which a thread of this process's cgroup stood ready without
-    a core: `cpu.pressure`, which heeds every weight, mask and quota.  None unless that cgroup,
-    not the hierarchy's root, held the top CPU weight before and after."""
-    def top():
-        own, weights = _usable_cgroup(process_cgroup()) or "/", {}
-        path = cgroup_path(own)
-        if own != "/" and _cpu_weight(path, weights, root=cgroup_path()) == CPU_WEIGHT_MAX:
-            return path, weights[path]      # with its directory's identity, where it has one
+def _check_room():
+    """The host's cores less those that this process's cgroup and the siblings it does not outweigh
+    used during one second, or 0 where a thread of its own stood ready without a core for half of
+    it: pieces kept 98% of their speed below that and 67% above (42 looks on four cores, 26 Dec
+    2026).  That wait (`cpu.pressure`) heeds every weight, mask and limit, but the kernel averages
+    it over the processors, so a few starved threads hardly show in it once the others are busy.
+    None unless that cgroup, not the hierarchy's root, held the top CPU weight before and after."""
+    scope, before = _own_scope()[0], _yielding_now() or {}
+    if not scope or scope[0] == "/":
+        return None
+    path = cgroup_path(scope[0])
+    pressure = path / "cpu.pressure"
+    if _pressure_total(pressure) is None:
+        return None     # no such count here: the count of threads needs no second first
+    rates, waited = _sample_cpu([path.parent, *before], [pressure], 1)
+    steady = before.items() & (_yielding_now() or {}).items()
+    used = _kept_from_rates(rates, path.parent, [sibling for sibling, _ in steady])
+    if waited is None or used is None or _own_scope()[0] != scope:
+        return None
+    return cpu_count() - used if waited < 50 else 0
 
-    before = top()
-    waited = _cpu_pressure([before[0] / "cpu.pressure"], 1) if before and before[1] else None
-    return waited if top() == before else None
+
+def _own_scope():
+    """This process's cgroup and its directory's identity where it held the top CPU weight from
+    one membership read to the next, else None; whether the user manager holds the process; and
+    whether that weight is below the top."""
+    text, weights = _cgroup_text() or "", {}
+    own = _usable_cgroup(_unified(text))
+    path = cgroup_path(own) if own else None
+    weight = _cpu_weight(path, weights, root=cgroup_path()) if path else None
+    after = _cgroup_text() or ""
+    scope = None
+    if weight == CPU_WEIGHT_MAX and weights[path] and _unified(after) == own:
+        scope = own, weights[path][1]
+    # On a move the closing unified row names the destination, not the group weighed.
+    # A separate manager row could have held the caller when its weight fell.
+    legacy = (row for row in after.split("\n") if not row.startswith("0::"))
+    held = _manager_holds(text.split("\n")) or _manager_holds(legacy)
+    return scope, held, weight is not None and weight < CPU_WEIGHT_MAX
 
 
 def _yielding_now():
     """Map yielding siblings to caller and sibling identities, or None for unknown CPU room."""
-    def caller():
-        text, weights = _cgroup_text() or "", {}
-        own = _usable_cgroup(_unified(text))
-        path = cgroup_path(own) if own else None
-        weight = _cpu_weight(path, weights, root=cgroup_path()) if path else None
-        after = _cgroup_text() or ""
-        scope = None
-        if weight == CPU_WEIGHT_MAX and weights[path] and _unified(after) == own:
-            scope = own, weights[path][1]
-        # On a move the closing unified row names the destination, not the group weighed.
-        # A separate manager row could have held the caller when its weight fell.
-        legacy = (row for row in after.split("\n") if not row.startswith("0::"))
-        held = _manager_holds(text.split("\n")) or _manager_holds(legacy)
-        return scope, held, weight is not None and weight < CPU_WEIGHT_MAX
-
-    scope, held, below = caller()
+    scope, held, below = _own_scope()
     weights = {}
     # The hierarchy root has no siblings, even if its mount point does.
     lower = _yielding(weights=weights, own=scope[0]) if scope and scope[0] != "/" else {}
-    last, now_held, now_below = caller()
+    last, now_held, now_below = _own_scope()
     if (held and below) or (now_held and now_below):
         return None
     # A linked ancestor can preserve both inodes without showing direct membership.
