@@ -1,7 +1,7 @@
 """`ak orch check SEAT`: does the seat's work hold everything its owner said to it?
 
-One model's one turn, as `ak worker` runs one, under the reviewer's scratch role, in a workspace
-of its own holding what the seat was asked and what it did: each message its owner wrote it
+One model's turns, as `ak worker` runs one, under the reviewer's scratch role, in a workspace
+of the check's own holding what the seat was asked and what it did: each message its owner wrote it
 (`notify.owner_messages`, ak's own lines left out) and each answer they gave on its question
 cards beside the question and choices it wrote (`answers`), oldest first, one file each, in
 each conversation it had, those it left included (`notify.conversations_of`); each of those
@@ -9,7 +9,8 @@ conversations as its harness keeps it (`said`), so a "yes" reads against what th
 and a question against the seat's reply; its plan; each run it launched; the finished code those
 came to, for it to run and to see its screens in (`finished_code`); and each picture it kept
 with `ak orch look` (`look`) of what no checkout shows, such as the drawing its owner picked.
-The model
+One turn lists what the owner asked for (`asks`); then one, or over a long list several at once,
+answers each line of it (`asks.unanswered`) from what it ran or saw in that code.  The model
 hands in each gap as a finding quoting the owner.  A quote that is not word for word in one
 message or answer of the owner's is no gap, whatever the model wrote in its workspace, the seat's
 replies, questions and choices included: that is decided here, not by the model.  Exit 1 with a
@@ -30,6 +31,7 @@ import hashlib
 import itertools
 import json
 import locale
+import math
 import os
 import re
 import struct
@@ -38,7 +40,9 @@ import tempfile
 import threading
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 
 from . import (asks, command_help, config, hand_in, harness, history, notify, owner, plan,
@@ -96,18 +100,35 @@ code. What is wrong on it is a gap. A picture in pictures/ stands in for a scree
 open: only there is a missing picture a gap, and say what kept you from opening it.
 
 Nobody looks again before the owner is told that all of it is done, so find everything now.
-Go through asks.md line by line: it holds everything they asked for, written down before you, as
-`owner/M.md | their words | what has to hold`. Look at each in the finished code: run or open it
-as the owner would. Where a line says less than their words, the words count, and "everywhere"
-means each place there is. End your closing words with an answer for every line: `N holds: what
-you ran or saw`, or `N gap`. What is missing or wrong and stands on no line is a gap too.
-Hand in every difference they did not agree to, the small ones too.
+asks.md in the workspace holds everything they asked for, a line each, written down before you:
+`owner/M.md | their words | what has to hold`. Go through asks.md line by line, {first} to {last},
+and look at each in the finished code: run or open it as the owner would. Where a line says less
+than their words, the words count, and they reach every place there is: each screen and width, each
+message, mail and state. Find all of a line's places first, look at each, and name them in your
+answer: the one that comes to mind first is mostly right, what is missing is in the others. A test
+of the project's that passes shows nothing, as all of them passed before you came.
+- It holds: add `N | what you ran or saw` to {holds}, N its line number in asks.md.
+- It does not: `ak hand-in finding asks.md:N "what is missing" "why it matters"`, each difference
+  they did not agree to, the small ones too. One cause behind several lines is one gap: hand it
+  in once, and add `N | gap at line M` to {holds} for the others.
+- They dropped it, or never asked for it: add `N | dropped: their words` to {holds}.
+A line you did not look at has no answer, and `ak hand-in done` is refused while one has none.
+{others}What is missing or wrong and stands on no line is a gap too. Try the work as its owner uses
+it, with what really reaches it. A gap is what they themselves would call missing or wrong: a fault
+that only a race or a rare state brings out is none, as each change's own review looks for those,
+and an aim ("as fast as can be") holds once all that was agreed for it is there and works.
 
-Hand in each gap separately, even when one quote covers several requests. Use
+Hand in each gap separately, even when one quote covers several requests. For one that stands on
+no line use
 `ak hand-in finding owner/N.md:LINE "what is missing" "why it matters" --quote "the owner's words"`.
 Copy the words exactly from the owner's message or answer. Finish with `ak hand-in done` even if
 you found no gaps.
 """
+OTHERS = "Other turns take the other lines at the same time. "
+
+# Lines of asks.md a turn takes, and turns at once: one over 156 lines stopped looking and called
+# three right that one over 39 found wrong; four are as heavy as four runs' reviews (25 Dec 2026).
+LINES, TURNS = 40, 4
 
 # what a seat owes while its plan's every line is done and no check found that it holds
 # everything its owner said, as `stop.owed_line` names it
@@ -390,29 +411,52 @@ def overlaps(runs, *, task_files=None):
     return "".join(lines)
 
 
-def finished_code(merged, checkouts):
-    """The prompt's lines on each project the runs `merged` name, and a checkout of the check's
-    own of each until `checkouts` closes (`plan.default_branch`): records cannot show that the
+def finished_code(merged, checkouts, turns):
+    """For each of so many `turns`, the prompt's lines on each project the runs `merged` name and a
+    checkout of its own of each, all at one commit, until `checkouts` closes
+    (`plan.default_branch`): no turn's trial moves another's, and records cannot show that the
     parts work together.  With the code there 6 checks of 6 ran the product, without it none of 4
     (23 Dec 2026).  A project that gives none is said to, as one long gone must not keep a seat
     from being done.  Its settings (`config.repo_env`) stay out, as they can hold live keys."""
-    shown, trees = [], []
+    given = [([], []) for _ in range(turns)]
     for project in filter(None, dict.fromkeys(record.text(run, "project", "repo") for run in merged)):
         try:
             commit, _, checkout = checkouts.enter_context(plan.default_branch(Path(project)))
-            trees.append(checkouts.enter_context(checkout()))
-            shown.append(f"  - {trees[-1]}: {run_field(project)} at {commit}")
+            own = [checkouts.enter_context(checkout()) for _ in given]
         except (config.Error, OSError, ValueError) as exc:
-            shown.append(f"  - {run_field(f'{project}: {exc}')}")
-    return "\n".join(shown) or "  none merged", trees
+            for shown, _ in given:
+                shown.append(f"  - {run_field(f'{project}: {exc}')}")
+            continue
+        for (shown, trees), tree in zip(given, own):
+            shown.append(f"  - {tree}: {run_field(project)} at {commit}")
+            trees.append(tree)
+    return [("\n".join(shown) or "  none merged", trees) for shown, trees in given]
+
+
+def at_once(turns, stop):
+    """Each of `turns` run, at most TURNS going: their futures, all ended.  A check told to end
+    meanwhile ends them first (`stop`), as they work in checkouts its end removes."""
+    with ThreadPoolExecutor(TURNS) as pool:
+        going = [pool.submit(turn) for turn in turns]
+        try:
+            for turn in going:
+                turn.exception()
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            while not all(turn.done() for turn in going):
+                stop()      # again, as a turn still starting has no process to end yet
+                time.sleep(FOLLOW)
+            raise
+    return going
 
 
 def spent(harness_name, *outs):
-    """The input, cache write, cache read and output tokens the turn in `out` reported, its
-    models summed: each None where that is not four counts SQLite can hold, whatever its harness's
-    reader raises, as no check fails for its usage."""
+    """The input, cache write, cache read and output tokens the turns in `outs` reported, their
+    models summed: each None where one reported none, as a part is no whole, or where that is not
+    four counts SQLite can hold, whatever its harness's reader raises, as no check fails for its
+    usage."""
     try:
-        rows = [c for out in outs if (got := harness.load(harness_name).turn_usage(out)) for c in got[2].values()]
+        rows = [c for out in outs for c in harness.load(harness_name).turn_usage(out)[2].values()]
         counts = tuple(map(sum, zip(*rows)))
         struct.pack("4q", *counts)
         return counts
@@ -421,8 +465,9 @@ def spent(harness_name, *outs):
 
 
 def gaps(cfg, name, launch):
-    """The findings that quote the owner, the checker with what its turn `spent`, and the
-    fingerprint of what it read.
+    """The findings that quote the owner, the checker with what its turns `spent`, and the
+    fingerprint of what it read.  A turn that ended without its `done` leaves the gaps the others
+    found; with none found nothing was checked.
     Only a check that found no gap counts towards a done (`keep`)."""
     clean = None
     try:
@@ -445,7 +490,7 @@ def gaps(cfg, name, launch):
         config.ensure_dirs()
         with (tempfile.TemporaryDirectory(prefix=f"check-{name}-", dir=config.TMP) as tmp,
               ExitStack() as checkouts):
-            workspace, out = Path(tmp, "workspace"), Path(tmp, "out")
+            workspace = Path(tmp, "workspace")
             files, said = {"conversation.md": conversation}, {}
             for n, (_, words, text, *_) in enumerate(owner, 1):
                 path = f"{hand_in.OWNER_DIR}/{n}.md"
@@ -497,44 +542,71 @@ def gaps(cfg, name, launch):
                     (workspace / relative).parent.mkdir(parents=True, exist_ok=True)
                     (workspace / relative).write_bytes(text if isinstance(text, bytes) else text.encode())
             write({k: files[k] for k in list_keys})
-            try:
-                # an existing role: the reviewer's of a workspace, whose hand-in takes findings
-                # and refuses a quote its file does not hold.  On the account a run's turn
-                # takes: its provider's usual login may be signed out or spent while another of
-                # its accounts has room
-                entry = config.model(cfg, model)
-                identity = model, entry["harness"], config.model_id(entry)
-                account = usage.account(cfg, entry["provider"], model=model)[0]
-                env = {} if account is None else config.account_env(account)
-                if locale.getencoding() != "UTF-8":
-                    # Python's UTF-8 mode works in the C locale even without C.UTF-8 installed.
-                    env.update(LC_ALL="C", PYTHONUTF8="1")
-                pictures_text, outs = "\n".join(shown) or "  none kept", []
+            # an existing role: the reviewer's of a workspace, whose hand-in takes findings
+            # and refuses a quote its file does not hold.  On the account a run's turn
+            # takes: its provider's usual login may be signed out or spent while another of
+            # its accounts has room
+            entry = config.model(cfg, model)
+            identity = model, entry["harness"], config.model_id(entry)
+            account = usage.account(cfg, entry["provider"], model=model)[0]
+            # below the run's this check is in, if any, whose end ends its turns too
+            marker = (f"{os.environ.get(worker.RUN_MARKER) or worker.run_marker('worker')}/"
+                      f"{Path(tmp).name}")
+            env = {**({} if account is None else config.account_env(account)),
+                   worker.RUN_MARKER: marker}
+            if locale.getencoding() != "UTF-8":
+                # Python's UTF-8 mode works in the C locale even without C.UTF-8 installed.
+                env.update(LC_ALL="C", PYTHONUTF8="1")
+            pictures_text, outs = "\n".join(shown) or "  none kept", []
 
-                def run_turn(prompt, turn_out, checks, places=()):
-                    worker.turn(cfg, model, prompt, workspace, turn_out, role="reviewer-scratch",
+            def run_turn(out, prompt, asked, places=(), **checks):
+                """What a turn handed in.  What it was `asked` goes in a file: one variable
+                holds 128 KB, and a log the owner pasted can be longer."""
+                outs.append(out)
+                given = out.with_suffix(".json")
+                given.write_text(json.dumps(asked), encoding="utf-8")
+                checks["asks"] = str(given)
+                try:
+                    worker.turn(cfg, model, prompt, workspace, out, role="reviewer-scratch",
                                 env={**env, hand_in.CHECKS_ENV: json.dumps(checks)}, places=places)
-                    outs.append(turn_out)
-                    return hand_in.read(turn_out / hand_in.FILE)
+                except worker.LoginExpired as expired:
+                    raise config.Error(str(expired)) from None
+                return hand_in.read(out / hand_in.FILE)
 
-                ask_lines = asks.listed(name, launch, owner, workspace, pictures_text,
-                                        lambda p, c: run_turn(p, Path(tmp, "asks"), c))
-                write({asks.FILE: "".join(line + "\n" for line in ask_lines),
-                       **{k: v for k, v in files.items() if k not in list_keys}})
-                code, trees = finished_code([runs[run] for run in merged], checkouts)
-                review = run_turn(ASK.format(name=name, workspace=workspace, code=code, pictures=pictures_text),
-                                  out, {"shared_quote_dir": hand_in.OWNER_DIR}, places=trees)
-            except worker.LoginExpired as expired:
-                raise config.Error(str(expired)) from None
+            def check_lines(*args, **kwargs):
+                """The gaps of a turn that ended in its `done`."""
+                review = run_turn(*args, **kwargs)
+                if not review or not review.done:
+                    raise config.Error(f"{model} could not check {name}: its turn did not end in "
+                                       "`ak hand-in done`")
+                rows = review.records[:-1]
+                if any(row["kind"] != "finding" or not row["evidence"].get("quote", "").strip()
+                       for row in rows):
+                    raise config.Error(f"{model} could not check {name}: each gap must be a "
+                                       "finding with an owner quote")
+                return rows
+
+            ask_lines = asks.listed(name, launch, owner, workspace, pictures_text,
+                                    partial(run_turn, Path(tmp, "asks")))
+            write({asks.FILE: "".join(line + "\n" for line in ask_lines),
+                   **{k: v for k, v in files.items() if k not in list_keys}})
+            count, turns = max(1, math.ceil(len(ask_lines) / LINES)), []
+            for n, (code, trees) in enumerate(finished_code([runs[run] for run in merged],
+                                                            checkouts, count)):
+                holds = workspace / f"holds-{n + 1}.md"
+                first, last = len(ask_lines) * n // count + 1, len(ask_lines) * (n + 1) // count
+                turns.append(partial(
+                    check_lines, Path(tmp, f"out-{n + 1}"),
+                    ASK.format(name=name, workspace=workspace, code=code, pictures=pictures_text,
+                               first=first, last=last, holds=holds,
+                               others=OTHERS if count > 1 else ""),
+                    {"lines": ask_lines, "first": first, "last": last, "holds": str(holds)},
+                    trees, shared_quote_dir=hand_in.OWNER_DIR))
+            ended = at_once(turns, lambda: worker.kill_marked(marker))
             identity += spent(entry["harness"], *outs)
-        if not review or not review.done:
-            raise config.Error(f"{model} could not check {name}: its turn did not end in "
-                               "`ak hand-in done`")
+        failed = [exc for turn in ended if (exc := turn.exception())]
         found, seen = [], set()
-        for row in review.records[:-1]:
-            if row["kind"] != "finding" or not row["evidence"].get("quote", "").strip():
-                raise config.Error(f"{model} could not check {name}: each gap must be a finding "
-                                   "with an owner quote")
+        for row in (row for turn in ended if not turn.exception() for row in turn.result()):
             path, quote = row["path"], row["evidence"]["quote"]
             # Only an owner file identifies one message or answer, whatever line was cited.
             if path in said:
@@ -545,6 +617,10 @@ def gaps(cfg, name, launch):
             elif not any(quote in words for words in said.values()):
                 continue
             found.append(row)
+        if failed and not found:
+            raise failed[0]
+        for exc in failed:
+            print(f"ak orch check: {exc}", file=sys.stderr)
         digest = fingerprint(owner, planned)
         if not found:
             clean = digest

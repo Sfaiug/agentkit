@@ -1,7 +1,8 @@
 """What the owner of a seat asked for, listed one checkable line each before a done check.
 Hides `asks.md`'s form (`owner/M.md | their words | what has to hold`), what makes a list whole
-(`refusal`), where it is kept (`config.SEAT_FILES["asks"]`) and when a kept list still stands
-(its messages' count and digest match a prefix of this seat's words)."""
+(`refusal`), what answers a line of it (`unanswered`), where it is kept
+(`config.SEAT_FILES["asks"]`) and when a kept list still stands (its messages' count and digest
+match a prefix of this seat's words)."""
 
 from contextlib import suppress
 import hashlib
@@ -11,8 +12,9 @@ import re
 
 from . import config, hand_in
 
-FILE, CHECK, NOTHING = "asks.md", "asks", "nothing"
+FILE, NOTHING = "asks.md", "nothing"
 LINE = re.compile(rf"({hand_in.OWNER_DIR}/[1-9][0-9]*\.md) \| (.+?) \| (.+)")
+HOLDS = re.compile(r"\s*([0-9]{1,9})\s*\|\s*\S.*")     # `N | what you ran or saw`
 FOOTER = re.compile(r"# ([1-9][0-9]*) messages? ([0-9a-f]{64})")
 PROMPT = """\
 # What did the owner of seat {name} ask for?
@@ -85,6 +87,27 @@ def refusal(workspace, said):
         return f"cannot read {FILE}: {exc}"
 
 
+def words(lines, number):
+    """The owner's words that line `number`, as typed, of the list `lines` rests on."""
+    if not number.isdecimal() or not 1 <= int(number) <= len(lines):
+        raise config.Error(f"choose a line from 1 to {len(lines)} in {FILE}")
+    return LINE.fullmatch(lines[int(number) - 1])[2]
+
+
+def unanswered(asked, records):
+    """Why a checking turn is not done, or None: a line of its run, `asked["first"]` to
+    `asked["last"]`, has neither a `HOLDS` line in its answers file `asked["holds"]` nor a gap
+    among its `records`."""
+    answered = {row["line"] for row in records if row["kind"] == "finding" and row["path"] == FILE}
+    with suppress(OSError):
+        said = Path(asked["holds"]).read_text(encoding="utf-8", errors="replace")
+        answered.update(int(m[1]) for line in said.splitlines() if (m := HOLDS.fullmatch(line)))
+    left = [f"{FILE}:{n}" for n in range(asked["first"], asked["last"] + 1) if n not in answered]
+    return (f"no answer for {', '.join(left)}\nLook at each in the finished code, then add "
+            f"`N | what you ran or saw` to {asked['holds']} where it holds, or hand in "
+            f'`ak hand-in finding {FILE}:N "what is missing" "why it matters"`.') if left else None
+
+
 def listed(name, launch, owner, workspace, pictures, run_turn):
     """The owner's asks as checkable lines (`nothing` left out), keeping the full list."""
     from . import done_check
@@ -101,7 +124,7 @@ def listed(name, launch, owner, workspace, pictures, run_turn):
     if kept:
         asks_file.write_text("\n".join(kept[0]) + "\n", encoding="utf-8")
         extra = "\n" + SINCE.format(new=kept[1] + 1) + "\n"
-    review = run_turn(PROMPT.format(name=name, workspace=workspace, pictures=pictures, since=extra), {CHECK: said})
+    review = run_turn(PROMPT.format(name=name, workspace=workspace, pictures=pictures, since=extra), {"said": said})
     if why := ("turn did not end in `ak hand-in done`" if not review or not review.done
                else refusal(workspace, said)):
         raise config.Error(f"could not list {name}'s asks: {why}")
