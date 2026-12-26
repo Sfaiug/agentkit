@@ -1982,6 +1982,15 @@ def backed(line, rgb, first, last):
     return _on(line, ink(rgb, "48") if colour_depth() > 8 else "7", first, last)
 
 
+def flashed(line, first, last):
+    """`line` with its cells `first` to `last` as a press shows there: on the accent, or, lit on
+    it already (`selected`), off it, their words in it on their row's light."""
+    accent = colour("accent")
+    if _grounds(line)[first - 1:first] == (ink(accent, "48"),):
+        return _on(line, f"{ink(accent)};{ink(colour('selection'), '48')}", first, last)
+    return backed(line, accent, first, last)
+
+
 def _on(line, back, first, last):
     """`line` with its cells `first` to `last` on `back`, the SGR parameters of a background or
     of reverse (`7`), every style in them kept and any past its end blank, and the cells after
