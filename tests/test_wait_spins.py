@@ -171,7 +171,8 @@ class Spins(unittest.TestCase):
         with os.fdopen(slave, "r") as keyboard, patch.object(sys, "stdin", keyboard), \
                 patch.object(terminal, "_TAKEN", SimpleNamespace(fd=slave, again=(None,))), \
                 patch.object(terminal, "frame", return_value={}):
-            for typed, after in (b"\r", None), (b"\x1b\x1b[C", "right"):
+            # Of two ^Ds either side of Esc, only the one back on the page ends input.
+            for typed, after in (b"\r", None), (b"\x1b\x1b[C", "right"), (b"\x04\x1b\x04", "eof"):
                 polled = threading.Event()
                 fetch = menu.Fetch(lambda: (polled.wait(5), os.write(master, typed)))
                 # the wait's last look at the keyboard finds nothing: what is typed comes after it

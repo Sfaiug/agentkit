@@ -14,9 +14,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
+from test_key_new_subscription_signs_in_afresh import ADD, PAGE, title
 
 WAITS = "<login waits for a code>"
-PAGE, ADD = "agentkit · config · subscriptions", "agentkit · config · add a subscription"
 TYPED = "\x1b[B\x1b[200~code\x1b[201~"     # a Down arrow and a bracketed paste, each led by Esc
 
 
@@ -59,12 +59,22 @@ class EscLeavesALogin(unittest.TestCase):
                          "› Subscriptions", "Enter", lambda s: s.startswith(PAGE) and "[→ log in again]" in s,
                          *keys, shown=shown, **more)
 
-    def test_esc_while_the_other_logins_are_asked_is_back_too(self):
+    def checking(self):
+        """Hold the checks before and after the login so both waits are drawn."""
         self.claude.script.write_text(self.claude.script.read_text().replace("exec ", f"""\
-[ "$1" = login-end ] && {{ until [ -e "{self.d}/release" ]; do sleep .05; done; : >"{self.d}/answered"; }}
+if [ "$1" = login-end ]; then
+    until [ -e "{self.d}/release" ]; do sleep .05; done
+    : >"{self.d}/answered"
+elif [ "$1 $2" = "auth seat" ] && [ -e "{self.d}/account" ]; then
+    until [ -e "{self.d}/checked" ]; do sleep .05; done
+fi
 exec """, 1))
-        back = self.subscriptions(waits="'s subscriptions", providers={"anthropic": {
-            "mode": "subscription", "accounts": ["default", "work"]}})
+        providers = {"anthropic": {"mode": "subscription", "accounts": ["default", "work"]}}
+        return self.subscriptions(waits=lambda s: "'s subscriptions" in s and "esc back" in s,
+                                  providers=providers)
+
+    def test_esc_while_the_other_logins_are_asked_is_back_too(self):
+        back = self.checking()
         self.term.keys("Escape")
         self.assertNotIn("did not finish", back())
         # the answer nobody waits for opens no login: the page still takes the keys after it
@@ -76,6 +86,18 @@ exec """, 1))
         self.term.wait("› + add a subscription")
         self.assertTrue((self.d / "answered").exists())
         self.assertFalse((self.d / "account").exists())
+
+    def test_control_keys_are_ignored_and_the_next_check_keeps_the_page_title(self):
+        self.checking()
+        self.term.keys("C-c", "C-s", "C-d", "x", "Enter")
+        (self.d / "release").touch()
+        self.term.wait(WAITS)
+        self.term.keys("y", "Enter")
+        checked = self.term.wait("checking the Claude Code login")
+        (self.d / "checked").touch()
+        self.assertEqual((self.d / "code").read_text(), "y")
+        self.assertEqual(title(checked), PAGE + " · signing in")
+        self.assertNotIn("esc back", checked)
 
     def test_esc_at_log_in_again_is_back_on_subscriptions_at_once(self):
         back = self.subscriptions()
