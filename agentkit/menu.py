@@ -3890,8 +3890,8 @@ def login_notes(rows, now=None):
     """Of each of `rows`' (`usage_rows`') login, in one read of the logins, so all three are
     always one login's: when it ends while that is within logins.WARN_WITHIN or past, `ends Mon
     26 Oct 04:47 (in 2 days)` (logins.ending), its meter amber meanwhile, else None; its email as
-    kept, bytes kept with surrogateescape as the text they spell, None where that is no text, only
-    spaces, not one line or holds a control character, a tab say; and its plan (usage.plan_on)."""
+    kept, None where that is no text, only spaces, not one line or holds a control character, a
+    tab say; and its plan (usage.plan_on)."""
     now = time.time() if now is None else now
     found = logins.read()
     notes = []
@@ -3900,12 +3900,13 @@ def login_notes(rows, now=None):
         login = login.get(account or config.DEFAULT_ACCOUNT) if isinstance(login, dict) else None
         login = login if isinstance(login, dict) else {}
         email = logins.email(login)
-        # spelled before it is judged: the screen's stream writes those bytes, a line break's too
-        email = re.sub("[\udc80-\udcff]+", lambda kept: kept[0].encode(
-            "utf-8", "surrogateescape").decode("utf-8", "surrogateescape"),
-            email) if isinstance(email, str) else ""
+        email = email if isinstance(email, str) else ""
+        # bytes kept with surrogateescape are judged as the text they spell: a stream writes them
+        # back as they came, a line break's too
+        spelled = re.sub("[\udc80-\udcff]+", lambda kept: kept[0].encode(
+            "utf-8", "surrogateescape").decode("utf-8", "surrogateescape"), email)
         notes.append((logins.ending(login, now),
-                      email if email.strip() and terminal.keyed(email).splitlines() == [email]
+                      email if email.strip() and terminal.keyed(spelled).splitlines() == [spelled]
                       else None,
                       usage.plan_on(prov, login.get("plan"), login.get("replaced_at"))))
     return notes

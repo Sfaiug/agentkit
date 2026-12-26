@@ -130,7 +130,7 @@ class UsageRowsAccounts(Sandbox):
             for kept in (email, email.encode().decode("ascii", "surrogateescape")):
                 with self.subTest(kept=kept), patch("agentkit.logins.email", return_value=kept):
                     [(_, note, _)] = menu.login_notes(menu.usage_rows(self.cfg)[:1])
-                    self.assertEqual(note, email if said else None)
+                    self.assertEqual(note, kept if said else None)
 
     def test_the_grid_fits_at_40_100_and_170(self):
         for width in (40, 100, 170):
