@@ -2,8 +2,8 @@
 
 Runs `tests/probe_seat.py` in an answer-key Home against fake seats, covering the happy path with
 a second line typed on the working screen, broken composers (steps 2 and 4, no Enter), never
-working (step 3), step 1/5 timeouts, a line put off at first, setup/adapter/send errors, and
-shorter adapter cutoffs.
+working (step 3), step 1/5 timeouts, a line put off at first, while working or for good,
+setup/adapter/send errors, and shorter adapter cutoffs.
 """
 
 import json
@@ -98,11 +98,11 @@ class ASeatProvesItTakesAksLine(unittest.TestCase):
         with self.subTest("no composer to read while working"), Home() as home:
             seat = Seat(home, "acme", screen=PROMPT)
             bare = (TESTS / "fixtures" / WORKING).read_text(encoding="utf-8").replace("❯", " ")
-            # Retrying for --wait would outlast drive_probe's own bound.
-            done, _ = self.drive_probe(home, "acme", 120,
+            # Its second line put off, the probe starts over and waits for this turn's end.
+            done, _ = self.drive_probe(home, "acme", 8,
                                        lambda _t: (seat.wait_lines(1), seat.show(bare)))
             self.assertEqual((done.code, len(seat.lines())), (1, 1), done.out + done.err)
-            self.assertIn("step 4: type_checked returned None", done.err)
+            self.assertIn("step 1:", done.err)
 
     def test_composer_never_reads_as_line_fails_step_2_without_enter(self):
         with Home() as home:
@@ -124,6 +124,13 @@ class ASeatProvesItTakesAksLine(unittest.TestCase):
             done, _ = self.drive_probe(home, "acme", 30, lambda _t: (time.sleep(3), record.write_text(played)))
             self.assertIn("step 2: type_checked returned False", done.err)
             self.assertProbeLine(seat.typed(), longest())
+
+    def test_a_line_put_off_for_good_fails_its_step(self):
+        with Home() as home:
+            seat = Seat(home, "acme", screen=PROMPT, record={"seat_paused": True})
+            done = home.run(sys.executable, str(PROBE), "acme", "--wait", "1")
+            self.assertEqual((done.code, seat.typed()), (1, ""), done.out + done.err)
+            self.assertIn("step 2: type_checked returned None", done.err)
 
     def test_seat_never_reads_working_fails_step_3_even_with_zero_wait(self):
         with Home() as home:

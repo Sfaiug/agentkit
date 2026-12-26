@@ -5,6 +5,7 @@
 At an empty prompt send a line of `watch.longest()` characters, send another while working
 and wait for the empty prompt again. On Claude Code also ask for one question, answer it
 and wait for the turn to end. Exit 1 naming the first unmet step and the pane's last rows.
+A line ak puts off starts the probe over, for SECONDS from the first one put off.
 """
 
 import argparse
@@ -27,6 +28,12 @@ WORD = ("Reply OK and nothing else.",)
 QUESTION = ('Use AskUserQuestion exactly once to ask me one single-choice question, '
             '"Which colour do you prefer?", with options "Red" and "Blue" in that order. '
             'After I answer, reply OK and nothing else.')
+
+
+class PutOff(Exception):
+    """`fail`'s words on a line ak put off before any of it went in, which its own passes try
+    again.  The probe starts over for it: tried again in its own turn, the second line could
+    land after that turn and hide that a working seat takes none."""
 
 
 def whole_seconds(value):
@@ -140,19 +147,20 @@ def probe(name, wait):
         shown = draft[:60] + "..." if isinstance(draft, str) and len(draft) > 60 else draft
         return fail(step, f"did not read {label} (state={state!r}, rule={rule!r}, draft={shown!r})", pane)
 
-    def send_step(step, heads=None, *, line=None, patience=0):
+    def send_step(step, heads=None, *, line=None):
         logs = []
         try:
             if heads:
                 line = probe_line(watch.longest(), heads)
-            deadline = time.monotonic() + patience
-            # None is a line put off before any of it went in, so it is safe to try again.
-            while ((sent := watch.type_checked(session, line, logs.append, harness=harness)) is None
-                   and time.monotonic() < deadline):
-                time.sleep(POLL)
+            sent = watch.type_checked(session, line, logs.append, harness=harness)
         except ERRORS as exc:
             return fail(step, str(exc), fresh_pane(), logs)
-        return None if sent is True else fail(step, f"type_checked returned {sent!r}", fresh_pane(), logs)
+        if sent is True:
+            return None
+        said = step, f"type_checked returned {sent!r}", fresh_pane(), logs
+        if sent is None:
+            raise PutOff(*said)
+        return fail(*said)
 
     def working(pane):
         return watch.screen_state(harness, pane)[0] == "working"
@@ -169,13 +177,11 @@ def probe(name, wait):
 
     claude = harness == "claude"
     steps = (lambda: wait_step(1, at_empty, "at_prompt with an empty composer"),
-             # ak puts a line off in a start's first moments, and its own passes try it again.
-             lambda: send_step(2, HEADS, patience=wait),
+             lambda: send_step(2, HEADS),
              lambda: wait_step(3, working, "working"),
              # Unjudged whether the turn still runs as this goes in: the first line's `sleep 20`
              # keeps a real seat's running, while a composer holding text hides Claude's working
              # hint and a turn may end between the text and its Enter, which fails nothing.
-             # Tried once: a later try could land after the turn and hide that a working seat takes none.
              lambda: send_step(4, WORD),
              lambda: wait_step(5, at_empty, "at_prompt with an empty composer again", live=claude))
     if claude:
@@ -194,7 +200,15 @@ def main(argv=None):
     parser.add_argument("name", help="seat name")
     parser.add_argument("--wait", type=whole_seconds, default=120, metavar="SECONDS")
     args = parser.parse_args(argv)
-    return probe(args.name, args.wait)
+    deadline = None
+    while True:
+        try:
+            return probe(args.name, args.wait)
+        except PutOff as put_off:
+            deadline = deadline or time.monotonic() + args.wait
+            if time.monotonic() >= deadline:
+                return fail(*put_off.args)
+        time.sleep(POLL)
 
 
 if __name__ == "__main__":
