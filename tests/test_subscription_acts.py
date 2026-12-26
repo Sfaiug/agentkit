@@ -10,6 +10,7 @@ from contextlib import redirect_stdout
 import io
 import json
 import re
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -118,13 +119,29 @@ class SubscriptionActs(Sandbox):
             yield "enter", None
             yield "back", None
 
-        with patch.object(menu, "_adapter_verbs", return_value=menu._CANCELLED) as run:
+        with patch.object(menu, "_adapter_verbs", return_value=menu._CANCELLED) as run, \
+                patch.object(menu.warm, "WAIT", None):      # each draw with the runs as they are
             frames = self.keyed(lambda: menu.config_subscriptions(self.cfg, None, whose), keys())
         self.assertEqual(["physical security key" in "\n".join(frame) for frame in frames],
                          [False, True, False])
         for frame in frames:
             self.assertIn("[sign in]", "\n".join(frame))
         run.assert_not_called()
+
+    def test_the_page_is_drawn_before_the_runs_are_read_and_says_their_wait_once_they_are(self):
+        # Opened as `ak` starts, it took 4 to 6 s over 9,000 runs (26 Dec 2026).
+        drawn, said = threading.Event(), []
+        wait = {"state": "waiting_login", "waiting_for": "relay", "login_wait": {
+            "provider": "openai", "account": "default", "after": time.time_ns()}}
+
+        def matrix_key(_title, body, _places, _rows, here, top, *_args, **_kwargs):
+            said.append("physical security key" in "\n".join(map(terminal.plain, body)))
+            drawn.set()
+            return "back" if said[-1] else None, here, None, top
+        with patch.object(menu, "matrix_key", side_effect=matrix_key), patch.object(
+                menu, "run_records", side_effect=lambda **_kw: (drawn.wait(10), [(None, wait)])[1]):
+            menu.config_subscriptions(self.cfg, None, ("openai", config.DEFAULT_ACCOUNT))
+        self.assertEqual((said[0], said[-1]), (False, True))
 
     def drive(self, *keys):
         """The page read with `keys`, then Esc, nothing spent: (signed in again, removed)."""

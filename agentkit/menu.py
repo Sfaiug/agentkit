@@ -6455,6 +6455,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
     hub = hub or _HubWake()           # none handed: one never subscribed, no word wakes it
     here = ("sub", metered(whose, usage_rows(cfg)) or 1)
     opened, on, top, said, seen, places = None, None, 0, "", None, None
+    asking, runs = None, []
     clock = motion.Clock(page=True)
     while True:
         was, cfg = cfg, _reread(cfg)
@@ -6466,7 +6467,11 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         here = here if here in ids else ids[-1]      # its row removed: onto the last
         # a subscription's line, whichever row it is on now, opens lit as SUBSCRIPTION_ACTS says
         whose = subscription(subs[here[1] - 1]) if here[0] == "sub" else None
-        runs = [run for run in run_records(rest_may_lag=True) if "login_wait" in run[1]]
+        if asking is None:    # read beside the page: a process's first read of the runs is seconds
+            asking = Fetch(lambda: run_records(rest_may_lag=True))
+            asking.join(_hub_wait())
+        if not asking.is_alive():
+            runs, asking = [run for run in asking.answer() if "login_wait" in run[1]], None
         key = key_harness(whose, runs)
         if here[0] != "sub":
             opened, on = None, None
