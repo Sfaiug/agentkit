@@ -75,7 +75,8 @@ class OneTurn(unittest.TestCase):
     def test_an_executor_or_fixer_is_told_to_leave_the_suite_to_landing(self):
         for role in ("executor", "fixer"):
             with self.subTest(role):
-                self.assertIn("Never run the repository's `tests:` suite", self.prompt("", role))
+                self.assertIn("Never run the repository's `tests:` suite, or much of it, "
+                              "unless told", self.prompt("", role))
 
     def test_none_another_word_or_no_line_gives_no_rule(self):
         for front in ("users: none", "users: realistic", "tests: true", ""):

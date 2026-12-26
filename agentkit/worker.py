@@ -104,8 +104,8 @@ LEAST = ("[worker judgement] Minimum change that solves the task completely; the
 # 24 Oct 2026: an ATLAS builder ran its repository's whole suite, 7,417 tests, in one 3-hour
 # command on a host already swapping; the gate runs that suite once, at landing.
 SUITE = ("[worker judgement] Follow repository requirements. Use temporary probes for one-off proof. "
-         "Extend existing tests for lasting gaps. Never run the repository's `tests:` suite or "
-         "a large share of it, because landing runs it.")
+         "Extend existing tests for lasting gaps. Never run the repository's `tests:` suite, "
+         "or much of it, unless told, because landing runs it.")
 SUMMARY = ("[worker judgement] End with `## Summary` covering changes, verification and open issues "
            "because no check requires it.")
 REVIEW_COPY = ("[checked by ak: tests/test_reviewer_edits_never_land.py] ak reviews in an isolated copy, "
