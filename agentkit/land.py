@@ -1455,11 +1455,9 @@ def once_commands(directory, state, scratch, tip):
     # A `# once` line written as the suite the member started from is that suite: it runs once,
     # as the target declares it now, not in both spellings.  So is a repair's, written as the
     # suite of the tip it repairs (`_probe_tip`, `_flaked`): started as the target's line
-    # changed, its base declares the new line already.  A base an integration replaced left its
-    # line in `earlier_suites` (`roundloop.set_base`).
+    # changed, or rebased onto the change since, its base declares the new line already.
     earlier = [(gitcall.declared_at(scratch, state[commit], "tests"), True)
                for commit in ("base_sha", "repair_tip") if state.get(commit)]
-    earlier += [(suite, True) for suite in state.get("earlier_suites", ())]
     cmds = [cmd for cmd in cmds if task.split_once(cmd) not in earlier]
     return task.group_commands(gitcall.with_suite(cmds, scratch, ref=tip))[1]
 

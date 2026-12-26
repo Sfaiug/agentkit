@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 import test_key_every_change_lands_through_the_whole_suite as whole
 import test_merge_step as step
-from agentkit import behind, config, deliver, gitcall, history, land, record, roundloop, run
+from agentkit import behind, config, deliver, gitcall, history, land, record, roundloop, run, turns
 from fixtures.clock import Clock
 
 RULES = whole.RULES.replace("health:", "users: none\nhealth:")
@@ -203,13 +203,39 @@ class Join(unittest.TestCase):
         self.advance()
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
-        self.assertEqual(land.once_commands(lp.run_dir, lp.state, lp.wt, "origin/main"), ["test -d ."])
 
     def test_one_the_line_passed_goes_back_where_its_project_waits_for_the_suite(self):
         self.parked(self.passed_by_the_line("real"))
 
     def test_one_the_line_passed_goes_back_for_a_check_only_the_line_runs(self):
         self.parked(self.passed_by_the_line(once="test -f work.txt"))
+
+    def test_one_the_line_passed_goes_back_on_a_conflict_and_starts_no_fixer_in_its_slot(self):
+        lp = self.passed_by_the_line()
+        (self.owner / "work.txt").write_text("another's work\n")
+        self.advance()
+        with patch.object(turns, "call_retrying", side_effect=AssertionError):
+            self.parked(lp)
+
+    def refused_as_its_target_takes(self, path, text):
+        """GitHub calls it BEHIND, as another change to `path` merged: it waits in the line anew."""
+        lp, refused = self.passed_by_the_line(), []
+
+        def refuse():
+            refused.append((self.owner / path).write_text(text))
+            self.advance()
+            return deliver.rejoin_line(lp, lp.upstream, "the PR is BEHIND")
+
+        with patch.object(turns, "call_retrying", side_effect=AssertionError):
+            self.assertFalse(deliver.join_line(lp, lp.upstream, refuse))
+        self.assertEqual(len(refused), 1)
+        self.assertTrue(land.unchecked(lp.state["waiting_on"]))
+
+    def test_one_the_line_passed_goes_back_on_a_conflict_after_github_refused_it(self):
+        self.refused_as_its_target_takes("work.txt", "another's work\n")
+
+    def test_one_the_line_passed_goes_back_where_its_project_gets_users_after_github_refused_it(self):
+        self.refused_as_its_target_takes("AGENTS.md", "---\nusers: real\ntests: true\n---\n")
 
     def test_a_branch_cannot_switch_off_real_users(self):
         self.parked(self.passed(users="real", **{"AGENTS.md": RULES}))

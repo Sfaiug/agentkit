@@ -972,10 +972,6 @@ def rebase_for_review(lp):
 def set_base(lp, tip):
     """Keep the integrated tip for the diff and suite, even if another fetch moves the ref."""
     tip = gitcall.git(lp.wt, "rev-parse", f"{tip}^{{commit}}")
-    # The task may still name the suite as the base left behind declared it (`land.once_commands`).
-    suite = gitcall.declared_at(lp.wt, lp.base_sha, "tests")
-    if suite and suite != gitcall.declared_at(lp.wt, tip, "tests"):
-        lp.state.setdefault("earlier_suites", []).append(suite)
     lp.state.update(base_sha=tip, target_sha=tip)
     lp.write()
     pin_head(lp)
