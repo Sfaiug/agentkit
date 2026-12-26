@@ -804,7 +804,7 @@ def gate_holds():
 
 
 @contextlib.contextmanager
-def check(checked, command, requested_at, place=None, narrow=False):
+def check(checked, command, requested_at, place=None, narrow=False, changes=False):
     """The row of one check (`CHECKS_SCHEMA`), written as it starts, so a check that never
     returns -- killed, interrupted, its process gone -- keeps one: the caller sets in the dict
     this yields the `exit` it returned and, for a command reaped here, what it used
@@ -813,6 +813,10 @@ def check(checked, command, requested_at, place=None, narrow=False):
     `checked` is its `(run directory, round, kind, tree)`, optional `split_id` last (written on insert), None for a check that leaves none,
     `place` this host unless named, and `narrow` true for a narrowed re-run that hands back to
     the whole set if it passes (so `check_passed` never reads it as a pass of the whole check).
+    With `changes`, a live probe's, the row comes as it ends, and only where its exit is not that
+    of the last one this run holds of `command` on its tree, so the first pass keeps its moment
+    (`delivery_latency.PROVEN`): a merge is asked every 15 seconds until it is live and well, and
+    "not yet" again and again was 370,000 of a week's 430,000 rows (26 Dec 2026).
     A run with no row keeps no checks."""
     ended, row = {}, None
     if checked is not None:
@@ -821,10 +825,13 @@ def check(checked, command, requested_at, place=None, narrow=False):
         ended["split_id"] = split_id
         values = (Path(run_dir).name, *rest[:3], command, place or socket.gethostname(),
                   requested_at, time.time(), int(bool(narrow)), split_id)
-        row = _write(lambda connection: _started(connection, values))
+        if not changes:
+            row = _write(lambda connection: _started(connection, values))
     try:
         yield ended
     finally:
+        if checked is not None and changes:
+            row = _write(lambda connection: _changed(connection, values, ended.get("exit")))
         if row:
             _write(lambda connection: connection.execute(
                 "UPDATE checks SET exit=?, cpu_seconds=?, peak_mb=?, prepare_seconds=?, "
@@ -832,6 +839,16 @@ def check(checked, command, requested_at, place=None, narrow=False):
                 (*map(ended.get, ("exit", "cpu_seconds", "peak_mb", "prepare_seconds",
                                   "repository_id", "split_id", "box_cpu_seconds")),
                  time.time(), row)))
+
+
+def _changed(connection, values, exit):
+    """The new row's id, or None where the last such check of the run ended in `exit` too."""
+    run, _, kind, tree, command, *_ = values
+    last = connection.execute(
+        "SELECT exit FROM checks INDEXED BY checks_run_id WHERE run_id=? AND kind IS ? "
+        "AND tree IS ? AND command IS ? ORDER BY rowid DESC LIMIT 1",
+        (run, kind, tree, command)).fetchone()
+    return None if last == (exit,) else _started(connection, values)
 
 
 def _started(connection, values):

@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, history, run, status, transitions, turns, usage  # noqa: E402
+from agentkit import config, history, run, status, transitions, turns, usage, watch  # noqa: E402
 from agentkit import gitcall, record, roundloop, seat_tokens, staffing
 
 
@@ -386,6 +386,22 @@ class HistoryTests(unittest.TestCase):
             with patch.object(config, "HOME", alias):
                 self.assertTrue(history.check_passed("r1", "chosen", tree))
                 self.assertEqual(history.test_audit("acme")[0]["tests/test_acme.py"]["catches"], 1)
+
+    def test_a_live_probe_leaves_a_row_only_where_its_answer_changed(self):
+        history.start_run("r1", repo="acme", started_at=10)
+        answer, tree = self.home / "answer", "a" * 40
+        for said in (3, 3, 3, 0, 0, 3, 0):
+            answer.write_text(str(said))
+            for kind in ("deployed", "health"):
+                passed, _ = watch.health_command(self.home, tree, f'exit "$(cat {answer})"',
+                                                 checked=(self.home / "r1", None, kind, tree))
+                self.assertEqual(passed, not said)
+        with closing(history._connect(readonly=True)) as db:
+            for kind in ("deployed", "health"):
+                self.assertEqual(db.execute(
+                    "SELECT exit, requested_at<=started_at AND started_at<=finished_at FROM checks "
+                    "WHERE kind=? ORDER BY rowid", (kind,)).fetchall(),
+                    [(3, 1), (0, 1), (3, 1), (0, 1)])
 
     def test_ended_runs_check_only_the_window_for_suite_runs(self):
         with closing(history._connect()) as db, db:
