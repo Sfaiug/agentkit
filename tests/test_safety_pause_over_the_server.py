@@ -42,10 +42,11 @@ class Health(seats.SeatErrorRecord):
             out.writelines(json.dumps(entry) + "\n" for entry in self.refused())
 
     def look(self, after=0, cfg={"continue_safety_pause": True}, dry=False):
-        """How many tries one look makes, either way, `after` seconds on."""
-        self.now, before = self.now + after, len(self.tries + self.typed)
+        """How many tries one look makes the way that launch takes them, `after` seconds on."""
+        went = self.tries if config.session_record(self.name).get("codex_queues") else self.typed
+        self.now, before = self.now + after, len(went)
         watch.health(cfg, self.state, dry, self.lines.append)
-        return len(self.tries + self.typed) - before
+        return len(went) - before
 
     def test_it_goes_on_through_its_server_and_nothing_is_typed(self):
         self.seat_refused()
@@ -94,7 +95,9 @@ class Health(seats.SeatErrorRecord):
         for minute in range(0, 24 * 60, 3):
             if self.look(180 if minute else 0):
                 minutes.append(minute)
-                self.refuse_again()     # at once in each turn: still the same pause
+                self.now += 1
+                self.refuse_again()     # a second into each turn: still the same pause
+                self.now -= 1
         self.assertEqual((minutes[:7], minutes[-1] - minutes[-2]), ([*range(first, first + 21, 3)], 60))
         self.now += 2 * watch.GIVE_UP   # it worked past that wait: a new pause
         self.refuse_again()
@@ -155,6 +158,30 @@ class Health(seats.SeatErrorRecord):
             self.assertEqual(self.typed, [])
         self.look(60)       # the next look's line says the question is open
         self.assertEqual(self.typed, [watch.SAFETY_LINE + watch.STILL_ASKED])
+
+    def test_no_key_goes_in_with_its_login_out_or_its_seat_opened_or_moved(self):
+        found, panes = watch.safety_refusal, ["%7"]
+        self.enterContext(patch.object(orch, "harness_pane", side_effect=lambda *_a: panes[-1]))
+        def opened(*args, **kwargs):
+            self.meanwhile()
+            return found(*args, **kwargs)
+        self.enterContext(patch.object(watch, "safety_refusal", opened))
+        out = lambda: self.state.update(auth_out={"codex": {"ok": False, "at": self.now, "why": "Expired"}})
+        for change in (lambda: panes.append("%9"), lambda: watch.forget(self.name, opening=True), out):
+            self.meanwhile = bool
+            self.seat_refused()
+            self.seat["pane"] = panes[-1]
+            config.update_session(self.name, codex_queues=None)     # an older launch
+            self.look()
+            self.meanwhile = lambda: (setattr(self, "meanwhile", bool), change())
+            self.assertEqual((self.look(watch.STALL_WAIT), self.typed), (0, []))
+        self.assertEqual(self.state["stalls"][self.name]["kind"], "auth")
+
+    def test_a_launch_that_cannot_say_yet_waits_for_its_server(self):
+        self.seat_refused()
+        with patch.object(harness.Harness, "queues_on", return_value=None):
+            self.assertEqual([self.look(), self.look(watch.STALL_WAIT)], [0, 0])
+        self.assertEqual((self.look(), self.typed), (1, []))
 
     def test_a_line_typed_after_a_refused_turn_asks_for_that_turn_too(self):
         cfg, keyed = self.cfg | {"continue_safety_pause": True}, []

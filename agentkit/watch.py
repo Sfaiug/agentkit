@@ -8450,17 +8450,19 @@ def safety_held(cfg, session, harness, state, dry_run, log):
     return True
 
 
-def safety_continued(cfg, session, harness, dry_run, log):
+def safety_continued(cfg, session, harness, state, dry_run, log, pane=None):
     """Whether that seat, stopped by its provider's safety check, goes on from here: through its own
-    server (`Harness.continue_main`), so nothing is typed into it, or by keys, its screen left
-    `STALL_WAIT` first, where its launch takes only those.  What did not go in is tried again, as
-    often either way.  The owner, 21 Dec 2026: "I want an automatic system inside of AK, which always
-    when when this happens, the sessions get continued"; and of how long: "every hour or so just
-    send again".  A question the seat asked them never stopped that turn, so it holds back no try.
+    server (`Harness.continue_main`), so nothing is typed into it, or by keys where its launch takes
+    only those, `STALL_WAIT` after a pause's first refusal.  Keys wait on the seat's login and
+    screen: False until the pass is past both and hands its `pane`.  What did not go in is tried
+    again, as often either way.  The owner, 21 Dec 2026: "I want an automatic system inside of AK,
+    which always when when this happens, the sessions get continued"; and of how long: "every hour
+    or so just send again".  A question the seat asked them never stopped that turn, so it holds
+    back no try.
 
-    Its record and its server decide, never its screen.  The seat's `safety_pause` says when ak's
-    tries at this pause began and when the last one went.  A refusal later than the wait after
-    that try begins a new pause, so a seat refused seconds into every turn stays in one.
+    Its record and its server decide, never what its screen says.  The seat's `safety_pause` says
+    when ak's tries at this pause began and when the last one went.  A refusal later than the wait
+    after that try begins a new pause, so a seat refused seconds into every turn stays in one.
     """
     try:
         if session.get("legacy") or session.get("exited") or not config.continue_safety_pause(cfg):
@@ -8478,29 +8480,35 @@ def safety_continued(cfg, session, harness, dry_run, log):
         return None
 
     name, now = session["name"], time.time()
-    served = refusal(name)
-    found = served or refusal(name, queues=False)       # an older launch takes only keys
-    if not found:
+    thread = _main_route(name, cfg)[1]
+    found = refusal(name, queues=bool(thread))
+    if not found or thread is False and pane is None:
         return False
-    since, due = now, 0 if served else (found[1] or 0) + STALL_WAIT
+    if thread is None or thread and pane is not None:
+        return True         # its server's to go on with, once it can say: the next pass asks
+    since, due = now, 0 if thread else (found[1] or 0) + STALL_WAIT
     if pause := seat_read(name).get("safety_pause"):
         again = pause["tried"] + min(GIVE_UP, max(NUDGE_EVERY, (pause["tried"] - pause["since"]) / 10))
         if found[1] is None or found[1] <= again:
-            since, due = pause["since"], max(due, again)
+            since, due = pause["since"], again
     if now < due:
-        return True
-    if not served and not dry_run:
-        key = keystroke(harness, pane_tail(pane_text(session)))
-        line = lambda held: safety_line(held) if key == CONTINUE_LINE else key
-        said = line(name)
-        with look.aside():  # asked again as it goes in: its owner may have stopped it since, or been asked
-            if type_into(session, said, log, lambda held: line(held) != said
-                         or not refused_goes_on(plugin, held), asked=True):
-                seat_write(name, safety_pause={"since": since, "tried": now})
-                log(f"{name}: a safety check stopped it; typed {said!r}")
         return True
     if dry_run:
         log(f"would continue {name}: a safety check stopped it")
+        return True
+    if not thread:
+        key = keystroke(harness, pane_tail(pane))
+        line = lambda held: safety_line(held) if key == CONTINUE_LINE else key
+        said = line(name)
+        # Asked again as it goes in: its owner may have opened or stopped it since, or been asked.
+        with state_lock(), look.aside():
+            if (name not in sync_seen(state, load_state()) and _same_pane(session)
+                    and content_lines(harness, pane_text(session)) == content_lines(harness, pane)
+                    and type_into(session, said, log, lambda held: line(held) != said
+                                  or _main_route(held, None)[1] is not False
+                                  or not refused_goes_on(plugin, held), asked=True)):
+                seat_write(name, safety_pause={"since": since, "tried": now})
+                log(f"{name}: a safety check stopped it; typed {said!r}")
         return True
     with notify.session_lock(name) as held:
         sent = plugin.continue_main(held, found[0], safety_line(held), str(uuid.uuid4()),
@@ -8630,7 +8638,7 @@ def health(cfg, state, dry_run, log, names=None):
                 continue
             if safety_held(cfg, session, harness, state, dry_run, log):
                 continue
-            continued = safety_continued(cfg, session, harness, dry_run, log)
+            continued = safety_continued(cfg, session, harness, state, dry_run, log)
             at_prompt = (live or seat_read(name)).get("state") == "at_prompt"
             # Whether a login is expired is the `auth` verb's answer and never the pane's: a
             # pane showing that harness's own logout words is a trigger, and makes the verb
@@ -8721,6 +8729,7 @@ def health(cfg, state, dry_run, log, names=None):
                 continue
             if blank:
                 continue        # no screen: nothing below this can be decided on one
+            continued = continued or safety_continued(cfg, session, harness, state, dry_run, log, pane)
             if entry.get("kind") == "quiet" and (entry.get("pane") != pane or
                     session.get("legacy") or session.get("exited")
                     or not stuck_on(harness, tail, name)):
