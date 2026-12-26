@@ -3299,7 +3299,7 @@ def run_records(*, cache=True, rest_may_lag=False, strict=False):
     that moved shows by the next full read; the list comes back the same object while nothing
     changed.  Every other caller decides on what it reads, and looks at every run.
 
-    With `strict`, a run.json that a retry may read raises (`record.runs_now`).
+    With `strict`, a run that a retry may read raises (`record.runs_now`).
     """
     global _RUN_RECORDS
     with parsed.CENSUS_LOCK:

@@ -30,18 +30,28 @@ from test_key_a_turn_s_end_is_looked_at_warm import AUDIT, WarmAudit
 
 NAME = "acme"
 BOUND = 120       # seconds a look may take on a loaded host
-# The looker's fork showing a step, the first `os` call of that name on that path failing
+# The looker's fork showing a step, the first call of that name on that path failing: one of `os`,
+# or a listed entry's `is_dir`, which asks the disk where the run is a link
 FAILED_READ = """
-import errno, os, sys
+import contextlib, errno, functools, os, sys
 sys.path.insert(0, sys.argv[1])
 from agentkit import config, looker, menu
-records, call, failed = menu.run_records(cache=False), getattr(os, sys.argv[3]), []
-def flaky(path, *args, **kw):
+records, scan, failed = menu.run_records(cache=False), os.scandir, []
+def flaky(call, path, *args, **kw):
     if not failed and str(path) == str(config.RUNS / sys.argv[4]):
         failed.append(path)
         raise OSError(errno.EIO, "failed as a disk may")
     return call(path, *args, **kw)
-setattr(os, sys.argv[3], flaky)
+class Entry:
+    def __init__(self, item):
+        self.item, self.name, self.path = item, item.name, item.path
+    def is_dir(self):
+        return flaky(lambda _: self.item.is_dir(), self.path)
+if sys.argv[3] == "is_dir":
+    os.scandir = lambda path: (contextlib.nullcontext(map(Entry, scan(path)))
+                               if str(path) == str(config.RUNS) else scan(path))
+else:
+    setattr(os, sys.argv[3], functools.partial(flaky, getattr(os, sys.argv[3])))
 looker.take(sys.argv[2], "", "publish", "", (), None, None, records)
 assert records and failed
 """
@@ -157,6 +167,9 @@ class Warm(WarmAudit, unittest.TestCase):
 
     def test_a_listing_of_the_runs_that_fails_the_looker_loses_no_run(self):
         self.shown_past_a_failed("scandir", "")
+
+    def test_a_listed_run_that_fails_the_looker_loses_no_run(self):
+        self.shown_past_a_failed("is_dir", "20261113-1400-parser")
 
     def test_a_record_that_fails_the_looker_loses_no_run(self):
         self.shown_past_a_failed("stat", "20261113-1400-parser/run.json")
