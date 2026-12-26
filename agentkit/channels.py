@@ -1,25 +1,131 @@
-"""Notification channels: each hides a service's address, login, message shape and answers.
+"""Notification channels: each hides a service's address, login, message shape and answers."""
 
-Today that is Discord's webhook, its mentioned user id, the POST receipt that names who it
-pinged, the GET that proves the hook is live, and what `c` shows of it. Telegram, a phone push
-and email can stand beside it here without changing `notify.py` or `menu.py`.
-"""
-
+from dataclasses import dataclass, field
 import hashlib
 import json
 import math
 import os
+import re
 import sys
 import time
 import urllib.error
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from . import config
+from . import config, waiter
 
 UA = "agentkit/1 (+https://github.com)"
+TELEGRAM_API = "https://api.telegram.org"
 WEBHOOK_ENV = "AGENTKIT_DISCORD_WEBHOOK"
 USER_ID_ENV = "AGENTKIT_DISCORD_USER_ID"
 ENV_NAMES = (WEBHOOK_ENV, USER_ID_ENV)
+
+
+def _telegram():
+    """Only absence chooses the default. A damaged choice must never page someone else."""
+    path = config.SECRETS / "notify.json"
+    try:
+        path.lstat()
+        data = waiter._load(path, parse_int=None, nofollow=True, object_pairs_hook=waiter._strict)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        data = None
+    if data == {"on": "discord"}:
+        return None
+    match data:
+        case {"on": on, "telegram": {"token": str(token), "chat": chat} as login}:
+            if (len(data) == len(login) == 2 and type(chat) is int and chat
+                    and re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token)):
+                if on == "telegram":
+                    return Telegram(token, chat)
+                if on == "discord":
+                    return None
+    raise config.Error("cannot read notify.json")
+
+
+def configured():
+    return _telegram() or configured_webhook()
+
+
+def fingerprint(place):
+    if isinstance(place, Telegram):
+        # No UTF-8 webhook, even a malformed one, can start with this byte.
+        return hashlib.sha256(b"\xff" + f"{place.token}:{place.chat}".encode()).hexdigest()
+    return hashlib.sha256(place.encode()).hexdigest()
+
+
+def _refusal(code):
+    return "pending" if code in (408, 429) or code >= 500 else "blocked"
+
+
+def _bounded(delay):
+    from . import notify
+    bounds = notify.RETRY_BACKOFF
+    return min(bounds[-1], max(bounds[0], delay)) if math.isfinite(delay) else bounds[-1]
+
+
+@dataclass(frozen=True)
+class Telegram:
+    token: str = field(repr=False)
+    chat: int
+
+    def _call(self, method, **params):
+        """Only the Bot API's answer counts, even on an HTTP error. Neither an exception
+        nor the server's description is safe to repeat: both can quote the bot URL."""
+        from . import notify
+        if notify.sink():
+            return {"status": "pending", "error": f"{notify.SINK_ENV} is set"}
+        from http.client import HTTPException, responses
+        import urllib.request
+        try:
+            req = urllib.request.Request(f"{TELEGRAM_API}/bot{self.token}/{method}",
+                                         data=json.dumps(params).encode() if params else None,
+                                         headers={"Content-Type": "application/json", "User-Agent": UA})
+            try:
+                response = urllib.request.urlopen(req, timeout=15)
+            except urllib.error.HTTPError as exc:
+                response = exc
+            with response:
+                data = json.load(response)
+        except (OSError, ValueError, HTTPException, RecursionError) as exc:
+            return {"status": "pending", "error": f"{method}: no response ({type(exc).__name__})"}
+        match data:
+            case {"ok": True}:
+                return {"result": data.get("result")}
+            case {"ok": False, "error_code": code} if type(code) is int:
+                reason = f"{method}: {code} {responses.get(code, '')}".strip()
+                failure = {"status": _refusal(code), "error": reason}
+                if code == 429 and isinstance(wait := data.get("parameters"), dict):
+                    try:
+                        failure["retry_after"] = _bounded(float(wait.get("retry_after", 0)))
+                    except (TypeError, ValueError, OverflowError):
+                        pass
+                return failure
+        return {"status": "pending", "error": f"{method}: no response"}
+
+    def post(self, payload, receipt):
+        line = payload["content"]
+        for user in payload.get("allowed_mentions", {}).get("users", []):
+            line = line.removesuffix(f" <@{user}>")
+        answer = self._call("sendMessage", chat_id=self.chat, text=line)
+        if "error" in answer:
+            receipt.update(answer)
+            print(f"notify: Telegram failed ({answer['error']})", file=sys.stderr)
+            return 1
+        receipt["status"] = "delivered"
+        return 0
+
+    def check(self):
+        answer = self._call("getMe")
+        user = answer.get("result")
+        name = user.get("username") if isinstance(user, dict) else None
+        if isinstance(name, str) and re.fullmatch("[a-zA-Z0-9_]+", name):
+            answer = self._call("sendChatAction", chat_id=self.chat, action="typing")
+            if "result" in answer:
+                print(f"notify: ok (@{name})")
+                return 0
+        print(f"notify: fail ({answer.get('error', 'getMe: missing bot username')})", file=sys.stderr)
+        return 1
 
 
 def _secret(env_var, filename):
@@ -90,6 +196,8 @@ def _check_url(url):
 def post(url, payload, message, receipt=None):
     """POST; optionally collect a message id without putting the webhook secret in state."""
     result = receipt if receipt is not None else {}
+    if isinstance(url, Telegram):
+        return url.post(payload, result)
     if not url or url.lower() == "off":
         result["status"] = "disabled"
         print(f"notify: no webhook configured; message: {message}", file=sys.stderr)
@@ -122,12 +230,11 @@ def post(url, payload, message, receipt=None):
                 data = None
             if isinstance(data, dict) and str(data.get("id", "")).isdigit():
                 receipt.update(message_id=str(data["id"]),
-                               webhook=hashlib.sha256(url.encode()).hexdigest())
+                               webhook=fingerprint(url))
             if isinstance(data, dict) and isinstance(data.get("mentions"), list):
                 _learn(data["mentions"])
     except urllib.error.HTTPError as exc:
-        result.update(status="pending" if exc.code in (408, 429) or exc.code >= 500 else "blocked",
-                      error=f"HTTP {exc.code}")
+        result.update(status=_refusal(exc.code), error=f"HTTP {exc.code}")
         if exc.code == 429:
             result["retry_after"] = retry_after(exc)
         print(f"notify: webhook POST failed (HTTP {exc.code})", file=sys.stderr)
@@ -171,7 +278,6 @@ def retry_after(exc):
     """Discord's seconds, or HTTP's seconds/date header, bounded like our own backoff."""
     from email.utils import parsedate_to_datetime
     from http.client import HTTPException
-    from . import notify
     delay = 0
     value = exc.headers.get("Retry-After", "") if exc.headers else ""
     try:
@@ -187,15 +293,18 @@ def retry_after(exc):
             delay = max(delay, float(body.get("retry_after", 0)))
     except (OSError, ValueError, TypeError, HTTPException):
         pass
-    bounds = notify.RETRY_BACKOFF
-    return min(bounds[-1], max(bounds[0], delay)) if math.isfinite(delay) else bounds[-1]
+    return _bounded(delay)
 
 
 def check():
-    """Prove the webhook is live without posting: Discord answers a GET with the hook object.
-
-    0 on 200, 1 on anything else, and 2 -- via config.Error -- only when none is configured.
-    """
+    """Prove the chosen channel is live without posting."""
+    try:
+        bot = _telegram()
+    except config.Error as exc:
+        print(f"notify: fail ({exc})", file=sys.stderr)
+        return 1
+    if bot:
+        return bot.check()
     url = configured_webhook()
     if not url:
         raise config.Error("--check: no webhook configured; put one in "

@@ -589,20 +589,22 @@ import io, os, urllib.error
 from agentkit import browser, channels, config, notify, orch, run, usage, watch
 HEAVY = ("urllib.request", "http.client", "ssl")
 must(not any(m in sys.modules for m in HEAVY), [m for m in HEAVY if m in sys.modules])
+def post(receipt):
+    return notify.post({{"content": "hi"}}, notify.webhook(), "hi", receipt)
 os.environ["AK_NOTIFY_SINK"] = "off"
 receipt = {{}}
-must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 0 and receipt["status"] == "disabled")
+must(post(receipt) == 0 and receipt["status"] == "disabled")
 os.environ["AK_NOTIFY_SINK"] = ""
 os.environ["AGENTKIT_DISCORD_WEBHOOK"] = "ftp://acme.invalid/hook"
 receipt = {{}}
-must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1 and receipt["status"] == "blocked")
+must(post(receipt) == 1 and receipt["status"] == "blocked")
 must(channels.check() == 1)
 for bad in ("http:///hook", "http://127.0.0.1:acme-secret-port/hook", "http://[::1/hook"):
     os.environ["AGENTKIT_DISCORD_WEBHOOK"] = bad
     receipt = {{}}
     err = io.StringIO()
     with redirect_stderr(err):
-        must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1
+        must(post(receipt) == 1
              and receipt == {{"status": "blocked", "error": "ValueError"}}, (bad, receipt))
         must(channels.check() == 1, bad)
     must("acme-secret-port" not in err.getvalue(), err.getvalue())
@@ -615,21 +617,21 @@ except config.Error:
 must(not any(m in sys.modules for m in HEAVY), [m for m in HEAVY if m in sys.modules])
 os.environ["AGENTKIT_DISCORD_WEBHOOK"] = {post_url!r}
 receipt = {{}}
-must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 0)
+must(post(receipt) == 0)
 must(receipt["status"] == "delivered" and receipt["message_id"] == "1234")
 must("urllib.request" in sys.modules)
 receipt = {{}}
-must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1)
+must(post(receipt) == 1)
 must(receipt["status"] == "pending" and receipt["error"] == "HTTP 429")
 must(receipt["retry_after"] == 120)
 receipt = {{}}
-must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1)
+must(post(receipt) == 1)
 must(receipt["status"] == "pending" and receipt["error"] == "BadStatusLine")
 from unittest.mock import patch
 for exc in (TimeoutError("slow"), urllib.error.URLError("down")):
     with patch("urllib.request.urlopen", side_effect=exc):
         receipt = {{}}
-        must(notify.post({{"content": "hi"}}, [], "hi", receipt) == 1)
+        must(post(receipt) == 1)
         must(receipt["status"] == "pending")
 """)
         # 2. A fresh interpreter's first HTTP call can be channels.check(), including errors/timeouts.
