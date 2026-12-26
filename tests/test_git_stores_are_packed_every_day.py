@@ -170,16 +170,18 @@ class GitStoresPackedEveryDay(nbg.NoBackgroundGit):
         sched.assert_called_once()
         calls = []
         with patch.object(gc, "pack_repositories", side_effect=lambda _: calls.append("packed")):
-            self.collect(2 * DAY)
-            with patch.object(gc, "gc_due", return_value=True):
+            with patch.object(gc, "disk_pressure", return_value=None):
+                self.collect(2 * DAY)
+            with patch.object(gc, "disk_pressure", return_value=(90.0, 85.0)):
                 self.collect(2 * DAY + gc.HOUSEKEEPING_INTERVAL)
             self.assertEqual(len(calls), 1)
             stamp = json.loads((config.STATE / "gc.json").read_text())
             self.assertEqual((stamp["started_at"], stamp["packed_at"]),
                              (2 * DAY + gc.HOUSEKEEPING_INTERVAL, 2 * DAY))
-            with patch.object(gc, "gc_due", return_value=True):
+            with patch.object(gc, "disk_pressure", return_value=(90.0, 85.0)):
                 self.collect(3 * DAY)
-            self.collect(4 * DAY)
+            with patch.object(gc, "disk_pressure", return_value=None):
+                self.collect(4 * DAY)
             self.assertEqual(len(calls), 3)
 
     def test_day_old_killed_lock_and_tmp_pack_are_cleared_while_fresh_ones_stay(self):
