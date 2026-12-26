@@ -1005,16 +1005,6 @@ claude_worker_token() {
 }
 
 claude_worker_token
-if [ "$ROLE" = server ] && [ "$TTY" = 1 ]; then
-  if [ ! -s "$AK/secrets/discord_webhook" ]; then
-    read -r -p "Discord webhook URL for notifications (Enter to skip): " answer
-    if [ -n "$answer" ]; then printf '%s\n' "$answer" >"$AK/secrets/discord_webhook"; chmod 600 "$AK/secrets/discord_webhook"; echo "secrets: discord_webhook written"; fi
-  fi
-  if [ ! -s "$AK/secrets/discord_user_id" ]; then
-    read -r -p "Discord user id to @mention (Enter to skip): " answer
-    if [ -n "$answer" ]; then printf '%s\n' "$answer" >"$AK/secrets/discord_user_id"; chmod 600 "$AK/secrets/discord_user_id"; echo "secrets: discord_user_id written"; fi
-  fi
-fi
 
 # --- (g) server or client ---------------------------------------------------
 # A client remembers the server's ssh alias, and a bare `ak` runs the menu over there.  The
@@ -1879,12 +1869,6 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ] && program claude; then
       fi ;;
     esac
   fi
-fi
-if [ "$ROLE" = server ] && [ ! -s "$AK/secrets/discord_webhook" ]; then
-  add_pending "discord webhook -- re-run $INSTALL_RERUN from a terminal, or write the URL to $AK/secrets/discord_webhook"
-fi
-if [ "$ROLE" = server ] && [ ! -s "$AK/secrets/discord_user_id" ]; then
-  add_pending "discord user id -- re-run $INSTALL_RERUN from a terminal, or write it to $AK/secrets/discord_user_id"
 fi
 # Derive the closing mode here too: this section can run after a resumed partial install.
 MODE=server

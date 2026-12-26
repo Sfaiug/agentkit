@@ -14,6 +14,7 @@ the terminal in its usual (cooked) mode.
 
 import os
 import shutil
+import signal
 import unittest
 
 from test_install_ctrl_c_skips_a_sign_in import REPO, InstallPty, _alive
@@ -62,8 +63,6 @@ class CtrlCAtASignIn(InstallPty):
             ("Which other subscriptions do you have", b"\n"),
             interrupt("codex"), interrupt("tailscale"), interrupt("claude"),
             ("Paste the token it printed", b"\n"),
-            ("Discord webhook URL for notifications", b"\n"),
-            ("Discord user id to @mention", b"\n"),
         ], timeout=60)
         self.assertEqual(sorted(pids), ["claude", "codex", "tailscale"], out)
         for name, pid in pids.items():
@@ -80,6 +79,17 @@ class CtrlCAtASignIn(InstallPty):
             f"{self.home}/.agentkit/secrets/claude_oauth_token, so a worker never shares the seat's login",
         ):
             self.assertIn(line, out)
+
+    def test_ctrl_c_at_a_question_after_sign_ins_ends_the_install(self):
+        # one catches Ctrl-C and exits 0, one fails, one dies of Ctrl-C; each puts back the trap it
+        # found, so a trap any of them leaves is still there at the question
+        rc, out = self._run_pty([
+            ("Which other subscriptions do you have", b"\n"),
+            ("codex is waiting", "INTR"), ("tailscale is waiting", b"\n"), ("claude is waiting", "INTR"),
+            ("Paste the token it printed", "INTR"),
+        ], timeout=60)
+        self.assertEqual(rc, 128 + signal.SIGINT, out)
+        self.assertNotIn("summary: server;", out)
 
 
 if __name__ == "__main__":

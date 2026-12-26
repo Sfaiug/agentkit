@@ -7,10 +7,10 @@ installed and logged in: `chatgpt` and `codex` alike install codex and log it in
 An answer that is neither, `gpt`, is refused with the same names, and nothing is installed.
 Black-box: install.sh of the checkout `AK_BIN` names runs from outside in a Home made the
 account's own by tests/fixtures/installer.py, with no model program on its PATH, and with a
-terminal on its input and output, as only then does it ask; the answer is typed in, and the
-Discord secrets it asks for next are on disk.  Its `npm` logs each call and makes `i` install a
-fake codex that logs each of its own; every other program installs by `curl`, which the Home
-refuses and logs, and a `node` new enough leaves curl nothing else to fetch.
+terminal on its input and output, as only then does it ask; the answer is typed in, and nothing
+is asked after it.  Its `npm` logs each call and makes `i` install a fake codex that logs each of
+its own; every other program installs by `curl`, which the Home refuses and logs, and a `node`
+new enough leaves curl nothing else to fetch.
 """
 
 from pathlib import Path
@@ -33,8 +33,6 @@ def install(answer):
     home = Home()
     installer.prepare(home)
     installer.own_home(home)
-    for secret in ("discord_webhook", "discord_user_id"):    # asked for next, unless written
-        home.write(f".agentkit/secrets/{secret}", "acme\n")
     installer.without(home, *PROGRAMS)
     home.fake("node", "#!/bin/sh\necho v22.0.0\n")
     codex = home.refuse("codex", LOG)

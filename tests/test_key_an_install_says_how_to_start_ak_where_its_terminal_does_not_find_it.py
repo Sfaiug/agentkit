@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import installer
 from fixtures.akbin import Home
-from test_key_install_says_what_this_machine_is import ANSWER, HOME_LINES, NEW_TERMINAL, shell_quote
+from test_key_install_says_what_this_machine_is import ANSWER, HOME_LINES, NEW_TERMINAL
 
 LINE = NEW_TERMINAL.rstrip("\n")
 CLIENT_LAST = "  tailscale -- `sudo tailscale up` (or the app), so the client can reach the server"
@@ -46,9 +46,10 @@ class InstallSaysHowToStartAk(unittest.TestCase):
                     self.assertEqual(done.out.splitlines()[-1], LINE, done.out)
             for case in ("first-on-path", "local-bin", "lima"):
                 with self.subTest(role=role, case=case):
-                    done, path, script = self.run_install(*args, case=case)
+                    done, path, _ = self.run_install(*args, case=case)
                     last = (CLIENT_LAST if role == "client" else
-                            f"  discord user id -- re-run {shell_quote(str(script))} --server from a terminal, or write it to {path}/.agentkit/secrets/discord_user_id"
+                            "  claude worker token -- run `claude setup-token` in a terminal and write it to "
+                            f"{path}/.agentkit/secrets/claude_oauth_token, so a worker never shares the seat's login"
                             if case == "lima" else HOME_LINES.splitlines()[-1])
                     self.assertEqual(done.out.splitlines()[-1], last, done.out)
                     self.assertNotIn(LINE, done.out + done.err)
