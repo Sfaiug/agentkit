@@ -435,7 +435,8 @@ def switch(live, commit, *, rollback=False):
         return ""
     elif git(live, "merge-base", "--is-ancestor", "HEAD", commit)[0] != 0:
         return f"{commit[:12]} is not ahead of what {live} has"
-    why = adopt(live)
+    with holding():
+        why = adopt(live)
     if why:
         return why
     # An intermediate version can only be tidied once the exchange has moved it out.

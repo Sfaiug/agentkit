@@ -12,7 +12,6 @@ seat is handed it to fix (`update.put_back_hand_back`), whose merge every move t
 Every later step reads and runs from the version put back at ~/agentkit.
 """
 
-import fcntl
 import importlib
 import os
 import pkgutil
@@ -29,11 +28,8 @@ def main(argv):
     if argv not in ([], ["--when-broken"]):
         raise config.Error("usage: ak back [--when-broken]")
     config.ensure_dirs()
-    with (config.TMP / update.MOVING).open("a") as lock:
-        try:
-            # never waited for: the move has its own look at what came in meanwhile
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+    with update.moving() as lock:
+        if not lock:
             print("ak back: ak is moving now; nothing is put back", file=sys.stderr)
             return 1
         if not argv:

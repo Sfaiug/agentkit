@@ -78,21 +78,21 @@ FRESH_FAULTS = "fresh-gate-faults"  # under config.STATE: the fresh-install gate
 # check ends on a host with no /proc for `worker.kill_marked` to read.  The exit code waits,
 # up to the grace, until signal 0 finds the group gone, zombies reaped; past the holder's
 # reaping it only probes, so an id named anew costs that wait and nothing else.
-# The worktree is added under `MOVING`, shared: one added while a move adopts ~/agentkit
-# (`versions.adopt`) names a repository that move takes away.  The script's fd 3 holds it, a
-# flock outliving the python that took it, until the add ends; git gets no fd 3, so nothing it
-# leaves running keeps it.
+# Hold the versions directory shared through worktree add: a concurrent adoption would
+# take its repository away. The shell's fd 3 outlives the Python that takes the lock,
+# but git gets no fd 3, so nothing it leaves running keeps it.
 # This script is the only writer of both files; the tick only creates the directory and reads it.
 LIVE_RUN = r'''import os, signal, subprocess, sys, time
-check, repo, commit, cap, grace, moving = sys.argv[1:]
+check, repo, commit, cap, grace, versions = sys.argv[1:]
+os.makedirs(versions, exist_ok=True)
 os.chdir(check)
 os.environ["AK_LIVE_FAILED"] = f"{check}/failed"
 holder = subprocess.Popen(["sleep", "99999999"], process_group=0)
 with open("output.tmp", "w") as out:
-    script = subprocess.Popen(["sh", "-c", 'exec 3>>"$3" && "$4" -c "import fcntl; fcntl.flock(3, '
+    script = subprocess.Popen(["sh", "-c", 'exec 3<"$3" && "$4" -c "import fcntl; fcntl.flock(3, '
                                'fcntl.LOCK_SH)" && git -C "$0" worktree add --quiet --detach "$1" "$2" '
                                '3>&- && exec 3>&- && cd "$1" && bash tests/live.sh',
-                               repo, f"{check}/tree", commit, moving, sys.executable],
+                               repo, f"{check}/tree", commit, versions, sys.executable],
                               stdout=out, stderr=out, process_group=holder.pid)
 
 
@@ -705,9 +705,7 @@ def update_agentkit(progress=None, pull=True, *, locked=False):
     from . import back   # here, before the move: after it, ~/agentkit holds the new version's code
     config.ensure_dirs()
     # go_live already holds the lock from fetch through the last look at origin.
-    with nullcontext() if locked else (config.TMP / MOVING).open("a") as lock:
-        if lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+    with nullcontext() if locked else moving(wait=True):
         directory = agentkit_dir()
         why = left_as_is()
         if why:
@@ -923,6 +921,54 @@ def update_once(where, **kw):
     return code, said.getvalue().splitlines()
 
 
+def _take_move(lock, wait=False):
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+
+
+@contextmanager
+def moving(*, wait=False, request=False):
+    """A byte in the lock asks its holder for a live pass. Set it before trying
+    the lock and check again after unlocking so a request cannot fall between
+    the holder's last look and its release."""
+    from . import watch
+    path = config.TMP / MOVING
+    if request and (fd := watch.inherited_lock(path)) is not None:
+        with os.fdopen(fd, "a") as lock:
+            yield lock if _take_move(lock) else None
+        return    # the lender finishes the move
+    with path.open("a") as lock:
+        if request:
+            lock.truncate(1)
+        if not _take_move(lock, wait):
+            yield None
+            return
+        try:
+            yield lock
+        finally:
+            _finish_moves(lock)
+
+
+def _finish_moves(lock):
+    while True:
+        if os.fstat(lock.fileno()).st_size:
+            lock.truncate(0)
+            if not config.server_alias():
+                if agentkit_dir().resolve() == config.REPO:
+                    _live_passes(lock, say, previous=_git("rev-parse", "HEAD")[1])
+                else:
+                    # A keeper can still be on the kept version. Lend its lock to the install.
+                    subprocess.run([sys.executable, str(agentkit_dir() / "bin" / "ak"),
+                                    "watch", "--go-live"], stdin=lock,
+                                   env=versions.unpinned(config.child_env()))
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        if not os.fstat(lock.fileno()).st_size or not _take_move(lock):
+            return
+
+
 def go_live(log, now=None):
     """Install main before checking it. Hosts following live still check it without model calls.
 
@@ -936,29 +982,30 @@ def go_live(log, now=None):
     """
     if agentkit_dir().resolve() != config.REPO or config.server_alias():
         return
-    with (config.TMP / MOVING).open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+    with moving(request=True) as lock:
+        if lock:
+            _live_passes(lock, log, now)
+
+
+def _live_passes(lock, log, now=None, previous=None):
+    versions.finish(agentkit_dir())
+    pushes = may_push()
+    _tell_put_back(log)
+    while True:
+        # A merge during this pass left the move to us. Only a new tip gets another
+        # pass, so a failed install is still tried just once per tick.
+        lock.truncate(0)
+        fetched = not _git("fetch", "--quiet", "--prune", "origin", "main",
+                           "+refs/heads/live*:refs/remotes/origin/live*", timeout=FETCH_CAP)[0]
+        tip = _git("rev-parse", "origin/main")[1] if fetched else ""
+        if previous is not None and (not fetched or tip == previous):
             return
-        versions.finish(agentkit_dir())
-        pushes = may_push()
-        _tell_put_back(log)
-        previous = None
-        while True:
-            # A merge during this pass left the move to us. Only a new tip gets another
-            # pass, so a failed install is still tried just once per tick.
-            fetched = not _git("fetch", "--quiet", "--prune", "origin", "main",
-                               "+refs/heads/live*:refs/remotes/origin/live*", timeout=FETCH_CAP)[0]
-            tip = _git("rev-parse", "origin/main")[1] if fetched else ""
-            if previous is not None and (not fetched or tip == previous):
-                return
-            previous = tip
-            if pushes:
-                _move(log, fetched, pushes)
-            live_tick(log, time.time() if now is None else now, fetched, pushes)
-            if not pushes:
-                _move(log, fetched, pushes)
+        previous = tip
+        if pushes:
+            _move(log, fetched, pushes)
+        live_tick(log, time.time() if now is None else now, fetched, pushes)
+        if not pushes:
+            _move(log, fetched, pushes)
 
 
 def _tell_put_back(log):
@@ -1471,7 +1518,7 @@ def live_tick(log, now, fetched, pushes=None):
         (check / "local").touch()
     orch.start_in_slice(
         [sys.executable, "-c", LIVE_RUN, str(check), str(agentkit_dir()), tip,
-         str(int(now) + LIVE_CAP), str(worker.MARK_KILL_GRACE), str(config.TMP / MOVING)],
+         str(int(now) + LIVE_CAP), str(worker.MARK_KILL_GRACE), str(config.HOME / versions.VERSIONS)],
         f"agentkit-live-{check.name}",
         {**config.child_env(), **PINS, "AGENTKIT_ACCEPTANCE_REQUIRED": "1",
          **({} if pushes else {"AK_LIVE_NO_MODEL_CALLS": "1"}),
@@ -2115,8 +2162,8 @@ def upgrade(plan, before):
     """
     # a move of ~/agentkit under way ends before anything here reads it; any later one waits
     # for this upgrade to end (update_agentkit)
-    with (config.TMP / MOVING).open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with moving(wait=True):
+        pass
     live = live_gate()
     output = tempfile.NamedTemporaryFile(mode="w", prefix=f"update-{datetime.now():%Y%m%d-%H%M%S}-",
                                          suffix=".log", dir=config.TMP, delete=False)

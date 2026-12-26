@@ -11,7 +11,7 @@ from fixtures.akbin import Home, REPO
 from fixtures.akinstall import Install, INSTALL
 
 sys.path.insert(0, str(REPO))
-from agentkit import config, orch, record, versions, watch
+from agentkit import back, config, orch, record, versions, watch
 
 
 class LiveAtMerge(unittest.TestCase):
@@ -75,14 +75,39 @@ class LiveAtMerge(unittest.TestCase):
             follow.assert_called_once_with(run)
             self.assertTrue(record.read_state(run)["merged"])
 
+    def test_a_keeper_on_another_version_hands_the_lock_to_the_install(self):
+        before = self.install.head()
+        tip = self.install.advance()
+
+        def during(*_args):
+            self.merge("fix-api")
+            self.finish()
+            self.assertEqual(self.install.head(), before)
+            return 0
+
+        with patch.object(back, "put_back", during):
+            self.assertEqual(back.main(["--when-broken"]), 0)
+        self.assertEqual(self.install.head(), tip)
+
+    def test_a_merge_during_the_menu_update_goes_live_before_the_menu_finishes(self):
+        self.overlap(menu=True)
+
     def test_the_holder_picks_up_a_merge_during_install_and_keeps_the_first_deadline(self):
+        self.overlap(menu=False)
+
+    def overlap(self, menu):
         before = self.install.head()
         (self.install.seed / "install.sh").write_text(
             INSTALL + 'while test -e "$HOME/hold"; do sleep 0.02; done\n')
         first = self.install.advance()
         hold = self.home.write("hold", "")
         self.addCleanup(hold.unlink, missing_ok=True)
-        self.merge("fix-a")
+        if menu:
+            self.children.append(subprocess.Popen(
+                [sys.executable, "-m", "agentkit.update", "--agentkit"], cwd=self.install.path,
+                env=self.home.env, stdout=subprocess.DEVNULL))
+        else:
+            self.merge("fix-a")
         deadline = time.monotonic() + 60
         while not self.install.installs() and time.monotonic() < deadline:
             time.sleep(0.02)

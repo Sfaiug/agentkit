@@ -10911,22 +10911,24 @@ def start_live_probe(run_dir):
         pass  # the tick still follows it
 
 
+def inherited_lock(path):
+    """Move a lock handed over on stdin off it, so no child keeps it."""
+    with suppress(OSError):
+        if os.path.samestat(os.fstat(0), os.stat(path)):
+            with open(os.devnull) as null:
+                lock = os.dup(0)
+                os.dup2(null.fileno(), 0)
+                return lock
+
+
 def live_follower(run):
     """`ak watch --live RUN`: hand that run to its project's one live follower, this process where
     no other holds the follower lock, freed with it: a process per merge held 6.4 GB of a 15 GB
     host (6 Nov 2026).  Each run on a thread of its own, so a slow probe moves no other's times."""
     if not (repo := (run_record.read_state(config.RUNS / run) or {}).get("repo")):
         return 0    # no project, so nothing proves it live (`awaiting_live`)
-    follower, following, runs, census = None, [], [run], Census()
-    try:
-        # The follower lock on stdin from the merge that started it (`start_live_probe`), held
-        # since its fork; moved off stdin, so no command it runs keeps it.
-        if os.path.samestat(os.fstat(0), os.stat(live_path(repo, "follower"))):
-            follower = os.dup(0)
-            with open(os.devnull) as null:
-                os.dup2(null.fileno(), 0)
-    except OSError:
-        pass
+    follower = inherited_lock(live_path(repo, "follower"))
+    following, runs, census = [], [run], Census()
     while True:
         live = live_lock(repo, "lock")
         follower = live_lock(repo, "follower", wait=False) if follower is None else follower
