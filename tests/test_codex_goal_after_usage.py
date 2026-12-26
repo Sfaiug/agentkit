@@ -24,10 +24,13 @@ class GoalAfterUsage(unittest.TestCase):
         seat, goal, ended = self.seat, self.seat.root / 'goal.json', 1798276886
         switched = config.HOME / 'config.toml'
         rollout, = config.STATE.glob('codex-remote-*/sessions/rollout-acme-thread.jsonl')
-        with rollout.open('a') as fh:
-            fh.write(json.dumps({'timestamp': '2026-12-26T09:21:26.004Z', 'type': 'event_msg',
-                                 'payload': {'type': 'task_complete', 'started_at': ended, 'error': {
-                                     'message': 'Declined.', 'codex_error_info': 'cyber_policy'}}}) + '\n')
+
+        def turns(*ends, header=rollout.read_text()):
+            rollout.write_text(header + ''.join(json.dumps({
+                'timestamp': f'2026-12-26T09:21:{at}Z', 'type': 'event_msg',
+                'payload': {'type': 'task_complete', **error}}) + '\n' for at, error in ends))
+        refusal = '26.004', {'error': {'message': 'Declined.', 'codex_error_info': 'cyber_policy'}}
+        turns(refusal)
         refused, by_model = ({'status': 'blocked', 'updatedAt': at} for at in (ended, ended + 60))
         for left, switch, paused, goes_on in (({'status': 'usageLimited'}, 'false', False, True),
                                               ({'status': 'paused'}, 'true', False, False),
@@ -42,22 +45,29 @@ class GoalAfterUsage(unittest.TestCase):
             self.assertEqual(json.loads(goal.read_text()), {
                 **left, **({'status': 'active', 'open': False} if goes_on else {})}, (left, switch, paused))
 
-        # One blocked before the refused turn began stands, as does what its owner stops while ak
-        # reads the rollout.
+        # What changes while ak reads the rollout stands.
         running, read = seat.start('acme-thread')[:2], harness.last_entry
         sock = codex.connection_socket(config.session_records()['acme-seat'])
-        for at, meanwhile, status in (
-                (ended, bool, 'active'), (ended - 1, bool, 'blocked'),
-                (ended, lambda: config.set_seat_paused('acme-seat', True), 'blocked'),
-                (ended, lambda: switched.write_text('continue_safety_pause = false\n'), 'blocked'),
-                (ended, lambda: goal.write_text(json.dumps({'status': 'paused'})), 'paused')):
+
+        def reopened(meanwhile=bool):
             config.set_seat_paused('acme-seat', False)
             switched.write_text('continue_safety_pause = true\n')
-            goal.write_text(json.dumps({**refused, 'updatedAt': at}))
+            goal.write_text(json.dumps(refused))
             with patch.object(harness, 'last_entry', lambda *args: (read(*args), meanwhile())[0]):
                 codex.goal_goes_on(sock, 'acme-seat', 'acme-thread', sys.stderr)
-            with self.subTest(at=at, status=status):
-                self.assertEqual(json.loads(goal.read_text())['status'], status)
+            return json.loads(goal.read_text())['status']
+        for change, status in (
+                (lambda: config.set_seat_paused('acme-seat', True), 'blocked'),
+                (lambda: switched.write_text('continue_safety_pause = false\n'), 'blocked'),
+                (lambda: goal.write_text(json.dumps({**refused, 'status': 'paused'})), 'paused'),
+                (lambda: goal.write_text(json.dumps(by_model)), 'blocked'),
+                (lambda: orch.mark_owner_closed('acme-seat'), 'blocked')):
+            self.assertEqual(reopened(change), status)
+        self.assertEqual(reopened(), 'active')      # a stop before this launch holds nothing
+        turns(('26.001', {}), refusal)      # blocked by the turn before the refused one
+        self.assertEqual(reopened(), 'blocked')
+        turns(refusal)
+        self.assertEqual(reopened(lambda: codex.prepare('acme-seat', seat.cwd, None)), 'blocked')
         seat.stop(*running)
 
     def test_a_seat_moved_off_codex_hands_over_the_goal_its_server_holds(self):

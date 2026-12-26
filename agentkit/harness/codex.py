@@ -780,10 +780,10 @@ def _last_entry(saved, thread, pick, reset=lambda: None):
 
 
 def error_at(record, cwd, conversation, field="message", ended=None):
-    """(error, moment) from the same `task_complete` entry `error` reads, or from the first with an
-    error stamped in the whole second `ended` or the next, of a turn begun by `ended`, whatever turns
-    ended since; the moment is the entry's own `timestamp`, or None where there is no such error or
-    that entry names none."""
+    """(error, moment) from the same `task_complete` entry `error` reads, or from the first turn to
+    end since the whole second `ended` began, by the end of the next, whatever turns ended since; the
+    moment is the entry's own `timestamp`, or None where there is no such error or that entry names
+    none."""
     # Codex 0.172.0 writes `completed_at` in whole seconds and `timestamp` to the millisecond.
     # Measured 1 Dec 2026 on a real Codex 0.172.0 seat across three logins (loopback refusing
     # the first two in the same words): after moving at 1.26 s, the continue prompt stamped at
@@ -795,24 +795,25 @@ def error_at(record, cwd, conversation, field="message", ended=None):
     from . import moment
     # Newest first.  Measured 25 Dec 2026 on Codex 0.179.0: a goal's `updatedAt` came up to 7 ms
     # before the refused turn's stamp, across a second's edge too, and a line's turn ended 0.3 s on.
-    errors = []
+    # An earlier turn ending in that second is the one that left the goal so: none did before any of
+    # 1,022 real refusals, 26 Dec 2026, whose turns all ran 2.3 s or more.
+    ends = []
 
     def turn(entry):
         payload = entry.get("payload")
         event = entry.get("type") == "event_msg" and isinstance(payload, dict) and payload.get("type")
         if ended:
             at = moment(entry.get("timestamp")) or ended + 2
-            if (ended <= at < ended + 2 and event == "task_complete" and payload.get("error")
-                    and (payload.get("started_at") or 0) <= ended):    # whole seconds, as `ended`
-                errors.append(entry)
+            if at >= ended and event in ("task_complete", "turn_aborted"):
+                ends.append(entry if at < ended + 2 else None)
             return at < ended
         return entry.get("type") == "response_item" or event in ("task_started", "task_complete")
     path = transcript(record, cwd, conversation)
     if not path:
         return None, None
-    entry = _last_entry(path, conversation, turn, errors.clear)
+    entry = _last_entry(path, conversation, turn, ends.clear)
     if ended:
-        entry = errors[-1] if errors else None
+        entry = ends[-1] if ends else None
     payload = entry.get("payload") if entry and entry.get("type") == "event_msg" else None
     failed = payload.get("error") if payload and payload.get("type") == "task_complete" else None
     message = failed.get(field) if isinstance(failed, dict) else None
@@ -1891,23 +1892,33 @@ def goal_goes_on(path, name, thread, log):
     that goes on with the cut turn lands nowhere.  Rehearsed 22 Dec 2026 on a spent week come back:
     three tries, then the seat stood still.  A goal its owner paused stays paused, and asks.
 
-    So with one its provider's safety check stopped (`Harness.goal_refused`), where ak goes on after
-    those (`continue_safety_pause`) and the seat is not paused: on Codex 0.179.0 and 0.180.0, 26 Dec
-    2026, a seat whose process ended at such a stop came back behind that question for good."""
-    from . import load
+    So with one its provider's safety check stopped (`_refused_goes_on`): on Codex 0.179.0 and
+    0.180.0, 26 Dec 2026, a seat whose process ended there came back behind that question for good."""
     try:
         with contextlib.closing(Client(path)) as client:
-            def status():
-                return (client.call("thread/goal/get", {"threadId": thread}).get("goal") or {}).get("status")
-            # A long rollout takes a while to read: what the owner can stop meanwhile is asked after it.
-            if status() == "usageLimited" or (
-                    load("codex").goal_refused(
-                        seat := config.resolved_record(name) or {}, seat.get("cwd"), thread)
-                    and status() == "blocked" and config.continue_safety_pause(config.load())
-                    and not config.seat_paused(config.resolved_record(name))):
+            def goal():
+                return client.call("thread/goal/get", {"threadId": thread}).get("goal") or {}
+            if goal().get("status") == "usageLimited" or _refused_goes_on(path, name, thread, goal):
                 client.call("thread/goal/set", {"threadId": thread, "status": "active", "origin": "automatic"})
     except (OSError, ValueError, config.Error) as exc:
         print(f"Codex goal: {exc}", file=log, flush=True)
+
+
+def _refused_goes_on(path, name, thread, goal):
+    """Whether what `goal` gives stands stopped by its provider's safety check (`goal_refused`) and ak
+    goes on after those (`continue_safety_pause`), in the launch served at `path`, its seat neither
+    paused nor stopped.  A long rollout takes a while to read: what can change meanwhile is asked
+    after it."""
+    from . import load
+    from .. import watch
+    name, seat = config.followed_session(name)
+    # A launch takes an earlier stop's mark off only once its harness runs: that one holds nothing.
+    left, stopped = goal(), watch.seat_stopped_at(name)
+    if not load("codex").goal_refused(seat or {}, (seat or {}).get("cwd"), thread) or goal() != left:
+        return False
+    name, seat = config.followed_session(name)
+    return (config.continue_safety_pause(config.load()) and not config.seat_paused(seat)
+            and connection_socket(seat) == path and watch.seat_stopped_at(name) in (None, stopped))
 
 
 # How long an offer, its launch and its conversation have been still before a line neither the queue
