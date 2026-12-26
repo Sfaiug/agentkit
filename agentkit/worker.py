@@ -743,6 +743,8 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
                          drain=True, offline=offline, frozen_times=frozen_times,
                          worktree_view=worktree_view) as (cmd, env, spawn):
             began, kills = time.monotonic(), host._oom_kill_count(host.process_cgroup())
+            if launch := getattr(gitcall._RUN_CONTEXT, "launch", None):
+                cmd = launch(cmd)
             code, text, killed = limited(cmd, limit, env=env, cwd=cwd, **spawn, **kwargs)
             if host._oom_kill_count(host.process_cgroup()) > kills:
                 box.spilled(cwd).touch()

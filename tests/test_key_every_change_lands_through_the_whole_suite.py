@@ -13,6 +13,7 @@ import contextlib
 import fcntl
 import json
 from pathlib import Path
+import shlex
 import sqlite3
 import sys
 import time
@@ -22,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akline import RUNNER, SUITE, Line
 from fixtures.fakegh import GitHub
+from fixtures.notes import Notes
 from test_key_history_db import ORIGINAL
 
 BUSY = {"cpus": 4, "load": 4, "free_mb": 16000}     # no processor idle
@@ -35,9 +37,23 @@ PROSE, IMAGE = {"news.md": "Old news.\n"}, {"logo.png": "blink\n"}
 class EveryChangeLandsThroughTheWholeSuite(unittest.TestCase):
     def line(self, test="t/ok.sh", **files):
         """A line holding `files`, `test` timed and, so a review chooses it, red on ak's record."""
-        line = Line({"AGENTS.md": RULES, "suite.sh": NAMED, "t/ok.sh": "true\n",
+        notes = Notes()
+        self.addCleanup(notes.close)
+        send = ("import socket, sys; socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)"
+                f".sendto(sys.stdin.buffer.read(), {notes.address!r})")
+        suite = files.pop("suite.sh", NAMED).replace('>>"$log"; tests=$(cat',
+                                                     f'| python3 -c {shlex.quote(send)}; tests=$(cat')
+        line = Line({"AGENTS.md": RULES, "suite.sh": suite, "t/ok.sh": "true\n",
                      "news.md": "Old news.\nMore news.\n", **files})
         self.addCleanup(line.close)
+        # A review's checkout goes away with its own Git storage.
+        runs, chosen = line.runs, []
+
+        def observed():
+            chosen.extend(tuple(row.rstrip("\n").split(" ", 1)) for row in notes.since())
+            return chosen + runs()
+
+        line.runs = observed
         line.home.env.pop("AK_MAX_RUNS")         # its 0 lifts every host gate
         line.home.env.pop("AK_NOTIFY_SINK")      # under a sink ak keeps no history of a run
         line.home.env["AK_HOST_READINGS"] = json.dumps(IDLE)

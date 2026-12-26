@@ -2,8 +2,8 @@
 and its run the first such moment and commit, never moved by a later review.
 
 The moment is taken once the reviewer exited 0 with a PASS ak weighed, on checks that did not
-fail, the commit it was given verified and still in the checkout, clean, a PR's too: before any
-test chosen behind that PASS, or another author's suite, runs, and kept where they turn it to
+fail, the commit it was given verified and still in the checkout, clean, a PR's too: before waiting for
+chosen tests or running another author's suite, and kept where they turn it to
 FAIL.  A review whose PASS never stood has none; each review keeps its own.  In-process
 `roundloop.review` on a hand-built loop (as in test_deferred_checks.py), its reviewer and tests
 faked, ak's clock counting reads.
@@ -50,6 +50,7 @@ class Loop:
                                for name, provider in (("executor", "acme"), ("reviewer", "beta"))},
                     "providers": {"acme": {}, "beta": {}}}
         self.run_dir = self.round_dir = root / "fix-api"
+        self.run_dir.mkdir()
         self.wt = root / "workspace"
         self.wt.mkdir()
         run.git(self.wt, "init", "-b", "main")
@@ -128,7 +129,7 @@ class Approving(unittest.TestCase):
 
 
 class DeliveryApproval(Approving):
-    def test_a_pass_is_approved_before_the_tests_behind_it_which_may_still_turn_it(self):
+    def test_a_pass_keeps_its_approval_even_if_the_tests_turn_it(self):
         pr = {"review_pr": "https://github.com/acme/api/pull/7", "head_sha": self.head}
         kept = None
         for state, chosen, passed, verdict in (({}, None, True, "PASS"),
@@ -142,7 +143,8 @@ class DeliveryApproval(Approving):
                 self.assertEqual((found, head), (verdict, self.head))
                 self.assertIsNotNone(approved_at)
                 self.assertEqual(len(self.tested), bool(chosen or state))
-                self.assertTrue(all(approved_at < began for began in self.tested))
+                if state:
+                    self.assertLess(approved_at, self.tested[0])
                 kept = kept or approved_at      # the first, whatever a later review becomes
                 self.assertEqual(self.first(), (kept, self.head))
 
@@ -167,9 +169,11 @@ class DeliveryApproval(Approving):
             with self.subTest(answer=answer, ok=ok), \
                     patch.object(roundloop.prompts, "capped", side_effect=diffed):
                 run.git(self.lp.wt, "checkout", "--", "api.py")
+                self.tested.clear()
                 self.assertEqual(self.review(answer, ok=ok, chosen=("sh suite.sh", ["a.py"])),
                                  ("FAIL", None, self.head))
-                self.assertEqual(self.tested, [])
+                if not ok:
+                    self.assertEqual(self.tested, [])
         self.assertEqual(self.first(), (None, None))
 
     def test_a_pr_whose_checkout_changed_under_its_review_passes_unapproved(self):

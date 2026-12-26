@@ -1,10 +1,4 @@
-"""A reviewer's PASS runs the project's tests a round chose, before that verdict is recorded, and no
-round runs them before its review.  Red, the verdict is FAIL, the override saying the first line
-that failed, and its next executor turn is handed that reason; nothing lands meanwhile.  A review
-that fails runs none.
-
-Owner, 20 Nov 2026, asked whether the set should run once per change after its review has passed:
-"Once, after review passes".
+"""A review runs the quick set. Red turns a PASS to FAIL and reaches the fixer.
 
 Black-box, on the fixtures of tests/test_key_a_round_runs_the_tests_that_fail_most_at_landing.py:
 the program `AK_BIN` names runs three tasks in turn, each editing tests/often.sh, which the
@@ -99,12 +93,12 @@ class ThreeRuns(unittest.TestCase):
     def verdicts(self, name):
         return [summary["verdict"] for summary in self.states[name][1]["round_summaries"]]
 
-    def test_a_failed_review_runs_none_and_the_pass_after_it_runs_them_once(self):
+    def test_each_review_runs_the_set_on_its_commit(self):
         done, (_, state) = self.done["fixed"], self.states["fixed"]
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertEqual((state["state"], state["merged"]), ("pass", True))
         self.assertEqual(self.verdicts("fixed"), ["FAIL", "PASS"])
-        self.assertEqual(self.notes["fixed"], ["review", "review", CHOSEN, "suite whole"])
+        self.assertCountEqual(self.notes["fixed"], ["review", CHOSEN, "review", CHOSEN, "suite whole"])
 
     def test_a_pass_its_tests_fail_is_a_fail_whose_next_turn_is_told_the_line_that_failed(self):
         # red, then red on its re-run: the round ends the run FAIL, the target where it was
@@ -118,16 +112,16 @@ class ThreeRuns(unittest.TestCase):
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertEqual((state["state"], state["merged"]), ("pass", True))
         self.assertEqual(self.verdicts("broken"), ["FAIL", "PASS"])
-        self.assertEqual(self.notes["broken"],
+        self.assertCountEqual(self.notes["broken"],
                          ["review", CHOSEN, CHOSEN, "review", CHOSEN, "suite whole"])
         self.assertIn(SAID, (run_dir / "round-2/executor/prompt.md").read_text())
         self.assertEqual(self.rig.origin("show", "main:widget.txt"), "v1")
 
-    def test_a_run_whose_every_review_fails_runs_none(self):
+    def test_a_run_whose_every_review_fails_never_lands(self):
         _, state = self.states["refused"]
         self.assertEqual(state["state"], "fail")
         self.assertEqual(self.verdicts("refused"), ["FAIL", "FAIL"])
-        self.assertEqual(self.notes["refused"], ["review", "review"])
+        self.assertCountEqual(self.notes["refused"], ["review", CHOSEN, "review", CHOSEN])
 
 
 if __name__ == "__main__":

@@ -115,7 +115,7 @@ class ThreeRuns(unittest.TestCase):
                          [["./tests/first.sh", "./tests/second.sh"]])
 
     def test_a_later_whole_run_cut_finer_fits_fewer(self):
-        self.assertEqual(self.notes["three"][:2], ["review", "suite ./tests/first.sh"])
+        self.assertCountEqual(self.notes["three"][:2], ["review", "suite ./tests/first.sh"])
 
 
 if __name__ == "__main__":

@@ -475,7 +475,7 @@ class OwnPrRounds(OwnPr):
 
     def test_chosen_tests_moving_head_end_the_run_with_restore_error(self):
         def move_head(lp, named, head):
-            run.git(lp.wt, "commit", "--allow-empty", "-qm", "moved")
+            run.git(lp.wt, "-c", "user.name=A", "-c", "user.email=a@b", "commit", "--allow-empty", "-qm", "moved")
             return True, "$ suite\n[exit 0]"
 
         with patch.object(round_tests, "chosen", return_value=("true", ["tests/often.sh"])), \
