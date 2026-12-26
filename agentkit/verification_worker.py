@@ -1,8 +1,9 @@
 """One admitted whole, selected or single-share check of a pinned revision, in a private checkout.
 
 A mutable checkout would judge whatever it holds by then, so the command runs once, offline, in
-a box over a private checkout of exactly `commit` (`verification_checkout`), as the rule and
-command that commit itself stores (`verification_history.subject`) declare it.  Its answer counts
+a box showing a private checkout of exactly `commit` (`verification_checkout`) under `config.WT`
+without creating a host worktree, as the rule and command that commit itself stores
+(`verification_history.subject`) declare it.  Its answer counts
 only while the checkout keeps its original entries (`verification_inputs`) and no Git process
 reporting to the box's trace records an error; anything else is unknown, never a pass or a fail,
 and nothing is retried.
@@ -126,7 +127,7 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, **given
         with record.scratch(config.TMP) as folder, open(log := Path(folder, "log"), "wb") as output:
             boxed = partial(worker.boxed, silence=60 * record.SILENCE_MINUTES, env=env, cwd=str(wd),
                             activity=log, output=output, stdin=subprocess.DEVNULL,
-                            stderr=subprocess.STDOUT, offline=True)
+                            stderr=subprocess.STDOUT, offline=True, worktree_view=True)
             ceiling = limit or min(3600 * record.CEILING_HOURS, max(delivery_latency.TARGETS))
             try:
                 began = time.monotonic()
@@ -158,7 +159,7 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, **given
             except gitcall.Stopped:
                 raise
             # No box: no bwrap, a command past one argument's size, a folder the box cannot see
-            # into to hide what it must, the box's own Git failing.
+            # into to hide what it must, a worktree root it cannot show, the box's own Git failing.
             except (OSError, subprocess.SubprocessError, config.Error):
                 return None
     meta = {"rules": rules, "commit": commit, "tree": tree,

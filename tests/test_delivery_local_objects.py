@@ -3,7 +3,7 @@
 import hashlib, itertools, json
 import os
 from pathlib import Path
-import shlex, shutil, subprocess, tempfile, tracemalloc, unittest
+import shlex, shutil, stat, subprocess, tempfile, tracemalloc, unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -638,6 +638,69 @@ class LocalObjects(Sandbox):
         self.assertIsNone(piece(split, text=huge))
         self.assertLess(tracemalloc.get_traced_memory()[1], verification_delta.LIMIT)
         self.assertEqual((list(config.TMP.iterdir()), (self.source / "x").exists()), ([], False))
+
+    def test_verification_worker_shows_a_worktree_view_without_creating_a_host_worktree(self):
+        private_wt, linked_wt, missing = self.root / "private-wt", self.root / "linked-wt", self.root / "missing"
+        private_wt.mkdir(); private_wt.chmod(0o700)
+        (other := private_wt / "other").mkdir(); (other / "keep").write_text("old")
+        linked_wt.symlink_to(private_wt)
+        root = str(private_wt.resolve())
+
+        def version(command):
+            (self.source / "AGENTS.md").write_text(f"---\ntests: {command}\n---\n")
+            git(self.source, "add", "AGENTS.md"); git(self.source, "commit", "-qm", "view", env=gitcall.STAMP)
+            return git(self.source, "rev-parse", "HEAD")
+
+        check_view = (
+            f'set -e; : "$AK_SHARD"; test "$(pwd -P)" = "$PWD"; '
+            f'test "$(dirname "$PWD")" = {shlex.quote(root)}; '
+            'test "$(ls -A "$(dirname "$PWD")")" = "$(basename "$PWD")"; '
+            'if touch "$(dirname "$PWD")/nope" 2>/dev/null; then exit 9; fi; '
+        )
+        ok = version(check_view + 'if test -n "$AK_ONLY"; then cat "$AK_ONLY" > "$AK_RAN"; '
+                     'elif test -n "$AK_TIMES"; then test "$(cat "$AK_TIMES")" = "{}" && echo dir/test > "$AK_RAN"; fi')
+        unnamed_fail = version(check_view + "exit 1")
+        slot = {**gate.suite_env(), "AK_HEAVY_TURN": "1"}
+        real = worker.boxed
+
+        for wt in (private_wt, linked_wt):
+            seen = []
+
+            def guard(cmd, *args, **kw):
+                self.assertEqual((os.listdir(private_wt), (other / "keep").read_text()), (["other"], "old"))
+                self.assertTrue(Path(kw["cwd"]).resolve().is_relative_to(config.TMP.resolve()))
+                self.assertTrue(kw["offline"] and kw["worktree_view"])
+                seen.append(cmd)
+                return real(cmd, *args, **kw)
+
+            with self.subTest(wt=wt.name), patch.object(config, "WT", wt), patch.object(worker, "boxed", guard):
+                self.assertEqual(vw.check(self.source, ok, "origin/main", slot)["outcome"], "pass")
+                self.assertEqual(vw.check(self.source, unnamed_fail, "origin/main", slot)["outcome"], "fail")
+                self.assertEqual(vw.selected(self.source, ok, "origin/main", slot, ["dir/test"])["outcome"], "pass")
+                self.assertEqual(vw.piece(self.source, ok, "origin/main", slot, 1, 2, "{}", 40)["outcome"], "pass")
+            self.assertIn(vw.HISTORY, seen)
+            self.assertEqual((os.listdir(private_wt), (other / "keep").read_text(),
+                              stat.S_IMODE(private_wt.stat().st_mode), list(config.TMP.iterdir())),
+                             (["other"], "old", 0o700, []))
+
+        with patch.object(config, "WT", missing):
+            self.assertEqual((vw.check(self.source, ok, "origin/main", slot),
+                              vw.selected(self.source, ok, "origin/main", slot, ["dir/test"]),
+                              vw.piece(self.source, ok, "origin/main", slot, 1, 2, "{}", 40),
+                              missing.exists(), list(config.TMP.iterdir())),
+                             (None, None, None, False, []))
+
+        # A missing root on the post-failure Git observation also abstains without fallback.
+        def vanish_on_history(cmd, *args, **kw):
+            if cmd == vw.HISTORY:
+                with patch.object(config, "WT", missing):
+                    return real(cmd, *args, **kw)
+            return real(cmd, *args, **kw)
+
+        with patch.object(config, "WT", private_wt), patch.object(worker, "boxed", vanish_on_history):
+            self.assertIsNone(vw.check(self.source, unnamed_fail, "origin/main", slot))
+        self.assertEqual((missing.exists(), os.listdir(private_wt), (other / "keep").read_text(),
+                          list(config.TMP.iterdir())), (False, ["other"], "old", []))
 
 
 if __name__ == "__main__":
