@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import test_seat_error_record as seats
-from agentkit import config, harness, notify, watch
+from agentkit import config, harness, notify, usage, watch
 
 
 class SafetyPauseSetting(unittest.TestCase):
@@ -60,6 +60,30 @@ class SafetyPauseSetting(unittest.TestCase):
         words = [(self.look(after, on=True), watch.session_state(self.name, stalls=self.state["stalls"])["word"])[1]
                  for after in (0, watch.GIVE_UP - 60, 60)]
         self.assertEqual(words, ["working", "working", "needs you"])
+        notify.clear(self.name)     # nobody is asked while no notice stands
+        self.assertEqual(watch.session_state(self.name, stalls=self.state["stalls"])["word"], "working")
+
+    def test_on_its_row_says_so_too_where_its_account_kept_the_hour(self):
+        (config.HOME / config.CONFIG_NAME).write_text("continue_safety_pause = true\n")
+        cfg = config.load()
+        self.taken.return_value = "unsent"
+        self.stack.enter_context(patch.object(usage, "collect", return_value={
+            "openai": {"provider": "openai", "meters": [], "resets": 0}}))
+        self.refused("Not shown under the cybersecurity rate limit.")
+        self.now = watch.recorded_error_at("codex", self.name)[1]
+        config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now - 1})
+        words = []
+        for after in 0, watch.GIVE_UP:
+            self.now += after
+            watch.health(cfg, self.state, False, self.lines.append)
+            words.append(watch.session_state(self.name, stalls=self.state["stalls"])["word"])
+        self.assertEqual((words, self.state["stalls"]), (["working", "needs you"], {}))
+
+    def test_no_conversation_is_looked_for_where_no_safety_check_is_known(self):
+        plugin = harness.load("antigravity")
+        with patch.object(harness.Harness, "conversation") as found:    # finding it writes its record
+            self.assertIsNone(watch.safety_refusal(plugin, "acme"))
+        found.assert_not_called()
 
     def test_switched_on_it_goes_on_and_the_notice_goes_until_it_is_off_again(self):
         for sent in "accepted", "unsent":
@@ -86,7 +110,7 @@ class SafetyPauseSetting(unittest.TestCase):
     def test_its_notice_goes_once_its_record_ends_otherwise_and_it_is_typed_at(self):
         self.refused()
         first = self.look()
-        with patch.object(harness.Harness, "safety_paused", side_effect=(OSError, False, False)):
+        with patch.object(harness.Harness, "safety_paused", side_effect=(OSError, *[(False, None)] * 2)):
             self.assertEqual(self.look(60), first)      # unreadable says nothing of its end
             self.assertIsNone(self.look(60))
             self.look(watch.STALL_WAIT)

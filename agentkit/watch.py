@@ -4551,6 +4551,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         return {"word": "needs you", "reason": clipped[1] or "waiting for you", "since": found.get("began"),
                 "question": True, **({"question_source": "clipped", "question_rule": notify.QUEUED_RULE,
                                       "question_ids": clipped[0]} if card else {})}
+    # The tick gave up on it and told its owner, or found it at its prompt and told nobody.
+    told = (stalls.get(name) or {}).get("told") or (marks.get("usage_refusal") or {}).get("told")
+
     def turn():
         """2b. a turn in flight, which only a seat somebody is still in has a screen to show"""
         if not harness or gone or waiting:
@@ -4563,9 +4566,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             began = _stamp(mark.get("at"))
             flight = began is not None and began > max(_stamp(found.get("hooked_at")) or 0,
                                                        _stamp(marks.get("stop_said_at")) or 0)
-        # Codex runs no hook where a safety check refuses a turn: its owner, once told
-        # (`safety_held`, `health`), moves it (rung 5).
-        if flight and (stalls.get(name) or {}).get("told"):
+        # Codex runs no hook where a safety check refuses a turn: its owner, while a notice
+        # of it stands, moves it (rung 5).
+        if flight and told and last:
             with suppress(OSError):     # unread: still in flight
                 refused = safety_refusal(orch.harness_plugin(harness), name)
                 flight = not refused or (refused[1] or 0) <= (began or 0)
@@ -4627,9 +4630,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             "its login works again" if found.get("login") and stall.get("kind") == "login"
             and not stall.get("nudged_at") else None)
         if (error and not gone and not session.get("legacy")
-                and not seat_closed_by_owner(name) and not stall.get("told")
-                and not (seat_read(name).get("usage_refusal") or {}).get("told")
-                and not done()):
+                and not seat_closed_by_owner(name) and not told and not done()):
             return {"word": "working", "reason": f"retrying: {error}",
                     "since": found.get("began")}
 
@@ -8394,11 +8395,14 @@ def safety_refusal(plugin, name, queues=False):
     """(conversation, when) of the safety refusal that seat's record ends on, or None; OSError where
     it cannot be read.  With `queues`, of the one its server takes a line on (`queues_on`), and of
     one its goal still stands on after the turn of a line, ak's or its owner's (`goal_refused`)."""
+    if not plugin.safety_kinds:
+        return None     # finding its conversation may write to its record
     record = config.session_record(name) or {}
     cwd = record.get("cwd")
     main = plugin.queues_on(record) if queues else plugin.conversation(record, cwd)
-    if main and plugin.safety_paused(record, cwd, main):
-        return main, plugin.error_at(record, cwd, main)[1]
+    paused, at = plugin.safety_paused(record, cwd, main) if main else (None, None)
+    if paused:
+        return main, at
     at = plugin.goal_refused(record, cwd, main) if main and queues else None
     return (main, at) if at else None
 

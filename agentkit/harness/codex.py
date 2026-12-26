@@ -819,8 +819,9 @@ def error_at(record, cwd, conversation, field="message", ended=None):
 
 
 def error_kind(record, cwd, conversation):
-    """`error_at`'s error's kind (`codex_error_info`): "" where it typed none, None, no rollout."""
-    return error_at(record, cwd, conversation, "codex_error_info")[0]
+    """`error_at`'s error's kind (`codex_error_info`) and moment: "" where it typed none, None, no
+    rollout."""
+    return error_at(record, cwd, conversation, "codex_error_info")
 
 
 def running(record, cwd, conversation):
