@@ -69,6 +69,16 @@ def in_account_home(argv, home, **kwargs):
                                "--ro-bind", passwd, "/etc/passwd", "--", *argv], **kwargs)
 
 
+def private_sweep(case):
+    """Both folders a sweep collects from stand inside `case.root`, checked before a test can sweep:
+    left at /tmp and /var/tmp by a fixture of its own, one removed a folder that was not its."""
+    own = case.root / "system-tmp"
+    own.mkdir(exist_ok=True)
+    for name in ("TMP_BASE", "VAR_TMP_BASE"):
+        case.stack.enter_context(patch.object(gc, name, own))
+        case.assertIn(case.root.resolve(), getattr(gc, name).resolve().parents)
+
+
 @contextmanager
 def parses():
     """The runs whose run.json is parsed meanwhile, by name, in the order parsed."""
@@ -144,10 +154,7 @@ class Sandbox(unittest.TestCase):
             "unit_memory_current_mb": 100, "unit_memory_high_mb": 1000}))
         self.cfg = config.load()
         config.ensure_dirs()
-        system_tmp = self.root / "system-tmp"
-        system_tmp.mkdir(exist_ok=True)
-        self.stack.enter_context(patch.object(gc, "TMP_BASE", system_tmp))
-        self.stack.enter_context(patch.object(gc, "VAR_TMP_BASE", system_tmp))
+        private_sweep(self)
 
     def metered(self, *accounts):
         """A reading of every provider, and of its `accounts`, for the usage grid to draw."""
