@@ -52,15 +52,18 @@ class EveryAskIsAnswered(unittest.TestCase):
             return db.execute("SELECT gaps, input, output FROM done_checks").fetchall()
 
     def test_done_waits_for_each_line_and_a_line_keeps_each_gap(self):
-        retry, receipt = "Add a retry button.", "Email me a receipt."
+        retry, receipt, linked = "Add a retry button.", "Show Open | Closed on receipts.", "Log sends."
         log = "2026-11-05 upload failed\n" * 8000      # 200 KB: more than one variable holds
-        done = self.check(f"{log}{retry} {receipt}", [(retry, "a button"), (receipt, "an email")], f"""
+        done = self.check(f"{log}{retry} {receipt} {linked}",
+                          [(retry, "a button"), (receipt, "both labels"), (linked, "a log")], f"""
             {HAND_IN} finding asks.md:2 'no email' 'asked for'
             {HAND_IN} finding asks.md:2 'no total' 'asked for'
-            {HAND_IN} finding asks.md:3 'no such line' 'asked for' || echo $? > {self.dir}/beyond
-            echo '1 | ' > "$holds"
+            {HAND_IN} finding asks.md:4 'no such line' 'asked for' || echo $? > {self.dir}/beyond
+            printf '1 | \\n3 | gap at line 1\\n' > "$holds"
             {HAND_IN} done 2> {self.dir}/refused; echo $? > {self.dir}/codes
             echo '1 | pressed it' >> "$holds"
+            {HAND_IN} done 2> {self.dir}/dangling; echo $? >> {self.dir}/codes
+            echo '3 | gap at line 2' >> "$holds"
             {HAND_IN} done; echo $? >> {self.dir}/codes""")
         self.assertEqual(done.code, 1, done.out + done.err)
         self.assertEqual(done.out, "acme: 2 things its owner asked not in its work\n"
@@ -68,9 +71,22 @@ class EveryAskIsAnswered(unittest.TestCase):
                                    for gap in ("no email", "no total")))
         refused = (self.dir / "refused").read_text()
         self.assertIn("asks.md:1", refused)
+        self.assertIn("asks.md:3", refused)
         self.assertNotIn("asks.md:2", refused)
-        self.assertEqual((self.dir / "codes").read_text().split(), ["2", "0"])
+        self.assertIn("asks.md:3", (self.dir / "dangling").read_text())
+        self.assertEqual((self.dir / "codes").read_text().split(), ["2", "2", "0"])
         self.assertTrue((self.dir / "beyond").exists())
+
+        self.home.write(conversation(self.home, self.seat), json.dumps(
+            {"type": "user", "timestamp": "2026-11-05T10:00:00Z",
+             "message": {"role": "user", "content": retry}}) + "\n")
+        (self.home.path / ".agentkit/state/asks-acme.md").unlink(missing_ok=True)
+        self.fake.behave({"sh": "ln -s assembled.md asks.md",
+                          "write": {"assembled.md": f"owner/1.md | {retry} | a button\n"},
+                          "hand_in": [["done"]]}, asks=True)
+        linked_list = self.home.ak("orch", "check", "acme")
+        self.assertEqual(linked_list.code, 2, linked_list.out + linked_list.err)
+        self.assertIn("regular file", self.fake.runs()[-1]["hand_ins"][0]["err"])
 
     def shared(self, sh, **step):
         """A check of 41 lines, `sh` run by each turn once two are there at the same moment."""

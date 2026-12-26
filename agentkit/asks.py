@@ -13,8 +13,9 @@ import re
 from . import config, hand_in
 
 FILE, NOTHING = "asks.md", "nothing"
-LINE = re.compile(rf"({hand_in.OWNER_DIR}/[1-9][0-9]*\.md) \| (.+?) \| (.+)")
-HOLDS = re.compile(r"\s*([0-9]{1,9})\s*\|\s*\S.*")     # `N | what you ran or saw`
+LINE = re.compile(rf"({hand_in.OWNER_DIR}/[1-9][0-9]*\.md) \| (.+) \| (.+)")
+HOLDS = re.compile(r"\s*([0-9]{1,9})\s*\|\s*(\S.*)")     # `N | what you ran or saw`
+GAP_AT = re.compile(r"gap\s+at\s+line\b(?:\s+([0-9]{1,9})\b)?", re.IGNORECASE)
 FOOTER = re.compile(r"# ([1-9][0-9]*) messages? ([0-9a-f]{64})")
 PROMPT = """\
 # What did the owner of seat {name} ask for?
@@ -77,11 +78,10 @@ def _problems(lines, said):
 
 def refusal(workspace, said):
     """Why `asks.md` in `workspace` is not a whole list for `said`, or None when it is."""
-    root = Path(workspace).resolve()
-    path = (root / FILE).resolve()
+    path = Path(workspace, FILE)
     try:
-        if not path.is_relative_to(root) or not path.is_file():
-            return f"{FILE} is missing"
+        if path.is_symlink() or not path.is_file():
+            return f"{FILE} must be a regular file" if path.is_symlink() else f"{FILE} is missing"
         return "\n".join(_problems(path.read_text(encoding="utf-8").splitlines(), said)) or None
     except (OSError, UnicodeDecodeError) as exc:
         return f"cannot read {FILE}: {exc}"
@@ -98,10 +98,14 @@ def unanswered(asked, records):
     """Why a checking turn is not done, or None: a line of its run, `asked["first"]` to
     `asked["last"]`, has neither a `HOLDS` line in its answers file `asked["holds"]` nor a gap
     among its `records`."""
-    answered = {row["line"] for row in records if row["kind"] == "finding" and row["path"] == FILE}
+    found = {row["line"] for row in records if row["kind"] == "finding" and row["path"] == FILE}
+    answered = set(found)
     with suppress(OSError):
         said = Path(asked["holds"]).read_text(encoding="utf-8", errors="replace")
-        answered.update(int(m[1]) for line in said.splitlines() if (m := HOLDS.fullmatch(line)))
+        for line in said.splitlines():
+            if (m := HOLDS.fullmatch(line)) and (
+                    not (ref := GAP_AT.match(m[2])) or (ref[1] and int(ref[1]) in found)):
+                answered.add(int(m[1]))
     left = [f"{FILE}:{n}" for n in range(asked["first"], asked["last"] + 1) if n not in answered]
     return (f"no answer for {', '.join(left)}\nLook at each in the finished code, then add "
             f"`N | what you ran or saw` to {asked['holds']} where it holds, or hand in "
