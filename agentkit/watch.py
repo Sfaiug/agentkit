@@ -57,7 +57,8 @@ from . import (aside_editor, box, browser, change_rules, command_help, config, f
                standby, statusbar, step_down, transitions, turns, update, usage, versions, worker)
 from . import record as run_record
 from . import terminal as terminal_mod
-from .harness import LIMITED, SPENT, _plugins, entries, input_receipt, load as harness_load, says
+from .harness import (LIMITED, SPENT, _plugins, entries, input_receipt, load as harness_load, says,
+                      strictly)
 from .host import boot_id     # `watch.boot_id`, which tests stand in for to play a reboot
 from .lifecycle import (LIVE, WATCH, facts as hook_facts, held_work, may_ask as hook_may_ask,
                         state as hook_state)
@@ -102,6 +103,9 @@ SAFETY_LINE = "continue where you left off"
 STILL_ASKED = " (This does not answer your question to the owner, which is still open.)"
 # what a line handed to a seat right after a refused turn ends on (`refused_too`)
 REFUSED_TOO = " (Then go on with the turn that was cut off before this and finish it; do not start over.)"
+# what its row says where ak is to leave it there (`safety_held`)
+SAFETY_HELD = ("stopped by its provider's safety check: tell it to continue, or turn on Continue "
+               "after safety pause (c)")
 MIDTURN_TRIES = 3       # passes that may type it before a seat is left at its prompt
 MARKER = "agentkit review of"
 RETRY_BACKOFF = (600, 1800, 3600)  # after that, hourly; a head is never abandoned
@@ -3782,6 +3786,7 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
       to another account that failed, whatever its runs do;
     * the owner paused it (`paused`), whatever of it still runs out;
     * a run it launched is unfinished and resumes itself, so the seat is working;
+    * its provider's safety check stopped its turn and ak is to leave it there (`safety_held`);
     * a harness turn is in flight, so the seat is working (a turn past three hours says so
       in its reason and keeps the word) -- parked run or not;
     * an error it launched is parked with no scheduled resume and still needs his
@@ -4555,6 +4560,8 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         """2b. a turn in flight, which only a seat somebody is still in has a screen to show"""
         if not harness or gone or waiting:
             return
+        if safety_held(cfg, session, harness):      # none: its last is its owner's to go on with
+            return {"word": "needs you", "reason": SAFETY_HELD, "since": found.get("began")}
         flight, began = _turn_in_flight(harness, found)
         # The relaunch supplied the first prompt even if the last look still shows
         # the old composer. A subsequent hook or observed stop supersedes that launch.
@@ -4584,7 +4591,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
                  or questions.shown(name, harness, found, notify.questions(last)))):
         source = ({"question_source": "chat", "question_ids": notify.notice_question_ids(last)}
                   if card else {})
-        in_turn = bool(turn()) and not _background_wait(harness, found)
+        in_turn = (turn() or {}).get("word") == "working" and not _background_wait(harness, found)
         return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
                 "since": last.get("time"), "question": True,
                 **({"in_turn": True} if in_turn else {}), **source}
@@ -8426,44 +8433,21 @@ def safety_line(name):
     return SAFETY_LINE + (STILL_ASKED if asked else "")
 
 
-def safety_held(cfg, session, harness, state, dry_run, log):
-    """Whether that seat, stopped by its provider's safety check, is left to its owner, told on a
-    latch of kind `safety`, as `continue_safety_pause` is off.  The owner, 21 Dec 2026, asked
-    whether off should also stop the resume ak types after such a pause: "Off stops both"."""
+def safety_held(cfg, session, harness):
+    """Whether that seat, stopped by its provider's safety check, is left to its owner, as
+    `continue_safety_pause` is off.  The owner, 21 Dec 2026, asked whether off should also stop
+    the resume ak types after such a pause: "Off stops both".  Its record says so, not its hooks:
+    Codex 0.180.0 runs none where a turn fails.  Where it cannot be read, its last word stands."""
     if session.get("legacy") or session.get("exited"):
         return False
     name, on = session["name"], False
     with suppress(config.Error):    # mistyped is off
-        on = config.continue_safety_pause(cfg)
+        on = config.continue_safety_pause(config.load() if cfg is None else cfg)
     try:
-        found = None if on else safety_refusal(orch.harness_plugin(harness), name)
-    except OSError:
-        return False        # says nothing of a safety check, nor that one is over
-    entry = state["stalls"].get(name) or {}
-    told = entry.get("kind") == "safety"
-    if not found:
-        if told and not dry_run:
-            forget(name, acknowledge=False, notice=entry["notice"])
-            sync_seen(state, load_state())
-        return False
-    text = (f"{name} is paused by its provider's safety check and Continue after safety pause is "
-            "off; press this session's number and get it going again, or turn that on (c).")
-    if told and notify.last(name):      # none where a question now settled kept it out
-        return True
-    if dry_run:
-        log(f"would notify needs: {text}")
-        return True
-    with state_lock():
-        if name in sync_seen(state, load_state()):
-            return True     # opened or renamed meanwhile: the next look tells
-        now = time.time()       # not the refusal's: a notice taken back is never said again
-        if notify.shaped("needs", text, session=name, event_id=f"stall:{name}:{now}") == 0:
-            state["stalls"][name] = {"kind": "safety", "since": now, "told": now, "notice": text}
-            _write_state(state)     # replace an older told latch before the next sync
-            log(f"{name}: a safety check stopped it; asked the user")
-        else:
-            log(f"WARN {name}: notification was not accepted; retry required")
-    return True
+        with strictly(check_lines=False):
+            return not on and bool(safety_refusal(orch.harness_plugin(harness), name))
+    except (config.Error, OSError, ValueError):
+        return seat_read(name).get("reason") == SAFETY_HELD
 
 
 def safety_continued(cfg, session, harness, dry_run, log):
@@ -8630,10 +8614,8 @@ def health(cfg, state, dry_run, log, names=None):
                     follow_model(cfg, name, asked)
                     harness, provider = seat_model(cfg, name)   # a harness can span providers
                 ask_kept_back(name, harness, live)
-            if config.paused(name):
+            if config.paused(name) or safety_held(cfg, session, harness):
                 clear_stall(name, stalls.get(name, {}))
-                continue
-            if safety_held(cfg, session, harness, state, dry_run, log):
                 continue
             continued = safety_continued(cfg, session, harness, dry_run, log)
             if config.paused(name):
