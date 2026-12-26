@@ -2523,8 +2523,11 @@ def _turn_failure(harness, name, pane, failed_fact=None, *, recorded=...):
             # above it.
             line = error_said(harness, lines[:-1] + [line])
         return line, failed_on(harness, [line])[0] if mark else None, line
+    plugin = orch.harness_plugin(harness)
+    kind = plugin.failure(line)[0]  # a safety check that names a limit says nothing of its usage
     # What starts it again is still the screen's to say: no record holds a goal's trailer.
-    return line, orch.harness_plugin(harness).failure(line)[0], error_said(harness, lines)
+    return (line, None if kind and refused_goes_on(plugin, name) else kind,
+            error_said(harness, lines))
 
 
 def stuck_on(harness, tail, name=None):
@@ -4563,7 +4566,8 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             began = _stamp(mark.get("at"))
             flight = began is not None and began > max(_stamp(found.get("hooked_at")) or 0,
                                                        _stamp(marks.get("stop_said_at")) or 0)
-        if flight:
+        # Codex runs no hook where a turn fails: one on whose error its owner was asked is over.
+        if flight and not ((stalls.get(name) or {}).get("told") and recorded_error(harness, name)):
             long = (isinstance(began, (int, float)) and not isinstance(began, bool)
                     and at - began > TURN_SECS)
             return {"word": "working", "since": began, "reason":
@@ -8476,7 +8480,8 @@ def safety_continued(cfg, session, harness, dry_run, log):
 
     Its record and its server decide, never its screen.  The seat's `safety_pause` says when ak's
     tries at this pause began and when the last one went.  A refusal later than the wait after
-    that try begins a new pause, so a seat refused seconds into every turn stays in one.
+    that try begins a new pause, so a seat refused seconds into every turn stays in one.  "stands"
+    where that server took no try, or nothing has come of the last one it took.
     """
     try:
         if session.get("legacy") or session.get("exited") or not config.continue_safety_pause(cfg):
@@ -8497,12 +8502,13 @@ def safety_continued(cfg, session, harness, dry_run, log):
     found = refusal(name)
     if not found:
         return False if refusal(name, queues=False) else None      # an older launch
-    since = now
+    since, goes = now, True
     if pause := seat_read(name).get("safety_pause"):
         due = pause["tried"] + min(GIVE_UP, max(NUDGE_EVERY, (pause["tried"] - pause["since"]) / 10))
         if found[1] is None or found[1] <= due:
+            goes = found[1] is None or found[1] > pause["tried"] or "stands"
             if now < due:
-                return True
+                return goes
             since = pause["since"]
     if dry_run:
         log(f"would continue {name} through its own server: a safety check stopped it")
@@ -8514,11 +8520,11 @@ def safety_continued(cfg, session, harness, dry_run, log):
                                     and refusal(held) == found,
                                     deadline=time.monotonic() + SENT_WAIT)
         if sent == "unsent":
-            return True
+            return "stands"
         seat_write(held, safety_pause={"since": since, "tried": now})
     log(f"{held}: a safety check stopped it; continued it through its own server"
         + (", which did not confirm it" if sent == "uncertain" else ""))
-    return True
+    return goes
 
 
 def health(cfg, state, dry_run, log, names=None):
@@ -8721,13 +8727,17 @@ def health(cfg, state, dry_run, log, names=None):
                 log(f"{name}: {entry.get('harness') or harness} can authenticate again; "
                     "cleared needs login")
                 entry = {}
+            # No stall: its server's tries are answered, or its record has gone on since the alert.
+            if continued is True or entry.get("told") and recorded_error(harness, name) == "":
+                clear_stall(name, entry)
+                entry = {}
             # Account recovery, like other capacity recovery, leaves closed seats alone.
             account = seat_account(cfg, session, harness, provider, pane, dry_run, log)
             if account == "paused":
                 clear_stall(name, entry)
             if account:
                 continue
-            if blank:
+            if blank or continued is True:
                 continue        # no screen: nothing below this can be decided on one
             if entry.get("kind") == "quiet" and (entry.get("pane") != pane or
                     session.get("legacy") or session.get("exited")
@@ -8810,7 +8820,7 @@ def health(cfg, state, dry_run, log, names=None):
             entry["signature"] = mark
             stood = now - entry["since"]
             quiet = now - max(entry["stall_at"], entry["changed_at"])
-            quota = failed_on(harness, content_lines(harness, tail), name)[0] in (SPENT, LIMITED)
+            quota = _turn_failure(harness, name, pane)[1] in (SPENT, LIMITED)
             if not quota:
                 for key in ("resets_at", "status", "reset_nudged_at"):
                     entry.pop(key, None)
@@ -8864,7 +8874,7 @@ def health(cfg, state, dry_run, log, names=None):
                         if notify.shaped("needs", text, session=name, event_id=event_id) != 0:
                             log(f"WARN {name}: notification was not accepted; retry required")
                             continue
-                        entry["told"] = now
+                        entry["told"], entry["notice"] = now, text
                     log(f"{name}: stalled on {mark} for {orch.span(stood)}; asked the user")
                     continue
                 if (continued or (entry.get("reset_nudged_at") and not after_reset) or

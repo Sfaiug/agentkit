@@ -31,15 +31,17 @@ class Health(seats.SeatErrorRecord):
     def refused(self, kind="cyber_policy"):
         """The entries of a turn refused now."""
         stamp = datetime.fromtimestamp(self.now, timezone.utc).isoformat()
-        return [{**entry, "timestamp": stamp} for entry in seats.failed("codex", kind, None, "Declined.")]
+        return [{**entry, "timestamp": stamp} for entry in seats.failed(
+            "codex", kind, None, "Not shown under the cybersecurity rate limit.")]
 
     def seat_refused(self, **kind):
         self.name = self.record("codex", self.refused(**kind), "› half a line")
         self.rollout, = self.root.glob(f"rollout-*{self.seats:02d}.jsonl")
 
-    def refuse_again(self):
+    def refuse_again(self, turn=None, after=0):
+        self.now += after
         with self.rollout.open("a") as out:
-            out.writelines(json.dumps(entry) + "\n" for entry in self.refused())
+            out.writelines(json.dumps(entry) + "\n" for entry in turn or self.refused())
 
     def look(self, after=0, cfg={"continue_safety_pause": True}, dry=False):
         """How many tries one look makes, `after` seconds on."""
@@ -61,6 +63,30 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual(self.typed, [])
         self.assertEqual(sum(self.name in line and "through its own server" in line
                              for line in self.lines), len(self.tries))
+
+    def test_its_owner_is_asked_only_once_a_try_brings_nothing(self, shaped=watch.notify.shaped):
+        self.enterContext(patch.object(watch.notify, "shaped", shaped))
+        word = lambda: watch.session_state(self.name, stalls=self.state["stalls"])["word"]
+        self.seat_refused()
+        # All its hooks say of it, as Codex runs none where a turn fails.
+        config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now})
+        for _ in range(40):     # until its tries go an hour apart, each refused anew
+            if self.look(20 * 60):
+                self.refuse_again(after=4)
+            self.assertEqual(word(), "working")
+        for answer in "accepted", "unsent":
+            for turn in None, seats.answered("codex", "Noted."):
+                self.answer, self.pane = answer, "› half a line"
+                self.refuse_again(after=4)
+                for after in 3 * watch.GIVE_UP, 60, watch.GIVE_UP - 61:     # the first comes late
+                    self.look(after)
+                    self.assertEqual(word(), "working")
+                self.assertEqual((self.look(61), word()), (1, "needs you"))
+                self.answer, self.pane = "accepted", ""     # whatever its screen shows by then
+                self.refuse_again(turn, after=4)
+                self.look()
+                self.assertEqual((watch.notify.last(self.name), self.state["stalls"]), (None, {}))
+        self.assertEqual(self.typed, [])
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()
@@ -126,7 +152,7 @@ class Health(seats.SeatErrorRecord):
             watch.notify.record(self.name, "needs", "Which port?")
             self.assertEqual((self.look(watch.STALL_WAIT), self.tries[1:]), (tries, self.tries[:1]))
             config.update_session(self.name, codex_queues=None)     # an older launch
-            self.assertEqual((self.look(), self.typed), (0, typed))
+            self.assertEqual((self.look(watch.STALL_WAIT), self.typed), (0, typed))
             self.assertEqual(watch.notify.last(self.name)["text"], "Which port?")
             self.tries.clear()
 
