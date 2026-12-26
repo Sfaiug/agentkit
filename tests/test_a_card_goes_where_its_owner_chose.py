@@ -4,12 +4,14 @@ from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import os
+from pathlib import Path
+import time
 import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from fixtures.sink import Sink
-from agentkit import channels, config, notify
+from agentkit import alive, channels, config, gitcall, notify, watch
 
 TOKEN = "123456:acme-token"
 OK = (200, {}, {"ok": True, "result": True})
@@ -79,6 +81,67 @@ class Chosen(Cards):
         self.assertEqual([(r.method, r.path, r.json) for r in self.api.requests], [
             ("POST", f"/bot{TOKEN}/sendMessage", {"chat_id": 77, "text": line})
             for line in ("🙋 Needs you · acme-api", "✅ Done · acme-api")])
+
+    def test_outage_cards_carry_a_readable_time_off_discord(self):
+        repo = Path("/x/acme")
+        detail = "mismatch: expected `<t:1766745600:t>`, got `<t:1766832000:t>`"
+        state = {"up": False, "said": detail, "now": 1_766_746_200}
+        def clock(at):
+            return time.strftime("%H:%M %Z", time.localtime(at)).strip()
+        with (patch.object(config, "session_records", lambda: {"a": {"repo": str(repo)}}),
+              patch.object(gitcall, "project_env", lambda _repo: {}),
+              patch.object(gitcall, "git", lambda *_a, **_k: "c"),
+              patch.object(gitcall, "declared_at", lambda *_a, **_k: "false"),
+              patch.object(watch, "health_command", lambda *_a, **_k: (state["up"], state["said"])),
+              patch.object(alive.time, "time", lambda: state["now"]),
+              patch.object(alive, "DOWN", 0)):
+            since = clock(state["now"])
+            self.api.script(OK, OK)
+            alive.tick({repo})
+            state.update(up=True, now=state["now"] + 45 * 60)
+            back = clock(state["now"])
+            alive.tick({repo})
+            self.assertEqual([r.json["text"] for r in self.api.requests], [
+                f"🔴 acme is down since {since} · {detail}",
+                f"acme is back since {back}, after 45 min",
+            ])
+
+            # Push formats only ak's outage time and preserves literal markup in the check output.
+            self.path.write_text('{"on":"push"}')
+            state.update(up=False, now=state["now"] + 60)
+            since2 = clock(state["now"])
+            alive.tick({repo})
+            state.update(up=True, now=state["now"] + 10 * 60)
+            back2 = clock(state["now"])
+            alive.tick({repo})
+            self.assertEqual([r.body.decode() for r in self.api.requests[2:]], [
+                f"🔴 acme is down since {since2} · {detail}",
+                f"acme is back since {back2}, after 10 min",
+            ])
+
+            # Discord keeps its native timestamp markup and owner mention, with no extra keys.
+            self.path.write_text('{"on":"discord"}')
+            state.update(up=False, now=state["now"] + 60)
+            down_at = state["now"]
+            alive.tick({repo})
+            state.update(up=True, now=state["now"] + 5 * 60)
+            back_at = state["now"]
+            alive.tick({repo})
+            self.assertEqual([r.json["content"] for r in self.api.requests[4:]], [
+                f"🔴 acme is down since <t:{down_at}:t> · {detail} <@42>",
+                f"acme is back since <t:{back_at}:t>, after 5 min",
+            ])
+            self.assertTrue(all("plain" not in r.json for r in self.api.requests[4:]))
+
+            # With no webhook configured, stderr shows ak's readable time and keeps literal markup.
+            self.env["AGENTKIT_DISCORD_WEBHOOK"] = ""
+            state.update(up=False, now=state["now"] + 60)
+            since3 = clock(state["now"])
+            alive.tick({repo})
+            question = "Should the parser keep `<t:1766745600:t>` or replace it with `10:40 UTC`?"
+            notify._send_card("fix-parser", "needs", {"episode": "ask"}, {"reason": question})
+            self.assertIn(f"🔴 acme is down since {since3} · {detail}", self.err.getvalue())
+            self.assertIn(question, self.err.getvalue())
 
     def test_only_the_chosen_bot_and_chat_are_blocked(self):
         self.api.script(REFUSED, REFUSED, REFUSED)
