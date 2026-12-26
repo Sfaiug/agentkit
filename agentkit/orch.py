@@ -4276,7 +4276,7 @@ def rename(old, new, log=print, *, auto=False):
 
 
 def reconcile(log):
-    """Reap every run on the way in, so a loop that died is recoverable work and not `working`.
+    """Check each run as the seat opens so a loop that died can be recovered.
 
     Nothing is printed and nothing is marked reported: a run launched from a seat is that
     orchestrator's to hand back.  But a run whose process is gone still has to be found by
@@ -4289,7 +4289,7 @@ def reconcile(log):
     for run_dir in run_record.run_dirs():
         try:
             state = run_record.read_state(run_dir)
-            if state is not None:
+            if state is not None and not handback.settled_ending(state):
                 handback.reap(run_dir, state)
         except (config.Error, OSError, TypeError, ValueError, AttributeError, KeyError) as exc:
             log(f"WARN cannot reconcile run {run_dir.name}: {exc}")

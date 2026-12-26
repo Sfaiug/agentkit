@@ -52,6 +52,12 @@ class LiveAtMerge(unittest.TestCase):
         self.assertEqual((self.children, self.install.head()), ([], tip))
         self.assertIsNotNone(versions.kept())
 
+    def test_old_config_keys_are_renamed_before_the_pass_reads_them(self):
+        kept = self.home.write(".agentkit/config.toml", "rounds = 3\n")
+        self.merge("fix-api")
+        self.finish()
+        self.assertEqual(kept.read_text(), "review_rounds = 3\n")
+
     def test_a_different_checkout_a_test_home_and_a_client_cannot_move_the_install(self):
         before = self.install.head()
         self.install.advance()
