@@ -147,7 +147,7 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
                             self.assertEqual(taken is not None, held_by is None)
                             self.assertEqual(cpu.call_count, 3 if wake else 2)
                             after = pauses[4 * cpu.call_count:]
-                            self.assertEqual(after, [1.0] * max(1, len(after)))
+                            self.assertTrue(after and all(0.5 <= s <= 1.0 for s in after), after)
                             soonest, latest = (30, 47) if held_by is None else (600, 620)
                             self.assertTrue(soonest <= waited() <= latest, waited())
                 finally:

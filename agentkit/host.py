@@ -1783,7 +1783,7 @@ def _cpu_limits(slice_dir, cpu_dir, cgroup_root=None, *, cgroup_file=None, rates
 
 
 def cpu_room_with_usage(slice_dir, cpu_dir, *, room=True):
-    """Measure use during the runnable counts (or a one-second window without them) and take the
+    """Measure use during the runnable counts (or a 0.75 s window without them) and take the
     limits in force at their end."""
     injected = _injected()
     if injected is not None:
@@ -1796,7 +1796,7 @@ def cpu_room_with_usage(slice_dir, cpu_dir, *, room=True):
 
     slice_dir, cpu_dir = slice_dir(), cpu_dir()
     readings = _cpu_usage(None, None, slice_dir, cpu_dir, True,
-                          during=look if room else None, delay=1.0)
+                          during=look if room else None, delay=0.75)
     readings.update(_cpu_limits(slice_dir, cpu_dir))
     return found, readings
 
