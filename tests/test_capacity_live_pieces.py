@@ -102,7 +102,7 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
                 self.set_rates(check=14, run=3, wait=wait)
                 self.take(held, waits)
 
-    def test_a_piece_stops_waiting_for_a_free_core_after_half_a_minute_never_for_memory(self):
+    def test_no_free_core_holds_a_piece_for_half_a_minute_and_no_memory_as_long_as_it_lasts(self):
         meminfo = self.proc / "meminfo"
         # A sibling's end brings a look forward, which can fall just short of the half minute.
         for memory, wake in ((True, None), (True, 29.9), (False, None)):
@@ -110,7 +110,7 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
                 (config.RUNS / ".slots.queue").unlink()
                 self.assertIsNotNone(held.take(lambda: False))
                 (self.proc / "stat").write_text("procs_running 60\n")      # others' tests all night
-                room, begun = meminfo.read_text(), self.clock
+                room = meminfo.read_text()
                 if not memory:
                     meminfo.write_text("MemTotal: 67108864 kB\nMemAvailable: 1024 kB\n")
 
@@ -126,11 +126,13 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
 
                 with patch.object(gate.time, "monotonic", lambda: self.clock / 1e9), \
                         patch.object(held.lock, "wait", side_effect=poll):
-                    taken = held.take(lambda: waited() > 600)
+                    for _ in range(1 if wake else 2):       # each piece waits for its own time
+                        begun = self.clock
+                        taken = held.take(lambda: waited() > 600)
+                        self.assertEqual(taken is not None, memory)
+                        soonest, latest = (30, 47) if memory else (600, 620)
+                        self.assertTrue(soonest <= waited() <= latest, waited())
                 meminfo.write_text(room)
-                self.assertEqual(taken is not None, memory)
-                if memory:
-                    self.assertTrue(30 <= waited() <= 47, waited())
 
     def test_missing_counters_leave_the_runnable_check_intact(self):
         for running in (19, 20):
