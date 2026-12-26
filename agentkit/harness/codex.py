@@ -1874,8 +1874,9 @@ def _goal_on(client, thread, record):
     status = "complete" if found is None else found["status"]
     if status in ("blocked", "usageLimited", "active"):    # its owner stopped none of these
         return "thread/goal/set", {"threadId": thread, "status": "active", "origin": "automatic"}
-    # A pause is a message in the conversation, which ends on an earlier refusal no more (seen 16
-    # to 26 Dec 2026, on 0.180.0 too): read after the goal, so one made meanwhile counts.
+    # An owner's pause is a message in the conversation, there once the goal reads `paused`, so it
+    # ends on an earlier refusal no more (seen 16 to 26 Dec 2026, Codex 0.179.0 and 0.180.0): read
+    # after the goal, so one made meanwhile counts.
     beside = status == "paused" and load("codex").safety_paused(record, record.get("cwd"), thread)
     return () if status == "complete" or beside else False
 
