@@ -1163,7 +1163,8 @@ def command(pid):
     return " ".join(" ".join(words).split())
 
 
-CPU_WEIGHT_MAX = 10000   # the kernel's top cpu.weight
+CPU_WEIGHT_MAX = 10    # the top cpu.weight in the runs' slice, a line's check's: `run.yield_cpu`
+KERNEL_WEIGHT_MAX = 10000
 
 
 def _direct_weight(text):
@@ -1171,7 +1172,7 @@ def _direct_weight(text):
         value = int(text or "")
     except ValueError:
         return None
-    if 0 <= value <= CPU_WEIGHT_MAX and text in (str(value), f"{value}\n"):
+    if 0 <= value <= KERNEL_WEIGHT_MAX and text in (str(value), f"{value}\n"):
         return value
     return None
 
@@ -1230,7 +1231,7 @@ def _building(runs, observed=None):
         return None
     if None in weights.values():
         return None
-    return [scope for scope, weight in weights.items() if weight != CPU_WEIGHT_MAX]
+    return [scope for scope, weight in weights.items() if weight < CPU_WEIGHT_MAX]
 
 
 def _yielding(cgroup_file=None, cgroup_root=None, weights=None, *, within=None, own=None):

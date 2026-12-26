@@ -337,12 +337,12 @@ class PrioritySample(unittest.TestCase):
         self.assertEqual(self.facts(), (3, 2))
 
     def test_only_direct_top_weight_callers_and_known_weights(self):
-        for path, weight in ((self.check, 1), (self.check, "10_000"), (self.peer, "10_000"),
+        for path, weight in ((self.check, 1), (self.check, "1_0"), (self.peer, "1_0"),
                              (self.run, "4_0")):
             self.tree()
             self.weigh(path, weight)
             self.assertEqual(self.facts(), (None, None))
-        for weight in ("bad", -1, MAX + 1):
+        for weight in ("bad", -1, host.KERNEL_WEIGHT_MAX + 1):
             self.weigh(self.run, weight)
             self.assertEqual(self.facts(), (None, None))
         (self.run / "cpu.weight").unlink()
@@ -361,7 +361,7 @@ class PrioritySample(unittest.TestCase):
         pipe = self.root / "pipe"
         os.mkfifo(pipe)
         for change in (
-                lambda: self.join(self.peer), lambda: self.weigh(self.check, 10),
+                lambda: self.join(self.peer), lambda: self.weigh(self.check, 1),
                 lambda: self.weigh(self.run, RUN_CPU_WEIGHT + 1), lambda: self.weigh(self.runs / "new", MAX),
                 lambda: link(self.run / "cpu.stat"), lambda: link(self.stalls),
                 lambda: link(self.check / "cpu.weight"), lambda: shutil.rmtree(self.peer),

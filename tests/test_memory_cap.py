@@ -325,7 +325,7 @@ class MemoryCap(unittest.TestCase):
         self.assertNotIn("IOWeight=40", seat_argv)
         self.assertIn("--slice=agentkit-runs.slice", run_argv)
         joined = " ".join(run_argv)
-        self.assertIn("CPUWeight=40", joined)
+        self.assertIn("CPUWeight=1 ", joined)
         self.assertIn("IOWeight=40", joined)
         self.assertIn("MemoryMax=8000M", joined)
         self.assertIn("MemorySwapMax=2000M", joined)
@@ -359,7 +359,7 @@ class MemoryCap(unittest.TestCase):
         seats = (home / ".config/systemd/user/agentkit-seats.slice.d/weights.conf").read_text()
         runs = (home / ".config/systemd/user/agentkit-runs.slice.d/weights.conf").read_text()
         self.assertIn("CPUWeight=10\nIOWeight=10\n", seats)
-        self.assertIn("CPUWeight=40\nIOWeight=40\n", runs)
+        self.assertIn("CPUWeight=60\nIOWeight=40\n", runs)
         self.assertLess(
             int(seats.split("CPUWeight=")[1].splitlines()[0]),
             int(runs.split("CPUWeight=")[1].splitlines()[0]))

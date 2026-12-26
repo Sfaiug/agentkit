@@ -154,7 +154,7 @@ class CheckCpuCeiling(unittest.TestCase):
     def test_background_keeps_rates_of_sampled_groups_the_walk_missed(self):
         # The caller moves into a sibling the building's sum already samples.
         for scope in (self.worker_dir, self.sibling_dir):
-            self.write(scope, "cpu.weight", "100\n")   # the kernel's default
+            self.write(scope, "cpu.weight", f"{host.CPU_WEIGHT_MAX - 1}\n")   # just yields
         self.write(self.sibling_dir, "cpu.max", "50000 100000\n")
         moved = f"0::{self.worker_rel.replace('worker', 'sibling')}\n"
         r = self.background({self.sibling_dir: 0.25}, lambda: self.membership.write_text(moved),
