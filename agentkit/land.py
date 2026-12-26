@@ -1107,19 +1107,22 @@ def _prove_tip(turn, held, log):
         scratch, text = _scratch(repo, tip, opened)
         if scratch is None:
             return log(f"WARN {text.splitlines()[-1]}")
-        suite = gitcall.declared_suite(scratch, ref=tip)
-        if suite and not (kept.get("tested") == tree and suite in kept.get("checks", ())):
+        # A merge that rewrote the suite owes the one it replaced too: a change passes both
+        # wherever it lands (`_landing_checks`).
+        suites = list(dict.fromkeys(filter(None, (gitcall.declared_suite(scratch, ref=tip), *(
+            gitcall.declared_at(scratch, f"{merge['commit']}^", "tests") for merge in owed)))))
+        if set(suites) - set(kept.get("checks", ()) if kept.get("tested") == tree else ()):
             held.waited = _waits_for_company(turn, held, [(directory, state, scratch, tree)],
-                                             (suite,), suite, log, owed[0]["at"])
+                                             suites, suites[0], log, owed[0]["at"])
             if held.waited:
                 return
-            ok, text, red = _check(directory, state, scratch, [suite], directory / "target-probe.log",
-                                   log, suite=suite, kind="tip")
+            ok, text, red = _check(directory, state, scratch, suites, directory / "target-probe.log",
+                                   log, suite=suites[0], kind="tip")
             if not ok:
                 again = red.get("tests")
-                return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
+                return _red_tip(turn, directory, state, scratch, tip, upstream, tree, red["command"],
                                 red["piece"] if again else "", text, again, log)
-            note(turn, [tree], directory.name, checks=[suite], red={tree: None})
+            note(turn, [tree], directory.name, checks=suites, red={tree: None})
     behind.settle(turn, owed)
     log(f"{upstream} at {tip[:12]} settles the {len(owed)} merged ahead of its whole suite")
 

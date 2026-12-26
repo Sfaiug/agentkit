@@ -95,6 +95,17 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             land.check_line(self.turn)
         self.assertEqual(self.owed(), [])
 
+    def test_a_merge_owes_the_suite_it_replaced_beside_its_own(self):
+        def rewrites(name, line, **files):
+            self.merge(name, **{"AGENTS.md": f"---\ntests: {line}\n---\n"}, **files)
+            land.check_line(self.turn)
+            return self.checks[-1][0], self.owed()
+        self.assertEqual(rewrites("fix-a", "true"), (["true", SUITE], []))
+        self.assertEqual(rewrites("fix-b", SUITE), ([SUITE, "true"], []))
+        self.assertEqual(rewrites("fix-c", "none", **{"broken.txt": "broken\n"}), ([SUITE], ["fix-c"]))
+        tree = run.git(self.repo, "rev-parse", "origin/main^{tree}")
+        self.assertEqual(land._red(self.turn, tree)[1]["probe"]["command"], SUITE)
+
     def test_a_member_to_check_goes_first_and_the_newest_run_left_carries_the_tips_check(self):
         self.merge("fix-a")
         shutil.rmtree(self.merge("fix-b"))
