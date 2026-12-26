@@ -1,9 +1,11 @@
 """With "Continue after safety pause" off, a seat a safety check stopped is left to its owner."""
+from datetime import datetime, timezone
+import json
 import unittest
 from unittest.mock import patch
 
 import test_seat_error_record as seats
-from agentkit import harness, notify, watch
+from agentkit import config, harness, notify, watch
 
 
 class SafetyPauseSetting(unittest.TestCase):
@@ -19,6 +21,14 @@ class SafetyPauseSetting(unittest.TestCase):
     def refused(self, text="We take extra care with some requests."):
         self.name = self.record("codex", seats.failed("codex", "cyber_policy", None, text),
                                 f"■ {text}\nGoal stalled\n› Ask Codex\n  Astra high · /acme")
+        self.rollout, = self.root.glob(f"rollout-*{self.seats:02d}.jsonl")
+
+    def ended(self, kind):
+        """Another turn ends now, on an error of that kind."""
+        stamp = datetime.fromtimestamp(self.now, timezone.utc).isoformat()
+        with self.rollout.open("a") as out:
+            out.writelines(json.dumps({**entry, "timestamp": stamp}) + "\n" for entry in
+                           seats.failed("codex", kind, None, "Declined."))
 
     def look(self, after=0, on=False, dry=False):
         self.now += after
@@ -33,6 +43,30 @@ class SafetyPauseSetting(unittest.TestCase):
             self.assertEqual(self.look(after, on), first)
         row = watch.session_state(self.name, stalls=self.state["stalls"])
         self.assertEqual((self.typed, self.taken.called, row["word"]), ([], False, "needs you"))
+
+    def test_off_its_row_says_so_too_where_a_line_was_refused(self):
+        def look(prompted=None, on=False):
+            """The row's word after a look, no hook but a prompt's having run."""
+            if prompted:
+                config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": prompted})
+            self.look(60, on)
+            watch.save_state(self.state)
+            return watch.session_state(self.name, stalls=watch.load_state()["stalls"])["word"]
+
+        self.refused()
+        prompted = watch.recorded_error_at("codex", self.name)[1] - 1
+        self.assertEqual((look(prompted, on=True), look()), ("working", "needs you"))
+        # Lines of ak's own leave the notice: one turn is refused too, the next fails on what ak retries.
+        for kind, word in ("cyber_policy", "needs you"), ("server_overloaded", "working"):
+            self.assertEqual(look(self.now), "working")     # its turn is not on record yet
+            self.ended(kind)
+            self.assertEqual(look(), word)
+
+    def test_a_refusals_moment_is_never_a_later_errors(self, error_at=harness.Harness.error_at):
+        self.refused()
+        with patch.object(harness.Harness, "error_at", lambda *read: (
+                self.ended("server_overloaded"), error_at(*read))[1]):      # between the two reads
+            self.assertIsNone(watch.safety_refusal(harness.load("codex"), self.name))
 
     def test_switched_on_it_goes_on_and_the_notice_goes_until_it_is_off_again(self):
         for sent in "accepted", "unsent":

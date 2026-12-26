@@ -4563,6 +4563,12 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             began = _stamp(mark.get("at"))
             flight = began is not None and began > max(_stamp(found.get("hooked_at")) or 0,
                                                        _stamp(marks.get("stop_said_at")) or 0)
+        # Codex runs no hook where a safety check refuses a turn: once told (`safety_held`), its
+        # owner is who moves it (rung 5).
+        if flight and (stalls.get(name) or {}).get("kind") == "safety":
+            with suppress(OSError):     # unread: still in flight
+                refused = safety_refusal(orch.harness_plugin(harness), name)
+                flight = not refused or (refused[1] or 0) <= (began or 0)
         if flight:
             long = (isinstance(began, (int, float)) and not isinstance(began, bool)
                     and at - began > TURN_SECS)
@@ -8392,7 +8398,9 @@ def safety_refusal(plugin, name, queues=False):
     cwd = record.get("cwd")
     main = plugin.queues_on(record) if queues else plugin.conversation(record, cwd)
     if main and plugin.safety_paused(record, cwd, main):
-        return main, plugin.error_at(record, cwd, main)[1]
+        at = plugin.error_at(record, cwd, main)[1]
+        if plugin.safety_paused(record, cwd, main):     # still, so that moment is no later error's
+            return main, at
     at = plugin.goal_refused(record, cwd, main) if main and queues else None
     return (main, at) if at else None
 
