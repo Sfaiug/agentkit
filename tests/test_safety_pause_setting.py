@@ -42,7 +42,8 @@ class SafetyPauseSetting(unittest.TestCase):
             self.assertIsNone(self.look(60, on=True))
             self.look(watch.STALL_WAIT, on=True)
             self.assertEqual((self.taken.called, self.typed), (True, []))
-            self.assertIn("for an hour", self.look(watch.GIVE_UP, on=True)["text"])
+            self.look(watch.GIVE_UP, on=True)
+            self.assertIn("for an hour", self.look(60, on=True)["text"])
             watch.save_state(self.state)
             self.assertIn("safety check", self.look(60)["text"])
             self.assertEqual(watch.load_state()["stalls"][self.name].get("kind"), "safety")
@@ -59,8 +60,9 @@ class SafetyPauseSetting(unittest.TestCase):
     def test_its_notice_goes_once_its_record_ends_otherwise_and_it_is_typed_at(self):
         self.refused()
         first = self.look()
-        with patch.object(harness.Harness, "safety_paused", side_effect=(OSError, False, False)):
+        with patch.object(harness.Harness, "safety_paused", side_effect=OSError) as paused:
             self.assertEqual(self.look(60), first)      # unreadable says nothing of its end
+            paused.side_effect, paused.return_value = None, False
             self.assertIsNone(self.look(60))
             self.look(watch.STALL_WAIT)
         self.assertEqual(self.typed, ["/goal resume"])

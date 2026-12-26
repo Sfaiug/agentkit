@@ -102,6 +102,8 @@ SAFETY_LINE = "continue where you left off"
 STILL_ASKED = " (This does not answer your question to the owner, which is still open.)"
 # what a line handed to a seat right after a refused turn ends on (`refused_too`)
 REFUSED_TOO = " (Then go on with the turn that was cut off before this and finish it; do not start over.)"
+# what every reader of a seat's error is told of such a refusal (`recorded_error_at`)
+SAFETY_STOP = "a safety check"
 MIDTURN_TRIES = 3       # passes that may type it before a seat is left at its prompt
 MARKER = "agentkit review of"
 RETRY_BACKOFF = (600, 1800, 3600)  # after that, hourly; a head is never abandoned
@@ -2155,28 +2157,33 @@ def recorded_error(harness, name, words=False):
     notice, nor a wrapped error from two rows; the record the harness writes down can, since a
     model's answer is never one of its error entries.
     """
+    if not words:
+        return recorded_error_at(harness, name)[0]
     record = config.session_record(name) if name else None
     plugin = orch.harness_plugin(harness)
     if not record or not plugin.keeps_errors:
         return None
     cwd = record.get("cwd")
     try:
-        read = plugin.error_words if words else plugin.error
-        return read(record, cwd, plugin.conversation(record, cwd))
+        return plugin.error_words(record, cwd, plugin.conversation(record, cwd))
     except OSError:
         return None
 
 
 def recorded_error_at(harness, name):
     """(error, when) from the same error entry `recorded_error` reads: `when` is None where no
-    error ends the record, the record names no moment, or the harness keeps no record to read."""
+    error ends the record, the record names no moment, or the harness keeps no record to read.
+    A safety check's refusal is `SAFETY_STOP`, known by its kind: its words may name a rate limit
+    or a 403, and it is neither a spent login nor an expired one."""
     record = config.session_record(name) if name else None
     plugin = orch.harness_plugin(harness)
     if not record or not plugin.keeps_errors:
         return None, None
     cwd = record.get("cwd")
     try:
-        return plugin.error_at(record, cwd, plugin.conversation(record, cwd))
+        main = plugin.conversation(record, cwd)
+        said, at = plugin.error_at(record, cwd, main)
+        return SAFETY_STOP if said and plugin.safety_paused(record, cwd, main) else said, at
     except OSError:
         return None, None
 
@@ -8463,10 +8470,12 @@ def safety_held(cfg, session, harness, state, dry_run, log):
 
 
 def safety_continued(cfg, session, harness, dry_run, log):
-    """Whether that seat, stopped by its provider's safety check, goes on through its own server
-    (`Harness.continue_main`), so nothing is typed into it: what that server did not take is
-    tried there again.  False where its launch takes only keys, None where no check stopped it or
-    it is to stay so.  The owner, 21 Dec 2026: "I want an automatic system inside of AK, which always
+    """(try, refused, began): what this pass did for that seat, stopped by its provider's safety
+    check at `refused`, in a pause ak began to try at at `began`.  It goes on through its own server
+    (`Harness.continue_main`), so nothing is typed into it: "sent", or "unsent" where that server did
+    not take it, which is tried there again.  "waits" until the next try is due, and False where one
+    is and its launch takes only keys, which `health` types.  None where no check stopped it or it is
+    to stay so.  The owner, 21 Dec 2026: "I want an automatic system inside of AK, which always
     when when this happens, the sessions get continued"; and of how long: "every hour or so just
     send again".  A question the seat asked them never stopped that turn, so it holds back no try.
 
@@ -8476,10 +8485,10 @@ def safety_continued(cfg, session, harness, dry_run, log):
     """
     try:
         if session.get("legacy") or session.get("exited") or not config.continue_safety_pause(cfg):
-            return None
+            return None, None, None
     except config.Error as exc:     # a mistyped switch stops no other recovery
         log(f"WARN {exc}")
-        return None
+        return None, None, None
     plugin = orch.harness_plugin(harness)
 
     def refusal(name, queues=True):
@@ -8491,18 +8500,21 @@ def safety_continued(cfg, session, harness, dry_run, log):
 
     name, now = session["name"], time.time()
     found = refusal(name)
-    if not found:
-        return False if refusal(name, queues=False) else None      # an older launch
-    since = now
+    keys = None if found else refusal(name, queues=False)      # an older launch
+    if not (found or keys):
+        return None, None, None
+    refused, since = (found or keys)[1], now
     if pause := seat_read(name).get("safety_pause"):
         due = pause["tried"] + min(GIVE_UP, max(NUDGE_EVERY, (pause["tried"] - pause["since"]) / 10))
-        if found[1] is None or found[1] <= due:
-            if now < due:
-                return True
+        if refused is None or refused <= due:
             since = pause["since"]
+            if now < due:
+                return "waits", refused, since
+    if keys:
+        return False, refused, since
     if dry_run:
         log(f"would continue {name} through its own server: a safety check stopped it")
-        return True
+        return "unsent", refused, since
     with notify.session_lock(name) as held, look.aside():
         sent = plugin.continue_main(held, found[0], safety_line(held), str(uuid.uuid4()),
                                     # the switch and seat as they stand now: this pass read them earlier
@@ -8510,11 +8522,11 @@ def safety_continued(cfg, session, harness, dry_run, log):
                                     and refusal(held) == found,
                                     deadline=time.monotonic() + SENT_WAIT)
         if sent == "unsent":
-            return True
+            return sent, refused, since
         seat_write(held, safety_pause={"since": since, "tried": now})
     log(f"{held}: a safety check stopped it; continued it through its own server"
         + (", which did not confirm it" if sent == "uncertain" else ""))
-    return True
+    return "sent", refused, since
 
 
 def health(cfg, state, dry_run, log, names=None):
@@ -8631,7 +8643,7 @@ def health(cfg, state, dry_run, log, names=None):
                 continue
             if safety_held(cfg, session, harness, state, dry_run, log):
                 continue
-            continued = safety_continued(cfg, session, harness, dry_run, log)
+            continued, refused, began = safety_continued(cfg, session, harness, dry_run, log)
             if config.paused(name):
                 clear_stall(name, stalls.get(name, {}))
                 continue
@@ -8803,12 +8815,16 @@ def health(cfg, state, dry_run, log, names=None):
                 stalls.pop(name)    # a quiet or login episode is over; this stall is a new one
             entry = stalls.setdefault(name, {"since": now})
             observe(entry, pane, harness, now)
-            if continued:
-                # A new refusal says ak's tries do reach it, whatever its screen shows: the hour starts
-                # over, plus six minutes, as the next try goes in up to an hour later.
-                entry["since"] = max(entry["since"],
-                                     (recorded_error_at(harness, name)[1] or 0) + 2 * STALL_WAIT)
             entry["signature"] = mark
+            if continued is not None:
+                # The hour runs from ak's first try since the last refusal, and not at all before it: a
+                # screen full of one refusal shows nothing new at the next, and ak itself waits up to an
+                # hour between tries.
+                if entry.get("tried", 0) <= (refused or 0):
+                    entry["tried"] = now if continued in ("sent", "unsent") else 0
+                entry["since"] = entry["tried"] or now
+                if continued == "sent":
+                    continue        # what it brings is for the next pass to see
             stood = now - entry["since"]
             quiet = now - max(entry["stall_at"], entry["changed_at"])
             quota = failed_on(harness, content_lines(harness, tail), name)[0] in (SPENT, LIMITED)
@@ -8871,6 +8887,8 @@ def health(cfg, state, dry_run, log, names=None):
                 if (continued or (entry.get("reset_nudged_at") and not after_reset) or
                         now - entry.get("nudged_at", 0) < NUDGE_EVERY):
                     continue
+                if continued is False:
+                    entry["tried"] = entry["tried"] or now      # typed or not, as "unsent" is one
                 if dry_run:
                     note = f" once the {provider} window has passed" if quota else ""
                     log(f"would resume {name}, stalled on {mark}, with {keys!r}{note}")
@@ -8880,6 +8898,8 @@ def health(cfg, state, dry_run, log, names=None):
                         and keys in (keystroke(harness, tail), safety_line(held))),
                         asked=continued is False):
                     entry["nudged_at"] = time.time()
+                    if continued is False:
+                        seat_write(name, safety_pause={"since": began, "tried": now})
                     if after_reset:
                         entry.update(since=now, reset_nudged_at=ends)
                         entry.pop("resets_at", None)

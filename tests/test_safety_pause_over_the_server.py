@@ -17,7 +17,7 @@ def load_tests(loader, tests, pattern):
 class Health(seats.SeatErrorRecord):
     def setUp(self):
         super().setUp()
-        self.answer, self.tries = "accepted", []
+        self.answer, self.tries, self.words = "accepted", [], "Declined."
         self.enterContext(patch.object(harness.Harness, "continue_main", self.continue_main))
         self.state = watch.load_state()
         self.switch, self.meanwhile = config.HOME / config.CONFIG_NAME, bool
@@ -31,7 +31,7 @@ class Health(seats.SeatErrorRecord):
     def refused(self, kind="cyber_policy"):
         """The entries of a turn refused now."""
         stamp = datetime.fromtimestamp(self.now, timezone.utc).isoformat()
-        return [{**entry, "timestamp": stamp} for entry in seats.failed("codex", kind, None, "Declined.")]
+        return [{**entry, "timestamp": stamp} for entry in seats.failed("codex", kind, None, self.words)]
 
     def seat_refused(self, **kind):
         self.name = self.record("codex", self.refused(**kind), "› half a line")
@@ -55,7 +55,7 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual([self.look(60), self.look(60), self.look(60)], [0, 1, 0])
         self.answer = "uncertain"       # it may have been taken: it counts too
         self.assertEqual([self.look(120), self.look(60)], [1, 0])
-        self.look(watch.GIVE_UP)
+        self.assertEqual([self.look(watch.GIVE_UP), self.look(60)], [1, 0])
         self.assertTrue(self.state["stalls"][self.name]["told"])
         self.assertEqual(self.look(watch.GIVE_UP), 1)
         self.assertEqual(self.typed, [])
@@ -63,18 +63,34 @@ class Health(seats.SeatErrorRecord):
                              for line in self.lines), len(self.tries))
 
     def test_its_owner_is_asked_only_once_a_try_brings_nothing(self):
-        told = lambda: bool(self.state["stalls"][self.name].get("told"))
-        self.seat_refused()
-        watch.seat_write(self.name, safety_pause={"since": 0, "tried": self.now})   # refused for long
-        for _ in range(60):     # three hours of tries refused anew, on a screen that shows none
-            if self.look(180):
-                self.refuse_again()
-        self.assertEqual((len(self.tries), told()), (3, False))
-        for _ in range(21):
-            self.look(180)      # the next try goes in, and nothing comes of it
-        self.assertEqual((len(self.tries), told()), (4, False))
-        self.look(180)
-        self.assertTrue(told())
+        cfg, asked = self.cfg | {"continue_safety_pause": True}, watch.notify.shaped
+        self.enterContext(patch.object(watch.usage, "collect", return_value={"openai": {"meters": []}}))
+
+        def tries(after):
+            before = len(self.tries + self.typed)
+            self.look(after, cfg)
+            return len(self.tries + self.typed) - before
+
+        # whatever the refusal's words, on a screen that never changes
+        for self.words, older in (("Declined.", False), ("Declined.", True),
+                                  ("Past the cybersecurity rate limit.", False), ("403 Forbidden", False)):
+            with self.subTest(words=self.words, older=older):
+                self.seat_refused()
+                if older:
+                    config.update_session(self.name, codex_queues=None)     # typed into
+                watch.seat_write(self.name, safety_pause={"since": 0, "tried": self.now})   # for long
+                made = 0
+                for after in [1200] * 11 + [4000]:      # the host asleep past the last one's hour
+                    if tries(after):
+                        made, self.now = made + 1, self.now + 1
+                        self.refuse_again()
+                self.assertEqual((made, asked.call_count), (4, 0))
+                self.assertEqual([tries(1200) for _ in range(5)], [0, 0, 1, 0, 0])      # nothing comes of it
+                asked.assert_not_called()
+                tries(1200)
+                tries(60)
+                self.assertEqual(asked.call_count, 1)
+                asked.reset_mock()
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()
@@ -140,7 +156,7 @@ class Health(seats.SeatErrorRecord):
             watch.notify.record(self.name, "needs", "Which port?")
             self.assertEqual((self.look(watch.STALL_WAIT), self.tries[1:]), (tries, self.tries[:1]))
             config.update_session(self.name, codex_queues=None)     # an older launch
-            self.assertEqual((self.look(), self.typed), (0, typed))
+            self.assertEqual((self.look(watch.STALL_WAIT), self.typed), (0, typed))
             self.assertEqual(watch.notify.last(self.name)["text"], "Which port?")
             self.tries.clear()
 
