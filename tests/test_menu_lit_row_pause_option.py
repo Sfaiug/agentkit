@@ -69,9 +69,12 @@ class PauseOption(LitRow):
 class PauseSign(unittest.TestCase):
     @patch.object(terminal, "utf8", lambda: True)
     def test_it_takes_one_cell_like_every_sign_and_pausing_moves_no_word(self):
+        # two lines at most, as on a short screen: at 40 the state goes under, its progress beside it
+        row = dict(number="1", name="acme-api", orchestrator="Opus 5.5", bar=(3, 8))
         for width in range(40, 121):
             working, paused = ([terminal.plain(line, spaced=True) for line in (
-                *menu.v5o_seat_blocks([dict(number="1", name="acme", word=word, count=word, bar=(3, 8))], width)[0],
+                *menu.v5o_seat_blocks([{**row, "word": word, "count": word}, {**row, "count": "out of usage"}],
+                                      width, most=2)[0],
                 re.sub(r"#\[.*?\]", "", statusbar.lines("acme", "opus", word)[0]))] for word in ("working", "paused"))
             self.assertEqual(working, [re.sub("║ paused ?", "● working", line) for line in paused], width)
 

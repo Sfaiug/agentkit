@@ -2275,15 +2275,17 @@ def v5o_seat_blocks(infos, term_width, widths=None, most=None, details=None):
                 lines = [under] if under else []
             block = [head] + ["    " + line for line in lines]
         if not widths["count"]:
-            block[1:1] = ["    " + terminal.styled(line, terminal.state_colour(info["count"]))
+            state_w = terminal.cells(terminal.state_text(info["count"], beside=True))
+            block[1:1] = ["    " + _styled_cell(line, state_w, terminal.state_colour(info["count"]))
                           for line in terminal.wrap(terminal.state_text(info["count"]), room - 4)]
         block += [indent + line for line in (details or {}).get(info["name"], [])]
         if most is not None and len(block) > max(1, most):
             # the row itself always stays: what is under it is cut, the last line ending in `…`,
-            # indented after the cut since `cut` drops leading space
+            # its own spacing kept, so what follows a state stands where it does beside any other
             keep = max(1, most)
-            block = block[:1] if keep == 1 else block[:keep - 1] + [indent + terminal.cut(
-                " ".join(terminal.plain(line) for line in block[keep - 1:]), room - len(indent))]
+            under = " ".join(line.lstrip() for line in block[keep - 1:])
+            block = block[:1] if keep == 1 else block[:keep - 1] + [
+                indent + terminal.cut(under, room - len(indent), spaced=True)]
         blocks.append(block)
     return [[line.rstrip() for line in block] for block in blocks]
 
