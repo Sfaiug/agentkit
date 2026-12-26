@@ -30,17 +30,18 @@ version = ["acme", "--version"]
 upgrade = ["acme", "upgrade"]
 latest = ["acme-latest"]
 """
-# ends: when the login lapses, none where it lends none; renewed: what `auth seat` makes it
+# ends: when the login lapses, none where it lends none; renewed: what `auth seat` makes it.  A
+# subscription's own are named for its account
 ADAPTER = """#!/bin/sh
-root={root}
+root={root} own=${{AGENTKIT_ACCOUNT:+-$AGENTKIT_ACCOUNT}}
 case "$1" in
-  auth) echo "$*" >>"$root/auths"
-        [ "$2" != seat ] || [ ! -e "$root/renewed" ] || mv "$root/renewed" "$root/ends"
+  auth) echo "$*$own" >>"$root/auths"
+        [ "$2" != seat ] || [ ! -e "$root/renewed$own" ] || mv "$root/renewed$own" "$root/ends$own"
         echo fine ;;
   lend) echo "$2" >>"$root/homes"
         [ ! -e "$root/lend-fails" ] || exit 3
-        [ -e "$root/ends" ] || exit 1
-        mkdir -p "$2/.acme" && echo copy >"$2/.acme/login" && cat "$root/ends" ;;
+        [ -e "$root/ends$own" ] || exit 1
+        mkdir -p "$2/.acme" && echo copy >"$2/.acme/login" && cat "$root/ends$own" ;;
 esac
 """
 FILES = {"adapters/acme.toml": MANIFEST, "adapters/acme.sh": ADAPTER,
@@ -76,9 +77,10 @@ class WaitsForLastingLogins(unittest.TestCase):
         # the ask before each test's first found 2.0.0, so that first tick's ask is the second
         (config.STATE / "harness-latest.json").write_text('{"acme": {"found": "2.0.0"}}')
         stack.enter_context(patch.object(config, "REPO", root / "agentkit"))
-        cfg = {"models": {"acme-model": {"harness": "acme", "provider": "acme"}},
-               "providers": {"acme": {}}}
-        for module, name, value in ((update, "agentkit_dir", root / "agentkit"), (config, "load", cfg),
+        self.cfg = {"models": {"acme-model": {"harness": "acme", "provider": "acme"}},
+                    "providers": {"acme": {}}}
+        for module, name, value in ((update, "agentkit_dir", root / "agentkit"),
+                                    (config, "load", self.cfg),
                                     (update, "left_as_is", ""), (update, "_alive", False)):
             stack.enter_context(patch.object(module, name, return_value=value))
         # of the commits named here, only OLD is in HEAD
@@ -145,6 +147,17 @@ class WaitsForLastingLogins(unittest.TestCase):
     def test_a_login_auth_seat_renews_is_lent_fresh(self):
         self.write(ends=int(T + 60), renewed=int(T + 8 * 3600))
         self.assertEqual(self.live_tick(T), [CHECKING])
+
+    def test_a_subscription_lent_by_name_holds_both_and_is_renewed_as_the_usual_login_is(self):
+        self.cfg["providers"]["acme"]["accounts"] = ["second", "third"]     # the usual lends none
+        self.write(**{"ends-second": int(T + 60), "ends-third": int(T + 30)})
+        self.assertEqual(self.live_tick(T), [waits("tests/live.sh", T + 60)])
+        self.assertEqual(self.upgrade_tick(T), [waits("acme's upgrade", T + 60)])
+        self.checks.assert_not_called()
+        self.upgrades.assert_not_called()
+        self.write(**{"renewed-second": int(T + 8 * 3600)})
+        self.assertEqual(self.live_tick(T + TICK), [CHECKING])
+        self.assertEqual(self.read("auths"), ["auth seat", "auth seat-second"] * 3)   # none unlent
 
     def test_a_harness_upgrade_waits_against_the_live_margin_plus_the_fresh_one(self):
         update._note_pass("live", T - 110, T - 10)
