@@ -1799,7 +1799,7 @@ def _result_content(line):
 
 
 def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None, goal=None):
-    """Queue `line` on the idle main thread, or write what `goal`, asked first and again after
+    """Queue `line` on the idle main thread, or write what `goal`, asked first and again before
     `allow`, gives instead (method and params, False for nothing, or None for `line`)."""
     outcome = "unsent"
     accepted = _result_content(line)
@@ -1818,7 +1818,8 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
             if current != target or peer.poll(0):
                 return False
             _remaining(client.deadline)
-            return allow() is True and (not goal or (not peer.poll(0) and goal(client) == instead))
+            # `allow` last: what is written down while the server answers still counts
+            return (not goal or goal(client) == instead) and not peer.poll(0) and allow() is True
 
         @contextlib.contextmanager
         def write_window():
@@ -1878,8 +1879,12 @@ def _goal_on(client, thread):
     return None if status == "complete" else False
 
 
-def continue_submission(name, expected, *args, **kwargs):
-    return queue_submission(name, expected, *args, goal=lambda client: _goal_on(client, expected), **kwargs)
+def continue_submission(name, expected, *args, line_first=False, **kwargs):
+    def goal(client):
+        found = _goal_on(client, expected)
+        return None if found and line_first else found
+
+    return queue_submission(name, expected, *args, goal=goal, **kwargs)
 
 
 def goal_stopped(record):

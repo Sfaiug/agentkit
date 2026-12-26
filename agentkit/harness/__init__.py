@@ -1291,18 +1291,20 @@ class Harness:
         the seat's session lock."""
         return self._to_main("queue_submission", name, expected, line, message_id, allow, deadline)
 
-    def continue_main(self, name, expected, line, message_id, allow, deadline=None):
+    def continue_main(self, name, expected, line, message_id, allow, deadline=None, line_first=False):
         """Start the idle main conversation again, as `queue_result` offers a result and with its
-        answers: its unfinished goal, else `line`. A goal its owner stopped stays: 'unsent'."""
-        return self._to_main("continue_submission", name, expected, line, message_id, allow, deadline)
+        answers: its unfinished goal, else `line`, or with `line_first` that line whatever goal it
+        has. A goal its owner stopped stays: 'unsent'."""
+        return self._to_main("continue_submission", name, expected, line, message_id, allow, deadline,
+                             line_first=line_first)
 
-    def _to_main(self, hook, name, expected, line, message_id, allow, deadline):
+    def _to_main(self, hook, name, expected, line, message_id, allow, deadline, **kw):
         def receipt():
             return input_receipt(name, {"at": time.time(), "source": "ak", "harness": self.name,
                                         "conversation": expected, "text": line, "message_id": message_id})
 
         hook = self._hook(hook)
-        return hook(name, expected, line, message_id, allow, receipt, deadline=deadline) if hook else "unsent"
+        return hook(name, expected, line, message_id, allow, receipt, deadline=deadline, **kw) if hook else "unsent"
 
     def result_seen(self, name, expected, line, message_id, deadline=None, **hint):
         """True when the result reached a turn on the verified main conversation (saying nothing of

@@ -277,9 +277,21 @@ class SideChat(MainResult):
              patch.multiple(watch, sync_title=QUIET, _announce_health=QUIET, seat_account=QUIET):
             self.assertEqual(look(), 0)     # the server up is still the launch's before it
             self.reopened("main", self.root)
-            self.assertEqual(look(), 0)     # the line it was reopened with goes in first
-            watch.seat_write("acme", midturn=None)
-            self.assertEqual((look(), self.queued), (1, []))
+            self.goal = "paused"            # by its owner: left, and nothing is typed (`setUp`)
+            self.assertEqual((look(), self.queued), (0, []))
+            self.goal, line = "blocked", watch.HELD_LINE.format("terminal")
+            def reply(method, **request):   # reopened again as its server answers
+                if method == "thread/goal/get" and watch.marked_line("acme") != line:
+                    watch.relaunched("acme", "codex", line, 9999, launched=False)
+                return answer(method, **request)
+            self.answer, counted = reply, self.answer
+            self.assertEqual((look(), self.queued), (0, []))
+            self.answer = counted
+            self.assertEqual((look(), self.queued), (0, ["main"]))      # that line first
+            self.assertEqual(self.turns[0]["items"][0]["content"][0]["text"], line)
+            self.assertIsNone(watch.seat_read("acme").get("midturn"))
+            watch.time.time.return_value += watch.NUDGE_EVERY
+            self.assertEqual((look(), self.queued), (1, ["main"]))
 
     def test_a_line_goes_back_to_a_conversation_its_owner_edited(self):
         self.goes_on_in("next")

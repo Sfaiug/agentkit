@@ -8465,8 +8465,9 @@ def safety_held(cfg, session, harness, state, dry_run, log):
 def safety_continued(cfg, session, harness, dry_run, log):
     """Whether that seat, stopped by its provider's safety check, goes on through its own server
     (`Harness.continue_main`), so nothing is typed into it: what that server did not take is
-    tried there again.  False where its launch takes only keys, None where no check stopped it or
-    it is to stay so.  The owner, 21 Dec 2026: "I want an automatic system inside of AK, which always
+    tried there again.  A relaunch's line still owed (`marked_line`) goes first, so a composer
+    that takes no key holds up neither it nor the goal, which the next try sets going.  False
+    where its launch takes only keys, None where no check stopped it or it is to stay so.  The owner, 21 Dec 2026: "I want an automatic system inside of AK, which always
     when when this happens, the sessions get continued"; and of how long: "every hour or so just
     send again".  A question the seat asked them never stopped that turn, so it holds back no try.
 
@@ -8504,13 +8505,16 @@ def safety_continued(cfg, session, harness, dry_run, log):
         log(f"would continue {name} through its own server: a safety check stopped it")
         return True
     with notify.session_lock(name) as held, look.aside():
-        sent = plugin.continue_main(held, found[0], safety_line(held), str(uuid.uuid4()),
+        mark, owed = seat_read(held).get("midturn"), marked_line(held)
+        sent = plugin.continue_main(held, found[0], owed or safety_line(held), str(uuid.uuid4()),
                                     # the switch and seat as they stand now: this pass read them earlier
                                     lambda: config.continue_safety_pause(config.load())
-                                    and refusal(held) == found and not marked_line(held),
-                                    deadline=time.monotonic() + SENT_WAIT)
-        if sent == "unsent":    # one not prompted yet still takes keys
-            return plugin.queues_on(config.session_record(held) or {}) is not False
+                                    and refusal(held) == found and marked_line(held) == owed,
+                                    deadline=time.monotonic() + SENT_WAIT, line_first=bool(owed))
+        if sent == "unsent":
+            return True
+        if owed and sent == "accepted":
+            replace_midturn(held, mark)
         seat_write(held, safety_pause={"since": since, "tried": now})
     log(f"{held}: a safety check stopped it; continued it through its own server"
         + (", which did not confirm it" if sent == "uncertain" else ""))
