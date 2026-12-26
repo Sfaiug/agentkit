@@ -364,11 +364,11 @@ class SuitePieces(unittest.TestCase):
         return code, text
 
     def test_repeat_failure_takes_the_next_turn_and_decides_the_piece(self):
-        for asks in (None, "helper busy"):
-            with self.subTest(asks=asks):
-                code, text = self.local_split(asks=asks)
+        for asks, first in ((None, 1), ("helper busy", 2)):
+            with self.subTest(asks=asks, first=first):
+                code, text = self.local_split(asks=asks, first=first)
                 self.assertEqual(self.calls[2], "alone")
-                self.assertEqual(self.raw["1/4"], [1, 1])
+                self.assertEqual(self.raw["1/4"], [first, 1])
                 self.assertEqual(code, 1)
                 self.assertEqual(self.confirmed, {"1/4": ["a"]})
                 self.assertEqual(self.flaky, [])
@@ -504,8 +504,8 @@ class SuitePieces(unittest.TestCase):
         self.assertEqual(calls, ["1", "alone 1", "2", "3", "4", "alone 2"])
         self.assertEqual(confirmed, {"1/4": ["1"], "2/4": ["2"]})
 
-    def test_only_a_local_named_exit_one_with_work_waiting_and_no_known_red(self):
-        for options in (dict(known=["other"]), dict(last=True), dict(first=2), dict(names=False),
+    def test_only_a_named_red_its_runner_ended_with_work_waiting_and_no_known_red(self):
+        for options in (dict(known=["other"]), dict(last=True), dict(names=False),
                         dict(first=-15)):
             with self.subTest(options=options):
                 code, text = self.local_split(0, **options)
