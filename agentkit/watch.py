@@ -3247,21 +3247,19 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
 
 
 def _resolve_busy_conflict(name, harness, fact, found, record=None):
-    """When a stopped seat's Stop hook and a screen busy indicator disagree, read the verified
-    main conversation's activity under one short local budget.  Status stays separate from
-    permission to type: an idle correction marks `screen_busy` so callers never send keys into
-    an ambiguous pane."""
+    """When the hook of a turn's end, its owner's Escape too, and a screen busy indicator
+    disagree, read the verified main conversation's activity under one short local budget.
+    Status stays separate from permission to type: an idle correction marks `screen_busy` so
+    callers never send keys into an ambiguous pane."""
     found["screen_busy"] = False
     if (found["state"] != "working" or found["authority"] != "screen"
-            or found["hooked"] != "at_prompt"
-            or not isinstance(found["hooked_event"], str)
-            or found["hooked_event"].partition("/")[0] != "Stop"):
+            or found["hooked"] != "at_prompt"):
         return found
     plugin = harness_load(harness)
     if not (hasattr(plugin.module, "result_thread") and hasattr(plugin.module, "read_thread_status")):
         return found
     hooked, event, spoken, when = hook_state(harness, fact)
-    if (hooked != "at_prompt" or event.partition("/")[0] != "Stop"
+    if (hooked != "at_prompt"
             or (config.manifest(harness).get("authority") or {}).get("at_prompt") != "hooks"):
         return found
     deadline = time.monotonic() + MAIN_ACTIVITY_WAIT

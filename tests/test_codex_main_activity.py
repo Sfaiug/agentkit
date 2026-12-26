@@ -71,9 +71,14 @@ class CodexMainActivity(LocalPeer, FreshStart):
                          ("working", "screen", "working.interrupt"))
         activity.assert_not_called()
 
-        for label, pane in (("approved", approved), ("narrow-overlay", NARROW_OVERLAY),
-                            ("wide-split", WIDE_SPLIT)):
+        for label, pane, end in (("approved", approved, "Stop"),
+                                 ("narrow-overlay", NARROW_OVERLAY, "Stop"),
+                                 ("wide-split", WIDE_SPLIT, "Stop"),
+                                 # its owner ended the turn with Escape, then asked in the side
+                                 ("escaped", approved, "Interrupt"),
+                                 ("escaped-split", WIDE_SPLIT, "Interrupt")):
             with self.subTest(pane=label):
+                self.hook(end)
                 sock = self.serve_thread("idle")
                 live, decision = self.observe(pane)
                 self.assertEqual(sock.fileno(), -1)
@@ -81,7 +86,7 @@ class CodexMainActivity(LocalPeer, FreshStart):
                     "id": 2, "method": "thread/read",
                     "params": {"threadId": "main", "includeTurns": False}}])
                 self.assertEqual((live["state"], live["authority"], live["rule"]),
-                                 ("at_prompt", "hook", "Stop"))
+                                 ("at_prompt", "hook", end))
                 self.assertEqual(decision["word"], "idle")
                 self.assertFalse(watch._free("codex", live))
                 # Even when every read returns idle, an ambiguous busy pane cannot authorize keys.
@@ -111,8 +116,11 @@ class CodexMainActivity(LocalPeer, FreshStart):
         activity.assert_not_called()
 
     def test_active_main_with_vertical_bar_overrides_stale_stop(self):
-        for label, pane in (("main-with-bar", MAIN_WITH_BAR), ("wide-split", WIDE_SPLIT)):
+        for label, pane, end in (("main-with-bar", MAIN_WITH_BAR, "Stop"),
+                                 ("wide-split", WIDE_SPLIT, "Stop"),
+                                 ("escaped", MAIN_WITH_BAR, "Interrupt")):
             with self.subTest(pane=label):
+                self.hook(end)
                 sock = self.serve_thread("active")
                 live, decision = self.observe(pane)
                 self.assertEqual(sock.fileno(), -1)
@@ -185,15 +193,10 @@ class CodexMainActivity(LocalPeer, FreshStart):
                 live, decision = self.observe(tail(name))
                 self.assertEqual((live["state"], decision["word"]), (state, word), name)
 
-            # Genuine working hook and Interrupt never consult server.
+            # A genuine working hook never consults the server.
             self.hook("UserPromptSubmit", at=9995.0)
             live, decision = self.observe(MAIN_WITH_BAR)
             self.assertEqual((live["state"], decision["word"]), ("working", "working"))
-            self.hook("Interrupt", at=9996.0)
-            self.serve_thread("idle")
-            live, decision = self.observe(tail("approved"))
-            self.assertEqual((live["state"], live["rule"], self.exchanges),
-                             ("working", "working.interrupt", []))
 
             # Another harness with Stop + busy pane never enters queue lookup or server reads.
             config.save_session(self.cfg, "other", "opus", ["astra"], {"cwd": str(self.root)})
