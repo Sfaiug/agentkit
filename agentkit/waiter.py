@@ -194,19 +194,17 @@ def _keep(database):
         _KEPT[database] = connection
 
 
-def checkpoint(database):
-    """Move history.db's WAL into the database once it holds more than WAL_MAX: the tick's pass,
-    and the collection's between its writes (`history.forget`).  Passive, it neither waits on a
+def checkpoint(database, above=WAL_MAX):
+    """Move history.db's WAL into the database once it holds more than `above`: the tick's pass,
+    and the collection's before each of its writes (`history.forget`).  Passive, it neither waits on a
     reader or writer nor holds one through its syncs, so it takes no lock of ak's; one it cannot
-    finish waits for the next pass.  Whether none is left to move."""
+    finish waits for the next pass."""
     try:
-        if os.path.getsize(f"{database}-wal") > WAL_MAX:
+        if os.path.getsize(f"{database}-wal") > above:
             with contextlib.closing(connect(database)) as connection:
-                busy, held, moved = connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
-                return not busy and held == moved
+                connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
     except (OSError, sqlite3.Error):
-        return False
-    return True
+        pass
 
 
 def add_wait(connection, run_id, wait, seconds, began, at, kind=None):
