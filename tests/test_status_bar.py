@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, menu, orch, run, statusbar, terminal, watch
+from agentkit import config, menu, notify, orch, run, statusbar, terminal, watch
 from agentkit.guard import commands  # noqa: E402
 from agentkit import record
 
@@ -76,10 +76,20 @@ class StatusBar(Sandbox):
         found = watch.announce_state(self.seat, cfg=self.cfg)
         self.assertEqual(found["word"], "working")
         top = self.line(statusbar.TOP)
+        self.assertIn("herdr", top)
         self.assertIn("● working", top)
         self.assertIn(" 2 of 5", top)                     # the count, after the line
         self.assertEqual(self.options["set-titles-string"], "herdr · working")
         self.assertNotIn("idle", top)
+
+    def test_bar_shows_needs_you_with_reason(self):
+        notify.record("herdr", "needs", "Merge the MOV helper before or after?")
+        found = watch.announce_state(self.seat, cfg=self.cfg)
+        self.assertEqual(found["word"], "needs you")
+        self.assertIn("! needs you", self.line(statusbar.TOP))
+        # its question is on the seat's own screen: line two never repeats it
+        self.assertEqual(self.line(statusbar.WHY), "")
+        self.assertEqual(self.options["set-titles-string"], "herdr · needs you")
 
     def test_bar_and_row_come_from_one_function(self):
         self.plan("herdr", 1, 4)
@@ -93,6 +103,18 @@ class StatusBar(Sandbox):
         self.assertTrue(patched.called)
         self.assertIn("PATCHED", "\n".join(row))
         self.assertIn("PATCHED", self.options[statusbar.TOP])
+
+    def test_line_two_ends_in_the_single_hint(self):
+        top, why, key, _ = statusbar.lines("herdr", "working", "tasks x 2/5")
+        self.assertTrue(key.startswith("#[fg=#868d97]Ctrl-b m#["), key)
+        for hint in ("Ctrl-b d", "back to menu", "menu here", "close the menu"):
+            for half in (top, why, key):
+                self.assertNotIn(hint, half)
+        statusbar.dress("herdr")
+        self.assertEqual(self.line(statusbar.KEY), "Ctrl-b m  menu ")
+        self.assertEqual(self.line(statusbar.TOP), " herdr")
+        self.assertEqual(self.line(statusbar.WHY), "")
+        self.assertEqual(self.options["set-titles-string"], "herdr")
 
     def test_rename_moves_every_state_file_but_the_turn_latch_and_run_records(self):
         seats = [dict(self.seat)]

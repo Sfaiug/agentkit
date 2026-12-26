@@ -348,6 +348,16 @@ class Recovery(Sandbox):
 
 
 class Bar(Sandbox):
+    def test_the_bar_is_the_row_s_values_and_the_one_key(self):
+        top, why, key, title = statusbar.lines("herdr", "working", "tasks x 2/5")
+        self.assertIn(terminal.state_text("working"), top)
+        self.assertTrue(top.endswith("   tasks x 2/5"), top)
+        self.assertEqual(why, "")
+        self.assertTrue(key.startswith("#[fg=#868d97]Ctrl-b m#["), key)
+        self.assertEqual(title, "herdr · working")
+        for hint in ("Ctrl-b d", "back to menu", "menu here"):
+            self.assertNotIn(hint, top + why + key)
+
     def test_reviewed_text_is_pinned_independently_of_the_renderer(self):
         # Smoke compares the installed tmux options with these same literal expectations.
         env = {**os.environ, "TERM": "xterm-256color", "LC_ALL": "C.UTF-8"}
@@ -769,6 +779,9 @@ class Phone(Sandbox):
         self.fits(screen, width, height)
         if narrow:
             self.assertTrue(top.endswith(f"    {LONG_NAME[:7]}… ! 11 need you"), top)
+        else:
+            # the word the row shows opens the bar, then the name
+            self.assertIn(f"! needs you    {LONG_NAME}", top)
         self.assertTrue(bar.endswith("Ctrl-b m  menu"), bar)
         phone.keys("C-b", "d")
         screen = phone.until("esc leave", prompt="esc leave")

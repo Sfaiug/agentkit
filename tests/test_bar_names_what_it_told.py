@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import look, orch, statusbar, watch
+from agentkit import config, look, orch, statusbar, watch
 from agentkit.guard import commands
 
 SEATS = ("acme", "beta", "gamma")
@@ -77,6 +77,16 @@ class NamesWhatItTold(Sandbox):
         self.assertIn("1 other seat needs you", self.option("acme", statusbar.NEED))
         self.calls.clear()
         self.look()      # each own options' digest is true still, and each right end's
+        self.assertEqual(self.written(), set())
+
+    def test_a_mark_turned_is_told_once_with_the_same_word(self):
+        config.save_session(self.cfg, "acme", "fable", ["fable"])
+        config.set_seat_first("acme", True)
+        self.look()
+        self.assertEqual(self.written(), {"=acme:"})
+        self.assertIn("■", self.option("acme", statusbar.OPTIONS))
+        self.calls.clear()
+        self.look()
         self.assertEqual(self.written(), set())
 
     def test_a_word_that_moves_mid_pass_is_read_by_the_write_after_it(self):

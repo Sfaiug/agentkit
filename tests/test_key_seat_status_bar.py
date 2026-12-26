@@ -92,6 +92,7 @@ class AWorkingSeatWithAPlan(Bar):
 
     def test_the_tick_draws_its_word_name_and_its_plan_as_a_count(self):
         self.assertRegex(self.bar()[0], r"^ *● working +wrk +\S+ 1 of 2$")
+        self.assertRegex(self.bar()[1], TWO)
 
     # never a percentage or a finish time. [2, 14, 19, 23, 26 Oct 2026]
     def test_no_row_of_the_bar_is_a_percentage(self):

@@ -2,8 +2,8 @@
 
 A hook event has the seat looked at again at once, off the harness's path, and the word goes to
 the seat's record and its bar through the one writer; an open menu draws again within two
-seconds of a record's word moving, off an mtime and never a pane capture.
-Offline: a fake tmux (a callable in-process, a
+seconds of a record's word moving, off an mtime and never a pane capture.  The bar's text is
+whole and tmux cuts it on each client.  Offline: a fake tmux (a callable in-process, a
 script on PATH for the hook's own process), fake captures and a throwaway HOME; no tmux server is
 ever started.
 """
@@ -579,6 +579,17 @@ class LiveStatus(unittest.TestCase):
                     menu.last_column(info["word"], *info["bar"],
                                      statusbar.CELLS, tmux=True))[0])
                 self.assertEqual(self.options["set-titles-string"], f"herdr · {word}")
+
+    def test_line_two_is_whole_and_each_client_cuts_it(self):
+        # two cells a glyph, so a cut at an odd column would halve one, and `#`s that tmux
+        # reads doubled and shows once: the option holds it all, and tmux cuts it by cells
+        reason = "#1 漢字" * 40
+        why = statusbar.whys({"word": "needs you", "sentence": reason, "tasks": []})[0]
+        self.assertEqual(statusbar.lines("herdr", "needs you", "", why)[1],
+                         "  " + reason.replace("#", "##"))
+        self.assertIn("/…:" + statusbar.WHY, statusbar.FORMATS[1])
+        statusbar.dress("herdr")
+        self.assertNotIn("status-left-length", self.options)
 
 
 if __name__ == "__main__":
