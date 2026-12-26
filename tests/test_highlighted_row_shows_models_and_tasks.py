@@ -125,6 +125,12 @@ class RowOpens(Sandbox):
             self.assertIn([name, said], [top[n:n + 2] for n in range(len(top))], width)
         at_rest = "".join(self.screen(width=59, pointing=False))
         self.assertIn(f"{name}  {said}  ", at_rest)         # where its row has the room it does too
+        long = "acme-billing-export-2026-checks"
+        self.seats = [{"name": long, "created": 9000}]
+        config.save_session(self.cfg, long, "spark", ["opus"])
+        watch.seat_write(long, word="idle", reason="")
+        top = [line[2:2 + len(said)].strip() for line in self.screen(long, width=55)]
+        self.assertIn(["acme-billing-export-202…", said], [top[n:n + 2] for n in range(len(top))])
 
     def test_squares_the_owner_left_unsent_are_drawn_as_typed_beside_tasks_in_flight(self):
         # beside the row's count, or under a row too narrow for it

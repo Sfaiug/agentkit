@@ -1600,7 +1600,8 @@ def crew_lines(info, widths, layout):
     at, left = top_names(widths, layout)
     indent, rest = " " * at, layout - at - 10       # beside `  review  `
     builds, reviews = info.get("crew") or ((), ())
-    rows = [(_styled_cell("" if "born" in info else info["name"], left, "bold"), "build", builds),
+    name = "" if "born" in info else terminal.cut(info["name"], min(left, 24))
+    rows = [(_styled_cell(name, left, "bold"), "build", builds),
             (_styled_cell(_orchestrator(info, left), left, "muted"), "review", reviews)]
     return [(indent + head + (
         "  " + _styled_cell(role, 6, "dim") + "  "
@@ -4015,13 +4016,14 @@ def usage_detail(cfg, number, width=None, now=None, rows=None, ending=None):
 def meter_lines(cfg, number, widths, layout, now, rows, ending):
     """The main screen's two lines at the top while the pointer or the highlight is on a meter,
     each thing where `crew_lines` has a row's: its label, bold, and what its login says, then its
-    limits, in line one where the login says nothing.  Where line one would not be whole there,
+    limits, in line one where the login says nothing.  Where either would not be whole there,
     both are as `c`'s one line: two cells in, the notes two after the label."""
     label, told, limits = usage_notes(cfg, number, layout - 4, now, rows, ending)
     first, second = (told, limits) if told else (limits, [])
     at, left = top_names(widths, layout)
     if (terminal.cells(label) > left
-            or len(fitting(first, layout - at - left - 2)) < len(first)):
+            or any(len(fitting(notes, layout - at - left - 2)) < len(notes)
+                   for notes in (first, second))):
         at, left = 2, terminal.cells(label)
     return [(" " * at + _styled_cell(head, left, "bold") + "  "
              + joined(notes, layout - at - left - 2)).rstrip()

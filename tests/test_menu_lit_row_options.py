@@ -168,14 +168,15 @@ class Drawn(Sandbox):
 
     def test_a_press_is_none_once_a_draw_moved_its_option_or_made_stop_close(self):
         both = "acme-api", "acme-billing-export-2026"
-        for names, word, none in (both, "working", False), (both[:1], "working", True), (both, "done", True):
-            with self.subTest(names=names, word=word), patch.object(terminal, "_PRESSED", False):
-                for shown, now in (both, "working"), (names, word):
+        for after, none in ([(both, "working")], False), ([(both[:1], "working")], True), (
+                [(both, "done")], True), ([(both[:1], "working"), (both, "working")], True):
+            with self.subTest(after=after, none=none), patch.object(terminal, "_PRESSED", False):
+                for shown, now in [(both, "working"), *after]:
                     with patch.dict(self.SEATS, {"acme-api": (now, (3, 8))}):
                         lines, at = self.row(100, "acme-api", names=shown)
                     if not terminal._PRESSED:        # the button goes down on this one
                         click = terminal.Key("click", "", lines[at].index("stop") + 1, at + 1)
-                        terminal._PRESSED = terminal.under(click, terminal._SPOTS)
+                        terminal._PRESSED = click, terminal.under(click, terminal._SPOTS).identity
                 self.assertEqual(terminal._release(click) is None, none)
 
     def test_a_row_moves_on_while_its_options_stand_over_its_state(self):

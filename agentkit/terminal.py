@@ -902,7 +902,7 @@ _TAKEN = None      # the Keyboard that has the terminal now, or None
 _GIVEN = False     # one gave it back, and no screen is ak's: what is written keeps its colours
 _KEYED = b""       # what a keyboard sent past the key it was read for, or while `sense` asked
 _WAIT_BYTES = None  # bytes decoded inside `waiting_input`, None on a screen that scrolls
-_PRESSED = False   # the Spot the left button went down on, until its release is answered
+_PRESSED = False   # (Key, identity) while the left button is down, True once a draw invalidates it
 _ASKED = False     # a resize or a return from ^Z asked for a draw (`asked_again`)
 _RESIZES = 0       # ... how many were read so far: one between two draws is told (`put_back`)
 _STALE = False     # one read, the terminal taken or a draw held back since the last (`as_drawn`)
@@ -1358,7 +1358,7 @@ def _release(key, buffered=False):
     if not _PRESSED:
         # Only an ordinary release without a press on this screen counts as another key.
         return None if buffered or identity is not None else Key("other")
-    if _PRESSED.identity != identity:
+    if _PRESSED is True or _PRESSED[1] != identity:
         key = None
     if buffered or _HELD is None or key is None:
         _PRESSED = False
@@ -1424,7 +1424,7 @@ def read_key(timeout=None, wake=None):
                 return None
         key = _key(fd)
         if key.name == "press":
-            _PRESSED, key = under(key, _SPOTS), None
+            _PRESSED, key = (key, under(key, _SPOTS).identity), None
         elif coalesce and key.name.startswith("wheel"):
             key = _notches(key, fd)
         elif key.name == "answer":     # the terminal's, to `sense` or `follow`, and no key at all
@@ -1837,11 +1837,13 @@ def lit(lines, spots):
     cell -- is the pointer moved off it, held for `read_key` to answer, and `show` draws that;
     till then the pointer is on nothing drawn, so no move within one spot lets that one go.
     """
-    global _SPOTS, _SHOWN, _PAINTED, _HELD, _POINTER
+    global _SPOTS, _SHOWN, _PAINTED, _HELD, _POINTER, _PRESSED
     on = pointer_spot(_SPOTS).what
     was = _SPOTS.get(_POINTER.row, ())[2:] if _POINTER else ()
     _SHOWN = _PAINTED = lines = list(lines)
     _SPOTS, pointed = spots, pointer_spot(spots)
+    if isinstance(_PRESSED, tuple) and under(_PRESSED[0], spots).identity != _PRESSED[1]:
+        _PRESSED = True
     # off the answered spot onto nothing of its row's same line (a click shrank its cell) or on a
     # resize, not onto another line a scroll moved under a still pointer
     if (_HELD is None and on is not None and under(_POINTER, spots).what is None
