@@ -13,7 +13,6 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
     def running(self):
         self.write_waiter(queued_at=995)
         self.set_rates(run=10, wait=5)
-        (self.proc / "stat").write_text("procs_running 4\n")
         with self.hold() as held:
             self.assertEqual(len(held.slots), 14)
             with patch.object(host, "cpu_room", side_effect=AssertionError("first piece")):
@@ -28,9 +27,9 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
         def advance(delay):
             self.assertFalse(held.lock._is_owned())
             pauses.append(delay)
-            self._advance(delay)
-            if len(pauses) == 2:
-                during()
+            self._advance(delay / 2)
+            during()
+            self._advance(delay / 2)
 
         def poll(seconds):
             self.assertEqual((seconds, wait.call_count), (gate.GATE_POLL, 1))
@@ -39,12 +38,9 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
                 recover()
 
         with patch.object(host.time, "sleep", advance), \
-                patch.object(host, "_procs_running", wraps=host._procs_running) as counts, \
                 patch.object(held.lock, "wait", side_effect=poll) as wait:
             taken = held.take(lambda: wait.called and not recover, claim=claim)
-        looks = 1 + bool(recover)
-        self.assertEqual(pauses, [0.25] * (4 * looks))
-        self.assertEqual(counts.call_count, 5 * looks)
+        self.assertEqual(pauses, [1] * (1 + bool(recover)))
         self.assertEqual(wait.call_count, int(waits))
         self.assertEqual(taken is None, waits and recover is None)
         self.assertEqual(claim.call_count, int(taken is not None))
@@ -102,14 +98,14 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
                 self.set_rates(check=14, run=3, wait=wait)
                 self.take(held, waits)
 
-    def test_missing_counters_leave_the_runnable_check_intact(self):
-        for running in (19, 20):
-            with self.subTest(running=running), self.running() as (held, _):
-                (self.proc / "stat").write_text(f"procs_running {running}\n")
+    def test_missing_counters_leave_the_check_s_own_wait_intact(self):
+        for waits in (0.4, 0.6):
+            with self.subTest(waits=waits), self.running() as (held, _):
                 for path in self.rates:
                     (path if path.name == "cpu.pressure" else path / "cpu.stat").unlink()
-                self.rates.clear()
-                self.take(held, running == 20)
+                self.rates = {self.worker_dir / "cpu.pressure": waits}
+                self._advance()
+                self.take(held, waits > 0.5)
 
 
 if __name__ == "__main__":

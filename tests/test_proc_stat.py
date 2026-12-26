@@ -31,59 +31,6 @@ class ProcStat(unittest.TestCase):
         (self.root / str(pid)).mkdir(exist_ok=True)
         (self.root / str(pid) / name).write_text(text)
 
-    def test_ready_scales_with_groups_not_thread_paths(self):
-        group = self.root / "group"
-        child = group / "below"
-        child.mkdir(parents=True)
-        (group / "cgroup.threads").write_text("7\n")
-        (child / "cgroup.threads").write_text("8\n")
-        for tid in range(7, 17):
-            task = self.root / str(tid) / "task" / str(tid)
-            task.mkdir(parents=True)
-            state = "S" if tid % 2 else "R"
-            (task / "stat").write_text(stat_line(tid, "api) job", state, 1, 123))
-        with patch.object(host, "PROC", self.root), patch.object(host, "Path", wraps=Path) as paths:
-            self.assertEqual(host._ready(group), {"8"})
-            first = paths.call_count
-            paths.reset_mock()
-            # A second look sees new and vanished threads, still building paths by group.
-            (self.root / "8/task/8/stat").unlink()
-            (child / "cgroup.threads").write_text(" ".join(map(str, range(8, 17))))
-            self.assertEqual(host._ready(group), {"10", "12", "14", "16"})
-            self.assertEqual(paths.call_count, first)
-
-    def test_ready_opens_each_thread_stat_once_without_a_file_object(self):
-        group = self.root / "group"
-        group.mkdir()
-        (group / "cgroup.threads").write_text("8\n9\n10\n")
-        stats = []
-        for tid, state in ((8, "R"), (9, "S"), (10, "R")):
-            task = self.root / str(tid) / "task" / str(tid)
-            task.mkdir(parents=True)
-            stat = task / "stat"
-            stats.append(stat)
-            line = stat_line(tid, "name", state, 7, 123, 6).encode()
-            stat.write_bytes(line.replace(b"name", b"api) S 9 (\xc3"))
-            self.assertEqual(host.proc_stat(tid, task.parent), host.ProcStat(state, 7, 123, 6))
-
-        def observe(event, args):
-            if event == "open" and opened is not None:
-                path, mode, _ = args
-                if isinstance(path, int):
-                    path = os.readlink(f"/proc/self/fd/{path}")
-                if os.path.basename(path) == "stat":
-                    opened.append((Path(path), mode))
-
-        opened = []
-        sys.addaudithook(observe)
-        try:
-            with patch.object(host, "PROC", self.root):
-                self.assertEqual(host._ready(group), {"8", "10"})
-            # FileIO reports a mode even when wrapping a descriptor. Raw os.open reports None.
-            self.assertCountEqual(opened, [(stat, None) for stat in stats])
-        finally:
-            opened = None  # Audit hooks cannot be removed.
-
     def test_stats_survive_short_reads_and_close_on_error(self):
         self.write(42, "stat", stat_line(42, "task ) S 1", "R", 7, 123, 6))
         read = os.read

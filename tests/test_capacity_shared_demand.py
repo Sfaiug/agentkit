@@ -54,13 +54,13 @@ class SharedDemandFixture:
         for path, rate in self.rates.items():
             self.totals[path] += rate * delay * 1e6
             (path if path.name == "cpu.pressure" else path / "cpu.stat").write_text(
-                f"some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total={round(self.totals[path])}\n"
+                f"some avg10=0.00 avg60=0.00 avg300=0.00 total={round(self.totals[path])}\nfull avg10=0.00 avg60=0.00 avg300=0.00 total={round(self.totals[path])}\n"
                 if path.name == "cpu.pressure" else f"usage_usec {round(self.totals[path])}\n")
 
     def set_rates(self, *, check=0.0, run=6.0, wait=4.0, seats=0.0, outside=0.0, ak=None):
         runs, ak_rate = check + run, (check + run + seats) if ak is None else ak
         self.rates = {self.cgroups: ak_rate + outside, self.slice_dir: ak_rate, self.runs_dir: runs,
-                      self.worker_dir: check, self.run_scope: run, self.run_scope / "cpu.pressure": wait}
+                      self.worker_dir: check, self.run_scope: run, self.run_scope / "cpu.pressure": wait, self.worker_dir / "cpu.pressure": 0.0}
         self.totals = dict.fromkeys(self.rates, 0.0)
         self._advance(0.0)
 

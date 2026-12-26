@@ -3861,7 +3861,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 def side_by_side():
                     """Each piece's named tests, go after go, until it asks for its whole piece or
                     ends, taking no turn, as those named on the helper (above).  So a go starts
-                    beside its siblings' only while the host's cores, less the threads that want
+                    beside its siblings' only while the host's cores, as the check's threads find
                     one now, fit one more piece (`host.cpu_room`), as a piece's turn does: one go
                     looks at a time, the next once it has started, and one finding no room looks
                     again after a poll or a sibling's end.  Beside none a go starts without a
