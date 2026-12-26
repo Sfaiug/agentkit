@@ -1797,7 +1797,7 @@ def _result_content(line):
 
 
 def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None, goal=None):
-    """Queue `line` on the idle main thread, or write what `goal`, asked first and again after
+    """Queue `line` on the idle main thread, or write what `goal`, asked first and again before
     `allow`, gives instead (method and params, False for nothing, or None for `line`)."""
     outcome = "unsent"
     accepted = _result_content(line)
@@ -1816,7 +1816,8 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
             if current != target or peer.poll(0):
                 return False
             _remaining(client.deadline)
-            return allow() is True and (not goal or (not peer.poll(0) and goal(client, target) == instead))
+            # `allow` last: what it reads can change while the server answers.
+            return (not goal or goal(client, target) == instead) and allow() is True
 
         @contextlib.contextmanager
         def write_window():

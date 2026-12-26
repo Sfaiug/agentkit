@@ -44,7 +44,7 @@ class OverTheServer(wire.MainResult):
             self.allow.assert_called_once_with()
         self.assertEqual(self.offer("uncertain", goal, RECHECK, SET, again=goal), [])
         self.allow.return_value = False
-        self.offer("unsent", goal)
+        self.offer("unsent", goal, RECHECK, again=goal)
         self.allow.assert_called_once_with()
 
     def test_without_an_unfinished_goal_the_line_is_queued(self):
@@ -60,13 +60,13 @@ class OverTheServer(wire.MainResult):
 
     def test_a_goal_changed_or_seat_switched_during_recheck_is_left(self):
         self.allow.side_effect = lambda: (
-            self.assertEqual([unframe(p) for p in self.sent[3:]], [wire.READ, GET]) or True)
+            self.assertEqual([unframe(p) for p in self.sent[3:]], [wire.READ, GET, RECHECK]) or True)
         blocked, paused, none = {"goal": {"status": "blocked"}}, {"goal": {"status": "paused"}}, {"goal": None}
         for first, changed in (
                 *((blocked, c) for c in (paused, {"goal": {"status": "complete"}}, none, {}, None)),
                 (none, paused), (none, blocked)):
             self.assertEqual(self.offer("unsent", first, RECHECK, again=changed), [])
-            self.allow.assert_called_once_with()
+            self.allow.assert_not_called()
         receive = codex.Client.receive
         with patch.object(codex.Client, "receive", lambda c: (
                 len(self.sent) > 3 and unframe(self.sent[-1]) == RECHECK
@@ -74,6 +74,7 @@ class OverTheServer(wire.MainResult):
             for goal in (none, blocked):
                 config.update_session("acme", conversation=None)
                 self.assertEqual(self.offer("unsent", goal, RECHECK, again=goal), [])
+                self.allow.assert_called_once_with()
 
     def test_nested_call_after_write_leaves_outer_reply(self):
         self.serve(self.listener)
