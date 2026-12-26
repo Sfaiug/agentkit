@@ -8395,10 +8395,12 @@ def safety_refusal(plugin, name, queues=False):
 
 def refused_goes_on(plugin, name, cfg=None):
     """Whether that seat's last turn is one its provider's safety check refused and ak is to go on
-    with: not with the switch off, nor where its owner closed the seat or stopped its goal."""
+    with: not with the switch off, nor where its owner paused or closed the seat or stopped its
+    goal."""
     with suppress(OSError, config.Error):       # unread, or the switch mistyped: off
         return bool(config.continue_safety_pause(config.load() if cfg is None else cfg)
-                    and not seat_closed_by_owner(name) and safety_refusal(plugin, name)
+                    and not (config.paused(name) or seat_closed_by_owner(name))
+                    and safety_refusal(plugin, name)
                     and not plugin.goal_stopped(config.session_record(name) or {}))
     return False
 
@@ -8481,9 +8483,9 @@ def safety_continued(cfg, session, harness, dry_run, log):
     plugin = orch.harness_plugin(harness)
 
     def refusal(name, queues=True):
-        """`safety_refusal`, or None where its owner closed the seat."""
+        """`safety_refusal`, or None where its owner paused or closed the seat."""
         with suppress(OSError):
-            if not seat_closed_by_owner(name):
+            if not (config.paused(name) or seat_closed_by_owner(name)):
                 return safety_refusal(plugin, name, queues=queues)
         return None
 
@@ -8501,9 +8503,9 @@ def safety_continued(cfg, session, harness, dry_run, log):
     if dry_run:
         log(f"would continue {name} through its own server: a safety check stopped it")
         return True
-    with notify.session_lock(name) as held:
+    with notify.session_lock(name) as held, look.aside():
         sent = plugin.continue_main(held, found[0], safety_line(held), str(uuid.uuid4()),
-                                    # the switch as it stands now: this pass read it earlier
+                                    # the switch and seat as they stand now: this pass read them earlier
                                     lambda: config.continue_safety_pause(config.load())
                                     and refusal(held) == found,
                                     deadline=time.monotonic() + SENT_WAIT)
@@ -8630,6 +8632,9 @@ def health(cfg, state, dry_run, log, names=None):
             if safety_held(cfg, session, harness, state, dry_run, log):
                 continue
             continued = safety_continued(cfg, session, harness, dry_run, log)
+            if config.paused(name):
+                clear_stall(name, stalls.get(name, {}))
+                continue
             at_prompt = (live or seat_read(name)).get("state") == "at_prompt"
             # Whether a login is expired is the `auth` verb's answer and never the pane's: a
             # pane showing that harness's own logout words is a trigger, and makes the verb
