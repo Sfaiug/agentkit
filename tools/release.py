@@ -3,7 +3,8 @@
 back by itself when the new one fails its health check.
 
 A project copies this file to deploy/release.py and runs it from a systemd timer ten seconds
-after its last look (OnUnitInactiveSec=10s, AccuracySec=1s), as the project's user, never root:
+after the timer starts and after each look (OnActiveSec=10s, OnUnitInactiveSec=10s,
+AccuracySec=1s), as the project's user, never root:
 
     release.py ROOT          one tick for the project installed at ROOT
     release.py ROOT --adopt  make ROOT/repo's checked-out commit the first release
@@ -69,6 +70,10 @@ FAILED = "refs/release/failed/"     # a ref per failed commit keeps it, and its 
 
 class Failed(Exception):
     """A tick that must end red, with the line that says why."""
+
+
+class Restored(Failed):
+    """The live release is back, though its attempt could not be closed."""
 
 
 def say(line):
@@ -267,9 +272,13 @@ def finish_attempt(root, failure):
     except Exception as exc:  # noqa: BLE001 - the next tick tries again
         raise Failed(f"{sha[:12]} failed ({failure}); restoring {previous[:12]} failed too, "
                      f"the next tick tries again: {why(exc)}") from exc
-    git(root / "repo", "update-ref", FAILED + sha, sha)
-    (root / "attempt").unlink()
-    raise Failed(f"{sha[:12]} failed and {previous[:12]} is back live: {failure}")
+    back = f"{sha[:12]} failed and {previous[:12]} is back live: {failure}"
+    try:
+        git(root / "repo", "update-ref", FAILED + sha, sha)
+        (root / "attempt").unlink()
+    except Exception as exc:  # noqa: BLE001 - the next tick tries again
+        raise Restored(f"{back}; recording that failed: {why(exc)}") from exc
+    raise Failed(back)
 
 
 def prune(root):
@@ -338,15 +347,16 @@ def main(argv):
         print("[release] runs as the project's user, never root", file=sys.stderr)
         return 2
     root = Path(argv[1]).resolve()
-    with (root / "tick.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
+    try:
+        with (root / "tick.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
             return adopt(root) if len(argv) == 3 else tick(root)
-        except Exception as exc:  # noqa: BLE001 - a full disk pauses as a red build does
-            say(why(exc))
-            if len(argv) == 2 and not (root / "attempt").exists():    # nothing left to put back
-                time.sleep(RED_PAUSE_SECONDS)
-            return 1
+    except Exception as exc:  # noqa: BLE001 - a full disk pauses as a red build does
+        say(why(exc))
+        put_back = isinstance(exc, Restored) or not (root / "attempt").exists()
+        if len(argv) == 2 and put_back:     # the lock is free by now: an --adopt never waits
+            time.sleep(RED_PAUSE_SECONDS)
+        return 1
 
 
 if __name__ == "__main__":
