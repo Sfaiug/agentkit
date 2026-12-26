@@ -387,21 +387,64 @@ class HistoryTests(unittest.TestCase):
                 self.assertTrue(history.check_passed("r1", "chosen", tree))
                 self.assertEqual(history.test_audit("acme")[0]["tests/test_acme.py"]["catches"], 1)
 
+    def probe(self, command, kind="health", timeout=30):
+        return watch.health_command(self.home, "a" * 40, command, timeout=timeout,
+                                    checked=(self.home / "r1", None, kind, "a" * 40))[0]
+
+    def probes(self, columns, kind="health"):
+        with closing(history._connect(readonly=True)) as db:
+            return db.execute(f"SELECT {columns} FROM checks WHERE kind=? ORDER BY rowid",
+                              (kind,)).fetchall()
+
     def test_a_live_probe_leaves_a_row_only_where_its_answer_changed(self):
         history.start_run("r1", repo="acme", started_at=10)
-        answer, tree = self.home / "answer", "a" * 40
+        history.update_run("r1", finished_at=20)
         for said in (3, 3, 3, 0, 0, 3, 0):
-            answer.write_text(str(said))
+            (self.home / "answer").write_text(str(said))
             for kind in ("deployed", "health"):
-                passed, _ = watch.health_command(self.home, tree, f'exit "$(cat {answer})"',
-                                                 checked=(self.home / "r1", None, kind, tree))
-                self.assertEqual(passed, not said)
+                self.assertEqual(self.probe('exit "$(cat answer)"', kind), not said)
+        for kind in ("deployed", "health"):
+            self.assertEqual(
+                self.probes("exit, requested_at<=started_at AND started_at<=finished_at", kind),
+                [(3, 1), (0, 1), (3, 1), (0, 1)])
+
+    def test_a_live_probe_is_seen_while_it_runs_and_overlapping_ones_keep_their_answers(self):
+        history.start_run("r1", repo="acme", started_at=10)
+        history.update_run("r1", finished_at=20)
+        command, reap, during = "test -e up || sleep 30", watch.box.reaped, []
+        up = self.home / "up"
+        up.touch()
+        for _ in range(2):
+            self.assertTrue(self.probe(command))
+
+        def overlapped(*args):
+            ended = reap(*args)
+            with patch.object(watch.box, "reaped", reap):
+                during.extend(self.probes("exit, finished_at IS NULL"))
+                up.unlink()
+                self.assertFalse(self.probe(command, timeout=0.05))
+            return ended
+        with patch.object(watch.box, "reaped", overlapped):
+            self.assertTrue(self.probe(command))
+        self.assertEqual(during, [(0, 0), (None, 1)])       # the second's row, open again
+        self.assertEqual(self.probes("exit, finished_at IS NULL"), [(0, 0), (0, 0), (None, 0)])
+
+    def test_the_first_pass_that_proves_a_merge_live_keeps_its_moment(self):
+        history.start_run("r1", repo="acme", started_at=10)
+        history.update_run("r1", finished_at=20, final_state="pass", merge_sha="a" * 40, live_at=25)
+        reap = watch.box.reaped
+        # one begun before the run finished, one the clock stepped back in, then proofs
+        for start, end in ((15, 16), (25, 24), (40, 41), (55, 56), (70, 71), (85, 86)):
+            def finish(*args):
+                clock.return_value = end
+                return reap(*args)
+            with patch.object(watch.time, "time", return_value=start) as clock, \
+                    patch.object(watch.box, "reaped", finish):
+                self.assertTrue(self.probe("true"))
+        self.assertEqual(self.probes("started_at, finished_at"),
+                         [(15, 16), (25, 24), (40, 41), (85, 86)])
         with closing(history._connect(readonly=True)) as db:
-            for kind in ("deployed", "health"):
-                self.assertEqual(db.execute(
-                    "SELECT exit, requested_at<=started_at AND started_at<=finished_at FROM checks "
-                    "WHERE kind=? ORDER BY rowid", (kind,)).fetchall(),
-                    [(3, 1), (0, 1), (3, 1), (0, 1)])
+            self.assertEqual(dict(history._proven_live(db, ["r1"], 100)), {"r1": ("a" * 40, 41)})
 
     def test_ended_runs_check_only_the_window_for_suite_runs(self):
         with closing(history._connect()) as db, db:

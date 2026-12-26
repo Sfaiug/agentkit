@@ -10733,8 +10733,8 @@ UP_TO_LAST_TEXT = re.compile(rb"(?s).*(?<!(?=%b).)(?<!(?=%b)..)(?!%b)[^\t-\r\x1c
 
 def health_command(repo, sha, command, checked=None, timeout=HEALTH_TIMEOUT):
     """A live probe bounded by `timeout` and its last output, without inherited pipes holding
-    the tick, leaving its row in history as `gate.run_done_when` does with `checked` where its
-    answer changed (`history.check`): no exit where it timed out."""
+    the tick, leaving its row in history as `gate.run_done_when` does with `checked`, or
+    in that of a repeated answer (`history.check`): no exit where it timed out."""
     try:
         with tempfile.TemporaryFile() as output, \
                 history.check(checked, command, time.time(), changes=True) as ended:

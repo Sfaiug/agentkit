@@ -813,10 +813,10 @@ def check(checked, command, requested_at, place=None, narrow=False, changes=Fals
     `checked` is its `(run directory, round, kind, tree)`, optional `split_id` last (written on insert), None for a check that leaves none,
     `place` this host unless named, and `narrow` true for a narrowed re-run that hands back to
     the whole set if it passes (so `check_passed` never reads it as a pass of the whole check).
-    With `changes`, a live probe's, the row comes as it ends, and only where its exit is not that
-    of the last one this run holds of `command` on its tree, so the first pass keeps its moment
-    (`delivery_latency.PROVEN`): a merge is asked every 15 seconds until it is live and well, and
-    "not yet" again and again was 370,000 of a week's 430,000 rows (26 Dec 2026).
+    With `changes`, a live probe's, the row is the last such probe's where that one only repeated
+    the answer before it (`_repeat`), else a new one: a merge is asked every 15 seconds until it
+    is live and well, and "not yet" again and again was 370,000 of a week's 430,000 rows
+    (26 Dec 2026).
     A run with no row keeps no checks."""
     ended, row = {}, None
     if checked is not None:
@@ -825,13 +825,11 @@ def check(checked, command, requested_at, place=None, narrow=False, changes=Fals
         ended["split_id"] = split_id
         values = (Path(run_dir).name, *rest[:3], command, place or socket.gethostname(),
                   requested_at, time.time(), int(bool(narrow)), split_id)
-        if not changes:
-            row = _write(lambda connection: _started(connection, values))
+        row = _write(lambda connection: changes and _repeat(connection, values)
+                     or _started(connection, values))
     try:
         yield ended
     finally:
-        if checked is not None and changes:
-            row = _write(lambda connection: _changed(connection, values, ended.get("exit")))
         if row:
             _write(lambda connection: connection.execute(
                 "UPDATE checks SET exit=?, cpu_seconds=?, peak_mb=?, prepare_seconds=?, "
@@ -841,14 +839,25 @@ def check(checked, command, requested_at, place=None, narrow=False, changes=Fals
                  time.time(), row)))
 
 
-def _changed(connection, values, exit):
-    """The new row's id, or None where the last such check of the run ended in `exit` too."""
-    run, _, kind, tree, command, *_ = values
-    last = connection.execute(
-        "SELECT exit FROM checks INDEXED BY checks_run_id WHERE run_id=? AND kind IS ? "
-        "AND tree IS ? AND command IS ? ORDER BY rowid DESC LIMIT 1",
+def _repeat(connection, values):
+    """The id of the run's last such check, open again for this one, or None where that one says
+    what the one before it does not: another exit, no end yet, or a proof the one before is not
+    (`delivery_latency.PROVEN`: begun once the run finished, timed in order, ended no later)."""
+    run, _, kind, tree, command, place, requested, started, *_ = values
+    row = connection.execute(
+        "WITH probes AS (SELECT rowid AS id, exit, started_at, finished_at "
+        "FROM checks INDEXED BY checks_run_id WHERE run_id=?1 AND kind IS ?2 AND tree IS ?3 "
+        "AND command IS ?4 ORDER BY rowid DESC LIMIT 2) "
+        "SELECT last.id FROM probes AS last JOIN probes AS before ON before.id < last.id "
+        "WHERE last.exit IS before.exit AND last.started_at <= last.finished_at "
+        "AND before.started_at <= before.finished_at AND before.finished_at <= last.finished_at "
+        "AND before.started_at >= (SELECT finished_at FROM runs WHERE run_id=?1)",
         (run, kind, tree, command)).fetchone()
-    return None if last == (exit,) else _started(connection, values)
+    if row is None:
+        return None
+    connection.execute("UPDATE checks SET exit=NULL, finished_at=NULL, place=?, requested_at=?, "
+                       "started_at=? WHERE rowid=?", (place, requested, started, *row))
+    return row[0]
 
 
 def _started(connection, values):
