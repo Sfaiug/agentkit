@@ -69,9 +69,10 @@ class QuestionWaitsForTheStop(Sandbox):
         return json.loads((self.root / f".agentkit/state/hook-{SEAT}.json").read_text())
 
     def asks(self, question=QUESTION):
-        """The seat's own `ak notify needs`, as its model runs it during a turn: on the clock
-        its hooks read, which date the turn it is asked in."""
-        self.says("needs", question)
+        """A question kept back during the seat's turn: on the clock its hooks read, which date
+        the turn it is asked in."""
+        with patch.object(notify.time, "time", CLOCK):
+            self.assertTrue(notify.keep_back(SEAT, question))
 
     def says(self, *argv):
         with patch.object(notify.time, "time", CLOCK):
