@@ -65,6 +65,27 @@ class CodexQuestionCards(Sandbox):
         self.add('response_item', {'type': 'function_call', 'name': 'request_user_input_async',
                  'call_id': 'call-new', 'arguments': json.dumps(repeated['tool_input'])}, 10003)
 
+    def test_the_owners_words_reach_the_turn_with_each_question_they_may_leave_open(self):
+        """They answer every open question: Codex puts its cards away for a message of theirs."""
+        def told(said='Blue; the shape can wait.'):
+            return notify.answer_context(SEAT, said)
+        again = 'You asked the owner; ask again now any this leaves open'
+        self.assertEqual(told(), '')
+        self.ask()
+        with patch.object(questions, 'dismissed', return_value={
+                codex.question_id('call-acme', i) for i in (0, 1)}):
+            self.assertEqual(told(), '')                # both skipped
+        self.assertEqual(told(), again + '.')           # asked in the turn it reaches
+        self.reply(0)
+        card = notify.owner_messages(SEAT)[-1]['text']
+        self.assertEqual(told(card), '')                # the other card is still up
+        config.seat_file('input', SEAT).write_text(json.dumps(
+            {'source': 'ak', 'at': 10002, 'text': 'continue'}) + '\n')
+        self.assertEqual(told('continue'), '')          # ak's own line
+        self.stopped()
+        self.assertEqual(told(), again + ':' + ''.join(
+            f'\n\nAsked 1970-01-01 02:46:40 UTC:\n{q}' for q in TEXTS))
+
     # Every harness keeps its native question cards. [21 Oct 2026]
     def test_native_cards_are_allowed_and_each_question_survives_acceptance_and_stop(self):
         self.ask()

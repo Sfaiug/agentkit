@@ -735,21 +735,31 @@ def ak_prompt(session, said, notice):
 
 def answer_context(session, said):
     """The open questions this prompt may answer, read before its background look answers them.
+    The owner's words answer them all (`answered`): only their seat can tell which they leave
+    open, and is told to ask those again.  What its running turn asked it has in view, so that
+    is not repeated to it; an answer on a native card leaves every other question up.
 
     Read without the notice lock: a sender holds it while typing a prompt and waiting for
     this hook. Each question keeps its own last-asked date, or an older notice's timestamp.
     """
-    from . import watch
+    from . import questions as asking, watch
+    # Before the notice: a question goes from the seat's record to it, so one is seen in either.
+    kept = asking.unskipped(session, watch.questions_kept(watch.seat_read(session).get("unasked")))
     notice = last(session)
-    if not watch.owner_question(notice) or ak_prompt(session, said, notice):
+    standing = notice if watch.owner_question(notice) else {}
+    if not (standing or kept) or ak_prompt(session, said, standing or {
+            "questions": [q["text"] for q in kept], "time": kept[0].get("at")}):
         return ""
-    dated = notice.get("asked_at") or {}
+    if (seat := conversation_of(session)) and seat[0].card_reply(said):
+        return ""
+    dated = standing.get("asked_at") or {}
     context = []
-    for question in questions(notice):
+    for question in questions(standing):
         asked = dated.get(question_key(question), notice["time"])
         stamp = datetime.fromtimestamp(asked, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         context.append(f"Asked {stamp}:\n{question}")
-    return "Questions you asked the owner that this prompt may answer:\n\n" + "\n\n".join(context)
+    return "\n\n".join(["You asked the owner; ask again now any this leaves open" + (":" if context else "."),
+                        *context])
 
 
 def progress(session, capture, seat_harness):

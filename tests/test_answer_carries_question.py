@@ -68,7 +68,7 @@ class AnswerCarriesQuestion(Sandbox):
             context = self.hook()
         self.assertIn(QUESTION, context)
         self.assertIn("2026-10-16 12:34:56 UTC", context)
-        self.assertIn("this prompt may answer", context)
+        self.assertIn("ask again now any this leaves open", context)
         # The foreground hook reads only: answering stays with the background look.
         self.assertEqual(config.notify_path(SEAT).read_bytes(), before)
 

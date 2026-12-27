@@ -669,6 +669,11 @@ def calls(record, cwd, conversation, after=None):
     return made
 
 
+def card_reply(text):
+    """Codex submits the answer to an async card as a prompt; the other cards stay up."""
+    return text.startswith("<send_user_message_question_reply>")
+
+
 def lines(rollout, conversation, calls=None):
     """Each rollout line, beside the card calls asked up to it, by (tool, call id); the owner
     message it holds, or None; and the (call, index, question asked, answer) of each card
@@ -691,7 +696,7 @@ def lines(rollout, conversation, calls=None):
             item = payload["item"]
             if item.get("client_id") and item["content"] in _result_content(kept["text"]):
                 kept["message_id"] = item["client_id"]
-        if not kept or not kept["text"].startswith("<send_user_message_question_reply>"):
+        if not kept or not card_reply(kept["text"]):
             yield entry, calls, kept, None
             continue
         # Codex 0.163's submitted card reply names its call and question index.
