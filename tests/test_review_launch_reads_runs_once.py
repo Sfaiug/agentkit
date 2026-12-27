@@ -98,6 +98,23 @@ class ReviewLaunchReadsRunsOnce(Sandbox):
         record.save_state(other, {**record.read_state(other), "merged": True, "pr": URL.format(1)})
         self.assertEqual(transitions.budget_failed_reviews(self.repo, 3), [])
 
+    def test_a_review_budget_builds_paths_only_for_full_reads(self):
+        from test_capacity_select_paths import count_paths
+        unrelated = self.run_record(3, pr=URL.format(2))
+        skip = self.run_record(3, review_pr=URL.format(3), base_sha=self.base,
+                               head_sha="b" * 40, finished_at=time.time())
+        failed = self.run_record(3, review_pr=URL.format(1), base_sha=self.base,
+                                 head_sha="a" * 40, finished_at=time.time())
+        with patch.object(parsed, "FRESH", 0):
+            list(record.matching(lambda state: False))
+
+        with count_paths() as made:
+            self.assertEqual(transitions.budget_failed_reviews(self.repo, 3, exclude=str(skip) + "/"),
+                             [(URL.format(1), self.base, "a" * 40, 3)])
+        self.assertIn(failed / "run.json", made)
+        self.assertNotIn(unrelated, made)
+        self.assertNotIn(skip, made)
+
     def test_one_pass_over_the_records_and_one_diff_per_failed_pull_request(self):
         heads = {number: self.head(f"pr-{number}") for number in range(1, 9)}
         # five failed review runs on each of eight pull requests: 1-3 spent the budget among

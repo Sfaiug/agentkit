@@ -427,7 +427,7 @@ def budget_failed_reviews(repo, budget, exclude=None):
                 named.get("state") == "fail" and named.get("review_pr")):
             others.append((run_dir, named))
             continue
-        if not (state := run_record.read_state(run_dir)):
+        if not (state := run_record.read_state(Path(run_dir))):
             continue
         count(state)
         if (not state.get("merged") and state.get("review_pr") and state.get("state") == "fail"
@@ -441,7 +441,7 @@ def budget_failed_reviews(repo, budget, exclude=None):
     if found:
         needed = {key for key, _, _ in found}
         for run_dir, named in others:
-            if not needed.isdisjoint(pr_keys(named)) and (state := run_record.read_state(run_dir)):
+            if not needed.isdisjoint(pr_keys(named)) and (state := run_record.read_state(Path(run_dir))):
                 count(state)
     return [(*failed, spent[key]) for (key, _, _), failed in found.items()
             if key not in merged and spent[key] >= budget]
