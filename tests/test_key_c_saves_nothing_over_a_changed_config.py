@@ -1,15 +1,15 @@
 """A key on `c` writes nothing over a config.toml another process changed since `c` read it: `c`
 saves the config it holds whole, so it would take out what the other wrote, a model
 `watch.follow_model` just added.  A page `c` opens reads the file again on no tick, so a key
-there is read over a changed file however long the other took: Space on `Money`'s `Currency`
+there is read over a changed file however long the other took: → on Limits' `Review rounds`
 leaves the added model and the setting in config.toml as they were, and brings the owner back
-to `c`, which says the key was not taken; the page opened again, Space switches it to euros, the model
+to `c`, which says the key was not taken; the page opened again, → takes it up one, the model
 kept.
 
 Black-box: the program `AK_BIN` names, in a terminal of its own (tests/fixtures/akterm.py), its
 harnesses the fakes of tests/fixtures/fakeadapter.py; the other process is this test, which
 adds a `[models.*]` table and puts the file in place as ak's save does.  Fails on an ak whose
-Space writes the config `c` holds.
+key writes the config `c` holds.
 """
 
 import sys
@@ -41,29 +41,26 @@ class CSavesNothingOverAChangedConfig(unittest.TestCase):
         new.write_text(self.path.read_text() + ADDED)
         new.replace(self.path)
 
-    def test_space_on_a_page_over_a_changed_config_is_not_taken(self):
+    def test_a_key_on_a_page_over_a_changed_config_is_not_taken(self):
         term = Terminal(self.home, size=(100, 30), env={"NO_COLOR": "1"})
-        term.wait("esc leave")
-        term.keys("c", *["j"] * 30, "k")
-        term.wait("› Money")
-        term.keys("Enter")
-        term.wait(lambda screen: "config · money" in screen and "› Currency" in screen
-                  and "$ US dollars" in screen)
+        term.open("Limits")
+        term.wait("› Review rounds")
+        was = akconfig.read(self.home).get("review_rounds")
         self.add()
-        term.keys("Space")
-        term.wait(lambda screen: REFUSED in screen and "› Money" in screen)
+        term.keys("Right")
+        term.wait(lambda screen: REFUSED in screen and "› Limits" in screen)
         cfg = akconfig.read(self.home)
         self.assertEqual(cfg["models"]["acme"]["model"], "claude-acme-1")
-        self.assertNotIn("money", cfg)
+        self.assertEqual(cfg.get("review_rounds"), was)
         term.keys("Enter")
-        term.wait(lambda screen: "config · money" in screen and "› Currency" in screen)
-        term.keys("Space")
-        term.wait("€ euros")
+        term.wait("› Review rounds")
+        term.keys("Right")
+        term.wait("◂ 4 ▸")
         cfg = akconfig.read(self.home)
-        self.assertEqual(cfg["money"]["currency"], "EUR")
+        self.assertEqual(cfg["review_rounds"], 4)
         self.assertEqual(cfg["models"]["acme"]["model"], "claude-acme-1")
         term.keys("Escape")
-        term.wait("› Money")
+        term.wait("› Limits")
         term.keys("Escape")
         term.wait("esc leave")
         term.keys("Escape")

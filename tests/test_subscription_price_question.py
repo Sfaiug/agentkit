@@ -151,6 +151,33 @@ class SubscriptionPriceQuestion(Sandbox):
         self.assertTrue("⏎ sign in" in frames[1][1] and "⏎ price" in frames[2][1])
         self.assertIn("a month · empty: the list price", frames[3][0])
 
+    def test_a_price_typed_says_it_changed_only_where_its_save_changed_it(self):
+        path, plan = config.HOME / config.CONFIG_NAME, "Max\x7f 40x"
+        base, changed = path.read_text(), menu.New()
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        sys.set_int_max_str_digits(640)             # an int of more digits is never written out
+        for kept, typed, said, left in (
+                ("180", None, "", 180), ("180", "", changed, None), ("180.0", "180", "", 180),
+                ("180.0000000000000000000001", "180", changed, 180), ("true", "1", changed, 1),
+                (hex(10 ** 640), None, "", None), (hex(10 ** 640), "19.50", changed, 19.5),
+                ("", "", "", None), ("", "0", changed, 0),
+                *(("", bad, "a price is a number like 180 or 180.50", None)
+                  for bad in ("abc", " 180", "1.234", "1000001"))):
+            with self.subTest(kept=kept[:30], typed=typed):
+                path.write_text(base + (kept and "\n[money.paid.EUR.anthropic]\n"
+                                                 f'"Max\\u007f 40x" = {kept}\n'))
+                cfg = config.load()
+                write = menu.setting(cfg, "subscriptions", "money", money.currency)[2]
+                with patch.object(terminal, "field", return_value=typed):
+                    answer = menu.price_field(cfg, "anthropic", plan, write, None)
+                self.assertEqual((answer, type(answer)), (said, type(said)))
+                self.assertEqual(money.typed(config.load(), "anthropic", plan, "EUR"), left)
+
+    def test_a_table_however_deep_under_money_loads(self):
+        with (config.HOME / config.CONFIG_NAME).open("a") as file:
+            file.write("\n[money." + ".".join(["deep"] * 650) + "]\nvalue = 1\n")
+        self.assertIn("deep", config.load()["money"])
+
     def test_never_asked_cases_stay_quiet_and_priced_skips_history(self):
         self.cfg["providers"]["anthropic"]["accounts"] = ["first", "same", "free", "none"]
         config.save(self.cfg)
