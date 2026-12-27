@@ -600,7 +600,7 @@ def reply_at(name, since, seat=None):
                     if "replies" not in m and m["at"] > since), default=None)
 
 
-def answer_written(name, at=None, wait=0):
+def answer_written(name, at=None, wait=0, ask=True):
     """A message of the owner's in that seat's conversation, written after what it asked them,
     answers it now, by the path their prompt takes (`answered`), whoever asked it.  Their prompt
     hook cannot say so: a harness hands it the turns it begins itself -- a scheduled check-in,
@@ -608,7 +608,7 @@ def answer_written(name, at=None, wait=0):
     only its conversation marks them nobody's words (`owner_said`, which also leaves ak's own
     lines out).  `wait` gives a prompt's own message that long to arrive: a harness may write it
     only after its prompt hook returns.  Read only while something asked stands; a question kept
-    back whose turn's end is on record is asked first, as `answered` asks it, and one whose turn
+    back whose turn's end is on record is asked first (`ask`), as `answered` asks it, and one whose turn
     still runs waits for the look that asks it, which dates it.  None where the seat's harness
     cannot say whose its messages are, and only its hook can."""
     from . import watch
@@ -625,7 +625,7 @@ def answer_written(name, at=None, wait=0):
                 if replies:
                     native_answered = bool(answered(name, at or time.time(), typed=message["at"],
                                                    replies=replies)) or native_answered
-    if watch.seat_read(name).get("unasked"):
+    if ask and watch.seat_read(name).get("unasked"):
         with session_lock(name) as locked:
             ask_kept(locked, ended=True)
     since, kept = asked_at(name), watch.seat_read(name).get("unasked")
