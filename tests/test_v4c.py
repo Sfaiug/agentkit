@@ -388,9 +388,11 @@ sys.exit(item.get("rc", 0))
         gitcall.git(repo, "remote", "add", "origin", "git@github.com:me/repo.git")
         self.reply("api --paginate search/issues -X GET -f "
                    "q=is:pr is:open draft:false user:me -author:me -f per_page=100",
-                   [{"items": []}, {"items": [{"pull_request": {"html_url": URL}, "number": 7}]}])
+                   [{"items": []}, {"items": [{"pull_request": {"html_url": URL}, "number": 7,
+                                               "author_association": "COLLABORATOR"}]}])
         self.reply("api repos/me/repo/pulls/7", {"state": "open", "html_url": URL,
-                   "head": {"sha": SHA}, "user": {"login": "bob"}, "number": 7})
+                   "head": {"sha": SHA}, "user": {"login": "bob"}, "number": 7,
+                   "author_association": "COLLABORATOR"})
         self.reply(f"pr view {URL} --json reviews", {"reviews": []})
 
     def test_retry_delays_recover_old_giveup_and_failed_launches(self):
