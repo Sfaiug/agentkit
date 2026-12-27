@@ -189,13 +189,18 @@ try:
                     had = json.load(fh, parse_constant=finite, parse_float=finite)
             except ValueError as exc:
                 sys.exit(f"muse: {path}: {exc}; left as it is")
-        if not isinstance(had, dict) or not shaped(had.get("hooks")):
+        if not isinstance(had, dict) or not shaped(had.get("hooks")) or not isinstance(
+                had.get("tui"), (dict, type(None))):
             sys.exit(f"muse: {path} is not settings of Muse's shape; left as it is")
         hooks = {event: kept for event, groups in (had.get("hooks") or {}).items()
                  if (kept := theirs(groups))}
         for event, groups in ours.items():
             hooks[event] = hooks.get(event, []) + groups
-        data = {"schema_version": 1, **had, "hooks": hooks}     # Muse refuses a file without one
+        # until this is set, Muse's welcome (1.5.5) asks over a session's prompt which colours fit
+        # the terminal, and nothing typed reaches the prompt
+        tui = {**(had.get("tui") or {}), "welcome_shown": True}
+        # Muse refuses a file without a schema_version
+        data = {"schema_version": 1, **had, "tui": tui, "hooks": hooks}
         if data != had:
             fd, tmp = tempfile.mkstemp(dir=os.path.dirname(real), prefix=".settings.json.")
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
