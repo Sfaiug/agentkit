@@ -354,6 +354,23 @@ TURN_USAGE_MIGRATIONS = (("machine", "TEXT"),)
 TURN_MACHINES = "turn-machines"
 
 
+_TABLE_MIGRATIONS = (
+    ("runs", MIGRATIONS), ("phases", PHASE_MIGRATIONS), ("checks", CHECK_MIGRATIONS),
+    ("reviews", REVIEW_MIGRATIONS), ("findings", FINDING_MIGRATIONS), ("owner", OWNER_MIGRATIONS),
+    ("dones", DONE_MIGRATIONS), ("done_checks", DONE_CHECK_MIGRATIONS),
+    ("meter_readings", METER_READING_MIGRATIONS), ("turn_usage", TURN_USAGE_MIGRATIONS),
+)
+_SCHEMA_TABLES = frozenset((
+    "kept", "runs", "phases", "checks", "test_reds", "conflicts", "reviews", "findings",
+    "owner", "dones", "done_runs", "done_checks", "meter_readings", "turn_usage",
+))
+_AK_TABLES = _SCHEMA_TABLES | {"seat_sources", "seat_usage", "seat_turns", "seat_turn_models"}
+_SCHEMA_INDEXES = frozenset((
+    "finished_runs_by_repo", "checks_run_id", "checks_repository_id",
+    "checks_split_times", "checks_split_runs", "sharded_runs",
+))
+
+
 def path():
     """The history database follows the configured HOME, including test homes."""
     return config.HOME / "history.db"
@@ -393,14 +410,7 @@ def _connect(*, readonly=False):
     connection.execute(DONE_CHECKS_SCHEMA)
     connection.execute(METER_READINGS_SCHEMA)
     connection.execute(TURN_USAGE_SCHEMA)
-    for table, migrations in (("runs", MIGRATIONS), ("phases", PHASE_MIGRATIONS),
-                              ("checks", CHECK_MIGRATIONS),
-                              ("reviews", REVIEW_MIGRATIONS), ("findings", FINDING_MIGRATIONS),
-                              ("owner", OWNER_MIGRATIONS),
-                              ("dones", DONE_MIGRATIONS),
-                              ("done_checks", DONE_CHECK_MIGRATIONS),
-                              ("meter_readings", METER_READING_MIGRATIONS),
-                              ("turn_usage", TURN_USAGE_MIGRATIONS)):
+    for table, migrations in _TABLE_MIGRATIONS:
         have = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
         for name, kind in migrations:
             if name not in have:
@@ -2187,15 +2197,39 @@ def running():
         return []
 
 
+def _needs_migration(connection):
+    """Whether an existing database holds an ak table still behind the current schema."""
+    tables = {name for name, in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not (tables & _AK_TABLES):
+        return False
+    if not (_SCHEMA_TABLES <= tables) or not (_SCHEMA_INDEXES <= _indexes(connection)):
+        return True
+    if (connection.execute("PRAGMA user_version").fetchone()[0] < 3
+            or not connection.execute("SELECT 1 FROM kept").fetchone()):
+        return True
+    dropped = set(DROPPED) if sqlite3.sqlite_version_info >= (3, 35) else set()
+    for table, migrations in _TABLE_MIGRATIONS:
+        have = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+        if any(name not in have for name, _ in migrations) or (table == "runs" and (dropped & have)):
+            return True
+    return False
+
+
 def _ensure_migrated():
     """Bring an old database up to the current schema, best effort.
 
     Reads open read-only, so a database last written before the task-size columns
     existed would stay unreadable to them until some later write migrates it.  A
-    database that cannot be migrated -- read-only, missing -- is left alone, and
-    the read that asked goes on to fail soft as it always has.
+    database that cannot be migrated -- read-only, missing -- or one already at
+    the current schema or holding no ak table is left alone, so reads never wait
+    on the writer lock or touch a WAL, and fail soft as before.
     """
     try:
+        if not path().exists():
+            return
+        with _LOCK, contextlib.closing(_connect(readonly=True)) as connection:
+            if not _needs_migration(connection):
+                return
         with _writing():
             _connect().close()
     except (OSError, sqlite3.Error, TypeError, ValueError):

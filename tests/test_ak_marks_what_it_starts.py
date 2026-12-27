@@ -22,7 +22,7 @@ from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import REPO, Sandbox  # noqa: E402
-from agentkit import config, gc, menu, orch, owner, update, warm, watch, worker  # noqa: E402
+from agentkit import config, gc, kept_count, menu, orch, owner, update, warm, watch, worker  # noqa: E402
 
 MARKED = "4026531836 4242 777 4200 ak watch"
 # `ak usage` through bin/ak, its body a stand-in reporting what it runs under
@@ -129,6 +129,7 @@ class AkMarksWhatItStarts(Sandbox):
             return SimpleNamespace(pid=0, returncode=0)
         starts = {
             "gc.schedule_gc": lambda: gc.schedule_gc(print),
+            "kept_count.schedule": lambda: kept_count.schedule(print),
             "update.start": lambda: update.start("claude"),
             "menu.update_first": menu.update_first,
             "menu.stop_behind": lambda: menu.stop_behind("acme", True),
