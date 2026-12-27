@@ -85,6 +85,7 @@ class AskedAgain(Sandbox):
         self.reopened(230.0, "boot")
         self.asks(235.0, THIRD)
         self.asks(237.0, THIRD)         # its card shown twice
+        self.assertEqual(questions.pending("acme"), [THIRD])    # before its turn ends too
         self.assertEqual(self.turn_ends(240.0), ([THIRD], "needs you"))
         self.assertEqual(notify.last("acme")["asked_at"], {notify.question_key(THIRD): 100.0})
         self.answers(250.0, THIRD)
