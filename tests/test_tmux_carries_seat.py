@@ -1,6 +1,6 @@
 """Whatever a seat starts in tmux speaks for that seat: the seat's tmux shim gives every command
-that starts a process `-e AGENTKIT_SESSION=<seat>`, so an `ak run --review-pr` started in a tmux
-session the seat made is the seat's own, as it is from the seat's shell.
+that starts a process `-e AGENTKIT_SESSION=<seat>` (and `config.PINS`), so an `ak run --review-pr`
+started in a tmux session the seat made is the seat's own, as it is from the seat's shell.
 
 Offline: the shim is `tmux` first on PATH and a fake real tmux behind it records the argv it is
 handed, NUL-separated, so a word holding spaces or a newline is seen whole.  No tmux server is
@@ -19,11 +19,12 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import pane_scope
+from agentkit import config, pane_scope
 
 SHIM = REPO / "tools/tmux-shim"
 REAL = "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$RAN_LOG\"\n"
-SEAT = ["-e", "AGENTKIT_SESSION=mine"]
+SEAT = [*(word for key, value in config.PINS.items() for word in ("-e", f"{key}={value}")),
+        "-e", "AGENTKIT_SESSION=mine"]
 OWNED = [*SEAT, "-e", "AK_TMUX_OWNER=mine"]      # a new session also names its creator
 REVIEW = "ak run --review-pr https://github.com/acme/api/pull/7 --bg"
 

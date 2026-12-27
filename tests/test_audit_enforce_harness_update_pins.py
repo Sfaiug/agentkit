@@ -175,25 +175,38 @@ class HarnessUpdatePins(PinnedHome):
             subprocess.run(tmux_argv("agentkit-test", "kill-server"), capture_output=True)
 
     def test_what_a_seat_starts_in_tmux_updates_nothing(self):
+        on = {"MUSE_NO_AUTO_UPDATE": "0", "MUSE_LAUNCHER_INSTALL": "1"}
         starts = ("new-session -d -s side", "new-window -d -t work:", "split-window -d -t work:0",
                   "respawn-pane -k -t one:", "respawn-window -k -t two:")
         with Home() as home:
             home.write(".agentkit/state/session-acme.json", {})
-            home.fake("muse", '#!/bin/sh\necho "$MUSE_NO_AUTO_UPDATE $MUSE_LAUNCHER_INSTALL" >>"$HOME/seen"\n')
+            home.fake("muse", '#!/bin/sh\necho "$MUSE_NO_AUTO_UPDATE $MUSE_LAUNCHER_INSTALL" >>"$HOME/$1"\n')
             (home.path / "shims").mkdir()
             (home.path / "shims/tmux").symlink_to(REPO / "tools/tmux-shim")
             seat = {"AGENTKIT_SESSION": "acme", "PATH": f"{home.path}/shims:{home.env['PATH']}"}
-            for name in ("work", "one", "two"):     # a server up since a shell that turns it on
-                home.run("tmux", "-L", "jobs", "new-session", "-d", "-s", name, "sleep 60",
-                         env={"MUSE_NO_AUTO_UPDATE": "0", "MUSE_LAUNCHER_INSTALL": "1"})
-            for words in starts:
-                done = home.run("tmux", "-L", "jobs", *words.split(), "muse", env=seat)
+            conf = home.path / "on.conf"            # a server that turns the updater on ...
+            conf.write_text("".join(f"set-environment -g {key} {value}\n" for key, value in on.items()))
+
+            def tmux(*args, env=None):
+                done = home.run("tmux", "-L", "jobs", "-f", str(conf), *args, env=env)
                 self.assertEqual(done.code, 0, done.err)
-            seen, deadline = home.path / "seen", time.monotonic() + 30
-            while not seen.exists() or len(seen.read_text().splitlines()) < len(starts):
-                self.assertLess(time.monotonic(), deadline, "not every muse ran")
-                time.sleep(.02)
-            self.assertEqual(seen.read_text().splitlines(), ["1 0"] * len(starts))
+
+            def seen(name, count):
+                path, deadline = home.path / name, time.monotonic() + 30
+                while not path.exists() or len(path.read_text().splitlines()) < count:
+                    self.assertLess(time.monotonic(), deadline, f"not every muse of {name} ran")
+                    time.sleep(.02)
+                return path.read_text().splitlines()
+
+            tmux("new-session", "-d", "-s", "first", "muse seat; sleep 60", env=seat)   # starts it
+            for name in ("work", "one", "two"):     # ... as do the sessions on it
+                tmux("new-session", "-d", "-s", name,
+                     *(word for pair in on.items() for word in ("-e", "=".join(pair))), "sleep 60")
+            for words in starts:
+                tmux(*words.split(), "muse", "seat", env=seat)
+            self.assertEqual(seen("seat", 1 + len(starts)), ["1 0"] * (1 + len(starts)))
+            tmux("new-session", "-d", "-s", "personal", "muse", "personal")     # no seat's: as it was
+            self.assertEqual(seen("personal", 1), ["0 1"])
 
     def test_installer_keeps_claude_and_codex_guards(self):
         # Run only the existing configuration/alias sections, in the fake HOME. Installing

@@ -17,8 +17,9 @@ What a seat starts in tmux speaks for that seat, as what it runs in its own shel
 a pane's process in its server's environment, not the caller's, so a `tmux new-session` the seat
 ran would otherwise start an `ak run --review-pr` that knows no seat -- reviewed as someone
 else's PR, merged by no one, its ending told to no one.  Each command that starts a process
-(`STARTS`) gets `-e AGENTKIT_SESSION=<seat>` after its name; a `-e` of the seat's own later in the
-command wins, as tmux takes the last.  Out of reach, by design: `run-shell`, `if-shell`,
+(`STARTS`) gets `-e AGENTKIT_SESSION=<seat>` after its name, and one `-e` for each of `config.PINS`,
+so no harness it starts updates itself; a `-e` of the seat's own later in the command wins, as tmux
+takes the last.  Out of reach, by design: `run-shell`, `if-shell`,
 `pipe-pane` and `display-popup`.
 
 Which session a `-t` names is answered by the real tmux, with a read-only command of the SAME
@@ -144,7 +145,7 @@ def _pane_launcher():
 
 def tmux_owned(args):
     """Tag each new session at creation, including unnamed ones and commands chained with `;`,
-    and give each command that starts a process (`STARTS`) the seat's name.
+    and give each command that starts a process (`STARTS`) the seat's name and `config.PINS`.
 
     `-e` belongs to new-session itself: no later lookup can tag the wrong session, and `-A`
     attaching an existing session leaves its ownership alone.
@@ -161,10 +162,12 @@ def tmux_owned(args):
             result.append(";")
         command = guarded(cmd[0], STARTS)
         shell = local and command and _shell_command(command, cmd[1:])
-        if command == "new-session":
-            cmd = [cmd[0], "-e", f"{TMUX_OWNER}={own}", *cmd[1:]]
         if command:
-            cmd = [cmd[0], "-e", f"{config.SESSION_ENV}={own}", *cmd[1:]]
+            values = {**config.PINS, config.SESSION_ENV: own}
+            if command == "new-session":
+                values[TMUX_OWNER] = own
+            cmd = [cmd[0], *(word for pair in values.items() for word in ("-e", "=".join(pair))),
+                   *cmd[1:]]
             changed = True
         result.extend(cmd)
         if shell:
@@ -176,19 +179,6 @@ def tmux_owned(args):
             for index in reversed(shells):
                 result[index:index] = launcher
     return result if changed else args
-
-
-def pin_server(tmux, args):
-    """`config.PINS` in the environment of the server that call starts something on, which what it
-    starts takes: it may have been up since before they were, or be no server of ak's.  One not
-    up yet refuses this, and takes them from the call that starts it.  A call of its own, so the
-    seat's keeps its words, and its room in tmux's one message."""
-    words = [word for pin in config.PINS.items() for word in (";", "set-environment", "-g", *pin)]
-    try:
-        subprocess.run([tmux, *server_opts(args)[0], *words[1:]], stdin=subprocess.DEVNULL,
-                       capture_output=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        pass        # the seat's own call says what is wrong with that server
 
 
 def guarded(name, known=(*ENDS, *TYPES)):
@@ -623,8 +613,6 @@ def main(args):
     if reason:
         sys.stderr.write(reason + "\n")
         return 1
-    if run is not rest:
-        pin_server(real, rest)
     os.execv(real, [real, *run])
 
 
