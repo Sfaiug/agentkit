@@ -131,9 +131,32 @@ class Health(seats.SeatErrorRecord):
             with lock(name, *args) as held:
                 self.refuse_again()
                 yield held
-        waited = patch.object(notify, "session_lock", refused_meanwhile)
-        self.assertFalse(told(watch.GIVE_UP, waited.start))
-        waited.stop()
+        def error_at(*args, read=codex.error_at):       # Codex writes as ak reads
+            found = read(*args)
+            if not again:
+                again.append(self.refuse_again())
+            return found
+
+        again = []
+        for during in ((notify, "session_lock", refused_meanwhile), (codex, "error_at", error_at),
+                       (watch, "seat_model", lambda *_a: ("claude", "anthropic"))):     # it moved
+            with self.subTest(during[1]):
+                self.seat_refused()
+                self.look()
+                waited = patch.object(*during)
+                self.assertFalse(told(2 * watch.GIVE_UP, waited.start))
+                waited.stop()
+
+        self.seat_refused()
+        self.look()
+        record = config.session_path(self.name)
+        self.assertFalse(told(watch.GIVE_UP, lambda: record.rename(self.root / "record")))
+        (self.root / "record").rename(record)
+        self.now += 2 * watch.GIVE_UP       # no look meanwhile; the next reads a newer refusal first
+        self.refuse_again()
+        failing = patch.object(codex, "error_at", side_effect=OSError(5, "I/O error"))
+        self.assertFalse(told(60, failing.start))
+        failing.stop()
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()

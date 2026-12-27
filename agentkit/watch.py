@@ -2177,21 +2177,31 @@ def recorded_error_at(harness, name):
         return None, None
 
 
-def asks_too_soon(harness, name, mark, entry):
+def asks_too_soon(cfg, harness, name, mark, entry):
     """Whether asking the owner to get that seat going, stalled on `mark` (None for no known
     stall), waits for a later look.  Its tries through its own server come up to an hour apart
     (`safety_continued`), so a refusal younger than two may not have stood through an hour of
-    them.  Decided on the disk as it is now, not on what this pass read: where a refusal began or
-    ended the record since `mark` was read, the next look names it anew.  What ends the record may
-    be a refusal while that cannot be read, so that waits two hours too, from `entry`'s `unread`.
+    them.  Decided on the disk as it is now, not on what this pass read: where the seat moved to
+    another harness, or a refusal began or ended the record, the next look names it anew.  What
+    ends the record may be a refusal while that cannot be read, so that waits until no look has
+    read it for two hours (`entry`'s `unread`).
     `may_ask_owner` holds the seat's session lock meanwhile."""
     plugin, error, when = orch.harness_plugin(harness), None, None
     with suppress(OSError, config.Error), look.aside():
-        record = config.resolved_record(name) or {}
-        if plugin.queues_on(record) is False:
-            return False
-        cwd = record.get("cwd")
-        error, when = plugin.error_at(record, cwd, plugin.conversation(record, cwd))
+        if seat_model(cfg, name)[0] != harness:
+            return True
+        if not hasattr(plugin.module, "result_thread"):
+            return False        # it has no such server, whatever its record would say
+        if record := config.resolved_record(name):
+            if plugin.queues_on(record) is False:
+                return False
+            cwd = record.get("cwd")
+            # Twice: that lock keeps no harness from writing its own record during the first.
+            first, again = (plugin.error_at(record, cwd, plugin.conversation(record, cwd))
+                            for _ in range(2))
+            if again != first:
+                return True
+            error, when = again
     now = time.time()
     if error is None:
         return now - entry.setdefault("unread", now) < 2 * GIVE_UP
@@ -2201,7 +2211,7 @@ def asks_too_soon(harness, name, mark, entry):
 
 
 @contextmanager
-def may_ask_owner(harness, name, mark, entry, dry_run, log):
+def may_ask_owner(cfg, harness, name, mark, entry, dry_run, log):
     """Whether to ask the owner to get that seat going now (`asks_too_soon`), its session lock
     held until they are asked, so no turn ak begins there is refused in between."""
     with ExitStack() as held:
@@ -2212,7 +2222,7 @@ def may_ask_owner(harness, name, mark, entry, dry_run, log):
             log(f"WARN {name}: {exc}; asking its owner waits for the next look")
             yield False
             return
-        yield not asks_too_soon(harness, name, mark, entry)
+        yield not asks_too_soon(cfg, harness, name, mark, entry)
 
 
 def recorded_refusal_at(harness, name):
@@ -8817,7 +8827,10 @@ def health(cfg, state, dry_run, log, names=None):
             # Suspected auth takes the quiet escalation path even when `API Error` coexists.
             # Only verified auth messages get an immediate needs-login notice, but neither
             # known nor unknown logout wording can receive a capacity nudge.
-            mark = stall_mark(harness, pane, name, log)
+            recorded = recorded_error(harness, name)
+            if recorded is not None or continued is not None:       # this look read what ends it
+                entry.pop("unread", None)
+            mark = stall_mark(harness, pane, name, log, recorded=recorded)
             if not mark:
                 if entry.get("signature"):
                     log(f"{name}: moving again")
@@ -8833,7 +8846,7 @@ def health(cfg, state, dry_run, log, names=None):
                         if (name in sync_seen(state, load_state()) or not _same_pane(session) or
                                 stalls.get(name, {}).get("told") or pane_text(session) != pane):
                             continue
-                        with may_ask_owner(harness, name, mark, entry, dry_run, log) as may:
+                        with may_ask_owner(cfg, harness, name, mark, entry, dry_run, log) as may:
                             if not may:
                                 continue
                             text = stuck_notice(name, harness)
@@ -8909,7 +8922,7 @@ def health(cfg, state, dry_run, log, names=None):
                     # its composer, which says nothing of anyone having opened the seat
                     text = (f"{name} is stalled on {mark} for an hour and typing has not moved it; "
                             "open the host, press this session's number, and get it going again.")
-                    with may_ask_owner(harness, name, mark, entry, dry_run, log) as may:
+                    with may_ask_owner(cfg, harness, name, mark, entry, dry_run, log) as may:
                         if not may:
                             continue
                         if dry_run:

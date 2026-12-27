@@ -45,6 +45,7 @@ class AuthWatch(unittest.TestCase):
         self.stack.enter_context(patch.object(orch, "records", return_value={}))
         self.harness = "claude"
         self.stack.enter_context(patch.object(watch, "seat_model", lambda *_: (self.harness, "test")))
+        self.stack.enter_context(patch.object(config, "resolved_record", return_value={"cwd": "/"}))
         self.pane = self.fixture("claude")
         self.capture = self.stack.enter_context(patch.object(watch, "pane_text", lambda _: self.pane))
         self.typed = self.stack.enter_context(patch.object(watch, "type_into", return_value=True))
