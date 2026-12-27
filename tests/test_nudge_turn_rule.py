@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import REPO, Sandbox
 from fixtures.seats import chat, cursor_read, reads_cursor
 from agentkit import (config, history, host, job as jobs, menu, notify, orch, questions, record,
-                      run, stop, suite_times, watch)
+                      run, stop, suite_times, update, watch)
 
 SEAT, OTHER = "acme-api", "fix-api"
 HARNESSES = ("muse", "opencode")
@@ -331,6 +331,21 @@ class NudgeTurnRule(Sandbox):
                     watch.health(self.cfg, {"stalls": {}}, False, lambda line: None)
                 self.assertEqual(notify.last(SEAT)["text"], question)
                 self.assertEqual(self.sent, [])
+
+    def test_h_the_turn_a_ticks_reminder_opens_is_no_time_to_upgrade(self):
+        for harness in HARNESSES:
+            with self.subTest(harness=harness):
+                self.setUp()
+                self.harness = harness
+                self.pane = self.screen("working")
+                self.assertEqual(notify.main(["needs", "Which account should I use?"]), 0)
+                self.stopped()
+                self.said = "Built."
+                with patch.object(notify, "progress", return_value=None):
+                    watch.health(self.cfg, {"stalls": {}}, False, lambda line: None)
+                self.assertEqual(len(self.sent), 1)
+                self.assertEqual(watch.seat_read(SEAT)["word"], "needs you")
+                self.assertEqual(update.working_sessions(self.cfg), [SEAT])
 
     def test_i_a_line_typed_where_the_turn_ended_asks_the_question_first(self):
         """A run ending at the quiet prompt types its hand-back before any tick looks: a kept

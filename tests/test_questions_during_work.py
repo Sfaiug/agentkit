@@ -189,6 +189,38 @@ class QuestionsDuringWork(Sandbox):
                 notify.answered(SEAT, self.now + 1)
                 self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
 
+    def test_a_question_asked_as_the_seat_is_read_is_no_stop(self):
+        for harness, _manifest in config.manifests():
+            with self.subTest(harness=harness):
+                self.setUp()
+                self.harness = harness
+                config.plan_path(SEAT).write_text("- [ ] the parser reads both schemas\n")
+                before = self.looked("prompt", self.fact("at_prompt"))
+                hidden = watch._hidden_question
+
+                def asked(*args, **kw):
+                    self.assertEqual(notify.main(["needs", FIRST]), 0)
+                    return hidden(*args, **kw)
+
+                with self.clock(1), patch.object(watch, "_hidden_question", side_effect=asked):
+                    during = watch.session_state(SEAT, session={"name": SEAT}, cfg=self.cfg)
+                self.assertEqual((during["word"], during["reason"]), before)
+
+    def test_the_bar_says_only_the_question_the_chat_left_out(self):
+        for harness, _manifest in config.manifests():
+            if not watch.stop_enforced(harness):
+                continue
+            with self.subTest(harness=harness):
+                self.setUp()
+                self.harness = harness
+                self.asks(FIRST)
+                self.asks(SECOND)
+                with patch.object(notify, "conversation_of", chat(lambda: FIRST)):
+                    self.assertEqual(self.looked("prompt", self.fact("at_prompt")),
+                                     ("needs you", FIRST + " Also: " + SECOND))
+                self.assertIn(SECOND, self.options[statusbar.WHY])
+                self.assertNotIn(FIRST, self.options[statusbar.WHY])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

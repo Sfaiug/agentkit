@@ -56,6 +56,27 @@ class StopParity(unittest.TestCase):
                 self.look(f)
                 self.assertEqual(f.sent, ["continue"])
 
+    def test_a_question_the_look_could_not_ask_is_published_once_it_is(self):
+        """A card pass holds the notice lock as the look finds the turn over, and the owner's
+        draft keeps the reminder out: the question still reaches the record its bar is drawn from."""
+        promote = watch.ask_kept_back
+
+        def locked(*args, **kwargs):
+            with notify.name_lock(fixture.SEAT):
+                return promote(*args, **kwargs)
+
+        for harness in fixture.HARNESSES:
+            with self.subTest(harness=harness):
+                f = self.seat(harness)
+                empty, typed = fixture.TYPED[harness]
+                f.pane = f.pane.replace(empty, typed.format("Also check the logs"))
+                f.said = "Built."
+                self.assertEqual(notify.main(["needs", "Which schema?"]), 0)
+                with patch.object(watch, "ask_kept_back", side_effect=locked):
+                    self.look(f)
+                self.assertEqual(f.sent, [])
+                self.assertEqual(watch.seat_read(fixture.SEAT)["reason"], "Which schema?")
+
     def test_a_move_owed_at_a_completion_goes_in_before_its_continue(self):
         for harness in fixture.HARNESSES:
             with self.subTest(harness=harness):

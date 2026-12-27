@@ -4111,6 +4111,7 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
             ask_pass = not handled or (
                 handled_at is not None and prompted_at(name) > max(handled_at, 0))
 
+    notice = notify.last(name)
     answer = announce_state(session, cfg=cfg, look=True, number=number, records=records,
                             on_look=check_refusal if harness and not failed and not dismissed else None,
                             looked=True, dismissed=dismissed)
@@ -4125,14 +4126,17 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
     if stop_enforced(harness):
         # A completion is already an event, not a suspected stall. The wrapper supplies
         # this look even where the harness has no native Stop callback.
-        if stop_nudge(session, harness, pane_text(session), notify.last(name),
-                      menu_mod.run_records() if records is None else records, False,
-                      lambda _: None):
+        # Published again where that sent the seat on, or its notice changed since the look began:
+        # one that found the notice lock taken left its question for `stop_nudge` to ask.
+        nudged = stop_nudge(session, harness, pane_text(session), notify.last(name),
+                            menu_mod.run_records() if records is None else records, False,
+                            lambda _: None)
+        if nudged or notify.last(name) != notice:
             # under the seat's lock and the name it goes by, as a rename publishes: a record
             # published under a name a rename retired meanwhile outlives the live one on a
             # rename back, taking the seat's `ak wait` with it
             with notify.session_lock(name) as held:
-                answer = announce_state(dict(session, name=held), cfg=cfg, look=True,
+                answer = announce_state(dict(session, name=held), cfg=cfg, look=bool(nudged),
                                         number=number, records=records, looked=True, held=True)
     return answer
 
@@ -4216,29 +4220,30 @@ def start_look(launched, ending=False):
         return None
 
 
-def still_owed(name, stopped, check=True):
+def still_owed(name, stopped, check=True, marks=None):
     """Why a seat with nothing running and nothing asked on its screen or in its notices is
     still the owner's, or None where it rests.  Work its plan owes is a stop that going back did
     not move (`goes_back`): the stop hook's own test says which (`stop.owed_line`, the done
     check a finished plan owes only where `check`), so this word and the turn's end never
     disagree -- except after
     a turn the owner `stopped`: they are in the seat and know (owner, 14 Oct 2026).  So does a
-    question it kept back for its turn's end.  Any ending of its runs is typed into the seat at
-    its next quiet prompt, so it is the seat's to act on, not theirs."""
+    question it kept back for its turn's end (`marks`, its record where already read).  Any
+    ending of its runs is typed into the seat at its next quiet prompt, so it is the seat's to
+    act on, not theirs."""
     from . import stop as stop_mod    # stop imports this module
     line = None if stopped else stop_mod.owed_line(name, check)
-    if line is not None or seat_read(name).get("unasked"):
+    if line is not None or (seat_read(name) if marks is None else marks).get("unasked"):
         return f"stopped with work open: {line}" if line else "stopped with work open"
     return None
 
 
-def goes_back(name, harness, found, session, stalls):
-    """Whether the tick has yet to send that seat, owing a line at its prompt, back to it
-    (`stop_nudge`): nobody but ak can move it until that has been tried on the words it shows.
+def goes_back(name, marks, harness, found, session, stalls):
+    """Whether the tick has yet to send that seat, its record `marks`, owing a line at its
+    prompt, back to it (`stop_nudge`): nobody but ak can move it until that has been tried on the
+    words it shows.
     Not where the tick's own passes keep it from that rule: an account pass past a refusal
     (`usage_refusal`), a stall it holds (`stalls`).  A draft is the owner's, and a screen nothing
     reads takes no line."""
-    marks = seat_read(name)
     said = marks.get("stop_said")
     if (not harness or not said or found.get("state") != "at_prompt" or not found.get("authority")
             or found.get("screen_busy")
@@ -4461,7 +4466,6 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     out = logged_out(harness, auth_out)
     if out:
         return {"word": "needs you", "reason": login_reason(harness), "since": out.get("at")}
-    last = notify.last(name)
     # 1a. ... and a run of this seat's parked on one is the same news about a login he has to
     # go and fix.  The run being parked is the evidence: nothing here re-asks the verb for it,
     # because the tick that can answer is the one that unparks it, and until it does the work
@@ -4496,7 +4500,10 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     gone = any(session.get(key) for key in orch.CLOSED)
     # A seat waiting for its usage to come back was refused mid-turn: whatever its screen
     # shows, no turn is in flight until ak resumes it (3b).
+    # Read once, and before the notice: a question arriving or asked meanwhile is seen in the one
+    # or the other, never as a stop.
     record = {} if gone else seat_read(name)
+    last = notify.last(name)
     marks = {} if gone or seat_closed_by_owner(name) else record
     waiting = marks.get("usage_wait")
     # One no limit cut off, its work done and nothing left to tell it, has nothing the
@@ -4584,11 +4591,13 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         source = ({"question_source": "chat", "question_ids": notify.notice_question_ids(last)}
                   if card else {})
         in_turn = bool(turn()) and bool(asking or not _background_wait(harness, found))
-        unseen = in_turn or harness and questions.unseen(name, harness, found)
-        return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
+        reason = " ".join(str(last["text"]).split())
+        unseen = reason if in_turn else " ".join(notify.ALSO.join(
+            questions.unseen(name, harness, found) if harness else ()).split())
+        return {"word": "needs you", "reason": reason,
                 "since": last.get("time"), "question": True,
                 **({"in_turn": True} if in_turn else {}),
-                **({"unseen": True} if unseen else {}), **source}
+                **({"unseen": unseen} if unseen else {}), **source}
     # ... and so is a move to another account that failed: no wait ends it by itself, so
     # neither its runs nor its `ak wait` going says he was not needed.
     if waiting and not waiting.get("until"):
@@ -4784,10 +4793,10 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # Nothing running, asked or owed: a plan whose every line is proven is done, which ak reads
     # and nobody declares (owner, 19 Oct 2026); otherwise the seat rests and nothing on it is
     # the owner's to do -- a new seat, a conversation, a turn the owner stopped.
-    owed = still_owed(name, found.get("interrupted"))
+    owed = still_owed(name, found.get("interrupted"), marks=record)
     if owed is not None:
         line = owed.partition(": ")[2]
-        if line and goes_back(name, harness, found, session, stalls):
+        if line and goes_back(name, record, harness, found, session, stalls):
             return {"word": "working", "since": found.get("began"),
                     "reason": f"going back to its open work: {line}"}
         return {"word": "needs you", "since": found.get("began"), "reason": owed}
@@ -7255,7 +7264,8 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
         nudged = {"notice": since,
                   "runs": {**nudged, **{run: nudged.get(run, 0) + 1 for run in parked}}}
     tail = pane_tail(pane)
-    keys = unseen or config.name_owed(name) or unrecorded or keystroke(harness, tail)
+    keys = (questions.remind(unseen) or config.name_owed(name) or unrecorded
+            or keystroke(harness, tail))
     why = ("left its question out of the chat" if unseen
            else "stopped with work open, no question and no run")
     if dry_run:
@@ -8590,7 +8600,7 @@ def health(cfg, state, dry_run, log, names=None):
         # found or cleared and after the stall it recorded -- and on every path out of
         # the body below, including a capture that came back blank on a closed seat.
         live = {}
-        account = None
+        account = nudged = None
         try:
             if name in sync_seen(state, load_state()):
                 continue
@@ -8744,7 +8754,7 @@ def health(cfg, state, dry_run, log, names=None):
                 continue        # auth is read-only on these seats; no catch-all or capacity recovery
             notice = notify.last(name)
             if owner_question(notice) and continued is None:
-                stop_nudge(session, harness, pane, notice, records, dry_run, log)   # its words
+                nudged = stop_nudge(session, harness, pane, notice, records, dry_run, log)  # its words
                 continue        # an unanswered owner decision is never a reason to type a resume
             if entry.get("told"):
                 continue
@@ -8777,7 +8787,7 @@ def health(cfg, state, dry_run, log, names=None):
                 if not stuck_on(harness, tail, name):
                     stalls.pop(name, None)
                     if not continued:
-                        stop_nudge(session, harness, pane, notice, records, dry_run, log)
+                        nudged = stop_nudge(session, harness, pane, notice, records, dry_run, log)
                     continue
                 if entry.get("pane") != pane:
                     entry = stalls[name] = {"kind": "quiet", "pane": pane, "since": now}
@@ -8893,7 +8903,8 @@ def health(cfg, state, dry_run, log, names=None):
                 # decided on the seat's record as it stands under the lock, not on `live`: the
                 # pass wrote its own look there, and a look the seat's own hook has published
                 # since is newer. A prompt sent in place changed the pane after that look.
-                _announce_health(session, cfg, state, records, harness, look=account == "continued")
+                _announce_health(session, cfg, state, records, harness,
+                                 look=bool(account == "continued" or nudged))
 
 
 # --- silent runs: the tick recovers what the loop cannot --------------------

@@ -201,12 +201,12 @@ def whys(info):
     again with them cut to six, then to one and the count of the rest, so a narrow client still
     sees its tasks (`_line_two`).  The owner picked the squares first, 17 Nov 2026.  A question
     is not repeated when it is the agent's last message or its card is up (owner, 23 Oct 2026:
-    "if we dont need it, lets remove it"); while a turn runs past it or its closing message leaves
-    it out (`unseen`), the bar says it."""
+    "if we dont need it, lets remove it"); the bar says what the chat does not
+    (`unseen`): all of it while a turn runs past it, else those its closing message left out."""
     from . import menu
     crew, tasks = menu.crew(info, tmux=True), info.get("tasks") or []
     if info.get("word") == "needs you" and (not info.get("question") or info.get("unseen")):
-        crew = orch.tmux_text(terminal.plain(info.get("sentence") or ""))
+        crew = orch.tmux_text(terminal.plain(info.get("unseen") or info.get("sentence") or ""))
         if not tasks:   # no squares to keep over it: cut, never dropped, on the narrowest client
             return [crew] * len(WHYS)
     every, few, least = (menu.squares(tasks, tmux=True, most=most) for most in (None, 6, 1))

@@ -95,45 +95,42 @@ def listed(text):
     return "\n".join(lines + [", ".join(items) + "."] * bool(items))
 
 
-def reminder(name, message, owed=None):
-    items = pending(name) if owed is None else owed
-    if not items:
-        return ""
+def missing(items, message):
+    """Those of `items` that `message` does not say."""
     said = words(message), words(listed(message))
-    missing = [question for question in items
-               if not any(words(question) in shown for shown in said)]
-    if not missing:
+    return [question for question in items
+            if not any(words(question) in shown for shown in said)]
+
+
+def reminder(name, message, owed=None):
+    return remind(missing(pending(name) if owed is None else owed, message))
+
+
+def remind(left):
+    """The line that sends a seat back to say the questions `left` out of its chat, if any."""
+    if not left:
         return ""
     return ("Write these unanswered questions and their choices in your closing assistant "
             "message, in the chat. The owner must see them there before you stop. "
             "They are already recorded; do not register them again. One no longer needed: "
-            "ak notify settled.\n\n" + "\n\n".join(missing))
-
-
-def _said(name, harness, found):
-    """Messages of `name`'s conversation where `stop_enforced(harness)` checks chat delivery,
-    or None where delivery is not enforced (blocking Stop, interrupted, or unowned seat)."""
-    from . import notify, watch
-    if not watch.stop_enforced(harness) or found.get("interrupted"):
-        return None
-    seat = notify.conversation_of(name)
-    if not seat or not seat[3]:
-        return None
-    try:
-        return seat[0].said(*seat[1:]) or []
-    except (OSError, ValueError):
-        return []
+            "ak notify settled.\n\n" + "\n\n".join(left))
 
 
 def unseen(name, harness, found):
-    """`reminder` for a seat with no blocking Stop, its closing message the newest in its
-    conversation (`said`) and only if the model's; an unreadable one proves no delivery.  After
-    a turn the owner interrupted (`found`), or for a seat owning no conversation, nothing:
-    it rests, as nothing would ever prove it seen."""
-    from . import watch
-    if not watch.stop_enforced(harness) or found.get("interrupted") or not pending(name):
-        return ""
-    if (said := _said(name, harness, found)) is None:
-        return ""
+    """The questions `missing` from the chat of a seat with no blocking Stop: from its closing
+    message, the newest in its conversation (`said`) and only if the model's; an unreadable one
+    proves no delivery.  After a turn the owner interrupted (`found`), or for a seat owning no
+    conversation, none: it rests, as nothing would ever prove them seen."""
+    from . import notify, watch
+    if (not watch.stop_enforced(harness) or found.get("interrupted")
+            or not (items := pending(name))):
+        return []
+    seat = notify.conversation_of(name)
+    if not seat or not seat[3]:
+        return []
+    try:
+        said = seat[0].said(*seat[1:]) or []
+    except (OSError, ValueError):
+        said = []
     last = said[-1] if said else {}
-    return reminder(name, last["text"] if last.get("who") == "model" else "")
+    return missing(items, last["text"] if last.get("who") == "model" else "")
