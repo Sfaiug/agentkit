@@ -1958,6 +1958,13 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True):
     done = {**(run_record.read_state(run_dir) or {}), "judged_on": version}
     if not url and checked:
         done["contract"] = "checked"
+    if url and is_own and not run_record.review_off(state) and not change_reviewed(pr=url):
+        # `own_pr` puts a seat's own PR ahead of whatever is new (`gate.slot_order`).  A launch whose
+        # change no review has judged leaves it out and takes its seat's turn; the review writes it as
+        # it starts.  53 such PRs got a first slot in six hours of 26 Dec 2026, and three tasks did.
+        # The record says it, not the order: of two versions' waiters that sort differently, each
+        # would wait for the other.
+        done.pop("own_pr", None)
     run_record.save_state(run_dir, done)
     session = launch_session(run_dir)
     if url and not run_record.review_off(state):
@@ -3944,8 +3951,7 @@ def review_pr_main(cfg, opts, flags, argv, resumed):
                 # the seat's terminal sees the launch line; the child's stdout is the log
                 saved = run_record.read_state(run_dir) or {}
                 print(launch_line(run_dir.name, title, None, reviewer,
-                                  self_review=bool(saved.get("own_pr") and same_model(
-                                      cfg, saved.get("own_orchestrator"), reviewer))))
+                                  self_review=same_model(cfg, saved.get("own_orchestrator"), reviewer)))
             return rc
     if not resumed and foreground_cli(run_dir):
         # as a task run: a worker reviews the PR and parks it in its line, processless, and
