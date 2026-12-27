@@ -12,6 +12,7 @@ import types
 import unittest
 from unittest.mock import patch
 
+from fixtures.aklooks import looks
 from test_news_motion import CELL, Keyboard, Menu
 from agentkit import menu, motion, seat_options, terminal
 
@@ -77,7 +78,8 @@ class Fades(Menu):
             if steps:
                 step = steps.pop(0)
                 if step is None or callable(step):
-                    self.sleep(motion.FRAME if timeout is None else min(timeout, motion.FRAME))
+                    # half of it where a function runs: as news does, that ends the wait early
+                    self.sleep(min(timeout or motion.FRAME, motion.FRAME) / (2 if step else 1))
                     if step:
                         step()
                         read_at.append(len(waits))
@@ -222,6 +224,30 @@ class Fades(Menu):
         self.assertEqual(backs(terminal.columns(lines(waits[on][2])[row - 1], 60, 60)), {"4da3ff"})
         frames = [terminal._grounds(text) for _, at, text in writes(waits, off) if at == (row, 1)]
         self.assertEqual({(len(cells), len({*cells})) for cells in frames if any(cells)}, {(60, 1)})
+
+    def test_a_row_s_light_comes_back_onto_the_option_the_highlight_left(self):
+        self.words = {"fix-api": "idle", "web-portal-2026": "idle"}
+        row, left = self.cell(self.typed([None, RIGHT])[0][2][2], "║ pause", " ║ pause")
+        to = [POINT.format(left + 1, row).encode(), None, POINT.format(left + 10, row).encode()]
+        # a shorter name puts the option lit where the one it left was
+        news = self.news(lambda: self.words.update(web=self.words.pop("web-portal-2026")))
+        for script in ([RIGHT, None, RIGHT], to, [RIGHT, None, RIGHT, None, news]):
+            with self.subTest(script=script):
+                waits, (*_, at, _) = self.typed([None, *script])
+                cells = [(when, cell, xterm(text)) for when, cell, text in writes(waits, at)
+                         if cell[0] == row]
+                option = range(left, left + 9) if news not in script else ()
+                rest = shown = dict(enumerate(looks(xterm(lines(waits[at][2])[row - 1]))[0], 1))
+                self.assertEqual("".join(char for char, look in rest.values()
+                                         if "48;2;77;163;255" in look), " models ")
+                for _, (_, column), text in cells:  # the row at rest but one light under the option
+                    shown = shown | dict(enumerate(looks(text)[0], column))
+                    light = {own for own in shown[left][1] if own[:3] == "48;"}
+                    self.assertEqual(shown, {
+                        n: (char, look - {"48;2;8;48;93"} | light if n in option else look)
+                        for n, (char, look) in rest.items()})
+                if option:
+                    self.comes(cells, (row, left))
 
     def test_a_press_on_an_option_shows_it_off_the_accent_for_a_moment(self):
         at = self.cell(self.typed([None, RIGHT])[0][2][2], "□ first", "□")
