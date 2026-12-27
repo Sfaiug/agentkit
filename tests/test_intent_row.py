@@ -15,7 +15,7 @@ nothing.
 from contextlib import closing
 import sqlite3
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import config, history, menu, notify, orch, plan, scoreboard, terminal
@@ -30,13 +30,16 @@ class Harness:
     name = "claude"
 
     def __init__(self):
-        self.current, self.said = "c1", []
+        self.current, self.said, self.picked = "c1", [], []
 
     def conversation(self, record, cwd):
         return self.current
 
     def seat_token_sources(self, record):
         return None
+
+    def answers(self, record, cwd, conversation):
+        return [{"at": at} for at, where in self.picked if where == conversation]
 
     def user_messages(self, record, cwd, conversation, *, seat=None):
         return [{"at": at, "text": "words"} for at, where in self.said if where == conversation]
@@ -94,6 +97,16 @@ class IntentRow(Sandbox):
         self.done("fix-api", 1600.0)
         self.assertEqual([done[:2] for done in history.dones(0, NOW)],
                          [(1200.0, None), (1400.0, 1300.0), (1600.0, 1500.0)])
+
+    def test_a_request_made_on_a_question_card_starts_there(self):
+        self.harness.picked = [(None, "c1"), (100.0, "c1"), (900.0, "c1")]
+        self.done("fix-api", 300.0)
+        self.assertEqual([done[:2] for done in history.dones(0, NOW)], [(300.0, 100.0)])
+
+    def test_a_record_that_is_there_and_cannot_be_read_leaves_the_start_unknown(self):
+        self.harness.picked, self.harness.user_messages = [(100.0, "c1")], Mock(side_effect=PermissionError)
+        self.done("fix-api", 300.0)
+        self.assertEqual([done[:2] for done in history.dones(0, NOW)], [(300.0, None)])
 
     def test_a_harness_that_reads_no_messages_measures_no_intent(self):
         self.harness.user_messages = lambda *args, **kw: []

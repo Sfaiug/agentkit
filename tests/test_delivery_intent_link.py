@@ -80,13 +80,22 @@ class DeliveryIntentLink(Sandbox):
         self.assertEqual(self.receipts(), ([("claude:b", 40, None), ("claude:b", 60, 45)],
                                            [("claude:b", 60, "new")]))
 
-    def test_a_selected_copy_with_no_owner_message_through_done_leaves_the_start_unknown(self):
-        config.update_session("fix-api", conversation="b",
-                              left=[self.said("a", 10, cwd="/old"), self.said("a", 70)])
-        self.said("b", 30)
-        self.ended("run", owner="fix-api", started_at=40)
+    def test_a_conversation_ak_moved_it_to_keeps_the_start_and_an_unreadable_one_does_not(self):
+        first, second = self.said("a", 10), self.said("b")
+        config.update_session("fix-api", conversation="b", left=[first])
+        receipt = harness.load("claude").receipt(second, "b", "continue")
+        config.seat_file("input", "fix-api").write_text(json.dumps(receipt) + "\n")
+        self.said("b", 30)      # ak's line: the owner wrote nothing here
+        self.ended("run", owner="fix-api", started_at=20, merged=True)
+        self.done(40)
+        self.said("b", 50)
+        kept = claude.transcript_path(first, "a")
+        kept.unlink()
+        kept.mkdir()            # a record that is there and cannot be read
+        self.ended("next", owner="fix-api", started_at=55, merged=True)
         self.done(60)
-        self.assertEqual(self.receipts(), ([("claude:b", 60, None)], []))
+        self.assertEqual(self.receipts(), ([("claude:b", 40, 10), ("claude:b", 60, None)],
+                                           [("claude:b", 40, "run")]))
 
     def done_during_change(self, at, **fields):
         read = notify.conversation_of
@@ -107,8 +116,8 @@ class DeliveryIntentLink(Sandbox):
         self.said("b", 30)
         self.ended("after", owner="fix-api", started_at=35, merged=True)
         self.done(40)
-        self.assertEqual(self.receipts(), ([("claude:a", 20, None), ("claude:b", 40, 30)],
-                                           [("claude:b", 40, "after")]))
+        self.assertEqual(self.receipts(), ([("claude:a", 20, 10), ("claude:b", 40, 30)],
+                                           [("claude:b", 40, "after"), ("claude:a", 20, "before")]))
 
     def test_losing_the_finishing_conversation_leaves_a_boundary_even_with_no_others(self):
         self.said("a", 50)

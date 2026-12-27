@@ -2234,9 +2234,9 @@ def owner_messages(name, seat=None):
 
 def _intent(name, done_at):
     """Record the done on the finishing conversation. Across the conversations the done
-    checker reads, the first owner message after the latest done starts this delivery.
-    Each conversation must have an owner message by now or we may miss an earlier start.
-    Even a done with an unknown start or unchanged work bounds the next delivery."""
+    checker reads, the owner's first message or card answer after the latest done starts this delivery.
+    One of them ak moved the seat to may hold none; one that is there and fails to read leaves the
+    start unknown. Even a done with an unknown start or unchanged work bounds the next delivery."""
     from . import menu, plan
 
     def key(seat):
@@ -2248,8 +2248,13 @@ def _intent(name, done_at):
     # The sample can change even under the seat lock. Losing the finishing conversation
     # costs us the start, but the done still belongs to it.
     receipt = key(current)
-    asked = {key(seat): [at for at in owner_said(name, seat) if at <= done_at]
-             for seat in conversations_of(name)}
+    try:
+        with harness.strictly():
+            asked = {key(seat): [at for at in (*owner_said(name, seat), *(
+                card["at"] for card in seat[0].answers(*seat[1:]))) if at is not None and at <= done_at]
+                     for seat in conversations_of(name)}
+    except (OSError, ValueError, config.Error):
+        asked = {}
     records = menu.run_records()
     merged = sorted(directory.name for directory, state in records
                     if state.get("merged") and transitions.launched_session(state) == name)
@@ -2257,7 +2262,7 @@ def _intent(name, done_at):
     ticked = plan.outcomes(name, runs=False)
     work = hashlib.sha256(json.dumps([ticked, merged]).encode()).hexdigest()
     began = None
-    if receipt in asked and all(asked.values()):
+    if receipt in asked and any(asked.values()):
         known = [history.last_done(conversation) for conversation in asked]
         if None in known:
             return

@@ -250,7 +250,7 @@ CREATE TABLE IF NOT EXISTS owner (
 """
 OWNER_MIGRATIONS = (("conversation", "TEXT"),)
 # A seat's done, one row each, keyed by its harness and conversation so a rename or a reused
-# name moves nothing: `began` is the owner's first message there since its previous done, NULL
+# name moves nothing: `began` is the owner's first message or card answer since its previous done, NULL
 # where ak cannot know it or the done finished nothing new.  `work` fingerprints the seat's
 # finished work at that done (`notify._intent`), NULL on a row from before it.  `seat` is the
 # `seat_key` its usage and its done checks name too.  `kept` holds
@@ -265,7 +265,7 @@ CREATE TABLE IF NOT EXISTS dones (
 """
 DONE_MIGRATIONS = (("work", "TEXT"), ("seat", "REAL"))
 KEPT_SCHEMA = "CREATE TABLE IF NOT EXISTS kept (since REAL)"
-# The runs a seat started between its owner's first message and its done, one row each: the
+# The runs a seat started between that `began` and its done, one row each: the
 # changes whose going live is the intent's.
 DONE_RUNS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS done_runs (
@@ -1622,8 +1622,8 @@ def seat_key(record):
 
 
 def done(conversation, at, began, runs=(), *, work=None, seat=None, log=None):
-    """A seat's done in that conversation, the owner's first message since its previous one, the
-    runs the seat started in between, the seat's finished work and its `seat_key`.
+    """A seat's done in that conversation, the owner's first message or card answer since its previous
+    one, the runs the seat started in between, the seat's finished work and its `seat_key`.
 
     To read back the attempts, match `conversation` in `delivery_receipts(at, at)`.
     Two seats can finish at the same instant."""
