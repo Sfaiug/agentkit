@@ -514,11 +514,13 @@ class OwnPr(unittest.TestCase):
         # stays on the record for a launch once the config is mended, and no login is read
         without = {**self.cfg, "models": {name: model for name, model in self.cfg["models"].items()
                                           if name != "opus"}}
-        for name, failure in (("unreadable", {"side_effect": config.Error("cannot read it")}),
-                              ("removed", {"return_value": without})):
+        for name, failure, mark in (
+                ("unreadable", {"side_effect": config.Error("cannot read it")}, {"own_pr": True}),
+                ("removed", {"return_value": without}, {"own_pr": True}),
+                ("unmarked", {"return_value": without}, {})):   # its writer's name says whose it is
             with self.subTest(name):
                 run_dir = self.launch_dir(f"20261013-captured-{name}")
-                record.save_state(run_dir, {**record.read_state(run_dir), "own_pr": True,
+                record.save_state(run_dir, {**record.read_state(run_dir), **mark,
                                             "own_orchestrator": "opus"})
                 with ExitStack() as mocks:
                     for m in self.checkout_patches():
