@@ -55,7 +55,7 @@ class ApplyLive(Sandbox):
         """A seat made now under `name`, its record new whoever had the name before."""
         self.made += 1
         config.save_session(self.cfg, name, model or self.old, [self.old],
-                            {"created": self.made, "cwd": "/x/acme"})
+                            {"created": self.made, "cwd": "/x/acme", "given": []})
 
     def listing(self, reconcile=True):
         self.assertFalse(reconcile)
@@ -336,7 +336,7 @@ class ApplyLive(Sandbox):
         self.closed.update(("alpha", "beta", "gamma"))
         lead = self.new
         config.save_session(self.cfg, "fix-api", lead, [lead],
-                            {"reviewers": [lead], "created": self.made + 1, "cwd": "/x/acme"})
+                            {"reviewers": [lead], "created": self.made + 1, "cwd": "/x/acme", "given": []})
         config.save_session(self.cfg, "fix-cache", lead, [lead],
                             {"created": self.made + 2, "cwd": "/x/acme"})
         config.update_session("fix-cache", workers="damaged", back_to=self.old)

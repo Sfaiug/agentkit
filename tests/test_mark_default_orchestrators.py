@@ -82,10 +82,10 @@ class MarkDefaultOrchestrators(unittest.TestCase):
     def test_two_efforts_kept_while_another_joins_and_leaves(self):
         text = SHIPPED + '\n[defaults.role_choices.orchestrator]\nopus = ["high", "xhigh"]\n'
         screen = Screen(self, session=None, text=text)
-        self.assertIn("high + xhigh", row(screen.frame(), "opus")[1])
+        self.assertIn("high, xhigh", row(screen.frame(), "opus")[1])
         for want in ("■", "□"):
             lines = screen.press(SPACE, lambda ls, w=want: mark(ls, "fable") == w)
-            self.assertIn("high + xhigh", row(lines, "opus")[1])
+            self.assertIn("high, xhigh", row(lines, "opus")[1])
         self.assertEqual(marked_orchs(screen), {"opus": ["high", "xhigh"]})
         screen.leave()
 

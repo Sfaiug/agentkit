@@ -46,8 +46,9 @@ bottom, and give each element its own line with its words, its place and what it
 nowhere to open gets a single line: that it is kept with `ak orch look`. For an owner's missing
 screenshot, list only what the owner wrote about it and what was already listed from it.
 Only the owner can drop or revise an ask: list what stands now, and where a later message changed
-something, only the changed form. A question or a request for an explanation is a line too: that it
-is answered. A message that asks for nothing that still stands gets `owner/M.md | nothing | why`.
+something, only the changed form. A question or a request for an explanation is a line, that it is
+answered, only where the seat never came to it: an answer they had is theirs to ask on about.
+A message that asks for nothing that still stands gets `owner/M.md | nothing | why`.
 Do not look at the code and do not judge what was done.
 {since}
 Finish with `ak hand-in done`.
@@ -142,8 +143,12 @@ def unanswered(asked, records):
     """Why a checking turn is not done, or None: one of its lines, `asked["mine"]`, is neither
     answered (`said`) nor has a gap among its `records`, or any is said to go with a gap that is not
     among them: what another turn at work finds or drops changes nothing this one said."""
-    found = {row["line"] for row in records if row["kind"] == "finding" and row["path"] == FILE}
     replies = said(asked)
+    if not asked["lines"]:      # it weighs gaps, numbered as it was shown them (`done_check.WEIGH`)
+        left = [str(n) for n in asked["mine"] if n not in replies]
+        return (f"no answer for {', '.join(left)}\nAdd a line for each to {asked['holds']}, as you were asked."
+                if left else None)
+    found = {row["line"] for row in records if row["kind"] == "finding" and row["path"] == FILE}
     at = goes_with(replies)
     left = [f"{FILE}:{n}" for n in sorted({*asked["mine"], *at})
             if at.get(n, n) not in found and (n in at or n not in replies)]

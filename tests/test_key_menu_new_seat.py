@@ -123,7 +123,7 @@ class NewRow(unittest.TestCase):
         def picker(screen):
             shown = rows(screen)
             return (shown[0].startswith("agentkit · new session") and PICKER_KEYS in shown
-                    and "                       orch                      builds                    reviews" in shown
+                    and "                       orchestrates              builds                    reviews" in shown
                     and under(shown, "Claude Code") == fable and under(shown, "Codex") == astra)
 
         self.menu.keys("Tab")

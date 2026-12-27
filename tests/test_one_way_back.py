@@ -56,8 +56,8 @@ class Back(unittest.TestCase):
         self.assertEqual(read.call_count, 0)
         self.assertTrue(screen.startswith("agentkit · config"), screen)
         lines = terminal.ANSI.sub("", screen).splitlines()
-        heads = next(line for line in lines if line.split()[:1] == ["orch"])
-        self.assertEqual(heads.split(), ["orch", "builds", "reviews"])
+        heads = next(line for line in lines if line.split()[:1] == ["orchestrates"])
+        self.assertEqual(heads.split(), ["orchestrates", "builds", "reviews"])
         self.assertIn("  Claude ", "\n".join(lines[2:lines.index(heads)]))  # whatever it reads
 
     def test_v5u_menu_arrow_sequence_is_no_key(self):

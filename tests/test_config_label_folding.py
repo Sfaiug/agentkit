@@ -95,7 +95,7 @@ class ConfigLabelFolding(Sandbox):
                 self.assertEqual(len(shown), 4, shown)
                 self.assertEqual(shown[0].strip(), "Opus 5.5")
                 self.assertEqual([part.split()[0] for part in shown[1:]],
-                                 ["orch", "builds", "reviews"])
+                                 ["orchestrates", "builds", "reviews"])
                 self.assertIn("experimental", shown[2])
                 self.assertEqual(model_cols(places, "opus"), [3, 1, 4, 2, 5])
                 check_click_cells(self, lines, places, utf8, efforts)
@@ -114,7 +114,7 @@ class ConfigLabelFolding(Sandbox):
                 opus_at = next(i for i, line in enumerate(lines) if "Opus 5.5" in line)
                 role_lines = lines[opus_at + 1:opus_at + 4]
                 self.assertEqual([line.split()[0] for line in role_lines],
-                                 ["orch", "builds", "reviews"])
+                                 ["orchestrates", "builds", "reviews"])
                 self.assertIn(orch_mark, role_lines[0])
                 self.assertIn("experimental", role_lines[1])
                 after = screen.press(RIGHT * 3 + SPACE,
@@ -140,7 +140,7 @@ class ConfigLabelFolding(Sandbox):
             self.assertTrue(all(terminal.cells(line) <= 40 for line in drawn), drawn)
             opus_at = next(i for i, line in enumerate(drawn) if "Opus 5.5" in line)
             self.assertEqual([line.split()[0] for line in drawn[opus_at + 1:opus_at + 4]],
-                             ["orch", "builds", "reviews"])
+                             ["orchestrates", "builds", "reviews"])
 
     def test_versions_and_aliases_fold_with_their_whole_names(self):
         cfg = copy.deepcopy(self.cfg)
@@ -158,11 +158,11 @@ class ConfigLabelFolding(Sandbox):
                     self.assertEqual(len(shown), 4, shown)
                     self.assertEqual(shown[0].strip(), full)
                     self.assertEqual([part.split()[0] for part in shown[1:]],
-                                     ["orch", "builds", "reviews"])
+                                     ["orchestrates", "builds", "reviews"])
                 check_click_cells(self, lines, places, utf8, set(menu.EFFORT_RANK))
             with self.subTest(utf8=utf8, width=53):
                 lines, places = self._draw(cfg, selected, 53, utf8)
-                self.assertEqual(lines[0].split(), ["orch", "builds", "reviews"])
+                self.assertEqual(lines[0].split(), ["orchestrates", "builds", "reviews"])
                 self.assertEqual(len(model_lines(lines, places, "fable51")), 1)
                 self.assertEqual(len(model_lines(lines, places, "fable52")), 1)
         alias_cfg = copy.deepcopy(cfg)
@@ -211,11 +211,11 @@ class ConfigLabelFolding(Sandbox):
                 self.assertEqual(len(shown), 4, shown)
                 self.assertEqual(shown[0].strip(), "漢AlpineWay")
                 self.assertEqual([part.split()[0] for part in shown[1:]],
-                                 ["orch", "builds", "reviews"])
+                                 ["orchestrates", "builds", "reviews"])
                 check_click_cells(self, lines, places, utf8, efforts)
             with self.subTest(utf8=utf8, width=55):
                 lines, places = self._draw(cfg, selected, 55, utf8)
-                self.assertEqual(lines[0].split(), ["orch", "builds", "reviews"])
+                self.assertEqual(lines[0].split(), ["orchestrates", "builds", "reviews"])
                 shown = model_lines(lines, places, "han")
                 self.assertEqual(len(shown), 1, shown)
                 self.assertTrue(shown[0].lstrip().startswith("漢AlpineWay"), shown)

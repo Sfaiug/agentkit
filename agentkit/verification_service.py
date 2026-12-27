@@ -442,8 +442,13 @@ def tick(registered):
         return
     if not _outstanding(set(paths)):
         return
+    _launch(__name__, paths)
+
+
+def _launch(module, request):
+    """Detach a local observer without handing it the caller's turn or open files."""
     try:
-        payload = json.dumps(paths, separators=(",", ":")).encode()
+        payload = json.dumps(request, separators=(",", ":"), allow_nan=False).encode()
         if len(payload) > verification.STATE_BYTES:
             return
         with tempfile.TemporaryFile(dir=config.STATE) as inp:
@@ -451,10 +456,10 @@ def tick(registered):
             inp.flush()
             inp.seek(0)
             subprocess.Popen(
-                [sys.executable, "-s", "-E", "-m", "agentkit.verification_service"],
+                [sys.executable, "-s", "-E", "-m", module],
                 cwd=config.REPO, env=_child_env(), stdin=inp,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                start_new_session=True)
+                close_fds=True, start_new_session=True)
     except (gitcall.Stopped, record.StopRequested):
         raise
     except (config.Error, OSError, ValueError):
@@ -493,7 +498,7 @@ def poll(registered):
         eligible.remove(declined)
 
 
-def _main():
+def _read_request():
     if sys.argv[1:]:
         return
     owner.mark("default check")
@@ -501,9 +506,13 @@ def _main():
         raw = sys.stdin.buffer.read(verification.STATE_BYTES + 1)
         if not raw or len(raw) > verification.STATE_BYTES:
             return
-        paths = json.loads(raw.decode())
+        return json.loads(raw.decode())
     except verification._STORAGE_ERRORS:
         return
+
+
+def _main():
+    paths = _read_request()
     if type(paths) is not list or not all(type(p) is str and p and Path(p).is_absolute() for p in paths):
         return
     poll(paths)

@@ -1153,6 +1153,9 @@ def _other_going(state, records=None):
     session = transitions.launched_session(state)
     if records is None:
         records = run_record.matching_or_snapshot(transitions.may_be_going)
+    else:
+        # A supplied census can include every archived run. Resolving a seat reads its record.
+        records = (pair for pair in records if transitions.may_be_going(pair[1]))
     return [other for _, other in transitions.runs_by_seat(records).get(session, [])
             if other.get("run_id") != state.get("run_id") and transitions.going(other)]
 

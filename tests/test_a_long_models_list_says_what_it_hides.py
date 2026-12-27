@@ -18,7 +18,7 @@ from fixtures.akterm import Terminal  # noqa: E402
 from fixtures.sandbox import Sandbox  # noqa: E402
 from agentkit import menu, terminal  # noqa: E402
 
-NAMES = ["orch", "builds", "reviews"]
+NAMES = ["orchestrates", "builds", "reviews"]
 MORE = [f"Model {n}" for n in range(12)]
 
 

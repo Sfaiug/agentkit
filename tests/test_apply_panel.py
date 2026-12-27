@@ -19,7 +19,7 @@ SEATS = [f"acme-{i}" for i in range(15)] + [LONG]
 
 class ApplyPanel(unittest.TestCase):
     def test_layouts(self):
-        for width in (40, 100):
+        for width in (40, 41, 100):
             for utf8 in (True, False):
                 with self.subTest(width=width, utf8=utf8), \
                         patch.object(terminal, "width", return_value=width), \
@@ -47,11 +47,14 @@ class ApplyPanel(unittest.TestCase):
         return lines, places, targets
 
     def controls_and_hits(self, width, utf8):
-        controls = (["□ orch", "■ builds", "□ reviews", "▸ Choose sessions"] if utf8 else
-                    [". orch", "# builds", ". reviews", "> Choose sessions"])
+        controls = (["□ orchestrates", "■ builds", "□ reviews", "▸ Choose sessions"] if utf8 else
+                    [". orchestrates", "# builds", ". reviews", "> Choose sessions"])
         title = "  Apply to current sessions"
         ticks = "    " + "   ".join(controls[:3])
-        body = [title, ticks] if width == 40 else [title + ticks]
+        if width == 40:
+            body = [title, "    " + "   ".join(controls[:2]), "    " + controls[2]]
+        else:
+            body = [title, ticks] if width == 41 else [title + ticks]
         body += [f"  {controls[-1]}  All 16 selected", "  13 of 16 sessions will change"]
         args = {"executor"}, SEATS, SEATS, 13
         lines, places, targets = self.draw(*args)
@@ -73,7 +76,7 @@ class ApplyPanel(unittest.TestCase):
             self.assertEqual(same, places)
             self.assertEqual(focused[row][first - 3:first - 1], "› " if utf8 else "> ")
             if i:      # ↓ to the next line, → to what is beside it
-                key = terminal.Key("down" if target == ("choose",) else "right")
+                key = terminal.Key("right" if controls[i - 1] in lines[row] else "down")
                 self.assertEqual(press(key, TARGETS[i - 1])[1], target)
             click = terminal.Key("click", row=3 + row, col=first)
             self.assertEqual(press(click, TARGETS[i - 1]), ("space", target, 0))
@@ -110,8 +113,8 @@ class ApplyPanel(unittest.TestCase):
                 self.assertTrue(all(line.strip() for line in lines[disclosure:-1]))
                 self.assertEqual(lines[-1].strip(), status)
                 if roles:
-                    self.assertIn("■ orch   □ builds   ■ reviews" if utf8 else
-                                  "# orch   . builds   # reviews", lines[disclosure - 1])
+                    self.assertIn("■ orchestrates □ builds ■ reviews" if utf8 else
+                                  "# orchestrates . builds # reviews", terminal.plain(" ".join(lines[:disclosure])))
 
     def colour_keeps_the_same_places(self):
         args = {"executor"}, {"fix-api"}, {"fix-api"}, 1
