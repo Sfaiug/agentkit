@@ -85,14 +85,17 @@ def _plain(said):
 def keys(line, option, row):
     """The key line `line`, as drawn, while `option` of the seat `row` says is lit, which Space and
     Enter both press: it has the option's word, which a phone's row has no room for.  The cells a
-    word is longer than `open` by come out of the gaps beside it, so nothing else moves, and leave
-    both the two blanks that part it for a click (`terminal.key_spans`)."""
+    word is longer than `open` by come out of the gaps beside it, so nothing else moves, and where
+    it ends a line that is full, out of the one before it alone."""
     off, on, said, is_on = OPTIONS[option]
     said = said.format((on if is_on(row) else off).split()[-1])
     opens, says = (terminal.key_line(_plain(text))[0].strip() for text in ("⏎ open", said))
     longer = terminal.cells(says) - terminal.cells(opens)
-    left, right = " " * (longer // 2), " " * (longer - longer // 2)
-    return (line + right).replace(left + opens + right, says).rstrip()
+    after = longer - longer // 2
+    if line.endswith(opens):
+        after = min(after, terminal.layout_width() - terminal.cells(line))
+        line += " " * after
+    return line.replace(" " * (longer - after) + opens + " " * after, says)
 
 
 def press(row, option, daemon=True):

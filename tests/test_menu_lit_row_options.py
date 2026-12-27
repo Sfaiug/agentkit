@@ -114,7 +114,8 @@ class Drawn(Sandbox):
     SEATS = {"acme-api": ("working", (3, 8)), "acme-billing-export-2026": ("working", None),
              "checkout-redesign": ("needs you", None), "acme-web": ("out of usage", None)}
 
-    def row(self, width, name, pointing=True, utf8=True, names=tuple(SEATS), first=None, clock=None, option=None):
+    def row(self, width, name, pointing=True, utf8=True, names=tuple(SEATS), first=None, clock=None, option=None,
+            keys=menu.KEYS):
         """The screen drawn `width` columns wide among `names`, `name` lit, and which of its lines
         that seat's row starts on."""
         infos = [dict(seat(n, each, self.SEATS[each][0], ""), bar=self.SEATS[each][1], first=each == first,
@@ -125,7 +126,7 @@ class Drawn(Sandbox):
                 patch.object(terminal, "width", return_value=width), \
                 patch.object(terminal, "height", return_value=40):
             drawn = {}
-            menu.draw(self.cfg, [], drawn=drawn, look=False, cursor=name, pointing=pointing, clock=clock, option=option,
+            menu.draw(self.cfg, [], keys, drawn=drawn, look=False, cursor=name, pointing=pointing, clock=clock, option=option,
                       groups=([{"name": "acme", "checkout": None, "seats": infos}], infos, 0, 0))
             return ([terminal.plain(line, spaced=True) for line in terminal.on_screen()],
                     min(at for at, (what, *_) in drawn["spots"].items() if what == name) - 1)
@@ -172,6 +173,21 @@ class Drawn(Sandbox):
         with patch.object(terminal, "colour_depth", return_value=24):
             self.assertRegex(terminal.selected(terminal.highlight("  hello world"), 3, 7),
                              r"hello\x1b\[39;48;2;[\d;]+m world")
+
+    def test_a_full_key_line_has_an_options_word_within_its_width(self):
+        names = tuple(f"seat-{n:02}" for n in range(30))
+        with patch.dict(self.SEATS, dict.fromkeys(names, ("working", None))):
+            for option, said in ((None, "   enter open"), ("pause", "  space pause"), ("models", " enter models"),
+                                 ("first", "  space first"), ("stop", "   enter stop")):
+                with self.subTest(option=option):
+                    lines, _ = self.row(40, "seat-00", utf8=False, names=names, option=option,
+                                        keys="arrows move   enter open   " + menu.KEYS)
+                    self.assertRegex(lines[-2], rf"^  <  1 / \d  >   arrows move{said}$")
+                    self.assertEqual(lines[-1], "  n new   c config   esc leave")
+                    # a click on it is its key, and one on the words before it none
+                    self.assertEqual([terminal.under(terminal.Key("click", "", col, len(lines) - 1),
+                                                     terminal._SPOTS).cell for col in (25, 32, 39)],
+                                     [None, *[said.split()[0]] * 2])
 
     def test_a_seat_that_needs_its_owner_says_so_until_the_pointer_is_where_they_stand(self):
         for width in (40, 60, 80):
