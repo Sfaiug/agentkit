@@ -226,12 +226,14 @@ def pasted_context(said):
     return "\n".join(lines)
 
 
-def held(path):
-    """When each copy of the Mac's `path` ak still has was fetched, and where it is, oldest first."""
+def held(path, named=()):
+    """When each copy of the Mac's `path` ak still has was fetched, and where it is, oldest first,
+    also where one of the paths `named` spells its slashes otherwise."""
     inbox, found = home() / "inbox", []
-    # A fetch's own names (`ask`): what a seat made of a copy may lie beside it. A copy from before
-    # 27 Dec 2026 can be named by the path as its message spelled it.
-    fetched = re.compile(f"({mark(str(Path(path)))}|{mark(path)})[0-9a-f]{{8}}{re.escape(extension(path))}")
+    # A copy from before 27 Dec 2026 can be named by the path as its message spelled it.
+    marks = {mark(str(Path(path))), *(mark(other) for other in (path, *named) if Path(other) == Path(path))}
+    # a fetch's own names (`ask`): what a seat made of a copy may lie beside it
+    fetched = re.compile(f"({'|'.join(marks)})[0-9a-f]{{8}}{re.escape(extension(path))}")
     for copy in map(inbox.joinpath, filter(fetched.fullmatch, os.listdir(inbox) if inbox.exists() else ())):
         # An empty .missing is the Mac's word that it has no such file, left by an answer too late.
         if (info := copy.stat()).st_size or copy.suffix != ".missing":

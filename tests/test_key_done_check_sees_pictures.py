@@ -105,10 +105,10 @@ class DoneCheckSeesPictures(unittest.TestCase):
 
     def test_a_late_copy_updates_the_list_from_the_first_message_naming_it(self):
         shot, d = "/var/folders/ab/T/Screenshot 1.png", self.fake.dir
-        old = "/Users/acme/average.png"
+        doubled, old = shot.replace("/T/", "/T//"), "/Users/acme/average.png"
         with self.said.open("a") as transcript:
-            for minute, more in ((1, ""), (2, f" and {old}")):
-                words = f"Like here: {shlex.quote(shot)}{more}"
+            for minute, path, more in ((1, shot, ""), (2, doubled, f" and {old}")):
+                words = f"Like here: {shlex.quote(path)}{more}"
                 print(json.dumps({"type": "user", "timestamp": f"2026-11-05T10:0{minute}:00Z",
                                   "message": {"role": "user", "content": words}}), file=transcript)
         copies = [self.fetched(old, n) for n in (1, 2)]
@@ -122,8 +122,8 @@ class DoneCheckSeesPictures(unittest.TestCase):
             self.assertEqual(self.home.ak("orch", "check", "acme").code, 0)
         self.assertEqual([r["role"] for r in self.fake.runs()], ["asks", "reviewer", "reviewer", "reviewer"])
 
-        for n in (1, 2):
-            self.fetched(shot, n).write_text(f"chart {n}")
+        for n, path in enumerate((shot, doubled), 1):     # a copy can be named by either spelling
+            self.fetched(path, n).write_text(f"chart {n}")
         self.fake.behave(
             {"sh": f'cp "$1" {d}/prompt; cp asks.md {d}/before; cp -r owner sent {d}; '
                    "sed -i 's/| nothing .*/| Like here | chart/' asks.md",

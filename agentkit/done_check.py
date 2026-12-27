@@ -532,7 +532,8 @@ def owner_files(workspace, owner):
     from . import gc
     cutoff = time.time() - gc.RUN_DIR_AGE
     folder = workspace / "sent"
-    held = cache(macbridge.held)
+    named = {path for _, words, *_ in owner for path in macbridge.pasted(words)}
+    held = cache(partial(macbridge.held, named=named))
     files, said, first_mention = {}, {}, {}
     for n, (at, words, text, *_) in enumerate(owner, 1):
         lines = []
