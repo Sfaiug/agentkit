@@ -110,12 +110,32 @@ class RoutineEndings(HandBack):
 
 
 class InTheComposer(RunNotice):
-    def test_a_maintainers_merge_rides_or_is_recorded_while_other_runs_serve_the_plan(self):
+    def served_plan(self):
         name = self.seat["name"]
         config.plan_path(name).write_text(
             "- [ ] The api answers · check: `false` · acme · written 2026-10-23 09:00\n")
         self.ended("run-held", owner=name, state="waiting", waiting_on={"line": "acme/app"},
                    plan_line="The api answers · written 2026-10-23 09:00")
+        return name
+
+    def test_a_prompt_that_can_take_news_only_checks_other_runs_to_choose_when(self):
+        name = self.served_plan()
+        _, state = self.result("run-done", merged=True, live_at=NOW)
+        config.update_session(name, orchestrator="opus")
+        with patch.object(record, "matching_or_snapshot", wraps=record.matching_or_snapshot) as scan:
+            self.assertFalse(handback.routine_ending(state))
+            self.assertTrue(handback.live_owed(state))
+            scan.assert_not_called()
+            self.assertTrue(handback.ending_rides(state))
+            scan.assert_called_once()
+        config.update_session(name, orchestrator="grok")
+        self.assertTrue(handback.routine_ending(state))
+        self.assertFalse(handback.live_owed(state))
+        self.assertFalse(handback.routine_ending(state, []))
+        self.assertTrue(handback.live_owed(state, []))
+
+    def test_a_maintainers_merge_rides_or_is_recorded_while_other_runs_serve_the_plan(self):
+        name = self.served_plan()
         for model in ("opus", "grok"):
             with self.subTest(model=model):
                 config.update_session(name, orchestrator=model)
