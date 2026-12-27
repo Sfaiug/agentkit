@@ -23,8 +23,7 @@ from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
-from test_key_gone_seats_cost_an_open_screen_little import GONE
-from test_key_idle_screen_reads_only_what_changed import row
+from fixtures.openscreen import GONE, row
 
 HOLD = 0.5        # seconds the seat's record says `working`: half of what lay between two looks
 TRIES = 10
