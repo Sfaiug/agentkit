@@ -750,7 +750,7 @@ def first_review(run_id, lines, *, log=None):
 
 def approved(run_id, at, head, *, log=None):
     """Keep when ak first stood behind a PASS of this run and the commit it passed, together and
-    once: written as ak stands behind it, before any test chosen behind it runs or any verdict is
+    once: written as ak stands behind it, before joining the chosen tests or any verdict is
     known, so a run stopped meanwhile keeps it.  NULL on a run never approved, or approved before
     this was kept."""
     _write(lambda connection: connection.execute(

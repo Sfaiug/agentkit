@@ -59,9 +59,10 @@ class ParkBeforeAReview(Sandbox):
         review, park, _, checked = self.rounds(**saved[-1], back_round=1)
         self.assertEqual((park, checked, review.call_count), (None, [1], 1))
         # its review begun, a stop at its reviewer's step leaves the record that review rewrote
-        lp = SimpleNamespace(state=saved[-1], rnd=1, review_sid=None, upstream="origin/main",
+        lp = SimpleNamespace(state=saved[-1], rnd=1, scratch=True, review_sid=None, upstream="origin/main",
                              dir=lambda name: self.root / name, step=Mock(side_effect=OSError))
-        self.assertRaises(OSError, roundloop._review, lp, "", True, "", "", True, None)
+        self.assertRaises(OSError, roundloop.review, lp, "", True, "")
+        lp.step.assert_called_once_with("reviewer")
         with patch.object(roundloop.gitcall, "fetch", side_effect=AssertionError("fetched")):
             roundloop.rebase_for_review(lp)
 

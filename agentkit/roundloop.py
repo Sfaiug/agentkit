@@ -10,6 +10,7 @@ final check.
 """
 
 import copy
+import errno
 import hashlib
 import json
 import math
@@ -23,7 +24,7 @@ import threading
 import time
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from fractions import Fraction
 from pathlib import Path
 
@@ -299,6 +300,17 @@ def worker_result(lp, summary, out):
     return summary
 
 
+def _check_checkout(source, checkout, head):
+    # Keep fetched target refs without copying local object replacements.
+    gitcall.clone_borrowing(source, checkout, "--no-checkout", "--origin", "origin")
+    gitcall.git(checkout, "remote", "remove", "origin")
+    if url := gitcall.git(source, "remote", "get-url", "origin", check=False):
+        gitcall.git(checkout, "remote", "add", "origin", url)
+    gitcall.git(checkout, "fetch", "--quiet", "--no-tags", str(source),
+                "+refs/remotes/*:refs/remotes/*")
+    gitcall.git(checkout, "checkout", "--quiet", "--detach", head)
+
+
 def check_fix_on_tip(lp):
     """A given command passing on the target needs no model turn to fix it."""
     from . import gate  # here, not at the top: it reaches run
@@ -315,14 +327,7 @@ def check_fix_on_tip(lp):
         # A continued branch or --no-worktree may hold other work; the target alone decides.
         with run_record.scratch(lp.run_dir) as tmp:
             checkout = Path(tmp) / "checkout"
-            # Keep fetched target refs without copying local object replacements.
-            gitcall.clone_borrowing(lp.wt, checkout, "--no-checkout")
-            gitcall.git(checkout, "remote", "remove", "origin")
-            gitcall.git(checkout, "remote", "add", "origin",
-                        gitcall.git(lp.wt, "remote", "get-url", "origin"))
-            gitcall.git(checkout, "fetch", "--quiet", "--no-tags", str(lp.wt),
-                        "+refs/remotes/*:refs/remotes/*")
-            gitcall.git(checkout, "checkout", "--quiet", "--detach", tip)
+            _check_checkout(lp.wt, checkout, tip)
             ok, _ = gate.run_round(lp.every, checkout, lp.run_dir / "tip.log", set(),
                                    lp.done_when_limit, lp.log, silence=lp.turn_limit,
                                    run_dir=lp.run_dir,
@@ -570,7 +575,7 @@ def verify_work(lp, cmds=None):
     """Pin done-when to a commit before running commands, including leftover executor edits.
 
     Runs `cmds`, or the run's per-round commands when none are given. Checks deferred to landing
-    run through `final_check`, the tests `round_tests` chooses once a reviewer passed
+    run through `final_check`, the tests `round_tests` chooses during review through
     (`chosen_tests`).
     """
     from . import gate  # here, not at the top: it reaches run
@@ -659,10 +664,105 @@ def _deal_chosen(tests, times, room):
     return groups
 
 
+class _QuickTests:
+    """One review's disposable checkout and the groups that finished red before cancellation."""
+
+    def __init__(self, lp, named, head):
+        self.lp, self.named, self.head = copy.copy(lp), named, head
+        self.lp.quick, self.lp.artifacts = self, None
+        self.cancelled, self.reds = False, {}
+        self.group, self.ready = None, threading.Event()
+        self.promoted = None
+        self.kills, self.lock = 0, threading.Lock()
+
+    def monotonic(self):
+        # Neither the silence nor the whole check budget runs while CPU can be withheld.
+        return 0.0 if self.promoted is None else time.monotonic() - self.promoted
+
+    def oom_kills(self):
+        from . import host
+        with self.lock:
+            if group := self.group:
+                kills = host.memory_events(group).get("oom_kill", 0)
+                if kills > self.kills:
+                    if cap := self.lp.state.get("memory_cap_mb"):
+                        turns.log_memory_kills(cap, kills - self.kills, self.lp.log)
+                    self.kills = kills
+            return self.kills
+
+    def run(self):
+        self.ready.wait()
+        lp = self.lp
+        with run_record.scratch(lp.run_dir) as tmp:
+            checkout = Path(tmp) / "checkout"
+            _check_checkout(lp.wt, checkout, self.head)
+            lp.wt = checkout
+            result = chosen_tests(lp, self.named, self.head)
+            if lp.state.get("review_pr"):
+                restore_review_checkout(lp, "tests")
+            return result
+
+    def cancel(self):
+        self.cancelled = True
+        self.ready.set()
+
+    def yield_cpu(self):
+        # Runs themselves are idle against landing. Yield to their entire slice, otherwise
+        # a speculative test would compete equally with every other run.
+        from . import host, orch
+        self.home = host.cgroup_path(host.process_cgroup() or "")
+        if self.home.parent != orch.run_slice_cgroup():
+            self.ready.set()
+            return
+        group = self.home.parent.parent / f"chosen-{secrets.token_hex(12)}"
+        try:
+            group.mkdir()
+            self.group = group
+            (group / "cpu.idle").write_text("1")
+            for name, cap in host.memory_caps(self.home).items():
+                (group / name).write_text(cap)
+        except OSError:
+            if self.lp.state.get("scope"):
+                return    # cannot yield on this run's host: wait for approval
+        self.ready.set()
+
+    def launch(self, argv):
+        if self.cancelled:
+            raise run_record.StopRequested("review ended")
+        if group := self.group:
+            # Join before bwrap forks. Promotion can have removed the group meanwhile.
+            return ["/bin/sh", "-c", 'if [ -d "$0" ]; then echo 0 >"$0/cgroup.procs" || '
+                    '[ ! -d "$0" ] || exit 1; fi; exec "$@"', str(group), *argv]
+        return argv
+
+    def promote(self):
+        # Put running tests back with the run's ordinary checks. A fork or launch racing
+        # the move keeps rmdir busy until its child too has moved.
+        if self.promoted is not None:
+            return
+        while group := self.group:
+            for pid in (group / "cgroup.procs").read_text().split():
+                try:
+                    (self.home / "cgroup.procs").write_text(pid)
+                except ProcessLookupError:
+                    pass
+            self.oom_kills()    # a box can outlive the group that counted its kill
+            try:
+                group.rmdir()
+                self.group = None
+            except OSError as exc:
+                if exc.errno != errno.EBUSY:
+                    raise
+        self.promoted = time.monotonic()
+        self.ready.set()
+
+
 def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
                  confirmed=None, flaky=None):
     """`(ok, log)` of the target's `tests:` line on the tests `round_tests` chose (`named`), run on
-    `head` once its reviewer passed it (`_review`).
+    `head` beside its review (`_review`). The owner, 25 Dec 2026, asked about running them
+    "using only processors nothing else needs": "During the review (Recommended)",
+    replacing "Once, after review passes" (20 Nov 2026).
 
     Dealt longest recorded time first (`suite_times`) into up to `ceil(total / longest)` and
     `gate.places`/`gate._piece_fits` groups (at least one), each via `gate.run_done_when`
@@ -674,11 +774,12 @@ def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
     times = suite_times.read(suite_times.handed(lp.wt)) if len(tests) > 1 else {}
     cost = gate.suite_cost(command, lp.wt, lp.run_dir)[1:] if len(tests) > 1 else None
     groups = _deal_chosen(tests, times, lambda: gate.places(*cost))
+    quick = getattr(lp, "quick", None)
     log_path = log_path or lp.round_dir / "donewhen.log"
     checked = checked or (lp.run_dir, lp.rnd, "chosen", head)
     common = dict(silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", chosen=True,
                   **({"heavy": True} if heavy else {}))
-    if len(groups) == 1:
+    if len(groups) == 1 and not quick:
         extra = {key: value for key, value in (("confirmed", confirmed), ("flaky", flaky))
                  if value is not None}
         return gate.run_done_when(
@@ -701,14 +802,20 @@ def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
     def run_group(index):
         gitcall._RUN_CONTEXT.state = state
         gitcall._RUN_CONTEXT.process_suffix = f"{root_suffix}/{index}"
+        if quick:
+            gitcall._RUN_CONTEXT.check = quick
         extra = {key: value for key, value in (
             ("confirmed", group_confirmed[index]), ("flaky", group_flaky[index]))
             if value is not None}
-        return gate.run_done_when(
+        group_checked = checked
+        if len(groups) > 1:
+            group_checked += (f"{token}:{index + 1}/{len(groups)}",)
+        result = gate.run_done_when(
             [command], lp.wt, logs[index], None, lp.done_when_limit, log_fn,
-            only=groups[index],
-            checked=(*checked, f"{token}:{index + 1}/{len(groups)}"),
-            **common, **extra)
+            only=groups[index], checked=group_checked, **common, **extra)
+        if quick and result[0] is False and not quick.cancelled:
+            quick.reds[index] = result[1]
+        return result
     next_group, running, results, next_fit = 0, {}, [None] * len(groups), 0.0
     # One checkout listing before the first group and one after the last: per-group reads race
     # with siblings' temporary files and directories in the shared checkout.
@@ -718,6 +825,8 @@ def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
                 while next_group < len(groups) or running:
                     run_record.stop_check(lp.run_dir)
                     while next_group < len(groups):
+                        if quick and quick.cancelled:
+                            raise run_record.StopRequested("review ended")
                         if running and time.monotonic() < next_fit:
                             break
                         if running and not gate._piece_fits(*cost, None):
@@ -745,7 +854,8 @@ def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
                 for path in logs:
                     path.unlink(missing_ok=True)
         text = "\n\n".join(part for _, part in results if part)
-        log_path.write_text(text)
+        if not quick:
+            log_path.write_text(text)
     if confirmed is not None:
         seen = [test for index, (ok, _) in enumerate(results) if ok is False
                 for names in group_confirmed[index].get(command, {}).values() for test in names]
@@ -1492,11 +1602,12 @@ def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
                                                "reason": preface})["parked"] = True
         lp.save()
         raise turns.QuotaDry(f"reviewers wait to go back to {', '.join(back)}", back_round=lp.rnd)
-    with beside_review.check("base-proof", action) as start_check:
-        return _review(lp, summary, ok, dw_log, preface, record, start_check, (base, head))
+    with ExitStack() as checks:
+        start = checks.enter_context(beside_review.check("base-proof", action))
+        return _review(lp, summary, ok, dw_log, preface, record, checks, start, (base, head))
 
 
-def _review(lp, summary, ok, dw_log, preface, record, start_check, proof_commits=(None, None)):
+def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check, proof_commits):
     """Commit what the executor left, hand the work to the reviewer, record the round's verdict.
 
     A repo run is judged on its diff.  A scratch run has no commits at all -- what it produced
@@ -1817,7 +1928,17 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check, proof_commits
         transitions.review_providers(lp.cfg, exec_for_rule, lp.reviewer)
         lp.log(f"WARN reviewer fell back to {lp.reviewer}")
         return out_name
-    # Earlier finding replays have finished cleaning the run's scope before this check starts.
+    quick = None
+    if ok is not False and at and identity == validation and (named := round_tests.chosen(lp)):
+        if history.check_passed(Path(lp.run_dir).name, "chosen", at):
+            lp.log(f"chosen tests: already passed on {at[:12]}; not running again")
+        else:
+            quick = _QuickTests(lp, named, at)
+            quick.yield_cpu()
+            checks_stack.callback(quick.promote)
+            join = checks_stack.enter_context(beside_review.check(
+                "chosen", quick.run, run_id=Path(lp.run_dir).name, cancel=quick.cancel))()
+
     proof = start_check() if start_check and (lp.scratch or identity == validation) else None
     ask = False     # whether the answer just read gave no verdict: the next call asks once more
     # The open attempt is read once, before free_dir creates the next directory: a reviewer
@@ -1967,7 +2088,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check, proof_commits
         overridden = "; ".join(["the reviewer said PASS while done-when is failing", *checks])
         lp.log(f"WARN {overridden}; overriding to FAIL")
     checkout_changed = checkout_changed or moved()
-    # ak stands behind the PASS here, before any test it runs behind one may still turn it: the
+    # ak stands behind the PASS here, before joining tests that may still turn it: the
     # moment kept with the review, of a reviewer that exited 0 on checks that did not fail, on
     # the commit it was given, verified and still in the checkout, clean even where a PR's
     # verdict lets tracked edits by (`restore_review_checkout` puts them back).  The files and
@@ -1996,18 +2117,15 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check, proof_commits
             restore_review_checkout(lp, "tests")
             if not ok:
                 failed_log = dw_log
-        elif named := round_tests.chosen(lp):
-            head = validation.get("head_sha")
-            if history.check_passed(Path(lp.run_dir).name, "chosen", head):
-                lp.log(f"chosen tests: already passed on {head[:12]}; not running again")
-            else:
-                passed, more = chosen_tests(lp, named, head)
-                dw_log = f"{dw_log}\n\n{more}"    # the round's log, its flakes recorded with a PASS
-                (lp.round_dir / "donewhen.log").write_text(dw_log)
-                if lp.state.get("review_pr"):
-                    restore_review_checkout(lp, "tests")
-                if passed is False:
-                    failed_log = more
+        elif quick:
+            quick.promote()
+            passed, more = join()
+            dw_log = f"{dw_log}\n\n{more}"
+            (lp.round_dir / "donewhen.log").write_text(dw_log)
+            if lp.state.get("review_pr"):
+                restore_review_checkout(lp, "tests")
+            if passed is False:
+                failed_log = more
         if failed_log is not None:
             verdict = "FAIL"
             overridden = ("the reviewer said PASS but the project's tests failed: "
@@ -2015,6 +2133,12 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check, proof_commits
             overridden_log = str(lp.round_dir / "donewhen.log")
             lp.log(f"WARN {overridden}; overriding to FAIL")
         checkout_changed = moved()      # weighed again once they are chosen, and once they end
+    elif quick:
+        join(discard=True)
+        if quick.reds and not checkout_changed:
+            path = lp.round_dir / "chosen.log"
+            path.write_text("\n\n".join(quick.reds[i] for i in sorted(quick.reds)))
+            overridden_log = str(path)
     if checkout_changed:
         verdict = "FAIL"
         overridden = "the checkout changed after verification"
