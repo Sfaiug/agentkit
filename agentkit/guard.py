@@ -178,6 +178,19 @@ def tmux_owned(args):
     return result if changed else args
 
 
+def pin_server(tmux, args):
+    """`config.PINS` in the environment of the server that call starts something on, which what it
+    starts takes: it may have been up since before they were, or be no server of ak's.  One not
+    up yet refuses this, and takes them from the call that starts it.  A call of its own, so the
+    seat's keeps its words, and its room in tmux's one message."""
+    words = [word for pin in config.PINS.items() for word in (";", "set-environment", "-g", *pin)]
+    try:
+        subprocess.run([tmux, *server_opts(args)[0], *words[1:]], stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        pass        # the seat's own call says what is wrong with that server
+
+
 def guarded(name, known=(*ENDS, *TYPES)):
     """The guarded tmux command that word runs: a full name, an alias, or a unique prefix of one
     (tmux takes any unambiguous prefix; an ambiguous one tmux refuses, so it runs nothing)."""
@@ -610,6 +623,8 @@ def main(args):
     if reason:
         sys.stderr.write(reason + "\n")
         return 1
+    if run is not rest:
+        pin_server(real, rest)
     os.execv(real, [real, *run])
 
 
