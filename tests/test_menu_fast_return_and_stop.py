@@ -10,6 +10,7 @@ read where it began after its own last read landed, never an older one; `stop_be
 the warm server but on a dry run, and in a process of its own where the server cannot.
 """
 
+from contextlib import contextmanager
 import errno
 import os
 from pathlib import Path
@@ -18,11 +19,11 @@ import sys
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, menu, orch, parsed, warm, watch
+from agentkit import config, menu, notify, orch, parsed, warm, watch
 from fixtures.sandbox import Sandbox
 
 SEAT = "fix-api"
@@ -272,6 +273,22 @@ class StopBehind(Sandbox):
         self.assertIn(SEAT, orch.records())
         menu.remove_seat(SEAT, False)
         self.assertNotIn(SEAT, orch.records())
+
+    def test_x_leaves_a_seat_another_screen_opened_again_as_it_asked(self):
+        config.save_session(self.cfg, SEAT, "opus", ["astra"], {"cwd": str(self.root)})
+
+        @contextmanager
+        def reopening(name):       # one under way holds the lock: once it is free, the seat is up
+            watch.seat_write(name, closed_by_owner=None)
+            yield name
+        for what, how, now in ("up", (orch, "find"), Mock(return_value={"name": SEAT})), (
+                "under way", (notify, "session_lock"), reopening):
+            watch.seat_write(SEAT, closed_by_owner=True)
+            with self.subTest(what), patch.object(*how, now), patch.object(menu, "pause") as refused, \
+                    patch.object(orch, "tmux_out", side_effect=AssertionError("Remove stopped it")):
+                menu.close_seat(SEAT, False, forget=True)
+                refused.assert_called_once_with(f"stop: {SEAT} was opened again, so it stays")
+                self.assertIn(SEAT, orch.records())
 
 
 if __name__ == "__main__":

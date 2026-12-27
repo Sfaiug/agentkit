@@ -53,7 +53,8 @@ import time
 import uuid
 from collections import Counter, deque
 from collections.abc import Mapping
-from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout, suppress
+from contextlib import (ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout,
+                        suppress)
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -4544,8 +4545,9 @@ def session_owned_files(name):
     return found
 
 
-def cmd_stop(argv, forget=True):
-    """Stop a seat and everything it runs; stop it again and it is gone, but not without `forget`.
+def cmd_stop(argv, forget=None):
+    """Stop a seat and everything it runs; stop it again and it is gone: whichever is next, or with
+    `forget` False only the first and with True only the second, as a menu asked for it.
 
     The first stop ends the seat and keeps it: the tmux session goes -- under the seat's own
     typing lock, so a line being typed into it finishes first -- and then every run it launched
@@ -4580,17 +4582,20 @@ def cmd_stop(argv, forget=True):
     warn = lambda line: print(line, file=sys.stderr)
     try:
         from . import stop
-        # A stop and automatic boot recovery must agree on whether this seat exists.
-        with watch.state_lock():
+        # A stop and automatic boot recovery must agree on whether this seat exists.  A menu's
+        # removal waits for a reopen under way elsewhere, which holds this lock till its pane is up.
+        with watch.state_lock(), notify.session_lock(name) if forget else nullcontext():
             session = find(name)
             record = records().get(name)
             if not session and not record:
                 known = ", ".join(s["name"] for s in listing()) or "none"
                 raise config.Error(f"no orchestrator session {name!r} (running: {known})")
             again = not session and watch.seat_closed_by_owner(name)
+            if forget and not again:
+                raise config.Error(f"{name} was opened again, so it stays")
             if again:
                 # stopped already: off the list now rather than when the sweep comes
-                if forget:
+                if forget is not False:
                     forget_seat(name, record, warn)
                     removed = True
             else:
