@@ -79,6 +79,7 @@ class MuseLaunch(unittest.TestCase):
         for resume in ((), ("acme-session",)):
             with self.subTest(resume=resume):
                 cmd = self.launch('{"enum": ["notification"]}', *resume)
+                self.assertIn(("--config", "tui.welcome_shown=true"), list(zip(cmd, cmd[1:])))
                 for flag in ("--trust-workspace", "--disable-approval", "--disable-sandbox"):
                     self.assertIn(flag, cmd)
                 self.assertNotIn("--yolo", cmd)
