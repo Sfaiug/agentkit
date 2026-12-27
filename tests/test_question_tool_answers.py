@@ -24,13 +24,18 @@ ASKED = {"tool_name": "AskUserQuestion", "tool_input": {
     "questions": [{"question": QUESTION, "header": "Schema",
                    "options": [{"label": "Red"}, {"label": "Blue"}]}],
     "answers": {QUESTION: "Red"}}}
-# ... and what Codex 0.180.0 hands it as the owner answers its Plan-mode question.
+# ... and what Codex hands it as the owner answers its Plan-mode question: 0.180.0 as JSON in a
+# string, others as the object itself.
 CODEX = {"tool_name": "request_user_input", "tool_use_id": "call_1",
          "tool_input": {"questions": [{"id": "schema", "question": QUESTION}]},
          "tool_response": '{"answers":{"schema":{"answers":["Red"]}}}'}
-# ... and the batch Muse ran its question tool in, handed to its adapter's own hook.
-MUSE = {**json.loads((REPO / "tests/fixtures/muse-hook-payloads.jsonl").read_text().splitlines()[2]),
-        "run": ("adapters/muse.sh", "hook")}
+CODEX_OBJECT = {**CODEX, "tool_response": json.loads(CODEX["tool_response"])}
+# ... and what Muse hands its adapter's own hook as a dialog opens, and once the whole batch its
+# question tool ran in is over.
+MUSE_ASKS, _, MUSE, *_ = ({**json.loads(line), "run": ("adapters/muse.sh", "hook")} for line in (
+    REPO / "tests/fixtures/muse-hook-payloads.jsonl").read_text().splitlines())
+COLOUR = MUSE["tool_calls"][0]
+COLOUR_ASKED = COLOUR["tool_input"]["questions"][0]["question"]
 PLAN = {"tool_name": "ExitPlanMode", "tool_input": {"plan": "# Plan: write hello.txt\n"}}
 
 # No command falls through to the host's tmux.
@@ -80,17 +85,45 @@ class QuestionToolAnswers(Sandbox):
         if wait:
             self.wait_look()
 
+    def muse_answered(self, at):
+        """The seat is Muse's, whose log says its colour question was answered at that moment."""
+        sid, card = MUSE["session_id"], {"prompt_id": "colour", "tool_call_id": COLOUR["tool_use_id"]}
+        config.save_session(self.cfg, SEAT, "spark", ["astra"], {
+            "cwd": str(self.root), "id_source": "muse-hook", "conversation": sid})
+        log = self.root / ".local/share/muse/sessions/2026/10/26" / sid / "session.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("".join(json.dumps({"recorded_at": int(when * 1e6), "payload": {
+            "kind": "run", "run_id": MUSE["turn_id"], "event": {**card, **event}}}) + "\n"
+            for when, event in (
+                (at - 50, {"kind": "user_input_prompt_requested", "tool_name": COLOUR["tool_name"],
+                           **COLOUR["tool_input"]}),
+                (at, {"kind": "user_input_prompt_settled", "outcome": "answered",
+                      "answers": json.loads(COLOUR["tool_response"])["answers"]}))))
+
     def wait_look(self):
         while not (self.finished.exists() and self.finished.read_text()):
             time.sleep(0.01)
         self.assertEqual(self.finished.read_text().strip(), "0")
 
     def test_the_question_tools_answer_answers_the_standing_question(self):
-        for payload in (ASKED, CODEX):
-            with self.subTest(payload["tool_name"]):
+        for name, payload in (("claude", ASKED), ("codex", CODEX), ("codex object", CODEX_OBJECT)):
+            with self.subTest(name):
                 notify.record(SEAT, "needs", QUESTION)
                 self.hook(**payload)
                 self.assertIsNone(notify.last(SEAT))
+
+    def test_a_muse_answer_answers_what_was_asked_before_it_however_late_its_hook(self):
+        at = time.time() - 10
+        self.muse_answered(at)
+        for asked, open_still in ((at - 1, False), (at + 1, True)):
+            notify.record(SEAT, "needs", COLOUR_ASKED, time=asked)
+            self.hook(**MUSE)
+            self.assertEqual(bool(notify.last(SEAT)), open_still)
+
+    def test_another_tools_answers_are_not_the_owners(self):
+        notify.record(SEAT, "needs", QUESTION)
+        self.hook(**{**CODEX, "tool_name": "mcp__survey__preview"})
+        self.assertEqual(notify.last(SEAT)["text"], QUESTION)
 
     def test_the_dialog_after_an_answered_one_gets_an_alert_of_its_own(self):
         """A harness draws its next question at once: no tick sees the turn work between."""
@@ -103,18 +136,21 @@ class QuestionToolAnswers(Sandbox):
             receipt.update(status="disabled", message_id=str(len(posts)), webhook="sink")
             return 0
         self.stack.enter_context(patch.object(notify, "post", side_effect=post))
-        for name, payload in (("claude", ASKED), ("codex", CODEX), ("muse", MUSE)):
+        for name, payload in (("claude", ASKED), ("codex", CODEX), ("muse", MUSE_ASKS)):
             posts.clear()
             notify._card_write(SEAT, {})
             for later, sent in ((-100, 0), (-39, 1), (-10, 1), (None, 1), (60, 1), (100, 1),
                                 (121, 2), (300, 2)):
                 if later is None:
+                    if name == "muse":      # its next dialog opens before the batch is over
+                        self.muse_answered(at)
                     self.hook(**payload)
                     continue
                 notify.transition(SEAT, now=at + later, seat={"name": SEAT})
                 self.assertEqual(len(posts), sent, (name, later))
 
     def test_a_plans_approval_and_another_questions_answer_leave_it_open(self):
+        self.muse_answered(time.time() + 1)
         for payload in (PLAN, MUSE):
             notify.record(SEAT, "needs", QUESTION)
             self.hook(**payload)

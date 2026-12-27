@@ -44,6 +44,9 @@ SOURCE = "muse-hook"    # `id_source`: a session the seat's own Muse completed a
 # The owner, 8 Dec 2026: "on the way back the main resumes its own original conversation".
 # `muse resume <id>` opens the logged session with the current launch's rulebook.
 REOPENS = True
+# Two dialogs of one tool batch are both over before its hook runs, late and beside the turn:
+# only the session's log says when each was answered (`answers`).
+LOGS_ANSWERS = True
 
 
 def identity(text, argv):

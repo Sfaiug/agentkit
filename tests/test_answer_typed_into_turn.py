@@ -29,7 +29,7 @@ INBOX = "Merge acme#7? yes/no"
 class Harness:
     """A seat's harness, as notify sees it: one conversation and the owner's messages in it."""
     name = "claude"
-    reads_messages, names_answered = True, False
+    reads_messages, names_answered, logs_answers = True, False, False
 
     def __init__(self):
         self.said = []

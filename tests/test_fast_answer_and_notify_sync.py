@@ -29,7 +29,7 @@ SEAT = "fix-api"
 class AnswerWritten(unittest.TestCase):
     def sleeps(self, wait, clock):
         """The sleeps `answer_written` takes for a question nothing answers, reading `clock`."""
-        conversation = (SimpleNamespace(reads_messages=True), None, None, True)
+        conversation = (SimpleNamespace(reads_messages=True, logs_answers=False), None, None, True)
         with patch.object(notify, "last", return_value=None), \
                 patch.object(watch, "seat_read", return_value={}), \
                 patch.object(notify, "asked_at", return_value=100), \

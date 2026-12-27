@@ -1041,6 +1041,12 @@ class Harness:
         """Whether its messages name the questions they answer (`replies`)."""
         return self._hook("card_answers") is not None
 
+    @property
+    def logs_answers(self):
+        """Whether its conversation, and no hook, says when its question card was answered
+        (`answers`), its plugin's `LOGS_ANSWERS`: False by default."""
+        return self._hook("LOGS_ANSWERS") is True
+
     def user_messages(self, record, cwd, conversation, *, seat=None):
         """Owner messages, oldest first, as {at: Unix seconds, text: original words}.
 

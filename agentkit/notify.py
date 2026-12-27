@@ -600,6 +600,20 @@ def reply_at(name, since, seat=None):
                     if "replies" not in m and m["at"] > since), default=None)
 
 
+def card_replies(seat):
+    """(when, replies as `replied` reads them) of each question card answered in that seat's
+    conversation, oldest first: none where it cannot be read (`harness.unread`)."""
+    plugin, *where = seat
+    try:
+        said = plugin.answers(*where)
+    except (OSError, ValueError) as exc:
+        harness.unread(exc)
+        return []
+    return [(at, [[answer["question"], *(choice["label"] for choice in answer["choices"])]
+                  for answer in card])
+            for at, card in itertools.groupby(said, key=lambda answer: answer["at"])]
+
+
 def answer_written(name, at=None, wait=0):
     """A message of the owner's in that seat's conversation, written after what it asked them,
     answers it now, by the path their prompt takes (`answered`), whoever asked it.  Their prompt
@@ -610,14 +624,20 @@ def answer_written(name, at=None, wait=0):
     only after its prompt hook returns.  Read only while something asked stands; a question kept
     back whose turn's end is on record is asked first, as `answered` asks it, and one whose turn
     still runs waits for the look that asks it, which dates it.  None where the seat's harness
-    cannot say whose its messages are, and only its hook can."""
+    cannot say whose its messages are, and only its hook can.  A harness whose conversation says
+    when its question card was answered (`logs_answers`) has each answer end what stood then, as
+    the hook of another's question tool does."""
     from . import watch
     seat = None
     native_answered = False
-    if last(name) or watch.seat_read(name).get("unasked"):
+    noticed = last(name) or watch.seat_read(name).get("unasked")
+    if noticed or asked_at(name) is not None:
         seat = conversation_of(name)
+        if seat and seat[3] and seat[0].logs_answers:
+            for given, replies in card_replies(seat):
+                native_answered = bool(answered(name, given, replies=replies)) or native_answered
         # A long conversation takes seconds to read, and every look and tick of its seat asks.
-        if seat and seat[3] and seat[0].names_answered:
+        if noticed and seat and seat[3] and seat[0].names_answered:
             for message in owner_messages(name, seat):
                 if "replies" in message:
                     native_answered = bool(answered(name, at or time.time(), typed=message["at"],
