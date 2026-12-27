@@ -239,11 +239,17 @@ class CodexSeatStates(Sandbox):
                                      watch.strip_sgr(rows[-2]).strip())
 
     def test_a_running_turn_s_row_without_its_key_or_cut(self):
-        """As 0.180.0 draws it while a side chat has the keys, or in a narrow pane."""
-        for rows, seen in (("• Checks pass (12s)\n◦ Working (7s • esc to interrup…", "working"),
-                           ("◦ Working (1h 2m 11s)\n", "working"),
-                           ("• Checks pass (12s)\n  Worked for 14s • 01:55\n", None)):
-            self.assertEqual(watch.screen_state("codex", rows)[0], seen, rows)
+        """As 0.180.0 draws it beside a side chat, or in a narrow pane; its time is faint."""
+        reply = "\x1b[2m• \x1b[0mChecks pass (12s)\n"
+        row = "• \x1b[2mWorking\x1b[0m \x1b[2m("
+        draft = "\x1b[0m\n› What does\n  Worked for 14s mean?\n  GPT-6 Sol default · ~/acme\n"
+        for pane, seen in ((reply + row + "1h 2m 11s)\x1b[0m" + " " * 90 + "\x1b[2m│\x1b[0m\n"
+                            + " " * 107 + "│› Ask a follow-up question\n", "working"),
+                           *((reply + row + cut + draft, "working") for cut in (
+                               "…", "1…", "13s…", "12s …", "11s •…", "7s • esc to interrup…")),
+                           (reply, None),
+                           (reply + "\x1b[2m  Worked for\n  14s • 01:55\x1b[0m\n", None)):
+            self.assertEqual(watch.screen_state("codex", pane)[0], seen, pane)
 
     def test_the_hook_review_asks(self):
         self.assertEqual(self.read("hooks-review-0160"), ("asking", "screen", "asking.chooser"))

@@ -293,13 +293,15 @@ state = "working"
 lines = 8
 any = ["esc to interrupt"]
 
-# That row while a side chat has the keys, `◦ Working (11s)`, or cut in a narrow pane (0.180.0): an
-# answer that ends like it has its turn's end, `Worked for 2s · 01:55`, or an error under it.
+# That row while a side chat beside it has the keys, `◦ Working (11s)`, or cut in a narrow pane, to
+# `◦ Working (…` at 12 columns (0.180.0): the lowest row like it, its time drawn faint, as a
+# reply's own text (`• Checks pass (12s)`), bright after its faint bullet, never is.
 [[rule]]
 id = "working.elapsed"
 state = "working"
 whole = true
-rows = '^[•◦] \S.* \((?:\d+h )?(?:\d+m )?\d+s(?: • .*)?(?:\)|…)(?:\n(?!  Worked for |[■✗] ).*)*\Z'
+rows = '^[•◦] \S.* \((?:\d+[hms] ?)*\d*(?:…|\)|•).*(?:\n(?![•◦] .* \([\d…]).*)*\Z'
+raw_rows = '\A(?:.*\x1b\[[01;]*2m)?(?:\x1b\[[34][\d;]*m|[^\x1b\n])*\([\d…]'
 
 # A picker the owner opened at the composer -- /model, its effort list, /permissions -- ends on
 # its key hint, `enter select · esc back` or `enter default · s session · esc back`.  It is the
