@@ -4,6 +4,10 @@
 The last `batch_size` share this decision. Only a `check` tests the stack whole.
 Its pieces are the landing checks under `run_id` on `head_sha` (checks.tree) with
 after_check < rowid <= through_check. Other stacks can run between those bounds.
+
+A `behind` decision uses the same bounds for the whole default branch suite's
+`tip` pieces. It lists the merges owed a check before the fetch. The result
+applies only to the commit checked.
 """
 
 from collections.abc import Mapping, Set

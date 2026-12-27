@@ -1205,8 +1205,12 @@ def _prove_tip(turn, held, log):
                 first_red, known = _check_likely(
                     turn, directory, state, scratch, tip, upstream, tree, suite, tests, log)
                 _put_back(scratch, tip)
-            ok, text, red = _check(directory, state, scratch, [suite], directory / "target-probe.log",
-                                   log, suite=suite, kind="tip", over=known)
+            identity = gitcall.commit_identity(scratch)
+            batch = [merge["run"] for merge in owed], len(owed)
+            with landing_history.check(directory, state, identity, "behind", batch) as attempt:
+                ok, text, red = _check(directory, state, scratch, [suite], directory / "target-probe.log",
+                                       log, suite=suite, kind="tip", over=known, attempt=attempt)
+                attempt.outcome = "pass" if ok else "short" if red.get("short") else "fail"
             if not ok:
                 again = red.get("tests")
                 if again or not first_red:
