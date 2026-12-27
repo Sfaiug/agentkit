@@ -2588,11 +2588,12 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     offers = (selected if owned and own_rows and selected and not newborn and reached <= layout
               else None)
     stand = own_rows[0] if offers and (pointing or option) and not terminal.away() else None
-    col = pointer.col if pointer and pointer.row == stand else 0
+    # where on that line the pointer is, None while the keys have the highlight
+    col = pointer and (pointer.col if pointer.row == stand else 0)
     waits = (stand and selected["word"] == "needs you" and widths["states"] < reached
-             and not option and not beside < col <= reached)
+             and not (option if col is None else beside < col <= reached))
     options, places, option = seat_options.drawn(
-        offers, layout, beside + 1, option, col or None) if stand and not waits else ("", {}, None)
+        offers, layout, beside + 1, option, col) if stand and not waits else ("", {}, None)
     shown_models = selected if strip and (
         stand or newborn and own_rows and not terminal.away()) else None
     if strip:

@@ -144,7 +144,8 @@ class Drawn(Sandbox):
                         # it goes on saying so, till ← and → go along them
                         self.assertEqual((lit_at, lit[top:-6]), (at, rest[top:-6]))
                         lit, lit_at = self.row(width, name, option="pause", **how)
-                    line = lit.pop(at).ljust(min(width, 120)).replace("[", " ").replace("]", " ")
+                        options = re.sub("^ (║( pause)?) ", r"[\1]", options)
+                    line = lit.pop(at).ljust(min(width, 120))
                     self.assertEqual((lit_at, len(line)), (at, min(width, 120)))
                     before, there, after = line.partition(options)
                     self.assertEqual(there, options)
@@ -174,12 +175,13 @@ class Drawn(Sandbox):
         for width in (40, 60, 80):
             rest, at = self.row(width, "checkout-redesign", pointing=False)
             model, spots = rest[at].index("Opus") + 1, {}
-            for col in (model - 3, model, model + 18, model - 3):
+            # the last as after a draw that moved the option it was on from under it
+            for col, was in (model - 3, None), (model, None), (model + 18, None), (model - 3, "pause"):
                 on = terminal.Key("point", "", col, at + 1)
-                with self.subTest(width=width, col=col), patch.object(terminal, "pointer", return_value=on):
+                with self.subTest(width=width, col=col, was=was), patch.object(terminal, "pointer", return_value=on):
                     # a move between the two is told to the screen (`terminal.read_key`)
                     spots[col] = terminal.under(on, terminal._SPOTS)[:2]
-                    line = self.row(width, "checkout-redesign")[0][at]
+                    line = self.row(width, "checkout-redesign", option=was)[0][at]
                     self.assertEqual(("! needs you" in line, "models" in line), (col < model, col >= model))
             self.assertNotEqual(spots[model - 3], spots[model])
 
