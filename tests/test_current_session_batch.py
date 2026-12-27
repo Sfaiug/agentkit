@@ -70,7 +70,7 @@ class CurrentSessionBatch(Sandbox):
         original = {"orchestrator": "opus", "workers": ["opus"]}
         draft = {**original, "workers": ["opus", "neon"]}
         records = {f"acme-{i}": dict(draft if i < 3 else original) for i in range(16)}
-        records["acme-3"]["workers"] = ["opus", "spark"]
+        records["acme-3"].update(workers=["opus", "spark"], given=[])       # marked on its own page
         checked = set(records)
 
         def batch(edited):
@@ -84,7 +84,10 @@ class CurrentSessionBatch(Sandbox):
             preserve_reviewers={"opus": ["xhigh"], "spark": ["xhigh"]}))
         checked.remove("acme-3")
         self.assertEqual(list(batch(draft)[0]), list(records)[4:])
-        self.assertEqual(batch(original), ({}, []))
+        # Nothing edited: Neon still leaves the three that new seats' settings once gave it.
+        proposed, refused = batch(original)
+        self.assertEqual(({name: change.roles for name, change in proposed.items()}, refused),
+                         ({name: {"executor": {"opus": ["xhigh"]}} for name in list(records)[:3]}, []))
 
 
 if __name__ == "__main__":

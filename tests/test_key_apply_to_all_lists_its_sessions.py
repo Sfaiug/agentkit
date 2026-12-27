@@ -53,9 +53,12 @@ class Sessions(unittest.TestCase):
         self.config = akconfig.write(self.home, MODELS, workers=["fable"], reviewers=["astra"])
         self.given = self.config.read_text()
 
-    def up(self, seats=SEATS, size=(100, 30)):
-        """`c` over `seats`, from the ak screen in a terminal of `size`."""
-        self.seats = {name: Seat(self.home, name, **seat) for name, seat in seats.items()}
+    def up(self, seats=SEATS, size=(100, 30), own=True):
+        """`c` over `seats`, from the ak screen in a terminal of `size`; all they hold was marked on
+        their own pages, or, if not `own`, given by new seats' settings."""
+        given = {"given": []} if own else {}
+        self.seats = {name: Seat(self.home, name, **{**seat, "record": {**seat["record"], **given}})
+                      for name, seat in seats.items()}
         self.before = self.records()
         self.term = Terminal(self.home, size=size, env={"NO_COLOR": "1"})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,

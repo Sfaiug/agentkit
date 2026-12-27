@@ -35,7 +35,7 @@ class ChooseClick(unittest.TestCase):
                 os.fdopen(write, "wb", buffering=0) as writer, \
                 patch.object(sys, "stdin", stdin), redirect_stdout(io.StringIO()), \
                 patch.multiple(terminal, _TAKEN=types.SimpleNamespace(again=(None, None)),
-                               _KEYED=b"", _PRESSED=False, _POINTER=None, _SPOTS={},
+                               _KEYED=b"", _POINTER=None, _SPOTS={},
                                _POINTED=terminal.Spot(), _NEXT=None, _HELD=None,
                                _MOVED=0.0, _AWAY=False, _UNSEEN=False, _ASKED=False), \
                 patch.object(terminal, "width", return_value=100), \
@@ -68,6 +68,10 @@ class ChooseClick(unittest.TestCase):
     def test_clicks_on_choices_and_esc_keep_their_actions(self):
         self.assertEqual(self.pick(lambda spots: click(5, 5)), "Demo")
         self.assertIsNone(self.pick(lambda spots: click(*action(spots, "esc"))))
+
+    def test_down_on_one_choice_and_up_on_another_picks_neither(self):
+        self.assertEqual(self.pick(lambda spots: b"\x1b[<0;5;3M\x1b[<0;5;5m\r", default="Example"),
+                         "Example")
 
     def test_a_click_on_nothing_leaves_the_list_and_its_highlight(self):
         for col, row in ((1, 2), (40, 3)):     # a blank row, and the empty rest of a choice's

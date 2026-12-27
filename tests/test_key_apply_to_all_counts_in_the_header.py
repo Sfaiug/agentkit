@@ -81,7 +81,7 @@ class ApplyToAllCountsInTheHeader(unittest.TestCase):
         self.assertEqual(after[1], "─" * 100)
         for name in SEATS:
             record = json.loads((state / f"session-{name}.json").read_text())
-            self.assertEqual((record["workers"], record["reviewers"]), (["opus", "fable"], ["opus"]))
+            self.assertEqual((record["workers"], record["reviewers"]), (["fable"], ["opus"]))
 
 
 if __name__ == "__main__":

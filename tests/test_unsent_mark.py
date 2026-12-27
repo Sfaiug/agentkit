@@ -46,19 +46,19 @@ class UnsentMark(Sandbox):
         self.stack.enter_context(patch.dict(os.environ, {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}))
         self.stack.enter_context(patch.object(terminal, "colour_depth", return_value=24))
 
-    def test_a_working_seat_keeps_its_line_and_count_and_ends_in_the_mark(self):
+    def test_a_working_seat_keeps_its_count_and_its_line_beside_the_mark(self):
         lines = block(seat("working", bar=(3, 7)))
         self.assertEqual(len(lines), 1, lines)
         row = bare(lines[0])
-        self.assertRegex(row, r"● working +[━╸]+─* 3 of 7  ¶ unsent$")
-        self.assertTrue(lines[0].endswith(f"{AMBER}¶ unsent\033[0m"), repr(lines[0]))
+        self.assertRegex(row, r"● working +3 of 7 +¶ unsent  [━╸]+─*$")
+        self.assertIn(f"{AMBER}¶ unsent\033[0m", lines[0])
 
     def test_the_pointed_row_opens_the_whole_text_first(self):
         info = seat("working", bar=(3, 7))
         for width in (100, 60, 40):
             with self.subTest(width=width):
                 lines = [bare(line).strip() for line in block(info, width, pointed=True)]
-                head = next(n for n, line in enumerate(lines) if "¶ unsent" in line)
+                head = next(n for n, line in enumerate(lines) if "¶" in line)
                 under = lines[head + 1:]
                 self.assertTrue(under[0].startswith("¶ Fix the login"), under)
                 said = " ".join(under).partition("¶ ")[2]
@@ -71,7 +71,7 @@ class UnsentMark(Sandbox):
         for pointed in (False, True):
             with self.subTest(pointed=pointed):
                 lines = [bare(line) for line in block(info, pointed=pointed)]
-                self.assertTrue(lines[0].endswith("○ idle  ¶ unsent"), lines)
+                self.assertRegex(lines[0], r"○ idle +¶ unsent$")
                 self.assertNotIn(" · unsent:", "\n".join(lines))
         self.assertEqual(menu.last_column("idle", 0, 0, unsent=TEXT),
                          f"{AMBER}¶ unsent\033[0m")
@@ -106,8 +106,7 @@ class UnsentMark(Sandbox):
 
     def test_without_utf8_the_mark_is_an_asterisk(self):
         with patch.dict(os.environ, {"LANG": "C", "LC_ALL": ""}):
-            self.assertTrue(bare(block(seat("working", bar=(3, 7)))[0])
-                            .endswith("3 of 7  * unsent"))
+            self.assertRegex(bare(block(seat("working", bar=(3, 7)))[0]), r"3 of 7 +\* unsent  =+-+$")
 
 
 if __name__ == "__main__":

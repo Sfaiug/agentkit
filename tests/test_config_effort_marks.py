@@ -26,7 +26,9 @@ class SessionMarks(Lists):
         other.write_bytes(screen.session.read_bytes())
         before, kept = screen.record(), (other.read_bytes(), screen.path.read_bytes())
         self.assertNotIn("reviewers", before)       # its reviewers follow its builders
-        held = lambda *levels: {**before, "role_choices": {role: {"opus": list(levels)}}}
+        given = [[r, *one] for r in ("executor", "reviewer") for one in (("opus", "high"), ("astra", "xhigh"))]
+        held = lambda *levels: {**before, "role_choices": {role: {"opus": list(levels)}},
+                                "given": [one for one in given if "high" in levels or one != [role, "opus", "high"]]}
         self.assertIn("⏎ efforts", screen.through(DOWN + RIGHT * right)[-1])
         self.assertEqual(listed(screen.through(ENTER)), f"{head} □ low □ medium ■ high □ xhigh")
         self.shows(screen, RIGHT + SPACE, f"{head} □ low □ medium ■ high ■ xhigh")

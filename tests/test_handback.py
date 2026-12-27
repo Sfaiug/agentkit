@@ -504,6 +504,7 @@ class HandBack(Sandbox):
         self.assertCountEqual([c.args[0] for c in read.call_args_list if c.args[0] in done], done)
         self.assertFalse(any(c.args[0] in done for c in lock.call_args_list))
         self.assertEqual(stop.call_args.args[0]["run_id"], changed.name)
+        self.assertEqual(record.read_state(changed)["tree_stopped"][1]["ticks"], 6)
         self.assertEqual(recover.call_args.args[0], recovery)
         self.assertEqual(announce.call_args.args[1], waiting)
         self.assertEqual(set(dict(announce.call_args.kwargs["records"])),

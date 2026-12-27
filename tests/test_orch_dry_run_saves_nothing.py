@@ -70,7 +70,6 @@ class DryRun(unittest.TestCase):
         self.launch = stack.enter_context(patch.object(orch, "launch"))
         self.resume = stack.enter_context(patch.object(orch, "resume", return_value=0))
         stack.enter_context(patch.object(orch, "attach", return_value=0))
-        stack.enter_context(patch.object(orch, "maintenance"))
         self.typed = stack.enter_context(patch.object(orch, "typed_here", return_value=True))
 
     def dry_run(self, argv, name):

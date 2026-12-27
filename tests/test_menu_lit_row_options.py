@@ -4,7 +4,9 @@ else moved."""
 
 import itertools
 import json
+import os
 import re
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -161,8 +163,8 @@ class Drawn(Sandbox):
                     self.assertTrue(was[len(before) + 1].startswith("Opus"))
                     if width > 113:
                         self.assertEqual(len(was) - len(kept), 1)
-        rest, at = self.row(80, "acme-api", pointing=False, names=("acme-api", "acme-web"))
-        self.assertRegex(rest[at], r" [━╸]+─+ 3 of 8 · 1 task$")     # no row at rest says less for them
+        rest, at = self.row(81, "acme-api", pointing=False, names=("acme-api", "acme-web"))
+        self.assertRegex(rest[at], r" 3 of 8 +1 task +[━╸]+─+$")     # no row at rest says less for them
         self.assertEqual(self.row(30, "acme-web"), self.row(30, "acme-web", pointing=False))
         lit, at = self.row(80, "acme-api", utf8=False)
         self.assertIn("  | pause  models  - first  stop  ", lit[at])
@@ -185,18 +187,24 @@ class Drawn(Sandbox):
                     self.assertEqual(("! needs you" in line, "models" in line), (col < model, col >= model))
             self.assertNotEqual(spots[model - 3], spots[model])
 
-    def test_a_press_is_none_once_a_draw_moved_its_option_or_made_stop_close(self):
+    def test_a_press_is_none_once_a_draw_changed_what_it_acts_on(self):
         both = "acme-api", "acme-billing-export-2026"
-        for after, none in ([(both, "working")], False), ([(both[:1], "working")], True), (
-                [(both, "done")], True), ([(both[:1], "working"), (both, "working")], True):
-            with self.subTest(after=after, none=none), patch.object(terminal, "_PRESSED", False):
+        for after in ([(both, "working")], [(both[:1], "working")], [(both, "done")],
+                      [(both[:1], "working"), (both, "working")]):
+            read, write = os.pipe()
+            with self.subTest(after=after), os.fdopen(read, "rb", buffering=0) as stdin, \
+                    os.fdopen(write, "wb", buffering=0) as keys, patch.object(sys, "stdin", stdin), \
+                    patch.object(terminal, "CLICK", 0):      # held as long as the screen waits
+                stop = None
                 for shown, now in [(both, "working"), *after]:
                     with patch.dict(self.SEATS, {"acme-api": (now, (3, 8))}):
                         lines, at = self.row(100, "acme-api", names=shown)
-                    if not terminal._PRESSED:        # the button goes down on this one
-                        click = terminal.Key("click", "", lines[at].index("stop") + 1, at + 1)
-                        terminal._PRESSED = click, terminal.under(click, terminal._SPOTS).identity
-                self.assertEqual(terminal._release(click) is None, none)
+                    if stop is None:                 # the button goes down on this one
+                        stop = f"\x1b[<0;{lines[at].index('stop') + 1};{at + 1}"
+                        keys.write(f"{stop}M".encode())
+                        self.assertIsNone(terminal.read_key(0))
+                keys.write(f"{stop}m".encode())
+                self.assertIsNone(terminal.read_key(0))
 
     def test_a_row_moves_on_while_its_options_stand_over_its_state(self):
         """The light on its line without a plan, and the one over a line just done."""

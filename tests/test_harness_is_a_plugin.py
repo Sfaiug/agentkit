@@ -365,7 +365,7 @@ class Seats(Fixture):
         # its TUI cannot be told one (echo.sh exits 3)
         self.assertNotIn("echo-seat", config.session_records())
         with patch.object(terminal, "ask", return_value=""), redirect_stdout(io.StringIO()), \
-                patch.object(orch, "maintenance"), patch.object(orch, "launch"), \
+                patch.object(orch, "launch"), \
                 patch.object(orch, "attach", return_value=0), \
                 patch.object(orch, "typed_here", return_value=True):
             self.assertEqual(orch.main(["echo-seat", "--model", "echo"]), 0)

@@ -183,7 +183,7 @@ def run(screen, *keys, cols=100, rows=40, depth=24):
     with open(read, "rb", buffering=0) as stdin, patch.object(sys, "stdin", stdin), \
             redirect_stdout(out), \
             patch.multiple(terminal, _TAKEN=types.SimpleNamespace(again=(None, None)),
-                           _KEYED=b"", _PRESSED=False, _POINTER=None, _SPOTS={},
+                           _KEYED=b"", _POINTER=None, _SPOTS={},
                            _POINTED=terminal.Spot(), _MOVED=0.0, _NEXT=None, _HELD=None,
                            _AWAY=False, _ASKED=False), \
             patch.object(terminal, "colour_depth", return_value=depth), \

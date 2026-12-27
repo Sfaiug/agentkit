@@ -1,8 +1,8 @@
 """`ak watch`: other people's PRs and this machine's stalled seats, every three minutes from cron.
 
 For every checkout under ~/code whose GitHub repo this account owns, each open PR by somebody
-else that agentkit has not reviewed at its current head gets a review-only run (`ak run
---review-pr <url> --bg`).  That run posts its verdict as a GitHub review and, on PASS with green
+else with access to it that agentkit has not reviewed at its current head gets a review-only run
+(`ak run --review-pr <url> --bg`).  That run posts its verdict as a GitHub review and, on PASS with green
 checks, hands the question to the `inbox` seat -- started here if it is not running -- and pings
 the user with `ak notify needs`.  The orchestrator in that seat merges on yes.
 
@@ -531,7 +531,7 @@ class Stamped:
 
 def note(text):
     """Write one line into the tick's log from outside a tick, dated as the tick's own are: what
-    ak did by itself behind a menu goes where the tick's same sweep writes it (`menu.tidy_log`)."""
+    ak did by itself as a menu opened (`menu.tidy_log`)."""
     with log_path().open("a", encoding="utf-8") as stream:
         Stamped(stream).write(text + "\n")
 
@@ -3820,7 +3820,7 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
     the last word. `run_numbers` is kept for callers that still hand it down and is read no more.
 
     Typed text nobody sent is never a word nor a reason: once no client is attached, the answer
-    carries it as `unsent`, which a row marks (`menu.last_column`) and opens under it
+    carries it as `unsent`, which a row marks (`menu.seat_cells`) and opens under it
     (`menu.detail`).  Never a `card`'s: what the owner never sent is not Discord's.
 
     Deciding is the whole of it: nothing here captures a pane, writes a record, sets an
@@ -10530,8 +10530,17 @@ def launch(*words):
     raise config.Error(f"{asked} printed no result path")
 
 
+# GitHub's word for an author with access to the repository.
+WITH_ACCESS = ("OWNER", "MEMBER", "COLLABORATOR")
+
+
 def incoming(state, me, dry_run, log):
-    """Other people's open PRs on this account's repos: review each head once."""
+    """Other people's open PRs on this account's repos: review each head once.
+
+    A review runs a model, and after it the suite, over the PR's code with the repository's own
+    variables, so one by somebody without access to the repository, as anybody can open on a
+    public one, starts none: that is `ak run --review-pr`, by hand.
+    """
     from .deliver import remote_key
 
     repos = {}
@@ -10554,6 +10563,7 @@ def incoming(state, me, dry_run, log):
         name = "/".join(parts.path.strip("/").split("/")[:2]).lower()
         repo = repos.get(f"{parts.hostname}/{name}") or repos.get(name)
         if (not url or not found.get("number") or repo is None or found.get("draft")
+                or found.get("author_association") not in WITH_ACCESS
                 or (found.get("user") or {}).get("login", "").lower() == me.lower()):
             continue
         pr, why = gh_json(repo, "api", f"repos/{name}/pulls/{found['number']}")
@@ -10563,7 +10573,8 @@ def incoming(state, me, dry_run, log):
         if pr.get("state") == "open":
             author = (pr.get("user") or {}).get("login") or "?"
             url, sha = pr.get("html_url"), (pr.get("head") or {}).get("sha")
-            if not url or not sha or author == me or pr.get("draft"):
+            if (not url or not sha or author == me or pr.get("draft")
+                    or pr.get("author_association") not in WITH_ACCESS):    # lost since the search
                 continue
             what = f"{url} (#{pr.get('number')} by {author}: {pr.get('title')}) at {sha[:12]}"
             seen = state["reviewed"].get(url)

@@ -90,6 +90,12 @@ PROVIDER_ENV = "AGENTKIT_PROVIDER"         # ... and which providers, where a ha
 REMOTE_CONTROL_ENV = "AGENTKIT_REMOTE_CONTROL"  # ... and `on` or `off`, a seat's (remote_control)
 DEFAULT_ACCOUNT = "default"                # ... the login it has when it lists none: the empty name
 UNATTENDED_ENV = "AGENTKIT_UNATTENDED"   # set below a run loop: what it starts is machinery
+# What keeps each harness from updating itself.  Every `ak` takes them into its own environment as
+# it starts (bin/ak), so all it starts inherits them: on 27 Dec 2026 a bare `muse --version` in a
+# session's shell installed a release `ak update` had never tried.
+PINS = {"DISABLE_AUTOUPDATER": "1", "MUSE_NO_AUTO_UPDATE": "1", "MUSE_LAUNCHER_INSTALL": "0",
+        "GROK_DISABLE_AUTOUPDATER": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1",
+        "AGY_CLI_DISABLE_AUTO_UPDATE": "true"}   # an older agy ignores `1`
 CODE = Path.home() / "code"                # where the checkouts live, and where a new seat opens
 RENAME_HOPS = 8                            # how many renames a session name is followed through
 DEFAULT_MODEL = "default"                  # config.toml: the harness runs its own model, no -m
@@ -2742,8 +2748,17 @@ def change_session(name, change):
         changed = role_choices.checked(changed, path, cfg, previous=data, prior_record=record)
         if changed == record:
             return changed
-        if any(changed.get(k) != record.get(k) or (k in changed) != (k in record)
-               for k in ("orchestrator", "workers", "reviewers")):
+        whole = any(changed.get(k) != record.get(k) or (k in changed) != (k in record)
+                    for k in ("orchestrator", "workers", "reviewers"))
+        # The file goes on naming a model the config no longer has until its lists are written.
+        gone = {k: [name for name in data[k] if name not in cfg["models"]]
+                for k in ("workers", "reviewers") if k in data}
+        named = lambda one: {**one, **{k: [*one[k], *names] for k, names in gone.items()}}
+        from . import current_roles     # here, not at the top: it imports this module
+        noted = current_roles.noted(cfg, named(record), changed if whole else named(changed))
+        if current_roles.GIVEN in noted:
+            changed = {**changed, current_roles.GIVEN: noted[current_roles.GIVEN]}
+        if whole:
             written = changed
             if field in data and changed.get(field) == record.get(field):
                 written = {**changed, field: data[field]}

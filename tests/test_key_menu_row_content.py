@@ -23,7 +23,7 @@ from fixtures.akterm import Terminal
 SIZE = (100, 30)
 OPENS = 60      # the first draw looks at every seat, which a loaded host makes slow
 CREW = "       build and review: Fable 5.1 xhigh"     # under a row, at its name
-BAR = re.compile(r" (?P<cells>[━╸─]+) (?P<done>\d+) of (?P<total>\d+)$")
+BAR = re.compile(r" (?P<done>\d+) of (?P<total>\d+) +(?P<cells>[━╸─]+)$")
 
 
 def checked(mark, what, done=None):
@@ -139,8 +139,8 @@ class PlanBars(unittest.TestCase):
                ["- [x] tidy the readme", checked(" ", "ship it")]),
               ("atoll-ask", "claude-question-pane.txt", []))
         menu = Terminal(cls.home, size=SIZE)
-        cls.screen = menu.wait(shows(("atoll-fix", "Fable 5.1 xhigh ● working .* 3 of 7$"),
-                                     ("atoll-job", "Fable 5.1 xhigh ● working .* 1 of 2$"),
+        cls.screen = menu.wait(shows(("atoll-fix", "Fable 5.1 xhigh ● working 3 of 7 [━╸─]+$"),
+                                     ("atoll-job", "Fable 5.1 xhigh ● working 1 of 2 [━╸─]+$"),
                                      ("atoll-ask", "Fable 5.1 xhigh ! needs you$")), bound=OPENS)
 
     def assertShare(self, line, done, total):
@@ -159,7 +159,7 @@ class PlanBars(unittest.TestCase):
 
     def test_every_bar_starts_and_ends_in_one_column_and_a_seat_with_no_plan_has_none(self):
         bars = [row(self.screen, name)[0] for name in ("atoll-fix", "atoll-job")]
-        self.assertEqual(len({BAR.search(line).start() for line in bars}), 1, bars)
+        self.assertEqual(len({BAR.search(line).start("cells") for line in bars}), 1, bars)
         self.assertEqual(len({len(line) for line in bars}), 1, bars)
         ask = row(self.screen, "atoll-ask")[0]
         self.assertTrue(ask.endswith("! needs you"), ask)
@@ -176,12 +176,12 @@ class DoneSeat(unittest.TestCase):
                [checked("x", f"part {n}", "abc1234") for n in range(2)]),
               ("atoll-ask", "claude-question-pane.txt", []))
         self.menu = Terminal(self.home, size=SIZE)
-        self.screen = self.menu.wait(shows(("atoll-done", "Fable 5.1 xhigh ✓ done .* 2 of 2$"),
+        self.screen = self.menu.wait(shows(("atoll-done", "Fable 5.1 xhigh ✓ done 2 of 2 ━+$"),
                                            ("atoll-ask", "Fable 5.1 xhigh ! needs you$")), bound=OPENS)
 
     def test_a_seat_whose_plan_is_all_done_reads_done_with_a_full_bar(self):
         self.assertRegex(words(row(self.screen, "atoll-done")[0]),
-                         r"^› 1 atoll-done Fable 5.1 xhigh ✓ done ━+ 2 of 2$")
+                         r"^› 1 atoll-done Fable 5.1 xhigh ✓ done 2 of 2 ━+$")
 
 
 if __name__ == "__main__":

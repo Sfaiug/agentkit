@@ -10,6 +10,7 @@ from contextlib import redirect_stdout
 import io
 import os
 from pathlib import Path
+import re
 import sys
 import unittest
 from unittest.mock import patch
@@ -52,9 +53,10 @@ class GrowIn(Sandbox):
         for name in ("acme-api", "acme-docs"):
             row = next(n for n, line in enumerate(lines, 1) if "━" in line and f" {name} " in line)
             text = terminal.ANSI.sub("", lines[row - 1])
-            first = terminal.cells(text[:text.index("━")]) + 1
+            count, line = (re.search(said, text).span() for said in (r"\d+ of \d+", "[━╸─]+"))
+            first = line[0] + 1
             cells = sorted(column for at, column in self.clock.cells if at == row)
-            self.assertEqual(cells[0], first)
+            self.assertEqual(cells, [at + 1 for place in (count, line) for at in range(*place)])
             drawn = terminal.cell_texts(lines[row - 1])
             animation, until = self.clock.cells[row, first]
             began = until - motion.GROW
