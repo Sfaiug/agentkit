@@ -10,6 +10,7 @@ read where it began after its own last read landed, never an older one; `stop_be
 the warm server but on a dry run, and in a process of its own where the server cannot.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import errno
 import os
 from pathlib import Path
@@ -22,7 +23,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, menu, orch, parsed, warm, watch
+from agentkit import config, menu, notify, orch, parsed, warm, watch
 from fixtures.sandbox import Sandbox
 
 SEAT = "fix-api"
@@ -270,15 +271,48 @@ class StopBehind(Sandbox):
         subprocess.run(menu.teardown(SEAT, False), cwd=REPO, env=config.owner_env(), check=True,
                        timeout=60)
         self.assertIn(SEAT, orch.records())
-        # opened again on another screen as the past one asked, it is running, and stays as it is
-        with patch.object(orch, "find", return_value={"name": SEAT}), \
-                patch.object(orch, "tmux_out", side_effect=AssertionError("Remove stopped it")), \
-                patch.object(menu, "pause") as refused:
-            menu.close_seat(SEAT, False, forget=True)
-        refused.assert_called_once_with(f"stop: {SEAT} was opened again, so it stays")
-        self.assertIn(SEAT, orch.records())
         menu.remove_seat(SEAT, False)
         self.assertNotIn(SEAT, orch.records())
+
+    def test_of_remove_and_a_reopen_on_another_screen_the_first_under_way_wins(self):
+        config.save_session(self.cfg, SEAT, "opus", ["astra"], {"cwd": str(self.root)})
+        watch.seat_write(SEAT, closed_by_owner=True)
+        reopen = SEAT, "opus", self.root, ["fake-harness"], "acme-conversation"
+        live, opening, came = [], threading.Event(), threading.Event()
+        lock = notify.session_lock
+
+        def start(*_args):       # its pane is up only once Remove has come to the seat
+            opening.set()
+            came.wait(15)
+            live.append({"name": SEAT})
+
+        def locking(*args, **kw):
+            if opening.is_set():
+                came.set()
+            return lock(*args, **kw)
+
+        def find(_name):
+            found = live[0] if live else None
+            came.set()
+            return found
+
+        with patch.object(orch, "start", start), patch.object(orch, "find", find), \
+                patch.object(notify, "session_lock", locking), \
+                patch.object(orch, "tmux_out", side_effect=AssertionError("Remove stopped it")), \
+                patch.object(menu, "pause") as refused, ThreadPoolExecutor(1) as screen:
+            reopened = screen.submit(orch.launch, *reopen)
+            self.assertTrue(opening.wait(15))
+            menu.close_seat(SEAT, False, forget=True)
+            reopened.result()
+        refused.assert_called_once_with(f"stop: {SEAT} was opened again, so it stays")
+        self.assertIn(SEAT, orch.records())
+
+        orch.mark_owner_closed(SEAT)
+        menu.close_seat(SEAT, False, forget=True)
+        with patch.object(orch, "start") as started, \
+                self.assertRaisesRegex(config.Error, "was removed meanwhile, so it stays closed"):
+            orch.launch(*reopen)
+        started.assert_not_called()
 
 
 if __name__ == "__main__":

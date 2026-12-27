@@ -3047,7 +3047,9 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
         # written its own is where the harness still running went on to: a launch put back
         # leaves it, and puts back only the rest.
         with claims():
-            before = config.session_records().get(current) or {}
+            before = config.session_records().get(current)
+            if before is None:      # taken off the list since this launch was asked for
+                raise config.Error(f"{name} was removed meanwhile, so it stays closed")
             env = plugin.launched(current, cwd, conversation)
             wrote = config.session_records().get(current) or {}
         if env:
@@ -4067,8 +4069,8 @@ def forget_seat(name, record, log=lambda _: None):
     but its locks and its card, what its harness held for it, and the pointers a rename left.
 
     The second half of ending a seat, and the only thing that frees its name: `cmd_stop` on a
-    seat already stopped, and `sweep`.  No typing lock: nothing is typed into a seat with no
-    pane.  The lock files stay for the inodes writers hold or wait on.  Only the stop mark
+    seat already stopped, and `sweep`.  No typing lock of its own: nothing is typed into a seat
+    with no pane.  The lock files stay for the inodes writers hold or wait on.  Only the stop mark
     comes back into the seat file, where there was one: a hand-back of the seat's runs reads it
     and waits (`watch.seat_closed_by_owner`), nothing else of the seat's live state is left for
     a seat opened under the name, and the collector takes the mark a day later
@@ -4632,8 +4634,11 @@ def cmd_stop(argv, forget=None):
     warn = lambda line: print(line, file=sys.stderr)
     try:
         from . import stop
-        # A stop and automatic boot recovery must agree on whether this seat exists.
-        with watch.state_lock():
+        # A stop and automatic boot recovery must agree on whether this seat exists.  Under the
+        # seat's typing lock too, the one a rename and a launch take: a line under way finishes
+        # into this seat before it closes, one waiting finds it closed, and a launch under way
+        # is seen as the live seat it makes.
+        with watch.state_lock(), notify.session_lock(name):
             session = find(name)
             record = records().get(name)
             if not session and not record:
@@ -4648,26 +4653,23 @@ def cmd_stop(argv, forget=None):
                     forget_seat(name, record, warn)
                     removed = True
             else:
-                # Under the seat's typing lock, the one a rename takes: a line under way
-                # finishes into this seat before it closes, and one waiting finds it closed.
-                with notify.session_lock(name):
-                    # the owner ended this seat: a run of its that finishes later, or is still
-                    # going, brings it back through neither handback.announce nor the tick, until
-                    # a seat is launched under the name again.  The hand-back reads
-                    # `closed_by_owner` for the same decision, a pause script's mark as well;
-                    # it goes in ahead of the kill, so a hand-back meeting the session gone
-                    # finds the seat closed.
-                    mark_owner_closed(name)
-                    if session:
-                        rc, out = tmux_out("kill-session", "-t", f"={name}",
-                                           socket=seat_socket(session))
-                        if rc != 0:
-                            raise config.Error(f"could not stop the session {name}: {out}")
-                        # after the kill: a reader the mark above woke may have seen it alive
-                        live_sync.touch_seats_moved()
-                        gone_with = config.current_session() == name
-                        from . import statusbar   # here, not at the top: its module imports this one
-                        statusbar.retell(session)   # no other bar names or counts it any more
+                # the owner ended this seat: a run of its that finishes later, or is still
+                # going, brings it back through neither handback.announce nor the tick, until
+                # a seat is launched under the name again.  The hand-back reads
+                # `closed_by_owner` for the same decision, a pause script's mark as well;
+                # it goes in ahead of the kill, so a hand-back meeting the session gone
+                # finds the seat closed.
+                mark_owner_closed(name)
+                if session:
+                    rc, out = tmux_out("kill-session", "-t", f"={name}",
+                                       socket=seat_socket(session))
+                    if rc != 0:
+                        raise config.Error(f"could not stop the session {name}: {out}")
+                    # after the kill: a reader the mark above woke may have seen it alive
+                    live_sync.touch_seats_moved()
+                    gone_with = config.current_session() == name
+                    from . import statusbar   # here, not at the top: its module imports this one
+                    statusbar.retell(session)   # no other bar names or counts it any more
         with ExitStack() as quiet:
             if gone_with:
                 quiet.enter_context(redirect_stdout(io.StringIO()))
