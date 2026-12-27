@@ -42,27 +42,29 @@ class SafetyPauseSetting(unittest.TestCase):
             self.assertIsNone(self.look(60, on=True))
             self.look(watch.STALL_WAIT, on=True)
             self.assertEqual((self.taken.called, self.typed), (True, []))
-            self.assertIn("for an hour", self.look(watch.GIVE_UP, on=True)["text"])
+            self.assertEqual("for an hour" in str(self.look(watch.GIVE_UP, on=True)), sent == "unsent")
             watch.save_state(self.state)
             self.assertIn("safety check", self.look(60)["text"])
             self.assertEqual(watch.load_state()["stalls"][self.name].get("kind"), "safety")
 
     def test_a_line_that_was_refused_runs_no_more_once_its_owner_is_told(self):
-        def row(*looks, on=False):
-            """Its row a line and those looks on, no hook but that line's having run."""
+        def row(*looks, on=False, sent="unsent", blank=False):
+            """Its row a line, those looks and its hook's own look on, no other hook having run."""
             config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": config.heard_at(self.name)})
+            self.taken.return_value = sent
+            with patch.object(self, "pane", "" if blank else self.pane):
+                for after in looks:
+                    self.look(after, on)
+                    watch.save_state(self.state)
             watch.live_state(self.seat, "codex", self.pane)
-            for after in looks:
-                self.look(after, on)
-                watch.save_state(self.state)
             state = watch.session_state(self.name, stalls=watch.load_state()["stalls"])
             return state["word"], bool(state["reason"])
 
-        self.taken.return_value = "unsent"
         self.refused()
         running, told = ("working", False), ("needs you", True)
-        self.assertEqual([row(60), row(), row(-1), row(60, on=True), row(60, watch.GIVE_UP, on=True)],
-                         [told, running, told, running, told])
+        self.assertEqual([row(60), row(), row(-1), row(60, blank=True), row(60, on=True),
+                          row(60, watch.GIVE_UP, on=True, sent="accepted"), row(60, watch.GIVE_UP, on=True)],
+                         [told, running, told, told, running, running, told])
 
     def test_told_anew_where_its_notice_is_gone(self):
         self.refused()

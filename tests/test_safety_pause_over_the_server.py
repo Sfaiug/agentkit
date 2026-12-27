@@ -55,9 +55,7 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual([self.look(60), self.look(60), self.look(60)], [0, 1, 0])
         self.answer = "uncertain"       # it may have been taken: it counts too
         self.assertEqual([self.look(120), self.look(60)], [1, 0])
-        self.look(watch.GIVE_UP)
-        self.assertTrue(self.state["stalls"][self.name]["told"])
-        self.assertEqual(self.look(watch.GIVE_UP), 1)
+        self.assertEqual([self.look(watch.GIVE_UP), self.look(watch.GIVE_UP)], [1, 1])
         self.assertEqual(self.typed, [])
         self.assertEqual(sum(self.name in line and "through its own server" in line
                              for line in self.lines), len(self.tries))

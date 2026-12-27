@@ -8439,7 +8439,9 @@ def safety_held(cfg, session, harness, state, dry_run, log):
     name, on = session["name"], False
     with suppress(config.Error):    # mistyped is off
         on = config.continue_safety_pause(cfg)
-    heard = seat_read(name).get("hooked_at")    # before its record, which has a line before its hook runs
+    # its hook's own word, which a look may not have written down yet; and before its record, which
+    # has a line before its hook runs
+    heard = (last_look(name, harness) or {}).get("hooked_at")
     try:
         found = None if on else safety_refusal(orch.harness_plugin(harness), name)
     except OSError:
@@ -8814,6 +8816,9 @@ def health(cfg, state, dry_run, log, names=None):
             if entry.get("kind"):
                 stalls.pop(name)    # a quiet or login episode is over; this stall is a new one
             entry = stalls.setdefault(name, {"since": now})
+            if continued:       # its owner's only once its server has taken no try for an hour
+                taken = (seat_read(name).get("safety_pause") or {}).get("tried", 0)
+                entry["since"] = max(entry["since"], taken)
             observe(entry, pane, harness, now)
             entry["signature"], entry["heard"] = mark, live.get("hooked_at")
             stood = now - entry["since"]
