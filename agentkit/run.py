@@ -1855,12 +1855,14 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True):
         state.setdefault("own_orchestrator_effort", effort if is_own else None)
         marked = {**state, "own_pr": is_own}
         if not state["own_orchestrator"] or run_record.review_off(marked) or change_reviewed(pr=url):
-            # `own_pr` puts a seat's own PR ahead of whatever is new (`gate.slot_order`).  A launch
-            # whose change no review has judged is never given it, so it takes its seat's turn; the
-            # review writes it as it starts.  53 such PRs got a first slot in six hours of 26 Dec
-            # 2026, and three tasks did.  The record says it, not the order: of two versions' waiters
-            # that sort differently, each would wait for the other.
             state = marked
+        else:
+            # `own_pr` puts a seat's own PR ahead of whatever is new (`gate.slot_order`).  A launch
+            # whose change no review has judged waits without it, one an older ak marked too, so it
+            # takes its seat's turn; the review writes it as it starts.  53 such PRs got a first slot
+            # in six hours of 26 Dec 2026, and three tasks did.  The record says it, not the order: of
+            # two versions' waiters that sort differently, each would wait for the other.
+            state.pop("own_pr", None)
         run_record.save_state(run_dir, state)
         history.update_run(state.get("run_id"), kind=run_kind(marked),
                            no_review=int(run_record.no_review(marked)), log=log)

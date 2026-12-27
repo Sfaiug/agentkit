@@ -55,16 +55,12 @@ class OwnPrSizeBeforeSlot(OwnPr):
             waiting["state"] = "queued"
         with patch.object(run, "fetch", fetch), patch.object(run, "started_on", return_value="next"):
             run.preflight(self.run_dir, opts, lambda _: None)
+            with record.record(self.run_dir) as waiting:
+                waiting["own_pr"] = True                # as an older ak's check left it
             self.assertFalse(run.judge_queued(self.run_dir, opts, lambda _: None, self.cfg))
         marks.append("own_pr" in record.read_state(self.run_dir))
         with patch.object(run, "viewer_login", side_effect=AssertionError("asked again")):
             self.assertEqual((marks, self.review(["PASS"])["own_pr"]), ([False] * 3, True))
-
-    def test_a_launch_marked_before_it_is_judged_again_keeps_its_place(self):
-        with record.record(self.run_dir) as waiting:    # checked by an ak that marked every one
-            waiting.update(own_pr=True, own_orchestrator="opus")
-        run.preflight(self.run_dir, {"--review-pr": URL}, lambda _: None)
-        self.assertIs(record.read_state(self.run_dir)["own_pr"], True)
 
     def test_a_reviewed_pr_and_somebody_elses_launch_whatever_their_size(self):
         self.hand_push(1)
