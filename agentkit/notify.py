@@ -735,21 +735,33 @@ def ak_prompt(session, said, notice):
 
 def answer_context(session, said):
     """The open questions this prompt may answer, read before its background look answers them.
+    The owner's words answer them all (`answered`): only their seat can tell which they leave open,
+    and it asks those again.
 
     Read without the notice lock: a sender holds it while typing a prompt and waiting for
-    this hook. Each question keeps its own last-asked date, or an older notice's timestamp.
+    this hook. Each question keeps its own last-asked date, or an older notice's timestamp;
+    one the running turn has kept is told too, in the first words it was asked in.
     """
     from . import watch
+    from .questions import unskipped
     notice = last(session)
-    if not watch.owner_question(notice) or ak_prompt(session, said, notice):
-        return ""
+    notice = notice if watch.owner_question(notice) else {}
     dated = notice.get("asked_at") or {}
+    asked = {question_key(q): (q, dated.get(question_key(q), notice["time"])) for q in questions(notice)}
+    for kept in unskipped(session, watch.questions_kept(watch.seat_read(session).get("unasked"))):
+        if "at" in kept:
+            words = question_key(kept["text"])
+            asked[words] = asked.get(words, (kept["text"],))[0], kept["at"]
+    every = {"time": max([notice.get("time", 0), *(at for _, at in asked.values())]),
+             "questions": [question for question, _ in asked.values()]}
+    if not asked or ak_prompt(session, said, every):
+        return ""
     context = []
-    for question in questions(notice):
-        asked = dated.get(question_key(question), notice["time"])
-        stamp = datetime.fromtimestamp(asked, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    for question, at in asked.values():
+        stamp = datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         context.append(f"Asked {stamp}:\n{question}")
-    return "Questions you asked the owner that this prompt may answer:\n\n" + "\n\n".join(context)
+    return ("Asked the owner; if this is their reply, ask again now any left open:\n\n"
+            + "\n\n".join(context))
 
 
 def progress(session, capture, seat_harness):

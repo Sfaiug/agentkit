@@ -65,6 +65,22 @@ class CodexQuestionCards(Sandbox):
         self.add('response_item', {'type': 'function_call', 'name': 'request_user_input_async',
                  'call_id': 'call-new', 'arguments': json.dumps(repeated['tool_input'])}, 10003)
 
+    def test_the_owners_words_reach_the_turn_with_each_question_they_may_leave_open(self):
+        with notify.session_lock(SEAT):         # asked before, in other spacing: told once
+            notify._said(SEAT, 'needs', TEXTS[0].replace('Which', 'Which '), at=9000)
+        config.seat_file('input', SEAT).write_text(json.dumps(
+            {'source': 'ak', 'at': 9500, 'text': 'continue'}) + '\n')
+        watch.keep(SEAT, 'Which size, skipped?', codex.question_id('call-size', 0))
+        self.assertIsNone(codex.ask(CALL))
+        with patch.object(questions, 'dismissed', return_value={codex.question_id('call-size', 0)}):
+            told = notify.answer_context(SEAT, 'continue')      # theirs: ak typed it before they were asked
+            self.assertEqual(told, 'Asked the owner; if this is their reply, ask again now any left open:'
+                             + ''.join(f'\n\nAsked 1970-01-01 02:46:40 UTC:\n{q}' for q in
+                                       (TEXTS[0].replace('Which', 'Which '), TEXTS[1])))
+            with config.seat_file('input', SEAT).open('a') as typed:
+                typed.write(json.dumps({'source': 'ak', 'at': 10000.5, 'text': 'continue'}) + '\n')
+            self.assertEqual(notify.answer_context(SEAT, 'continue'), '')
+
     # Every harness keeps its native question cards. [21 Oct 2026]
     def test_native_cards_are_allowed_and_each_question_survives_acceptance_and_stop(self):
         self.ask()
