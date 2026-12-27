@@ -2129,7 +2129,7 @@ def v5o_column_widths(infos, term_width):
     # Beside it the options fit; under the 40 columns ak is drawn for it keeps 8 cells.
     name_w = min(longest, max(8, min(24, room - names - 1 - size)))
     words = [info["count"] for info in infos] + [*terminal.STATES] * (not narrow)
-    state_w = max([terminal.cells(terminal.state_text(word)) for word in words] + [1])
+    state_w = max([terminal.cells(terminal.state_text(word, beside=True)) for word in words] + [1])
     # of every seat's count, shown or not, so none moves as a seat comes to rest
     said = [terminal.plan_progress(*(info.get("bar") or (0, 0)))[0] for info in infos]
     count_w = max(map(terminal.cells, [terminal.NO_PLAN, *said]))

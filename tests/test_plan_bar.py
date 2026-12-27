@@ -185,7 +185,7 @@ class PlanBar(Sandbox):
                     ("acme-checkout", "idle", None, 0), ("fix-cli", "paused", (2, 14), 0),
                     ("fix-web", "out of usage", (3, 9), 1)], 1)]
         quiet = [dict(row, count="idle", word="idle", bar=None, tasks=(), unsent="") for row in rows]
-        columns = (r"[●✓!○▌]+ [a-z ]+?(?=  |$)", r"\d+ of \d+|no plan yet|back [^ ].*?(?=  |$)",
+        columns = (r"(?<=[●✓!○║] )[a-z ]+?(?=  |$)", r"\d+ of \d+|no plan yet|back [^ ].*?(?=  |$)",
                    r"\d+ tasks?", r"[━╸─]+$")
         for width in range(60, 131):
             with self.subTest(width=width):
