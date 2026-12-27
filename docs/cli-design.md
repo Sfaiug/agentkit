@@ -18,10 +18,10 @@ its seats, models or subscriptions (`+ add a subscription`'s too), two spaces in
 line parts projects.
 
 Rows are fixed columns, sized once per draw, split by two-space gutters, never ` · `:
-number, first's `■` or blank, name, model, state, and a last taking the rest.
+number, first's `■` or blank, name, model, state, count, tasks, line.
 
 Nothing is cut inside a word, glyph or sentence. A column gives way first,
-long lines wrap at words; below 60 a row folds onto an indented line. No
+long lines wrap at words; a cramped row folds onto an indented line. No
 line keeps trailing space. Helpers: `terminal.cut`, `terminal.wrap`, `terminal.pad`,
 `terminal.cells`, `terminal.plain`, `terminal.styled`.
 
@@ -39,9 +39,8 @@ Words are plain and explain themselves.
 - **Ages:** `<1m`, `5m`, `2h` or `3d`, never seconds (`terminal.format_age`).
 - **Tasks, runs and estimates:** no screen names a task or a run, nor says when work
   will finish.
-- **Progress:** every bar is a seat's progress line; every row ends in its tasks going:
-  `━━━━╸──── 3 of 8 · 2 tasks` (owner, 11 Nov 2026; `terminal.plan_bar`,
-  `terminal.share_line`).
+- **Progress:** every bar is a seat's progress line (`terminal.share_line`, `terminal.plan_bar`),
+  on main all to one edge: `3 of 8   2 tasks   ━━━━╸────` (owner, 25 Dec 2026).
 - **Over time:** hourly marks run oldest first in eighths (`▁`–`█`, full at 1 or more), `·` with
   no reading, else `no readings yet`.
 
@@ -104,7 +103,7 @@ One time each (`motion.py`):
 - **Coming up:** unsent text, page, card, screens opening.
 - **Fading out:** left highlights, removed rows, cards, a seat gone alone.
 - **Blinking:** a press's change.
-- **Filling:** a mark, an effort's cell.
+- **Filling:** a mark.
 - **A light passing:** a done line, an effort's top word.
 - **A light going round,** a breath: a line with no plan, a waiting rule.
 

@@ -6,7 +6,7 @@ import os
 import re
 import select
 import shutil
-import signal as signals     # `signal` is an effort's bars, below
+import signal as signals
 import subprocess
 import sys
 import tempfile
@@ -646,41 +646,29 @@ def key_line(text, term_width=None, first=None):
 NO_PLAN = "no plan yet"     # a working seat's count where it has no plan (`plan_bar`)
 
 
-def with_tasks(said, tasks, room=None):
-    """`said`, then how many `tasks` a seat has in flight after a `separator`, ` · 2 tasks`, or
-    that count alone where nothing is said, `2 tasks`: a row's last column says it whatever its
-    word, as the menu says tasks by this count alone (the owner, 17 Nov 2026).
-    Where `room` cells do not hold it the count gives way, `said` alone."""
-    count = f"{tasks} task{'s' * (tasks != 1)}"
-    going = (f"{said}{separator()}{count}" if said else count) if tasks else said
-    return said if room is not None and cells(going) > room else going
-
-
-def plan_bar(done, total, room=8, least=8, word="working", tmux=False, tasks=0):
-    """A seat's progress in `room` cells, its count included: a smooth line of how much of its
-    plan is done (`share_line`), then `done of total`, then its `tasks` in flight (`with_tasks`)
-    -- never under `least` cells of line, which a row too short
-    for it then draws under itself.  The count stays the plan's, as a task mostly builds a plan line, and the tasks
-    follow it (the owner's pick of 11 Nov 2026).  With no `least`, a room too small for a cell
-    of line beside the count draws the count alone, and one too small for its tasks too the
-    plan's count alone.  The count is muted.  With no plan (`total` 0) it is the same line with
-    nothing done, `no plan yet` in the count's place."""
+def plan_progress(done, total):
     total = max(0, int(total or 0))
     done = max(0, min(int(done or 0), total))
-    count = f"{done} of {total}" if total else NO_PLAN
-    going = with_tasks(count, tasks)
-    size = max(least, room - cells(going) - 1)
-    said = going if size >= 1 else with_tasks(count, tasks, room)
-    said = f"#[fg=#{colour('muted', tmux)}]{said}#[default]" if tmux else styled(said, "muted")
-    return said if size < 1 else share_line(done / (total or 1), size, word, tmux) + f" {said}"
+    return (f"{done} of {total}", done / total) if total else (NO_PLAN, 0)
+
+
+def plan_bar(done, total, room=8, least=8, word="working", tmux=False):
+    return counted_line(*plan_progress(done, total), room, least, word, tmux)
+
+
+def counted_line(count, share, room, least, word, tmux):
+    """A line of at least `least` cells and its count in `room` cells, the count alone if none fit."""
+    size = max(least, room - cells(count) - 1)
+    said = f"#[fg=#{colour('muted', tmux)}]{count}#[default]" if tmux else styled(count, "muted")
+    return said if size < 1 else share_line(share, size, word, tmux) + f" {said}"
 
 
 def share_parts(share, size):
     """A bar `size` cells long, `share` of it (0 to 1) full, uncoloured: its full part, heavy `━`
     with a half cell `╸` where the share ends inside one, and its empty rest, thin `─`; without
     UTF-8 `===` and `---`.  Every bar is this line, which a terminal draws itself, alike in any
-    one: a seat's progress (`share_line`), a subscription's meter (menu.usage_lines) and an
-    effort's level (`effort_cells`), the owner's pick of 10 Nov 2026."""
+    one: a seat's progress (`share_line`) and a subscription's meter (menu.usage_lines), the
+    owner's pick of 10 Nov 2026."""
     full, half, empty = "━╸─" if utf8() else "=--"
     halves = round(2 * size * share) if utf8() else 2 * round(size * share)
     return full * (halves // 2) + half * (halves % 2), empty * (size - (halves + 1) // 2)
@@ -697,17 +685,6 @@ def share_line(share, size, word="working", tmux=False):
         return styled(cells, word) + styled(rest, "border")
     # a cell at a time, so the tip is found to breathe (`menu.tips`)
     return "".join(styled(char, word) for char in cells) + styled(rest, "border")
-
-
-def effort_cells(count, filled):
-    """An effort's level before its word: the bar (`share_parts`) a cell for each of the
-    `count` efforts its model offers, full up to its `filled`th and the rest in the border's,
-    `━━━──` for
-    high of five.  One effort is no level to show: no cell."""
-    if count < 2:
-        return []
-    cells, rest = share_parts(filled / count, count)
-    return [*cells, *(styled(cell, "border") for cell in rest)]
 
 
 def toggle(mark, width, kind=None, lit=False):

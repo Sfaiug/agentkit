@@ -5,13 +5,13 @@ the moment it is pressed, and from a pipe it is a line.
     ────────────────────────────────────────────────────────────────────────
       Acme I  ━━━────────────   21% left  Zeta    ━━━━━━━━━━╸────   69% left
 
-         atoll-speed-check   build   opus
-         fable               review  astra
+           atoll-speed-check  build   opus
+           fable              review  astra
 
     atoll
-    › 1  atoll-speed-check   fable   ! needs you   ━━━━━━━━━━━━━──────── 3 of 5
-      2  fix-api             fable   ● working     ━━━━╸───────────────── 2 of 9
-      3  web-portal          fable   ✓ done
+    ›  1   atoll-speed-check  ║ pause  models  □ first  stop  3 of 5  ━━━╸──
+       2   fix-api            fable  ● working                2 of 9  ━╸────
+       3   web-portal         fable  ✓ done
 
       ↑↓←→ move   ⏎ open   n new   c config   esc leave
 
@@ -29,12 +29,11 @@ turn in flight, a seat nobody is in any more, what it last said with `ak notify`
 screen here reads that one answer: the row, the top line, `ak orch list`, `ak orch why`, the
 seat's own status bar and its window title.  `ak orch why <seat>` says what decided it.
 
-A row is one line: number, name, orchestrator, state, and one last column, its progress line
-in the room the row has (`terminal.plan_bar`, from `~/.agentkit/state/plan-<session>.md`, under
+A row is one line, each cell of it in a column of its own (`seat_cells`): number, name,
+orchestrator, state, its progress (`progress`, from `~/.agentkit/state/plan-<session>.md`, under
 any name a rename led from, else from its unfinished jobs) while it is not at rest, its work
-waiting to land too, else empty, then whatever its word how many tasks it has in flight
-(`own_tasks`), `3 of 8 · 2 tasks`, `2 tasks` -- and `¶ unsent` after it where the owner left
-text unsent.
+waiting to land too, whatever its word how many tasks it has in flight (`own_tasks`), `2 tasks`,
+`¶ unsent` where the owner left text unsent, and the line of that progress.
 What the owner left unsent appears below the list (`detail`), and who builds and reviews in two
 fixed lines under the usage (`crew_lines`), never what a seat said nor a task's squares.  Never
 two state words on a row, never `N running`, and never a time estimate.
@@ -371,7 +370,7 @@ class Live:
     `ak usage` -- `usage.PROBE_EVERY` -- so a second seat's screen costs no adapter request at
     all.  The same pipe is how a seat's
     word moving anywhere asks for a draw, and how a read landing does: see `watch`; and how
-    a warning maintenance gives does (`tidy`).  `cfg` is config.toml as it last loaded, read again
+    a warning does (`say`).  `cfg` is config.toml as it last loaded, read again
     whenever the file changes, whoever wrote it (`configure`).
     """
 
@@ -404,8 +403,7 @@ class Live:
         self._primed_hub = False         # `last` is the server's, its stamp unknown (`watch`)
         self.read_from = None            # the seats and runs it read them from, a pass's too
         self.kept = {}                   # each seat's row as its reads last decided it
-        self.said = []                   # warnings no notice has shown yet (`loop`, `tidy`)
-        self.tidied = threading.Event()  # a notice can land before maintenance's effects do
+        self.said = []                   # warnings no notice has shown yet (`loop`)
         try:                             # its reads' slowest lately, the last menu's (`hand_on`)
             self.slowest = float(os.environ.pop(SLOWEST, 0))
         except ValueError:
@@ -415,9 +413,8 @@ class Live:
     def close(self):
         """Give the pipe back, and wait on no thread: Esc leaves at once.
 
-        Whatever a thread is in the middle of -- a read, a look, maintenance -- is safe to leave
-        there: every state file is written whole, the `ak watch` tick runs the same reconcile and
-        sweep, and the thread is a daemon.  The lock is the whole point: a descriptor closed
+        Whatever a thread is in the middle of -- a read, a look -- is safe to leave there: every
+        state file is written whole, and it is a daemon.  The lock is the point: a descriptor closed
         while a thread is writing could already be somebody else's file, and a byte in the wrong
         file is worse than a draw nobody asked for.
         """
@@ -493,17 +490,6 @@ class Live:
         with self.reading:
             self.meet()
         self.ask()
-
-    def tidy(self, work):
-        """`work(log)` -- `main`'s maintenance -- in a thread of its own, begun behind the first
-        frame: each line it says goes to the tick's log, and a warning is kept for the loop's next
-        notice too and asks for a draw (`tidy_log`); once it is done everything is read again,
-        for what it reaped and retired to leave the rows."""
-        def run():
-            work(tidy_log(self.say))
-            self.ask()
-            self.tidied.set()
-        threading.Thread(target=run, daemon=True).start()
 
     def say(self, message):
         self.said.append(message)
@@ -1473,23 +1459,26 @@ def grow_line(clock, row, line, span, moving, counted=None):
     """Move `span` of a seat's `line` on screen `row` by `moving` (its cells to their animations
     and when still), and its count with it, counting up from `counted` (motion.counting)."""
     written = terminal.cell_texts(line)
+    plain = "".join(terminal.ANSI.sub("", text)[0] for text in written)     # a letter a cell
     animations, until = moving(written[span])
     clock.span(row, terminal.cells("".join(written[:span.start])) + 1, animations, until)
-    after = terminal.ANSI.sub("", "".join(written[span.stop:]))
-    if count := re.match(r" \d+ of \d+", after):
-        cells = written[span.stop + 1:span.stop + count.end()]
-        clock.span(row, terminal.cells("".join(written[:span.stop])) + 2, *(
-            motion.counting(cells, *counted) if counted else
+    # the last that reads so: a past session's project may be named `lesson 3 of 8`
+    if count := re.search(r".*(?<!\S)(\d+ of \d+)(?!\S)", plain):
+        cells = written[count.start(1):count.end(1)]
+        clock.span(row, terminal.cells(plain[:count.start(1)]) + 1, *(
+            # before its line it is a column of its own, which it starts; after it, it ends the row
+            motion.counting(cells, *counted, left=count.start(1) < span.start) if counted else
             ([lambda now, text=text: text for text in cells], until)))
 
 
 def line_at(line):
-    """Slice of `terminal.cell_texts` holding the rendered progress line, before highlighting.
+    """Slice of `terminal.cell_texts` holding the rendered progress line, before highlighting:
+    a row ends in it, or on the past screen in its count and more.
 
     Its coloured spans distinguish it from completion prose holding the same glyphs.
     """
-    count = rf"(?= (?:\033\[[\d;]+m)?(?:\d+ of \d+|{terminal.NO_PLAN}))"
-    match = re.search(r"(?:\033\[[\d;]+m[━╸=─-]+\033\[0m)+" + count, line)
+    count = r" (?:\033\[[\d;]+m)?\d+ of \d+"
+    match = re.search(rf"(?:\033\[[\d;]+m[━╸=─-]+\033\[0m)+(?=$|{count})", line)
     if match:
         start = len(terminal.cell_texts(line[:match.start()]))
         return slice(start, start + len(terminal.cell_texts(match.group())))
@@ -1714,14 +1703,11 @@ def v5o_needs_look(state, all_states=None, index=None, now=None):
 
 def v5o_seat_info(cfg, number, session, records, silent_map, jobs_cache, now, index=None,
                   run_numbers=None, look=True, mine=None):
-    """Number, name, orchestrator, state and one last column for one offered seat.
+    """What one offered seat's row says (`seat_cells`) and opens: the text the owner left unsent
+    (`detail`), and who builds and reviews (`crew_lines`).
 
     The word is `watch.session_state`'s and no screen's own: `working`, `needs you` or
-    `done`. The last column is its progress line from `seat_progress` -- its plan, else its
-    unfinished jobs -- while it is not at rest, and for `working` its place in the landing line,
-    else empty, then whatever its word how many `tasks` it has in flight (`_last_text`), then
-    `¶ unsent` where the owner left text unsent.  The text itself and who builds and reviews
-    appear separately (`detail`).
+    `done`. Its progress is `seat_progress`' -- its plan, else its unfinished jobs.
     Every seat `orch.listing` offers gets a row: the ones tmux holds, and the ones only their
     record does -- a seat whose tmux instance is gone keeps its row and its number opens the
     conversation where it stopped.
@@ -2086,57 +2072,28 @@ def back_at(when, now=None):
 
 def unsent_mark(text="unsent"):
     """`¶ <text>`, `* <text>` without UTF-8: what the owner left unsent, which never changes the
-    word (owner, 20 Oct 2026).  The mark ends its row and `detail` shows the text."""
+    word (owner, 20 Oct 2026).  Its row has the mark and `detail` shows the text."""
     return f"{'¶' if terminal.utf8() else '*'} {text}"
 
 
-def last_column(word, done, total, room=8, narrow=False, tmux=False, unsent="", back=None,
-                tasks=0):
-    """The one last column of a seat's row, and of its status bar's line one: its progress
-    (`terminal.plan_bar`, a smooth line and `done of total`) in `room` cells, in its word's
-    colour, while `seat_progress` finds a plan or an unfinished job and it is not at rest, its
-    work waiting in the line to land too, which its bar's squares say; a `working` seat
-    with neither draws that line with nothing done and `no plan yet`, a light going round it
-    on the menu alone (`motion.circling`).  A seat out of usage says when it comes back,
-    `back 19:20` (`back`), in its word's colour, in its progress's place; any other is empty
-    -- never `N running`, and no other sentence.  Then, whatever its word, a row's `tasks` in
-    flight, `· 2 tasks`, alone where nothing is before them (`terminal.with_tasks`); a bar's
-    line one leaves them to its squares.  Where the owner left text `unsent`, `¶ unsent`
-    follows two cells after, in the needs-you colour.  The line keeps 8 cells at least; where
-    `room` is all there is (`narrow`) -- a row's last column, each width of a seat's bar -- it
-    takes that room and never more, the count alone where no cell of line fits, without its
-    tasks where they do not fit either, the mark alone where neither count does; a `room` of
-    None, the fewest cells that hold the plan's count and mark both.
-    `tmux` draws it for a seat's bar.  The row and the bar read this one function, so their
-    progress can never disagree."""
+def progress(word, done, total, back=None):
+    """The text and filled share for both the row and the seat's bar. None means no line."""
+    if word not in (None, "idle", "out of usage") and (total or word in ("working", "paused")):
+        return terminal.plan_progress(done, total)
+    return f"back {back_at(back)}" if word == "out of usage" and back_at(back) else "", None
+
+
+def last_column(word, done, total, room=8, narrow=False, tmux=False, unsent="", back=None):
+    """A seat's own bar puts its line before its count, then `¶ unsent` for a draft.
+    In a narrow bar the line gives way first, then the count."""
+    said, share = progress(word, done, total, back)
     mark = unsent_mark() if unsent else ""
-    left = (room or 0) - (terminal.cells(mark) + 2 if mark else 0)
-    if word not in (None, "idle", "out of usage") and (total or word == "working"):
-        text = terminal.plan_bar(done, total, left, 0, tasks=tasks)
-        bar = terminal.plan_bar(done, total, left, 0 if narrow else 8, word, tmux, tasks)
-    else:
-        said = f"back {back_at(back)}" if word == "out of usage" and back_at(back) else ""
-        text = terminal.with_tasks(said, tasks, left if narrow else None)
-        bar = _paint(said, word, tmux) + _paint(text[len(said):], "muted", tmux)
-    if narrow and mark and room is not None and terminal.cells(text) > left:
-        bar = ""
-    if not mark:
-        return bar
-    mark = _paint(mark, "needs you", tmux)
-    return f"{bar}  {mark}" if bar else mark
-
-
-def _last_text(info, room, narrow=False):
-    """The row's one last column in `room` cells (`last_column`), counting its tasks in flight
-    (`own_tasks`), the ones its seat's bar draws as squares.
-
-    The owner, 17 Nov 2026: "on the menu screen, we never show the task status but just
-    have the 'x task' indicator, and then when we open the seat it shows the actual task
-    status"."""
-    bar = info.get("bar")
-    done, total = bar if bar and len(bar) == 2 else (0, 0)
-    return last_column(info.get("word"), done, total, room, narrow, unsent=info.get("unsent"),
-                       back=info.get("back"), tasks=len(info.get("tasks") or ()))
+    left = room - (terminal.cells(mark) + 2 if mark else 0)
+    if narrow and mark and terminal.cells(said) > left:
+        said, share = "", None
+    bar = (_paint(said, word, tmux) if share is None else
+           terminal.counted_line(said, share, left, 0 if narrow else 8, word, tmux))
+    return "  ".join(filter(None, (bar, _paint(mark, "needs you", tmux))))
 
 
 def detail(info, room):
@@ -2150,15 +2107,18 @@ def detail(info, room):
             for line in terminal.wrap(unsent_mark(info["unsent"]), room)]
 
 
+TASKS, LINE = 8, 8      # the cells of a row's tasks going, `12 tasks`, and of its shortest line
+
+
 def v5o_column_widths(infos, term_width):
     """A seat row's columns, sized once per draw from every row on screen so that the table never
     steps sideways between projects: how wide each is, and where it starts, from 0 (`seat_cells`).
 
-    The model has the room of the options (`seat_options`), which stand in it on the lit row, so
-    nothing moves as one is pointed at (the owner, 25 Dec 2026: "Everything should have its
-    place").  In a window without that room they reach over the lit row's state, then over its
-    last column, so that no row at rest says less for them; then every row's last column goes
-    under it, and last the name and the model are cut.
+    The owner, 25 Dec 2026: "Everything should have its place".  The state has the longest state's
+    room, and the model the options' (`seat_options`), which stand in it on the lit row, so nothing
+    moves as a seat's state changes, or as a row is pointed at or pressed.  Short of room the lit
+    row's options stand over its state too, then the line takes the tasks' place, then it goes; then
+    what follows the state goes under every row, and last the name and the model are cut.
     """
     room, narrow = terminal.layout_width(term_width), term_width < 60
     size = sum(seat_options.rooms(room).values())
@@ -2168,21 +2128,36 @@ def v5o_column_widths(infos, term_width):
                    for info in infos] + [1])
     # Beside it the options fit; under the 40 columns ak is drawn for it keeps 8 cells.
     name_w = min(longest, max(8, min(24, room - names - 1 - size)))
-    state_w = max([terminal.cells(terminal.state_text(info["count"])) for info in infos] + [1])
-    # The return-to name gives way first, then the running model's effort (`_orchestrator`).
+    words = [info["count"] for info in infos] + [*terminal.STATES] * (not narrow)
+    state_w = max([terminal.cells(terminal.state_text(word)) for word in words] + [1])
+    # of every seat's count, shown or not, so none moves as a seat comes to rest
+    said = [terminal.plan_progress(*(info.get("bar") or (0, 0)))[0] for info in infos]
+    count_w = max(map(terminal.cells, [terminal.NO_PLAN, *said]))
     fits = room - (names + name_w + 2 + 2 + state_w)
-    most = fits if narrow else min(size - 1, fits)
-    orch_w = max([terminal.cells(_orchestrator(info, most)) for info in infos] + [0])
-    # The two lines at the top (`top_names`) say its name and model whole, its main as here.
-    left = max([min(longest, 24)] + [terminal.cells(said) for info in infos for said in (
-        info.get("orchestrator") or info.get("worker") or "", _orchestrator(info, fits))])
-    # Every row's last column stands beside it, its line taking what its count leaves, or --
-    # on a phone, or where that room would not hold some row's count or mark -- every row's
-    # goes under it: never some rows one way and some the other (the owner, 29 Oct 2026).
-    least = 2 + max([10] + [terminal.cells(_last_text(info, None, narrow=True)) for info in infos])
-    under = narrow or orch_w + least > fits
-    whole = 2 + max([10] + [terminal.cells(_last_text(info, None)) for info in infos])
-    slot = max(orch_w, min(size - 1, fits - (0 if under else whole)))
+    runs = max([terminal.cells(_orchestrator(dict(info, main=None), room)) for info in infos] + [0])
+    # What follows the state stands beside it, or -- on a phone, or where that room would not hold
+    # a count or a return, whichever is longer, and a draft's `¶` -- under every row: never some
+    # rows one way and some the other (the owner, 29 Oct 2026).
+    sign = 3     # `¶` and its gap
+    least = 2 + max(count_w, len("back Sat 22:59")) + sign
+    under = narrow or runs + least > fits
+
+    def beside(more):   # the model's cells where a row has its count and `more` after its state
+        return fits - (0 if under else max(least, 2 + count_w + more))
+
+    orch_w, left = 0, min(longest, 24)
+    cutting = False
+    for info in infos:
+        width = terminal.cells(_orchestrator(info, fits))
+        # The two lines at the top keep the running model whole.
+        left = max(left, width, terminal.cells(info.get("orchestrator") or info.get("worker") or ""))
+        # A cut main takes the tasks' place but leaves even a row with a draft its line.
+        if not under and width > beside(2 + LINE):
+            cutting = True
+            width = terminal.cells(_orchestrator(info, max(runs, beside(2 + sign + LINE))))
+        orch_w = max(orch_w, width)
+    whole = size - 1 <= beside(2 + TASKS + 2 + LINE)
+    slot = max(orch_w, min(size - 1 if whole else size - 4 - state_w, beside(0)))
     while names + name_w + 2 + slot + 2 + state_w > room and max(name_w, slot) > 1:
         if name_w >= slot:
             name_w -= 1
@@ -2190,9 +2165,13 @@ def v5o_column_widths(infos, term_width):
             slot -= 1
     models = names + name_w + 2
     states = models + slot + 2
+    counts = 4 if under else states + state_w + 2
+    tasks = lines = counts + count_w + 2
+    if not cutting and lines + TASKS + 2 + LINE <= room:
+        lines += TASKS + 2
     return {"room": room, "num": num_w, "name": name_w, "orch": min(orch_w, slot),
             "state": state_w, "names": names, "models": models, "states": states, "under": under,
-            "lasts": 4 if under else states + state_w + 2, "left": left}
+            "counts": counts, "tasks": tasks, "lines": lines, "left": left}
 
 
 def _orchestrator(info, room):
@@ -2205,7 +2184,7 @@ def _orchestrator(info, room):
 
 def seat_cells(info, widths, over=None):
     """A seat's row as `placed` draws it: for each of its lines -- one, or two where `under` puts
-    the last column on its own -- its cells, (column, text) each in `widths`' columns.
+    what follows the state on its own -- its cells, (column, text) each in `widths`' columns.
     `over`, a cell too, the lit row's options, stands on the first in place of each one whole it
     reaches: no word moves and none is cut for it."""
     # The owner, 21 Dec 2026, of a seat put first: "some kind of visual indication int he menu so
@@ -2222,9 +2201,25 @@ def seat_cells(info, widths, over=None):
             (widths["states"], terminal.styled(terminal.cut(
                 terminal.state_text(info["count"]), widths["state"]),
                 terminal.state_colour(info["count"])))]
-    last = widths["lasts"], _last_text(info, widths["room"] - widths["lasts"], narrow=True)
+    said, share = progress(info.get("word"), *(info.get("bar") or (0, 0)), back=info.get("back"))
+    # The owner, 17 Nov 2026: "on the menu screen, we never show the task status but just have the
+    # 'x task' indicator, and then when we open the seat it shows the actual task status"
+    tasks = len(info.get("tasks") or ()) if widths["lines"] > widths["tasks"] else 0
+    going = f"{tasks} task{'s' * (tasks != 1)}" if tasks else ""
+    own = max(widths["tasks"], widths["counts"] + terminal.cells(said) + 2)     # past a longer count
+    line, room = widths["lines"], widths["room"]
+    kind = info.get("word") if share is None else "muted"
+    last = [(widths["counts"], terminal.styled(said, kind)), (own, terminal.styled(going, "muted"))]
+    if info.get("unsent"):      # in the place of its row's tasks, else after them
+        at, mark = max(line, own + terminal.cells(going) + 2) if going else own, unsent_mark()
+        if at + terminal.cells(mark) + (2 + LINE) * (share is not None) > room:
+            mark = mark[0]      # its word gives way to the row's line, its sign to nothing
+        last.append((at, terminal.styled(mark, "needs you")))
+        line = max(line, at + terminal.cells(mark) + 2)
+    if share is not None and line + LINE <= room:
+        last.append((line, terminal.share_line(share, room - line, info["word"])))
     lines = [[cell for cell in cells if cell[1]]
-             for cells in ((head, [last]) if widths["under"] else (head + [last],))]
+             for cells in ((head, last) if widths["under"] else (head + last,))]
     lines = [cells for cells in lines if cells]
     if over:
         first, end = over[0], over[0] + terminal.cells(over[1])
@@ -4086,12 +4081,10 @@ def table(rows):
 
 
 def tidy_log(notice):
-    """The log the menu hands what it does by itself as it opens (`orch.maintenance`,
-    `watch.resume_after_boot`): each line goes to the tick's log (`watch.note`), where the tick's
-    same sweep writes it every three minutes, and a warning -- a line opening with WARN, as every
+    """The log the menu hands what it does by itself as it opens (`watch.resume_after_boot`): each
+    line goes to the tick's log (`watch.note`), and a warning -- a line opening with WARN, as every
     one of ak's does -- to `notice` as well; the rest asked nothing of the owner.  A line the log
-    cannot take is the owner's to read instead, and the work goes on: a sweep stopped there would
-    keep the record it was retiring, a boot resume the turn it was bringing back."""
+    cannot take is the owner's to read instead, and the boot resume goes on with its turns."""
     from . import watch    # here, not at the top: watch imports this module
 
     def log(line):
@@ -4195,12 +4188,6 @@ def config_models(cfg):
     """The offered models in the order the `c` screen lists them: config.offered's, under their
     harnesses."""
     return config.offered(cfg)
-
-
-def model_label(cfg, name, width):
-    """The model's full name on `c` and `n` (`config.model_name`), cut only to the space its
-    row has."""
-    return terminal.cut(config.model_name(cfg, name), width)
 
 
 def model_heading(harness):
@@ -4528,11 +4515,6 @@ def config_columns(cfg, selected, name, pool=False):
                  or number >= 3 and texts[number - 3] in "●■▒")
 
 
-def _effort_room(room=None):
-    # max folded effort past indent, 2-cell head, gap and mark
-    return (terminal.layout_width() if room is None else room) - 11
-
-
 def _model_folded(places, mine):
     return len(mine) >= 4 and not places[mine[0]][1]
 
@@ -4558,7 +4540,7 @@ def _model_status(line, last, status, room):
 
 def _model_note(selected, name, spent):
     """What the marks of a seat a tick moved leave unsaid (orch.role_texts): the model it runs is
-    `in use`, its main why not, in a seat row's own words (`last_column`)."""
+    `in use`, its main why not, in a seat row's own words (`progress`)."""
     main, runs = selected.get("back_to"), selected["orchestrator"]
     if not main or main == runs:
         return ""
@@ -4578,12 +4560,8 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     Every offered model once, under its harness's name (model_heading), a line each: label,
     the three role marks of `selected` -- a session's record, whose missing reviewers are its
     workers -- each marked one followed by the effort the model runs that role at
-    (config_columns): a cell for each level it offers, full up to it (effort_row.cell,
-    effort_levels), then its word; a model with one effort is its word alone, and several
-    efforts the role marks (role_choices.marked) their words, `high + xhigh`.  With no
-    `selected` the marks are new seats'.  `moves`, a list, is handed each mark's line, key,
-    glyph and how it moves once flipped or refused (motion.toggled), and each effort's line,
-    key, word and how its cells move once a step changed it (_effort_moves), for the clock.
+    (config_columns): its word alone, `high + xhigh`, or their count (effort_row.cell).  With
+    no `selected` the marks are new seats'; `moves` gets marks' and efforts' clock moves.
     A model `providers` read as spent is dim.  Then `Models`,
     `Subscriptions`, `Notifications`, `Machines`, `Limits`, `Continue after safety
     pause`, what it does under it, `Money` and `Your runs`, with their values, as a page's rows
@@ -4592,10 +4570,8 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     happens to be called `Notifications` is still a model; `at` is the highlighted one and `column`
     the cell on it the keys act on.  `cells` are a model row's (first, last, column), for a
     click, counted from 1 as the terminal counts: every mark and effort a press acts on
-    (cell_acts) or says why not (flip_mark), never its label, which a click acts on nothing of. Where the bars and fixed columns do not fit beside every whole
-    name the bars give way, then the fixed columns, then the label, and where cutting the labels
-    to what is left leaves no room, loses a name to `…` alone, or makes distinct names identical,
-    each role folds onto a line of its own under the label, its head before it instead of over it.
+    (cell_acts) or says why not (flip_mark), never its label.  Names take max(widest, width // 5)
+    and the roles share the rest evenly, folding under the name when they do not fit.
     A seat's efforts are its record's
     (config.at_efforts).  `in_use` records the running status by model row and line within it,
     so it follows the row even when meters scroll with the page.  `opened`, (model, column),
@@ -4608,71 +4584,21 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     if shows is None:
         shows = {name: config_columns(cfg, selected, name, pool=pool) for name in names}
     chosen = [role_choices.marked(cfg, selected, role) for role in config.ROLE_EFFORTS]
-    cfg = config.at_efforts(cfg, selected)
     models = cfg["models"]
     levels = {name: effort_levels(models[name], cfg) for name in names}
-    holds = _effort_room(room)
-    beside = [(name, number) for name in names for number in shows[name] if number >= 3]
-    keys = list(config.ROLE_EFFORTS.values())
-    efforts, levelled = {}, {}
-    for name, number in beside:
-        entry = models[name]
-        fallback = entry.get(keys[number - 3], entry.get("effort", "?"))
-        efforts[name, number], levelled[name, number] = effort_row.cell(
-            levels[name], chosen[number - 3].get(name),
-            fallback if isinstance(fallback, str) else "?", holds)
-    full = [terminal.plain(config.model_name(cfg, name)) for name in names]
-    label = max(terminal.cells(name) for name in full)
-    word = max((terminal.cells(level) for taken in levels.values() for level in taken), default=0)
-
-    def widths(tall, fixed):
-        """Each role's mark (` ● `, a space before cells), then its effort column: `fixed`, as
-        wide as the listed models' most cells and widest effort, so no mark or step moves it,
-        else as wide as the efforts marked in it now; a shown one its model no longer takes
-        widens it either way."""
-        mark = 4 if tall else 3
-        lead = tall + 2 if tall else 0
-        wide = {number: max([
-            terminal.cells(head) - mark, lead + word if fixed else 0,
-            *((lead if levelled[key] else 0) + terminal.cells(efforts[key])
-              for key in beside if key[1] == number)])
-            for number, head in enumerate(orch.ROLE_HEADS, 3)}
-        return {**{number - 3: mark for number in wide}, **wide}
-    tall = max((len(taken) for taken in levels.values() if len(taken) > 1), default=0)
-    # names win over places: the bars and fixed columns, else the fixed columns alone, else each
-    # column only as wide as what is marked in it, the label cut to what is left
-    for tall, fixed in ((tall, True), (0, True), (0, False)):
-        width = widths(tall, fixed)
-        if 2 + label + 6 + sum(width.values()) <= room:
-            break
-    # a barred model's word after the most cells any model has; one with no cells beside its mark
-    leads = {key: "".join(cells) + " " * (tall + 2 - len(cells)) if tall and cells else ""
-             for key, cells in levelled.items()}
-    roles = 6 + sum(width.values())
-    inline = room - 2 - roles
-    if inline < 1:
-        folded = True
-    elif inline < label:
-        # Fold when cutting leaves only `…` (including wide first glyphs) or maps distinct names
-        # (compared in NFC) to the same shortened label.
-        seen, folded = {}, False
-        for name, whole in zip(names, full):
-            shown = model_label(cfg, name, inline)
-            key = unicodedata.normalize("NFC", shown)
-            whole_nfc = unicodedata.normalize("NFC", whole)
-            if ((shown != whole and terminal.cells(shown) <= 1)
-                    or seen.setdefault(key, whole_nfc) != whole_nfc):
-                folded = True
-                break
-    else:
-        folded = False
-    label = min(label, max(1, room - 2 - (0 if folded else roles)))
-    left = 2 + label                                        # the columns before the marks
+    labels = {name: terminal.plain(config.model_name(cfg, name)) for name in names}
+    left = max(room // 5, 2 + max(map(terminal.cells, labels.values()), default=0))
+    share = (room - left) // 3 - 2       # two spaces before each role
+    head = max(map(terminal.cells, orch.ROLE_HEADS))
+    word = effort_row.widest(levels.values())
+    folded = share < max(1 + head, 3 + word)
+    if folded:
+        left = room
+        head_width = max(1, min(head, room - 9 - word))
+        share = room - 6 - head_width    # indent, head, gap
+    width = (3,) * 3 + (share - 3,) * 3
     lines = [] if folded else [Heads(terminal.styled((" " * left + "".join(
-        "  " + terminal.pad(head, width[number] + width[number + 3])
-        for number, head in enumerate(orch.ROLE_HEADS))).rstrip(), "dim"))]
-    head_width = max(1, min(max(map(terminal.cells, orch.ROLE_HEADS)), room - 4 - 2 - max(
-        width[number] + width[number + 3] for number in range(3))))   # a fold's heads
+        "   " + terminal.pad(head, share - 1) for head in orch.ROLE_HEADS)).rstrip(), "dim"))]
     places = {}
     for harness in dict.fromkeys(models[name]["harness"] for name in names):
         lines.append(model_heading(harness))
@@ -4680,9 +4606,9 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
             row = ("model", name)
             texts = orch.role_texts(selected, name, marks, names, pool=pool)
             spent = usage.spent_meter(cfg, name, providers) if providers else None
-            shown = model_label(cfg, name, label)
+            shown = terminal.cut(labels[name], left - 2)
             line = "  " + (terminal.styled(shown, "dim") if spent else shown) + " " * (
-                label - terminal.cells(shown))
+                left - 2 - terminal.cells(shown))
             cells, first, parts = [], left + 1, []
             for number in CONFIG_ORDER:
                 gap = 0 if number >= 3 else 2      # a role's effort beside its mark
@@ -4697,17 +4623,19 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                              else " " * width[number])
                     first += width[number]
                     continue
-                text = texts[number] if number < 3 else efforts[name, number]
+                if number < 3:
+                    text = texts[number]
+                else:
+                    role = list(config.ROLE_EFFORTS)[number - 3]
+                    words = cell_efforts(cfg, selected, name, role, chosen[number - 3])
+                    effort = text = effort_row.cell(words, width[number])
                 if text == marks[3] and (name, number) in kept:
                     text = effort_row.MARKS[not terminal.utf8()][2]
                 keyed = at == row and number == column
                 kind = ("dim" if spent or text in (marks[1], marks[3])
                         else "accent" if number < 3 else None)
-                if number >= 3:   # an effort is its cells and then its word, the keys' lit whole
-                    lead = leads[name, number]
-                    lead = terminal.styled(terminal.plain(lead, True), kind) if (
-                        kind == "dim" and lead) else lead
-                    text = lead + (terminal.styled(text, kind) if kind else text)
+                if number >= 3:
+                    text = terminal.styled(text, kind) if kind else text
                     text = terminal.selected(text, 1, terminal.cells(text)) if keyed else text
                 line += (terminal.toggle(text, width[number], kind, keyed) if number < 3 else
                          text + " " * (width[number] - terminal.cells(text)))
@@ -4721,11 +4649,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                     cells.append((first, last, number))
                 if number >= 3 and moves is not None and len(levels[name]) > 1:
                     moves.append((len(lines) + len(parts), ("effort", name, number),
-                                  efforts[name, number],
-                                  _effort_moves(levels[name], efforts[name, number], kind, at == row,
-                                                first + terminal.cells(leads[name, number]),
-                                                first if leads[name, number] and not spent
-                                                else None)))
+                                  effort, _effort_moves(levels[name], effort, kind, at == row, first)))
                 first += width[number]
             beneath = []
             if note := _model_note(selected, name, spent):
@@ -4772,9 +4696,11 @@ def cell_efforts(cfg, record, name, role, marks=None):
     """The efforts `name`'s cell shows in `role` on `c`: those `marks` hold it at, the role's as
     `record` has them unless given, else the one it would run at, `?` where that is no word."""
     marks = role_choices.marked(cfg, record, role) if marks is None else marks
+    if marks.get(name):
+        return marks[name]
     entry = config.at_efforts(cfg, record)["models"][name]
     word = entry.get(config.ROLE_EFFORTS[role], entry.get("effort"))
-    return marks.get(name) or [word if isinstance(word, str) else "?"]
+    return [word if isinstance(word, str) else "?"]
 
 
 def ticked_efforts(cfg, record, name, column):
@@ -4792,7 +4718,7 @@ def effort_list(cfg, record, name, column, at=None, kept=()):
 
 
 def effort_levels(entry, cfg):
-    """The efforts a model's bars count: config.efforts off the catalog `cfg`'s logins on its
+    """The efforts a model offers: config.efforts off the catalog `cfg`'s logins on its
     harness last listed (config.catalog_held), the one list a step on it walks (config_effort).  None where they
     cannot be read."""
     try:
@@ -4802,21 +4728,9 @@ def effort_levels(entry, cfg):
         return []
 
 
-def _effort_moves(levels, effort, kind, bright, word, cells):
-    """How an effort's cells move on the `c` screen's clock once a step changed it to `effort`:
-    each cell the step filled or emptied, where they stand from column `cells` (or None), takes
-    its turn STAGGER seconds after the one nearer the effort before it (motion.filling); and a
-    step onto the model's highest sends one light through the word from column `word`
-    (motion.shimmering), `kind` and `bright` as the draw styled it.  A function of the clock,
-    the screen row, when the step was and the effort before it."""
+def _effort_moves(levels, effort, kind, bright, word):
+    """Only stepping onto the model's highest effort lights its word."""
     def start(clock, row, since, before):
-        was, filled = (levels.index(value) + 1 if value in levels else 0
-                       for value in (before, effort))
-        changed = range(min(was, filled), max(was, filled))
-        for turn, n in enumerate((changed if filled > was else reversed(changed)) if cells
-                                 else ()):
-            clock.start([(row, cells + n)], *motion.filling(
-                n < filled, since + turn * motion.STAGGER, bright))
         if effort == levels[-1]:
             clock.start([(row, word)], *motion.shimmering(effort, since, kind, bright))
     return start
@@ -4856,11 +4770,11 @@ def _write_config(cfg, table, before, defaults=None):
     return ""
 
 
-def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, seat=None,
+def config_effort(cfg, name, step, wrap=False, role="orchestrator", seat=None,
                   hold=(), defaults=None, save=None):
     """`name`'s effort in `role` (config.role_effort: a worker's is the effort while its own
     key is unset) one step along that model's own efforts (config.efforts), never past either
-    end unless `wrap` takes it round to the other, or onto effort `to` where it is one of them,
+    end unless `wrap` takes it round to the other,
     and saved, a `seat`'s (record, held) to what its page holds (held_over), else to new seats'
     entry; one set to an effort it does not take lands on its first, and a worker's stepped
     onto the effort itself is unset again (_follows), while the effort's own step moves no other
@@ -4877,11 +4791,9 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
     shown = config.at_efforts(cfg, record)["models"][name]
     lone = role_choices.lone(cfg, record, role, name)
     current = shown.get(key, shown.get("effort")) if lone is None else lone
-    if to is None:
-        at = levels.index(current) + step if current in levels else 0
-        at = at % len(levels) if wrap else at
-        to = levels[at] if 0 <= at < len(levels) else current
-    if to not in levels or to == current:
+    at = levels.index(current) + step if current in levels else 0
+    at = at % len(levels) if wrap else at
+    if not 0 <= at < len(levels) or (to := levels[at]) == current:
         return ""
     if seat:
         held = seat[1]
@@ -5316,7 +5228,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     taller than the page, as far as its line `keyed` stays shown (matrix_page), before
     they leave it, and ←/→ along those that share a line (terminal.moved).  A click on a row
     makes it `here`, and one on a cell makes that the column, acting `space` on the first
-    `marks` columns and, on another's, the cell of it clicked, from 0; `column` is None where
+    `marks` columns and `click` on another's; `column` is None where
     no cell was clicked; a cell that only explains is none.  The pointer does the same and acts
     on nothing, the cell it is on lit.  `act` is `back` for Esc or a click on `esc back`, None when the screen wants drawing again -- a
     resize, the pointer, a click with no act, `wake` with something to read (`_HubWake.fd`), or
@@ -5400,7 +5312,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
             if column in ("left", "right"):
                 act = column          # an arrow drawn on a row (config_page's step)
             elif column is not None:
-                act = "space" if column < marks else key.col - spot.first
+                act = "space" if column < marks else "click"
     if clock is not None and act is not None:
         clock.settle()                # a key ends what moves on its last frame
     if act in ("esc", "eof"):
@@ -5448,12 +5360,10 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
     changing till Enter on `a` gives them to the seats ticked under the models (apply_defaults).
     ↑/↓, k/j and the wheel move between rows and ←/→ between each mark and the effort beside a
     marked one (config_columns).  Space on an effort steps that role's alone up,
-    from its highest round to its lowest, as a click on its
-    word or the blank before it does, and a click on one of its cells takes that level: each
+    from its highest round to its lowest: each
     change is saved where it is new seats' (config_effort), a seat's page holding it till it
     closes or a model is picked on it, which apply it first (apply_held), and drawn at
-    once, each cell it fills lighting and each it empties dimming in turn, and a step onto
-    the model's highest sends a light through its word (config_body, on the clock); nothing
+    once. A step onto the model's highest sends a light through its word (config_body). Nothing
     replays after another screen.
     Enter on a marked model's mark or effort opens that role's efforts under it (effort_list),
     as does a click on the effort's words, which folds them again, and Space where several are
@@ -5724,20 +5634,11 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                     worked = mark
                     if terminal.on_screen() == screen:
                         blink(held_cells(places, here, mark))
-            elif can_act and (act == "space" or isinstance(act, int)):
-                # a click on one of its cells takes that level, and one on its word, or the blank
-                # before it, steps it on as Space does; the row's other efforts stay as they
-                # are shown
+            elif can_act and act in ("space", "click"):
                 role = list(config.ROLE_EFFORTS)[column - 3]
                 before = cell_efforts(cfg, as_drawn, here[1], role)
                 hold = effort_hold(shows[here[1]], column)
-                levels = effort_levels(cfg["models"][here[1]], cfg)
-                text, bar = effort_row.cell(levels, before, "?", _effort_room(drawn_room))
-                span = next((last - first + 1 for row, cells in places.values() if row == here
-                             for first, last, at in cells if at == column), 0)
-                lead = min(span - terminal.cells(text), len(bar))
-                level = levels[act] if act != "space" and act < lead else None
-                if level is None and (act != "space" or len(before) > 1) and listing():
+                if (act == "click" or len(before) > 1) and listing():
                     again = act != "space" and opened and (
                         opened[0], opened[1] % 3) == (here[1], column % 3)
                     if again:
@@ -5747,14 +5648,13 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                     continue
                 page, screen = seat and (selected, held), terminal.on_screen()
                 note = config_effort(cfg, here[1], 1, wrap=True, role=role, seat=page, hold=hold,
-                                     defaults=None if seat else selected, to=level,
-                                     save=sheet and save)
+                                     defaults=None if seat else selected, save=sheet and save)
                 if not note and cell_efforts(cfg, held_over(cfg, selected, held), here[1], role) != before:
                     worked = column % 3
                     if terminal.on_screen() == screen:
                         blink(held_cells(places, here, column))
             if here[0] == "model" and (act in ("left", "right") or (
-                    on_page or clicked is not None) and (act in ("space", "w") or isinstance(act, int))):
+                    on_page or clicked is not None) and act in ("space", "w", "click")):
                 if mine := [line for line, (row, _) in places.items() if row == here]:
                     top = min(top, mine[1 + column % 3 if _model_folded(places, mine) else 0])
         except Changed:     # the page it was made on closed; the next pass reads the file
@@ -9129,7 +9029,7 @@ def mark_seat(live, shown, option):
            for first, last, cell, *_ in cells if cell == option])
 
 
-def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
+def loop(cfg, client=False, dry_run=False, said=()):
     """The menu until Esc, or from a pipe until an empty line or the end of input.
 
     Read a line at a time, `j` and `k` turn the pages of a list
@@ -9150,9 +9050,8 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
     keys have every seat looked at again as well, in a thread of its own (`Live.look`), so no
     seat's capture holds up a read or a draw: the first draw is the records as they stand, and
     a look landing has them read and drawn again.  The first draw's meters are the cache's, and
-    the probe that follows it runs in a thread and asks for one more draw when it lands.  So
-    does `tidy`, `main`'s maintenance (`Live.tidy`): a warning it gives is a notice as it lands;
-    `said`, what `main` had to say before, is the first.
+    the probe that follows it runs in a thread and asks for one more draw when it lands.
+    `said`, what `main` had to say before, is the first notice.
     Nothing here waits on an adapter, and a key typed during a draw is read by the next wait.
     Between draws the working seats' dots breathe, and what changed since the draw before moves
     once, a frame whenever the clock says one is due and no key is waiting (`moving`), so a key
@@ -9306,9 +9205,6 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
             live.probe()                  # after the draw, never before it: the cache is enough
             if not dry_run:               # it starts nothing
                 live.connect_hub()        # so is the warm server's last read, till it is heard
-            if tidy is not None:
-                live.tidy(tidy)           # maintenance too: the first draw is as recorded
-                tidy = None
             if wanted and option == "stop" and left is None:       # clicked on its bar, its row lit
                 key, shown = "stop", drawn
             else:
@@ -9664,7 +9560,4 @@ def main(argv):
     messages = []     # a dry run's are what it would do, for the owner to read
     watch.resume_after_boot(config.load(), dry_run=flags["--dry-run"], log=messages.append
                             if flags["--dry-run"] else tidy_log(messages.append))
-    # what `ak orch` does on the way into a seat, gc and the runs nobody was told about, run
-    # behind the menu's first frame
-    tidy = None if flags["--dry-run"] else orch.maintenance
-    return loop(config.load(), flags["--client"], flags["--dry-run"], tidy, messages)
+    return loop(config.load(), flags["--client"], flags["--dry-run"], messages)

@@ -433,9 +433,9 @@ class Screens(Sandbox):
             end = mark + updates[number + 1].start() if number + 1 < len(updates) else len(text)
             with self.subTest(frame=frames):
                 grid = played(text[:end])
-                self.assertEqual(marked(grid, "lit"), {row: "━━━━━   max"})
+                self.assertEqual(marked(grid, "lit"), {row: "max"})
                 self.assertEqual(marked(grid, "reverse"), {})
-        self.assertEqual(marked(played(text), "lit"), {row: "━━━━━   max"})
+        self.assertEqual(marked(played(text), "lit"), {row: "max"})
         self.assertEqual(marked(played(text), "reverse"), {})
         screen.leave()
 
@@ -486,7 +486,7 @@ class Screens(Sandbox):
         self.assertFalse(answer)
         self.assertOneHighlight(screens[0], "Fable 5.1")      # the first model, as on `c`
         row = at(screens[0], "6 Astra")[1]
-        review = (texts(screens[0])[row - 1].index("■", at(screens[0], "review")[0]) + 1, row)
+        review = (texts(screens[0])[row - 1].index("■", at(screens[0], "review")[0] - 1) + 1, row)
         last = picking(move(*review) + ESC)[1][-1]
         self.assertEqual(len(highlighted(last)), 1)
         self.assertEqual(at(last, highlighted(last)[0])[1], row)

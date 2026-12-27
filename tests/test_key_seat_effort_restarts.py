@@ -52,7 +52,7 @@ class SeatEffortRestarts(unittest.TestCase):
     def stepped(self):      # the orchestrator's effort at max, held on the page
         self.term.keys("Right", "Space")
         self.term.wait(lambda screen: any(line.lstrip("› ").startswith("Opus 5.5")
-                                          and line.split()[5] == "max" for line in lines(screen)))
+                                          and line.replace("]", "] ").split()[4] == "max" for line in lines(screen)))
 
     def asked(self):
         """A step of the orchestrator's effort and the card closing asks on, nothing changed yet."""

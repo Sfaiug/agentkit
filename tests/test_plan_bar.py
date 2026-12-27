@@ -13,6 +13,7 @@ from contextlib import redirect_stdout
 import io
 import os
 import re
+import time
 import unittest
 from unittest.mock import patch
 
@@ -121,12 +122,12 @@ class PlanBar(Sandbox):
         self.going("20261002-1500-fix-ci", "acme-ci", task_file="/t/gh2-fix-ci.md",
                    step="reviewer", step_at=NOW - 60)
         row = next(line for line in self.draw(100) if "acme-ci" in line)
-        self.assertRegex(row, r"● working  [━╸]+─+ 2 of 4 · 1 task$")
+        self.assertRegex(row, r"● working +2 of 4 +1 task +[━╸]+─+$")
         self.assertEqual(terminal.cells(row), 100)      # the whole room, to the content's edge
         # under 60 columns the bar goes on its own line, and still takes the room
         lines = self.draw(50)
         tail = lines[next(n for n, line in enumerate(lines) if "acme-ci" in line) + 1]
-        self.assertRegex(tail, r"^    [━╸]+─+ 2 of 4 · 1 task$")
+        self.assertRegex(tail, r"^    2 of 4 +1 task +[━╸]+─+$")
         self.assertEqual(terminal.cells(tail), 50)
         for line in self.draw(100) + lines:
             self.assertNotRegex(line, r"~\d+[mhd] left")
@@ -135,12 +136,12 @@ class PlanBar(Sandbox):
         # while beside it on another one as wide (the owner, 29 Oct 2026)
         info = {"number": "1", "name": "acme-progress-checks", "orchestrator": "gpt-astra",
                 "count": "working", "word": "working", "sentence": "", "bar": (1, 6)}
-        for width in (64, 63):
+        for width in (84, 83):
             with patch.object(terminal, "colour_depth", return_value=24):
                 [line] = menu.v5o_seat_blocks([info], width)[0]
             self.assertEqual(terminal.cells(line), width)
             self.assertRegex(line, r"38;2;77;163;255m[━╸]")   # the tip, in working's colour
-            self.assertTrue(terminal.plain(line).endswith(" 1 of 6"), line)
+            self.assertRegex(terminal.plain(line), " 1 of 6 [━╸]+─+$")
         self.assertFalse(hasattr(menu, "seat_estimate"))
         self.assertFalse(hasattr(history, "estimate_seconds"))
 
@@ -157,21 +158,74 @@ class PlanBar(Sandbox):
         for width in range(40, 121):
             with self.subTest(width=width):
                 blocks = menu.v5o_seat_blocks(rows, width)
-                self.assertEqual({len(block) for block in blocks}, {1 if width >= 60 else 2})
-        # a draft's mark never takes its row's count's place: rows too long for the room beside
-        # them all go under, theirs and every other row's
+                self.assertEqual({len(block) for block in blocks}, {1 if width >= 65 else 2})
+        # a draft's mark never takes its row's count's place, nor turns a row: short of room its
+        # sign stands alone
         rows += [dict(rows[3], unsent="a draft"), dict(rows[2], bar=(1, 6), unsent="a draft"),
-                 dict(rows[0], word="out of usage", unsent="a draft", back=1800000000)]
+                 dict(rows[0], word="out of usage", unsent="a draft", back=time.time() + 172800)]
         said = ["113 of 117", "12 of 13", "1 of 1", "no plan yet", "4 of 8", "no plan yet",
                 "1 of 6", "back "]
         for width in range(40, 121):
             with self.subTest(width=width):
                 blocks = menu.v5o_seat_blocks(rows, width)
-                self.assertEqual(len({len(block) for block in blocks}), 1)
+                self.assertEqual({len(block) for block in blocks}, {1 if width >= 65 else 2})
                 for row, block, count in zip(rows, blocks, said):
                     drawn = " ".join(terminal.plain(line) for line in block)
                     self.assertIn(count, drawn)
-                    self.assertEqual("unsent" in drawn, bool(row["unsent"]))
+                    self.assertEqual("¶" in drawn, bool(row["unsent"]))
+
+    def test_each_column_has_one_place_whatever_a_row_says_and_every_line_ends_on_one_edge(self):
+        # the owner, 25 Dec 2026: "Everything should have its place"
+        rows = [{"number": str(n), "name": name, "orchestrator": "Opus 5.5 xhigh", "count": word,
+                 "word": word, "bar": bar, "tasks": ("t",) * tasks, "back": 1800000000,
+                 "unsent": "a draft" * (word == "idle")}
+                for n, (name, word, bar, tasks) in enumerate([
+                    ("acme-review-flow", "working", (113, 117), 2), ("fix-api", "done", (1, 1), 0),
+                    ("acme-web", "working", None, 12), ("acme-docs", "needs you", (4, 8), 1),
+                    ("acme-checkout", "idle", None, 0), ("fix-cli", "paused", (2, 14), 0),
+                    ("fix-web", "out of usage", (3, 9), 1)], 1)]
+        quiet = [dict(row, count="idle", word="idle", bar=None, tasks=(), unsent="") for row in rows]
+        columns = (r"[●✓!○▌]+ [a-z ]+?(?=  |$)", r"\d+ of \d+|no plan yet|back [^ ].*?(?=  |$)",
+                   r"\d+ tasks?", r"[━╸─]+$")
+        for width in range(60, 131):
+            with self.subTest(width=width):
+                lines = [terminal.plain(line, spaced=True).rstrip()
+                         for block in menu.v5o_seat_blocks(rows, width) for line in block]
+                places = [{found.start() for line in lines for found in re.finditer(each, line)}
+                          for each in columns]
+                # its line and tasks under a row or, where the room beside it holds them, on it
+                self.assertEqual([len(each) for each in places], [
+                    1, 1, width < 74 or width >= 89, width < 74 or width >= 79], "\n".join(lines))
+                self.assertLessEqual({len(line) for line in lines if line[-1] in "━╸─"},
+                                     {min(width, 120)})
+                self.assertEqual(*(menu.v5o_column_widths(each, width) for each in (rows, quiet)))
+
+    def test_a_long_return_leaves_its_row_the_tasks_and_a_draft_s_word_every_row_its_line(self):
+        rows = [{"number": "1", "name": "acme-checkout", "orchestrator": "Opus 5.5 xhigh",
+                 "count": word, "word": word, "bar": (3, 8), "tasks": ("t",) * 12, "unsent": "a draft",
+                 "back": time.time() + 172800} for word in ("out of usage", "working")]
+        for width, mark in ((90, "¶"), (100, "¶ unsent"), (110, "¶"), (120, "¶ unsent")):
+            back, line = (terminal.plain(line) for [line] in menu.v5o_seat_blocks(rows, width))
+            self.assertRegex(back, r" back \w+ \d+:\d+ 12 tasks ¶ unsent$")
+            self.assertRegex(line, rf" 3 of 8 12 tasks {mark} ━+╸?─+$")
+
+    def test_a_stand_in_s_main_is_whole_where_it_fits_and_takes_no_row_s_line(self):
+        rows = [{"number": "1", "name": "acme-web", "orchestrator": "Opus 5.5 xhigh", "count": "working",
+                 "word": "working", "bar": (3, 8), "main": main} for main in ("Fable 5.1", None)]
+        for width, said in ((86, "Opus 5.5 xhigh ▒ for Fable 5.1  "), (81, "Opus 5.5 xhigh ▒ for")):
+            lines = [terminal.plain(line, spaced=True) for [line] in menu.v5o_seat_blocks(rows, width)]
+            self.assertIn(said, lines[0])
+            for line in lines:
+                self.assertRegex(line, r"● working +3 of 8 +━+╸?─+$")
+        for model in ("Opus 5.5 xhigh", "Fable 5.2 xhigh"):
+            stand = dict(rows[0], name="acme-checkout-redesign", orchestrator=model, tasks=("t",))
+            draft = [stand, dict(rows[1], unsent="a draft")]
+            for width in range(88, 100):
+                self.assertEqual(menu.v5o_column_widths([stand, rows[1]], width),
+                                 menu.v5o_column_widths(draft, width))
+                first, second = (terminal.plain(line) for [line] in menu.v5o_seat_blocks(draft, width))
+                self.assertRegex(first, r"3 of 8 [━╸─]{8,}$")
+                self.assertRegex(second, r"¶(?: unsent)? [━╸─]{8,}$")
 
     def test_a_row_draws_its_last_column_in_the_cells_it_truly_has_left(self):
         # long name and model columns leave fewer than ten cells: neither the bar nor a sentence
@@ -179,7 +233,7 @@ class PlanBar(Sandbox):
         info = {"number": "1", "name": "acme-integration-checks", "orchestrator": "gpt-astra",
                 "count": "working", "word": "working", "sentence": "", "bar": (1, 9), "runs": []}
         asks = dict(info, count="needs you", word="needs you", sentence="Merge #75 first?")
-        for width in (60, 61, 62, 63, 70):
+        for width in (60, 61, 62, 75, 76):
             for depth in (0, 8, 24):
                 with self.subTest(width=width, depth=depth), \
                         patch.object(terminal, "colour_depth", return_value=depth):
@@ -187,7 +241,7 @@ class PlanBar(Sandbox):
                     for line in bar + ask:
                         self.assertLessEqual(terminal.cells(line), width, line)
                     # under ten cells left, each goes under its row, with colour or without
-                    self.assertEqual((len(bar), len(ask)), (2, 2) if width < 66 else (1, 1))
+                    self.assertEqual((len(bar), len(ask)), (2, 2) if width < 76 else (1, 1))
                     self.assertIn("1 of 9", terminal.plain("".join(bar)))
                     # a row asking draws its line too, and its question opens under it, never
                     # beside it

@@ -1,5 +1,5 @@
 """`ak orch check SEAT` lists every ask of the owner's first, in a turn seeing only owner/,
-conversation.md and pictures/; the checking turn reads asks.md line by line.  Black-box: AK_BIN."""
+conversation.md, sent/ and pictures/. The checking turn reads asks.md line by line. Black-box: AK_BIN."""
 
 import json
 from pathlib import Path
@@ -82,7 +82,7 @@ class AsksAreListedWhole(unittest.TestCase):
                 {"sh": f"cp asks.md {d}/c3", "final": "C", "hand_in": [["done"]]}, asks=True)
             self.assertEqual(home.ak("orch", "check", "acme").code, 0)
             self.assertEqual((d / "before").read_text(), f"{l1}\n{l2_none}\n")
-            self.assertIn("asks.md there holds your list as it stood before owner/3.md", (d / "p3").read_text())
+            self.assertIn("Update it from owner/3.md", (d / "p3").read_text())
             self.assertEqual((d / "c3").read_text(), updated)
 
             seat = Seat(home, "acme", alive=False, record={"conversation": "conv-fresh"})
@@ -92,7 +92,7 @@ class AsksAreListedWhole(unittest.TestCase):
                          "final": "L", "hand_in": [["done"]]}, {"final": "C", "hand_in": [["done"]]}, asks=True)
             self.assertEqual(home.ak("orch", "check", "acme").code, 0)
             self.assertEqual((d / "fresh").read_text().strip(), "fresh")
-            self.assertNotIn("as it stood before owner/", (d / "pg").read_text())
+            self.assertNotIn("Update it from owner/", (d / "pg").read_text())
 
 
 if __name__ == "__main__":

@@ -163,8 +163,8 @@ class Drawn(Sandbox):
                     self.assertTrue(was[len(before) + 1].startswith("Opus"))
                     if width > 113:
                         self.assertEqual(len(was) - len(kept), 1)
-        rest, at = self.row(80, "acme-api", pointing=False, names=("acme-api", "acme-web"))
-        self.assertRegex(rest[at], r" [━╸]+─+ 3 of 8 · 1 task$")     # no row at rest says less for them
+        rest, at = self.row(81, "acme-api", pointing=False, names=("acme-api", "acme-web"))
+        self.assertRegex(rest[at], r" 3 of 8 +1 task +[━╸]+─+$")     # no row at rest says less for them
         self.assertEqual(self.row(30, "acme-web"), self.row(30, "acme-web", pointing=False))
         lit, at = self.row(80, "acme-api", utf8=False)
         self.assertIn("  | pause  models  - first  stop  ", lit[at])

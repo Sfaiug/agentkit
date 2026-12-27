@@ -631,20 +631,22 @@ class Phone(Sandbox):
         phone.keys("Enter")
 
     @staticmethod
-    def row_marks(line):
-        """A new-session row's three marks in their columns' order: orch, exec, review."""
-        return "".join(char for char in line if char in "●○■□")
+    def row_marks(screen, at):
+        """A model's three marks, beside its name or folded under it on a phone."""
+        row = screen[at]
+        for role, line in zip(orch.ROLE_HEADS, screen[at + 1:]):
+            if not line.lstrip().startswith(role + " "):
+                break
+            row += line
+        return "".join(char for char in row if char in "●○■□")
 
     def picked(self, phone, title, want):
-        """The new-session screen once the `title` row's marks read `want`.
-
-        The marks sit beside the name, so waiting for a mark anywhere on the screen
-        returns before the press takes effect; the row's own three say it did.
-        """
+        """Wait for the named model's own marks so the next press follows the last one's effect."""
         def ready(screen):
             joined = "\n".join(screen)
             last = next((line for line in reversed(screen) if line.strip()), "")
-            return (any(title in line and self.row_marks(line) == want for line in screen)
+            return (any(title in line and self.row_marks(screen, at) == want
+                        for at, line in enumerate(screen))
                     and "agentkit · new session" in joined
                     and last.endswith("esc back"))
         return phone.wait(ready, f"{title} marked {want}")
@@ -835,7 +837,7 @@ class Phone(Sandbox):
         self.assertEqual(self.marked(screen), 12)
         phone.press("12")
         phone.until(STAND_IN, absent=["esc leave"])
-        phone.menu("› 12" if narrow else "stop")   # a phone's row says it needs you there
+        phone.menu("› 12")     # it says that it needs you where its options would stand over that
         phone.keys(*["Right"] * 4, "Enter")
         screen = "\n".join(phone.until("everything it runs?", "Keep", prompt="esc back"))
         if narrow:   # the name is wider than the question's room, so it breaks where it must

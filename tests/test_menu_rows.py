@@ -123,7 +123,7 @@ class MenuRows(Sandbox):
         screen, _ = self.draw(100, 30)
         row = next(line for line in screen.splitlines() if "fix-api" in line)
         # two of five merged, and the run going a quarter into the next, in the row's room
-        self.assertRegex(row, r"● working  [━╸]+─+ 2 of 5 · 1 task$")
+        self.assertRegex(row, r"● working +2 of 5 +1 task +[━╸]+─+$")
         self.assertEqual(terminal.cells(row), 100)
         self.assertNotIn("running", row)
 
@@ -132,12 +132,12 @@ class MenuRows(Sandbox):
         self.seat("lonely-work", "atoll", live="working")
         screen, _ = self.draw(100, 30)
         row = next(line for line in screen.splitlines() if "lonely-work" in line)
-        self.assertTrue(row.rstrip().endswith("─ no plan yet"), row)
+        self.assertRegex(row, r"● working +no plan yet +─+$")
         # A plan with zero tasks is no plan at all.
         (config.STATE / "plan-lonely-work.md").write_text("just notes\n")
         screen, _ = self.draw(100, 30)
         row = next(line for line in screen.splitlines() if "lonely-work" in line)
-        self.assertTrue(row.rstrip().endswith("─ no plan yet"), row)
+        self.assertRegex(row, r"● working +no plan yet +─+$")
 
     def test_reason_column_working(self):
         # Plan wins over runs in the count; runs going follow it as tasks, never `N running`.
@@ -156,12 +156,12 @@ class MenuRows(Sandbox):
         idle = self.seat("idle-work", "atoll", live="working")
         screen, _ = self.draw(100, 30)
         self.assertRegex(next(line for line in screen.splitlines() if "planned-work" in line),
-                         r"[━╸]+─+ 1 of 3 · 1 task$")
+                         r"● working +1 of 3 +1 task +[━╸]+─+$")
         row = next(line for line in screen.splitlines() if "running-work" in line)
         self.assertNotIn("2 running", row)
-        self.assertTrue(row.rstrip().endswith("─ no plan yet · 2 tasks"), row)
+        self.assertRegex(row, r"● working +no plan yet +2 tasks +─+$")
         idle_row = next(line for line in screen.splitlines() if "idle-work" in line)
-        self.assertTrue(idle_row.rstrip().endswith("─ no plan yet"))
+        self.assertRegex(idle_row, r"● working +no plan yet +─+$")
 
     def test_key_line_has_exactly_five_keys(self):
         self.seat("only-seat", "atoll", live="working")

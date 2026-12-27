@@ -32,6 +32,7 @@ class CountMoves(Sandbox):
         config.save_session(self.cfg, "acme-api", "opus", ["astra"])
         self.plan(17, 28)
         self.clock = motion.Clock()
+        self.starts = set()
 
     def plan(self, done, total):
         config.plan_path("acme-api").write_text("- [x] a\n" * done + "- [ ] b\n" * (total - done))
@@ -55,7 +56,9 @@ class CountMoves(Sandbox):
                 animation = self.clock.cells.get((row, column))
                 text += terminal.ANSI.sub("", animation[0](at) if animation else cell)
                 column += terminal.cells(cell)
-            track, done, total = re.search(r"([━╸─]+) +(\d+) of (\d+)", text).groups()
+            count = re.search(r"(\d+) of (\d+) +([━╸─]+)", text)
+            self.starts.add(count.start())      # a narrower number starts where the drawn one does
+            done, total, track = count.groups()
             shown.append(((track.count("━") + track.count("╸") / 2) / len(track),
                           int(done), int(total)))
         return shown
@@ -67,6 +70,7 @@ class CountMoves(Sandbox):
         self.assertGreater(len(set(counts)), 2, counts)
         for share, done, total in frames:      # to a task, give or take a cell and a half
             self.assertLessEqual(abs(share * total - done), 0.5 + 1.5 * total / 60, frames)
+        self.assertEqual(len(self.starts), 1, self.starts)
 
     def test_as_ak_opens_the_count_counts_up_from_0_with_its_line(self):
         self.assert_counts_with_line(self.frames(10, motion.GROW), 0, 17)

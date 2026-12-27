@@ -48,7 +48,7 @@ class ASwitchNeverAsksARemovedLogin(unittest.TestCase):
         term.wait(lambda screen: f"  Restart {SEAT} on Fable 5.1?" in rows(screen))
         term.keys("Down", "Enter")
         shown = rows(term.wait(lambda screen: key_line(screen) == KEYS
-                               and "› Fable 5.1  [●]" in screen))
+                               and "› Fable 5.1           [●]" in screen))
         record = json.loads(path.read_text())
         self.assertEqual((record["orchestrator"], record["account"], record["home_account"]),
                          ("fable", "max", "max"))
