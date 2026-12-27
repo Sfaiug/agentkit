@@ -13,6 +13,7 @@ sys.path.insert(0, str(REPO))
 from agentkit import config, plan
 
 
+@unittest.skipUnless(__name__ == "__main__", "run the file itself: it gives itself a /tmp of its own")
 class PrivateTemp(unittest.TestCase):
     def setUp(self):
         self.tree = Path("/tmp") / self._testMethodName / "main"
@@ -147,6 +148,8 @@ def git(*args):
 
 
 if __name__ == "__main__":
-    os.execlp("bwrap", "bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp",
-              "--tmpfs", "/opt", "--ro-bind", REPO, "/mnt", "--chdir", "/mnt/tests", "--", sys.executable,
-              "-m", "unittest", Path(__file__).stem)
+    if sys.argv[1:] != ["--boxed"]:
+        os.execlp("bwrap", "bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp",
+                  "--tmpfs", "/opt", "--ro-bind", REPO, "/mnt", "--chdir", "/mnt/tests", "--",
+                  sys.executable, Path(__file__).name, "--boxed")
+    unittest.main(argv=sys.argv[:1])

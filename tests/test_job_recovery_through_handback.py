@@ -4,8 +4,8 @@ neither the seat's newer wait nor anything in the task's checkout is lost.
 The faults of the audit of 13 Dec 2026, one after the other on one job.  Two resumes by hand have
 each read the same dead launcher before either takes the job over.  The one that does runs the
 task, which ends blocked, its work in its checkout alone, and dies with that on the receipt but
-not the job's own ending.  By the next tick the seat waits on something else.  The project's
-`cleanup:` line writes a file as the checkout goes.
+not the job's own ending.  The next tick ends the job, and as it types that end the seat starts
+waiting on something else (TMUX).  The project's `cleanup:` line writes a file as the checkout goes.
 Black-box, on a real repository, runs and ticks: only those two resumes go through DRIVER, which
 holds each between its read and its claim, and ends it at that save.
 """
@@ -25,6 +25,7 @@ from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 
 JOB, SEAT = "20261213-1000-fix-api", {"AGENTKIT_SESSION": "acme"}
+RECORD = "state/seat-acme.json"
 DRIVER = """
 import os, runpy, sys, time
 from pathlib import Path
@@ -48,6 +49,16 @@ def saved(job_dir, receipt, *rest, **named):
 box.check, job.save_job = read, saved
 sys.argv = [ak, "run", "resume", sys.argv[3]]
 runpy.run_path(ak, run_name="__main__")
+"""
+# The seat's turn to a newer wait, taken once, as ak's first key of the job's line goes in; the
+# seat's record as that turn left it is kept.
+TMUX = """#!{python}
+import os, shutil, subprocess, sys
+if "send-keys" in sys.argv and {job!r} in " ".join(sys.argv) and not os.path.exists({kept!r}):
+    subprocess.run([{ak!r}, "wait", "until", "2099-01-01", "the release"], check=True,
+                   env=dict(os.environ, AGENTKIT_SESSION="acme"))
+    shutil.copy({record!r}, {kept!r})
+os.execv({tmux!r}, [{tmux!r}, *sys.argv[1:]])
 """
 
 
@@ -80,6 +91,10 @@ class RecoveryThroughHandback(unittest.TestCase):
 
     def state(self, path):
         return json.loads((self.home.path / ".agentkit" / path).read_text())
+
+    def stands(self):
+        """When the job ended, and what its seat waits on."""
+        return self.state(f"jobs/{JOB}/job.json")["finished_at"], self.state(RECORD)["wait"]
 
     def test_a_dead_job_ends_once_and_loses_nothing(self):
         self.pool = self.enterContext(ThreadPoolExecutor(2))
@@ -114,20 +129,27 @@ class RecoveryThroughHandback(unittest.TestCase):
         job = self.state(f"jobs/{JOB}/job.json")
         self.assertEqual((job["finished_at"], job["tasks"][0]["state"]), (None, "blocked"))
 
-        self.ak("wait", "until", "2099-01-01", "the release")
-        newer = self.state("state/seat-acme.json")["wait"]
-        self.assertEqual((newer["kind"], newer["on"]), ("until", "the release"))
+        tmux, kept = (home.bin / "tmux").rename(home.bin / "tmux-real"), home.root / "waits-anew"
+        home.fake("tmux", TMUX.format(python=sys.executable, job=JOB, ak=str(AK), tmux=str(tmux),
+                                      record=str(home.path / ".agentkit" / RECORD), kept=str(kept)))
+        after = []
         for _ in range(3):      # the first ends the job; no later one has news
             done = home.tick()
             self.assertEqual(done.code, 0, done.out + done.err)
-            self.assertIsNotNone(self.state(f"jobs/{JOB}/job.json")["finished_at"])
+            after.append(self.stands())
         self.ak("run", "resume", JOB, code=1)       # it has ended, with a task undelivered
+        after.append(self.stands())
+        ended, newer = after[0][0], json.loads(kept.read_text())["wait"]
+        self.assertIsNotNone(ended)
+        self.assertEqual((newer["kind"], newer["on"]), ("until", "the release"))
+        self.assertEqual(after, [(ended, newer)] * 4)       # one end, once, and the wait untouched
+        log = (home.path / f".agentkit/jobs/{JOB}/log.txt").read_text()
+        self.assertEqual(log.count(f"job {JOB}: Needs you"), 1, log)
         run = taskfile.only_run(home)
         self.assertEqual(builder.n, 1)
         lines = [line for line in seat.lines() if JOB in line or run.name in line]
         self.assertEqual(len(lines), 1, lines)
         self.assertIn(JOB, lines[0])
-        self.assertEqual(self.state("state/seat-acme.json")["wait"], newer)
 
         self.ak("run", "clean", run.name)
         self.assertFalse((home.path / ".agentkit/wt" / run.name).exists())
