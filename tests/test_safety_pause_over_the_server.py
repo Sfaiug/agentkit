@@ -21,12 +21,16 @@ class Health(seats.SeatErrorRecord):
         self.enterContext(patch.object(harness.Harness, "continue_main", self.continue_main))
         self.state = watch.load_state()
         self.switch, self.meanwhile = config.HOME / config.CONFIG_NAME, bool
+        self.taken = bool       # what an accepted try does at once: queued only, nothing
         self.switch.write_text("continue_safety_pause = true\n")
 
     def continue_main(self, name, expected, line, message_id, allow, deadline=None, **_kw):
         self.tries.append((name, line))     # asked at all, whatever `allow` then says
         self.meanwhile()
-        return self.answer if allow() else "unsent"
+        sent = self.answer if allow() else "unsent"
+        if sent == "accepted":
+            self.taken()
+        return sent
 
     def refused(self, kind="cyber_policy"):
         """The entries of a turn refused now."""
@@ -37,9 +41,12 @@ class Health(seats.SeatErrorRecord):
         self.name = self.record("codex", self.refused(**kind), "› half a line")
         self.rollout, = self.root.glob(f"rollout-*{self.seats:02d}.jsonl")
 
-    def refuse_again(self):
+    def records(self, *entries):
         with self.rollout.open("a") as out:
-            out.writelines(json.dumps(entry) + "\n" for entry in self.refused())
+            out.writelines(json.dumps(entry) + "\n" for entry in entries)
+
+    def refuse_again(self):
+        self.records(*self.refused())
 
     def look(self, after=0, cfg={"continue_safety_pause": True}, dry=False):
         """How many tries one look makes, `after` seconds on."""
@@ -61,6 +68,70 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual(self.typed, [])
         self.assertEqual(sum(self.name in line and "through its own server" in line
                              for line in self.lines), len(self.tries))
+
+    def test_its_owner_is_asked_until_its_record_ends_on_a_refusal_no_more(self, shaped=watch.notify.shaped):
+        def asked(after):
+            self.look(after)
+            return (watch.notify.last(self.name) or {"text": ""})["text"]
+
+        def continued():        # Codex 0.180.0 has the try's turn on record as it confirms it
+            self.answer, self.pane = "accepted", ""
+            self.taken = lambda: self.records(seats.started("turn-2"))
+
+        def unsaved():      # stopped before it saved that its owner was asked
+            self.state["stalls"][self.name].pop("told")
+            overloaded()
+
+        def parted():       # as by a rename in a look
+            self.state["stalls"].pop(self.name)
+            self.records(*seats.answered("codex", "Done."))
+
+        def unwritten():    # only its row still says so, behind a blank screen
+            parted()
+            watch.notify.clear(self.name)
+            self.pane = ""
+
+        def paused():
+            self.records(*seats.answered("codex", "Done."))
+            config.set_seat_paused(self.name, True)
+
+        def exited():
+            self.records(*seats.answered("codex", "Done."))
+            self.seat["exited"] = True
+
+        self.enterContext(patch.object(watch.notify, "shaped", shaped))
+        self.enterContext(patch.object(watch, "sync_title"))
+        self.enterContext(patch.object(watch.usage, "collect", return_value={
+            "openai": {"provider": "openai", "meters": []}}))
+        limited = {"response_too_many_failed_attempts": {"http_status_code": 429}}
+        overloaded = lambda: self.records(*self.refused(kind="server_overloaded"))
+        self.answer = "unsent"
+        self.seat_refused()
+        self.assertEqual(asked(0), "")
+        self.assertIn("check's refusal", asked(watch.GIVE_UP))
+        self.records(*seats.answered("codex", "Which port?"))
+        watch.notify.record(self.name, "needs", "Which port?")      # its own, in that one's place
+        self.assertEqual((asked(60), self.state["stalls"]), ("Which port?", {}))
+        for goes_on in continued, overloaded, unsaved, parted, unwritten, paused, lambda: self.records(
+                *seats.failed("codex", limited, None, "exceeded retry limit, last status: 429 Too Many Requests")), exited:
+            self.answer = "unsent"
+            self.seat_refused()
+            self.pane = quiet = "› Ask Codex\n  Astra high · /acme"
+            self.assertEqual(asked(0), "")
+            self.assertIn("check's refusal", asked(watch.GIVE_UP))
+            with patch.object(harness.Harness, "error", side_effect=OSError):   # not to be read now
+                self.assertTrue(asked(60))
+            self.assertIn("check's refusal", asked(60))
+            goes_on()
+            self.assertEqual(asked(60), "")
+            self.assertNotIn("refusal", watch.seat_read(self.name)["reason"])   # its row
+            self.seat.pop("exited", None)
+            config.set_seat_paused(self.name, False)
+            self.pane = quiet
+            overloaded()
+            self.assertEqual([asked(60), asked(watch.STALL_WAIT), self.typed], ["", "", ["continue"]])
+            for after in watch.GIVE_UP, 60:     # any other error: until the seat is opened
+                self.assertIn("stalled on Declined", asked(after))
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()
@@ -189,11 +260,8 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual(self.look(), 0)
 
     def test_permission_is_checked_again_before_writing(self):
-        def new_turn():
-            with self.rollout.open("a") as out:
-                out.write(json.dumps(seats.started("turn-2")) + "\n")
-
-        for self.meanwhile in (new_turn, lambda: config.update_session(self.name, codex_queues=None),
+        for self.meanwhile in (lambda: self.records(seats.started("turn-2")),
+                               lambda: config.update_session(self.name, codex_queues=None),
                                lambda: config.set_seat_paused(self.name, True),
                                lambda: orch.mark_owner_closed(self.name),
                                lambda: self.switch.write_text("continue_safety_pause = false\n")):

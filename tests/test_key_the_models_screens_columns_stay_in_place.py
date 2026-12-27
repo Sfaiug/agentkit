@@ -25,7 +25,7 @@ HAIKU = {"effort": "none", "exec_effort": "none", "review_effort": "none"}
 
 def heads_line(screen):
     return next(line.rstrip() for line in screen.split("\n")
-                if line.split() == ["orch", "builds", "reviews"])
+                if line.split() == ["orchestrates", "builds", "reviews"])
 
 
 def model_line(screen, prefix):

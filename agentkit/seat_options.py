@@ -72,8 +72,9 @@ def on_bar(row):
     for option, cells in rooms(BAR).items():
         said, face = _face(option, row, BAR, lambda part, kind: (
             f"#[fg=#{terminal.colour(kind, tmux=True)}]{part}"))
-        text += (f"#[range=user|{said.split()[-1]}]{' ' * (cells - 1 - terminal.cells(said))}"
-                 f"{face} #[norange]")
+        gap = " " * (cells - 1 - terminal.cells(said))
+        face = f"{gap}{face} " if option == "stop" else f" {face}{gap}"      # it ends the line
+        text += f"#[range=user|{said.split()[-1]}]{face}#[norange]"
     return text + "#[default]"
 
 

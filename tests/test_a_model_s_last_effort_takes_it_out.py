@@ -44,7 +44,7 @@ class LastEffort(Sessions):
     def test_a_builders_only_effort_takes_it_out_and_space_puts_it_back(self):
         self.start()
         self.term.keys("Down", "Right", "Enter")
-        self.assertIn("␣ mark", key_line(self.term.wait("[■]high")))
+        self.term.wait(lambda s: "□ low" in s and "[■]high" in s and "␣ mark" in key_line(s))
         self.term.keys("Space")
         self.closed("□")
         self.assertEqual(self.builders(), [])

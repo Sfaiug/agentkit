@@ -108,7 +108,7 @@ class Sandbox(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.stack.enter_context(account_home(self.root))
-        # a menu leaves its reads, looks and maintenance going: they end before this HOME goes
+        # a menu leaves its reads and looks going: they end before this HOME goes
         threads = set(threading.enumerate())
 
         def settle():

@@ -6,6 +6,7 @@ are the fixture's.  The clock moves forward to age files, since utime cannot bac
 inode's change time.
 """
 
+import errno
 import os
 from pathlib import Path
 import re
@@ -162,6 +163,121 @@ class GcHome(Sandbox):
         self.assertEqual(gc.gc(lambda _: None), [])
         self.assertEqual(gc.sweep(lambda _: None), [])
         self.assertTrue(stray.exists())
+
+    def test_capacity_errors_in_log_or_stamp_do_not_stop_freeing_space(self):
+        real_write, real_open, real_record = config._write_json, Path.open, gc.record_gc
+        real_remove = retention.remove
+        errnos = [errno.ENOSPC]
+        if hasattr(errno, "EDQUOT"):
+            errnos.append(errno.EDQUOT)
+        for code in errnos:
+            for mode in ("stamp", "log", "both", "record-gc", "still-full"):
+                with self.subTest(errno=code, mode=mode), \
+                        patch.dict(os.environ, {"AGENTKIT_GC_DISK_PERCENT": "85"}), \
+                        patch.object(gc.host, "disk_use", return_value=(100, 100)):
+                    for name in ("gc.json", "gc.tmp", "gc.log", "gc.log.1"):
+                        (config.STATE / name).unlink(missing_ok=True)
+                    backup = self.made(config.HOME / f"old-{code}-{mode}", "x" * 8192)
+                    kept = (self.made(config.HOME / f"aaa-kept-{code}-{mode}", "y" * 64)
+                            if mode == "still-full" else None)
+                    self.now += 8 * DAY
+                    self.assertTrue(gc.disk_pressure() and gc.gc_due())
+                    self.assertIn(str(backup), self.planned())
+                    full = lambda: mode == "still-full" or backup.exists()
+                    err = OSError(code, os.strerror(code))
+
+                    def write_json(path, *args, **kwargs):
+                        if path.name == "gc.json" and mode in ("stamp", "both", "still-full") and full():
+                            path.with_suffix(".tmp").write_text("{")
+                            raise err
+                        return real_write(path, *args, **kwargs)
+
+                    def open_path(path, *args, **kwargs):
+                        if path.name == "gc.log" and mode in ("log", "both", "still-full") and full():
+                            raise err
+                        return real_open(path, *args, **kwargs)
+
+                    def record_line(message):
+                        if mode == "record-gc" and full():
+                            raise err
+                        return real_record(message)
+
+                    def remove_path(path, *args, **kwargs):
+                        if path == kept:
+                            raise err
+                        return real_remove(path, *args, **kwargs)
+
+                    said = []
+                    with patch.object(config, "_write_json", side_effect=write_json), \
+                            patch.object(Path, "open", open_path), \
+                            patch.object(gc, "record_gc", side_effect=record_line), \
+                            patch.object(retention, "remove", side_effect=remove_path):
+                        removed = gc.gc(said.append, automatic=True)
+                    self.assertFalse(backup.exists())
+                    self.assertIn(str(backup), removed)
+                    self.assertIn("gc: automatic collection started", said)
+                    self.assertFalse((config.STATE / "gc.tmp").exists())
+                    if mode == "still-full":
+                        self.assertTrue(kept.exists())
+                        self.assertTrue(any(f"gc: kept {kept}:" in line for line in said))
+                        self.assertTrue(gc.gc_due())
+                        kept.unlink()
+                    else:
+                        self.assertFalse(gc.gc_due())
+                        self.assertEqual(retention.read_json(config.STATE / "gc.json"),
+                                         {"started_at": self.now, "packed_at": self.now})
+                        self.assertIn(f"remove home-entry {backup}",
+                                      (config.STATE / "gc.log").read_text())
+
+    def test_unsafe_and_non_capacity_log_or_stamp_errors_still_decline_collection(self):
+        real_write, real_open = config._write_json, Path.open
+        backup = self.made(config.HOME / "old-protected", "x" * 8192)
+        self.now += 8 * DAY
+        target = self.root / "foreign-target"
+        target.write_text("keep")
+        for name in ("gc.json", "gc.tmp", "gc.log", "gc.log.1"):
+            with self.subTest(symlink=name):
+                link = config.STATE / name
+                link.symlink_to(target)
+                try:
+                    said = []
+                    self.assertEqual(gc.gc(said.append, automatic=True), [])
+                    self.assertTrue(backup.exists())
+                    self.assertEqual(target.read_text(), "keep")
+                    self.assertEqual(said, [])
+                finally:
+                    link.unlink()
+        for err in (PermissionError(errno.EACCES, "denied"), OSError(errno.EROFS, "read-only")):
+            with self.subTest(stamp_err=err.errno), \
+                    patch.object(config, "_write_json",
+                                 side_effect=lambda p, *a, **kw: (_ for _ in ()).throw(err)
+                                 if p.name == "gc.json" else real_write(p, *a, **kw)):
+                self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+                self.assertTrue(backup.exists())
+            with self.subTest(log_err=err.errno), \
+                    patch.object(Path, "open",
+                                 lambda p, *a, **kw: (_ for _ in ()).throw(err)
+                                 if p.name == "gc.log" else real_open(p, *a, **kw)):
+                self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+                self.assertTrue(backup.exists())
+        # A symlink placed at gc.json before the post-pass retry is still refused.
+        real_remove = retention.remove
+
+        def remove_then_link(path, *args, **kwargs):
+            real_remove(path, *args, **kwargs)
+            if path == backup:
+                (config.STATE / "gc.json").symlink_to(target)
+
+        with patch.object(config, "_write_json",
+                          side_effect=lambda p, *a, **kw: (_ for _ in ()).throw(
+                              OSError(errno.ENOSPC, "No space left on device"))
+                          if p.name == "gc.json" and backup.exists() else real_write(p, *a, **kw)), \
+                patch.object(retention, "remove", side_effect=remove_then_link):
+            removed = gc.gc(lambda _: None, automatic=True)
+        self.assertIn(str(backup), removed)
+        self.assertFalse(backup.exists())
+        self.assertEqual(target.read_text(), "keep")
+        (config.STATE / "gc.json").unlink()
 
 
 if __name__ == "__main__":

@@ -179,16 +179,16 @@ class ModelTable(ConfigBodyHelpers):
         self.cfg["models"] = {k: self.cfg["models"][k] for k in ("opus", "astra")}
         record = {"orchestrator": "opus", "workers": ["opus"], "reviewers": ["astra"]}
         (heads, _), bare, _ = self.draw({**record, "workers": []}, 100, True)
-        for words in (["low"], ["medium"], EVERY[:3], EVERY):
+        for words, text in ((["low"], "low"), (["medium"], "medium"), (EVERY, "low – max"),
+                            (EVERY[:3], "low – high")):
             record[FIELD] = {"executor": {"opus": words}}
             (lines, _), rows, _ = self.draw(record, 100, True)
             self.assertEqual((lines[0], rows["astra"]), (heads[0], bare["astra"]))
             self.assertEqual([lines[0].index(head) for head in lines[0].split()], [23, 49, 75])
             self.assertEqual(rows["astra"][0][23:],
                              "○                         □                         ■ xhigh")
-            text = "5 efforts" if words == EVERY else " + ".join(words)
             self.assertEqual(rows["opus"][0][49:75].rstrip(), "■ " + text)
-        for width, expected in ((51, " + ".join(EVERY)), (52, "5 efforts")):
+        for width, expected in ((51, "low – high"), (52, "3 efforts")):
             self.assertEqual(self.draw(record, width, True)[2]["opus", 4], expected)
 
 

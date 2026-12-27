@@ -148,7 +148,8 @@ class Antigravity(unittest.TestCase):
         # agy 1.3.1 opens a conversation only once it has made ~/.gemini/config/projects, and a
         # turn's box keeps every write but those its manifest declares: in a home that has none
         # yet (a fresh login, the live suite's) it refused "mkdir ~/.gemini/config: read-only
-        # file system" and the turn exited 1 having done nothing
+        # file system" and the turn exited 1 having done nothing.  What it makes there goes with
+        # the box: agy's mark that it moved an older one's tools would keep them from a seat
         workspace, out = self.root / "workspace", self.root / "out"
         workspace.mkdir()
         out.mkdir()
@@ -156,14 +157,15 @@ class Antigravity(unittest.TestCase):
                 "os.path.expanduser('~/.gemini/config/projects')).mkdir(parents=True)"]
         paths = config.manifest("antigravity")["worker"]
         with box.command(make, {**os.environ, **self.env}, out, cwd=workspace,
-                         state=paths["state"], logins=paths["logins"]) as (cmd, env, spawn):
+                         state=paths["state"], logins=paths["logins"],
+                         hidden=config.manifest_paths(paths["tools"], self.env)) as (cmd, env, spawn):
             spawn.pop("stop", None)
             spawn.pop("began", None)
             spawn.pop("declared", None)
             done = subprocess.run(cmd, env=env, cwd=workspace, capture_output=True, text=True,
                                   timeout=60, **spawn)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertTrue((self.home / ".gemini/config/projects").is_dir())
+        self.assertEqual(list((self.home / ".gemini/config").iterdir()), [])
 
     def test_run_writes_final_session_and_this_turn_s_tokens(self):
         stdin = self.root / "stdin.log"
@@ -238,7 +240,7 @@ class Antigravity(unittest.TestCase):
         self.assertEqual(words[:5], ["python3", str(REPO / "tools/idle-compact.py"),
                                      "--harness", "antigravity", "--"])
         words = words[5:]
-        self.assertEqual(words[:3], ["env", "AGY_CLI_DISABLE_AUTO_UPDATE=1", "agy"])
+        self.assertEqual(words[:3], ["env", "AGY_CLI_DISABLE_AUTO_UPDATE=true", "agy"])
         self.assertEqual(words[words.index("--agent") + 1], "agentkit")
         # the id agy's own alias resolution makes of the model and the effort, mirrored in
         # --settings so agy's first status renders name it instead of settings.json's last pick
@@ -635,7 +637,7 @@ class Antigravity(unittest.TestCase):
                                          env=named).stdout)[5:]
         self.assertEqual(words[:11], ["env", "-u", "GEMINI_API_KEY", "-u", "GOOGLE_API_KEY",
                                       "-u", "AGY_ADC_AUTH", "DBUS_SESSION_BUS_ADDRESS=disabled:",
-                                      "AGY_CLI_DISABLE_AUTO_UPDATE=1", "agy",
+                                      "AGY_CLI_DISABLE_AUTO_UPDATE=true", "agy",
                                       "--app_data_dir=antigravity-cli-second"])
         self.assertEqual(words[words.index("--conversation") + 1], "c-two")
         # `--version` reads no login; the turn is agy on that login's own directory
@@ -710,7 +712,7 @@ class Antigravity(unittest.TestCase):
         self.assertEqual(env_log.read_text().splitlines(), ["unix:path=/run/usual-bus|"])
         words = shlex.split(self.adapter("interactive", "gemini-3.8-flash", "high",
                                          env=usual).stdout)[5:]
-        self.assertEqual(words[:3], ["env", "AGY_CLI_DISABLE_AUTO_UPDATE=1", "agy"])
+        self.assertEqual(words[:3], ["env", "AGY_CLI_DISABLE_AUTO_UPDATE=true", "agy"])
         self.assertNotIn("--app_data_dir", " ".join(words))
         self.assertEqual([p.name for p in self.token.parent.iterdir()], ["antigravity-oauth-token"])
         self.assertEqual([p.name for p in own.parent.iterdir()], ["antigravity-oauth-token"])

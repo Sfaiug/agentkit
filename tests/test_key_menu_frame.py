@@ -98,11 +98,11 @@ class Frame(unittest.TestCase):
         # Nothing between the last seat and the key line: no tip, no task, no other line.
         self.assertFalse(any(self.shown[end + 7:-3]), self.shown)
 
-    # with a plan, a smooth line of how much is done with `N of M`.
+    # with a plan, `N of M` and a smooth line of how much is done.
     # [2, 14, 19, 23, 26 Oct 2026]
     def test_a_seat_with_a_plan_shows_its_count_and_no_task_is_named(self):
         plan_row = next(row for row in self.shown if "atoll-fix" in row)
-        self.assertTrue(plan_row.endswith(" 1 of 3"), plan_row)
+        self.assertRegex(plan_row, r" 1 of 3 +[━╸]+─+$")
         for task in TASKS:
             self.assertNotIn(task, "\n".join(self.shown))
 

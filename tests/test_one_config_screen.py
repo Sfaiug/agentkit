@@ -266,7 +266,7 @@ class OneConfigScreen(unittest.TestCase):
         self.assertIn(full("opus"), highlighted(lines))
         defaults = menu.defaults()
         lines = menu.press(MODELS, title("fix-api · models"))
-        self.assertEqual(lines[2].split(), ["orch", "builds", "reviews"])
+        self.assertEqual(lines[2].split(), ["orchestrates", "builds", "reviews"])
         self.assertEqual(marks(model(lines, "opus")), "●■□")
         self.assertEqual(marks(model(lines, "astra")), "○■■")
         # fable executes, then opus and astra stop: fable alone executes, astra alone reviews
@@ -325,7 +325,7 @@ class OneConfigScreen(unittest.TestCase):
         del cfg["models"]["opus"]                         # removed while fix-api orchestrates on it
         menu.write_config(config.dump(cfg))
         lines = menu.press(MODELS, title("fix-api · models"))
-        self.assertEqual(lines[2].split(), ["orch", "builds", "reviews"])
+        self.assertEqual(lines[2].split(), ["orchestrates", "builds", "reviews"])
         self.assertEqual(marks(model(lines, "astra")), "○■■")   # its roles, off what is left
         self.assertEqual(marks(model(lines, "fable")), "○□□")
         self.assertFalse(any("●" in marks(line) for line in lines), lines)
@@ -337,7 +337,7 @@ class OneConfigScreen(unittest.TestCase):
         menu = Menu(self)
         self.assertIn("fix-api", highlighted(menu.screen()))
         lines = menu.press(b"c", title("config"))
-        self.assertEqual(lines[2].split(), ["orch", "builds", "reviews"])
+        self.assertEqual(lines[2].split(), ["orchestrates", "builds", "reviews"])
         # the shipped [defaults]: opus orchestrates, and it and astra build and review
         self.assertEqual([marks(model(lines, name)) for name in ("fable", "opus", "astra")],
                          ["□□□", "■■■", "□■■"])

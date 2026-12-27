@@ -1,8 +1,8 @@
 """`ak watch`: other people's PRs and this machine's stalled seats, every three minutes from cron.
 
 For every checkout under ~/code whose GitHub repo this account owns, each open PR by somebody
-else that agentkit has not reviewed at its current head gets a review-only run (`ak run
---review-pr <url> --bg`).  That run posts its verdict as a GitHub review and, on PASS with green
+else with access to it that agentkit has not reviewed at its current head gets a review-only run
+(`ak run --review-pr <url> --bg`).  That run posts its verdict as a GitHub review and, on PASS with green
 checks, hands the question to the `inbox` seat -- started here if it is not running -- and pings
 the user with `ak notify needs`.  The orchestrator in that seat merges on yes.
 
@@ -57,7 +57,8 @@ from . import (aside_editor, box, browser, change_rules, command_help, config, f
                standby, statusbar, step_down, transitions, turns, update, usage, versions, worker)
 from . import record as run_record
 from . import terminal as terminal_mod
-from .harness import LIMITED, SPENT, _plugins, entries, input_receipt, load as harness_load, says
+from .harness import (LIMITED, SAFETY_REFUSAL, SPENT, _plugins, entries, input_receipt,
+                      load as harness_load, says)
 from .host import boot_id     # `watch.boot_id`, which tests stand in for to play a reboot
 from .lifecycle import (LIVE, WATCH, facts as hook_facts, held_work, may_ask as hook_may_ask,
                         state as hook_state)
@@ -100,6 +101,8 @@ CONTINUE_LINE = "continue"
 SAFETY_LINE = "continue where you left off"
 # ... which must not pass for their answer while a question of the seat's own is open
 STILL_ASKED = " (This does not answer your question to the owner, which is still open.)"
+# what its owner is told where ak is not to go on with it (`safety_held`)
+SAFETY_OFF = " is paused by its provider's safety check"
 # what a line handed to a seat right after a refused turn ends on (`refused_too`)
 REFUSED_TOO = " (Then go on with the turn that was cut off before this and finish it; do not start over.)"
 MIDTURN_TRIES = 3       # passes that may type it before a seat is left at its prompt
@@ -531,7 +534,7 @@ class Stamped:
 
 def note(text):
     """Write one line into the tick's log from outside a tick, dated as the tick's own are: what
-    ak did by itself behind a menu goes where the tick's same sweep writes it (`menu.tidy_log`)."""
+    ak did by itself as a menu opened (`menu.tidy_log`)."""
     with log_path().open("a", encoding="utf-8") as stream:
         Stamped(stream).write(text + "\n")
 
@@ -3820,7 +3823,7 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
     the last word. `run_numbers` is kept for callers that still hand it down and is read no more.
 
     Typed text nobody sent is never a word nor a reason: once no client is attached, the answer
-    carries it as `unsent`, which a row marks (`menu.last_column`) and opens under it
+    carries it as `unsent`, which a row marks (`menu.seat_cells`) and opens under it
     (`menu.detail`).  Never a `card`'s: what the owner never sent is not Discord's.
 
     Deciding is the whole of it: nothing here captures a pane, writes a record, sets an
@@ -8453,8 +8456,8 @@ def safety_held(cfg, session, harness, state, dry_run, log):
             forget(name, acknowledge=False, notice=entry["notice"])
             sync_seen(state, load_state())
         return False
-    text = (f"{name} is paused by its provider's safety check and Continue after safety pause is "
-            "off; press this session's number and get it going again, or turn that on (c).")
+    text = (f"{name}{SAFETY_OFF} and Continue after safety pause is off; press this session's "
+            "number and get it going again, or turn that on (c).")
     # told of this turn, no earlier one's; no notice where a question now settled kept it out
     if told and entry.get("heard") == heard and notify.last(name):
         return True
@@ -8640,13 +8643,33 @@ def health(cfg, state, dry_run, log, names=None):
                     follow_model(cfg, name, asked)
                     harness, provider = seat_model(cfg, name)   # a harness can span providers
                 ask_kept_back(name, harness, live)
-            if config.paused(name):
-                clear_stall(name, stalls.get(name, {}))
-                continue
-            if safety_held(cfg, session, harness, state, dry_run, log):
+            paused = config.paused(name)    # played since, it is read anew at the next look
+            if not paused and safety_held(cfg, session, harness, state, dry_run, log):
                 continue
             continued = safety_continued(cfg, session, harness, dry_run, log)
-            if config.paused(name):
+            # A refused seat can go on without its owner: once its record ends on a refusal no more,
+            # whatever its screen shows, what asked them goes, and a later error is a stall of its
+            # own. The alert says itself what it asks: a look cut short before its stall was saved,
+            # a rename or a failed read can part the two. So does its row, which a blank screen
+            # keeps as the last one left it.
+            alert = notify.last(name) or {}
+            refused = alert["text"] if alert.get("watcher") and any(
+                words in alert["text"] for words in (SAFETY_REFUSAL, SAFETY_OFF)) else None
+            stalled = refused or stalls.get(name, {}).get("signature") == SAFETY_REFUSAL
+            if ((stalled or blank and seat_read(name).get("stall") == SAFETY_REFUSAL)
+                    and recorded_error(harness, name) not in (None, SAFETY_REFUSAL)):
+                if stalled:
+                    if dry_run:
+                        stalls.pop(name, None)
+                    else:
+                        forget(name, acknowledge=False, notice=refused)
+                        sync_seen(state, load_state())
+                    log(f"{name}: moving again")
+                if not dry_run:
+                    with announcing(name):
+                        if seat_read(name).get("stall") == SAFETY_REFUSAL:
+                            seat_write(name, stall=stall_mark(harness, pane, name, lambda _: None))
+            if paused or config.paused(name):
                 clear_stall(name, stalls.get(name, {}))
                 continue
             at_prompt = (live or seat_read(name)).get("state") == "at_prompt"
@@ -10530,8 +10553,17 @@ def launch(*words):
     raise config.Error(f"{asked} printed no result path")
 
 
+# GitHub's word for an author with access to the repository.
+WITH_ACCESS = ("OWNER", "MEMBER", "COLLABORATOR")
+
+
 def incoming(state, me, dry_run, log):
-    """Other people's open PRs on this account's repos: review each head once."""
+    """Other people's open PRs on this account's repos: review each head once.
+
+    A review runs a model, and after it the suite, over the PR's code with the repository's own
+    variables, so one by somebody without access to the repository, as anybody can open on a
+    public one, starts none: that is `ak run --review-pr`, by hand.
+    """
     from .deliver import remote_key
 
     repos = {}
@@ -10554,6 +10586,7 @@ def incoming(state, me, dry_run, log):
         name = "/".join(parts.path.strip("/").split("/")[:2]).lower()
         repo = repos.get(f"{parts.hostname}/{name}") or repos.get(name)
         if (not url or not found.get("number") or repo is None or found.get("draft")
+                or found.get("author_association") not in WITH_ACCESS
                 or (found.get("user") or {}).get("login", "").lower() == me.lower()):
             continue
         pr, why = gh_json(repo, "api", f"repos/{name}/pulls/{found['number']}")
@@ -10563,7 +10596,8 @@ def incoming(state, me, dry_run, log):
         if pr.get("state") == "open":
             author = (pr.get("user") or {}).get("login") or "?"
             url, sha = pr.get("html_url"), (pr.get("head") or {}).get("sha")
-            if not url or not sha or author == me or pr.get("draft"):
+            if (not url or not sha or author == me or pr.get("draft")
+                    or pr.get("author_association") not in WITH_ACCESS):    # lost since the search
                 continue
             what = f"{url} (#{pr.get('number')} by {author}: {pr.get('title')}) at {sha[:12]}"
             seen = state["reviewed"].get(url)

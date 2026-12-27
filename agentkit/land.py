@@ -1295,7 +1295,7 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
 
 def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=None,
            only=None, kind="landing", exits=None, flaky=None, absent=None, parts=None, over=(),
-           attempt=None, clean_timings=None):
+           attempt=None, clean_timings=None, checked_target=None):
     """(whether the checks passed, their output, what they found red as `red_part` reads it,
     with the `commit` checked, `suite` standing for a red no command showed, `parts` getting its
     pieces that confirmed tests where those cost less together than the commands took); with
@@ -1325,6 +1325,17 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     # CPU none comes until it is idle, and the wait held whole lines up to an hour (30 Oct 2026).
     with nullcontext() if only else gate.gate_turn(None, log_path, log, sharded, scratch,
                                                    context=context):
+        # A spare check must never get the last turn ahead of the check it predicts.
+        if (checked_target and not only and sharded and sharded == suite and len(cmds) == 1
+                and attempt and attempt.sample):
+            try:
+                from . import verification_trial
+                verification_trial.dispatch(*checked_target, identity["head_sha"], wait["line"],
+                                            identity["tree_sha"], attempt.sample)
+            except (gitcall.Stopped, record.StopRequested):
+                raise
+            except Exception:
+                pass
         started = time.monotonic()      # a wait for the turn is no part of what a check costs
         ok, text = gate.run_done_when(
             cmds, scratch, log_path, set(),
@@ -1622,7 +1633,7 @@ def _round(stacks, floor, high, command, tests, log, batch):
 
 
 def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), batch=None,
-                target_tree=None):
+                target_tree=None, checked_target=None):
     """The stack's answer from its whole check, a red one with the `parts` it confirmed
     (`red_part`), or {} where it ran out of memory again."""
     log_path = directory / f"lander-{tree}.log"
@@ -1634,7 +1645,7 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
                                collect=clean_timings is not None, shadow=shadow, scratch=scratch) as attempt:
         ok, text, red = _check(directory, state, scratch, list(checks), log_path, log, suite=suite,
                                exits=exits, flaky=flaky, parts=parts, over=over, attempt=attempt,
-                               clean_timings=clean_timings)
+                               clean_timings=clean_timings, checked_target=checked_target)
         if red.get("short"):
             log(f"AK_SHARD={red['piece']} of {directory.name}'s tree ran out of memory again, run "
                 "alone: nobody is blamed; the next pass checks it again")
@@ -2217,7 +2228,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                     held.waited = short = True      # this pass ends
                                     break
                                 job = pool.submit(_check_tree, member, saved, scratch, tree,
-                                                  checks, log, suite, excused, group, target_tree)
+                                                  checks, log, suite, excused, group, target_tree,
+                                                  (repo, upstream, tip))
                                 running[job] = index, checks, None
                             active.add(stacks[index][3:])
                         if not running:

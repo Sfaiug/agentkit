@@ -11,11 +11,12 @@ came to, for it to run and to see its screens in (`finished_code`); and each pic
 with `ak orch look` (`look`) of what no checkout shows, such as the drawing its owner picked.
 One turn lists what the owner asked for (`asks`); then one of each, or over a long list several,
 answers each line of it (`asks.unanswered`) from what it ran or saw in that code.  The model
-hands in each gap as a finding quoting the owner.  A quote that is not word for word in one
-message or answer of the owner's is no gap, whatever the model wrote in its workspace, the seat's
-replies, questions and choices included: that is decided here, not by the model.  Exit 1 with a
-gap, 0 with none, and 2 (an Error) where nothing could be checked; each exit 0 or 1 is a row
-of the history's `done_checks`, for the owner to compare orchestrators by.
+hands in each gap as a finding quoting the owner, and a second turn, shown it, may call it none
+(`WEIGH`).  A quote that is not word for word in one message or answer of the owner's is no
+gap, whatever the model wrote in its workspace, the seat's replies, questions and choices
+included: that is decided here, not by the model.  Exit 1 with a gap, 0 with none, and 2 (an Error)
+where nothing could be checked; each exit 0 or 1 is a row of the history's `done_checks`, for the
+owner to compare orchestrators by.
 
 It lives as long as its seat, not as long as the command that asked for it, whose harness may end
 it sooner: 14 of 54 checks were lost so and made again (23-25 Dec 2026).  Any ask meanwhile waits
@@ -56,10 +57,18 @@ from .turns import shell_foreground_note
 
 # A fault a turn brought about is no gap: over three asks of one live monitor the strictest model's
 # finds fell so from ten, seven of them replies it had slowed, refused or put out of step itself, to
-# three, each on record as happening (26 Dec 2026).
-ASK = """\
-# Does seat {name}'s work hold everything its owner asked of it?
-
+# three, each on record as happening (26 Dec 2026).  Nor is what the owner knew of and went on with, or
+# never asked for: these were 60 of the 68 it had against one long seat's work the same day.
+GAP = """\
+A gap is what they themselves would call missing or wrong as they use it. What the seat said was
+still to come is one until it is there. It is none where the seat told them it would be so and they
+agreed or went on, nor where it asks for more than they did: a fuller answer to a question they had
+answered, a case or a measure they never named. A fault you had to bring about (a reply you slowed
+or refused, a race, an odd state) is none unless the record or the live product shows it happening,
+as each change's own review looks for those. An aim ("as fast as can be") holds once all that was
+agreed for it is there and works.
+"""
+RECORD = """\
 {workspace} holds the seat's record:
 - asks.md: everything the owner asked for that has to hold, one line each, written before you.
 - owner/: each message its owner wrote to it, and each answer they gave on its question
@@ -96,6 +105,11 @@ ASK = """\
   of a terminal screen, as the screen was then, oldest first:
 {pictures}
 
+"""
+ASK = """\
+# Does seat {name}'s work hold everything its owner asked of it?
+
+""" + RECORD + """\
 Read each message of the owner's where it stands in the conversation: a "yes" or "the second
 one" takes what the seat proposed just before. Only the owner can drop or revise an ask.
 A later revision replaces the earlier ask. Assess the combined outcome of done plan lines
@@ -124,16 +138,33 @@ of the project's that passes shows nothing, as all of them passed before you cam
 - They dropped it, or never asked for it: add `N | dropped: their words` to {holds}.
 A line you did not look at has no answer, and `ak hand-in done` is refused while one has none.
 {others}{beyond}
-A gap is what they themselves would call missing or wrong as they use it. A fault you had to bring
-about (a reply you slowed or refused, a race, an odd state) is none unless the record or the live
-product shows it happening, as each change's own review looks for those. An aim ("as fast as can be")
-holds once all that was agreed for it is there and works.
-
+""" + GAP + """
 Hand in each gap separately, even when one quote covers several requests. For one that stands on
 no line use
 `ak hand-in finding owner/N.md:LINE "what is missing" "why it matters" --quote "the owner's words"`.
 Copy the words exactly from the owner's message or answer. Finish with `ak hand-in done` even if
 you found no gaps.
+"""
+# What a turn calls missing goes back only where a second, shown it, lets it stand.  Of 30 gaps one model
+# named in one page's work a second let 9 stand, a third 17, and had for each of the others what its owner
+# was told, chose later or never named: a strict model's list alone kept a seat at work (26 Dec 2026).
+NONE = "no gap:"       # how an answer that calls one none begins: any other leaves it
+WEIGH = """\
+# Which of these would the owner of seat {name} call missing or wrong?
+
+""" + RECORD + """\
+Another model went through all of it and calls this missing or wrong, a line each:
+`[N, "owner/M.md | their words | what has to hold", "what is missing", "why"]`.
+{gaps}
+
+What stands goes back to the seat, which works on it until a check finds it gone: that takes hours,
+and its owner waits. What does not stand is not looked at again. So decide each as its owner would,
+with their words, what the seat told them and the finished work before you. One that is a gap stands,
+small or large.
+""" + GAP + """
+Open or run the finished work where reading does not settle it: the other model may be mistaken.
+
+Add a line for each to {holds}: `N | stands: what shows it` or `N | no gap: why`. Then `ak hand-in done`.
 """
 OTHERS = "Other turns take the other lines at the same time. "
 # How a look at everything opens, and what is a gap beside the lines.  Then a look at what is open.
@@ -509,7 +540,7 @@ def first_of(team, turn):
     for model in dict.fromkeys(team):
         try:
             return turn(model)
-        except (config.Error, worker.LoginExpired, OSError) as exc:
+        except Exception as exc:        # whatever stopped this one, the next may come to something
             whys.append(f"{model} {exc}")
     raise config.Error("; ".join(whys))
 
@@ -690,7 +721,43 @@ def gaps(cfg, name, launch, *, asks_only=False):
                 for row in rows:
                     if row["path"] == asks.FILE:    # settled here, as another turn has gaps on that line too
                         row["also"] = [n for n, at in asks.goes_with(replies).items() if at == row["line"]]
-                return rows, replies.items()
+                return rows, replies
+
+            def theirs(row):
+                """Whether `row` quotes the owner.  Only an owner file identifies one message or answer,
+                whatever line was cited."""
+                words = [said[row["path"]]] if row["path"] in said else said.values()
+                return any(row["evidence"]["quote"] in each for each in words)
+
+            def weighed(team, others, look, ask, weigh):
+                """The gaps a turn of `team` found, less each that a second turn, shown it, calls none:
+                a line with none left has that for an answer.  The second is the first that comes to
+                something: of another lab than the model that found them, another model of its lab, that
+                model itself.  Whatever fails there, each gap stands."""
+                finder, rows, replies = first_of(team, lambda model: (model, *check_lines(*ask, look, model)))
+                if not (rows := [*filter(theirs, rows)]):
+                    return rows, replies
+                on = [ask_lines[row["line"] - 1] if row["path"] == asks.FILE else
+                      f'{row["path"]} | {row["evidence"]["quote"]} | that' for row in rows]
+                told = "\n".join(json.dumps([n, line, row["what"], row["why"]], ensure_ascii=False)
+                                 for n, (line, row) in enumerate(zip(on, rows), 1))
+                (question, places), stand, none = weigh, [], {}
+                try:
+                    order = sorted([*others, *team], key=lambda model: (
+                        staffing.same_model(cfg, finder, model), staffing.pair_tier(cfg, finder, model)))
+                    # it answers for gaps, not lines of the list
+                    _, words = first_of(order, partial(check_lines, partial(question, gaps=told), {
+                        "lines": [], "mine": [*range(1, len(on) + 1)]}, places, look))
+                except Exception as exc:
+                    print(f"ak orch check: {exc}", file=sys.stderr)
+                    return rows, replies
+                for n, row in enumerate(rows, 1):
+                    if not words.get(n, "").lower().startswith(NONE):
+                        stand.append(row)
+                    elif row["path"] == asks.FILE:
+                        for line in {row["line"], *row["also"]}:
+                            none.setdefault(line, []).append(words[n])
+                return stand, replies | {line: "\n".join(why) for line, why in none.items()}
 
             ask_lines = first_of(itertools.chain(*teams), lambda model: asks.listed(
                 name, launch, owner, pictures, sent, workspace, pictures_text,
@@ -704,12 +771,14 @@ def gaps(cfg, name, launch, *, asks_only=False):
             write({asks.FILE: "".join(line + "\n" for line in ask_lines),
                    **{k: v for k, v in files.items() if k not in list_keys}})
             count, turns = max(1, math.ceil(len(todo) / LINES)), []
-            looks = [(team, n) for n in range(count) for team in teams]     # each lab takes every line
+            # each lab takes every line, and weighs the other's gaps
+            looks = [(team, others, n) for n in range(count) for team, others in zip(teams, teams[::-1])]
             folders = [Path(tmp, "looks", str(look)) for look in range(len(looks))]
             for folder in folders:      # all before the first turn, whose box hides only what is there
                 folder.mkdir(parents=True)
-            fetched, given = finished_code([runs[run] for run in merged], checkouts, len(looks))
-            for (team, n), look, (code, trees) in zip(looks, folders, given):
+            fetched, given = finished_code([runs[run] for run in merged], checkouts, 2 * len(looks))
+            for (team, others, n), look, (code, trees), (fresh, places) in zip(
+                    looks, folders, given[::2], given[1::2]):
                 mine, checked = (numbers[len(numbers) * n // count:len(numbers) * (n + 1) // count]
                                  for numbers in (todo, held))
                 opening, beyond = AGAIN if left else FIRST
@@ -725,12 +794,13 @@ def gaps(cfg, name, launch, *, asks_only=False):
                     opening = opening.format(gaps="\n".join(missing) or "- none", code="\n".join(
                         f"- {_at(*pair)}" for pair in before["code"].items()) or "- none merged")
                     beyond = beyond.format(held=asks.spans(checked) or "none")
-                turns.append(partial(first_of, team, partial(
-                    check_lines,
-                    partial(ASK.format, name=name, workspace=workspace, code=code, pictures=pictures_text,
-                            mine=asks.spans(mine), opening=opening, beyond=beyond,
-                            others=OTHERS if count > 1 else ""),
-                    {"lines": quotes, "mine": mine}, trees, look)))
+                shown = {"name": name, "workspace": workspace, "pictures": pictures_text}
+                turns.append(partial(
+                    weighed, team, others, look,
+                    (partial(ASK.format, **shown, code=code, mine=asks.spans(mine), opening=opening,
+                             beyond=beyond, others=OTHERS if count > 1 else ""),
+                     {"lines": quotes, "mine": mine}, trees),
+                    (partial(WEIGH.format, **shown, code=fresh), places)))
             ended = at_once(turns, lambda: worker.kill_marked(marker))
             ran = {model: config.model(cfg, model) for model in dict(sorted(outs))}
             models = [config.model_id(entry) for entry in ran.values()]
@@ -743,23 +813,17 @@ def gaps(cfg, name, launch, *, asks_only=False):
         failed = [exc for turn in ended if (exc := turn.exception())]
         found, seen = [], set()
         for row in (row for rows, _ in completed for row in rows):
-            path, quote = row["path"], row["evidence"]["quote"]
-            # Only an owner file identifies one message or answer, whatever line was cited.
-            if path in said:
-                key = path, quote, row["what"], row["why"]
-                if quote not in said[path] or key in seen:
-                    continue
-                seen.add(key)
-            elif not any(quote in words for words in said.values()):
-                continue
-            found.append(row)
+            key = row["path"] in said and (row["path"], row["evidence"]["quote"], row["what"], row["why"])
+            if not key or key not in seen:
+                found.append(row)
+            seen.add(key)
         # what both labs found on a line, side by side
         found.sort(key=lambda row: row["line"] if row["path"] == asks.FILE else math.inf)
         # A failed fetch keeps that project's last commit. A failed turn leaves changes since
         # the older commits to look at, even where other turns found gaps at the newer ones.
         previous = before["code"] if before else {}
         commits = previous | fetched
-        replies = [reply for _, given in completed for reply in given]
+        replies = [reply for _, given in completed for reply in given.items()]
         answers = asks.answered(ask_lines, replies, found, said, before, commits)
         # where one lab's turn came to nothing the other's word stands, as where only one can run
         incomplete = not found and (answers["gaps"] or not completed or {*todo} - {n for n, _ in replies})

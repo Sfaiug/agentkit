@@ -39,8 +39,10 @@ class DoneCheckSeat(Seats):
         self.plan = config.seat_file("plan", SEAT)
         self.plan.write_text(STEP + "\n")
 
-    def turn(self, _cfg, _model, _ask, _workspace, out, limit, **_kw):
+    def turn(self, _cfg, _model, ask, _workspace, out, limit, **_kw):
         self.assertEqual(limit, 60 * done_check.record.SILENCE_MINUTES)
+        if ask.startswith("# Which of these"):
+            raise RuntimeError("whatever fails as a gap is weighed, it stands")
         begun, release, gap = self.turns.pop(0)
         begun.set()
         self.assertTrue(release.wait(10))
@@ -244,6 +246,12 @@ class ManualSeat(Seats):
                                        [gap(1, "a broke", path=asks.FILE, also=[2])], owner, left, new),
                          {"held": {}, "gaps": {**left["gaps"], "a": [["a broke", "asked for", new]],
                                                "b": [["a broke", "asked for", new]]}})
+
+    def test_whatever_stops_one_model_the_next_takes_its_turn(self):
+        def turn(model):
+            model.encode("ascii")
+            return model
+        self.assertEqual(done_check.first_of(["opus-é", "astra"], turn), "astra")
 
 
 if __name__ == "__main__":

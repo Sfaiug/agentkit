@@ -2493,7 +2493,7 @@ def seat_env(name, server):
     It names its server only where its HOME would not: a seat carrying `agentkit` took an `ak`
     opened inside it under a scratch HOME to the seats' server, past that HOME's own."""
     from . import notify
-    values = {"HOME": str(Path.home()), config.SESSION_ENV: name,
+    values = {**config.PINS, "HOME": str(Path.home()), config.SESSION_ENV: name,
               SOCKET_ENV: None if server == home_socket() else server,
               owner.MARK: None, guard.TMUX_OWNER: None, versions.CODE_ENV: None}
     for key in sorted(config.state_env_names() | set(notify.ENV_NAMES)):
@@ -4271,56 +4271,6 @@ def rename(old, new, log=print, *, auto=False):
     return new
 
 
-# --- what `ak orch` does on the way in --------------------------------------
-
-
-def reconcile(log):
-    """Check each run as the seat opens so a loop that died can be recovered.
-
-    Nothing is printed and nothing is marked reported: a run launched from a seat is that
-    orchestrator's to hand back.  But a run whose process is gone still has to be found by
-    something, and the overview's own draw is deliberately read-only, so this is where the
-    menu notices -- `reap` marks it interrupted and raises its recovery notice, which goes to
-    the seat that launched it and to nobody when no seat did.  A record too broken to read
-    costs that run and no other.
-    """
-    from . import handback
-    for run_dir in run_record.run_dirs():
-        try:
-            state = run_record.read_state(run_dir)
-            if state is not None and not handback.settled_ending(state):
-                handback.reap(run_dir, state)
-        except (config.Error, OSError, TypeError, ValueError, AttributeError, KeyError) as exc:
-            log(f"WARN cannot reconcile run {run_dir.name}: {exc}")
-
-
-def maintenance(log=print):
-    """Reap the dead loops and retire the stale seats -- everything before the seat opens.
-
-    Nothing here runs a command against a repository.  Not the fast-forward and re-install this
-    used to make on every menu open, and not the collection either: `gc.schedule_gc` would
-    start a collector that can `git worktree remove` a finished run's checkout, and a key
-    pressed for the menu is no reason to run git anywhere.  The `ak watch` tick schedules it
-    instead -- every three minutes, beside this same stamp and sweep -- and `ak run gc` does
-    it on demand.
-
-    The endings are not among them.  A run launched from a seat is handed back to that seat;
-    printing it to the owner as well opened the menu
-    on a list of runs already reported, and on a smoke suite's throwaway runs besides.  What
-    finished is in `r`, in the project overview and in `ak run status`.
-    """
-    try:
-        config.ensure_dirs()
-        reconcile(log)
-    except (config.Error, OSError, TypeError, ValueError, AttributeError, KeyError) as exc:
-        log(f"WARN could not check the runs: {exc}")
-    try:
-        stamp()
-        sweep(log)
-    except (config.Error, OSError, TypeError, ValueError, AttributeError, KeyError) as exc:
-        log(f"WARN could not check the sessions: {exc}")
-
-
 # --- the commands -----------------------------------------------------------
 
 
@@ -4477,7 +4427,7 @@ def list_table(found, cfg, tallies, width, selections=None, records=None):
                      terminal.format_age(time.time() - s["created"])])
         if s.get("legacy"):
             notes[s["name"]] = "legacy"
-    texts = [terminal.state_text(row[2]) for row in rows]
+    texts = [terminal.state_text(row[2], beside=True) for row in rows]
     fixed = [0, 1, 3, 4, 6]
     natural = [max([terminal.cells(row[i]) for row in rows] + [terminal.cells(LIST_HEADERS[i])])
                for i in fixed]
@@ -5188,7 +5138,7 @@ def prompt_workers(cfg):
     return [picked] if isinstance(picked, str) else picked
 
 
-ROLE_HEADS = ("orch", "builds", "reviews")
+ROLE_HEADS = ("orchestrates", "builds", "reviews")
 
 
 class RoleRefusal(str):
@@ -6321,8 +6271,6 @@ def main(argv):
         from . import machines
         who = machines.label(alias)
         raise config.Error(f"this machine is a client of {who} and opens no seat: its seats are on {who}")
-    if not dry_run:
-        maintenance()
     cfg = config.load()
     if name:
         session = find(name)

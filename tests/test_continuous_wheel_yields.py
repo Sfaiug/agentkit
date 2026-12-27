@@ -31,7 +31,7 @@ class ContinuousWheel(unittest.TestCase):
         self.enterContext(patch.object(sys, "stdin", keyboard))
         self.enterContext(patch.multiple(
             terminal, _TAKEN=SimpleNamespace(fd=self.slave, again=(None,)), _KEYED=b"",
-            _NEXT=None, _HELD=None, _PRESSED=False, _AWAY=False, _POINTER=None, _SPOTS={},
+            _NEXT=None, _HELD=None, _AWAY=False, _POINTER=None, _SPOTS={},
             _MOVED=0.0, _POINTED=terminal.Spot(), _HALF_TYPED=b"",
             time=SimpleNamespace(monotonic=lambda: 1.0)))
 
@@ -148,10 +148,9 @@ class ContinuousWheel(unittest.TestCase):
                     if handoff:
                         self.assertEqual(next(queued), Key("esc"))
                     else:
-                        self.assertIsNone(terminal.read_key(0))
                         self.assertEqual(terminal.read_key(0), Key("esc"))
                 self.send(b"\x1b[<0;10;12m")
-                self.assertEqual(terminal.read_key(0), Key("other"))
+                self.assertIsNone(terminal.read_key(0))
 
     def test_back_restores_coalescing_even_with_the_iterator_still_open(self):
         self.send(b"\x1b" + DOWN * 3)

@@ -324,7 +324,7 @@ def versioned(lines):
 
 def headings(lines):
     """Where the column headings are: under the meters, over the models."""
-    return next(number for number, line in enumerate(lines) if line.split()[:1] == ["orch"])
+    return next(number for number, line in enumerate(lines) if line.split()[:1] == ["orchestrates"])
 
 
 class Matrix(unittest.TestCase):
@@ -332,7 +332,7 @@ class Matrix(unittest.TestCase):
         screen = Screen(self, session=None)
         lines = screen.frame(versioned)
         self.assertTrue(lines[0].startswith("agentkit · config "), lines[0])
-        self.assertEqual(lines[headings(lines)].split(), ["orch", "builds", "reviews"])
+        self.assertEqual(lines[headings(lines)].split(), ["orchestrates", "builds", "reviews"])
         # each subscription's meter over the models, as on the main screen, once
         meters = " ".join(" ".join(lines[2:headings(lines)]).split())
         for name in ("Claude", "ChatGPT", "Muse", "Grok", "Gemini", "MiMo"):
@@ -612,7 +612,7 @@ class Matrix(unittest.TestCase):
         for line in lines:
             self.assertLessEqual(terminal.cells(line), 40, line)
         at = row(lines, "fable")[0]
-        self.assertEqual([line.split()[0] for line in lines[at:at + 3]], ["orch", "builds", "reviews"])
+        self.assertEqual([line.split()[0] for line in lines[at:at + 3]], ["orchestrates", "builds", "reviews"])
         # what a key could not do has lines of its own, however little room the rows leave:
         # Astra's review off, then Opus's build, leaving Astra, which cannot run, refused
         screen.press(DOWN * 3 + RIGHT * 3 + SPACE,      # Astra is under the first page
