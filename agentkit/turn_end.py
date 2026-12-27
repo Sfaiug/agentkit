@@ -351,6 +351,8 @@ def held(launched, payload, records=None):
         return ""    # no turn was written down; nothing here can say what happened during it
     # ak's third-stop question is no fact of the seat's own. Once the seat can end on one,
     # retire that question before asking it to repeat its still-unanswered questions in chat.
+    with suppress(OSError, config.Error):
+        notify.answer_written(resolve(launched))    # typed into this turn, no prompt hook heard it
     seat, pending = asked_as(launched)
     transcript_asked = questioned(payload)
     asked = (transcript_asked or told(seat, turn)

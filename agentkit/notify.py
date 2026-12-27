@@ -618,10 +618,13 @@ def answer_written(name, at=None, wait=0):
         seat = conversation_of(name)
         # A long conversation takes seconds to read, and every look and tick of its seat asks.
         if seat and seat[3] and seat[0].names_answered:
+            cards = [q for q in watch.questions_kept(watch.seat_read(name).get("unasked")) if q.get("id")]
             for message in owner_messages(name, seat):
-                if "replies" in message:
+                # Words typed while its cards are open put them all away unanswered (Codex 0.180.0)
+                replies = message.get("replies", [q["id"] for q in cards if q.get("at", math.inf) < message["at"]])
+                if replies:
                     native_answered = bool(answered(name, at or time.time(), typed=message["at"],
-                                                   replies=message["replies"])) or native_answered
+                                                   replies=replies)) or native_answered
     if watch.seat_read(name).get("unasked"):
         with session_lock(name) as locked:
             ask_kept(locked, ended=True)
@@ -734,22 +737,28 @@ def ak_prompt(session, said, notice):
 
 
 def answer_context(session, said):
-    """The open questions this prompt may answer, read before its background look answers them.
+    """The open questions this prompt may answer, read before its background look answers them
+    all: only the seat can tell which of them the words leave open.
 
     Read without the notice lock: a sender holds it while typing a prompt and waiting for
     this hook. Each question keeps its own last-asked date, or an older notice's timestamp.
     """
     from . import watch
-    notice = last(session)
-    if not watch.owner_question(notice) or ak_prompt(session, said, notice):
+    from .questions import unskipped
+    notice = last(session) or {}
+    kept = unskipped(session, watch.questions_kept(watch.seat_read(session).get("unasked")))
+    asked = {q["text"]: q["at"] for q in kept if q.get("id") and "at" in q}     # its open cards
+    if watch.owner_question(notice):
+        dated = notice.get("asked_at") or {}
+        asked = {q: dated.get(question_key(q), notice["time"]) for q in questions(notice)} | asked
+    if not asked or ak_prompt(session, said, notice or {"time": 0}):
         return ""
-    dated = notice.get("asked_at") or {}
     context = []
-    for question in questions(notice):
-        asked = dated.get(question_key(question), notice["time"])
-        stamp = datetime.fromtimestamp(asked, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    for question, at in asked.items():
+        stamp = datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         context.append(f"Asked {stamp}:\n{question}")
-    return "Questions you asked the owner that this prompt may answer:\n\n" + "\n\n".join(context)
+    return ("Questions you asked the owner that this prompt may answer. Each now counts as answered: "
+            "ask again at once any it leaves open.\n\n" + "\n\n".join(context))
 
 
 def progress(session, capture, seat_harness):

@@ -115,7 +115,7 @@ class TooLong(unittest.TestCase):
     def test_a_question_that_leaves_no_room_to_name_the_file_goes_alone(self):
         self.rules(f"Rule two. {WIDE * 5000}\n")
         # its context, as tests/test_key_answer_context.py pins it, 12 units short of the limit
-        self.ask(f"{QUESTION} {'Q' * 9860}")
+        self.ask(f"{QUESTION} {'Q' * 9793}")
         news = self.told()
         self.assertIn(QUESTION, news)
         self.assertNotIn(str(self.home.path / CHANGE), news)

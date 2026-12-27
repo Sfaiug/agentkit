@@ -26,7 +26,8 @@ from fixtures.akseat import Seat
 from fixtures.hookdrive import Hooks, read_rules
 
 QUESTION = "Which schema should the parser read?"
-HEAD = "Questions you asked the owner that this prompt may answer:\n\n"
+HEAD = ("Questions you asked the owner that this prompt may answer. Each now counts as answered: "
+        "ask again at once any it leaves open.\n\n")
 ASKED = re.compile(r"Asked (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC:\n")
 
 
@@ -76,8 +77,7 @@ class AnswerContext(unittest.TestCase):
         self.assertEqual(notice["kind"], "needs")
         self.assertEqual(self.prompt("acme", "/compact").out, "")
         context = self.context(self.prompt("acme", "the new one"))
-        self.assertRegex(context, r"\AQuestions you asked the owner that this prompt may answer:"
-                                  r"\n\nAsked \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC:\n"
+        self.assertRegex(context, re.escape(HEAD) + r"Asked \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC:\n"
                                   r"Which schema should the parser read\?\Z")
         stamp, = self.stamps(context)
         self.assertTrue(before <= stamp <= after, (before, stamp, after))

@@ -9,7 +9,7 @@ after the question was said, by the path their prompt takes (`notify.answered`):
 stall latch it lets go are their prompt's.  A message from
 before the question, or before another question standing beside it, answers nothing, and
 neither do ak's own lines (`user_messages` leaves them out).  A question still kept back waits
-for the look that asks it.
+for the look that asks it, but a native card, which any message typed into its turn puts away.
 
 Offline: a sandbox HOME, a fake seat harness, Discord off.
 """
@@ -19,7 +19,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, history, notify, orch, watch
+from agentkit import config, history, notify, orch, questions, turn_end, watch
 
 SEAT = "fix-api"
 QUESTION = "Which schema should acme use? The parser reads both; v2 drops the legacy fields."
@@ -149,6 +149,23 @@ class AnswerTypedIntoTurn(Sandbox):
             with patch.object(self.harness, "user_messages", return_value=[]) as read:
                 self.tick_at(1010.0)
             self.assertEqual(read.called, self.harness.names_answered)
+
+    def test_a_turn_ends_without_asking_again_what_they_answered_by_typing_into_it(self):
+        for card in (None, "call:0"):       # standing since an earlier turn, or Codex's own card
+            with self.subTest(card=card):
+                self.harness.names_answered, self.harness.said = bool(card), [900.0]
+                if card:
+                    with patch.object(watch.time, "time", return_value=1000.0):
+                        watch.keep_questions(SEAT, [(QUESTION, card)])
+                else:
+                    self.asks_at(1000.0)
+                    self.turn_ends_at(1100.0)
+                config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": 1.0, "blocks": 0})
+                self.assertIn(QUESTION, turn_end.held(SEAT, {"last_assistant_message": "Done."}, []))
+                self.assertIn(QUESTION, notify.answer_context(SEAT, "Use v2."))
+                self.harness.said.append(1200.0)
+                self.assertNotIn(QUESTION, turn_end.held(SEAT, {"last_assistant_message": "Done."}, []))
+                self.assertEqual(questions.pending(SEAT), [])
 
     def test_a_harness_that_reads_no_messages_answers_nothing(self):
         self.asks_at(1000.0)
