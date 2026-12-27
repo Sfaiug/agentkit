@@ -103,10 +103,9 @@ class AnswerTypedIntoTurn(Sandbox):
         self.tick_at(1310.0)
         self.assertEqual(notify.last(SEAT)["text"], QUESTION)
         self.assertNotIn("answered_at", notify.last(SEAT))
-        undated = {"session": SEAT, "kind": "needs", "text": QUESTION}      # nothing says it came after
-        config.write_latch(config.notify_path(SEAT), undated)
+        config.write_latch(config.notify_path(SEAT), {"session": SEAT, "kind": "needs", "text": QUESTION})
         self.tick_at(1320.0)
-        self.assertEqual(questions.pending(SEAT, 990.0), [QUESTION])
+        self.assertEqual(questions.pending(SEAT, 990.0), [QUESTION])    # undated, it may be the newer
 
     def test_a_message_between_two_standing_questions_answers_the_one_before_it(self):
         self.asks_at(1000.0)

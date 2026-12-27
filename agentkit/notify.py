@@ -455,8 +455,8 @@ def answered(session, at, typed=None, replies=None):
     A question the seat kept back for its turn's end, that end on record, is the one he read
     at its stop and answers: it is asked here first, whoever held this lock when it ended.
     `typed` dates a message of the owner's read from the seat's conversation (`answer_written`):
-    it, else their prompt, answers each question said before it (`said`), judged here, where the
-    seat cannot ask another meanwhile.  `replies` name what a native card's answer answered (`replied`):
+    it answers each question said before it (`said`), judged here, where the seat cannot
+    ask another meanwhile.  `replies` name what a native card's answer answered (`replied`):
     only those, and those one takes the place of (`again`).  True once one was answered.
     """
     from . import watch    # here, not at the top: watch imports this module
@@ -490,8 +490,8 @@ def answered(session, at, typed=None, replies=None):
             if notice_ids:
                 _prune_delivered(session, notice_ids)
 
-        if previous:
-            matched = ([q for q in questions(previous) if said(previous, q) < reply_at] if replies is None
+        if (replies is not None or typed is not None) and previous:
+            matched = ([q for q in questions(previous) if said(previous, q) < typed] if replies is None
                        else card_answered(previous, replies, reply_at, renewed, again(took), renewed_at))
             if not matched:
                 return partial
@@ -1557,6 +1557,7 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
 def _send_card(session, kind, card, answer, completion=None, *, hold=False, recheck=False):
     """Queue once under the session lock; the outbox owns any further attempts.  A done
     covers `completion`.  With `recheck`, a first needs waits while its queue cannot be confirmed."""
+    from . import watch
     key = _card_key(card["episode"])
     asking = kind == "needs" and _read_event(key) is None
     # A crash can leave an event queued before the card is marked sent. Never delay its retry.
@@ -1567,6 +1568,8 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
     # the seat's word shows its notice on one line; the card carries the notice as written
     if previous and " ".join(str(previous["text"]).split()) == text:
         text = previous["text"]
+    elif asking and "question_source" not in answer:     # a dialog's own words may name no question
+        text = ALSO.join([text, *(q["text"] for q in watch.questions_kept(watch.seat_read(session).get("unasked")))])
     payload = channels.card_payload(title(kind, session))
     # Confirm native request ids only when a fresh needs event will be written, off outbox_lock.
     answer = {k: v for k, v in answer.items() if k != "terminal_queue"}
@@ -2003,8 +2006,7 @@ def keep_back(name, text, question_id=None):
 
 def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask_origin=None):
     """Record a line, though the turn asking it runs on, then evaluate the latch.  (question, id)
-    pairs are native cards, which the screen shows while they are open: the seat's record keeps
-    them, and `ask_kept` turns them into this notice when that turn has ended."""
+    pairs are native cards: the seat's record keeps them until that turn has ended (`ask_kept`)."""
     if worker_blocked(kind, dry_run):
         return 0
     if paths:

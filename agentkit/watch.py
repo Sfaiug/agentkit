@@ -1683,8 +1683,8 @@ def owner_question(notice):
 
 
 def holds_typing(name):
-    """Does an open question of its own keep ak's lines out of that seat?  At rest it does, where
-    a line would open a turn past it; a turn that works on with one takes them as any turn does."""
+    """Does an open question of its own keep ak's lines out of that seat?  Only at rest, where one
+    would open a turn past it: a turn that works on takes them."""
     if not owner_question(notify.last(name)):
         return False
     harness = seat_model(config.load(), name)[0]

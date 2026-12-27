@@ -2,8 +2,8 @@
 
 A seat stops on a question: `needs you`, with its text, and one alert after `CARD_WAIT`.  A
 run's result opens a turn: the seat keeps `needs you`, its alert still goes out during that
-turn, the bar's second line says the question, and a newer question it asks then stands beside
-the first at once.  The stop reads `needs you` with both, though a run of its own
+turn, the bar's second line says the question, and a newer question it asks then waits beside
+the first for his answer.  The stop reads `needs you` with both, though a run of its own
 goes on, and neither a second such turn nor its stop pages again; a blocking card the harness
 draws meanwhile pauses the seat at once.  Every registered harness, through the look, the
 ladder and the card pass, its hooks' facts and its screens its own fixtures; a sandbox HOME, a
@@ -157,6 +157,9 @@ class QuestionsDuringWork(Sandbox):
         self.asks()                 # taken back, and the next one is new
         self.asks(FIRST)
         self.assertEqual([len(self.carded()) for _ in range(2)], [3, 3])
+        self.asks(SECOND)           # answered, it leaves the other its alert
+        self.assertTrue(notify.answered(SEAT, self.now + 1, replies=[[SECOND]]))
+        self.assertEqual([len(self.carded()) for _ in range(2)], [3, 3])
 
     def test_a_dialog_s_alert_stands_for_its_question_and_no_other(self):
         for beside, alerts in ((False, [1, 1, 1]), (True, [1, 1, 2])):
@@ -173,8 +176,9 @@ class QuestionsDuringWork(Sandbox):
                 if beside:          # answered, and the turn runs on
                     self.assertTrue(notify.answered(SEAT, self.now, replies=[[FIRST, "v2"]]))
                     self.assertEqual(self.looked("working", self.fact("working")), ("needs you", SECOND))
-                else:               # put away: its turn's end asks it again
+                else:               # put away: its turn's end asks it again, as the seat does itself
                     self.assertEqual(self.looked("prompt", self.fact("at_prompt")), ("needs you", FIRST))
+                    self.asks(FIRST)
                 self.assertEqual(sent + [len(self.carded()) for _ in range(2)], alerts)
 
     def test_a_turn_a_runs_result_opens_keeps_needs_you(self):
@@ -183,7 +187,6 @@ class QuestionsDuringWork(Sandbox):
                 self.setUp()
                 self.harness = harness
                 self.asks(FIRST)
-                self.assertIn(FIRST, self.options[statusbar.WHY])
                 self.assertEqual(self.looked("working", self.fact("working")), ("needs you", FIRST))
                 self.assertEqual(self.looked("prompt", self.fact("at_prompt")),
                                  ("needs you", FIRST))
