@@ -490,20 +490,19 @@ def answered(session, at, typed=None, replies=None):
                 _prune_delivered(session, notice_ids)
 
         if replies is not None and previous:
+            before = questions(previous)
+            previous = _unfolded(previous, set(renewed))
             matched = card_answered(previous, replies, reply_at, renewed, again(took), renewed_at)
             if not matched:
                 return partial
+            for q in questions(previous)[len(before):]:
+                history.owner_time("asked", previous["asked_at"][question_key(q)], session=session)
             notice_ids = set(notice_question_ids(previous))
-            remaining = [q for q in questions(previous) if q not in matched]
-            if remaining:
+            if len(matched) < len(questions(previous)):
                 matched_keys = {question_key(q) for q in matched}
                 waited(session, {"asked_at": {k: v for k, v in (previous.get("asked_at") or {}).items()
                                              if k in matched_keys}}, at)
-                previous.update(text=ALSO.join(remaining), questions=remaining)
-                for field in ("asked_at", "question_times", "question_ids", "card_times", "taken_back"):
-                    if field in previous:
-                        previous[field] = {k: v for k, v in (previous.get(field) or {}).items()
-                                           if k not in matched_keys}
+                previous = _without(previous, matched)
                 record_answer()
                 return True
         if replies is not None and typed is not None and not previous:
@@ -702,6 +701,38 @@ def questions(notice):
     return [text] if isinstance(text, str) else []
 
 
+def _without(notice, gone):
+    """That notice asking all but those questions, every other keeping its words and dates."""
+    left, keys = [q for q in questions(notice) if q not in gone], {question_key(q) for q in gone}
+    return {**notice, "text": ALSO.join(left), "questions": left,
+            **{field: {k: v for k, v in (notice[field] or {}).items() if k not in keys}
+               for field in ("asked_at", "question_times", "question_ids", "card_times",
+                             "taken_back", "respelled") if field in notice}}
+
+
+def _kept_cards(name):
+    """The words of the native cards that seat's record keeps for its turn's end."""
+    from . import watch
+    return {question_key(q["text"])
+            for q in watch.questions_kept(watch.seat_read(name).get("unasked")) if q["id"]}
+
+
+def _unfolded(notice, cards):
+    """A plain question asked again in other case keeps its first words (`_said`) until a native
+    card has those: a change of case can name another file, so each other spelling is then a
+    question of its own, dated as it was asked."""
+    respelled = (notice or {}).get("respelled") or {}
+    if not cards & respelled.keys():
+        return notice
+    split = {words: at for own in respelled if own in cards
+             for words, at in respelled[own].items() if words not in cards}
+    asked = [*questions(notice), *split]
+    return {**notice, "text": ALSO.join(asked), "questions": asked,
+            "asked_at": {**notice["asked_at"], **split},
+            "question_times": {**notice["question_times"], **split},
+            "respelled": {own: other for own, other in respelled.items() if own not in cards}}
+
+
 def typed_since(session, since):
     """The lines ak typed into that seat at `since` or after, by its typing receipts
     (`watch._send_line` writes one before each line): ak's own, never the owner's words it
@@ -825,15 +856,11 @@ def clear(session, *, notice=None, prefix=None, wait=True):
         if notice is not None and previous["text"] != notice:
             return
         if prefix is not None:
-            remaining = [q for q in questions(previous) if not q.startswith(prefix)]
-            if remaining == questions(previous):
+            gone = [q for q in questions(previous) if q.startswith(prefix)]
+            if not gone:
                 return
-            if remaining:
-                keys = {question_key(q) for q in remaining}
-                previous.update(text=ALSO.join(remaining), questions=remaining)
-                for field in ("asked_at", "question_times", "question_ids", "card_times"):
-                    if field in previous:
-                        previous[field] = {k: v for k, v in previous[field].items() if k in keys}
+            if len(gone) < len(questions(previous)):
+                previous = _without(previous, gone)
                 record(session, previous["kind"], previous["text"],
                        **{k: v for k, v in previous.items() if k not in ("session", "kind", "text")})
                 return
@@ -847,6 +874,28 @@ def clear(session, *, notice=None, prefix=None, wait=True):
         record(session, previous["kind"], previous["text"],
                **{k: v for k, v in previous.items() if k not in ("session", "kind", "text", "seen")},
                seen=True)
+
+
+def _taken_back(name, card, taken, native):
+    """Keep on the notice which of those questions, just taken back, his alert for `card`
+    reached him with: asked again in the same words, one sends none a second time, on his
+    terminal once it was shown there, and nowhere once `sent`: out on his channel, or shown
+    where he has none.  A plain one is the same in any case, one of `native` cards is not."""
+    notice = last(name, include_seen=True)
+    event = (_read_event(_card_key(card["episode"])) if card.get("sent") else None) or {}
+    if not notice:
+        return
+    kept, now = dict(notice.get("taken_back") or {}), time.time()
+    for words in map(question_key, taken):
+        prior = kept.get(words) or {}
+        shown = bool(prior or event.get("terminal"))
+        sent = bool(prior.get("sent") or event.get("status") == "delivered"
+                    or shown and event.get("status") == "disabled" and event.get("error") != RETIRED_ERROR)
+        if shown or sent:
+            kept[words] = {"at": now, "sent": sent, "plain": words not in native}
+    notice = {**notice, "taken_back": kept}
+    record(name, notice.pop("kind"), notice.pop("text"),
+           **{k: v for k, v in notice.items() if k != "session"})
 
 
 def settled():
@@ -864,17 +913,10 @@ def settled():
     with session_lock(name) as name:
         taken = questions.pending(name)
         if taken:
-            card = _card_read(name)
+            card, native = _card_read(name), _kept_cards(name)
+            native |= {k for k, v in ((last(name) or {}).get("question_ids") or {}).items() if v}
             clear(name)
-            event = _read_event(_card_key(card["episode"])) if card.get("sent") else None
-            notice = last(name, include_seen=True)
-            if (notice and event and event["status"] in ("delivered", "disabled")
-                    and event.get("error") != RETIRED_ERROR):
-                # his alert is out: asked again in the same words, these send none (`needs_transition`)
-                notice = {**notice, "taken_back": {**(notice.get("taken_back") or {}),
-                                                   **{question_key(q): time.time() for q in taken}}}
-                record(name, notice.pop("kind"), notice.pop("text"),
-                       **{k: v for k, v in notice.items() if k != "session"})
+            _taken_back(name, card, taken, native)
             _publish(name, time.time())
     for question in taken:
         print(f"{name}: took back {question}")
@@ -1527,6 +1569,10 @@ def _replaced(session, card, answer, *, pending_sole=True):
     The pane is read only where the kept ids leave none of the delivered ones.
     """
     event = _read_event(_card_key(card["episode"])) or {}
+    if card.get("sent") and answer.get("question_source") == "chat" and (
+            event.get("error") == RETIRED_ERROR
+            or event.get("status") in ("pending", "blocked") and _asked(session, event, answer) is False):
+        return True     # a native question over before its alert went out: the notice's own is owed one
     if event.get("form_ids") and (forms := _form_ids(answer)):
         return set(event["form_ids"]).isdisjoint(forms)
     if (prev := _sole_question(event)) and (cur := _sole_question(answer)):
@@ -1608,14 +1654,20 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         if fresh:
             prior = card.get("terminal_queue")
             already = terminal_queue and isinstance(prior, list) and all(item in prior for item in terminal_queue)
+            notice = previous if answer.get("question_source") == "chat" else None
+            already = already or bool(notice and (taken := notice.get("taken_back"))
+                                      and all(question_key(q) in taken for q in questions(notice)))
             enabled = True     # a broken destination blocks delivery, not the seat's own notice
             with suppress(config.Error):
                 enabled = channels.settings()[kind]
             if enabled and not already:
-                if terminal_notice(session, title(kind, session)) is True and terminal_queue:
-                    card["terminal_queue"] = terminal_queue
-                    with suppress(OSError):
-                        _card_write(session, card)
+                if terminal_notice(session, title(kind, session)) is True:
+                    event["terminal"] = True
+                    _write_event(event)
+                    if terminal_queue:
+                        card["terminal_queue"] = terminal_queue
+                        with suppress(OSError):
+                            _card_write(session, card)
         elif _dropped(event, session) or _asked(session, event, answer) is False:
             return 0
         return _attempt(event, session=session, after=after.callback)
@@ -1791,7 +1843,8 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     since, taken = card["since"], declared.get("taken_back")
     if asked and taken and answer.get("question_source") == "chat":
         # one the seat took back once its alert was out sends no second; a newer one beside it does
-        news = [at for words, at in (declared.get("asked_at") or {}).items() if words not in taken]
+        news = [at for words, at in (declared.get("asked_at") or {}).items()
+                if not (taken.get(words) or {}).get("sent")]
         if not news:
             return 0
         since = max(since, min(news))
@@ -2050,8 +2103,9 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask
             stamp = time.time()
             answer = _publish(name, stamp)
             # held only where a tick comes back for it: a seat live or saved, whatever tmux
-            # said just now
-            wait = CARD_WAIT if own and (answer or name in config.session_records()) else 0
+            # said just now; so is the seat's own question a watcher's event left standing
+            held = own or (last(name, include_seen=True) or {}).get("source") != event_id
+            wait = CARD_WAIT if held and (answer or name in config.session_records()) else 0
         answer = answer or watch.session_state(name, now=stamp)
         if answer["word"] == "needs you":
             since = answer.get("since")
@@ -2085,6 +2139,15 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
         # the seat's screen says what the alert would.  Taken in its place, the question was
         # lost once the alert was retracted, though nobody had answered it.
         return previous
+    # words a native card has, here or kept for the turn's end, are that card's alone
+    incoming_ids = {k for k, v in (question_ids or {}).items() if v} | _kept_cards(name)
+    known = {question_key(q) for q in questions(previous)} if previous else set()
+    previous = _unfolded(previous, incoming_ids)
+    earlier = previous and previous.get("answered_at", previous.get("earlier_answer_at"))
+    if taken := (previous or {}).get("taken_back") or {}:
+        # what the owner wrote since may have settled one: asked again then, it is news
+        over = max(earlier or 0, reply_at(name, min(t["at"] for t in taken.values())) or 0)
+        taken = {words: t for words, t in taken.items() if t["at"] > over}
     fresh = []     # when this notice asks the owner each question it asks for the first time
     if kind == "needs":
         standing = (questions(previous) if watch.owner_question(previous)
@@ -2104,10 +2167,8 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
             dated.pop(words, None), said_dates.pop(words, None), ids.pop(words, None), card_dates.pop(words, None)
         standing = [q for q in standing if question_key(q) not in gone]
         asked, seen = list(standing), seen - gone
-        # words a native card has, here or kept for the turn's end, are that card's alone
-        incoming_ids = {k for k, v in (question_ids or {}).items() if v} | {
-            question_key(q["text"]) for q in watch.questions_kept(watch.seat_read(name).get("unasked"))
-            if q["id"]}
+        respelled = ({k: dict(v) for k, v in (previous.get("respelled") or {}).items() if k not in gone}
+                     if standing else {})
         plain = {key.casefold(): key for q in reversed(standing)
                  if not ids.get(key := question_key(q)) and key not in incoming_ids}
         listed = [text] if isinstance(text, str) else text
@@ -2120,8 +2181,14 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
                 target = words
                 seen.add(target)
                 asked.append(question)
+                if not qid and words not in taken and (first_words := next(
+                        (w for w, t in taken.items()
+                         if t["plain"] and w.casefold() == words.casefold()), None)):
+                    taken[words] = taken.pop(first_words)
             dated[target] = took.get(target, took.get(words, now := time.time() if at is None else at))
             original = (question_times or {}).get(words, now)
+            if target != words:
+                respelled.setdefault(target, {})[words] = original
             cur_id = ids.get(target)
             if question_times is None or original > said_dates.get(target, -math.inf):
                 said_dates[target] = original
@@ -2139,24 +2206,24 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
         if len(asked) > 1:
             extra["questions"] = asked
         if not extra["watcher"]:
-            fresh = [dated[question_key(q)] for q in asked[len(standing):]   # asked, if they stood
-                     if not (gone and question_key(q) in took)]
+            stood = {question_key(q) for q in standing} & known
+            fresh = [dated[key] for q in asked if (key := question_key(q)) not in stood
+                     and not (gone and key in took)]      # asked, if they stood
             extra["asked_at"] = dated
             extra["question_times"] = said_dates
             extra["question_ids"] = ids
+            if respelled:
+                extra["respelled"] = respelled
             if card_dates:
                 extra["card_times"] = card_dates
         if said_at is not None:
             extra["said_at"] = max([said_at, *([spoken_at(previous)] if standing else [])])
-    earlier = previous and previous.get("answered_at", previous.get("earlier_answer_at"))
     if earlier:
         # The answer ends its card's episode at the next tick; the newer notice carries it
         # there, in a field of its own: it answered only the one replaced.
         extra["earlier_answer_at"] = earlier
-    if taken := (previous or {}).get("taken_back"):
-        # what the owner wrote since may have settled one: asked again then, it is news
-        over = max(earlier or 0, reply_at(name, min(taken.values())) or 0)
-        extra["taken_back"] = {words: at for words, at in taken.items() if at > over}
+    if taken:
+        extra["taken_back"] = taken
     if at is not None:
         extra["time"] = at
     record(name, kind, text, **extra)

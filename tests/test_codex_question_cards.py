@@ -97,17 +97,25 @@ class CodexQuestionCards(Sandbox):
         self.assertIsNone(codex.ask(CALL))
         self.assertEqual(questions.pending(SEAT), [earlier, *TEXTS])
 
-    def test_a_plain_question_in_other_case_than_a_kept_card_stays_its_own(self):
+    def test_a_plain_question_in_other_case_than_a_card_stays_its_own(self):
         upper, lower = 'Use README.md?', 'Use readme.md?'
-        self.assertEqual(notify.main(['needs', upper]), 0)
-        with patch.object(notify.time, 'time', return_value=10001):
-            self.assertIsNone(codex.ask(dict(CALL, tool_input={'questions': [{'title': upper}]})))
-        with patch.object(notify.time, 'time', return_value=10002):
-            self.assertEqual(notify.main(['needs', lower]), 0)
-        with patch.object(notify.time, 'time', return_value=10003):
-            self.stopped()
-        notify.answered(SEAT, 10004, replies=[codex.question_id('call-acme', 0)])
-        self.assertEqual(questions.pending(SEAT), [lower])
+        for steps in (('plain', 'card', 'other'), ('plain', 'other', 'card'), ('card', 'plain', 'other')):
+            for stops in (True, False):
+                with self.subTest(steps=steps, stops=stops):
+                    self.setUp()
+                    for at, step in enumerate(steps, 10001):
+                        with patch.object(notify.time, 'time', return_value=at):
+                            if step == 'card':
+                                self.assertIsNone(codex.ask(dict(CALL, tool_input={
+                                    'questions': [{'title': upper}]})))
+                            else:
+                                self.assertEqual(notify.main(
+                                    ['needs', upper if step == 'plain' else lower]), 0)
+                    if stops:
+                        with patch.object(notify.time, 'time', return_value=10004):
+                            self.stopped()
+                    notify.answered(SEAT, 10005, replies=[codex.question_id('call-acme', 0)])
+                    self.assertEqual(questions.pending(SEAT), [lower])
 
     def test_a_typed_answer_counts_mid_turn_once_every_card_is_skipped(self):
         receipt = codex.prepare(SEAT, self.root, None)

@@ -179,6 +179,11 @@ class QuestionsDuringWork(Sandbox):
                 notify.answered(SEAT, self.now + 1)
                 self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
 
+    def delivered(self, payload, files, message, receipt):
+        self.posts.append(payload["content"])
+        receipt.update(status="delivered", message_id=str(len(self.posts)), webhook="sink")
+        return 0
+
     def test_a_failed_seat_lookup_still_gives_its_question_a_minute(self):
         self.harness = "claude"
         self.looked("working", self.fact("working"))
@@ -188,11 +193,7 @@ class QuestionsDuringWork(Sandbox):
         self.assertEqual(self.carded(), [CARD])
 
     def test_a_question_taken_back_leaves_the_bar_and_asked_again_sends_no_second_alert(self):
-        def delivered(payload, files, message, receipt):
-            self.posts.append(payload["content"])
-            receipt.update(status="delivered", message_id=str(len(self.posts)), webhook="sink")
-            return 0
-        notify.post.side_effect = delivered
+        notify.post.side_effect = self.delivered
         self.harness = "claude"
         self.looked("working", self.fact("working"))
         self.asks(FIRST)
@@ -201,10 +202,11 @@ class QuestionsDuringWork(Sandbox):
             self.assertEqual(notify.main(["settled"]), 0)
         self.assertEqual(watch.seat_read(SEAT)["word"], "working")
         self.assertNotIn(FIRST, self.options[statusbar.WHY])
-        self.asks(FIRST)
-        self.assertEqual(self.looked("working", self.fact("working")), ("needs you", FIRST))
+        again = FIRST.replace("Which", "WHICH")     # a plain question is the same in any case
+        self.asks(again)
+        self.assertEqual(self.looked("working", self.fact("working")), ("needs you", again))
         self.assertEqual(self.carded(), [CARD])
-        self.assertEqual(self.looked("prompt", self.fact("at_prompt")), ("needs you", FIRST))
+        self.assertEqual(self.looked("prompt", self.fact("at_prompt")), ("needs you", again))
         self.assertEqual(self.carded(), [CARD])
         # another beside it is news, after its own minute; so is the first once he answered it
         self.asks(SECOND)
@@ -215,6 +217,39 @@ class QuestionsDuringWork(Sandbox):
         self.asks(FIRST)
         self.carded()
         self.assertEqual(self.carded(), [CARD] * 3)
+
+    def test_a_watchers_event_leaves_the_questions_minute(self):
+        self.harness = "claude"
+        self.looked("working", self.fact("working"))
+        self.asks(FIRST)
+        with self.clock(5):
+            self.assertEqual(notify.shaped("needs", "Claude needs login", session=SEAT,
+                                           event_id="auth:fix-api:claude:10016"), 0)
+        self.assertEqual(self.posts, [])
+        self.assertEqual(self.carded(), [CARD])
+
+    def test_a_question_taken_back_is_shown_once_on_his_terminal_and_reaches_his_channel(self):
+        def refused(payload, files, message, receipt):
+            receipt.update(status="pending", error="HTTP 503")
+            return 0
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                self.setUp()
+                self.harness = "claude"
+                notify.terminal_notice.return_value = True
+                notify.post.side_effect = refused
+                self.looked("working", self.fact("working"))
+                self.asks(FIRST)
+                with patch.object(notify.channels, "settings", return_value={"needs": enabled}):
+                    self.carded()
+                self.assertEqual(notify.terminal_notice.call_count, int(enabled))
+                with self.clock(5):
+                    self.assertEqual(notify.main(["settled"]), 0)
+                notify.post.side_effect = self.delivered
+                self.asks(FIRST)
+                self.carded()
+                self.assertEqual(self.carded(), [CARD])
+                self.assertEqual(notify.terminal_notice.call_count, 1)
 
 
 if __name__ == "__main__":

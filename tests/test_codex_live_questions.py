@@ -775,6 +775,25 @@ class CodexLiveQuestions(Sandbox):
             self.assertTrue(notify._queue_asked(SEAT, {"status": "pending", "question_rule": notify.QUEUED_RULE,
                                                        "question_ids": list(expected.values())}))
 
+    def test_a_plain_question_beside_a_card_whose_alert_never_went_out_gets_its_own(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(orch, "find", return_value={"name": SEAT, "attached": False}))
+        self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
+        qid = codex.question_id("call-one", 0)
+        watch.keep(SEAT, "Which shape?", question_id=qid)
+        self.status = "pending"
+        self.looked("counting")
+        self.now += 1
+        self.assertEqual(notify.main(["needs", "Which port?"]), 0)
+        self.looked("counting")
+        self.assertEqual(self.card_event()["status"], "pending")
+        self.assertTrue(notify.answered(SEAT, self.now + 1, replies=[qid]))
+        self.status = "delivered"
+        for _ in range(3):
+            self.looked("worked-on")
+        event = self.card_event()
+        self.assertEqual((event["text"], event["status"]), ("Which port?", "delivered"))
+
     def test_case_sensitive_options(self):
         first, copy, latest = (codex.question_id("call_1", n) for n in range(3))
         text = codex.question_line({"title": "Which file?", "options": ["readme.md", "Other"]})
