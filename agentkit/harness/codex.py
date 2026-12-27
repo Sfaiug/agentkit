@@ -781,9 +781,15 @@ def _last_entry(saved, thread, pick, reset=lambda: None):
 
 
 def error_at(record, cwd, conversation, field="message", ended=None):
-    """(error, moment) from the same `task_complete` entry `error` reads, or from the first with an
-    error stamped in the whole second `ended` or the next, whatever turns ended since; the moment is
-    the entry's own `timestamp`, or None where there is no such error or that entry names none."""
+    """`_failure`'s error and moment."""
+    return _failure(record, cwd, conversation, field, ended)[:2]
+
+
+def _failure(record, cwd, conversation, field, ended=None, turn=None):
+    """(error, moment, held) from the same `task_complete` entry `error` reads, or from the first
+    with an error stamped in the whole second `ended` or the next, whatever turns ended since; the moment is
+    the entry's own `timestamp`, or None where there is no such error or that entry names none.
+    `held` is whether that error's turn or one before it has the id `turn`, None where none is asked."""
     # Codex 0.172.0 writes `completed_at` in whole seconds and `timestamp` to the millisecond.
     # Measured 1 Dec 2026 on a real Codex 0.172.0 seat across three logins (loopback refusing
     # the first two in the same words): after moving at 1.26 s, the continue prompt stamped at
@@ -797,7 +803,7 @@ def error_at(record, cwd, conversation, field="message", ended=None):
     # before the refused turn's stamp, across a second's edge too, and a line's turn ended 0.3 s on.
     errors = []
 
-    def turn(entry):
+    def pick(entry):
         payload = entry.get("payload")
         event = entry.get("type") == "event_msg" and isinstance(payload, dict) and payload.get("type")
         if ended:
@@ -805,23 +811,29 @@ def error_at(record, cwd, conversation, field="message", ended=None):
             if ended <= at < ended + 2 and event == "task_complete" and payload.get("error"):
                 errors.append(entry)
             return at < ended
-        return entry.get("type") == "response_item" or event in ("task_started", "task_complete")
+        if not errors:
+            if entry.get("type") != "response_item" and event not in ("task_started", "task_complete"):
+                return False
+            errors.append(entry)
+            if not (turn and event == "task_complete" and payload.get("error")):
+                return True
+        return isinstance(payload, dict) and payload.get("turn_id") == turn     # on back to `turn`
     path = transcript(record, cwd, conversation)
     if not path:
-        return None, None
-    entry = _last_entry(path, conversation, turn, errors.clear)
-    if ended:
-        entry = errors[-1] if errors else None
+        return None, None, None
+    found = _last_entry(path, conversation, pick, errors.clear)
+    held = found is not None if turn else None
+    entry = errors[-1] if errors else None
     payload = entry.get("payload") if entry and entry.get("type") == "event_msg" else None
     failed = payload.get("error") if payload and payload.get("type") == "task_complete" else None
     message = failed.get(field) if isinstance(failed, dict) else None
     text = message.strip() if isinstance(message, str) else ""
-    return text, moment(entry.get("timestamp")) if text else None
+    return text, moment(entry.get("timestamp")) if text else None, held
 
 
-def error_kind(record, cwd, conversation):
-    """`error_at`'s error's kind (`codex_error_info`): "" where it typed none, None, no rollout."""
-    return error_at(record, cwd, conversation, "codex_error_info")[0]
+def error_kind(record, cwd, conversation, turn=None):
+    """`_failure` of the error's kind (`codex_error_info`): "" where it typed none, None, no rollout."""
+    return _failure(record, cwd, conversation, "codex_error_info", turn=turn)
 
 
 def running(record, cwd, conversation):

@@ -317,7 +317,7 @@ run)
     # -I keeps the workspace's agentkit package from overriding this installation.
     python3 -IB -c 'import sys; sys.path.insert(0, sys.argv[1])
 from agentkit.harness import codex
-print(codex.error_kind({"transcript": sys.argv[2]}, None, sys.argv[3]) or "")' \
+print(codex.error_kind({"transcript": sys.argv[2]}, None, sys.argv[3])[0] or "")' \
       "$(dirname -- "${BASH_SOURCE[0]}")/.." "$saved" "$sid" >"$out/error_kind" 2>/dev/null
   fi
   exit $rc ;;
