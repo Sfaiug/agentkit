@@ -169,7 +169,7 @@ class Accounts(unittest.TestCase):
         return [json.loads(line) for line in text.splitlines()]
 
     def month(self):
-        """What each login costs a month, as Money adds it up."""
+        """What each login costs a month."""
         return [money.price(self.cfg, "anthropic", usage.plan("anthropic", name))
                 for name in ("default", "second")]
 
