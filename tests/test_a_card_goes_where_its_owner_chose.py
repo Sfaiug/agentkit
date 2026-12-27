@@ -191,6 +191,25 @@ class Chosen(Cards):
                 notify.retry_pending()
         self.assertEqual(self.event()["status"], "delivered")
 
+    def test_a_pass_waits_for_one_post_nobody_answers(self):
+        now = [0]
+
+        def lost(*_args, **_kw):
+            now[0] += 15
+            raise TimeoutError
+        for seat in ("acme-api", "acme-web"):
+            with patch("urllib.request.urlopen", side_effect=TimeoutError):
+                notify._send_card(seat, "done", {"episode": seat}, {"reason": "Merged."})
+        with patch.object(notify.time, "time", return_value=10060), \
+                patch.object(notify.time, "monotonic", lambda: now[0]), \
+                patch("urllib.request.urlopen", side_effect=lost):
+            notify.retry_pending()
+        self.assertEqual(now, [15])
+        self.api.script(OK, OK)
+        with patch.object(notify.time, "time", return_value=10240):
+            notify.retry_pending()
+        self.assertEqual(len(self.api.requests), 2)
+
     def test_a_broken_choice_keeps_the_card_until_repaired(self):
         self.choose(chat=True)
         self.assertEqual(self.send(), 1)

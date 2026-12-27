@@ -115,6 +115,20 @@ class WakeDelivery(Wait):
                 notify.tick_cards(log=lambda _: None)
         self.assertEqual(len(self.posts), 1, self.posts)
 
+    def passes(self, *minutes):
+        for minute in minutes:
+            with patch.object(notify.time, "time", return_value=NOW + minute * 60):
+                notify.tick_cards(log=lambda _: None)
+                notify.retry_pending(log=lambda _: None)
+
+    def test_its_card_goes_out_at_the_first_pass_its_channel_is_back(self):
+        self.reopens(config.Error("tmux exited"))
+        with patch.object(notify, "post", side_effect=lambda *to: to[-1].update(status="pending")) as post:
+            self.passes(0, 3, 6, 9, 12)
+            self.assertEqual(post.call_count, 4)     # a card waits its first minute
+        self.passes(15, 18)
+        self.assertEqual(len(self.posts), 1, self.posts)
+
 
 def load_tests(loader, tests, pattern):
     return unittest.TestSuite(WakeDelivery(n) for n in loader.getTestCaseNames(WakeDelivery)

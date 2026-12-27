@@ -59,6 +59,7 @@ SINK_ENV = "AK_NOTIFY_SINK"   # the suites' destination; it outranks the owner's
 SINK_LOG_ENV = "AK_NOTIFY_SINK_LOG"   # where a diversion is written, for the suite to fail on
 ENV_NAMES = (SINK_ENV, SINK_LOG_ENV, *channels.ENV_NAMES)
 RETRY_BACKOFF = (60, 180, 600, 1800, 3600)
+RETRY_PASS = 15    # seconds of posting after which a pass ends, as long as one post nobody answers
 WATCHER_SOURCES = ("auth:", "stuck:", "stall:", "wait:")
 USAGE = command_help.NOTIFY_USAGE
 
@@ -1048,7 +1049,9 @@ def _attempt(event, *, session=None, after=None):
         event["attempts"] = 0
     now = time.time()
     event["attempts"] += 1
-    delay = RETRY_BACKOFF[min(event["attempts"] - 1, len(RETRY_BACKOFF) - 1)]
+    # A seat's card is due at the next pass, which stops after one post nobody answers. A page's wait
+    # grows: whoever asks for it posts it, several a tick.
+    delay = RETRY_BACKOFF[0 if event["session"] else min(event["attempts"], len(RETRY_BACKOFF)) - 1]
     event.update(status="pending", webhook=fingerprint, next_attempt=now + delay)
     # A killed sender leaves a scheduled event, even if it dies inside urlopen.
     _write_event(event)
@@ -1140,6 +1143,7 @@ def _retryable(event):
 def retry_pending(dry_run=False, log=print):
     """The existing watcher drains the outbox even when GitHub or the original seat is gone."""
     from . import watch
+    spent = 0
     for path in sorted(outbox().glob("*.json")):
         try:
             event = _read_event(path.stem)
@@ -1167,8 +1171,12 @@ def retry_pending(dry_run=False, log=print):
                             session and event.get("episode") and event["kind"] == "needs"
                             and watch.session_state(session)["word"] != "needs you"):
                         continue    # no longer needing you (working, or a result awaiting delivery)
+                    began = time.monotonic()
                     _attempt(event, session=session, after=after.callback)
                     _remember_retry(event, session)
+                    spent += time.monotonic() - began
+                    if spent >= RETRY_PASS:
+                        return
         except (OSError, ValueError, config.Error) as exc:
             log(f"WARN notification {path.stem} could not be retried ({type(exc).__name__})")
 
@@ -1722,7 +1730,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
 def page(key, about, text, line=None, owed=False, mention=True, happened=False, plain=None):
     """Page the owner about no seat, once per `key` however often it is asked: the outbox
     keeps the event, so no later tick or restart queues it again. One the webhook did not
-    take is tried again on a card's schedule and rules only when asked again, so a caller
+    take is tried again by a card's rules, its wait growing, only when asked again, so a caller
     asking while the page is still due never has it sent once it is not: 0 once it is out
     or never will be, 1 while it waits to be asked again.  An install since it was queued
     drops it unless the caller says it is `owed` still.  One of what `happened`, which no
