@@ -107,14 +107,15 @@ class DoneCheckSeesPictures(unittest.TestCase):
         shot, d = "/var/folders/ab/T/Screenshot 1.png", self.fake.dir
         doubled, old = shot.replace("/T/", "/T//"), "/Users/acme/average.png"
         with self.said.open("a") as transcript:
-            for minute, path, more in ((1, shot, ""), (2, doubled, f" and {old}")):
+            for minute, path, more in ((1, shot, ""), (2, doubled, f" and {old}"), (3, shot, "")):
                 words = f"Like here: {shlex.quote(path)}{more}"
                 print(json.dumps({"type": "user", "timestamp": f"2026-11-05T10:0{minute}:00Z",
                                   "message": {"role": "user", "content": words}}), file=transcript)
         copies = [self.fetched(old, n) for n in (1, 2)]
         previous = ("owner/1.md | Add a chart | Show daily uploads\n"
                     "owner/2.md | nothing | Screenshot unavailable\n"
-                    "owner/3.md | Like here | Draw a dashed average line\n")
+                    "owner/3.md | Like here | Draw a dashed average line\n"
+                    "owner/4.md | nothing | Screenshot unavailable\n")
         self.fake.behave({"write": {"asks.md": previous}, "hand_in": [["done"]]}, "pass", asks=True)
         self.assertEqual(self.home.ak("orch", "check", "acme").code, 0)
         for copy in copies:
@@ -132,7 +133,7 @@ class DoneCheckSeesPictures(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         self.assertIn("Update it from owner/2.md", (d / "prompt").read_text())
         self.assertEqual((d / "before").read_text(), previous)
-        for n in (2, 3):
+        for n in (2, 3, 4):
             text = (d / f"owner/{n}.md").read_text()
             copies = re.findall(r"^ak: (sent/\S+) is ", text, re.M)
             self.assertCountEqual([(d / copy).read_text() for copy in copies], ["chart 1", "chart 2"])
