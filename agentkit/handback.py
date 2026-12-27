@@ -1146,7 +1146,7 @@ def routine_ending(state, records=None):
     if not transitions.delivered(state):
         return False
     return (bool(state.get("repair")) or seat_owes_nothing(state)
-            or not (ends_wait(state, records) or rides(state, records)))
+            or not (_can_ride(state) or ends_wait(state, records)))
 
 
 def _other_going(state, records=None):
@@ -1209,6 +1209,13 @@ def merge_waits_for_live(state, records=None):
                          and ends_wait(state, records))
 
 
+def _can_ride(state):
+    # With prompt context, a delivery either wakes the seat or rides. Only choosing
+    # between those needs a census of its other runs.
+    record = config.session_records().get(transitions.launched_session(state))
+    return bool(record) and orch.seat_plugin(record).prompt_context
+
+
 def rides(state, records=None):
     """Whether a routine line of this run -- its ending that is typed (`ending_rides`), or its
     change going live, whatever run it is (`watch.after_merge_health`) -- rides on its seat's
@@ -1216,9 +1223,7 @@ def rides(state, records=None):
     seat's wait (`ends_wait`), so it starts no turn and wakes no seat.  Only where the seat's
     harness hands a prompt context at all: elsewhere it is recorded.  Read only: it
     runs nothing."""
-    record = config.session_records().get(transitions.launched_session(state))
-    return (bool(record) and orch.seat_plugin(record).prompt_context
-            and not ends_wait(state, records))
+    return _can_ride(state) and not ends_wait(state, records)
 
 
 def ending_rides(state, records=None):
@@ -1236,7 +1241,7 @@ def live_owed(state, records=None):
     from . import job as jobs  # here, not at the top: it reaches run
     return bool(state.get("merged") and state.get("live_at") and not state.get("live_notified")
                 and not seat_owes_nothing(state) and not jobs.in_order(state)
-                and (ends_wait(state, records) or rides(state, records)))
+                and (_can_ride(state) or ends_wait(state, records)))
 
 
 def carries_live(state, records=None):
