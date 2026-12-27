@@ -25,7 +25,7 @@ from urllib.parse import quote
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, orch, run, turns, usage, watch  # noqa: E402
-from agentkit.harness import claude, codex  # noqa: E402
+from agentkit.harness import SAFETY_REFUSAL, claude, codex  # noqa: E402
 
 MODELS = {"claude": ("opus", "anthropic"), "codex": ("astra", "openai")}
 AT = "2026-10-01T06:00:00.000Z"
@@ -281,6 +281,17 @@ class SeatErrorRecord(unittest.TestCase):
         name = self.record("codex", failed("codex", *CASES[4][1:4]), "❯")
         self.assertTrue(self.health(name)["status"].startswith("waiting until "))
         self.assertEqual(self.typed, [])
+
+    def test_a_safety_checks_refusal_is_told_by_its_kind_whatever_it_says(self):
+        for said in (*(text for *_, text, _ in CASES), "", None):
+            with self.subTest(said=said):
+                name = self.record("codex", failed("codex", "cyber_policy", None, said), wrapped("codex", said or ""))
+                self.assertEqual(watch.recorded_error_at("codex", name),
+                                 (SAFETY_REFUSAL, datetime.fromisoformat(AT).timestamp()))
+                self.assertEqual(watch.stall_mark("codex", self.pane, name, self.lines.append), SAFETY_REFUSAL)
+                self.assertIsNone(watch.auth_expired_on("codex", self.pane, name))
+                self.account(name)      # no limit's, so its login stays in use and nothing is typed
+                self.assertEqual((self.marked, self.typed), ([], []))
 
     def test_only_a_current_subscription_refusal_says_its_code(self):
         from test_owner_words import queued_prompt

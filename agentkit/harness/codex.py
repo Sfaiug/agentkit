@@ -792,7 +792,7 @@ def error_at(record, cwd, conversation, field="message", ended=None):
     # the second login or moved to the third in 240 s.  Owner, 19 Nov 2026: "Obvisouly the
     # account should switch if another has usage remaining. This should happen as fast as
     # possible."; 26 Nov 2026: "All should work the same way with ak."
-    from . import moment
+    from . import SAFETY_REFUSAL, moment
     # Newest first.  Measured 25 Dec 2026 on Codex 0.179.0: a goal's `updatedAt` came up to 7 ms
     # before the refused turn's stamp, across a second's edge too, and a line's turn ended 0.3 s on.
     errors = []
@@ -814,7 +814,11 @@ def error_at(record, cwd, conversation, field="message", ended=None):
         entry = errors[-1] if errors else None
     payload = entry.get("payload") if entry and entry.get("type") == "event_msg" else None
     failed = payload.get("error") if payload and payload.get("type") == "task_complete" else None
-    message = failed.get(field) if isinstance(failed, dict) else None
+    failed = failed if isinstance(failed, dict) else {}
+    message = failed.get(field)
+    # Its kind tells it: the words are the provider's own, change, and may name a limit or a login too.
+    if field == "message" and failed.get("codex_error_info") in config.manifest("codex")["stall"]["safety_kinds"]:
+        message = SAFETY_REFUSAL
     text = message.strip() if isinstance(message, str) else ""
     return text, moment(entry.get("timestamp")) if text else None
 

@@ -92,6 +92,8 @@ LIMITS = ("429", "too many requests", "rate~limit", "rate~limited", "rate~limit~
 # spent, or only rate limited, the provider declined the turn or is down, or the harness never
 # ran the turn at all.
 SPENT, LIMITED, REFUSAL, OUTAGE, FAULT = "spent", "limited", "refusal", "outage", "fault"
+# What a turn its provider's safety check refused is said to have ended on, whatever its words were.
+SAFETY_REFUSAL = "a safety check's refusal"
 
 _LOADED = {}
 
@@ -1164,7 +1166,7 @@ class Harness:
 
     def error(self, record, cwd, conversation):
         """The error the harness recorded as that conversation's last event: the text it showed,
-        and any kind it typed apart from that text.
+        and any kind it typed apart from that text; of a safety check's refusal, `SAFETY_REFUSAL`.
 
         "" where the conversation went on after it, None where no record exists; OSError where
         one exists and cannot be read.  Only what it said: what it means is `failure`'s and the
