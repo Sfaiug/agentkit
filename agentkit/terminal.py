@@ -646,18 +646,21 @@ def key_line(text, term_width=None, first=None):
 NO_PLAN = "no plan yet"     # a working seat's count where it has no plan (`plan_bar`)
 
 
-def plan_bar(done, total, room=8, least=8, word="working", tmux=False):
-    """A seat's progress in `room` cells, its count included: a smooth line of how much of its
-    plan is done (`share_line`), then `done of total` -- never under `least` cells of line, and
-    with no `least` the count alone where not a cell of line fits beside it.
-    The count is muted.  With no plan (`total` 0) it is the same line with
-    nothing done, `no plan yet` in the count's place."""
+def plan_progress(done, total):
     total = max(0, int(total or 0))
     done = max(0, min(int(done or 0), total))
-    count = f"{done} of {total}" if total else NO_PLAN
+    return (f"{done} of {total}", done / total) if total else (NO_PLAN, 0)
+
+
+def plan_bar(done, total, room=8, least=8, word="working", tmux=False):
+    return counted_line(*plan_progress(done, total), room, least, word, tmux)
+
+
+def counted_line(count, share, room, least, word, tmux):
+    """A line of at least `least` cells and its count in `room` cells, the count alone if none fit."""
     size = max(least, room - cells(count) - 1)
     said = f"#[fg=#{colour('muted', tmux)}]{count}#[default]" if tmux else styled(count, "muted")
-    return said if size < 1 else share_line(done / (total or 1), size, word, tmux) + f" {said}"
+    return said if size < 1 else share_line(share, size, word, tmux) + f" {said}"
 
 
 def share_parts(share, size):

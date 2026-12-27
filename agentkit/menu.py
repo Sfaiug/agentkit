@@ -2090,28 +2090,22 @@ def unsent_mark(text="unsent"):
 
 
 def progress(word, done, total, back=None):
-    """How far a seat is, as its row and its own bar say it, and the share of its line that is
-    full: `3 of 8` of its plan or else its unfinished jobs, `no plan yet` of a `working` or `paused`
-    seat with neither; `back 19:20` (`back`) of one out of usage; else "".  Those last two have none."""
+    """The text and filled share for both the row and the seat's bar. None means no line."""
     if word not in (None, "idle", "out of usage") and (total or word in ("working", "paused")):
-        done = min(done, total)
-        return f"{done} of {total}" if total else terminal.NO_PLAN, done / (total or 1)
+        return terminal.plan_progress(done, total)
     return f"back {back_at(back)}" if word == "out of usage" and back_at(back) else "", None
 
 
 def last_column(word, done, total, room=8, narrow=False, tmux=False, unsent="", back=None):
-    """The last column of a seat's status bar's line one: its `progress`, a smooth line and its
-    count (`terminal.plan_bar`), in `room` cells, in its word's colour, and two cells after them
-    `¶ unsent` where the owner left text `unsent`.  The line keeps 8 cells at least; where `room`
-    is all there is (`narrow`) it takes that room and never more, the count alone where no cell of
-    line fits, the mark alone where the count does not either.  `tmux` draws it for a seat's bar."""
+    """A seat's own bar puts its line before its count, then `¶ unsent` for a draft.
+    In a narrow bar the line gives way first, then the count."""
     said, share = progress(word, done, total, back)
     mark = unsent_mark() if unsent else ""
     left = room - (terminal.cells(mark) + 2 if mark else 0)
     if narrow and mark and terminal.cells(said) > left:
         said, share = "", None
     bar = (_paint(said, word, tmux) if share is None else
-           terminal.plan_bar(done, total, left, 0 if narrow else 8, word, tmux))
+           terminal.counted_line(said, share, left, 0 if narrow else 8, word, tmux))
     return "  ".join(filter(None, (bar, _paint(mark, "needs you", tmux))))
 
 
@@ -2150,7 +2144,7 @@ def v5o_column_widths(infos, term_width):
     words = [info["count"] for info in infos] + [*terminal.STATES] * (not narrow)
     state_w = max([terminal.cells(terminal.state_text(word)) for word in words] + [1])
     # of every seat's count, shown or not, so none moves as a seat comes to rest
-    said = [progress("working", *(info.get("bar") or (0, 0)))[0] for info in infos]
+    said = [terminal.plan_progress(*(info.get("bar") or (0, 0)))[0] for info in infos]
     count_w = max(map(terminal.cells, [terminal.NO_PLAN, *said]))
     fits = room - (names + name_w + 2 + 2 + state_w)
     runs = max([terminal.cells(_orchestrator(dict(info, main=None), room)) for info in infos] + [0])
