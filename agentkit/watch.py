@@ -3549,11 +3549,14 @@ def keep_questions(name, questions, ask_origin=None):
 
 def _asked_by(name, question, heard):
     """Was that kept question's turn begun by `heard`, the moment of the hook a look decided on?
-    One of a later prompt is a turn's that look never saw.  One kept with its prompt unread may
-    be, once the seat has heard anything since: it waits for the next look.  With no moment,
-    every one was."""
-    return heard is None or not (question.get("prompted_at")
-                                 or _stamp(hook_facts(name).get("at")) or 0) > heard
+    One of a later prompt is a turn's that look never saw.  Its stamp can be missing, or an
+    earlier launch's, where the stop file could not be read: so one said after that hook, on a
+    seat that has heard another since, waits for the next look too.  With no moment, every one
+    was."""
+    return heard is None or not (
+        question.get("prompted_at", 0) > heard
+        or question.get("at", math.inf) > heard
+        and (_stamp(hook_facts(name).get("at")) or 0) > heard)
 
 
 def turn_ended(name, heard=None):
