@@ -2480,6 +2480,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     # a seat under its heading: its row and, where it has one, a line under it
     longest = max((len(block) for own in seat_blocks for block in own), default=0)
     need = 1 + min(2, longest)
+    up = page       # the page that was up, whatever a layout given up on made of it
     while True:
         if compact:
             # the readings a turning page leaves a seat under its heading, with a line under it, by
@@ -2500,8 +2501,10 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                                opens={name: min(len(lines), opens) for name, lines in said.items()})
                  if paged else [flat])
         if owned and cursor is not None:
-            page = next((number for number, lines in enumerate(pages)
-                         if any(name == cursor for _, name in lines)), page)
+            on = [number for number, lines in enumerate(pages)
+                  if any(name == cursor for _, name in lines)]
+            # a heading is over every page its project's seats go on to: the one up stays up
+            page = up if up in on and isinstance(cursor, Path) else next(iter(on), up)
         page = min(max(page, 0), len(pages) - 1)
         key_lines = terminal.key_line(key_text, width)
         if len(pages) > 1 and not newrow:   # the new row's turn no page
@@ -2810,9 +2813,17 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     # each page's first seat or heading drawn on no page before it, so the highlight resting
     # there has that page up: a heading over its project's next page, or a tall seat's rest, is not
     turns, before = [], set()
-    for lines in pages:
+    for number, lines in enumerate(pages):
         turns.append(next((name for _, name in lines
                            if isinstance(name, (str, Path)) and name not in before), None))
+        if number == page and isinstance(cursor, Path) and cursor in before:
+            # from that heading, pointed at, ↑ and ↓ go on where it is: over the next seat, which
+            # a short screen has on the page after; None is its row on its first page, which a
+            # swipe counts and can land on
+            below = next(name for rest in pages[page:] for _, name in rest
+                         if name in order and name not in before)
+            order[order.index(cursor)] = None
+            order.insert(order.index(below), cursor)
         before.update(name for _, name in lines)
     drawn.update(order=order, cursor=cursor, pointing=pointing,
                  ask=top + at + 1 if at else None, spots=spots, turns=turns, titled=not compact,
@@ -9308,7 +9319,8 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
     """
     restarted = "AK_MENU_CURSOR" in os.environ    # by the exec below: the same screen, on new code
     cursor = restored(os.environ.pop("AK_MENU_CURSOR", ""))
-    page, look, updating, updated = 0, False, None, False
+    page = int(os.environ.pop("AK_MENU_PAGE", 0))      # a heading is on more than one
+    look, updating, updated = False, None, False
     pointing = False                      # the highlight is where the owner points (`draw`)
     option = None                         # the lit row's option it is on, None the row itself
     updates = []                         # this loop's inbox, independent of the usage/read worker
@@ -9375,7 +9387,8 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                 sys.stdout.flush()
                 here = cursor[1] if isinstance(cursor, tuple) else cursor     # `restored` reads it
                 os.execve(sys.executable, [sys.executable, *sys.argv], {
-                    **os.environ, **handing, "AK_MENU_CURSOR": json.dumps(here or "", default=str)})
+                    **os.environ, **handing, "AK_MENU_PAGE": str(page),
+                    "AK_MENU_CURSOR": json.dumps(here or "", default=str)})
             found, groups = last          # after any notice: what changed under it is drawn as is
             if left in (info["name"] for info in (groups or [(), ()])[1]):
                 cursor, pointing, left = left, True, None    # its row, as if pointed at
@@ -9498,7 +9511,9 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                                  if isinstance(name, tuple) == isinstance(cursor, tuple)]
                     if order:     # with no seat highlighted, from under the meters
                         cursor = terminal.moved(cursor, order, shown["spots"].values(),
-                                                terminal.step(key))
+                                                terminal.step(key)) or cursor
+                        if isinstance(cursor, Path):
+                            page = 0      # a heading stepped to is the one on its first page
                     look, pointing, option = False, True, None   # it moves over what is in hand
                     continue
                 # ← and → go along the row's options, else turn the page, as a click on an arrow does
@@ -9511,8 +9526,9 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                     elif (key.name != "click" and shown["offers"] and (pointing or pages == 1)
                             and 0 <= at < len(seat_options.ALONG)):
                         option, pointing = seat_options.ALONG[at], True
-                    elif (there := turned(shown.get("turns") or [], page, cursor, turn)) != cursor:
-                        cursor, option, pointing = there, None, False
+                    elif there := turned(shown.get("turns") or [], page, None, turn):
+                        page, cursor = shown["turns"].index(there), there
+                        option, pointing = None, False
                     continue
                 typed, key = key, pressed(key, shown, found)
                 if key in seat_options.OPTIONS:
