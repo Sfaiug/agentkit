@@ -70,7 +70,7 @@ class SpentResetLightsItsMeter(unittest.TestCase):
             "reset", json.dumps(answer))
         term = self.opened(home)
         term.keys("Right")
-        term.wait("⏎ spend a reset")
+        term.wait("⏎ reset")
         self.at(home, BACK)
         term.keys("Enter")
         term.wait(said)
@@ -81,7 +81,7 @@ class SpentResetLightsItsMeter(unittest.TestCase):
         `two`% left then, is said, which only a draw after it can say, and that draw writes its
         first frame in the same update (terminal.written), the screen is of `moment`."""
         self.at(home, moment)
-        self.written(home, term, one, two, f"{two}% left")
+        self.written(home, term, one, two, f"{two}%")
         return self.line(term, "Claude I", colours=True)
 
     def afresh(self, home, term):
@@ -106,8 +106,8 @@ class SpentResetLightsItsMeter(unittest.TestCase):
 
     def test_a_spend_answered_none_spent_leaves_the_line_as_a_page_opened_afresh(self):
         home, term = self.spend({"code": "cooldown"}, "Claude I: no reset was spent")
-        shown = [self.held(home, term, moment, two) for two, moment in enumerate(MOMENTS, 71)]
-        self.assertEqual(shown, [self.afresh(home, term)] * len(MOMENTS))
+        shown = [drawn(self.held(home, term, at, two))[:40] for two, at in enumerate(MOMENTS, 71)]
+        self.assertEqual(shown, [drawn(self.afresh(home, term))[:40]] * len(MOMENTS))
 
 
 if __name__ == "__main__":

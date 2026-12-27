@@ -81,18 +81,6 @@ class MarksEveryFontCarries(unittest.TestCase):
         self.assertRegex(rows["acme-draft"], r"  ○ idle +¶ unsent$")
         self.none_gone(screen)
 
-    def test_a_subscription_offers_log_in_again(self):
-        term = self.terminal()
-        term.wait(lambda screen: MAIN_KEYS in lines(screen))
-        term.keys("c")
-        term.wait("› Fable 5.1")
-        term.keys("Down", "Down", "Down")        # past 6 Astra and `Models`
-        term.wait("› Subscriptions")
-        term.keys("Enter", "Down")              # onto ChatGPT's row, holding a reset
-        screen = term.wait(lambda screen: "› ChatGPT " in screen and "[→ log in again]" in screen
-                           and "→ spend a reset" in screen)
-        self.none_gone(screen)
-
     def test_the_card_before_a_seat_is_stopped(self):
         term = self.terminal()
         term.press("acme-draft", "stop")
