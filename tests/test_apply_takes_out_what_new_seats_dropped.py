@@ -7,7 +7,6 @@ Black-box: `AK_BIN` in a person's terminal over `Sessions`
 (tests/test_key_apply_to_all_lists_its_sessions.py); fails on main, where they stay.
 """
 
-import json
 from pathlib import Path
 import sys
 import unittest
