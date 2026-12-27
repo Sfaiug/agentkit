@@ -85,6 +85,17 @@ class SecondQuestion(unittest.TestCase):
                 self.assertEqual(self.paged("fix-web"), 1)
         self.assertEqual(len(events(self.home, "fix-web")), 1)
 
+    def test_one_taken_back_and_asked_again_keeps_the_card_that_is_out(self):
+        card = self.opened("fix-cli")
+        self.ask("fix-cli", SECOND)
+        for again, same in ((FIRST, True), ("Which tag?", False)):
+            with self.subTest(again=again):
+                done = self.home.ak("notify", "settled", env={"AGENTKIT_SESSION": "fix-cli"})
+                self.assertEqual(done.code, 0, done.err)
+                self.ask("fix-cli", again)
+                now = state(self.home, "card-fix-cli.json")
+                self.assertEqual((now["episode"] == card["episode"], now["sent"]), (same, same))
+
 
 if __name__ == "__main__":
     unittest.main()
