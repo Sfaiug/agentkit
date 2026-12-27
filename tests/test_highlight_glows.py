@@ -12,8 +12,8 @@ import types
 import unittest
 from unittest.mock import patch
 
-from test_news_motion import CELL, Keyboard, Menu
-from agentkit import menu, motion, seat_options, terminal
+from test_news_motion import CELL, Keyboard, Menu, painted
+from agentkit import config, menu, motion, seat_options, terminal
 
 ESC, DOWN, RIGHT, LEFT = b"\x1b", b"\x1b[B", b"\x1b[C", b"\x1b[D"
 # the black theme's background, its selection, and where the highlight comes
@@ -237,6 +237,34 @@ class Fades(Menu):
                 # the one it comes to is on the accent at once
                 self.assertEqual(backs(lines(waits[on][2])[row - 1]), {SELECTION, ACCENT})
                 self.assertNotIn((row, first - 1), [at for _, at, _ in writes(waits, back)])
+
+    def test_an_option_fading_as_news_moves_the_options_never_covers_the_lit_one(self):
+        self.words = {"fix-api": "idle", "web-portal-2026": "idle"}
+
+        def rename():
+            self.words["web"] = self.words.pop("web-portal-2026")
+        right = terminal.Key("right")
+        waits, at = self.run_menu([None, right, right, None, self.news(rename)])
+        row, first = self.cell(waits[at][2], "fix-api", "models")
+        self.assertLess(first, self.cell(waits[2][2], "fix-api", "models")[1])
+        self.assertEqual([cell for _, cell, _ in writes(waits, at)
+                          if cell[0] == row and cell[1] > 1], [])
+        self.assertEqual(backs(terminal.columns(lines(waits[at][2])[row - 1], first, first + 5)),
+                         {ACCENT})
+
+    def test_an_option_s_mark_is_seen_from_its_fade_s_first_frame(self):
+        self.words = {"fix-api": "paused"}
+        with patch.object(terminal, "width", return_value=40), \
+                patch.object(config, "seat_paused", return_value=True), \
+                patch.object(config, "seat_first", return_value=True):
+            for mark, count in ("▸", 1), ("■", 3):
+                with self.subTest(mark=mark):
+                    waits, steps = self.typed([None, *[RIGHT] * count, None, RIGHT])
+                    frame = next(xterm(text) for _, (_, column), text
+                                 in writes(waits, steps[count]) if column > 1 and mark in text)
+                    self.assertEqual(backs(frame), {ACCENT})
+                    self.assertEqual([bytes(ink).hex() for char, ink in painted(frame)
+                                      if char == mark], [terminal.colour("on-accent")])
 
     def test_a_press_on_an_option_shows_it_off_the_accent_for_a_moment(self):
         at = self.cell(self.typed([None, RIGHT])[0][2][2], "□ first", "□")

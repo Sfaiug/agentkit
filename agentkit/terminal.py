@@ -1761,7 +1761,7 @@ def selected(line, first, last):
     that reads there; from that row's first column it is the row, lit already."""
     if first > 1 and colour_depth() > 8 and _grounds(line)[:1] == (
             ink(colour("selection"), "48"),):
-        return _on(line, f"{ink(colour('on-accent'))};{ink(colour('accent'), '48')}", first, last)
+        return backed(line, colour("accent"), first, last)
     return backed(line, colour("selection"), first, last) if colour_depth() else line
 
 
@@ -1982,8 +1982,12 @@ def backed_as(text, line, cell):
 
 def backed(line, rgb, first, last):
     """`line` with its cells `first` to `last`, counted from 1, on the background `rgb`, every
-    style in them kept and any past its end blank; reversed at eight colours."""
-    return _on(line, ink(rgb, "48") if colour_depth() > 8 else "7", first, last)
+    style in them kept and any past its end blank, but on the accent all of them in the ink that
+    reads there; reversed at eight colours."""
+    back = ink(rgb, "48") if colour_depth() > 8 else "7"
+    if back == ink(colour("accent"), "48"):
+        back = f"{ink(colour('on-accent'))};{back}"
+    return _on(line, back, first, last)
 
 
 def flashed(line, first, last):

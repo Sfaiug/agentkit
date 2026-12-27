@@ -573,7 +573,11 @@ class Clock:
                         [*spans.values()])
             elif what in inside:
                 glow = now, LEAVES, (0, 1, 0), SELECTED, inside[what]
-            still = [span for span in glow[4] if terminal.held(*span[:2]) == (what, span[3])]
+            # an option's cells -- it alone fades onto a row's light -- may be partly another's by
+            # now, so both its ends are read; a row is what its first cell is, its last an option's
+            ends = slice(1, 3 if glow[3] == SELECTED else 2)
+            still = [span for span in glow[4]
+                     if all(terminal.held(span[0], at) == (what, span[3]) for at in span[ends])]
             if still:
                 self.glows[what] = *glow[:4], still
 
