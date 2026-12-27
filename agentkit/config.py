@@ -2645,9 +2645,10 @@ def remember_defaults(record):
     return ""
 
 
-def update_session(name, change=None, /, **fields):
+def update_session(name, change=None, /, *, wait=True, **fields):
     """Merge fields into an existing session record, or those `change` makes of it as it stands
-    under its lock; a session with no record is left alone.
+    under its lock; a session with no record is left alone.  Without `wait`, raises `RecordBusy`
+    when another writer holds that lock.
 
     A seat somebody made by hand (`tmux new`) has no record and gets none here: it is listed
     from tmux, not from this directory, and inventing a file for it would only claim to know
@@ -2660,7 +2661,7 @@ def update_session(name, change=None, /, **fields):
         return None
     # read and written under the record's lock: a concurrent writer of other fields
     # never writes back the record as it was before this one
-    with _record_lock(path):
+    with _record_lock(path, wait=wait):
         data = _read_json(path)
         if not isinstance(data, dict) or "renamed" in data:
             return None

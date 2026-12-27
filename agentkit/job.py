@@ -221,11 +221,11 @@ def forget_owner_words(report):
     seat record that still holds them.  Receipts once saved them for a delivery check that was
     never built; nothing read them, and one held a key the owner had pasted.  Every run's start
     and every collection runs it: a job of an older install still running saves its copy again,
-    and the next pass takes it out again.  A busy receipt waits for that pass too: a collection
-    holds a job's lock while it reads every run, and no start may wait for one.  A record is
-    rewritten only when retention proves it, and the lock and temporary file its write opens,
-    ours (no link, no hard link); one that cannot be read or written stays as it is for the
-    next pass, and the rest go on."""
+    and the next pass takes it out again.  A busy receipt or seat record waits for that pass
+    too: a collection holds a job's or seat's lock while it works on it, and no start may wait
+    for one.  A record is rewritten only when retention proves it, and the lock and temporary
+    file its write opens, ours (no link, no hard link); one that cannot be read or written stays
+    as it is for the next pass, and the rest go on."""
     for job_dir in retention.children(config.JOBS):
         path = receipt_path(job_dir)
         try:
@@ -245,8 +245,8 @@ def forget_owner_words(report):
             path = config.session_path(seat)    # what update_session writes: the name normalized
             if (_ours(path, config.record_lock_path(path), path.with_suffix(".tmp"))
                     and "owner_words_cursor" in (retention.read_json(path) or {})):
-                config.update_session(seat, owner_words_cursor=None)
-        except (OSError, config.Error):
+                config.update_session(seat, wait=False, owner_words_cursor=None)
+        except (OSError, config.Error, config.RecordBusy):
             continue
 
 
