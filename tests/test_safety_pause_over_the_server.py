@@ -120,17 +120,20 @@ class Health(seats.SeatErrorRecord):
 
         self.seat_refused()
         self.look()
-        with patch.object(config, "resolved_record", side_effect=config.Error("I/O error")):
-            self.assertFalse(told(watch.GIVE_UP, bool))
         lock = notify.session_lock
+        for unread in (config, "resolved_record"), (notify, "session_lock"):    # nor does it raise
+            failing = patch.object(*unread, side_effect=config.Error("I/O error"))
+            self.assertFalse(told(watch.GIVE_UP, failing.start))
+            failing.stop()
 
         @contextmanager
         def refused_meanwhile(name, *args):     # whoever held it had a turn refused
             with lock(name, *args) as held:
                 self.refuse_again()
                 yield held
-        with patch.object(notify, "session_lock", refused_meanwhile):
-            self.assertFalse(told(watch.GIVE_UP, bool))
+        waited = patch.object(notify, "session_lock", refused_meanwhile)
+        self.assertFalse(told(watch.GIVE_UP, waited.start))
+        waited.stop()
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()

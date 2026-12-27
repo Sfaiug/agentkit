@@ -2184,7 +2184,7 @@ def asks_too_soon(harness, name, mark, entry):
     them.  Decided on the disk as it is now, not on what this pass read: where a refusal began or
     ended the record since `mark` was read, the next look names it anew.  What ends the record may
     be a refusal while that cannot be read, so that waits two hours too, from `entry`'s `unread`.
-    The caller holds the seat's session lock until it has asked."""
+    `may_ask_owner` holds the seat's session lock meanwhile."""
     plugin, error, when = orch.harness_plugin(harness), None, None
     with suppress(OSError, config.Error), look.aside():
         record = config.resolved_record(name) or {}
@@ -2198,6 +2198,21 @@ def asks_too_soon(harness, name, mark, entry):
     entry.pop("unread", None)
     return SAFETY_REFUSAL in (mark, error) and (
         error != mark or when is not None and now - when < 2 * GIVE_UP)
+
+
+@contextmanager
+def may_ask_owner(harness, name, mark, entry, dry_run, log):
+    """Whether to ask the owner to get that seat going now (`asks_too_soon`), its session lock
+    held until they are asked, so no turn ak begins there is refused in between."""
+    with ExitStack() as held:
+        try:
+            if not dry_run:
+                held.enter_context(notify.session_lock(name))
+        except (OSError, config.Error) as exc:      # it stops no other seat's look
+            log(f"WARN {name}: {exc}; asking its owner waits for the next look")
+            yield False
+            return
+        yield not asks_too_soon(harness, name, mark, entry)
 
 
 def recorded_refusal_at(harness, name):
@@ -8818,8 +8833,8 @@ def health(cfg, state, dry_run, log, names=None):
                         if (name in sync_seen(state, load_state()) or not _same_pane(session) or
                                 stalls.get(name, {}).get("told") or pane_text(session) != pane):
                             continue
-                        with nullcontext() if dry_run else notify.session_lock(name):
-                            if asks_too_soon(harness, name, mark, entry):
+                        with may_ask_owner(harness, name, mark, entry, dry_run, log) as may:
+                            if not may:
                                 continue
                             text = stuck_notice(name, harness)
                             if at_prompt:
@@ -8894,8 +8909,8 @@ def health(cfg, state, dry_run, log, names=None):
                     # its composer, which says nothing of anyone having opened the seat
                     text = (f"{name} is stalled on {mark} for an hour and typing has not moved it; "
                             "open the host, press this session's number, and get it going again.")
-                    with nullcontext() if dry_run else notify.session_lock(name):
-                        if asks_too_soon(harness, name, mark, entry):
+                    with may_ask_owner(harness, name, mark, entry, dry_run, log) as may:
+                        if not may:
                             continue
                         if dry_run:
                             log(f"would notify needs: {text}")
