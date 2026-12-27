@@ -4559,8 +4559,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
                 "question": True, **({"question_source": "clipped", "question_rule": notify.QUEUED_RULE,
                                       "question_ids": clipped[0]} if card else {})}
     # A question kept back with no end on record (`turn_ended`) was asked in a turn still running,
-    # even where the last look is older than that turn.
-    asking = next((q for q in questions_kept(marks.get("unasked")) if "ended" not in q), None)
+    # even where the last look is older than that turn, unless the owner stopped it.
+    asking = None if found.get("interrupted") else next(
+        (q for q in questions_kept(marks.get("unasked")) if "ended" not in q), None)
 
     def turn():
         """2b. a turn in flight, which only a seat somebody is still in has a screen to show"""
