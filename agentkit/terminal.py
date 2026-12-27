@@ -1757,9 +1757,10 @@ def key_spans(line):
     """(first column, last column, key) for each item of a drawn key line a click presses,
     counted from 1: its text with one cell before and after, as it is lit (`lit`), the one after
     never past the layout's last column, where it would wrap onto the row under it.  The words
-    for what the arrows do (MOVING) and the page's place between its arrows press nothing."""
+    for what the arrows do (MOVING) and the page's place between its arrows press nothing, and
+    MOVE_KEYS is an item whatever the gap after it (`seat_options.keys`)."""
     text, spans = ANSI.sub("", line), []
-    for item in re.finditer(r"\S+(?: \S+)*", text):
+    for item in re.finditer(rf"{'|'.join(MOVE_KEYS)}|\S+(?: \S+)*", text):
         key = key_parts(item.group())[0][0]
         if key in MOVING or key.isdigit():
             continue

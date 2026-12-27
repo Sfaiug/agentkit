@@ -23,8 +23,10 @@ class ModelsOption(LitRow):
         self.assertEqual(self.record("seat-01")["workers"], others)
         page = len(self.menu.text())
         self.menu.send(pty.ESC)
-        self.lit("seat-02", "models", "⏎ open", after=page)
+        lines = self.lit("seat-02", "models", "⏎ models", after=page)
         self.assertNotIn("<opened", self.menu.text())
+        self.menu.click(lines[-1].index("n new") + 1, len(lines))       # its own place, not Enter's
+        self.menu.frame(pty.born_row, tip="tab models")
 
 
 if __name__ == "__main__":
