@@ -532,6 +532,28 @@ def _shown(view, placed, writable, hidden, scratch):
     return [*args, "--remount-ro", str(root), "--chdir", str(shown)]
 
 
+def _way(token):
+    """The mounts that lead to `token` again, each by the real path it stands at: the folders and
+    links the kernel passes from the root to its folder, then the file itself, read-only."""
+    token = token.absolute()
+    way, at, left = {}, Path("/"), [*token.parent.parts[:0:-1]]
+    while left:
+        if (name := left.pop()) == "..":
+            at = at.parent
+            continue
+        step = at / name
+        if step.is_symlink():
+            link = os.readlink(step)
+            way[step] = ["--symlink", link, str(step)]
+            at = Path("/") if link.startswith("/") else at
+            left += [part for part in reversed(Path(link).parts) if part[0] != "/"]
+        else:
+            at = step
+            way[step] = ["--dir", str(step)]
+    way[at / token.name] = ["--ro-bind", str(token), str(at / token.name)]
+    return way
+
+
 @contextmanager
 def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=(), hidden=(),
             token=None, home_overlay=False, thrown=False, drain=False, offline=False, frozen_times=None,
@@ -609,15 +631,14 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
         raise config.Error(f"{closed} is closed to you, so the worker box cannot see what it must "
                            f"hide there; run `chmod u+rx {shlex.quote(str(closed))}`") from None
     folders, files = {path for path in targets if path.is_dir()}, []
+    way = _way(token) if token and token.is_file() else {}
     for path in sorted(targets):
         # Inside a hidden folder it is gone already, and no mount point can be made there.
         if any(parent in folders for parent in path.parents):
             continue
         # A folder the command also writes takes its writes, which go when the box ends.
         if path in folders:
-            # One home's secrets may be a link into another's, whose mask then covers both.
-            own = (["--ro-bind", str(token), str(token.parent.resolve() / token.name)]
-                   if token and token.is_file() and token.parent.resolve().is_relative_to(path) else [])
+            own = [arg for place, mount in way.items() if path in place.parents for arg in mount]
             cmd.extend(["--perms", "0700", "--tmpfs", str(path), *own,
                         *(() if path in writable else ("--remount-ro", str(path)))])
         elif not path.is_char_device():    # /dev/null, where a store is told to keep nothing, stays one

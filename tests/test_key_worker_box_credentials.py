@@ -196,16 +196,19 @@ class AWorkerTurnReachesNoCredential(unittest.TestCase):
         self.home.write(".agentkit/env/api.env", f"HOME={project}\n")
         secrets = project / ".agentkit/secrets"
         token = secrets / "acme$.token.work"
-        for linked in (False, True):
-            with self.subTest(linked=linked):
-                if linked:      # into the account's own, whose mask covers it
-                    inner = self.home.path / ".agentkit/secrets/api"
-                    secrets.rename(inner)
-                    secrets.symlink_to(inner)
-                else:
-                    self.plant("project/.agentkit/secrets/acme$.token.work")
-                    others = [self.plant(f"{home}.agentkit/secrets/{name}") for home, name in (
-                        ("project/", "acme$.token"), ("", "acme$.token"), ("", "acme$.token.work"))]
+        self.plant("project/.agentkit/secrets/acme$.token.work")
+        others = [self.plant(f"{home}.agentkit/secrets/{name}") for home, name in (
+            ("project/", "acme$.token"), ("", "acme$.token"), ("", "acme$.token.work"))]
+        # the folder stays, moves into the account's own, whose mask covers it, then there and
+        # out of it again behind a second link
+        api = self.home.path / ".agentkit/secrets/api"
+        for link, folder in ((None, secrets), (secrets, api), (api, api.with_name("api-v2")),
+                             (api, self.home.path / "managed")):
+            with self.subTest(folder=folder.name):
+                if link:
+                    secrets.resolve().rename(folder)
+                    link.unlink(missing_ok=True)
+                    link.symlink_to(os.path.relpath(folder, link.parent))
                 self.fake.behave({"sh": shlex.join([sys.executable, "-I", "-c", PROBE,
                                                     *map(str, (token, *others))])})
                 done = self.home.run(sys.executable, "-c", TURN, env={"PYTHONPATH": str(REPO)})
