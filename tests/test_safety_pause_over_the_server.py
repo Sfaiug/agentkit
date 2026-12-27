@@ -95,6 +95,7 @@ class Health(seats.SeatErrorRecord):
             self.seat["exited"] = True
 
         self.enterContext(patch.object(watch.notify, "shaped", shaped))
+        self.enterContext(patch.object(watch, "sync_title"))
         self.enterContext(patch.object(watch.usage, "collect", return_value={
             "openai": {"provider": "openai", "meters": []}}))
         limited = {"response_too_many_failed_attempts": {"http_status_code": 429}}
@@ -110,15 +111,18 @@ class Health(seats.SeatErrorRecord):
                 "codex", limited, None, "exceeded retry limit, last status: 429 Too Many Requests")), exited:
             self.answer = "unsent"
             self.seat_refused()
-            for after, said in (0, ""), (watch.GIVE_UP, "check's refusal"), (60, "check's refusal"):
-                self.assertIn(said, asked(after))
+            self.pane = quiet = "› Ask Codex\n  Astra high · /acme"
+            self.assertEqual(asked(0), "")
+            self.assertIn("check's refusal", asked(watch.GIVE_UP))
             with patch.object(harness.Harness, "error", side_effect=OSError):   # not to be read now
                 self.assertTrue(asked(60))
+            self.assertIn("check's refusal", asked(60))
             goes_on()
             self.assertEqual(asked(60), "")
+            self.assertNotIn("refusal", watch.seat_read(self.name)["reason"])   # its row
             self.seat.pop("exited", None)
             config.set_seat_paused(self.name, False)
-            self.pane = "› half a line"
+            self.pane = quiet
             overloaded()
             self.assertEqual([asked(60), asked(watch.STALL_WAIT), self.typed], ["", "", ["continue"]])
             for after in watch.GIVE_UP, 60:     # any other error: until the seat is opened

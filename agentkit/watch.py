@@ -8643,7 +8643,8 @@ def health(cfg, state, dry_run, log, names=None):
                     follow_model(cfg, name, asked)
                     harness, provider = seat_model(cfg, name)   # a harness can span providers
                 ask_kept_back(name, harness, live)
-            if not config.paused(name) and safety_held(cfg, session, harness, state, dry_run, log):
+            paused = config.paused(name)    # played since, it is read anew at the next look
+            if not paused and safety_held(cfg, session, harness, state, dry_run, log):
                 continue
             continued = safety_continued(cfg, session, harness, dry_run, log)
             # A refused seat can go on without its owner: once its record ends on a refusal no more,
@@ -8660,8 +8661,11 @@ def health(cfg, state, dry_run, log, names=None):
                 else:
                     forget(name, acknowledge=False, notice=refused)
                     sync_seen(state, load_state())
+                    with announcing(name):      # its row's word for it too, which a blank screen keeps
+                        if seat_read(name).get("stall") == SAFETY_REFUSAL:
+                            seat_write(name, stall=stall_mark(harness, pane, name, lambda _: None))
                 log(f"{name}: moving again")
-            if config.paused(name):
+            if paused or config.paused(name):
                 clear_stall(name, stalls.get(name, {}))
                 continue
             at_prompt = (live or seat_read(name)).get("state") == "at_prompt"
