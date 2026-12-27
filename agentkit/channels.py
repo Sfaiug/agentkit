@@ -1,4 +1,8 @@
-"""Notification channels: each hides a service's address, login, message shape and answers."""
+"""Notification channels: each hides a service's address, login, message shape and answers.
+
+A page connects a Telegram bot by two calls: `telegram_bot` names it, for the link its owner
+opens, and `telegram_chat`, asked again until it finds their chat, sends the cards there.
+"""
 
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -8,6 +12,7 @@ import math
 import os
 import re
 import secrets
+import stat
 import sys
 import time
 import urllib.error
@@ -17,6 +22,7 @@ from . import config, waiter
 
 UA = "agentkit/1 (+https://github.com)"
 TELEGRAM_API = "https://api.telegram.org"
+TELEGRAM_TOKEN = re.compile("[0-9]+:[A-Za-z0-9_-]+")
 NTFY_API = "https://ntfy.sh"
 TOPIC_CHARS = "abcdefghjkmnpqrstuvwxyz23456789"
 WEBHOOK_ENV = "AGENTKIT_DISCORD_WEBHOOK"
@@ -31,80 +37,102 @@ def report(line):
         print(f"notify: {line}", file=sys.stderr)
 
 
-def settings():
-    """Only absence chooses the default. A damaged choice must never page someone else."""
+def _is_chat(number):
+    return type(number) is int and number != 0
+
+
+def _channel(service, login):
+    """The channel a saved login opens, or None where it is not as ak writes it."""
+    match service, login:
+        case "telegram", {"token": str(token), "chat": chat}:
+            if len(login) == 2 and _is_chat(chat) and TELEGRAM_TOKEN.fullmatch(token):
+                return Telegram(token, chat)
+        case "push", {"topic": str(topic)}:
+            if len(login) == 1 and re.fullmatch(rf"ak(-[{TOPIC_CHARS}]{{4}}){{3}}", topic):
+                return Push(topic)
+    return None
+
+
+def _saved():
+    """The object in notify.json: None where there is no file, {} where it is not as ak writes
+    it. A file that cannot be read may be a good one, so that is an error."""
     path = config.SECRETS / "notify.json"
     try:
-        path.lstat()
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return {}
+        # a link put there since names a file nobody chose
+        with config.open_regular(path, nofollow=True) as file:
+            data = json.load(file, object_pairs_hook=waiter._strict)
+        json.dumps(data, allow_nan=False)   # json reads NaN and Infinity, though JSON has neither
     except FileNotFoundError:
-        return {"on": "discord", **MARKS}
+        return None
     except OSError:
         raise config.Error("cannot read notify.json") from None
-    return _choice(path)
+    except (ValueError, RecursionError):
+        return {}
+    good = (isinstance(data, dict)
+            and all(_channel(name, data[name]) for name in ("telegram", "push") if name in data)
+            and all(type(data.get(mark, True)) is bool for mark in MARKS))
+    return data if good else {}
 
 
-def _choice(path):
-    data = waiter._load(path, parse_int=None, nofollow=True, object_pairs_hook=waiter._strict)
-    saved = set()
-    match data:
-        case {"telegram": {"token": str(token), "chat": chat} as login}:
-            if (len(login) == 2 and type(chat) is int and chat
-                    and re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token)):
-                saved.add("telegram")
-    match data:
-        case {"push": {"topic": str(topic)} as push}:
-            if len(push) == 1 and re.fullmatch(rf"ak(-[{TOPIC_CHARS}]{{4}}){{3}}", topic):
-                saved.add("push")
-    if (not isinstance(data, dict) or data.keys() - MARKS.keys() != {"on", *saved}
-            or any(type(data.get(key, True)) is not bool for key in MARKS)
-            or data["on"] not in ("discord", "push", *saved)):
-        raise config.Error("cannot read notify.json")
-    return {**MARKS, **data}
-
-
-def _save(path, data):
+def _save(change):
+    """The one writer of notify.json: what `change` makes of the object saved there, or nothing
+    where it gives None. One lock holds the read and the write, so no two changes undo each other."""
     from . import orch
-    orch.replace_file(path, (json.dumps(data, indent=2) + "\n").encode())
+    path = config.SECRETS / "notify.json"
+    try:
+        config.ensure_dirs()
+        with config._record_lock(path):
+            data = change(_saved())
+            if data is not None:
+                orch.replace_file(path, (json.dumps(data, indent=2) + "\n").encode())
+    except OSError as exc:
+        raise config.Error(f"cannot write notify.json: {exc.strerror or type(exc).__name__}") from None
+
+
+def _settings(saved):
+    """Only absence chooses the default. A damaged choice must never page someone else."""
+    if saved is None:
+        return {"on": "discord", **MARKS}
+    on = saved.get("on")
+    if on in ("discord", "push") or on == "telegram" and on in saved:
+        return {**MARKS, **saved}
+    raise config.Error("cannot read notify.json")
+
+
+def settings():
+    return _settings(_saved())
 
 
 def destination(data, name):
-    if name == "telegram" and name in data:
-        return Telegram(**data[name])
-    if name == "push" and name in data:
-        return Push(**data[name])
-    if name == "discord":
-        return configured_webhook()
+    return configured_webhook() if name == "discord" else _channel(name, data.get(name))
 
 
 def configured():
+    def subscribed(saved):
+        data = _settings(saved)
+        if data["on"] != "push" or "push" in data:
+            return None     # another process was first, and its choice needs no second write
+        groups = ("".join(secrets.choice(TOPIC_CHARS) for _ in range(4)) for _ in range(3))
+        return {**data, "push": {"topic": "ak-" + "-".join(groups)}}
+
     data = settings()
     # A check and the first card must agree on one subscription.
     if data["on"] == "push" and "push" not in data:
-        path = config.SECRETS / "notify.json"
-        try:
-            with config._record_lock(path):
-                data = _choice(path)
-                if data["on"] == "push" and "push" not in data:
-                    groups = ("".join(secrets.choice(TOPIC_CHARS) for _ in range(4)) for _ in range(3))
-                    data["push"] = {"topic": "ak-" + "-".join(groups)}
-                    _save(path, data)
-        except OSError:
-            raise config.Error("cannot save notify.json") from None
+        _save(subscribed)
+        return configured()
     return destination(data, data["on"])
 
 
 def choose(key):
-    config.ensure_dirs()
-    path = config.SECRETS / "notify.json"
-    with config._record_lock(path):
-        data = settings()
+    def chosen(saved):
+        data = _settings(saved)
         if key in MARKS:
-            data[key] = not data[key]
-        elif connected(data, key):
-            data["on"] = key
-        else:
-            return
-        _save(path, data)
+            return {**data, key: not data[key]}
+        return {**data, "on": key} if connected(data, key) else None
+
+    _save(chosen)
 
 
 def connected(data, name):
@@ -226,7 +254,7 @@ class Telegram:
                 return {"result": data.get("result")}
             case {"ok": False, "error_code": code} if type(code) is int:
                 reason = f"{method}: {code} {responses.get(code, '')}".strip()
-                failure = {"status": _refusal(code), "error": reason}
+                failure = {"status": _refusal(code), "error": reason, "code": code}
                 if code == 429 and isinstance(wait := data.get("parameters"), dict):
                     try:
                         failure["retry_after"] = _bounded(float(wait.get("retry_after", 0)))
@@ -240,15 +268,60 @@ class Telegram:
 
     def check(self):
         answer = self._call("getMe")
-        user = answer.get("result")
-        name = user.get("username") if isinstance(user, dict) else None
-        if isinstance(name, str) and re.fullmatch("[a-zA-Z0-9_]+", name):
+        if name := _username(answer.get("result")):
             answer = self._call("sendChatAction", chat_id=self.chat, action="typing")
             if "result" in answer:
                 print(f"notify: ok (@{name})")
                 return 0
         print(f"notify: fail ({answer.get('error', 'getMe: missing bot username')})", file=sys.stderr)
         return 1
+
+
+def _username(user):
+    name = user.get("username") if isinstance(user, dict) else None
+    return name if isinstance(name, str) and re.fullmatch("[a-zA-Z0-9_]+", name) else None
+
+
+def _ask_telegram(token, method, **params):
+    """The Bot API's result, or a config.Error a page can show."""
+    # what is no token never becomes part of an address
+    answer = (Telegram(token, 0)._call(method, **params) if TELEGRAM_TOKEN.fullmatch(token)
+              else {"code": 404})
+    if "result" in answer:
+        return answer["result"]
+    match answer.get("code"):
+        case 401 | 404:
+            raise config.Error("Telegram does not know this token")
+        case 409:
+            raise config.Error("another program already reads this bot's messages; give ak a bot of its own")
+    raise config.Error("Telegram did not answer")
+
+
+def telegram_bot(token):
+    """The bot's name, as `t.me/<bot>` takes it."""
+    if name := _username(_ask_telegram(token, "getMe")):
+        return name
+    raise config.Error("Telegram did not answer")
+
+
+def telegram_chat(token, code):
+    """The chat whose private message to the bot was `/start <code>`, from then on where cards
+    go; None as long as there is none. Opening `t.me/<bot>?start=<code>` and pressing Start
+    sends it."""
+    after = {}
+    # An offset makes Telegram forget all before it, so each only passes messages read here. The
+    # one looked for is never passed: where it cannot be saved, the next call finds it again.
+    # A bot keeps the kinds of update it was last asked for, so messages are asked for by name.
+    while updates := _ask_telegram(token, "getUpdates", limit=100, allowed_updates=["message"], **after):
+        for update in updates:
+            match update:
+                case {"message": {"text": text, "chat": {"type": "private", "id": chat}}} if (
+                        text == f"/start {code}" and _is_chat(chat)):
+                    login = {"token": token, "chat": chat}
+                    _save(lambda saved: {**(saved or {}), "on": "telegram", "telegram": login})
+                    return chat
+        after = {"offset": updates[-1]["update_id"] + 1}
+    return None
 
 
 def _secret(env_var, filename):
