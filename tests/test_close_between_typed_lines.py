@@ -4,7 +4,7 @@ Every line ak types into a seat goes in under the seat's own lock (`notify.sessi
 one a rename takes.  `ak orch stop` takes it too, around writing the stop mark and killing its
 tmux session, so a line under way finishes into the seat it was meant for and one waiting finds
 it closed -- never a seat opened again under the same name; a second stop removes the seat's
-files.  Offline: fake HOME, fake tmux, no real seat.
+files under it too.  Offline: fake HOME, fake tmux, no real seat.
 
 Locks survive the close so senders into a reopened seat still wait on the same inode.
 """
@@ -79,7 +79,6 @@ class CloseBetweenTypedLines(Sandbox):
     def test_reopened_seat_keeps_one_typing_lock(self):
         first_typed, release_first, second_typed = (threading.Event() for _ in range(3))
         events, results, threads = [], [], []
-        lock_inodes = []
         lock_path = config.notify_path(SEAT).with_suffix(".lock")
 
         composer = [""]     # what is typed shows there until its Enter takes it
@@ -105,10 +104,7 @@ class CloseBetweenTypedLines(Sandbox):
         self.stack.enter_context(patch.object(orch, "start", side_effect=start))
         self.stack.enter_context(patch.object(watch, "KEY_GAP", 0))
 
-        real_drop_aliases = orch.drop_aliases
-
-        def reopen_before_last_unlink(name):
-            real_drop_aliases(name)
+        def reopen(name):
             config.save_session(self.cfg, name, "opus", ["astra"],
                                 {"cwd": str(self.root), "created": 200})
             orch.launch(name, "opus", self.root, ["fake-harness"], "new-conversation")
@@ -117,12 +113,12 @@ class CloseBetweenTypedLines(Sandbox):
             threads.append(first)
             first.start()
             self.assertTrue(first_typed.wait(5), "first sender did not start")
-            lock_inodes.append(lock_path.stat().st_ino)
 
-        # Reopen after the second stop releases its locks, just before its old final cleanup.
-        with patch.object(orch, "drop_aliases", side_effect=reopen_before_last_unlink):
+        # Reopen as soon as the second stop releases its locks, before it ends the seat's runs.
+        with patch.object(stop, "stop_owned_runs", side_effect=reopen):
             try:
                 self.assertEqual(orch.cmd_stop([SEAT]), 0)     # stopped: tmux gone, record kept
+                inode = lock_path.stat().st_ino
                 self.assertEqual(orch.cmd_stop([SEAT]), 0)     # stopped again: its files go
                 second = threading.Thread(target=lambda:
                     results.append(watch.type_into(dict(self.seat), "second", print)))
@@ -137,7 +133,7 @@ class CloseBetweenTypedLines(Sandbox):
         self.assertFalse(overlapped,
                          "stop removed the reopened seat's held lock: two lines overlapped; "
                          + repr(events))
-        self.assertEqual(lock_path.stat().st_ino, lock_inodes[0])
+        self.assertEqual(lock_path.stat().st_ino, inode)
         self.assertEqual(events, ["first", "Enter", "second", "Enter"])
         self.assertEqual(results, [True, True])
 
