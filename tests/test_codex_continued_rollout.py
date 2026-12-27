@@ -28,7 +28,7 @@ class ContinuedRollout(Sandbox):
     def rollout(self, day, suffix, at, message=None, **meta):
         path = self.path(day, suffix)
         header = {"type": "session_meta", "payload": {"id": "thread", "cwd": str(self.root), **meta}}
-        error = {"message": message, "codex_error_info": "cyber_policy"} if message else None
+        error = {"message": message, "codex_error_info": "other"} if message else None
         path.write_text(json.dumps(header) + "\n" + json.dumps(completed("turn", error=error)) + "\n")
         os.utime(path, (at, at))
         return path
