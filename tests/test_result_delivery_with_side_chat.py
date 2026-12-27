@@ -45,7 +45,7 @@ class SideChat(MainResult):
         def sendall(data):
             self.sent, self.chunks, self.peer = own[:] or own.extend([self.sent, self.chunks, self.peer]) or own
             send(data)
-            if not data.startswith(b"GET ") and (result := self.answer(**unframe(self.sent[-1]))):
+            if not data.startswith(b"GET ") and (result := self.answer(**unframe(self.sent[-1]))) is not None:
                 self.chunks.append(frame({"id": unframe(self.sent[-1])["id"], "result": result}))
         sock, codex.socket.socket = self.serve(self.listener), self.connect     # `serve` gives out one
         send, sock.sendall = sock.sendall, sendall
@@ -64,6 +64,10 @@ class SideChat(MainResult):
                                "path": str(self.paths[params["threadId"]]), "updatedAt": 10000}}
         if method == "thread/queue/list":
             return {"data": [], "nextCursor": None}
+        if method == "thread/settings/update":
+            return self.queued.append(params) or {}
+        if method == "model/list":
+            return {"data": [{"model": "next", "supportedReasoningEfforts": [{"reasoningEffort": "high"}]}]}
         if method == "thread/turns/list":
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
@@ -391,6 +395,17 @@ class SideChat(MainResult):
         self.assertEqual((unframe(self.sent[-1])["method"], self.queued), ("thread/goal/set", []))
         for self.status, told in ("active", False), ("idle", True):     # not yet, and no card
             self.assertIs(watch.tell_parked("20260101-0900-api", "review", "acme", QUIET), told)
+
+    def test_a_move_switches_main_in_a_turn_too(self):
+        models, typed = self.cfg["models"], self.enterContext(patch.object(watch, "type_at_prompt", return_value=0))
+        cfg = self.cfg | {"models": models | {"next": models["astra"] | {"model": "next"}}}
+        for self.status, effort, taken in (("notLoaded", "high", False), ("active", "high", True),
+                                           ("idle", "high", True), ("idle", "max", False)):     # not on its list
+            watch.seat_write("acme", owed_lines=orch.switch_lines(cfg, "acme", "next", effort, lambda _name: "%7"))
+            watch.tell_owed("acme", QUIET, cfg)
+            self.assertEqual((self.queued, not watch.seat_read("acme").get("owed_lines"), typed.call_count),
+                             ([{"threadId": "main", "model": "next", "effort": "high"}] * taken, taken, effort == "max"))
+            self.queued.clear()
 
     def test_pausing_during_a_safety_server_retry_waits_for_resume(self):
         self.pane = "■ Declined.\n\n› Ask Codex\n  Astra high · /acme"

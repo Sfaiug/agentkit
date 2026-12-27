@@ -6,7 +6,7 @@ and `/effort` typed while a tool runs, into the composer it draws empty there, `
 its card in that composer's place as at its prompt, and the turn's next response is the new
 model's.  So a harness whose adapter says so (`[switch] midturn`) has a move's lines typed in a
 turn, its card answered, with no tick and no Stop between them -- never onto the owner's text or
-under a question -- and the turn goes on as it was; any other keeps them until its prompt.
+under a question -- and the turn goes on as it was; any other's typed line waits for its prompt.
 
 Black-box: `AK_BIN`, as the menu over a seat whose turn its hook began
 (tests/fixtures/hookdrive.py) and as `ak watch` ticks, the seat's pane tests/fixtures/akpane.py

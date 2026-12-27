@@ -1954,6 +1954,18 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
     return outcome
 
 
+def switch_main(name, thread, model, effort):
+    """Its rollout says so at once (`running`), and its screen.  The server takes any name, and each
+    turn on a wrong one then fails: one it does not list is its screen's to refuse (0.180.0, 27 Dec 2026)."""
+    def move(client, _target):
+        listed = client.call("model/list", {}).get("data") or []     # hidden ones, which its screen refuses, left out
+        efforts = [at.get("reasoningEffort") for each in listed if each.get("model") == model
+                   for at in each.get("supportedReasoningEfforts") or ()]
+        return effort in efforts and client.call("thread/settings/update", {
+            "threadId": thread, "model": model, "effort": effort}) is not None
+    return _with_main(name, thread, time.monotonic() + 5, on_known=move)    # an old list is fetched anew: 1 s
+
+
 def _asked_beside(rollout):
     """Whether the last message there came in after its goal last changed, not in a turn its owner
     then paused the goal in.  Measured on Codex 0.179.0 and 0.180.0, 26 Dec 2026: each pause is a

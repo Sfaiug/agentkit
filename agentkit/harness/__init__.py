@@ -1320,6 +1320,12 @@ class Harness:
         return self._to_main("continue_submission", name, expected, line, message_id, allow, deadline,
                              refused=refused, beside=beside)
 
+    def switch_main(self, name, expected, model, effort):
+        """Whether the main conversation took that move for its next turn, asked in a turn or between two:
+        False where its line is to be typed, None while nothing can say.  Under the seat's session lock."""
+        hook = self._hook("switch_main")
+        return hook(name, expected, model, effort) if hook else False
+
     def _to_main(self, hook, name, expected, line, message_id, allow, deadline, **how):
         def receipt():
             return input_receipt(name, {"at": time.time(), "source": "ak", "harness": self.name,
