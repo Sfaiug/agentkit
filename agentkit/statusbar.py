@@ -1,17 +1,17 @@
 """A seat's status bar: what each of its two lines says, and how tmux draws them.
 
-The bar is the seat's row on the `ak` screen with the line under it always open, and its tasks'
+The bar is the seat's row on the `ak` screen, and under it its tasks'
 squares, which the `ak` screen leaves to it (`menu.detail`).  Line one is
 its state as a chip -- its glyph and word on its colour in the text that reads on it, bold for
-`! needs you` (`chip`) -- then the seat's name in bold, then its model
-and orchestrator effort, muted, then its progress line, as its menu row draws it, as wide as `BARS`
+`! needs you` (`chip`) -- then the seat's name in bold, no model's (the owner,
+25 Dec 2026: "that's a pop-up"), then its progress line, as its menu row draws it, as wide as `BARS`
 lets it be.  Its right end, while another seat on ak's own server needs you, says so in its yellow,
 `! 2 other seats need you`, a click away from the first of them; where it does not fit beside
 the left part the line narrows, then it folds to `! 2 need you`, and only then is the left part
 cut.  After it, on a client as wide as the main screen gets, stand the options that screen has at
 this seat's name, a click away too (`seat_options.on_bar`), and nothing said before them
-moves them.  Line two is each task in flight as its squares, then who builds and who reviews -- or in
-their place what the seat needs you for where its chat cannot: an expired login, a parked run,
+moves them.  Line two is each task in flight as its squares, then what
+the seat needs you for where its chat cannot say it: an expired login, a parked run,
 a failed move (`whys`); its question is the chat's last message or card.  At its right end is
 `Ctrl-b m  menu`, after `Ctrl-b ↑↓  sessions` where there is room: the bar is in the seat, where
 `x` is a letter typed.  The seat is where the owner reads and types, so the bar moves at one
@@ -72,7 +72,7 @@ _ON = "#{mouse_status_range}"      # the word of the bar a click is on
 CELLS = 36                         # a working seat's progress line and its count
 BARS = (CELLS, 2 * CELLS // 3, CELLS // 3)   # ... and narrower, where line one is short of room
 TOPS = (TOP, *(f"{TOP}{n}" for n in range(1, len(BARS))))   # line one's left part at each
-# Line two: every task's squares and who builds and reviews, then those squares alone; again
+# Line two: every task's squares and what it needs you for, then those squares alone; again
 # with them cut to six, then to one (`whys`).
 WHYS = (WHY, *(f"{WHY}{n}" for n in range(1, 6)))
 
@@ -123,15 +123,15 @@ def _line_one():
 
 def _line_two():
     """Line two a space short of the key, so the key stays whole on every client, a phone's
-    included: the most squares that fit, then the crew -- whole where it fits, else cut where
+    included: the most squares that fit, then the reason -- whole where it fits, else cut where
     the three cells after the squares and one of its own fit, so its `…` never reads as a cut
     square, else not drawn; the fewest squares cut where not even they fit.  Before the
     key, the client's of `MOVES` where all of the line fits whole beside both."""
     room = "#{e|-:#{client_width},#{e|+:#{w:" + KEY + "},2}}"
     found = _cut(WHYS[-1], room)
-    for crewed, alone in reversed(list(zip(WHYS[::2], WHYS[1::2]))):
-        found = ("#{?#{e|<=:#{w:" + crewed + "}," + room + "},#{" + crewed + "},"
-                 "#{?#{e|<:#{e|+:#{w:" + alone + "},3}," + room + "}," + _cut(crewed, room) + ","
+    for reasoned, alone in reversed(list(zip(WHYS[::2], WHYS[1::2]))):
+        found = ("#{?#{e|<=:#{w:" + reasoned + "}," + room + "},#{" + reasoned + "},"
+                 "#{?#{e|<:#{e|+:#{w:" + alone + "},3}," + room + "}," + _cut(reasoned, room) + ","
                  "#{?#{e|<=:#{w:" + alone + "}," + room + "},#{" + alone + "}," + found + "}}}")
     utf8, ascii_ = ("#{?#{e|<=:#{e|+:#{w:" + WHY + "},#{w:" + move + "}}," + room + "},"
                     "#{" + move + "},}" for move in MOVES)
@@ -167,19 +167,15 @@ def chip(word):
     return f"#[fg=#{ink},bg=#{rgb}{bold}] {orch.tmux_text(terminal.state_text(word))} #[default]"
 
 
-def lines(name, model, word=None, last="", why=""):
+def lines(name, word=None, last="", why=""):
     """(line one, line two, its key, the window title): the seat's bar, as tmux text.
 
-    Line one is its row on the `ak` screen: its word, its name, the model that orchestrates it,
+    Line one is its row on the `ak` screen but for its model: its word, its name,
     and `last`, its last column (`menu.last_column`), tmux text already.  Line two is `why`, the
-    line its row opens under itself (`whys`).  Before its first word a seat's bar is its name and
-    its model, and its title the name.
+    one of `whys` it is given.  Before its first word a seat's bar and its title are its name.
     """
     top = f" {chip(word)}   " if word else " "
-    muted = terminal.colour("muted", tmux=True)
     top += f"#[bold]{orch.tmux_text(name)}#[nobold]"
-    if model:
-        top += f"   #[fg=#{muted}]{orch.tmux_text(model)}#[default]"
     if last:
         top += f"   {last}"
     title = f"{name} · {word}" if word else name
@@ -196,21 +192,21 @@ def _hint(text):
 
 def whys(info):
     """Line two, one version for each of `WHYS`, as tmux text: every task's squares
-    (`menu.squares`), then who builds and reviews (`menu.crew`) -- or in its place a needs-you
+    (`menu.squares`) -- then, where it needs you, the
     reason no chat shows, alone where no task is in flight -- then those squares alone; and
     again with them cut to six, then to one and the count of the rest, so a narrow client still
     sees its tasks (`_line_two`).  The owner picked the squares first, 17 Nov 2026.  A question
     is not repeated when it is the agent's last message or its card is up (owner, 23 Oct 2026:
     "if we dont need it, lets remove it"); once a turn runs past it (`in_turn`), the bar says it."""
     from . import menu
-    crew, tasks = menu.crew(info, tmux=True), info.get("tasks") or []
+    reason, tasks = "", info.get("tasks") or []
     if info.get("word") == "needs you" and (not info.get("question") or info.get("in_turn")):
-        crew = orch.tmux_text(terminal.plain(info.get("sentence") or ""))
+        reason = orch.tmux_text(terminal.plain(info.get("sentence") or ""))
         if not tasks:   # no squares to keep over it: cut, never dropped, on the narrowest client
-            return [crew] * len(WHYS)
+            return [reason] * len(WHYS)
     every, few, least = (menu.squares(tasks, tmux=True, most=most) for most in (None, 6, 1))
     return [version for squares in (every, few, least)
-            for version in ("   ".join(filter(None, (squares, crew))), squares)]
+            for version in ("   ".join(filter(None, (squares, reason))), squares)]
 
 
 def sessions():
@@ -393,23 +389,23 @@ def _tell(only=None, own=()):
     return True
 
 
-def dress(name, model):
-    """A new seat's bar, before its first word: who is in it; and every other seat's bar counts
+def dress(name):
+    """A new seat's bar, before its first word: its name; and every other seat's bar counts
     it again, since a seat opened under a name that needed you needs you still.  Never raises."""
     try:
-        _write(name, model, every=True)
+        _write(name, every=True)
     except Exception:  # noqa: BLE001 - dressing a bar never breaks the seat beneath it
         pass
 
 
-def redress(session, answer, cfg=None, records=None, mine=None):
+def redress(session, answer, records=None, mine=None):
     """Write that seat's bar and window title from its row's own values, where that moves them
     (`_tell`); never raises.
 
     The one writer: the watch tick, every menu draw and a seat's own hook come through here --
     all call `watch.announce_state` -- so the bar says what the row says: the state function's
-    word, `menu.last_column` over `menu.seat_progress`, and the line its row opens, who builds
-    and reviews and its tasks' squares (`menu.own_tasks`) from the caller's run `records`, or
+    word, `menu.last_column` over `menu.seat_progress`, what it needs you for (`whys`),
+    and its tasks' squares (`menu.own_tasks`) from the caller's run `records`, or
     the seat's own among them, `mine`, where it has them.  A legacy seat lives on the
     user's own server, where nothing is written.
     """
@@ -422,11 +418,6 @@ def redress(session, answer, cfg=None, records=None, mine=None):
             listed = look.once("listed, for the bars", sessions)
             if listed is None or (listed and not any(n == name for _, n, *_ in listed)):
                 return
-        cfg = config.load() if cfg is None else cfg
-        try:
-            selection = config.load_session(cfg, name, required=False)
-        except config.Error:
-            selection = None
         word = answer.get("word")
         from . import menu
         progress = menu.seat_progress(name)
@@ -436,11 +427,9 @@ def redress(session, answer, cfg=None, records=None, mine=None):
                  for cells in BARS]
         info = {"word": word, "sentence": answer.get("reason"), "question": answer.get("question"),
                 "in_turn": answer.get("in_turn"),
-                "crew": menu.seat_crew(cfg, selection),
                 "tasks": (menu.seat_tasks(name, records) if mine is None
                           else menu.own_tasks(mine))}
-        _write(name, selection["orchestrator"] if selection else None, word, lasts, cfg,
-               whys(info))
+        _write(name, word, lasts, whys(info))
     except Exception:  # noqa: BLE001 - dressing a bar never breaks the draw or the tick beneath it
         pass
 
@@ -461,7 +450,7 @@ def _options(name, word):
     return OPTIONS, seat_options.on_bar({**config.marks(name), "word": word})
 
 
-def _write(name, model, word=None, lasts=None, cfg=None, versions=(), every=False):
+def _write(name, word=None, lasts=None, versions=(), every=False):
     """Set the bar on that seat's own session, never the server's or another seat's: a seat
     whose session is gone is not written (`_tell`), and one gone mid-draw fails its `set-option`
     quietly.  `={name}:` is that session alone: tmux reads a plain name as the start of any
@@ -471,13 +460,9 @@ def _write(name, model, word=None, lasts=None, cfg=None, versions=(), every=Fals
     count this one again, in the same call."""
     lasts = lasts or [""] * len(BARS)
     versions = list(versions) or [""] * len(WHYS)
-    if model:
-        cfg = config.load() if cfg is None else cfg
-        model = config.model_at(cfg, config.load_session(cfg, name, required=False), model,
-                                "orchestrator")
-    tops = [lines(name, model, word, last)[0] for last in lasts]
-    _, _, key, title = lines(name, model, word, lasts[0])
-    whys_drawn = [lines(name, model, word, "", version)[1] for version in versions]
+    tops = [lines(name, word, last)[0] for last in lasts]
+    _, _, key, title = lines(name, word, lasts[0])
+    whys_drawn = [lines(name, word, "", version)[1] for version in versions]
     # With line one's right end, in one call, where a call per option made a seat's start wait
     # seconds on a busy host.  The title last, so whoever sees it has the whole bar to read.
     # Each value whole: a name may end in the `;` tmux would take for the end of its command

@@ -115,8 +115,8 @@ class SeatsInSlice(Sandbox):
         # tmux gives a pane the client's PATH, so the spawn calls carry the shim dir first.
         from agentkit import guard
         with patch.object(config, "HOME", self.root / ".agentkit"):
-            orch.start("acme", self.root, HARNESS, "opus")
-            orch._start_harness("acme", "opus", self.root, HARNESS, {"name": "acme"})
+            orch.start("acme", self.root, HARNESS)
+            orch._start_harness("acme", self.root, HARNESS, {"name": "acme"})
         for verb in ("new-session", "respawn-pane"):
             shimmed = [p for a, _, p in self.calls if verb in a]
             self.assertTrue(shimmed and all(shimmed), f"{verb} did not spawn with path_shim")
@@ -124,7 +124,7 @@ class SeatsInSlice(Sandbox):
         self.assertFalse(any(p for a, _, p in self.calls if "list-sessions" in a))
 
     def test_a_a_seat_on_a_server_already_up_runs_its_harness_in_its_own_scope(self):
-        orch.start("acme", self.root, HARNESS, "opus")
+        orch.start("acme", self.root, HARNESS)
         (line, server_unit), = self.launched("new-session")
         self.assertIsNone(server_unit)          # the server is not this command's to place
         self.assertTrue(self.scope(line).startswith("agentkit-seat-acme-"))
@@ -134,7 +134,7 @@ class SeatsInSlice(Sandbox):
         self.assertEqual(len(self.log.read_text().splitlines()), 1)
 
     def test_b_each_resume_starts_a_scope_whose_name_none_before_it_had(self):
-        orch.start("acme", self.root, HARNESS, "opus")
+        orch.start("acme", self.root, HARNESS)
         units = [self.scope(self.launched("new-session")[0][0])]
         session = {"name": "acme", "exited": True}
         orch.launch("acme", "opus", self.root, HARNESS, None, session=session)
@@ -150,21 +150,21 @@ class SeatsInSlice(Sandbox):
 
     def test_c_a_server_this_command_starts_is_placed_and_the_harness_in_a_scope_beside_it(self):
         self.server_up = False
-        orch.start("acme", self.root, HARNESS, "opus")
+        orch.start("acme", self.root, HARNESS)
         (line, server_unit), = self.launched("new-session")
         self.assertEqual(server_unit, "agentkit-seat-acme")
         self.assertNotEqual(self.scope(line), server_unit)
 
     def test_d_where_no_manager_answers_the_harness_starts_plainly(self):
         self.manager = False
-        orch.start("acme", self.root, HARNESS, "opus")
+        orch.start("acme", self.root, HARNESS)
         orch.launch("acme", "opus", self.root, HARNESS, None, session={"name": "acme"})
         lines = [line for line, _ in self.launched("new-session") + self.launched("respawn-pane")]
         self.assertEqual(lines, [shlex.join(HARNESS)] * 2)
 
     def test_e_a_systemd_run_too_old_for_the_switch_is_not_handed_it(self):
         self.systemd_run(252, 258)
-        orch.start("acme", self.root, HARNESS, "opus")
+        orch.start("acme", self.root, HARNESS)
         (line, _), = self.launched("new-session")
         self.scope(line)
         self.assertFalse(any(re.match("--expand", word) for word in shlex.split(line)))
@@ -176,7 +176,7 @@ class SeatsInSlice(Sandbox):
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.root)
         with patch.dict(os.environ, {"PATH": f"bin:{os.environ['PATH']}"}):
-            orch.start("acme", seat, HARNESS, "opus")
+            orch.start("acme", seat, HARNESS)
         (line, _), = self.launched("new-session")
         self.scope(line)
         self.assertEqual(self.ran(line, cwd=seat), HARNESS[3:])
@@ -186,7 +186,7 @@ class SeatsInSlice(Sandbox):
         self.bin.rename(self.root / "versions/bin")
         (self.root / "current").symlink_to(self.root / "versions/current")
         with patch.dict(os.environ, {"PATH": f"{self.root}/current/../bin:{os.environ['PATH']}"}):
-            orch.start("acme", self.root, HARNESS, "opus")
+            orch.start("acme", self.root, HARNESS)
         (line, _), = self.launched("new-session")
         self.assertEqual(self.ran(line), HARNESS[3:])
         self.assertEqual(len(self.log.read_text().splitlines()), 1)
@@ -197,7 +197,7 @@ class SeatsInSlice(Sandbox):
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(gone)
         gone.rmdir()
-        orch.start("acme", self.root, HARNESS, "opus")
+        orch.start("acme", self.root, HARNESS)
         (line, _), = self.launched("new-session")
         self.scope(line)
 

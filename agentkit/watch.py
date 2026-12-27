@@ -2246,7 +2246,7 @@ def seat_fact(name, harness, record=None):
 
 def follow_model(cfg, name, asked=None):
     """Make the model that seat's harness last recorded its orchestrator:
-    `/model` typed inside a seat moves its row, its bar and its `models` page as a move there would,
+    `/model` typed inside a seat moves its row and its `models` page as a move there would,
     nothing restarted (the owner's word of 20 Oct 2026).  Only a record made since the harness
     in the seat was launched counts (`launched` in its record, written once it is up), or since
     the last line of a move in place went in (`switched`), and none while one is still owed, so
@@ -3929,8 +3929,7 @@ def announce_state(session, cfg=None, look=False, **facts):
                 and not session.get("legacy") and not any(session.get(key) for key in orch.CLOSED)
                 and (ids := _lone_queue(facts["live"]))):
             notify.observe_displayed(name, ids)
-        statusbar.redress(session, answer, cfg=cfg, records=facts.get("records"),
-                          mine=facts.get("mine"))
+        statusbar.redress(session, answer, records=facts.get("records"), mine=facts.get("mine"))
         if previous.get("word") != answer["word"]:
             statusbar.retell(session, news=answer["word"] == "needs you")
     return answer

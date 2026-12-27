@@ -2143,7 +2143,7 @@ from pathlib import Path
 from agentkit import config, orch
 config.ensure_dirs()
 config.save_session(config.load(), sys.argv[1], "astra", ["opus"])
-orch.start(sys.argv[1], Path("/tmp"), ["sleep", "600"], "astra")
+orch.start(sys.argv[1], Path("/tmp"), ["sleep", "600"])
 PYSLICE
     SLICERC=$?
     PANEPID=$(tm list-panes -t "=$SLICESEAT" -F '#{pane_pid}' 2>/dev/null | head -1)
@@ -3530,23 +3530,22 @@ config.ensure_dirs()
 cfg = config.load()
 config.save_session(cfg, sys.argv[1], "fable", ["opus"])
 config.save_session(cfg, sys.argv[2], "astra", ["opus"])
-orch.start(sys.argv[1], "/tmp", ["sleep", "600"], "fable")
-orch.start(sys.argv[2], "/tmp", ["sleep", "600"], "astra")
+orch.start(sys.argv[1], "/tmp", ["sleep", "600"])
+orch.start(sys.argv[2], "/tmp", ["sleep", "600"])
 PY
-# each seat's model by its full name, as every screen and bar name it
 FABLE=$(HOME="$OVH" PYTHONPATH="$REPO" python3 -c 'import sys; from agentkit import config; print(config.model_name(config.load(), sys.argv[1]))' fable)
 ASTRA=$(HOME="$OVH" PYTHONPATH="$REPO" python3 -c 'import sys; from agentkit import config; print(config.model_name(config.load(), sys.argv[1]))' astra)
 # the status bar, set on the sessions themselves and on nothing else: two lines, its text in
-# options the bar's formats draw -- the name and its orchestrator model and effort, muted, until the
+# options the bar's formats draw -- the name alone until the
 # first classification, the one key at the right of line two, the name as the title.
 # The tick and every menu draw rewrite them through the one writer; a rename writes them at
 # once. What they come to on screen is asserted further down.
 [ "$(ovtmux show-options -t "$OV1" -v status 2>/dev/null)" = 2 ] || BACK=1
 [ "$(ovtmux show-options -t "$OV1" -v status-style 2>/dev/null)" = default ] || BACK=1
 [ "$(ovtmux show-options -t "$OV1" -v @ak_top 2>/dev/null)" \
-  = " #[bold]$OV1#[nobold]   #[fg=#acb4bd]$FABLE xhigh#[default]" ] || BACK=1
+  = " #[bold]$OV1#[nobold]" ] || BACK=1
 [ "$(ovtmux show-options -t "$OV2" -v @ak_top 2>/dev/null)" \
-  = " #[bold]$OV2#[nobold]   #[fg=#acb4bd]$ASTRA xhigh#[default]" ] || BACK=1
+  = " #[bold]$OV2#[nobold]" ] || BACK=1
 [ "$(ovtmux show-options -t "$OV1" -v @ak_key 2>/dev/null)" \
   = "#[fg=#868d97]Ctrl-b m#[fg=#acb4bd]  menu #[default]" ] || BACK=1
 [ "$(ovtmux show-options -t "$OV1" -v set-titles-string 2>/dev/null)" = "$OV1" ] || BACK=1
@@ -3587,11 +3586,11 @@ for _ in $(seq 1 30); do
   OVWHERE=$(ovtmux list-clients -F '#{session_name}' 2>/dev/null | grep -c "^$OV2\$")
   ovhost capture-pane -p -t ovhost >"$WORK/back-after.txt" 2>/dev/null
   [ "$OVWHERE" = 1 ] && ! grep -q 'c config   esc leave' "$WORK/back-after.txt" &&
-    grep -qF "$OV2   $ASTRA" "$WORK/back-after.txt" && break
+    tail -n 2 "$WORK/back-after.txt" | grep -qF " $OV2" && break
   sleep 1
 done
 [ "$OVWHERE" = 1 ] || BACK=1
-grep -qF "$OV2   $ASTRA" "$WORK/back-after.txt" || BACK=1   # its own bar
+tail -n 2 "$WORK/back-after.txt" | grep -qF " $OV2" || BACK=1   # its own bar
 ovhost kill-server 2>/dev/null
 ovtmux kill-server 2>/dev/null
 [ "$BACK" = 0 ] && ok "20e Ctrl-b m: the client left its seat for the menu, which drew both seats over its keys, and 2 opened smoke-ov-2 in it; each seat carried the status bar agentkit's own tmux.conf dressed it with" \
@@ -3991,7 +3990,7 @@ HOME="$NSH" PYTHONPATH="$REPO" python3 - <<'PY'
 from agentkit import config, orch
 config.ensure_dirs()
 config.save_session(config.load(), "smoke-shape", "astra", ["opus", "spark"])
-orch.start("smoke-shape", "/tmp", ["sleep", "600"], "astra")
+orch.start("smoke-shape", "/tmp", ["sleep", "600"])
 PY
 SHAPE=0
 printf 'shape\n' >"$WORK/shape-attach.txt"
@@ -4853,7 +4852,7 @@ def seat(name, line, model, record=True, composer="❯"):
         config.save_session(cfg, name, model, ["opus", "astra"],
                             {"cwd": str(typed), "created": int(time.time()), "session_title": name})
     orch.start(name, str(typed), [sys.executable, str(config.REPO / "tests/fixtures/akpane.py"),
-                                  str(pane), str(typed / f"{name}.txt"), composer], model)
+                                  str(pane), str(typed / f"{name}.txt"), composer])
     orch.tmux_out("resize-window", "-t", f"={name}:", "-x", "100", "-y", "40")
 
 

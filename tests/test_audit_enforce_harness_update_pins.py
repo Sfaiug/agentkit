@@ -138,7 +138,7 @@ class HarnessUpdatePins(PinnedHome):
             return ["tmux", "-L", "agentkit-test", "-S", "./agentkit-test", *args]
         self.enterContext(patch.object(orch, "tmux_argv", tmux_argv))
         try:
-            orch.start("pin-fixture", Path.cwd(), cmd, "fixture")
+            orch.start("pin-fixture", Path.cwd(), cmd)
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline and not (root / "launches.jsonl").exists():
                 time.sleep(.02)

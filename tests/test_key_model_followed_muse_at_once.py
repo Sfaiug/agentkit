@@ -1,4 +1,4 @@
-"""A Muse /model change reaches the seat's record, bar and c on one look, before an answer.
+"""A Muse /model change reaches the seat's record and c on one look, before an answer.
 
 Black-box against AK_BIN: Muse 1.4.14 records runtime.model_reconfigure.completed in the
 seat's session.jsonl. Its effective model counts at that entry's time, keeping the effort
@@ -19,7 +19,6 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import models_page
 from test_key_model_followed_opencode_muse import SPARK, WONDER, WONDER_NAMED, muse_answer, muse_line
-from test_key_orch_list_rows import bar
 
 SESSION = "01a18c52-a770-75a1-9576-acme00000001"
 RUN = "01a18c52-0000-7000-8000-run000000001"
@@ -67,7 +66,6 @@ class MuseModelFollowedAtOnce(unittest.TestCase):
         self.assertEqual(record["orchestrator"], "wonder")
         self.assertEqual(record["efforts"], {
             **self.efforts, "wonder": {**self.efforts["wonder"], "effort": "high"}})
-        self.assertIn(f"{WONDER_NAMED} high", bar(self.home, self.seat))
         term = models_page(self, self.home, self.seat.name, size=(120, 30), env={"NO_COLOR": "1"})
         term.wait(lambda screen: "esc back" in screen and re.search(
             rf"^[› ] {re.escape(WONDER_NAMED)} +\[?●\]? +\S+ +high\b", screen, re.M))

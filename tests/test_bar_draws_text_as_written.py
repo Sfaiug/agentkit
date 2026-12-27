@@ -65,13 +65,10 @@ class AsWritten(Sandbox):
             time.sleep(.1)
         return lines
 
-    def test_a_a_model_s_name_draws_every_hash_and_percent_as_said(self):
-        for word in ("needs you", "done"):
-            line_two = statusbar.whys({"crew": ([SAID], []), "tasks": []})
-            statusbar._write("fix-api", SAID, word, None, self.cfg, line_two)
-            top, bottom = self.screen(word)
-            self.assertIn("   " + SAID, top, word)
-            self.assertIn("  build: " + SAID, bottom, word)
+    def test_a_a_reason_draws_every_hash_and_percent_as_said(self):
+        line_two = statusbar.whys({"word": "needs you", "sentence": SAID, "tasks": []})
+        statusbar._write("fix-api", "needs you", None, line_two)
+        self.assertIn("  " + SAID, self.screen(SAID)[1])
 
     def test_b_a_tasks_bar_keeps_every_cell(self):
         for lang in ("C.UTF-8", "C"):
@@ -81,15 +78,15 @@ class AsWritten(Sandbox):
                 bar = bars[0]
                 cells = re.sub(r"#\[[^\]]*\]", "", bar)
                 self.assertEqual(len(cells), statusbar.CELLS)
-                statusbar._write("fix-api", "fable", "working", bars, self.cfg)
-                drawn = "Fable 5.1 xhigh   " + cells.rstrip()
+                statusbar._write("fix-api", "working", bars)
+                drawn = "fix-api   " + cells.rstrip()
                 line = self.screen(drawn)[0].rstrip()
                 self.assertTrue(line.endswith(drawn), line)
 
     def test_c_a_seat_s_window_title_keeps_its_name_as_it_is(self):
         # a seat made by hand on ak's server keeps whatever name it was given
         self.assertEqual(orch.tmux_out("rename-session", "-t", "=fix-api:", "fix-%H")[0], 0)
-        statusbar._write("fix-%H", "fable", "working", None, self.cfg)
+        statusbar._write("fix-%H", "working")
         self.screen("fix-%H")
         for _ in range(50):
             title = self.view("display-message", "-p", "-t", "=view:", "#{pane_title}").strip()
@@ -110,7 +107,7 @@ class AsWritten(Sandbox):
             self.assertEqual(rc, 0, sid)
             self.assertEqual(orch.tmux_out("set-option", "-t", sid, orch.MARK, "1")[0], 0)
             watch.seat_write(name, word="needs you", reason="", word_since=None)
-        statusbar._write("fix-api", "fable", "working", None, self.cfg)
+        statusbar._write("fix-api", "working")
         said = "! 1 other seat needs you"
         line = self.screen(said)[0].rstrip()
         self.assertTrue(line.endswith(said), line)

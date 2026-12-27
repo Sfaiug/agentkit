@@ -41,10 +41,10 @@ class ExactTarget(Sandbox):
 
     def test_a_gone_seats_bar_never_lands_on_a_seat_its_name_begins(self):
         self.start("new-10")
-        statusbar.dress("new-1", "fable")
+        statusbar.dress("new-1")
         self.assertEqual(self.top("new-10"), "")
         self.start("new-1")
-        statusbar.dress("new-1", "fable")
+        statusbar.dress("new-1")
         self.assertIn("new-1", self.top("new-1"))
         self.assertEqual(self.top("new-10"), "")
 

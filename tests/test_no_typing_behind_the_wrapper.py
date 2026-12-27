@@ -147,7 +147,7 @@ class WrappedPane(Seats):
                 patch.object(orch, 'user_manager', return_value=False), \
                 patch.object(orch.guard, 'install_shim', return_value=self.root / 'bin'), \
                 patch.object(statusbar, 'dress'):
-            orch._start_harness(SEAT, 'gemini', self.root, ['true'], self.seat)
+            orch._start_harness(SEAT, self.root, ['true'], self.seat)
 
     def stop(self, proc):
         if proc.poll() is None:

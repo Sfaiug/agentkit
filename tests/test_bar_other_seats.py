@@ -78,7 +78,7 @@ class OtherSeats(Sandbox):
                 "legacy": False, "resumable": False, **extra}
 
     def test_a_line_one_counts_who_else_needs_you_never_itself(self):
-        statusbar.dress("fix-api", "fable")
+        statusbar.dress("fix-api")
         needing = self.options["fix-api"][statusbar.NEED]
         self.assertEqual(drawn(needing), "! 1 other seat needs you ")
         self.assertIn(f"#[range=right]#[fg=#{NEEDS},bold]! 1 other seat needs you"
@@ -145,7 +145,7 @@ class OtherSeats(Sandbox):
             self.assertEqual(self.options[name][statusbar.NEED], "", name)
 
     def test_e_every_bar_write_binds_the_clicks_on_what_it_says_and_nothing_else(self):
-        statusbar.dress("fix-api", "fable")
+        statusbar.dress("fix-api")
         # on ak's own server, so one that was up before the names came gets it too
         writes = [(args, socket) for args, socket in self.calls if args[0] != "list-sessions"]
         self.assertTrue(writes)
@@ -372,7 +372,7 @@ class OnTmux(Sandbox):
         config.save_session(self.cfg, "fix-api", "fable", ["astra"])
         with patch.object(orch, "tmux_out", side_effect=self.tmux):
             statusbar.redress({"name": "fix-api", "legacy": False},
-                              {"word": "working", "reason": ""}, cfg=self.cfg)
+                              {"word": "working", "reason": ""})
         # the one key bound beside tmux's own, a click where only the count is drawn, and the one
         # of its own bound again: a click on the seat's own words
         added, gone = sorted({*self.mouse_keys()} - {*default}), {*default} - {*self.mouse_keys()}
@@ -391,12 +391,12 @@ class OnTmux(Sandbox):
         os.set_blocking(self.pty, False)
         self.until(lambda: self.tmux("list-clients", "-F", "#{client_session}")[1] == "fix-api",
                    "the client never attached")
-        whole = "  ● working    fix-api   Fable 5.1 xhigh "
+        whole = "  ● working    fix-api "
         line = "  " + "─" * 24 + " no plan yet "      # its line: it is working with no plan
-        self.assertEqual(self.width(106), whole + line + "! 1 other seat needs you ")
+        self.assertEqual(self.width(88), whole + line + "! 1 other seat needs you ")
         # narrower, the count folds beside the whole left part, and only then is that cut: one
         # `…`, the whole line the client's width
-        self.assertEqual(self.width(58), whole + " … ! 1 needs you ")
+        self.assertEqual(self.width(40), whole + " … ! 1 needs you ")
         self.assertEqual(self.width(32), "  ● working    f… ! 1 needs you ")
         # the count is columns 82 to 105 of line one, row 19: the wheel moves no window
         self.width(106)
@@ -449,16 +449,16 @@ class OnTmux(Sandbox):
             notify.record("web", "needs", "Choose a deployment region")
             self.assertEqual(watch.announce_state(seat("web"), cfg=self.cfg, records=[])["word"],
                              "needs you")
-            statusbar._write("fix-api", "fable", "working", cfg=self.cfg)
+            statusbar._write("fix-api", "working")
             self.assertIn("! 1 other seat needs you", named())
             # renamed, its word the same: fix-api counts it still as rename returns
             self.assertEqual(orch.rename("web", "renamed-web"), "renamed-web")
             self.assertIn("! 1 other seat needs you", named())
             # gone by hand, then opened again under its name: counted again as it opens
             self.assertEqual(self.tmux("kill-session", "-t", "=renamed-web:")[0], 0)
-            statusbar._write("fix-api", "fable", "working", cfg=self.cfg)
+            statusbar._write("fix-api", "working")
             self.assertEqual(named(), "")
-            orch.start("renamed-web", self.root, ["sleep", "600"], "fable")
+            orch.start("renamed-web", self.root, ["sleep", "600"])
             self.assertIn("! 1 other seat needs you", named())
 
     def test_j_the_light_holds_the_turning_seats_name_whatever_it_holds(self):

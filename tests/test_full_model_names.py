@@ -1,4 +1,4 @@
-"""Every screen and a seat's bar name a model by its full name, version and all.
+"""Every screen names a model by its full name, version and all.
 
 The owner (20 Oct 2026): "it should always be the full model name with the version. For example
 gpt-6.1-sol or Opus 5.5", where screens said `gpt-sol` and `opus`, the short names the models
@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, menu, statusbar  # noqa: E402
+from agentkit import config, menu  # noqa: E402
 
 MODELS = {"opus": {"harness": "claude", "provider": "anthropic", "model": "claude-opus-5-5"},
           "gpt-sol": {"harness": "codex", "provider": "openai", "model": "gpt-6.1-sol"},
@@ -67,16 +67,10 @@ class FullNames(Sandbox):
                     self.assertFalse(label and family and re.match(rf"{re.escape(family)}\b",
                                                                    label, re.I), label)
 
-    def test_a_seat_row_its_crew_and_its_bar_say_the_full_names(self):
+    def test_a_seat_row_and_its_crew_say_the_full_names(self):
         selection = {"orchestrator": "opus", "workers": ["gpt-sol"], "reviewers": ["opus"]}
         self.assertEqual(menu.seat_crew(self.cfg, selection),
                          (["6.1 Sol"], ["Opus 5.5"]))
-        written = []
-        with patch.object(statusbar, "_tell", lambda _target, options: written.extend(options)):
-            statusbar._write("fix-api", "opus", "working", cfg=self.cfg)
-        top = next(value for _target, option, value in written if option == statusbar.TOPS[0])
-        self.assertIn("Opus 5.5", top)
-        self.assertNotIn("opus", top.replace("Opus", ""))
 
 
 if __name__ == "__main__":

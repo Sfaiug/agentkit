@@ -525,7 +525,7 @@ class OwnerWords(unittest.TestCase):
                 path.write_bytes(json.dumps(prior).encode("utf-8") + end)
                 seen = []
 
-                def start(name, model, cwd, cmd, session, started, still, _unsent):
+                def start(name, cwd, cmd, session, started, still, _unsent):
                     seen.extend(row["text"] for row in harness.entries(path))
                     started()
 
@@ -553,7 +553,7 @@ class OwnerWords(unittest.TestCase):
         def attempt(line, starter, expected_exc):
             seen = []
 
-            def start(name, model, cwd, cmd, session, started, still, _unsent):
+            def start(name, cwd, cmd, session, started, still, _unsent):
                 seen.extend(row["text"] for row in harness.entries(path))
                 starter(started)
 

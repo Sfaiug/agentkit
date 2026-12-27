@@ -16,7 +16,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import Terminal
 
 SONNET = "claude-sonnet-5-5"      # the shipped table names it; the config here runs only Opus
 
@@ -61,30 +60,22 @@ class ModelAddedWhereNoEntryRunsIt(unittest.TestCase):
             return {name: entry for name, entry in akconfig.read(home)["models"].items()
                     if entry["model"] == model}
 
-        term = Terminal(home, "orch", "acme-fix", size=(100, 30))
-        term.wait("acme-fix")
         self.assertEqual(home.ak("orch", "why", "acme-fix").code, 0)
-        term.wait("Opus 5.5 xhigh")
         render("acme-fix", SONNET, "low")
         added = moved("acme-fix")
         self.assertEqual(running(SONNET), {added: {"harness": "claude", "model": SONNET,
                                                    "effort": "low", "provider": "anthropic"}})
-        term.wait("Sonnet 5.5 low")
 
         render("acme-api", SONNET, "high")       # the same model, at another effort
         self.assertEqual(moved("acme-api"), added)
         self.assertEqual(list(running(SONNET)), [added])
 
         models = akconfig.read(home)["models"]
-        term = Terminal(home, "orch", "acme-web", size=(100, 30))
-        term.wait("acme-web")
         self.assertEqual(home.ak("orch", "why", "acme-web").code, 0)
-        term.wait("Opus 5.5 xhigh")
         render("acme-web", "claude-nova-9", "high")      # no table names it
         self.assertEqual(home.ak("orch", "why", "acme-web").code, 0)
         self.assertEqual(record("acme-web")["orchestrator"], "opus")
         self.assertEqual(akconfig.read(home)["models"], models)
-        term.wait("Opus 5.5 xhigh")
 
 
 if __name__ == "__main__":

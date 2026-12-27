@@ -20,7 +20,7 @@ after a week. Live and attached seats, and seats with unfinished run evidence, s
 `ak orch stop` (the menu's `stop`).
 
 Every seat agentkit starts is dressed on the way up: a two-line status bar (statusbar.py) saying
-who is in it, what it is doing, and the one key to the menu, and `Ctrl-b m` bound to go back to
+which it is, what it is doing, and the one key to the menu, and `Ctrl-b m` bound to go back to
 that menu (`menu_key`).
 """
 
@@ -2518,7 +2518,7 @@ def seat_environment(name, server, values, then=()):
         raise config.Error(f"cannot set up the session {name}: {out}")
 
 
-def start(name, cwd, cmd, orchestrator, started=lambda: None):
+def start(name, cwd, cmd, started=lambda: None):
     """Create the seat detached with AGENTKIT_SESSION in its environment, and mark it as ours.
 
     `remain-on-exit` is what makes the seat outlive the orchestrator process: a harness that
@@ -2554,7 +2554,7 @@ def start(name, cwd, cmd, orchestrator, started=lambda: None):
             ["set-option", "-F", "-t", f"={name}:", PANE_OPTION, "#{pane_id}"],
             ["set-option", "-t", f"={name}:", "remain-on-exit", "on"]])
         from . import statusbar   # here, not at the top: the bar's module imports this one
-        statusbar.dress(name, orchestrator)
+        statusbar.dress(name)
     finally:
         live_sync.touch_seats_moved()   # once dressed, or its dressing failed: the session is there
 
@@ -3091,7 +3091,7 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
                     retract = receipt.enter_context(input_receipt(current, sent))
                 try:
                     # a live harness replaced unasked is last looked at with its own facts in place
-                    _start_harness(name, model, cwd, cmd, session,
+                    _start_harness(name, cwd, cmd, session,
                                    lambda: up.append(True) or started(),
                                    still and (lambda pane: still(pane) and aside()),
                                    lambda: retract and receipt.callback(retract))
@@ -3268,7 +3268,7 @@ def _respawn_started(target, command, launch, had_launch, server):
     return had_launch and not launch.exists()
 
 
-def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=None,
+def _start_harness(name, cwd, cmd, session, started=lambda: None, still=None,
                    unsent=lambda: None):
     """The harness in the seat: respawned in its pane -- the one `session` is bound to, as the
     one a caller read (`watch._pane`), else its harness's -- or a new session.  `started` is
@@ -3338,9 +3338,9 @@ def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=N
             ["set-option", "-F", "-t", target, PANE_OPTION, "#{pane_id}"]])
         if on_own_server(session):
             from . import statusbar   # here, not at the top: the bar's module imports this one
-            statusbar.dress(name, model)
+            statusbar.dress(name)
     else:
-        start(name, cwd, cmd, model, started)
+        start(name, cwd, cmd, started)
 
 
 def on_disk(path):
@@ -5747,7 +5747,7 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
     watch.move_behind(name)
     session = find(name)
     if session:
-        watch.announce_state(session, cfg=cfg)     # its bar names the new model now
+        watch.announce_state(session, cfg=cfg)     # its word now, its usage wait over
     return ""
 
 
@@ -6035,11 +6035,6 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             if goes_on:
                 questions.unstuck(name)
     if failed:
-        try:
-            if session:
-                watch.announce_state(session, cfg=cfg)   # a redress meanwhile drew the new model
-        except (config.Error, OSError, ValueError):
-            pass    # the note below already says the restart failed
         return note
     if not kept:
         if plugin:

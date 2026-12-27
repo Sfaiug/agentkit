@@ -114,7 +114,7 @@ class NoAgentNoSeat(Sandbox):
             watch.seat_write(name, word="needs you", reason="waiting for you", word_since=None)
         self.assertEqual(statusbar.seats(), [("$0", "fix-api", "working"),
                                              ("$2", "by-hand", "needs you")])
-        statusbar.dress("fix-api", "opus")
+        statusbar.dress("fix-api")
         self.assertEqual(drawn(self.options["fix-api"][statusbar.NEED]), "! 1 other seat needs you ")
         self.assertEqual(self.options["by-hand"][statusbar.NEED], "")
         self.assertNotIn("acme-watch", self.options)     # and no bar is written on it either
