@@ -1,6 +1,7 @@
 """The real menu, with both a saved bot and a webhook on loopback."""
 
 import json
+import re
 import unittest
 
 from fixtures.akbin import Home, REAL_TMUX
@@ -45,6 +46,21 @@ class Notifications(unittest.TestCase):
                     term.wait(lambda s: "esc back" in s and "⏎ send" not in s)
                 refused = term.wait("Could not send the message (HTTP 403).")
                 self.assertTrue(refused.startswith("agentkit · config · notifications"), refused)
+
+    def test_a_phone_is_connected_by_its_steps_and_gets_a_first_message(self):
+        with Home() as home, Sink(home) as sink:
+            term = Terminal(home, size=(100, 16), env={"NO_COLOR": "1"})
+            term.open("Notifications")
+            term.keys("Left", "Left")       # from Discord, where cards go until one is connected
+            topic = re.search(r"  1  Install the app ntfy on your phone\n\n  2  Subscribe in it to "
+                              r"(ak(-\w{4}){3})\n\n  3  Press", term.wait("Enter for a first"))[1]
+            path = home.path / ".agentkit/secrets/notify.json"
+            self.assertFalse(path.exists())
+            term.keys("Down", "Enter")
+            term.wait(lambda s: "✓ sent" in s and "│ Phone push" in s)
+            self.assertEqual(json.loads(path.read_text()), {
+                "on": "push", "push": {"topic": topic}, "needs": True, "done": True})
+            self.assertEqual(sink.pages(), ["🙋 Needs you · agentkit"])
 
 
 if __name__ == "__main__":
