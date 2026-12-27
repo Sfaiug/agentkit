@@ -891,6 +891,7 @@ _UNSEEN = False    # the key read last was pressed while it was (`unseen`)
 _NAME = ""         # the screen whose keys are read (`named`)
 _CTRL_D = "eof"    # a typed ^D normally ends input, except during an `esc_wait`
 _SPOTS = {}        # what the screen up has where (`lit`), the pointer read against it
+_SPOT_WIDTH = 0    # its whole rows keep their drawn width until a resize is drawn
 _SHOWN = []        # ... its lines as drawn, and with the pointer's light (`relight`)
 _PAINTED = []
 _OVER = []         # ... and what frames wrote on it since, (row, column, its cells, text) in order
@@ -1331,6 +1332,7 @@ def _click(key, fd):
     Nothing is drawn meanwhile, so it acts on what was there when the button went down.  Let go
     on another spot or held for CLICK it is none: the pointer's last move meanwhile, or no key.
     Any other key ends it and is the one read, on that same draw."""
+    global _HELD
     at = Key("answer")
     while True:
         if key.name == "press":
@@ -1341,6 +1343,7 @@ def _click(key, fd):
         elif key.name == "point":
             at = key
         elif key.name != "answer":
+            _HELD = None     # even a move just before the press must not redraw before this key
             return key
         left = max(0, until - time.monotonic())
         if not _KEYED and not select.select([fd], [], [], left)[0]:
@@ -1657,7 +1660,7 @@ def _sequence(fd):
             return Key({0: "wheel-up", 1: "wheel-down"}.get(button & 3, "wheel-side"))
         if button & 32:
             return Key("point", "", col, row)
-        if not button & 99:        # the left button, not a drag: going down is half a click
+        if not button & ~(4 | 8 | 16):     # left button, allowing Shift, Alt and Ctrl
             return Key("release" if final == b"m" else "press", "", col, row)
         return Key("other")
     if kind == b"O" and final == b"M":
@@ -1790,7 +1793,9 @@ def under(key, spots):
         if first <= key.col <= last:
             return Spot(own[0] if own else what, cell, first, last)
     whole = what is not None and all(isinstance(cell, tuple) for _, _, cell, *_ in places)
-    return Spot(what) if whole and 1 <= key.col <= layout_width() else Spot()
+    if whole and 1 <= key.col <= (_SPOT_WIDTH if spots is _SPOTS else layout_width()):
+        return Spot(what)
+    return Spot()
 
 
 def pointer():
@@ -1822,11 +1827,12 @@ def lit(lines, spots):
     cell -- is the pointer moved off it, held for `read_key` to answer, and `show` draws that;
     till then the pointer is on nothing drawn, so no move within one spot lets that one go.
     """
-    global _SPOTS, _SHOWN, _PAINTED, _HELD, _POINTER
+    global _SPOTS, _SPOT_WIDTH, _SHOWN, _PAINTED, _HELD, _POINTER
     on = pointer_spot(_SPOTS).what
     was = _SPOTS.get(_POINTER.row, ())[2:] if _POINTER else ()
     _SHOWN = _PAINTED = lines = list(lines)
-    _SPOTS, pointed = spots, pointer_spot(spots)
+    _SPOTS, _SPOT_WIDTH = spots, layout_width()
+    pointed = pointer_spot()
     # off the answered spot onto nothing of its row's same line (a click shrank its cell) or on a
     # resize, not onto another line a scroll moved under a still pointer
     if (_HELD is None and on is not None and under(_POINTER, spots).what is None
@@ -2144,13 +2150,14 @@ def put_back():
     from ^Z, even one back to the same size, whose next draw lays the screen out anew: a press
     whose save waited then shows its new value with no flash.  The owner, 8 Dec 2026, asked
     whether it should flash there too: "Leave it"."""
-    global _SPOTS, _SHOWN, _PAINTED
-    was, laid = (_SPOTS, _SHOWN, _PAINTED, _UP_OF, list(_OVER)), (width(), height(), _RESIZES)
+    global _SPOTS, _SPOT_WIDTH, _SHOWN, _PAINTED
+    was = _SPOTS, _SHOWN, _PAINTED, _SPOT_WIDTH, _UP_OF, list(_OVER)
+    laid = width(), height(), _RESIZES
     try:
         yield
     finally:
         if _PAINTED is not was[2] and taken() and (width(), height(), _RESIZES) == laid:
-            _SPOTS, _SHOWN, _PAINTED, up, frames = was
+            _SPOTS, _SHOWN, _PAINTED, _SPOT_WIDTH, up, frames = was
             written(_PAINTED, "".join(f"\033[{row};{column}H{text}"
                                       for row, column, _, text in frames), screen=up and up[0])
 

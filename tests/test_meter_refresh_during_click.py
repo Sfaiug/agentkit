@@ -37,8 +37,8 @@ class MeterRefreshDuringClick(unittest.TestCase):
         self.enterContext(patch.object(sys, "stdin", stdin))
         self.enterContext(patch.multiple(
             terminal, CLICK=0, _KEYED=b"", _HELD=None, _NEXT=None, _MOVED=0.0,
-            _POINTER=None, _POINTED=terminal.Spot(), _SPOTS={}, _AWAY=False, _UNSEEN=False,
-            _SHOWN=[], _PAINTED=[], time=SimpleNamespace(monotonic=lambda: 100.0)))
+            _POINTER=None, _POINTED=terminal.Spot(), _SPOTS={}, _SPOT_WIDTH=0, _AWAY=False,
+            _UNSEEN=False, _SHOWN=[], _PAINTED=[], time=SimpleNamespace(monotonic=lambda: 100.0)))
         self.draw(ACME, EXAMPLE, DEMO)
 
     def draw(self, *rows, width=110, lit=True):
@@ -93,6 +93,13 @@ class MeterRefreshDuringClick(unittest.TestCase):
                          terminal.Key("click", "", 32, 6))
         self.assertIsNone(self.read())
 
+    def test_a_resize_before_release_leaves_the_row_as_wide_as_drawn(self):
+        with patch.object(terminal, "width", return_value=100):
+            self.draw(lit=False)
+        with patch.object(terminal, "width", return_value=50):
+            self.assertEqual(self.read(b"\x1b[<0;90;6M\x1b[<0;12;6m"),
+                             terminal.Key("click", "", 12, 6))
+
     def test_let_go_elsewhere_it_is_the_pointer_s_move_there_or_no_key(self):
         self.assertIsNone(self.read(b"\x1b[<0;32;6M\x1b[<0;38;6m"))      # down on `pause`, up on `stop`
         other = menu.usage_cell(110, 2)[0]
@@ -143,6 +150,11 @@ class MeterRefreshDuringClick(unittest.TestCase):
 
     def test_a_key_pressed_with_the_button_down_ends_the_click_and_acts_on_what_is_drawn(self):
         self.draw(ACME, EXAMPLE)
+        before = b"\x1b[<35;4;6M"     # a move still waiting to be drawn when the key is read
+        for key, name in ((test_menu_keys.ENTER, "enter"), (b"\x1b[<64;4;6M", "wheel-up"),
+                          (b"\x1b[<2;4;6M", "other"), (b"\x1b[<128;4;6M", "other")):
+            self.assertEqual(self.read(before + PRESS + MOVE + key), terminal.Key(name))
+            self.assertIsNone(self.read(AFTER_MOVE))
         self.assertEqual(self.read(PRESS + MOVE + test_menu_keys.DOWN), terminal.Key("down"))
         self.assertIsNone(self.read())
         self.draw()  # blank space under the still pointer, the seat on another line
