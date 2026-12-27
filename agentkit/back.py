@@ -46,6 +46,13 @@ def put_back(why, wait=0):
     """The last move of ~/agentkit put back once `wait` has passed from the link's time, said and
     paged with `why`; the exit code.  Its caller holds `update.MOVING`."""
     live, link = update.agentkit_dir().resolve(), versions.keep_link()
+    if kept := versions.kept():
+        now, was = (versions.git(path, "rev-parse", "HEAD")[1] for path in (live, kept))
+        # Only a put back cut off after its exchange keeps a version marked failed ahead of the
+        # one live: what is left of it is done now.
+        if not (versions.git(live, "show-ref", "--verify", "--quiet", update.FAILED + was)[0]
+                or versions.git(live, "merge-base", "--is-ancestor", now, was)[0]):
+            return _restored(live, was, f"went back from {was[:12]} to {now[:12]}", kept=kept)
     with versions.holding():    # as a tick making the move final holds it
         kept = versions.kept()
         if not kept:
@@ -71,7 +78,6 @@ def put_back(why, wait=0):
         except OSError as exc:
             print(f"ak back: {kept} could not be swapped in for {live}: {exc}", file=sys.stderr)
             return 1
-        link.unlink()
     return _restored(live, moved, f"went back from {moved[:12]} to {back[:12]}{why}", kept=kept)
 
 
@@ -109,6 +115,8 @@ def _restored(live, moved, said, titles=(), output="", kept=None):
     notify.page(f"back:{moved}", "ak", f"🔴 ak {said}", line=f"🔴 ak {said}", happened=True)
     if not config.server_alias():   # a client has no seat to fix it, nor a tick to tell one
         update.put_back_hand_back(moved, said, titles, output)
+    if kept:        # until it is said and handed back, one cut off is finished by the next
+        versions.keep_link().unlink(missing_ok=True)
     code, output = versions.run([str(live / "install.sh")], live, **update.PINS)
     if code:
         print(f"{output}\nak back: {live / 'install.sh'} exited {code}", file=sys.stderr)

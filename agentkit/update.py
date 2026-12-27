@@ -1697,7 +1697,9 @@ def put_back_hand_back(commit, said, titles=(), output=""):
     the last one's, which each tick delivers (`go_live`), its fix's place is read from
     (`first_place`), and which holds moves until that fix (`_hold`).  Its caller
     holds `MOVING`, as the delivery does.  A record that cannot be written costs its hand-back,
-    never the put-back."""
+    never the put-back.  One of that commit stands: a put-back finished later hands back once."""
+    if (_handed(config.TMP / PUT_BACK) or {}).get("commit") == commit:
+        return
     try:
         (config.TMP / PUT_BACK).mkdir(exist_ok=True)
         where = f"Output: {config.tilde(output)}. " if output else ""

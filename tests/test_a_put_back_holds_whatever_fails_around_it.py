@@ -2,7 +2,8 @@
 
 A tick that chose its move before the put back looks at it again under the move lock, and goes
 nowhere near the commit put back.  A ref git refuses to write puts nothing back, and the next try
-does.  A page the webhook refuses is retried by the watcher, as no caller asks for it again.  The
+does.  One cut off after its exchange is finished by the next, never undone.  A page the webhook
+refuses is retried by the watcher, as no caller asks for it again.  The
 tick that made a move leaves the keeper's hour alone even when its state cannot be saved.
 
 The Home is tests/test_go_live_retries_install.py's: an offline origin and its clone at
@@ -66,6 +67,35 @@ class APutBackHoldsWhateverFailsAroundIt(unittest.TestCase):
             lock.unlink()
             self.assertEqual(back.main([]), 0)
         self.assertEqual(self.move(), 0)
+        self.assertEqual(self.head(), before)
+
+    def test_a_put_back_cut_off_after_its_exchange_is_finished_not_undone(self):
+        before, handed = self.moved(), config.TMP / update.PUT_BACK / "handed"
+
+        def cut(step):
+            def ends(*args, **kw):
+                step(*args, **kw)
+                raise KeyboardInterrupt
+            return ends
+        with patch.dict(os.environ, QUIET):
+            for argv, module, name in (([], versions, "exchange"), (["--when-broken"], notify, "page"),
+                                       (["--when-broken"], update, "put_back_hand_back")):
+                with patch.object(module, name, cut(getattr(module, name))), \
+                        self.assertRaises(KeyboardInterrupt):
+                    back.main(argv)
+            told = {**json.loads(handed.read_text()), "told": True}
+            handed.write_text(json.dumps(told))     # and a seat told meanwhile is told once
+            self.assertEqual(back.main(["--when-broken"]), 0)
+        self.assertEqual((self.head(), os.path.lexists(versions.keep_link())), (before, False))
+        failed = retries.git(self.clone, "for-each-ref", "--format=%(objectname)", update.FAILED)
+        self.assertEqual((failed, told["commit"], json.loads(handed.read_text())),
+                         (self.new, self.new, told))
+
+    def test_a_kept_version_whose_own_put_back_failed_replaces_a_newer_one(self):
+        before = self.moved()
+        retries.git(self.clone, "update-ref", update.FAILED + before, before)
+        with patch.dict(os.environ, QUIET):
+            self.assertEqual(back.main([]), 0)
         self.assertEqual(self.head(), before)
 
     def test_a_page_the_webhook_refuses_goes_out_later(self):
