@@ -183,7 +183,7 @@ def ask_inbox(cfg, question, url, sha, log, asked=False, typed=lambda: None):
         # go out with the question as one garbled prompt, and after typing the composer holds
         # the question.
         notice = notify.last(held)
-        if owner_question(notice) and not str(notice.get("source") or "").startswith("inbox:"):
+        if holds_typing(held) and not str(notice.get("source") or "").startswith("inbox:"):
             return True
         if composed:
             return False
@@ -1137,7 +1137,7 @@ def finish_own_lines(cfg, log):
                 session, line, log, harness, pending=True, entered=sent.append,
                 guard=lambda: notify.session_lock(name),
                 veto=lambda held: line != marked
-                and (owner_question(notify.last(held))
+                and (holds_typing(held)
                      # read again under the lock: the seat may have changed conversation
                      or line not in _own_lines(held, harness, session, mark=mark))
         ) and marked and terminal_mod.keyed(marked) in sent[-1]:
@@ -1683,6 +1683,14 @@ TERMINAL_FAILURE = re.compile(r"\b(?:cannot|can't|unable to) (?:proceed|continue
 def owner_question(notice):
     """Only orchestrator decisions block recovery; watcher alerts have their own latches."""
     return bool(notice and notice["kind"] == "needs" and notice.get("watcher") is not True)
+
+
+def holds_typing(name):
+    """Only at rest would ak's line open a turn past an unanswered question."""
+    if not owner_question(notify.last(name)):
+        return False
+    harness = seat_model(config.load(), name)[0]
+    return not harness or _composer_open(harness, last_look(name, harness) or {})
 
 
 def forget(session, *, resolve=True, acknowledge=True, opening=False, notice=None):
@@ -3408,23 +3416,6 @@ def _composer_open(harness, found):
     return not _turn_in_flight(harness, found)[0] or _background_wait(harness, found)
 
 
-def keeps_back(name):
-    """Does a question that seat asks itself wait for the end of the turn it asks in?
-
-    It asks during its own turn, and may work on: until that turn ends its screen shows no
-    question and it waits for nobody.  So it does on every harness ak knows the seat to run,
-    the same way: where hooks report the turn's end a look follows at once, and where only
-    the screen shows it ak's next look finds it (`ask_kept_back`).  One asked while an older
-    question stands -- in a turn a run's result opened -- waits too, and is asked beside it
-    then (`notify._said`).
-    """
-    try:
-        harness = seat_model(config.load(), name)[0]
-    except config.Error:
-        return False
-    return bool(harness)
-
-
 def questions_kept(unasked):
     """The questions a seat's record keeps back for their turn's end, in the order kept, each
     with when the seat said it (`at`) and that end (`ended`) once each is on record.  One the
@@ -3775,9 +3766,8 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
     * a worker token dies within a fortnight or is dead -- every session says so, on any
       harness, because any seat's next turn on it can be the one that fails;
     * a question on its screen is him even during a turn, and so is one it asked with `ak
-      notify needs` that nothing has answered, from the end of the turn it asked in
-      (`keeps_back`), through any turn the owner did not open and paused or not; so is a move
-      to another account that failed, whatever its runs do;
+      notify needs` that nothing has answered, whatever turn runs and paused or not; so is a
+      move to another account that failed, whatever its runs do;
     * the owner paused it (`paused`), whatever of it still runs out;
     * a safety check refused its last turn and ak left that to him (`safety_held`), whatever its
       runs and its usage do;
@@ -4526,9 +4516,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         # Paused, no tick sends that key until play, so at any age the menu is no question of his.
         began, key = _stamp(found.get("began")), found.get("rule_key")
         stood = key is not None and began is not None and record.get("stood") == [key, began]
-        closes = (found.get("answerable") and not session.get("legacy")
-                  and began is not None and not stood)
-        if closes and not paused and at - began < TICK_HUNG:
+        closes = (found.get("answerable") and not session.get("legacy") and not stood
+                  and began is not None and (paused or at - began < TICK_HUNG))
+        if closes and not paused and not owner_question(last):
             return {"word": "working", "reason": "closing a menu ak answers itself",
                     "since": began}
         asked = " ".join(str(found.get("evidence") or "").split())
@@ -4536,7 +4526,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         source = (screen_question(harness, session, found) if card and found.get("authority") == "screen"
                   else _current_question(name, harness, found, asked)
                   if card and found.get("authority") == "hook" else {})
-        if source is not None and not (closes and paused):
+        if source is not None and not closes:
             return {"word": "needs you", "since": found.get("began"), "question": True,
                     **source, "reason": source.get("reason", asked) or "waiting for you"}
         # Every form the look saw has closed since: the turn that asked them runs on, as
@@ -4572,19 +4562,11 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             return {"word": "working", "since": began, "reason":
                     f"turn running {terminal_mod.format_age(at - began)}" if long else ""}
 
-    # A question its closing message left out is not the owner's yet: it goes back (`stop_nudge`)
-    if (not paused and not gone and harness and not waiting and _composer_open(harness, found)
-            and questions.unseen(name, harness, found)):
-        return {"word": "working", "reason": "repeating its question in the chat",
-                "since": found.get("began")}
-    # ... and so is a question it asked with `ak notify needs` that nothing has answered: it
-    # stays `needs you`, paused or not, through any turn the owner did not open and whatever
-    # its runs do, once a seat with no blocking Stop has shown it in the chat (`questions.shown`).
+    # ... and so is a question it asked with `ak notify needs` that nothing has answered: it is
+    # `needs you` from then on, paused or not, whatever turn runs and whatever its runs do.
     # A seat nobody is in names its number below, and a watcher's own alert about the seat
     # waits for its prompt (rung 5).
-    if (not gone and owner_question(last)
-            and (not harness or waiting or _composer_open(harness, found)
-                 or questions.shown(name, harness, found, notify.questions(last)))):
+    if not gone and owner_question(last):
         source = ({"question_source": "chat", "question_ids": notify.notice_question_ids(last)}
                   if card else {})
         in_turn = bool(turn()) and not _background_wait(harness, found)
@@ -5614,7 +5596,7 @@ def type_into(session, text, log, stale=lambda held: False, *, source="ak", aske
     None goes in before a relaunch's own (`relaunch_first`).
     Queued on the seat's main conversation where its server takes lines (`_offer_main`), None not yet.
     """
-    refused = lambda held: (not asked and owner_question(notify.last(held))
+    refused = lambda held: (not asked and holds_typing(held)
                             or stale(held) or relaunch_first(held, text))
     plugin, thread = _main_route(session["name"], None)
     if thread is not False:
@@ -5994,7 +5976,7 @@ def sync_title(session, log=lambda _: None, *, force=False):
             return True
         pane = pane_text(session)
         state = _decided_state(name, plugin.name, pane)
-        if owner_question(notify.last(name)) or state in (None, "asking"):
+        if holds_typing(name) or state in (None, "asking"):
             return True
         if not plugin.title_ready(current, state):
             return True
@@ -7227,10 +7209,6 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
     # a question left out of the chat goes back, past one standing and with no turn watched to
     # its end
     unseen = questions.unseen(name, harness, live)
-    # A reply between answer_written and unseen can displace the question as the last message.
-    # Under the seat lock only read it, leaving acknowledgement to the next look.
-    if unseen and not live.get("unasked") and notify.reply_at(name, notify.asked_at(name)) is not None:
-        return
     if began is None and not unseen and not owing:
         return          # nothing has watched this seat finish a turn; there is none to judge
     if not unseen and owner_question(notice):
@@ -7832,7 +7810,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             # A bare 429/rate limit is not proof a subscription is empty. Retry the
             # stable error locally; only a spent window or deadline parks an account.
             if until is None and outcome == LIMITED:
-                if observed.get("told") or owner_question(notify.last(name)):
+                if observed.get("told") or holds_typing(name):
                     return True     # a stall, and an open question is never a reason to type
                 if now - observed["at"] >= GIVE_UP:
                     text = stuck_notice(name, harness)
@@ -8774,7 +8752,7 @@ def health(cfg, state, dry_run, log, names=None):
             if session.get("legacy") or session.get("exited"):
                 continue        # auth is read-only on these seats; no catch-all or capacity recovery
             notice = notify.last(name)
-            if owner_question(notice) and continued is None:
+            if holds_typing(name) and continued is None:
                 stop_nudge(session, harness, pane, notice, records, dry_run, log)   # its words
                 continue        # an unanswered owner decision is never a reason to type a resume
             if entry.get("told"):
@@ -8876,8 +8854,7 @@ def health(cfg, state, dry_run, log, names=None):
                 if (name in sync_seen(state, load_state()) or not _same_pane(session)
                         or stalls.get(name, {}).get("told")):
                     continue
-                notice = notify.last(name)
-                if owner_question(notice) and continued is None:
+                if holds_typing(name) and continued is None:
                     continue    # a question may have arrived during slow meter I/O
                 current = pane_text(session)
                 if content_lines(harness, current) != content_lines(harness, pane):

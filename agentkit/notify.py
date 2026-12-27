@@ -7,9 +7,8 @@ last notification, which is what the menu shows as that session's state. `ak not
 the question; the session-state transition sends the card.
 
 Workers are silent by construction. A needs episode is sent once after it has stood for a minute
-and the owner has typed nothing into the seat for a minute. A question a seat asks during its own turn is
-kept back in its record, apart from every notice, until a look finds that turn ended
-(`watch.ask_kept_back`): only then is the seat waiting for the answer. A done episode is sent
+and the owner has typed nothing into the seat for a minute, though its turn runs on: they can
+answer from the moment it asks. A done episode is sent
 once when the session state becomes done, and its work once whatever episodes, or versions,
 it turns up in. A card once out is never edited: he has read it by the time he answers, and
 a question over before its card went out is never sent late. Nothing is sent, or
@@ -456,7 +455,7 @@ def answered(session, at, typed=None, replies=None):
     A question the seat kept back for its turn's end, that end on record, is the one he read
     at its stop and answers: it is asked here first, whoever held this lock when it ended.
     `typed` dates a message of the owner's read from the seat's conversation (`answer_written`):
-    it answers only what was asked before it (`asked_at`), judged here, where the seat cannot
+    it answers each question said before it (`said`), judged here, where the seat cannot
     ask another meanwhile.  `replies` name what a native card's answer answered (`replied`):
     only those, and those one takes the place of (`again`).  True once one was answered.
     """
@@ -479,7 +478,7 @@ def answered(session, at, typed=None, replies=None):
         partial = bool(took)
         ask_kept(session, ended=True)
         previous = dict(last(session) or {})      # its own: what is answered goes in below
-        if replies is None and typed is not None and not typed > (asked_at(session) or math.inf):
+        if replies is None and typed is not None and not previous and not typed > (asked_at(session) or math.inf):
             return
         if previous and previous.get("watcher") is True:
             return
@@ -491,8 +490,9 @@ def answered(session, at, typed=None, replies=None):
             if notice_ids:
                 _prune_delivered(session, notice_ids)
 
-        if replies is not None and previous:
-            matched = card_answered(previous, replies, reply_at, renewed, again(took), renewed_at)
+        if (replies is not None or typed is not None) and previous:
+            matched = ([q for q in questions(previous) if said(previous, q) < typed] if replies is None
+                       else card_answered(previous, replies, reply_at, renewed, again(took), renewed_at))
             if not matched:
                 return partial
             notice_ids = set(notice_question_ids(previous))
@@ -506,6 +506,11 @@ def answered(session, at, typed=None, replies=None):
                     if field in previous:
                         previous[field] = {k: v for k, v in (previous.get(field) or {}).items()
                                            if k not in matched_keys}
+                card = _card_read(session)
+                if card.get("word") == "needs you" and _replaced(
+                        session, card, {"question_source": "chat"}, notice=previous):
+                    _retire(card)
+                    previous["earlier_answer_at"] = at      # its alert stands for none that is left
                 record_answer()
                 return True
         if replies is not None and typed is not None and not previous:
@@ -575,9 +580,14 @@ def spoken_at(notice):
     return notice.get("said_at", notice["time"])
 
 
+def said(notice, question):
+    """When that question its notice asks was last said: one never dated, after every message."""
+    dated = notice.get("question_times") or notice.get("asked_at") or {}
+    return dated.get(question_key(question), notice.get("said_at", notice.get("time", math.inf)))
+
+
 def asked_at(session):
-    """When what the owner would answer in that seat was said: its own question standing, else
-    a needs you only the screen said, unanswered; None where neither stands."""
+    """When the newest standing question was said, or an unanswered screen alone began asking."""
     from . import watch
     notice = last(session)
     if notice:
@@ -585,7 +595,8 @@ def asked_at(session):
                 and isinstance(notice.get("time"), (int, float)) else None)
     card = _card_read(session)
     return (card["since"] if card.get("word") == "needs you" and not _queue_settled(card)
-            and (card.get("answered_at") or 0) <= card["since"] else None)
+            and (card.get("answered_at") or 0) <= card["since"]
+            and not watch.seat_read(session).get("unasked") else None)
 
 
 PROMPT_WRITTEN = 2     # seconds a prompt's own message is given to reach the seat's conversation
@@ -601,8 +612,8 @@ def reply_at(name, since, seat=None):
 
 
 def answer_written(name, at=None, wait=0):
-    """A message of the owner's in that seat's conversation, written after what it asked them,
-    answers it now, by the path their prompt takes (`answered`), whoever asked it.  Their prompt
+    """The owner's newest message in that seat's conversation answers each question said before
+    it now, by the path their prompt takes (`answered`), whoever asked it.  Their prompt
     hook cannot say so: a harness hands it the turns it begins itself -- a scheduled check-in,
     another session's message, a notice that one was refused -- as it hands the owner's, and
     only its conversation marks them nobody's words (`owner_said`, which also leaves ak's own
@@ -625,7 +636,7 @@ def answer_written(name, at=None, wait=0):
     if watch.seat_read(name).get("unasked"):
         with session_lock(name) as locked:
             ask_kept(locked, ended=True)
-    since, kept = asked_at(name), watch.seat_read(name).get("unasked")
+    since = asked_at(name)
     if since is None:
         return native_answered
     seat = seat or conversation_of(name)
@@ -633,15 +644,17 @@ def answer_written(name, at=None, wait=0):
         return None
     deadline = time.monotonic() + wait
     steps = itertools.chain(WRITTEN_STEPS, itertools.repeat(WRITTEN_STEPS[-1]))
-    while since is not None and not kept:
-        typed, kept = reply_at(name, since, seat), watch.seat_read(name).get("unasked")
-        if typed is not None and not kept:
-            return answered(name, at or time.time(), typed=typed)
+    while since is not None:
+        notice = last(name) or {}
+        first = min((said(notice, q) for q in questions(notice)), default=since)
+        typed = reply_at(name, first, seat)
         now = time.monotonic()
+        if typed is not None and (typed > since or now >= deadline):
+            return answered(name, at or time.time(), typed=typed) or native_answered
         if now >= deadline:
             break
         time.sleep(min(next(steps), deadline - now))
-        since, kept = asked_at(name), watch.seat_read(name).get("unasked")
+        since = asked_at(name)
     return native_answered
 
 
@@ -853,7 +866,7 @@ def settled():
     kept back for its turn's end, as the owner's stop ends them (`clear`); a watcher's alert
     is no question of the seat's, and with none asked it stays.  Only the seat's own word: a
     question over without the owner is the asker's to know."""
-    from . import questions
+    from . import plan, questions
     if worker_blocked("settled"):
         return 0
     name = config.current_session()
@@ -864,6 +877,7 @@ def settled():
         taken = questions.pending(name)
         if taken:
             clear(name)
+            plan._redress(name)     # its word and its bar with it, as asking showed them
     for question in taken:
         print(f"{name}: took back {question}")
     if not taken:
@@ -1497,7 +1511,7 @@ def _question_at(data):
             and math.isfinite(when) else None)
 
 
-def _replaced(session, card, answer, *, pending_sole=True):
+def _replaced(session, card, answer, *, pending_sole=True, notice=None):
     """Do the forms, sole legacy SQLite question or queue asking now share no question with
     those `card` was queued for?
 
@@ -1513,8 +1527,17 @@ def _replaced(session, card, answer, *, pending_sole=True):
     A sent queue's delivery says it came from one by its rule: a Stop notice may hold the same ids.
     One not out yet gives way only once none of its ids is asked (`_queue_asked`).
     The pane is read only where the kept ids leave none of the delivered ones.
+    Where only the seat's notice asks, `card` stands for each question its alert named, and each
+    asked on a card or in other words before it (its two dates lie either side): one that joined
+    them since gets an alert of its own once none of them is open.
     """
     event = _read_event(_card_key(card["episode"])) or {}
+    if event and answer.get("question_source") == "chat":
+        notice, went = notice or last(session) or {}, event["created_at"]
+        named, asked = f"{ALSO}{question_key(event['text'])}{ALSO}".casefold(), notice.get("asked_at") or {}
+        return not _queue_card_open(session, card, notice=notice) and not any(
+            f"{ALSO}{key}{ALSO}".casefold() in named or (asked.get(key, went) <= went) != (said(notice, key) <= went)
+            for key in map(question_key, questions(notice)))
     if event.get("form_ids") and (forms := _form_ids(answer)):
         return set(event["form_ids"]).isdisjoint(forms)
     if (prev := _sole_question(event)) and (cur := _sole_question(answer)):
@@ -1541,6 +1564,7 @@ def _replaced(session, card, answer, *, pending_sole=True):
 def _send_card(session, kind, card, answer, completion=None, *, hold=False, recheck=False):
     """Queue once under the session lock; the outbox owns any further attempts.  A done
     covers `completion`.  With `recheck`, a first needs waits while its queue cannot be confirmed."""
+    from . import watch
     key = _card_key(card["episode"])
     asking = kind == "needs" and _read_event(key) is None
     # A crash can leave an event queued before the card is marked sent. Never delay its retry.
@@ -1551,6 +1575,8 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
     # the seat's word shows its notice on one line; the card carries the notice as written
     if previous and " ".join(str(previous["text"]).split()) == text:
         text = previous["text"]
+    elif asking and "question_source" not in answer:     # a dialog's own words may name no question
+        text = ALSO.join([text, *(q["text"] for q in watch.questions_kept(watch.seat_read(session).get("unasked")))])
     payload = channels.card_payload(title(kind, session))
     # Confirm native request ids only when a fresh needs event will be written, off outbox_lock.
     answer = {k: v for k, v in answer.items() if k != "terminal_queue"}
@@ -1741,31 +1767,23 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     standing = declared.get("kind") == "needs" and not resolved(declared)
     answered_after = answered_at > card["since"]
     answered_here = ((_queue_settled(card) and not standing) or answered_after) and not _queue_card_open(session, card, notice=declared)
-    asked = standing and declared.get("watcher") is not True
+    chat = answer.get("question_source") == "chat"
     # A card that is out stays as it went: input there is him looking, at a dialog as at a
     # question the seat asked, and his answer or the word changing (`transition`) ends its
     # episode.
     previous = card
-    if answered_here:
-        carried = _carry_card(session, card)
-        # The answer ends the needs you it answered, its card left as it went out: one still
-        # read now came after it -- a dialog, or the seat waiting again -- and is an episode
-        # of its own, though no tick saw the seat work in between.  Its minute counts from
-        # now, no earlier than its current question: an older callback can still be
-        # publishing.
-        card = {"word": "needs you", "since": max(now, declared.get("time", 0) if asked else 0),
-                "episode": secrets.token_hex(16), "sent": False, **carried}
-    elif _replaced(session, card, answer, pending_sole=poll and wait > 0):
-        # The old forms, sole question or queue were answered and others drawn between two looks:
-        # an episode of its own from this look on, held below as any other is.
-        card = {"word": "needs you", "since": now,
+    if answered_here or _replaced(session, card, answer, pending_sole=poll and wait > 0):
+        # A question left standing gets its minute from the answer, a new one from when
+        # it was asked. A replacement only the screen says starts at this look.
+        since = max(answered_at, declared.get("time", 0)) if answered_here and chat else now
+        card = {"word": "needs you", "since": since,
                 "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
     elif card.get("sent"):
         return 0
     card = _update_displayed(card, answer, now)
     if card is not previous:
         _card_write(session, card)
-    if answered_here:
+    if answered_here and not chat:
         return 0
     # His keys hold back a card that is not out yet, and a client in the seat holds back a
     # question's for as long as he is there: a seat works on with its question standing, so a
@@ -1824,11 +1842,7 @@ def done_transition(session, card, answer, now, completion):
 
 def transition(session, answer=None, now=None, dry_run=False, log=print, seat=None,
                wait=CARD_WAIT):
-    """The command and tick share a session lock, the decision and the episode file.
-
-    `wait` is how long the word and the owner's last key hold its card: a notice is asked on
-    purpose and waits for neither.
-    """
+    """The command and tick share a session lock, the decision and the episode file."""
     if os.environ.get("AK_RUN_ROLE") == "worker" or dry_run:
         return 0
     # A legacy seat is another program's session: the tick never cards it, while an
@@ -1986,11 +2000,8 @@ def keep_back(name, text, question_id=None):
 
 
 def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask_origin=None):
-    """Record a line or a batch of validated (question, id) pairs, then evaluate the latch.
-
-    A question the seat itself asks waits for its turn's end where `watch.keeps_back` says so:
-    nothing is recorded here but the question, in the seat's record, which `ask_kept` turns
-    into this notice when that turn has ended."""
+    """Record a line, though the turn asking it runs on, then evaluate the latch.  (question, id)
+    pairs are native cards: the seat's record keeps them until that turn has ended (`ask_kept`)."""
     if worker_blocked(kind, dry_run):
         return 0
     if paths:
@@ -2004,35 +2015,38 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask
         raise config.Error("notify needs a session: use --session NAME")
     from . import orch, watch
     try:
-        own = name == config.current_session()      # the seat's own word
-        if kind == "needs" and own and event_id is None and watch.keeps_back(name):
-            kept = (watch.keep_questions(name, text, ask_origin) if isinstance(text, list)
-                    else keep_back(name, text))
-            return 0 if kept else 1
-        ids = None
         if isinstance(text, list):
-            ids = {question_key(q): qid for q, qid in text}
-            text = [q for q, _ in text]
+            return 0 if watch.keep_questions(name, text, ask_origin) else 1
+        own = event_id is None and name == config.current_session()      # the seat's own word
+        if event_id is None and last(name):
+            answer_written(name)    # what they answered before this is said is no answer to it
         with session_lock(name) as name:
-            _said(name, kind, text, event_id, question_ids=ids)
+            # told to ask again, a reopened seat asks this in place of all it said before (`again`)
+            live = watch.seat_read(name)
+            before = own and live.get("asked_again") or -math.inf
+            gone = [q for q in watch.questions_kept(live.get("unasked")) if q.get("at", 0) < before]
+            _said(name, kind, text, event_id, replaces=before,
+                  since=min((q["at"] for q in gone if "at" in q), default=None))
+            if gone:
+                watch.kept_asked(name, gone)
             if event_id is None:
                 # the seat's newer word ends its `ak wait`; a question it kept back waits for
                 # its own turn's end, and is asked beside this one then (`ask_kept`)
                 watch.seat_write(name, wait=None)
-            # A command is the visible start of the episode. Decide from now's facts, waiting
-            # for no earlier key, so the recorder's own question is not left waiting for the
-            # three-minute watcher tick; the owner in the seat, or there within the minute,
-            # still holds it. A repeated watcher event re-records nothing, but the latch is
-            # still evaluated: the first attempt may have recorded without ever queueing the card.
+            # Even a repeated watcher event retries a missed card, without hurrying a
+            # question of the seat's own. Only an outside caller asks for it at once.
             # A live seat on ak's own server publishes that word now, its record and bar moving
             # with the command; under this lock, so no rename between brings a retired name's
             # record back.  Any other seat, or a publish that failed, waits for the next look.
-            stamp, answer = time.time(), None
+            stamp, answer, wait = time.time(), None, 0
             try:
+                if watch.owner_question(last(name)) and (
+                        _watcher_source(event_id) or own and watch.seat_model(config.load(), name)[0]):
+                    wait = CARD_WAIT
                 seat = orch.find(name)
                 if (seat and orch.on_own_server(seat)
                         and not any(seat.get(key) for key in orch.CLOSED)):
-                    answer = watch.announce_state(seat, now=stamp)
+                    answer = watch.announce_state(seat, now=stamp, **({"look": True, "held": True} if own else {}))
             except (config.Error, OSError, ValueError):
                 pass
         answer = answer or watch.session_state(name, now=stamp)
@@ -2041,7 +2055,7 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask
             if not (isinstance(since, (int, float)) and math.isfinite(since)
                     and since <= stamp):
                 answer["since"] = stamp
-        return transition(name, answer=answer, now=stamp, wait=0)
+        return transition(name, answer=answer, now=stamp, wait=wait)
     except (OSError, ValueError, config.Error) as exc:
         print(f"notify: record could not be persisted ({type(exc).__name__}); retry required", file=sys.stderr)
         return 1
@@ -2092,6 +2106,7 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
                  if not ids.get(key := question_key(q)) and key not in incoming_ids}
         listed = [text] if isinstance(text, str) else text
         took = {} if first is None else {question_key(listed[0]): first}
+        now = time.time() if at is None else at
         for question in listed:
             words = question_key(question)
             qid = (question_ids or {}).get(words) or None
@@ -2100,8 +2115,8 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
                 target = words
                 seen.add(target)
                 asked.append(question)
-            dated[target] = took.get(target, took.get(words, time.time() if at is None else at))
-            original = (question_times or {}).get(words, dated[target])
+            dated[target] = took.get(target, took.get(words, now))
+            original = (question_times or {}).get(words, now)
             cur_id = ids.get(target)
             if question_times is None or original > said_dates.get(target, -math.inf):
                 said_dates[target] = original

@@ -2,7 +2,7 @@
 
 A seat's word tells the owner when only they can unblock it.  A question the seat asks with
 `ak notify needs` is that: the seat's word is `needs you`, the question its reason, until the
-owner's next prompt answers it.  One asked mid-turn waits for the turn's end, since until then
+owner's next prompt answers it.  One asked mid-turn reads so at once, though
 the seat works on, and that turn ends only once the seat has said it in the chat.  Muse asks
 with a question tool of its own, whose dialog only its `question_prompt` notification says is
 open.  Output can quote that dialog, so the screen alone never asks, and an answered question
@@ -79,12 +79,12 @@ class ItsOwnQuestion(unittest.TestCase):
                          ("beta  needs you", "Which schema?"))
         self.assertIn("! needs you", row(self.home, "beta"))
 
-    def test_one_asked_mid_turn_reads_needs_you_from_its_end_until_the_owner_answers(self):
+    def test_one_asked_mid_turn_reads_needs_you_until_the_owner_answers(self):
         seat = Seat(self.home, "fix-api", screen="claude-working-pane.txt")
         self.hooks.prompt("go", seat)
         done = self.home.ak("notify", "needs", "Which port?", env={"AGENTKIT_SESSION": "fix-api"})
         self.assertEqual(done.code, 0, done.err)
-        self.assertEqual(why(self.home, "fix-api"), ("fix-api  working", "-"))
+        self.assertEqual(why(self.home, "fix-api"), ("fix-api  needs you", "Which port?"))
         seat.show("claude-prompt-pane.txt")
         # its turn ends once it has said the question in the chat, the owner seeing it there
         said = hookdrive.transcript(self.home, "fix-api", "Which port?")

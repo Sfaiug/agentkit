@@ -34,7 +34,7 @@ class ARenamedSeatsQuestion(Sandbox):
     def test_as_it_is_renamed_before_its_questions_are_read(self):
         real = questions.pending
 
-        def pending(name):
+        def pending(name, *_):
             with patch.object(questions, "pending", real):
                 if config.resolve_session("acme") == "build":
                     config.rename_session("build", "fix-api")

@@ -210,7 +210,7 @@ class CodexQueueSkip(Sandbox):
         # Mid-held races: skip, answer, resolved standing notice (no cached told()), or newly kept question between pending() reads.
         def after_first(action):
             real, seen = questions.pending, [0]
-            def step(name):
+            def step(name, *_):
                 out = real(name)
                 seen[0] += 1
                 if seen[0] == 1:

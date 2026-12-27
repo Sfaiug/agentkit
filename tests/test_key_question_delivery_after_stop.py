@@ -1,8 +1,8 @@
 """A question a seat with no blocking Stop leaves out of its chat is sent back there, once a stop.
 
-A Muse or OpenCode seat's question reads `needs you` once its turn stopped on a
+A Muse or OpenCode seat's question goes back to it until its turn stopped on a
 closing message holding it: the newest in its harness's own store, and the model's, never an
-earlier one, a tool's output or the composer.  Until then it reads `working`, each stop that
+earlier one, a tool's output or the composer.  It reads `needs you` all along, each stop that
 left it out sent ak's reminder once, never over the owner's draft; a standing question left out
 by a turn ak opened goes back too.  Black-box: `AK_BIN` through tests/fixtures/akbin.py, before
 seats of tests/fixtures/akseat.py whose hooks fire as their harness fires them.
@@ -157,18 +157,18 @@ class QuestionDeliveryAfterStop(Seats, unittest.TestCase):
         for talk in self.talks.values():
             talk.model("The acme parser is built.")
         self.stop("The acme parser is built.", draft=QUESTION)
-        self.reads("working", 0)                # the owner's draft is theirs
+        self.reads("needs you", 0)              # the owner's draft is theirs
         self.stop("The acme parser is built.")
-        self.reads("working", 1)
+        self.reads("needs you", 1)
         self.assertEqual(self.home.tick().code, 0)
-        self.reads("working", 1)                # once a stop
+        self.reads("needs you", 1)              # once a stop
         self.answer("reminder", QUESTION)
         self.stop(QUESTION)
         self.reads("needs you", 1)
 
         self.answer("run 20261026-0900-fix-api finished PASS", "Merged the parser.")
         self.stop("Merged the parser.")
-        self.reads("working", 2)
+        self.reads("needs you", 2)
         self.answer("reminder", QUESTION)
         self.stop(QUESTION)
         self.reads("needs you", 2)
@@ -180,7 +180,7 @@ class QuestionDeliveryAfterStop(Seats, unittest.TestCase):
         for talk in self.talks.values():
             talk.model("The acme parser is built.")
         self.stop("The acme parser is built.")
-        self.reads("working", 1)
+        self.reads("needs you", 1)
         self.answer("v2.", "Writing v2.", owner=True)
         self.stop("Writing v2.")
         self.reads("idle", 1)
