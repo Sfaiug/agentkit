@@ -2043,19 +2043,22 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask
             if event_id is None:
                 watch.seat_write(name, wait=None)     # its newer word ends its `ak wait`
             # A command is the visible start of the episode. Decide from now's facts, waiting
-            # for no earlier key, but the seat's own question, which stands its minute for the
+            # for no earlier key, but a seat's own question, which stands its minute for the
             # three-minute watcher tick; the owner in the seat, or there within the minute,
             # still holds it. A repeated watcher event re-records nothing, but the latch is
             # still evaluated: the first attempt may have recorded without ever queueing the card.
             stamp = time.time()
             answer = _publish(name, stamp)
+            # held only where a tick comes back for it: a seat live or saved, whatever tmux
+            # said just now
+            wait = CARD_WAIT if own and (answer or name in config.session_records()) else 0
         answer = answer or watch.session_state(name, now=stamp)
         if answer["word"] == "needs you":
             since = answer.get("since")
             if not (isinstance(since, (int, float)) and math.isfinite(since)
                     and since <= stamp):
                 answer["since"] = stamp
-        return transition(name, answer=answer, now=stamp, wait=CARD_WAIT if own else 0)
+        return transition(name, answer=answer, now=stamp, wait=wait)
     except (OSError, ValueError, config.Error) as exc:
         print(f"notify: record could not be persisted ({type(exc).__name__}); retry required", file=sys.stderr)
         return 1
