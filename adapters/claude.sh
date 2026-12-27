@@ -290,10 +290,10 @@ run)
   if [ -n "$sid" ]; then set -- -p --resume "$sid"; else set -- -p; fi
   # a turn nobody keeps, run only to read its login's windows (agentkit/usage_turn.py)
   [ -z "${AGENTKIT_UNKEPT:-}" ] || set -- "$@" --tools "" --no-session-persistence
-  # The prompt goes down stdin.
+  # The prompt goes down stdin.  --strict-mcp-config: none of its owner's connected tools is a turn's.
   # shellcheck disable=SC2086 # OWN_RULES_OFF is one NAME=value per word
   env $OWN_RULES_OFF claude "$@" --model "$model" --effort "$effort" --dangerously-skip-permissions \
-      --settings "$PINS" --output-format stream-json --verbose <"$pf" >"$out/events.jsonl" 2>"$out/stderr.log"
+      --strict-mcp-config --settings "$PINS" --output-format stream-json --verbose <"$pf" >"$out/events.jsonl" 2>"$out/stderr.log"
   rc=$?
   jq -sr '[.[] | select(.type == "result")] | last | .result // ""' \
       "$out/events.jsonl" >"$out/final.md" 2>/dev/null || : >"$out/final.md"
