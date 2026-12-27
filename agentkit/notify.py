@@ -614,6 +614,20 @@ def card_replies(seat):
             for at, card in itertools.groupby(said, key=lambda answer: answer["at"])]
 
 
+def _dialog_answered(name, given):
+    """An answer the owner gave at `given` ends the needs you only the screen said, unless its
+    alert went out since: that one is a later dialog's.  True where it did."""
+    with session_lock(name) as name:
+        card = _card_read(name)
+        if (last(name) or card.get("word") != "needs you" or _queue_settled(card)
+                or (card.get("answered_at") or 0) > card["since"]
+                or given <= card.get("sent_at", card["since"])):
+            return False
+        _retire(card)
+        _card_write(name, {**card, "answered_at": time.time()})
+    return True
+
+
 def answer_written(name, at=None, wait=0):
     """A message of the owner's in that seat's conversation, written after what it asked them,
     answers it now, by the path their prompt takes (`answered`), whoever asked it.  Their prompt
@@ -635,7 +649,9 @@ def answer_written(name, at=None, wait=0):
         seat = conversation_of(name)
         if seat and seat[3] and seat[0].logs_answers:
             for given, replies in card_replies(seat):
-                native_answered = bool(answered(name, given, replies=replies)) or native_answered
+                native_answered = bool(answered(name, at or time.time(), typed=given,
+                                                replies=replies)) or native_answered
+                native_answered = _dialog_answered(name, given) or native_answered
         # A long conversation takes seconds to read, and every look and tick of its seat asks.
         if noticed and seat and seat[3] and seat[0].names_answered:
             for message in owner_messages(name, seat):
@@ -1809,6 +1825,7 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     displayed = card.get("displayed") or {}
     hold = wait > 0 and (answer.get("unconfirmed")
                          or "replaced_at" in displayed and now - displayed["replaced_at"] < wait)
+    card["sent_at"] = now       # kept once it is sent
     # A screen can put its queue away between a look and this tick: no page for what is gone.
     return _send_card(session, "needs", card, answer, hold=hold, recheck=wait > 0)
 

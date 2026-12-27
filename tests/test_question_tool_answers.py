@@ -149,12 +149,34 @@ class QuestionToolAnswers(Sandbox):
                 notify.transition(SEAT, now=at + later, seat={"name": SEAT})
                 self.assertEqual(len(posts), sent, (name, later))
 
-    def test_a_plans_approval_and_another_questions_answer_leave_it_open(self):
+    def test_an_answer_given_before_an_alert_went_out_ends_no_later_dialogs(self):
+        """Muse's log is read again at every look, and its dialogs came and went between two."""
+        self.muse_answered(1000)
+        for sent_at, ended in ((1070, False), (990, True)):
+            notify._card_write(SEAT, {"word": "needs you", "since": 900, "episode": "one",
+                                      "sent": True, "sent_at": sent_at})
+            self.assertEqual(bool(notify.answer_written(SEAT)), ended)
+
+    def test_a_muse_answer_read_after_its_question_was_published_ends_it(self):
+        """A question kept back was said before the answer and published after it."""
+        self.muse_answered(1000)
+        notify.record(SEAT, "needs", COLOUR_ASKED, time=1001, asked_at={COLOUR_ASKED: 1001},
+                      question_times={COLOUR_ASKED: 900})
+        with patch.object(notify.history, "owner_time") as waited:
+            self.assertTrue(notify.answer_written(SEAT, 1003))
+        self.assertIsNone(notify.last(SEAT))
+        waited.assert_called_once_with("answered", 1003, 2, session=SEAT)
+
+    def test_a_plans_approval_answers_nothing(self):
+        notify.record(SEAT, "needs", QUESTION)
+        self.hook(**PLAN)
+        self.assertEqual(notify.last(SEAT)["text"], QUESTION)
+
+    def test_a_muse_answer_to_another_question_leaves_it_open(self):
         self.muse_answered(time.time() + 1)
-        for payload in (PLAN, MUSE):
-            notify.record(SEAT, "needs", QUESTION)
-            self.hook(**payload)
-            self.assertEqual(notify.last(SEAT)["text"], QUESTION)
+        notify.record(SEAT, "needs", QUESTION)
+        self.hook(**MUSE)
+        self.assertEqual(notify.last(SEAT)["text"], QUESTION)
 
     def test_a_sub_agents_question_tool_answers_nothing(self):
         notify.record(SEAT, "needs", QUESTION)
