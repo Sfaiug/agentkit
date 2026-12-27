@@ -1285,6 +1285,10 @@ def _remaining(deadline, timeout=None):
     return left if timeout is None else min(left, timeout)
 
 
+class _TooLarge(config.Error):
+    """A server's message longer than ak reads at once."""
+
+
 class MainTarget(NamedTuple):
     socket: str
     rollout: Path
@@ -1502,7 +1506,9 @@ class Client:
                 size = struct.unpack("!H", read(2))[0]
             elif size == 127:
                 size = struct.unpack("!Q", read(8))[0]
-            if second & 128 or size + len(fragments) > 16 * 1024 * 1024:
+            if size + len(fragments) > 16 * 1024 * 1024:
+                raise _TooLarge("Codex app server message too large")
+            if second & 128:
                 raise config.Error("Invalid Codex WebSocket frame")
             data = read(size)
             opcode = first & 15
@@ -2051,6 +2057,15 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
 
     def read(client, target):
         absent = False if unqueued(client) else None
+        found = pages(client, params, absent)
+        # A summary gives a turn's first message alone: one that went into a turn its owner had
+        # just begun stands behind theirs (measured on 0.180.0, 27 Dec 2026).  Where that whole
+        # turn is too large to read, what its summary said stands.
+        with contextlib.suppress(_TooLarge):
+            return found or pages(client, params | {"limit": 1, "itemsView": "full"}, absent)
+        return found
+
+    def pages(client, params, absent):
         page, cursors, seen = client.call("thread/turns/list", params), set(), set()
         while True:
             turns, cursor = page.get("data"), page.get("nextCursor")
