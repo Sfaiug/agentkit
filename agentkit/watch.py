@@ -154,7 +154,9 @@ def ask_inbox(cfg, question, url, sha, log, asked=False, typed=lambda: None):
         return notify.shaped("needs", question, session=name, event_id=f"inbox:{url}:{sha}")
     if orch.ensure(cfg, name, log):
         time.sleep(INBOX_WARMUP)     # the TUI has to be listening before it is typed into
-    line = (f"{question} -- {url} at {sha[:12]}, reviewed by agentkit. The user was pinged with "
+    # its title is its author's words, which put here would read as the owner's
+    line = (f"{question.partition(': ')[0]}{notify.MERGE_ASKED}{url} at {sha[:12]}, reviewed by "
+            "agentkit. The user was pinged with "
             "`ak notify needs`; wait for their yes or no here. On yes run `gh pr merge " + url
             + f" --squash --delete-branch --match-head-commit {sha}` -- it refuses if the author "
             "has pushed since the review, and then the PR needs a new review, not a merge; on no "
@@ -173,14 +175,17 @@ def ask_inbox(cfg, question, url, sha, log, asked=False, typed=lambda: None):
     ours = re.sub(r"\s+", "", line)
     stuck = composer_draft(harness, pane_text(session)) == ours
 
-    def veto(held):
-        # Under the seat lock the other senders type under, held back by an owner question as
-        # recovery nudges are -- except for an earlier PR's merge question, which is ours.  The
-        # screen is read once, before typing: text already in the composer, or a dialog, would
-        # go out with the question as one garbled prompt, and after typing the composer holds
-        # the question.
+    def owners(held):
+        # held back by an owner question as recovery nudges are -- except for an earlier PR's
+        # merge question, which is ours
         notice = notify.last(held)
-        if owner_question(notice) and not str(notice.get("source") or "").startswith("inbox:"):
+        return owner_question(notice) and not str(notice.get("source") or "").startswith("inbox:")
+
+    def veto(held):
+        # Under the seat lock the other senders type under.  The screen is read once, before
+        # typing: text already in the composer, or a dialog, would go out with the question as
+        # one garbled prompt, and after typing the composer holds the question.
+        if owners(held):
             return True
         if composed:
             return False
@@ -191,8 +196,13 @@ def ask_inbox(cfg, question, url, sha, log, asked=False, typed=lambda: None):
             return state == "asking" or draft != ours
         return state in ("draft", "asking") or bool(draft) or relaunch_first(held, line)
 
-    if not type_checked(session, line, log, harness, pending=stuck,
-                        guard=lambda: notify.session_lock(name), veto=veto):
+    if _main_route(name, cfg)[1] is False:
+        put = type_checked(session, line, log, harness, pending=stuck,
+                           guard=lambda: notify.session_lock(name), veto=veto)
+    else:       # keys go to whichever chat its pane has open
+        put = _offer_main(session, {"line": line}, None,
+                          lambda held: owners(held) or relaunch_first(held, line), cfg)
+    if not put:
         log(f"WARN could not type the question into the {name} seat")
         return 1
     log(f"asked the {name} seat: {question}")

@@ -710,12 +710,15 @@ def typed_since(session, since):
             and not isinstance(sent.get("at"), bool) and sent["at"] >= since]
 
 
+# in every line that puts a merge question to the inbox seat (`watch.ask_inbox`), and in no other
+MERGE_ASKED = ". Merge? yes/no -- "
+
+
 def ak_prompt(session, said, notice):
     """The prompt is a line ak typed, rather than the owner's answer to that notice: one typed
-    since its question -- a hand-back, a wait notice -- or the one that put the question to the
-    seat, which carries its words and is typed before the question is recorded
-    (`watch.ask_inbox`); heard before the record, it predates the question and answers nothing
-    anyway (`resolved`).
+    since its question -- a hand-back, a wait notice -- or one that put a merge question to the
+    seat (`MERGE_ASKED`), which is typed before the question is recorded; heard before the
+    record, it predates the question and answers nothing anyway (`resolved`).
 
     The window starts at the question on purpose: ak types only at a quiet prompt, so its line
     is heard before the seat can ask, and every other way of matching typing receipts to prompts
@@ -727,9 +730,7 @@ def ak_prompt(session, said, notice):
     since = (notice or {}).get("time")
     if not isinstance(since, (int, float)) or not said:
         return False
-    # by its key: asked again in other spelling, a question keeps its first words (`_said`)
-    asking = any(question_key(q).casefold() in question_key(said).casefold() for q in questions(notice))
-    return any(sent.get("text") == said and (asking or sent["at"] >= since)
+    return any(sent.get("text") == said and (MERGE_ASKED in said or sent["at"] >= since)
                for sent in typed_since(session, 0))
 
 

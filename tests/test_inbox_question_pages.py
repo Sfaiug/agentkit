@@ -95,7 +95,8 @@ class InboxQuestionPages(unittest.TestCase):
     def test_its_own_line_heard_after_the_record_answers_nothing(self):
         self.assertEqual(watch.ask_inbox({}, QUESTION, PR, SHA, lambda _: None), 0)
         self.assertEqual(len(self.typed), 1)
-        self.assertIn(QUESTION, self.typed[0])
+        self.assertTrue(self.typed[0].startswith(f"PR #9 by bob. Merge? yes/no -- {PR} at {SHA[:12]}"))
+        self.assertNotIn("Fix the api", self.typed[0])      # its author's words, not the owner's
         self.prompt(self.typed[0], notify.last(SEAT)["time"] + 1)
         self.assert_open_and_paged_until_the_owner_answers()
 
