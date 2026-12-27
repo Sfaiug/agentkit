@@ -153,6 +153,11 @@ editor = ["C-g"]
 # `← for agents · ` ahead of the hint, with no other row to tell its prompt by; 0.167.0 warns
 # so on every start with a `-c` override, as ak's.
 footer = ['(?:← for agents · )?\? for shortcuts(?:\s+⚠ \d+ warnings? · f2 to view)?', '⚠ \d+ warnings? · f2 to view']
+# The tabs over its side chats, the whole top row or, where both chats show (0.180.0: from 110
+# columns), what is right of the bar between them; and in the last row the key to one its own chat
+# hides: the `‹` of the top row stands there after the last one is closed too
+side = ' \S.* ×.*\+  › ?'
+hidden = '\^/ for side.*\s*\Z'
 # Physical rows needed to draw queued-question controls above the composer (measured on 0.178.0:
 # 105x4 clips to the composer alone while shift+← still opens the queue; 9 rows shows controls).
 queue_rows = 9

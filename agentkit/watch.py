@@ -1272,6 +1272,10 @@ def screen(harness):
              # it keeps the terminal cursor in its composer's box while keys go there
              # (`off_composer`)
              "cursor": block.get("cursor") is True,
+             # the top row of a side chat's part of the pane, or of all of it (`_side_at`), and
+             # the key to one behind the session's own chat, in the last row
+             "side": _pattern(block.get("side"), path),
+             "hidden": _pattern(block.get("hidden"), path),
              # the keys that hand its composer to $VISUAL, ak's editor (`seat_editor`)
              "editor": tuple(key for key in block.get("editor") or ()
                              if isinstance(key, str) and key),
@@ -1783,6 +1787,24 @@ def pane_capture(session, *, timeout=None):
     rc, out = orch.tmux_out("capture-pane", "-p", "-e", "-J", "-t", _pane(session),
                             socket=orch.seat_socket(session), rows=True, **extra)
     return out if rc == 0 else None
+
+
+def _side_at(harness, captured):
+    """The column a side chat's part of that capture starts at, 0 where it covers it all, else None."""
+    side, top = screen(harness)["side"], strip_sgr(captured.split("\n", 1)[0])
+    return next((terminal_mod.cells(top[:bar.end()]) for bar in re.finditer("^|│", top)
+                 if side and side.fullmatch(top[bar.end():])), None)
+
+
+def side_chat(session, harness):
+    """How a side chat is open in that seat's pane: "shown", over its own chat or beside it, or
+    "hidden" behind it, else None."""
+    rc, rows = orch.tmux_out("capture-pane", "-p", "-t", _pane(session),
+                             socket=orch.seat_socket(session), rows=True)
+    hidden = screen(harness)["hidden"]
+    if rc == 0 and _side_at(harness, rows) is not None:
+        return "shown"
+    return "hidden" if rc == 0 and hidden and hidden.search(rows) else None
 
 
 def strip_sgr(text):

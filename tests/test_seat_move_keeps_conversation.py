@@ -400,6 +400,18 @@ class SeatMove(Sandbox):
         self.assertEqual(watch.seat_read(SEAT)["midturn"]["line"], watch.MIDTURN_LINE)
         self.assertIsNone(watch.seat_read(SEAT).get("usage_wait"))
 
+    def test_a_seat_with_a_side_chat_up_stays(self):
+        """What is typed in it could not be carried on."""
+        config.update_session(SEAT, orchestrator="astra")
+        over = capture("codex-covered-pane.txt").rstrip()       # a real 0.180.0 one, paths invented
+        beside = "\n".join("\x1b[2m  Worked for 3s • 00:42   │" + row for row in over.split("\n"))
+        prompt = capture("codex-prompt-pane.txt")
+        for self.pane in over, beside, prompt + "  ? for shortcuts · ^/ for side":
+            self.assertEqual(self.move("opus"), f"{SEAT} stays on astra: close its side chat first")
+        self.assertEqual(self.respawned, [])
+        self.pane = "  Name │ Status  ‹\n  api  │ a × +  ›\n" + prompt     # closed: its `‹` stays
+        self.assertEqual(self.move("opus"), "")
+
     def test_a_seat_with_a_draft_up_moves_and_carries_the_draft_on(self):
         watch.seat_write(SEAT, state="at_prompt")     # its last reading, from before the draft
         self.pane = capture("claude-draft-pane.txt")

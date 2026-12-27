@@ -5727,7 +5727,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     The record names the new model before the harness is up, so no redress draws the old
     one after it. Nothing on its screen refuses the move: the owner moving it knows what is
     there, and their unsent text goes on into the new composer (`watch.carry_draft`), or the
-    move is refused where it cannot be kept.
+    move is refused where it cannot be kept, as in a side chat.
     A refusal, and a restart whose harness never runs, leave the seat as they found it and
     say so in one line; a restart whose setup fails once its harness runs keeps the move and
     says so. What to say under the rows, or ""; None where `asked(kept)`, the owner's say on
@@ -5834,6 +5834,9 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             session = dict(session, pane=harness_pane(name, seat_socket(session)))
             if not session["pane"]:
                 return f"{name} stays on {old_model}: tmux named no pane of it"
+        if (session and not still and not any(session.get(key) for key in CLOSED)
+                and watch.side_chat(session, old_harness)):
+            return f"{name} stays on {old_model}: close its side chat first"
         pane = (watch.pane_capture(session)
                 if session and not any(session.get(key) for key in CLOSED) else "")
         # asking what the seat kept back for its turn's end, as a typer does, before the harness
