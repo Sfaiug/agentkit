@@ -507,7 +507,7 @@ def run_gate(key, fh):
         # that broke on this host
         passed = step(["bash", str(live_gate())], fh,
                       {"AGENTKIT_ACCEPTANCE_REQUIRED": "1", "AK_LIVE_FAILED": str(failed),
-                       "AK_LIVE_NO_MODEL_CALLS": "0", "AGENTKIT_SMOKE_OFFLINE": "0"},
+                       "AK_LIVE_NO_MODEL_CALLS": "0"},
                       timeout=LIVE_CAP, target_slice=orch.slice_name())
         why = "passed" if passed else "failed"
     else:
@@ -1533,9 +1533,9 @@ def live_tick(log, now, fetched, pushes=None):
          str(int(now) + LIVE_CAP), str(worker.MARK_KILL_GRACE), str(config.HOME / versions.VERSIONS)],
         f"agentkit-live-{check.name}",
         {**config.child_env(), **PINS, "AGENTKIT_ACCEPTANCE_REQUIRED": "1",
-         # set either way: a caller's export must leave no check out of a pass origin's `live` gets.
-         # Here, not in tests/live.sh: a check and its comparison each run their own commit's
-         "AK_LIVE_NO_MODEL_CALLS": "" if pushes else "1", "AGENTKIT_SMOKE_OFFLINE": "",
+         # set either way: a caller's export must leave no check out of a pass origin's `live` gets
+         "AK_LIVE_NO_MODEL_CALLS": "" if pushes else "1",
+         "AGENTKIT_SMOKE_OFFLINE": "",      # the comparison commit's own live.sh may keep it
          worker.RUN_MARKER: str(check)}, os.devnull, log, target_slice=orch.slice_name())
 
 
@@ -1988,8 +1988,8 @@ def keep_current(log, now=None):
     ask finds it again with that login lasting: an installer takes what its channel holds then,
     which only such an ask has just read.  A seat check its gate found spent holds any release
     till that window resets (`_waits_for_spent`); once past it, the next ask probes that login
-    with one `[check]` turn a window before starting anything, extending the hold on a usage
-    refusal and starting the upgrade otherwise, its day up or not.
+    with one `[check]` turn before starting anything, extending the hold on a usage refusal and
+    starting the upgrade otherwise, its day up or not.
     """
     if agentkit_dir().resolve() != config.REPO:
         return
@@ -2042,7 +2042,10 @@ def keep_current(log, now=None):
         go = behind and not spent and (entry.get("tried") != newest or now - started >= RETRY_AFTER
                                        or started < until)
         held = go and left_as_is()
-        if until and go and not held and entry.get("probed") != until:
+        short = lambda: _waits_for_login(
+            "upgrade", f"{name}'s upgrade", margin("live") + margin("fresh"), log, now)
+        waits = go and not held and short()
+        if until and go and not (held or waits):
             if probed := _probe_spent(name, now, log):
                 probed = float(f"{probed:.0f}")
                 _write_state(_spent_path(name), f"{probed:.0f}")
@@ -2051,12 +2054,9 @@ def keep_current(log, now=None):
             elif (current := _spent_until(name)) > now:
                 _waits_for_spent(name, installed, newest, current, log)
                 go = False
-            else:   # kept before a login can hold it or its log fail: one turn a window
-                entry["probed"] = until
-                record.write_text(json.dumps({**asked, name: entry}))
-        # after that turn, which can take a minute of a login's life
-        waits = go and not held and _waits_for_login(
-            "upgrade", f"{name}'s upgrade", margin("live") + margin("fresh"), log, now)
+            # that turn took of the logins' life; a hold keeps the record, so a later ask starts it
+            elif not (waits := short()) and _spent_until(name) == until:
+                _unlink(_spent_path(name))
         asked[name] = {**entry, "asked": now, "found": newest,
                        **({"tried": newest, "started": now} if go and not (held or waits) else {})}
         record.write_text(json.dumps(asked))

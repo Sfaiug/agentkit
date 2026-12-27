@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_update_waits_for_spent_seat_check import (  # noqa: E402
@@ -88,19 +88,19 @@ class UpgradeProbesSpentWindow(WaitsForSpentSeatCheck):
         self.assertEqual(self.tick(RESET + HOUR)[0], "the background upgrade of acme:")
         self.assertEqual(len(self.turns), 1)
 
-    def test_a_login_that_holds_it_past_the_reset_costs_an_hour_and_no_second_turn(self):
+    def test_a_login_holding_it_past_the_reset_before_or_after_the_turn_costs_an_hour(self):
         self.hold_acme()
         self.write(spent="", until="", exit="0")
-        with patch.object(update.lend, "first_lapse", return_value=(RESET + 120, "acme")) as login:
-            with self.assertRaises(OSError):    # nor does a log that fails while it is held
-                self.tick(RESET, log=Mock(side_effect=OSError))
-            [said] = self.tick(RESET)
-            self.assertTrue(said.startswith("acme's upgrade waits: acme's login lapses at "), said)
-            self.assertFalse((self.root / "acme.calls").exists())
-            login.return_value = (RESET + 10 * HOUR, "acme")
-            self.assertEqual(self.tick(RESET + HOUR), [UPGRADING.format("acme", "2.0.0")])
+        short, lasting = (RESET + 120, "acme"), (RESET + 20 * HOUR, "acme")
+        with patch.object(update.lend, "first_lapse",
+                          side_effect=[short, lasting, short, lasting, lasting]):
+            for turns in (0, 1):
+                [said] = self.tick(RESET + turns * HOUR)
+                self.assertTrue(said.startswith("acme's upgrade waits: acme's login lapses"), said)
+                self.assertEqual(len(self.turns), turns)
+                self.assertFalse((self.root / "acme.calls").exists())
+            self.assertEqual(self.tick(RESET + 2 * HOUR), [UPGRADING.format("acme", "2.0.0")])
         self.assertEqual((self.root / "acme.installed").read_text(), "2.0.0\n")
-        self.assertEqual(len(self.turns), 1)
 
     def test_past_reset_other_turn_failures_start_upgrade(self):
         cases = (

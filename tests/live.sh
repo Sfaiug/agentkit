@@ -19,4 +19,8 @@ if [ -n "${AK_LIVE_FAILED:-}" ]; then
   : >"$AK_LIVE_FAILED.skipped"
 fi
 unset AK_SHARD AK_ONLY   # host certification always exercises the whole live suite
+# Nor may an exported offline mode pass it with nothing checked. A host that only follows `live`
+# (AK_LIVE_NO_MODEL_CALLS=1) keeps what its launcher set: one older than this line compares this
+# commit with its own, and a fault only this one looked for would hold it there.
+[ "${AK_LIVE_NO_MODEL_CALLS:-}" = 1 ] || unset AGENTKIT_SMOKE_OFFLINE
 exec bash "$(dirname -- "${BASH_SOURCE[0]}")/smoke.sh"
