@@ -1,5 +1,5 @@
 """`ak usage`'s `a month`, in the table and on a narrow card, is what one login of its plan costs
-in `[money] currency` as the Money page prices and writes it (tests/test_key_config_money.py):
+in `[money] currency`:
 Claude's Max 20x `€180` in euros, `EUR 180` without UTF-8, and ChatGPT's Plus, which has no euro
 price, `-`; a price typed under `[money.paid]` wins over the list price, and `[money] vat` adds to
 a list price.
