@@ -81,7 +81,7 @@ class SessionMarks(Lists):
 
     def test_by_mouse_at_40_columns(self):
         screen = self.open(session="fix-api", cols=40, rows=60)
-        self.click_on(screen, "● high   ■ high", "builds □ low □ medium ■ high □ xhigh", 11)
+        self.click_on(screen, "builds    ■ high", "builds □ low □ medium ■ high □ xhigh", 12)
         both = "builds □ low □ medium ■ high ■ xhigh"
         self.click_on(screen, "□ xhigh", both, 3)
         self.click_on(screen, "high + xhigh", "", 8)        # folded, and open again

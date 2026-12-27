@@ -23,8 +23,8 @@ def stamp(at):
 
 
 def opus_effort(screen):
-    """The effort Opus 5.5's row shows beside its orchestrator mark, after that mark's bar."""
-    return next((line.split()[5] for line in screen.split("\n")
+    """The effort Opus 5.5's row shows beside its orchestrator mark."""
+    return next((line.replace("]", "] ").split()[4] for line in screen.split("\n")
                  if line.lstrip("› ").startswith("Opus 5.5")), None)
 
 

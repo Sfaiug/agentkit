@@ -113,17 +113,12 @@ class OpenConfigEfforts(Lists):
         screen.through(ESC)
         screen.leave()
 
-    def test_a_click_on_the_word_opens_and_one_on_its_bar_takes_that_level(self):
+    def test_a_click_on_the_word_opens_and_folds(self):
         screen = self.open()
         before = screen.path.read_bytes()
-        line = row(screen.frame(), "opus")[1]
-        bar = re.search(r"[━─]+ +high", line)[0]
-        self.click_on(screen, bar, "orch □ low □ medium ■ high □ xhigh", len(bar) - 1)
+        self.click_on(screen, "high", "orch □ low □ medium ■ high □ xhigh")
         self.assertEqual(screen.path.read_bytes(), before)
-        # still open, on what the cell now shows
-        self.click_on(screen, bar, "orch □ low ■ medium □ high □ xhigh", 1)
-        self.assertEqual(screen.saved()["models"]["opus"]["effort"], "medium")
-        screen.through(ESC)
+        self.click_on(screen, "high", "")
         screen.leave()
 
     def test_a_refused_save_leaves_the_ticks(self):

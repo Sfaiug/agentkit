@@ -27,7 +27,7 @@ MODELS = {"opus": {"effort": "high"}, "astra": {"harness": "codex", "effort": "h
 def cells(screen, name):
     """What `name`'s row draws after its label, mark by mark and effort by effort."""
     line = next((line for line in screen.split("\n") if line.lstrip("› ").startswith(name)), "")
-    return line.lstrip("› ")[len(name):].split()
+    return line.lstrip("› ")[len(name):].replace("]", "] ").split()
 
 
 def record(home, name):
@@ -75,14 +75,14 @@ class NewSeatsMayStartWithNoReviewer(unittest.TestCase):
         term.keys("c")
         term.wait(lambda screen: "a apply to current sessions   esc back" in screen)
         term.keys("Down", "Right", "Right", "Right")  # past Astra's build mark and effort
-        term.wait(lambda screen: cells(screen, "6 Astra")[4:5] == ["[■]"])
+        term.wait(lambda screen: cells(screen, "6 Astra")[3:4] == ["[■]"])
         term.keys("Space")
-        term.wait(lambda screen: cells(screen, "6 Astra")[4:] == ["[□]"])
+        term.wait(lambda screen: cells(screen, "6 Astra")[3:] == ["[□]"])
         until(lambda: self.defaults().get("reviewers") == [])
         term.keys("Up", "Left")                       # Opus's build mark, none reviewing
-        term.wait(lambda screen: cells(screen, "Opus 5.5")[3:] == ["[□]", "□"])
+        term.wait(lambda screen: cells(screen, "Opus 5.5")[2:] == ["[□]", "□"])
         term.keys("Space")
-        term.wait(lambda screen: cells(screen, "Opus 5.5")[3:4] == ["[■]"])
+        term.wait(lambda screen: cells(screen, "Opus 5.5")[2:3] == ["[■]"])
         until(lambda: self.defaults()["workers"] == ["astra", "opus"])
         self.assertEqual(self.defaults()["reviewers"], [])
         term.keys("Escape")

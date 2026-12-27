@@ -86,10 +86,10 @@ class ConfigScreenEdits(unittest.TestCase):
 
     def test_space_on_a_build_effort_steps_it_up_in_the_seat_s_record(self):
         self.term.keys("j", "Right", "Right")
-        self.term.wait(lambda screen: "› 6 Astra     ○                   ■  ━━━───  high     ■  ━━━───  high"
+        self.term.wait(lambda screen: "› 6 Astra              ○                         ■ high                    ■ high"
                        in rows(screen))
         self.term.keys("Space")
-        self.term.wait(lambda screen: "› 6 Astra     ○                   ■  ━━━━──  xhigh    ■  ━━━───  high"
+        self.term.wait(lambda screen: "› 6 Astra              ○                         ■ xhigh                   ■ high"
                        in rows(screen))
         self.term.keys("Escape")            # the page applies it as it closes
         self.term.wait(lambda screen: f"›  1   {SEAT}" in screen and "esc leave" in screen)
@@ -117,7 +117,7 @@ class ConfigScreenEdits(unittest.TestCase):
         self.fakes["codex"].answer("interactive", f"sh -c 'echo $TMUX_PANE >{ran}; exec sleep 600'")
         # as Codex's adapter does: its TUI takes no conversation id of ak's making
         self.fakes["codex"].answer("interactive", "", 3, given=["new"])
-        marked = "› 6 Astra    [○]                  ■  ━━━───  high     ■  ━━━───  high"
+        marked = "› 6 Astra             [○]                        ■ high                    ■ high"
         self.term.keys("j")
         self.term.wait(lambda screen: marked in rows(screen))
         pane, record = self.pane(), self.record.read_text()
@@ -134,9 +134,9 @@ class ConfigScreenEdits(unittest.TestCase):
         # asked again, and `Restart` moves it
         self.asked("6 Astra")
         self.term.keys("Down", "Enter")
-        self.term.wait(lambda screen: "› 6 Astra    [●] ━━━───  high     ■  ━━━───  high     ■  ━━━───  high"
+        self.term.wait(lambda screen: "› 6 Astra             [●]high                    ■ high                    ■ high"
                        in rows(screen)
-                       and "  Fable 5.1   ○                   □                   □" in rows(screen)
+                       and "  Fable 5.1            ○                         □                         □" in rows(screen)
                        and key_line(screen) == ORCH_KEYS)
         now = json.loads(self.record.read_text())
         self.assertEqual((now["orchestrator"], now["workers"]), ("astra", ["astra"]))
@@ -154,7 +154,7 @@ class ConfigScreenEdits(unittest.TestCase):
         self.term.keys("k")
         self.asked("Fable 5.1")
         self.term.keys("Down", "Enter")
-        self.term.wait(lambda screen: "› Fable 5.1  [●] ━━━━─   xhigh    □                   □"
+        self.term.wait(lambda screen: "› Fable 5.1           [●]xhigh                   □                         □"
                        in rows(screen))
         self.assertEqual(json.loads(self.record.read_text())["orchestrator"], "fable")
 

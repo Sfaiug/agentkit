@@ -69,13 +69,6 @@ class ConfigBodyHelpers(Sandbox):
         return any(word in re.split(" · |, ", terminal.plain(lines[line], True).rsplit("  ", 1)[-1])
                    for line, (row, _) in places.items() if row == ("model", name))
 
-    def single(self, name, word, width, utf8):
-        levels = menu.effort_levels(self.cfg["models"][name], self.cfg)
-        with patch.object(terminal, "utf8", return_value=utf8):
-            bar = terminal.plain("".join(terminal.effort_cells(
-                len(levels), levels.index(word) + 1 if word in levels else 0)), True)
-        return [bar, word] if width > 40 else [word]
-
 
 class ConfigEffortWords(ConfigBodyHelpers):
 
@@ -88,18 +81,17 @@ class ConfigEffortWords(ConfigBodyHelpers):
                 self.assertEqual(cells["opus", number], "high + xhigh", (width, utf8))
             self.assertEqual(len(rows["opus"]), 4 if width == 40 else 1)
 
-    def test_each_role_draws_its_own_and_a_lone_scalar_keeps_its_bar(self):
+    def test_each_role_draws_its_own_and_a_lone_scalar_is_its_word(self):
         record = {"orchestrator": "opus", "workers": ["opus", "astra"], "reviewers": ["astra"],
                   "efforts": {"astra": {"effort": "xhigh", "review_effort": "low"}},
                   FIELD: {"orchestrator": {"opus": ["max"]},
                           "executor": {"opus": EVERY, "astra": ["high", "xhigh"]}}}
         for width, utf8, _, _, cells in self.shapes(record):
             shape = width, utf8
-            self.assertEqual(cells["opus", 3].split(), self.single("opus", "max", *shape))
-            self.assertEqual(cells["opus", 4],
-                             " + ".join(EVERY) if width > 40 else "5 efforts", shape)
+            self.assertEqual(cells["opus", 3], "max")
+            self.assertEqual(cells["opus", 4], "5 efforts", shape)
             self.assertEqual(cells["astra", 4], "high + xhigh", shape)
-            self.assertEqual(cells["astra", 5].split(), self.single("astra", "low", *shape))
+            self.assertEqual(cells["astra", 5], "low")
             self.assertNotIn(("astra", 3), cells)
 
     def test_wide_efforts_and_lone_model_keep_distinct_names_and_heads(self):
@@ -113,9 +105,9 @@ class ConfigEffortWords(ConfigBodyHelpers):
         lone = {"orchestrator": "opus", "workers": ["opus"], "reviewers": ["opus"],
                 FIELD: {"executor": {"opus": ["high", "xhigh"]}}}
         for width, utf8, _, rows, cells in self.shapes(lone):
-            self.assertEqual(cells["opus", 3].split(), self.single("opus", "xhigh", width, utf8))
+            self.assertEqual(cells["opus", 3], "xhigh")
             self.assertEqual(cells["opus", 4], "high + xhigh", (width, utf8))
-            self.assertEqual(cells["opus", 5].split(), self.single("opus", "xhigh", width, utf8))
+            self.assertEqual(cells["opus", 5], "xhigh")
             if width == 40:
                 self.assertEqual((len(rows["opus"]), rows["opus"][0][2:]), (4, "Opus 5.5"))
 
@@ -124,49 +116,45 @@ class ConfigEffortWords(ConfigBodyHelpers):
         self.cfg["models"]["opus"]["exec_effort"] = word
         marked = {"orchestrator": "opus", "workers": ["opus"], FIELD: {"executor": {"opus": [word]}}}
         for width, _, _, _, cells in self.shapes(marked):
-            self.assertEqual(cells["opus", 4].split()[-1] if width > 40 else cells["opus", 4],
-                             word if width > 40 else "1 effort")
+            self.assertEqual(cells["opus", 4], "1 effort")
 
-    def test_bar_level_clicks_count_only_visible_levels_and_combinations_or_counts_open(self):
+    def test_clicks_on_combinations_or_counts_open(self):
         wide = {"orchestrator": "opus", "workers": ["opus"], "reviewers": ["opus"],
                 FIELD: {"executor": {"opus": ["high", "xhigh"]}}}
         compact = {"orchestrator": "opus", "workers": ["opus"], FIELD: {"executor": {"opus": EVERY}}}
-        for width, record, col, offset, key, want in (
-                (120, wide, 3, 0, "effort", "low"), (120, wide, 3, 5, "effort", "max"),
-                (120, wide, 4, 0, None, None), (40, compact, 4, 0, None, None)):
+        for width, record in ((120, wide), (40, compact)):
             picked = copy.deepcopy(record)
-            with self.subTest(width=width, col=col, offset=offset), \
+            with self.subTest(width=width), \
                     patch.object(terminal, "layout_width", return_value=width), \
                     patch.object(terminal, "height", return_value=40), \
                     patch.object(terminal, "utf8", return_value=True), \
                     patch.object(menu, "config_meters", return_value=([], {})):
                 _, places = menu.config_body(self.cfg, selected=record, rows=())
                 line, first = next((ln, s) for ln, (r, cs) in places.items()
-                                   if r == ("model", "opus") for s, _, n in cs if n == col)
-                keys = [terminal.Key("click", row=line + 3, col=first + offset), terminal.Key("esc")]
-                keys += [terminal.Key("esc")] * (key is None)       # the first folds the list
+                                   if r == ("model", "opus") for s, _, n in cs if n == 4)
+                keys = [terminal.Key("click", row=line + 3, col=first), *[terminal.Key("esc")] * 2]
                 with patch.object(terminal, "read_key", side_effect=keys) as read, redirect_stdout(io.StringIO()):
                     menu.config_matrix(self.cfg, None, selected=picked, born=True)
                 self.assertEqual(read.call_count, len(keys))
-            self.assertEqual(picked, {**record, "efforts": picked["efforts"]} if key else record)
-            self.assertEqual(picked.get("efforts", {}).get("opus", {}).get(key), want)
+            self.assertEqual(picked, record)
 
     def test_a_row_too_wide_for_its_words(self):
         record = {"orchestrator": "astra", "back_to": "opus", "workers": ["astra"],
-                  FIELD: {role: {"astra": [*EVERY, "ultra"]} for role in ROLES[1:]}}
+                  FIELD: {role: {"astra": EVERY[:-1]} for role in ROLES[1:]}}
         for width, utf8, page, rows, cells in self.shapes(record):
             self.assertTrue(self.has_note(page, "astra"), (width, utf8))
             if width > 40:
                 self.assertEqual((len(rows["astra"]), rows["astra"][0].endswith("in use")), (2, False))
-                self.assertEqual(cells["astra", 5], " + ".join([*EVERY, "ultra"]))
+                self.assertEqual(cells["astra", 5], " + ".join(EVERY[:-1]))
 
-    def test_wrapped_status_paging_hides_offscreen_edits_and_bar_click_survives_resize(self):
+    def test_wrapped_status_paging_hides_offscreen_edits(self):
         wide = {"orchestrator": {"opus": ["xhigh"], "fable": EVERY}, "executor": {"fable": EVERY}}
         for cols, rows, workers, seq, downs, extra in (
-                (40, 11, ["opus"], RIGHT, (), {}), (40, 12, ["opus"], RIGHT * 5, (1,), {}),
+                (40, 11, ["opus"], RIGHT, (), {}),
+                (40, 12, ["opus"], RIGHT * 5, (1,), {"reviewer": {"fable": ["high", "xhigh", "max"]}}),
                 (65, 10, ["opus"], RIGHT * 5, (1,), {}),
-                (48, 11, ["opus", "fable"], RIGHT * 3, (1, 2), {}),
-                (48, 11, ["opus", "fable"], RIGHT * 3, (1, 2), wide)):
+                (49, 11, ["opus", "fable"], RIGHT * 3, (1, 2), {}),
+                (49, 11, ["opus", "fable"], RIGHT * 3, (1, 2), wide)):
             child = with_token_notice(orchestrator="fable", back_to="opus", reviewers=["fable"],
                                       role_choices={"reviewer": {"fable": EVERY}, **extra})
             for count in downs or (0,):
@@ -174,10 +162,10 @@ class ConfigEffortWords(ConfigBodyHelpers):
                 screen.frame()
                 shown = screen.through(seq)
                 if not downs:
-                    self.assertTrue(any("Fab" in line and "xhigh" in line for line in shown), shown)
+                    self.assertTrue(any("▒ xhigh  in use" in line for line in shown), shown)
                     screen.leave()
                     continue
-                if cols == 48:
+                if cols == 49:
                     self.assertEqual(shown.lit[1], "max" if extra else "xhigh")
                 frame = screen.through(DOWN * count)
                 self.assertTrue(frame.lit is None and "step" not in frame[-1])
@@ -189,19 +177,6 @@ class ConfigEffortWords(ConfigBodyHelpers):
                 self.assertEqual((fable.get("exec_effort", fable["effort"]), "review_effort" in fable,
                                   "continue_with" in screen.record()), ("xhigh", False, False))
                 self.assertTrue(cols != 65 or any("Opus" in line for line in after), after)
-        word = "adaptive-extended-reasoning-mode"
-        resized = CHILD.replace("usage.collect =", (
-            f"import fcntl, struct, termios\nconfig.update_session(session, reviewers=[], "
-            f"efforts={{'opus': {{'effort': 'xhigh', 'exec_effort': {word!r}}}}})\n"
-            "read_key = terminal.read_key\nterminal.read_key = lambda *a, **k: ((p := read_key(*a, **k)), "
-            "p and p.name == 'click' and fcntl.ioctl(sys.stdin.fileno(), termios.TIOCSWINSZ, "
-            "struct.pack('HHHH', 50, 40, 0, 0)))[0]\nusage.collect ="), 1)
-        screen = Screen(self, workers=["opus"], child=resized, cols=120, rows=50)
-        number, line = next((n, ln) for n, ln in enumerate(screen.frame(), 1) if word in ln)
-        col = re.search(r"[━─]+(?= +" + word + ")", line).start() + 2
-        screen.through(f"\x1b[<0;{col};{number}M\x1b[<0;{col};{number}m".encode())
-        screen.leave()
-        self.assertEqual(screen.record()["efforts"]["opus"]["exec_effort"], "medium")
 
 
 if __name__ == "__main__":

@@ -117,13 +117,13 @@ class NewRow(unittest.TestCase):
             self.back_on_the_menu("fix-api", "2 fix-api Fable 5.1 xhigh ○ idle")
 
     def test_tab_opens_the_model_picker_and_esc_comes_back_to_the_row(self):
-        fable = "› Fable 5.1  [●] ━━━━─   xhigh    ■  ━━━━─   xhigh    ■  ━━━━─   xhigh"
-        astra = "  6 Astra     ○                   ■  ━━━───  high     ■  ━━━───  high"
+        fable = "› Fable 5.1           [●]xhigh                   ■ xhigh                   ■ xhigh"
+        astra = "  6 Astra              ○                         ■ high                    ■ high"
 
         def picker(screen):
             shown = rows(screen)
             return (shown[0].startswith("agentkit · new session") and PICKER_KEYS in shown
-                    and "             orch                builds              reviews" in shown
+                    and "                       orch                      builds                    reviews" in shown
                     and under(shown, "Claude Code") == fable and under(shown, "Codex") == astra)
 
         self.menu.keys("Tab")
@@ -140,7 +140,7 @@ class NewRow(unittest.TestCase):
         self.menu.keys("Tab")
         self.menu.wait(PICKER_KEYS)
         self.menu.keys("Down", "Right", "Space")    # astra no longer builds
-        unmarked = "› 6 Astra     ○                  [□]                  ■  ━━━───  high"
+        unmarked = "› 6 Astra              ○                        [□]                        ■ high"
         self.menu.wait(lambda screen: under(rows(screen), "Codex") == unmarked)
         self.menu.keys("Escape")
         # the two top lines name the picks: astra only reviews

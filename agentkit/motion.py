@@ -8,8 +8,7 @@ light crosses its line, either's row glowing in its word's colour as it fades; t
 opens comes up as the highlight comes to it, and a page's rows as it is turned to; each
 progress line grows to its length as the menu opens and glides to a new one as its plan moves,
 its count counting up with it, as a usage meter does as it opens and to a new reading
-(menu.draw, menu.gliding); an effort's
-bar a step filled rises into place and a step onto a model's highest effort sends a light
+(menu.draw, menu.gliding); a step onto a model's highest effort sends a light
 through its word, a mark set fills and one cleared empties, one whose change was refused shakes;
 a card fades in once, as it is asked, and a page's content under its
 header as it opens, its name writing itself out in the header; the rule under a screen's
@@ -37,7 +36,7 @@ from .themes import RAINBOW
 FRAME = 1 / 20      # at most twenty frames a second
 # Each kind of motion takes one time wherever it is drawn (docs/cli-design.md, Motion).
 FADE = 0.15         # seconds what comes up out of the background takes: a row's line, a page
-FILL = 0.1          # ... a cell takes to fill or empty: a mark, an effort's cell
+FILL = 0.1          # ... a cell takes to fill or empty: a mark
 SWEEP = 0.45        # ... a light takes to pass once: across a done seat's line, an effort's word, a rule
 BREATH = 2.0        # ... a breathing cell out to its dimmer tone and back, and a light's round
 DIMMER = 0.5        # ... that tone: half way from its colour to the background
@@ -128,22 +127,6 @@ def settling(glyph, word, began, bright=False):
     def at(now):
         return tinted(glyph, word, -BRIGHTER * (1 - eased((now - began) / SETTLE)), bright)
     return at, began + SETTLE
-
-
-def filling(up, began, bright=False):
-    """One of an effort's cells (terminal.effort_cells) that a step filled -- `up` -- or emptied,
-    its turn at `began`: as it was until then, for the first half of FILL seconds a filled one
-    lit and an emptied one still full but dim, and then as the draw wrote it; and when it is
-    still."""
-    full, empty = terminal.effort_cells(2, 1)        # each as a draw writes it
-    shown = terminal.plain(full)
-    middle = terminal.styled(shown, terminal.faded("working", -BRIGHTER) if up else "dim")
-
-    def at(now):
-        text = ((empty if up else full) if now < began else
-                middle if now < began + FILL / 2 else full if up else empty)
-        return terminal.bright(text) if bright else text
-    return at, began + FILL
 
 
 def shimmering(word, began, kind=None, bright=False):

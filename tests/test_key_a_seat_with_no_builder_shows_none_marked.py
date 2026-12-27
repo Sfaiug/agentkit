@@ -28,7 +28,7 @@ SEAT = "acme-fix"
 def cells(screen, name):
     """What `name`'s row draws after its label, mark by mark and effort by effort."""
     line = next((line for line in screen.split("\n") if line.lstrip("› ").startswith(name)), "")
-    return line.lstrip("› ")[len(name):].split()
+    return line.lstrip("› ")[len(name):].replace("]", "] ").split()
 
 
 def until(test):
@@ -51,14 +51,14 @@ class ASeatWithNoBuilderShowsNoneMarked(unittest.TestCase):
         term = models_page(self, home, SEAT, env={"NO_COLOR": "1"})
         # the orchestrator's effort, then its build mark and review mark open, nothing beside them
         term.wait(lambda screen: "esc back" in screen and cells(screen, "Opus 5.5") == [
-            "[●]", "━━━──", "high", "□", "□"] and cells(screen, "6 Astra") == [
-            "○", "□", "■", "━━━───", "high"])
+            "[●]", "high", "□", "□"] and cells(screen, "6 Astra") == [
+            "○", "□", "■", "high"])
         term.keys("Right", "Right", "Space")          # Space on Opus 5.5's build mark
         term.wait(lambda screen: cells(screen, "Opus 5.5") == [
-            "●", "━━━──", "high", "[■]", "━━━──", "high", "□"])
+            "●", "high", "[■]", "high", "□"])
         until(lambda: json.loads(record.read_text())["workers"] == ["opus"])
         term.keys("Space")
-        term.wait(lambda screen: cells(screen, "Opus 5.5") == ["●", "━━━──", "high", "[□]", "□"])
+        term.wait(lambda screen: cells(screen, "Opus 5.5") == ["●", "high", "[□]", "□"])
         until(lambda: json.loads(record.read_text())["workers"] == [])
 
 

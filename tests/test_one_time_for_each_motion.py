@@ -106,9 +106,6 @@ class OneTime(Screens):
                              lambda: menu.show_config(False, Keyboard(), "fix-api"))
             self.assert_takes(seen, self.cells(seen(REST)[0], "Opus 5.5", "■"), 0.09, 0.1,
                               clock=True)
-        with self.subTest("an effort stepped up on `c`"):
-            seen = self.stepped()
-            self.assert_takes(seen, self.cells(seen(REST)[0], "Opus 5.5"), 0.09, 0.1, clock=True)
 
     def test_a_slow_save_or_switch_draws_no_wait_over_the_fake_clock(self):
         # a loaded host can delay a save past motion.WAIT or a switch past motion.FRAME: neither
@@ -134,9 +131,7 @@ class OneTime(Screens):
         with self.subTest("none through an effort with no word, `c` drawn"), \
                 patch.dict(CATALOG, {"claude-opus-5-5": ["low", ""]}):
             seen = self.stepped()
-            bar = self.cells(seen(REST)[0], "Opus 5.5")
-            self.assertEqual([seen(REST)[0][cell][0] for cell in bar], ["━", "━"])
-            rest = [cell for cell in self.under(seen, bar[0][0]) if cell not in bar]
+            rest = self.under(seen)
             for seconds in (0, 0.09, 0.44):
                 self.assertEqual(*([seen(at)[0][cell] for cell in rest] for at in (seconds, REST)))
 
