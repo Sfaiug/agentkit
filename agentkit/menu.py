@@ -7275,9 +7275,9 @@ def setting(cfg, page, table, read):
     (config.audit, money.currency) takes the table: the setting, else the
     one left once each key `read` cannot take on its own is dropped, so the first change mends a
     table nothing reads, and one that is not a table keeps nothing; why `read` takes none, or "";
-    and `write(key, value)`, which sets `key` to `value`, or takes it out for None, beside the
-    keys kept and saves it, `cfg` with it (_saved), once `read` takes it, else writes nothing and
-    returns why, else ""."""
+    and `write(key, value)`, which sets `key` to `value`, or takes it out for None, and each key
+    of `more`, beside the keys kept and saves it, `cfg` with it (_saved), once `read` takes it,
+    else writes nothing and returns why, else ""."""
     held, kept = cfg.get(table), {}
     for key, value in held.items() if isinstance(held, dict) else ():
         try:
@@ -7286,8 +7286,8 @@ def setting(cfg, page, table, read):
             continue
         kept[key] = value
 
-    def write(key, value):
-        changed = {**kept, key: value}
+    def write(key, value, **more):
+        changed = {**kept, **more, key: value}
         if value is None:
             del changed[key]
         try:
@@ -7433,15 +7433,18 @@ def config_money(cfg):
 def price_field(cfg, provider, plan, write, draw, shown=None):
     """Open the shared `Money`/`Subscriptions` price field for `(provider, plan)` in `cfg`'s
     currency, writing `[money.paid.<currency>.<provider>]` via `write` (`New()` on change).  It
-    opens on `shown`, the price as it stands, where given, which Enter leaves as it is."""
+    opens on `shown`, the price as it stands, where given, which Enter leaves as it is.  A
+    currency typed with it, `$200` or `180 €`, becomes the one of every price."""
     code = money.currency(cfg)
     typed = terminal.field("    ", "a month · empty: the list price",
                            around=lambda line: draw([line]), tabs=True, text=shown or "")
     if typed is None or terminal.is_esc(typed) or typed == shown:
         return ""
+    named, typed = usage.amount_typed(typed)
     value = money.parse(typed) if typed else None
-    if typed and value is None:
+    if (named or typed) and value is None:
         return "a price is a number like 180 or 180.50"
+    moved, code = {"currency": named} if named not in (None, code) else {}, named or code
     held = cfg.get("money", {}).get("paid") if isinstance(cfg.get("money"), dict) else None
     if value is None:
         if money.typed(cfg, provider, plan, code) is None:
@@ -7465,7 +7468,8 @@ def price_field(cfg, provider, plan, write, draw, shown=None):
     if isinstance(table.get(plan), dict):
         return f"money: [money.paid.{code}.{provider}] {plan} is a table"
     was, table[plan] = table.get(plan), value
-    return write("paid", updated) or ("" if _same_value(was, value) else New())
+    return write("paid", updated, **moved) or (
+        "" if _same_value(was, value) and not moved else New())
 
 
 def plan_rows(cfg, counts, counted, write):

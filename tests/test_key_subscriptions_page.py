@@ -135,6 +135,14 @@ class SubscriptionsPage(unittest.TestCase):
                     line[:29] for line in lines(screen)})
             self.assertEqual(akconfig.read(self.home).get("money", {}).get("paid"), paid)
 
+    def test_a_currency_typed_with_a_price_becomes_the_one_of_every_price(self):
+        for typed, says in ("180€", ""), ("$", "a price is a number like 180 or 180.50"):
+            self.term.keys("Enter", *["BSpace"] * 3, *typed, "Enter")
+            self.term.wait(lambda screen: "plan   € a month" in screen and says in screen
+                           and "ULTRA        180" in screen and PRICE in lines(screen))
+            self.assertEqual(akconfig.read(self.home)["money"], {
+                "currency": "EUR", "paid": {"EUR": {"anthropic": {"max 20x": 180}}}})
+
     def test_a_reading_that_lands_shows_without_a_key(self):
         # the menu's opening probe written first, or it writes back the reading it took before
         usage = self.home.path / ".agentkit/state/usage.json"

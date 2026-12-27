@@ -2233,6 +2233,16 @@ def amount(code, value):
     return digits if not code else f"{SIGNS[code] if terminal.utf8() else code + ' '}{digits}"
 
 
+def amount_typed(text):
+    """`$200`, `180 €`, `EUR 180` as (the currency it names, of money.TABLES, or None, the rest)."""
+    for code in money.TABLES:
+        for mark in map(re.escape, (SIGNS[code], code)):
+            rest = re.sub(rf"^\s*{mark}\s*|\s*{mark}\s*$", "", text, count=1, flags=re.I)
+            if rest != text:
+                return code, rest
+    return None, text
+
+
 def credits_note(prov):
     """`62,469 credits left`, or `$12.40 credits left` in a `currency`, `unlimited credits`, or
     "" for none."""
