@@ -78,6 +78,18 @@ class Health(seats.SeatErrorRecord):
             self.answer, self.pane = "accepted", ""
             self.taken = lambda: self.records(seats.started("turn-2"))
 
+        def unsaved():      # stopped before it saved that its owner was asked
+            self.state["stalls"][self.name].pop("told")
+            overloaded()
+
+        def parted():       # as by a rename in a look
+            self.state["stalls"].pop(self.name)
+            self.records(*seats.answered("codex", "Done."))
+
+        def paused():
+            self.records(*seats.answered("codex", "Done."))
+            config.set_seat_paused(self.name, True)
+
         def exited():
             self.records(*seats.answered("codex", "Done."))
             self.seat["exited"] = True
@@ -94,7 +106,7 @@ class Health(seats.SeatErrorRecord):
         self.records(*seats.answered("codex", "Which port?"))
         watch.notify.record(self.name, "needs", "Which port?")      # its own, in that one's place
         self.assertEqual((asked(60), self.state["stalls"]), ("Which port?", {}))
-        for goes_on in continued, overloaded, lambda: self.records(*seats.failed(
+        for goes_on in continued, overloaded, unsaved, parted, paused, lambda: self.records(*seats.failed(
                 "codex", limited, None, "exceeded retry limit, last status: 429 Too Many Requests")), exited:
             self.answer = "unsent"
             self.seat_refused()
@@ -105,6 +117,7 @@ class Health(seats.SeatErrorRecord):
             goes_on()
             self.assertEqual(asked(60), "")
             self.seat.pop("exited", None)
+            config.set_seat_paused(self.name, False)
             self.pane = "› half a line"
             overloaded()
             self.assertEqual([asked(60), asked(watch.STALL_WAIT), self.typed], ["", "", ["continue"]])
