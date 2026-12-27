@@ -1,5 +1,5 @@
 """A check that ends red leaves its suite's measured cost as it was: only a pass that ended green
-measures what one piece needs, and a red one records how long it took and no more.
+measures what one piece needs.
 
 Black-box: `AK_BIN` checks a landing line through tests/fixtures/akline.py, its suite split
 into pieces, on a host whose readings (AK_HOST_READINGS) give each box a day of waiting for a
@@ -36,7 +36,6 @@ class ARedCheckLeavesTheSuitesCostAsItWas(unittest.TestCase):
         line = Line({"t/a.sh": "test ! -f red.txt\n"})
         self.addCleanup(line.close)
         first = self.cost_after(line, {"red.txt": "x\n"}, "fix")
-        self.assertIn("wall_seconds", first)
         self.assertFalse(set(NEEDS) & set(first), first)
         green = self.cost_after(line, {"fix.txt": "x\n"}, "land")
         self.assertIn("cpus", green)

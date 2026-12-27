@@ -561,9 +561,7 @@ def tick_ended():
 
 def tick_health():
     """The line `--dry-run` and `ak doctor` print: who holds the lock, when the last tick ended
-    and what it took, how big the log is, when git housekeeping last ran; and whether the tick
-    reads as hung."""
-    from . import gc
+    and what it took, how big the log is; and whether the tick reads as hung."""
     running = tick_running()
     lock = (f"lock held by pid {running[0]} for {int(running[1] // 60)} min" if running
             else "lock free")
@@ -573,11 +571,7 @@ def tick_health():
     except OSError:
         size = 0
     kept = f"{LOG_NAME} {size / 1048576:.1f} MB of {LOG_MAX / 1048576:.0f} MB"
-    at = gc.stamped(gc.housekeeping_mark())
-    # named once a tick has run it: until then there is nothing to name
-    housekept = ("" if at is None
-                 else f" · git housekeeping ran {terminal_mod.format_age(time.time() - at)} ago")
-    return f"{lock} · {ended} · {kept}{housekept}", hung
+    return f"{lock} · {ended} · {kept}", hung
 
 
 def generation(value):
@@ -1783,10 +1777,11 @@ _PANE_TEXT = pane_text
 
 
 def pane_capture(session, *, timeout=None):
-    """The whole pane, "" where it shows nothing, or None where tmux gives no capture."""
+    """The whole pane, "" where it shows nothing, or None where tmux gives no capture.  Its first
+    row keeps its indentation, which can be all that tells a dialog's choice from a draft."""
     extra = {} if timeout is None else {"timeout": timeout}
     rc, out = orch.tmux_out("capture-pane", "-p", "-e", "-J", "-t", _pane(session),
-                            socket=orch.seat_socket(session), **extra)
+                            socket=orch.seat_socket(session), rows=True, **extra)
     return out if rc == 0 else None
 
 
@@ -2252,7 +2247,7 @@ def seat_fact(name, harness, record=None):
 
 def follow_model(cfg, name, asked=None):
     """Make the model that seat's harness last recorded its orchestrator:
-    `/model` typed inside a seat moves its row, its bar and its `models` page as a move there would,
+    `/model` typed inside a seat moves its row and its `models` page as a move there would,
     nothing restarted (the owner's word of 20 Oct 2026).  Only a record made since the harness
     in the seat was launched counts (`launched` in its record, written once it is up), or since
     the last line of a move in place went in (`switched`), and none while one is still owed, so
@@ -3781,6 +3776,8 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
       (`keeps_back`), through any turn the owner did not open and paused or not; so is a move
       to another account that failed, whatever its runs do;
     * the owner paused it (`paused`), whatever of it still runs out;
+    * a safety check refused its last turn and ak left that to him (`safety_held`), whatever its
+      runs and its usage do;
     * a run it launched is unfinished and resumes itself, so the seat is working;
     * a harness turn is in flight, so the seat is working (a turn past three hours says so
       in its reason and keeps the word) -- parked run or not;
@@ -3935,8 +3932,7 @@ def announce_state(session, cfg=None, look=False, **facts):
                 and not session.get("legacy") and not any(session.get(key) for key in orch.CLOSED)
                 and (ids := _lone_queue(facts["live"]))):
             notify.observe_displayed(name, ids)
-        statusbar.redress(session, answer, cfg=cfg, records=facts.get("records"),
-                          mine=facts.get("mine"))
+        statusbar.redress(session, answer, records=facts.get("records"), mine=facts.get("mine"))
         if previous.get("word") != answer["word"]:
             statusbar.retell(session, news=answer["word"] == "needs you")
     return answer
@@ -4551,9 +4547,13 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         return {"word": "needs you", "reason": clipped[1] or "waiting for you", "since": found.get("began"),
                 "question": True, **({"question_source": "clipped", "question_rule": notify.QUEUED_RULE,
                                       "question_ids": clipped[0]} if card else {})}
+    # Codex runs no hook where a turn fails: the one its owner was told of (`safety_held`) is over,
+    # and its last, until a hook is heard later than any was by then (`config.heard_at` only grows).
+    refused = (_stamp(found.get("hooked_at")) or 0) <= (stalls.get(name) or {}).get("heard", -1)
+
     def turn():
         """2b. a turn in flight, which only a seat somebody is still in has a screen to show"""
-        if not harness or gone or waiting:
+        if not harness or gone or waiting or refused:
             return
         flight, began = _turn_in_flight(harness, found)
         # The relaunch supplied the first prompt even if the last look still shows
@@ -4601,6 +4601,10 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # The owner, 21 Dec 2026: "pause and play is good".  What only they can settle is above.
     if paused and not gone:
         return {"word": "paused", "reason": "nothing new starts until play", "since": None}
+    # So is a turn a safety check refused, whatever its runs, its `ak wait` and its usage do.
+    if refused and last and not gone:
+        return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
+                "since": last.get("time")}
     # What ak moves in the seat besides what it waits on, each read at its own rung below.
 
     def done():
@@ -8435,6 +8439,9 @@ def safety_held(cfg, session, harness, state, dry_run, log):
     name, on = session["name"], False
     with suppress(config.Error):    # mistyped is off
         on = config.continue_safety_pause(cfg)
+    # its hooks' own word, which no look may have written down yet; and before its record, which has
+    # a line before its hook runs
+    heard = (last_look(name, harness) or {}).get("hooked_at") or 0
     try:
         found = None if on else safety_refusal(orch.harness_plugin(harness), name)
     except OSError:
@@ -8448,7 +8455,8 @@ def safety_held(cfg, session, harness, state, dry_run, log):
         return False
     text = (f"{name} is paused by its provider's safety check and Continue after safety pause is "
             "off; press this session's number and get it going again, or turn that on (c).")
-    if told and notify.last(name):      # none where a question now settled kept it out
+    # told of this turn, no earlier one's; no notice where a question now settled kept it out
+    if told and entry.get("heard") == heard and notify.last(name):
         return True
     if dry_run:
         log(f"would notify needs: {text}")
@@ -8458,7 +8466,8 @@ def safety_held(cfg, session, harness, state, dry_run, log):
             return True     # opened or renamed meanwhile: the next look tells
         now = time.time()       # not the refusal's: a notice taken back is never said again
         if notify.shaped("needs", text, session=name, event_id=f"stall:{name}:{now}") == 0:
-            state["stalls"][name] = {"kind": "safety", "since": now, "told": now, "notice": text}
+            state["stalls"][name] = {"kind": "safety", "since": now, "told": now, "notice": text,
+                                     "heard": heard}
             _write_state(state)     # replace an older told latch before the next sync
             log(f"{name}: a safety check stopped it; asked the user")
         else:
@@ -8509,10 +8518,11 @@ def safety_continued(cfg, session, harness, dry_run, log):
         return True
     with notify.session_lock(name) as held, look.aside():
         sent = plugin.continue_main(held, found[0], safety_line(held), str(uuid.uuid4()),
-                                    # the switch and seat as they stand now: this pass read them earlier
-                                    lambda: config.continue_safety_pause(config.load())
-                                    and refusal(held) == found,
-                                    deadline=time.monotonic() + SENT_WAIT)
+                                    # the seat and switch as they stand now: this pass read them earlier,
+                                    # and the switch last, as the refusal can wait on the seat's server
+                                    lambda: refusal(held) == found
+                                    and config.continue_safety_pause(config.load()),
+                                    deadline=time.monotonic() + SENT_WAIT, refused=True)
         if sent == "unsent":
             return True
         seat_write(held, safety_pause={"since": since, "tried": now})
@@ -11983,8 +11993,8 @@ def local_passes(state, dry_run, log):
     Each pass re-derives placement or state from what it finds: a finding remembered from one
     tick to the next loses its race.
     """
-    from . import (alive, cores, gc, history, job as jobs, logins, machine_setup, machines,
-                   night_review, nightly, retire, run, verification_service, waiter)
+    from . import (alive, cores, gc, history, job as jobs, kept_count, logins, machine_setup,
+                   machines, night_review, nightly, retire, run, verification_service, waiter)
     providers, fetched = {}, set()
 
     def fetch_rules():
@@ -12096,9 +12106,9 @@ def local_passes(state, dry_run, log):
         # A client's hook that was lost, or a weight systemd reset, heals here.
         ("seat weights", front.once, False),
         ("seat order", seat_switch.keep, False),
-        ("git housekeeping", lambda: gc.git_housekeeping(log), False),
         # Expensive collection runs detached; malformed retention metadata cannot stop a tick.
         ("collection", lambda: gc.schedule_gc(log), False),
+        ("kept count", lambda: kept_count.schedule(log), False),
         ("exit clocks", orch.stamp, False),
         ("seat sweep", lambda: orch.sweep(log), False),
         ("ended logins", lambda: gc.stop_ended_logins(log), False),
@@ -12175,7 +12185,8 @@ def main(argv):
     # printed, not `tick_log`'s: a roll of the log takes a lock in the state folder.
     alias = config.server_alias()
     if alias:
-        print(f"this machine is a client of {alias} and runs no tick")
+        from . import machines
+        print(f"this machine is a client of {machines.label(alias)} and runs no tick")
         return 0
     config.migrate_policy()
     if dry_run:

@@ -525,6 +525,50 @@ class LocalObjects(Sandbox):
             vw.selected(self.source, ok, "origin/main", inherited, files)
         self.assertEqual((list(config.TMP.iterdir()), (self.source / "x").exists()), ([], False))
 
+    def test_verification_worker_all_reported_runs_whole_split_suite_against_expected_files(self):
+        def version(command):
+            (self.source / "AGENTS.md").write_text(f"---\ntests: {command}\n---\n")
+            git(self.source, "add", "AGENTS.md"); git(self.source, "commit", "-qm", "rule", env=gitcall.STAMP)
+            return git(self.source, "rev-parse", "HEAD")
+
+        sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
+        files = ["dir/test", "[case]"]
+        inherited = {**gate.suite_env(), "AK_SHARD": "2/3", "AK_ONLY": "wrong", "AK_TIMES": "wrong"}
+        prefix = 'test "$AK_SHARD" = 1/1 && test -z "$AK_ONLY$AK_TIMES" || exit 127; '
+        both = prefix + 'printf "dir/test\\n[case]\\n" > "$AK_RAN"'
+        ok = version(both)
+        bad = version(both + '; echo dir/test::case | tee -a "$AK_RAN" > "$AK_FAILED"; exit 1')
+        missing = version(prefix + 'echo dir/test > "$AK_RAN"')
+        extra = version(both + '; echo other >> "$AK_RAN"')
+        flaky = version(both + '; echo dir/test > "$AK_FLAKY"')
+        whole = version("true")
+
+        passed = vw.all_reported(self.source, ok, "origin/main", inherited, files)
+        self.assertEqual(
+            {k: passed[k] for k in ("kind", "outcome", "reported", "asked", "labels", "flaky", "absent",
+                                    "commit", "rules", "tree", "command_sha256")},
+            {"kind": "whole", "outcome": "pass", "reported": 2, "asked": sorted(map(sha, files)),
+             "labels": [], "flaky": [], "absent": [], "commit": ok,
+             "rules": git(self.source, "rev-parse", f"{ok}:AGENTS.md"),
+             "tree": git(self.source, "rev-parse", f"{ok}^{{tree}}"),
+             "command_sha256": sha(json.dumps([both], separators=(",", ":")))})
+        self.assertTrue(isinstance(passed["seconds"], float) and {"box_cpu_seconds", "peak_mb"} <= passed.keys())
+
+        failed = vw.all_reported(self.source, bad, "origin/main", inherited, files)
+        self.assertEqual((failed["kind"], failed["outcome"], failed["reported"], failed["labels"]),
+                         ("whole", "fail", 3, [sha("dir/test::case")]))
+        for oid in (missing, extra, flaky):
+            got = vw.all_reported(self.source, oid, "origin/main", inherited, files)
+            self.assertEqual((got["kind"], got["outcome"]), ("whole", "unknown"), oid)
+
+        bad_expected = ([], None, ["a", "a"], ["a::x"], ["../b"], ["b"] * (verification_patterns.MAX_OUTPUT + 1))
+        with patch.object(vc, "opened", wraps=vc.opened) as opened:
+            declined = [vw.all_reported(self.source, ok, "origin/main", inherited, req) for req in bad_expected]
+            declined.append(vw.all_reported(self.source, whole, "origin/main", inherited, files))
+        self.assertEqual((declined, opened.call_count), ([None] * (len(bad_expected) + 1), 0))
+        self.assertEqual((files, inherited["AK_ONLY"], inherited["AK_SHARD"], list(config.TMP.iterdir())),
+                         (["dir/test", "[case]"], "wrong", "2/3", []))
+
     def test_verification_worker_piece_runs_one_pinned_share_on_frozen_times(self):
         def version(command):
             (self.source / "AGENTS.md").write_text(f"---\ntests: {command}\n---\n")

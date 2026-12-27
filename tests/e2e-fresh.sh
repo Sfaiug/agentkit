@@ -625,7 +625,7 @@ if doing g; then
   UID_WANT=$(cat "$UH/.agentkit/secrets/discord_user_id" 2>/dev/null)
   as "AGENTKIT_SESSION=${SEAT:-atoll} ak notify needs 'test?' --dry-run" >"$WORK/needs.json" 2>"$WORK/needs.err"
   must "the needs terminal preview is missing" \
-    grep -qxF "terminal notice: Needs you · ${SEAT:-atoll}: test?" "$WORK/needs.err"
+    grep -qxF "terminal notice: 🙋 Needs you · ${SEAT:-atoll}" "$WORK/needs.err"
   must "the needs payload is not JSON" jq -e . "$WORK/needs.json"
   if [ -n "$UID_WANT" ]; then
     must "the needs payload has no @mention" \

@@ -86,8 +86,8 @@ import sys
 import tempfile
 import time
 
-from . import (box, command_help, config, history, host, lease, machine_turn, move, notify,
-               orch, pair_clock, record, terminal, update, versions, waiter, worker)
+from . import (box, command_help, config, history, host, lease, machine_turn, machines, move,
+               notify, orch, pair_clock, record, terminal, update, versions, waiter, worker)
 
 
 def _kept():
@@ -602,7 +602,7 @@ def _keep(host, line, takes):
         folder.mkdir(parents=True, exist_ok=True)
         _stamp(folder / host, line, takes)
     except OSError as error:
-        print(f"ak standby: the record of {host} could not be written: {error.strerror}",
+        print(f"ak standby: the record of {machines.label(host, host=host)} could not be written: {error.strerror}",
               file=sys.stderr)
         return 1
     return 0
@@ -665,7 +665,7 @@ def _copies():
         over = ", and it takes over as home when this one stops" * (takes in OVER)
         over += ", and home goes back to it once it is steady" * (takes == "back")
         said = f"its copy is {age}{over}" if takes else age
-        print(f"{host} copies this machine: {said}")
+        print(f"{machines.label(host, host=host)} copies this machine: {said}")
     return 0
 
 
@@ -741,10 +741,10 @@ def tell():
                 # no age is read across a boot Linux cannot say
                 if stamp and (age := stamp.age_at_least()) >= GONE:
                     # red, as the page of a project down is
-                    line = (f"\U0001f534 the copy of this home on {path.name} is "
-                            f"{terminal.format_age(age)} old")
-                    notify.page(f"copy:{path.name}:{stamp.line()}", path.name, line, line=line,
-                                owed=True)
+                    who, here = machines.label(path.name, host=path.name), machines.label(machines.HERE)
+                    line = (f"\U0001f534 the copy of {here if here != machines.HERE else 'this home'} "
+                            f"on {who} is {terminal.format_age(age)} old")
+                    notify.page(f"copy:{path.name}:{stamp.line()}", who, line, line=line, owed=True)
 
 
 def _stamp(path, *lines):
@@ -814,10 +814,11 @@ def _page(alias, why):
         if not stamp or _failing(stamp).age_at_least() < SILENT:
             return
         # red, as the page of a project down is
-        line = (f"\U0001f534 the copy of {alias} is {terminal.format_age(stamp.age_at_least())} "
+        who = machines.label(alias)
+        line = (f"\U0001f534 the copy of {who} is {terminal.format_age(stamp.age_at_least())} "
                 f"old; the pass from it failed: {why}")
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            notify.page(f"standby:{alias}:{stamp.line()}", alias, line, line=line, owed=True)
+            notify.page(f"standby:{alias}:{stamp.line()}", who, line, line=line, owed=True)
     except Exception as exc:    # whatever it meets, the pass's exit is its copy's
         # one line, however the error reads, and its kind where it says nothing
         said = " ".join(str(exc).split()) or type(exc).__name__
@@ -831,7 +832,8 @@ def _took_over(alias, value):
     and one that handed home back.  Whatever paging meets, the pass's exit is the install's."""
     with contextlib.suppress(Exception):
         # red, as the page of ak going back from a version is
-        line = f"\U0001f534 ak's home is {socket.gethostname()} now: it took over from {alias}"
+        me = socket.gethostname()
+        line = f"\U0001f534 ak's home is {machines.label(me, host=me)} now: it took over from {alias}"
         notify.page(f"home:{value.decode()}", "ak", line, line=line, happened=True)
 
 
@@ -841,20 +843,21 @@ def _shown():
     alias = config.server_alias()
     if not alias:
         return _copies()
+    who = machines.label(alias)
     stamp, stayed = _copied(alias)
     if not stamp:
-        print(f"this machine copies {alias}: no pass from it has ended well yet")
+        print(f"this machine copies {who}: no pass from it has ended well yet")
         return 1
-    print(f"this machine copies {alias}: the copy is {_age(stamp)}")
+    print(f"this machine copies {who}: the copy is {_age(stamp)}")
     for why in stayed:
-        print(f"ak here does not follow {alias} yet: {why}")
+        print(f"ak here does not follow {who} yet: {why}")
     return 0
 
 
 def _elsewhere(alias):
     """Why a pass from `alias` is refused by the record of a server: one reason, or none where the
     record names `alias`."""
-    return [f"this machine is not a client of {alias}"] * (config.server_alias() != alias)
+    return [f"this machine is not a client of {machines.label(alias)}"] * (config.server_alias() != alias)
 
 
 def _refused(reasons):
@@ -945,6 +948,7 @@ def main(argv):
             return 1
         _close()
         if taken := lease.ours():
+            old = machines.label(alias)   # resolved while state/server still names the old home
             checkout = update.agentkit_dir()
             code, said = versions.run([str(checkout / "install.sh"), "--server"], checkout,
                                       **update.PINS)
@@ -952,7 +956,7 @@ def main(argv):
                 print(f"{said}\nak standby: this machine holds ak's lease, and "
                       f"{checkout / 'install.sh'} --server exited {code}", file=sys.stderr)
                 return code
-            _took_over(alias, taken)
+            _took_over(old, taken)
             return 0
         # Only from a copy under GONE old by the clock calling it older: an older one would carry
         # ak on from a state its home has moved past, then be copied over the home's own once it
@@ -963,7 +967,7 @@ def main(argv):
         notify.retry_pending()
         began, held = pair_clock.now(), _home_began(alias)
         if why := _copy(alias, home, copied):
-            print(f"ak standby: the pass from {alias} failed: {why}", file=sys.stderr)
+            print(f"ak standby: the pass from {machines.label(alias)} failed: {why}", file=sys.stderr)
             _page(alias, why)
             return 1
         _stamp(own / COPIED, began.line(), alias)

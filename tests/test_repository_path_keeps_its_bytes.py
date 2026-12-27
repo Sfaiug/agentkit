@@ -122,12 +122,11 @@ class RepositoryPathBytes(unittest.TestCase):
                 wt, _ = gitcall.make_worktree(repo, f"20261209-100{number}-fix-api", "fix-api", "HEAD")
                 self.assertTrue(wt.is_dir())
 
-    def test_the_repository_locks_its_own_git_directory(self):
+    def test_the_repository_finds_its_own_git_directory(self):
         for name in NAMES:
             with self.subTest(name=name):
                 repo, _ = self.repository(name)
-                with gitcall.repository_lock(repo) as (_, common):
-                    self.assertEqual(common, repo / ".git")
+                self.assertEqual(gitcall.common_dir(repo, gitcall.project_env(repo)), repo / ".git")
 
     def test_a_marked_worktree_is_marked_unlocked_and_cleared_when_abandoned(self):
         config.WT.mkdir(parents=True, exist_ok=True)

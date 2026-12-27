@@ -105,7 +105,7 @@ class PostRespawnCommandError(Sandbox):
                 patch.object(live_sync, "touch_seats_moved", side_effect=lambda: moved.append(True)):
             with self.assertRaises(config.Error) as raised:
                 orch._start_harness(
-                    "acme", "opus", self.root, ["true"],
+                    "acme", self.root, ["true"],
                     {"name": "acme", "pane": "%7", "legacy": False},
                     started=lambda: started.append(True),
                     still=lambda _pane: True,
@@ -246,7 +246,7 @@ esac
                         patch.object(orch, "user_manager", return_value=False), \
                         patch.object(orch.guard, "install_shim", return_value=root):
                     orch._start_harness(
-                        "acme", "opus", root,
+                        "acme", root,
                         ["sh", "-c", publish + " && exec sleep 600"],
                         {"name": "acme", "pane": "%0", "legacy": True},
                     )
@@ -280,7 +280,7 @@ esac
                         patch.object(orch.guard, "install_shim", return_value=root):
                     with self.assertRaises(config.Error):
                         orch._start_harness(
-                            "acme", "opus", root, ["sleep", "600"],
+                            "acme", root, ["sleep", "600"],
                             {"name": "acme", "pane": "%0", "legacy": False},
                             started=lambda: started.append(True),
                         )
@@ -340,7 +340,7 @@ esac
                             patch.object(orch.guard, "install_shim", return_value=shim):
                         with self.assertRaises(config.Error) as raised:
                             orch._start_harness(
-                                "acme", "opus", root, ["sleep", "600"],
+                                "acme", root, ["sleep", "600"],
                                 {"name": "acme", "pane": "%0", "legacy": False},
                                 started=lambda: started.append(True),
                                 still=lambda _pane: True,
@@ -385,7 +385,7 @@ esac
                     before = tmux("list-panes", "-t", "acme", "-F", "#{pane_pid}").stdout.strip()
                     with self.assertRaises(config.Error):
                         orch._start_harness(
-                            "acme", "opus", root, ["sleep", "600"],
+                            "acme", root, ["sleep", "600"],
                             {"name": "acme", "pane": "%0", "legacy": False},
                             started=lambda: started.append(True),
                             still=expire_freeze,

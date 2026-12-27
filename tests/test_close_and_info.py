@@ -81,7 +81,7 @@ left.pop(name, None)
 seats.write_text(json.dumps(left))
 os.write(os.open(os.environ["CLOSE_TTY"], os.O_WRONLY | os.O_NOCTTY), f"<stopped {name}>".encode())
 '''
-menu.teardown = lambda name, dry_run: [sys.executable, "-c", STOP, name]
+menu.teardown = lambda name, dry_run, **_kw: [sys.executable, "-c", STOP, name]
 menu.close_seat = lambda name, dry_run, **_kw: subprocess.run(
     menu.teardown(name, dry_run), cwd=os.environ["CLOSE_REPO"])
 menu.open_session = lambda cfg, session, dry_run, **_kw: print(f"<opened {session['name']}>",
@@ -403,7 +403,7 @@ class ClosedSeat(Sandbox):
 
     def test_every_seats_bar_offers_the_menu(self):
         def key(word, last=""):
-            return re.sub(r"#\[[^\]]*\]", "", statusbar.lines("atoll", "fable", word, last)[2])
+            return re.sub(r"#\[[^\]]*\]", "", statusbar.lines("atoll", word, last)[2])
         for word in (None, "working", "needs you", "done"):
             self.assertEqual(key(word), "Ctrl-b m  menu ")
 

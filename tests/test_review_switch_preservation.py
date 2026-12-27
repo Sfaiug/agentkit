@@ -32,7 +32,7 @@ class Preservation(Seats):
                 (orch, "seat_command", lambda *_a: ("acme-tui", self.root / "launch")),
                 (orch, "seat_environment", lambda *_a, **_kw: None),
                 (orch, "launch", lambda name, model, cwd, cmd, _conversation, session, **_kw:
-                 orch._start_harness(name, model, cwd, cmd, session)),
+                 orch._start_harness(name, cwd, cmd, session)),
                 (statusbar, "dress", lambda *_a: None)):
             patcher = patch.object(target, name, side_effect=fake)
             patcher.start()

@@ -57,6 +57,7 @@ if status != 'complete':
         db.execute("UPDATE backfill_state SET status = 'complete'")
 with socket.socket(socket.AF_UNIX) as server:
     server.bind(args[args.index('--listen') + 1].removeprefix('unix://'))
+    time.sleep(.5)      # its path is there and refuses the TUI, which tries once
     server.listen()
     while True:
         client, _ = server.accept()

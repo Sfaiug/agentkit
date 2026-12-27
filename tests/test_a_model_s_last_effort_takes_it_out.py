@@ -39,8 +39,7 @@ class LastEffort(Sessions):
                 for name, record in self.records().items()}
 
     def closed(self, mark):     # no list open, the highlight on Opus's `mark`
-        self.term.wait(lambda s: "□ low" not in s and any(
-            "Opus 5.5" in line and f"[{mark}]" in line for line in s.split("\n")))
+        self.term.wait(lambda s: "□ low" not in s and "› Opus 5.5" in s and f"[{mark}]" in s)
 
     def test_a_builders_only_effort_takes_it_out_and_space_puts_it_back(self):
         self.start()

@@ -218,10 +218,12 @@ class PageComesUp(Sandbox):
         def read_key(*_args, **_kwargs):
             self.time.now += motion.FADE / 6        # each key well inside the opening
             return next(keys)
-        output = io.StringIO()
+        # waited out: a stop slower than one frame, on a busy machine, reads keys of its own
+        output, join = io.StringIO(), menu.Fetch.join
         with patch.object(terminal, "taken", return_value=True), \
                 patch.object(terminal, "read_key", side_effect=read_key), \
                 patch.object(menu, "teardown", return_value=[sys.executable, "-c", ""]), \
+                patch.object(menu.Fetch, "join", lambda stop, _timeout=None: join(stop)), \
                 redirect_stdout(output):
             menu.show_past({"fixture": True}, seats, keyboard=Mock())
         back = terminal.ANSI.sub("", output.getvalue().rsplit("\033[H", 1)[-1])

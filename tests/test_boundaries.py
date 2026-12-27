@@ -191,12 +191,12 @@ RULES = [
     # 47 once admission counted only runs not ended (`record.unended`); 46 once duplicate launch
     # checks selected active runs (`record.matching`); 44 once deliveries selected possible peers;
     # 42 once git housekeeping read only who writes which checkout (`record.git_users`);
-    # 35 after recovery, in-flight work and the seat sweep used shared record queries.
+    # 34 after replacement reviews reused compact run fields.
     {"name": "full run scans",
      "flags": (),
      "pattern": r"\b(record|run_record)\.(runs|runs_now|run_dirs)\(",
      "home": ("agentkit/record.py",),
-     "max": 35},
+     "max": 34},
     # A run's writer owns the temporary files and recovery lock it leaves on disk.
     {"name": "run record write",
      "flags": (),
@@ -374,7 +374,7 @@ RULES = [
 # (the owner's yes, 15 Oct 2026, set at their size of 16 Oct).  A line added makes room: a rule
 # turned into a check, what one area needs moved to a comment at that code, or what is stale
 # deleted.  No task raises a max; the owner raises one by merging that change by hand.
-WORDS = {"AGENTS.md": 1087, "orchestrator.md": 1777}
+WORDS = {"AGENTS.md": 1087, "orchestrator.md": 1775}
 
 
 # Each recovery helper's home: the file of the module owning it.

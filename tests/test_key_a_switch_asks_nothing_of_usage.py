@@ -29,7 +29,7 @@ def said(screen):
 
 def row(screen, label):
     """The words of the highlighted row, `label`'s, or []."""
-    return next((line.split() for line in rows(screen) if line.startswith(f"› {label}")), [])
+    return next((line.replace("]", "] ").split() for line in rows(screen) if line.startswith(f"› {label}")), [])
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")

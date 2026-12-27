@@ -31,6 +31,8 @@ class ProjectMatchFixture(LiveRuns):
             (box, "check", None), (gate, "seat_full", None), (run, "spawn_bg", 0),
             (run, "preset_models", ("opus", "astra")), (run, "redress_seat", None),
             (handback, "redress_seat", None), (jobs, "spawn_job_bg", 0),
+            # told of a run's end, a seat is typed to, or opened again with its model's real program
+            (run, "announce", None), (handback, "announce", None),
         ):
             self.stack.enter_context(patch.object(obj, attr, return_value=value))
         self.stack.enter_context(redirect_stdout(io.StringIO()))
@@ -367,8 +369,12 @@ class DeliveryProjectMatch(ProjectMatchFixture):
             with self.subTest(env=setting), patch.dict(os.environ, {setting: "1"}), self.assertRaisesRegex(run.Refused, missing):
                 run.require_project_contract(self.beta)
         failures.append((None, "", "git show timed out"))
-        with self.assertRaisesRegex(run.Refused, missing):
+        with self.assertRaisesRegex(run.Refused, missing) as refused:
             run.require_project_contract(self.beta)
+        # a new project's session hears here of ak's release kit, by a path that is there
+        kit = config.REPO / "tools" / "release.py"
+        self.assertIn(f"copy {kit}: ", str(refused.exception))
+        self.assertIn("ak's release kit", kit.read_text())
         set_rules(tip)
         # A refusal before the launch saved its limits still applies at rejudgment and at startup.
         self.clear()

@@ -54,7 +54,7 @@ def blocks(screen):
 def panel_split(screen):
     """Apply's rows up to the last session line, and the lines standing under them."""
     shown = blocks(screen)
-    first = next(n for n, block in enumerate(shown) if block.split()[:1] == ["orch"])
+    first = next(n for n, block in enumerate(shown) if block.split()[:1] in (["orch"], ["Claude"]))
     tail = shown[-2].split("\n")
     cut = max(n for n, line in enumerate(tail) if line.startswith("    ■ ")) + 1
     return [*shown[first:-2], "\n".join(tail[:cut])], tail[cut:]

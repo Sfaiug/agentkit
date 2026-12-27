@@ -30,7 +30,8 @@ def under_grid(screen):
     shown = lines(screen)
     # the ak screen's header names no page, only what ak is doing (`menu.draw`, `terminal.doing`)
     if not re.match(r"agentkit( · (updating|starting))? +\d", shown[0]):
-        return shown[max(number for number, line in enumerate(shown) if METER.search(line)) + 1]
+        at = max((number for number, line in enumerate(shown) if METER.search(line)), default=-1)
+        return shown[at + 1] if 0 <= at < len(shown) - 1 else ""
     one, two = map(str.strip, seat_models(shown))
     label, *said = re.split("  +", one, maxsplit=1)
     return f"  {label}  " + " · ".join(filter(None, [*said, two])) if label else ""

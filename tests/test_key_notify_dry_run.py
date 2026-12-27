@@ -2,8 +2,8 @@
 
 A person or a model trying the command, or ak's own wording, sees exactly what the owner would
 be paged with: the page's JSON on stdout, its word and the seat and, when an owner id is set,
-the mention that is the only one it may ping, never the question; and the terminal notice, which
-alone carries the question, on stderr.  Nothing is posted, kept or queued, so a dry run never
+the mention that is the only one it may ping, never the question; and the terminal notice, the
+same word and seat, on stderr.  Nothing is posted, kept or queued, so a dry run never
 opens a card or an episode that a real ask would then find already out.  Black-box: the
 program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, beside the record of
 a seat of tests/fixtures/akseat.py, with tests/fixtures/sink.py ready to catch any page.
@@ -50,7 +50,7 @@ class DryRun(unittest.TestCase):
         before = self.kept()
         shown, said = self.dry_run("Which branch?", "--session", "fix-api")
         self.assertEqual(shown, page("fix-api"))
-        self.assertEqual(said, ["terminal notice: Needs you · fix-api: Which branch?"])
+        self.assertEqual(said, ["terminal notice: 🙋 Needs you · fix-api"])
         self.assertEqual(self.kept(), before)
         self.assertEqual(self.sink.requests, [])
 
@@ -69,7 +69,7 @@ class DryRun(unittest.TestCase):
         before = self.kept()
         shown, said = self.dry_run("Which branch?")
         self.assertEqual(shown, page("agentkit"))
-        self.assertEqual(said, ["terminal notice: Needs you · agentkit: Which branch?"])
+        self.assertEqual(said, ["terminal notice: 🙋 Needs you · agentkit"])
         self.assertEqual(self.kept(), before)
         self.assertEqual(self.sink.requests, [])
 

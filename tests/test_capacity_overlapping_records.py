@@ -66,7 +66,7 @@ class RecordReads(Sandbox):
 
         def lookup(path, *args, **kwargs):
             nonlocal armed
-            if path == self.path:
+            if os.fspath(path) == os.fspath(self.path):
                 calls.append(path)
                 if armed:
                     armed = False

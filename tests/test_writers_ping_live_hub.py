@@ -77,7 +77,7 @@ class WritersPingLiveHub(Sandbox):
         self.erase()
 
     def test_a_started_seat(self):
-        orch.start(SEAT, self.root, ["true"], "opus")
+        orch.start(SEAT, self.root, ["true"])
         self.assert_moved("new-session", "set-environment", "dress", "mark")
 
     def test_a_resumed_seat_s_respawned_pane(self):
@@ -109,7 +109,7 @@ class WritersPingLiveHub(Sandbox):
     def test_a_change_a_later_step_fails_after_is_marked_still(self):
         self.seat["exited"] = True
         for later, change, steps in [  # in order: the rename's seat is the one forgotten
-                ((statusbar, "dress"), lambda: orch.start(SEAT, self.root, ["true"], "opus"),
+                ((statusbar, "dress"), lambda: orch.start(SEAT, self.root, ["true"]),
                  ["new-session", "set-environment"]),
                 ((orch, "seat_environment"), lambda: orch.reopen(self.cfg, SEAT), ["respawn-pane"]),
                 ((watch, "_write_state"), lambda: orch.rename(SEAT, "fix-api"),

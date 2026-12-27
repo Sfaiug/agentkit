@@ -34,6 +34,8 @@ SCRIPT = "\n".join(["set -uo pipefail",
 PROMPT = "claude-prompt-pane.txt"
 WORKING = "claude-working-pane.txt"
 SEATS = {"claude": PROMPT, "muse": "muse-working-pane.txt"}    # the screen each seat opens on
+# Claude's, one a line entered: the fourth Enter picks the first option of the third line's card
+TURN = (WORKING, PROMPT, "claude-2.1.341-question-pane.txt", PROMPT)
 ABSENT = ("codex", "grokbuild", "antigravity", "opencode")      # whose program is not there
 
 
@@ -44,19 +46,55 @@ def show(screen, name):
     swap.replace(screen)
 
 
+class SeatCheck:
+    """Block 6h run on fake adapters, for each test case that inherits it."""
+
+    def adapters(self, home, seats=SEATS):
+        """The fake adapters: a seat on akpane.py for each of `seats`, and for every other
+        harness of SEATS and ABSENT a manifest whose program is a path nothing is at."""
+        adapters, panes = home.root / "adapters", home.root / "panes"
+        adapters.mkdir()
+        panes.mkdir()
+        for name, screen in seats.items():
+            command = shlex.join(["sh", "-c", 'cp "$1" "$3" && exec "$0" "$2" "$3" "$4"',
+                                  sys.executable, str(FIXTURES / screen),
+                                  str(FIXTURES / "akpane.py"), str(panes / f"{name}.txt"),
+                                  str(panes / f"{name}.typed")])
+            adapter = adapters / f"{name}.sh"
+            adapter.write_text("#!/bin/sh\ncase $1 in\n  auth) echo 'a fake login'; exit 0 ;;\n"
+                               f"  interactive) echo {shlex.quote(command)}; exit 0 ;;\n"
+                               "esac\nexit 2\n")
+            adapter.chmod(0o755)
+        for harness in [*ABSENT, *SEATS.keys() - seats.keys()]:
+            (adapters / f"{harness}.toml").write_text(
+                f'[update]\nversion = ["{home.root / "absent" / harness}"]\n')
+        return adapters
+
+    def turn(self, home, stop, frames):
+        """Show Claude's seat the next of `frames` at each line entered."""
+        screen, entered = home.root / "panes/claude.txt", home.root / "panes/claude.typed.lines"
+        for count, frame in enumerate(frames, 1):
+            while not entered.exists() or len(entered.read_text().splitlines()) < count:
+                if stop.wait(0.05):
+                    return
+            show(screen, frame)
+
+    def check(self, home, frames=TURN, **env):
+        """Run block 6h in `home`, the labels it fails written to `home.root / "failed"`."""
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+        threading.Thread(target=self.turn, args=(home, stop, frames)).start()
+        return home.run("/bin/bash", "-c", SCRIPT, timeout=600, env={
+            "REPO": str(REPO), "WORK": str(home.root / "work"),
+            "SMOKE_CALLER_HOME": str(home.path), "AK_LIVE_FAILED": str(home.root / "failed"),
+            "PATH": f"{Path(AK).parent}:{home.env['PATH']}", **env})
+
+
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class EveryHarnesssSeatTakesAksLine(unittest.TestCase):
+class EveryHarnesssSeatTakesAksLine(SeatCheck, unittest.TestCase):
     def test_each_harness_passes_fails_or_skips_alone_and_leaves_no_seat(self):
         with Home() as home:
-            adapters = self.adapters(home)
-            stop = threading.Event()
-            turn = threading.Thread(target=self.turn, args=(home, stop))
-            turn.start()
-            try:
-                done = self.check(home, AGENTKIT_ADAPTER_DIR=str(adapters))
-            finally:
-                stop.set()
-                turn.join(30)
+            done = self.check(home, AGENTKIT_ADAPTER_DIR=str(self.adapters(home)))
             said = done.out + done.err
             lines = done.out.splitlines()
             self.assertIn("PASS  6h claude: fable's seat took ak's longest line", done.out, said)
@@ -86,14 +124,7 @@ class EveryHarnesssSeatTakesAksLine(unittest.TestCase):
                 "[providers.anthropic]\n", '[providers.anthropic]\naccounts = ["acme"]\n'))
             adapters = str(self.adapters(home, {"claude": PROMPT}))
             self.reading(home, week=10)
-            stop = threading.Event()
-            turn = threading.Thread(target=self.turn, args=(home, stop))
-            turn.start()
-            try:
-                done = self.check(home, AGENTKIT_ADAPTER_DIR=adapters, SMOKE_LOGIN="usual")
-            finally:
-                stop.set()
-                turn.join(30)
+            done = self.check(home, AGENTKIT_ADAPTER_DIR=adapters, SMOKE_LOGIN="usual")
             said = done.out + done.err
             self.assertIn("PASS  6h claude: opus's seat took ak's longest line", done.out, said)
             self.assertFalse([line for line in done.out.splitlines()
@@ -111,6 +142,20 @@ class EveryHarnesssSeatTakesAksLine(unittest.TestCase):
             self.assertEqual(len(claude), 1, said)
             self.assertIn("required model fable has a spent anthropic window", claude[0])
 
+    def test_a_line_ak_puts_off_is_asked_of_one_more_new_seat(self):
+        for off, entered, verdict in (
+                (1, 5, "PASS  6h claude: fable's seat took ak's longest line"),
+                (2, 2, "FAIL  6h claude: step 4: type_checked returned None (exit 75)")):
+            with self.subTest(put_off=off), Home() as home:
+                adapters = str(self.adapters(home, {"claude": PROMPT}))
+                # a working screen with no composer to read, where ak puts a line off
+                bare = home.root / "bare.txt"
+                bare.write_text((FIXTURES / WORKING).read_text().replace("❯", " "))
+                done = self.check(home, (bare,) * off + TURN, AGENTKIT_ADAPTER_DIR=adapters)
+                self.assertIn(verdict, done.out, done.err)
+                lines = (home.root / "panes/claude.typed.lines").read_text().splitlines()
+                self.assertEqual(len(lines), entered, lines)
+
     def reading(self, home, week):
         """The suite's usage reading: login acme's week of Anthropic `week`% used, Fable's own cap
         in it spent."""
@@ -122,42 +167,6 @@ class EveryHarnesssSeatTakesAksLine(unittest.TestCase):
         (work / "usage-real.json").write_text(json.dumps({"providers": {"anthropic": {"accounts": {
             "acme": {"meters": [{**meter, "resets_at": day, "window_secs": 7 * 86400}
                                 for meter in meters]}}}}}))
-
-    def adapters(self, home, seats=SEATS):
-        """The fake adapters: a seat on akpane.py for each of `seats`, and for every other
-        harness of SEATS and ABSENT a manifest whose program is a path nothing is at."""
-        adapters, panes = home.root / "adapters", home.root / "panes"
-        adapters.mkdir()
-        panes.mkdir()
-        for name, screen in seats.items():
-            show(panes / f"{name}.txt", screen)
-            command = shlex.join([sys.executable, str(FIXTURES / "akpane.py"),
-                                  str(panes / f"{name}.txt"), str(panes / f"{name}.typed")])
-            adapter = adapters / f"{name}.sh"
-            adapter.write_text("#!/bin/sh\ncase $1 in\n  auth) echo 'a fake login'; exit 0 ;;\n"
-                               f"  interactive) echo {shlex.quote(command)}; exit 0 ;;\n"
-                               "esac\nexit 2\n")
-            adapter.chmod(0o755)
-        for harness in [*ABSENT, *SEATS.keys() - seats.keys()]:
-            (adapters / f"{harness}.toml").write_text(
-                f'[update]\nversion = ["{home.root / "absent" / harness}"]\n')
-        return adapters
-
-    def turn(self, home, stop):
-        """The fourth Enter selects the first option of the card raised by the third line."""
-        screen, entered = home.root / "panes/claude.txt", home.root / "panes/claude.typed.lines"
-        for count, frame in enumerate((WORKING, PROMPT, "claude-2.1.341-question-pane.txt", PROMPT), 1):
-            while not entered.exists() or len(entered.read_text().splitlines()) < count:
-                if stop.wait(0.05):
-                    return
-            show(screen, frame)
-
-    def check(self, home, **env):
-        """Run block 6h in `home`, the labels it fails written to `home.root / "failed"`."""
-        return home.run("/bin/bash", "-c", SCRIPT, timeout=600, env={
-            "REPO": str(REPO), "WORK": str(home.root / "work"),
-            "SMOKE_CALLER_HOME": str(home.path), "AK_LIVE_FAILED": str(home.root / "failed"),
-            "PATH": f"{Path(AK).parent}:{home.env['PATH']}", **env})
 
     def test_6h_is_a_live_check_that_makes_a_model_call(self):
         self.assertIn("6h", suite_shares.LIVE_CHECKS & suite_shares.MODEL_CALLS)

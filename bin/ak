@@ -94,8 +94,9 @@ def main():
             # process of theirs here: refused before `versions.dispatch` reads one and enters the
             # version it names, which may be older than this refusal, and before `ak run gc` takes
             # a copy the standby would take over from.
-            raise config.Error(f"this machine is a client of {alias} and has no runs: "
-                               f"they are on {alias}")
+            from agentkit import machines
+            who = machines.label(alias)
+            raise config.Error(f"this machine is a client of {who} and has no runs: they are on {who}")
         if sub == "run":
             # before a run can say a word, each time it enters ak
             from agentkit import gitcall

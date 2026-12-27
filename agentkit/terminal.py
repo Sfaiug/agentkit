@@ -6,7 +6,7 @@ import os
 import re
 import select
 import shutil
-import signal as signals     # `signal` is an effort's bars, below
+import signal as signals
 import subprocess
 import sys
 import tempfile
@@ -62,6 +62,7 @@ _ASKED_AT = 0.0    # when OSC 11 was last asked (`sense`, `follow`), on time.mon
 _NOTED = None      # the OSC 11 colour last read to its end (`_sequence`), for `follow`
 _LINES = False     # this process's screens are read a line at a time: no colour (`screens`)
 _SGR = re.compile(r"\x1b\[([0-9;]*)m")
+_SETS = re.compile(r"([34]8);(?:5|2;\d+;\d+);\d+;")     # an ink or a background one sets, `;` last
 _OSC11 = b"\033]11;?\033\\"   # ask the terminal's background colour (OSC 11)
 _ANSWER = re.compile(rb"\x1b\]11;([^\x07\x1b]*)(?:\x07|\x1b\\)")   # its answer to OSC 11
 _COLOUR = re.compile(rb"rgba?:([0-9a-fA-F]+)/([0-9a-fA-F]+)/([0-9a-fA-F]+)")
@@ -678,8 +679,8 @@ def share_parts(share, size):
     """A bar `size` cells long, `share` of it (0 to 1) full, uncoloured: its full part, heavy `━`
     with a half cell `╸` where the share ends inside one, and its empty rest, thin `─`; without
     UTF-8 `===` and `---`.  Every bar is this line, which a terminal draws itself, alike in any
-    one: a seat's progress (`share_line`), a subscription's meter (menu.usage_lines) and an
-    effort's level (`effort_cells`), the owner's pick of 10 Nov 2026."""
+    one: a seat's progress (`share_line`) and a subscription's meter (menu.usage_lines), the
+    owner's pick of 10 Nov 2026."""
     full, half, empty = "━╸─" if utf8() else "=--"
     halves = round(2 * size * share) if utf8() else 2 * round(size * share)
     return full * (halves // 2) + half * (halves % 2), empty * (size - (halves + 1) // 2)
@@ -696,17 +697,6 @@ def share_line(share, size, word="working", tmux=False):
         return styled(cells, word) + styled(rest, "border")
     # a cell at a time, so the tip is found to breathe (`menu.tips`)
     return "".join(styled(char, word) for char in cells) + styled(rest, "border")
-
-
-def effort_cells(count, filled):
-    """An effort's level before its word: the bar (`share_parts`) a cell for each of the
-    `count` efforts its model offers, full up to its `filled`th and the rest in the border's,
-    `━━━──` for
-    high of five.  One effort is no level to show: no cell."""
-    if count < 2:
-        return []
-    cells, rest = share_parts(filled / count, count)
-    return [*cells, *(styled(cell, "border") for cell in rest)]
 
 
 def toggle(mark, width, kind=None, lit=False):
@@ -1382,14 +1372,14 @@ def read_key(timeout=None, wake=None):
 
     The pointer is answered, `point`, only once it is on another spot of the screen up than it
     was when that was drawn (`lit`): another row, another cell, off what it was on, or off rows
-    a draw since gave a screen that had none (`_off`); a move within one is read and let go,
-    keeping to `timeout` however long the pointer goes on.  A move is answered once a frame of
-    the clock's (motion.FRAME) is due since the last, and once what was sent after it is read
-    through to where the pointer ended, or a frame after the first of them, whichever is
-    sooner, however soon the read's own time runs out: a flood of moves is one draw, never a
-    draw each.  One that is not due when nothing more is sent is answered by a read after it; a
-    key read past one, next.  Every other key but a click on nothing hands the highlight to the
-    keys, so the pointer lights nothing until it moves again, and Enter or space -- a click on
+    a draw since gave a screen that had none (`_off`); a move within one is only kept for the
+    next draw (`pointer`), keeping to `timeout` however long the pointer goes on.  A move is
+    answered once a frame of the clock's (motion.FRAME) is due since the last, and once what was
+    sent after it is read through to where the pointer ended, or a frame after the first of them,
+    whichever is sooner, however soon the read's own time runs out: a flood of moves is one draw,
+    never a draw each.  One that is not due when nothing more is sent is answered by a read after
+    it; a key read past one, next.  Every other key but a click on nothing hands the highlight to
+    the keys, so the pointer lights nothing until it moves again, and Enter or space -- a click on
     its key-line item too -- while the pointer is on no row (`away`) only brings it back,
     answered as a draw.
     """
@@ -1440,6 +1430,8 @@ def read_key(timeout=None, wake=None):
             on = under(key, _SPOTS)
             moved = (_POINTER is None or on[:2] != _POINTED[:2]
                      or on[:2] != under(_POINTER, _SPOTS)[:2] or _off(on) != _AWAY)
+            if not moved:
+                _POINTER = key     # a resize may part what is one spot now
             _HELD, key = (key, _HELD[1] if _HELD else time.monotonic()) if moved else None, None
         if key is None:
             now = time.monotonic()
@@ -1873,17 +1865,20 @@ def lights():
     """What the screen up has lit (`on_screen`), each run of a row's cells on the theme's
     selection by what it is and which of its lines (`held`), {what: [(row, first, last, line)]},
     rows and columns from 1: the one place every screen's highlight is read, so its clock moves
-    it with no screen saying where it is (`motion.Clock.light`)."""
-    back, found = ink(colour("selection"), "48"), {}
+    it with no screen saying where it is (`motion.Clock.light`).  Then the same of a lit row's
+    cells on the accent."""
+    back, accent = (ink(colour(role), "48") for role in ("selection", "accent"))
+    found, inside = {}, {}
     for row, line in enumerate(_PAINTED, 1):
         at, whole = 1, _grounds(line)[:1] == (back,)    # a row's own light, on past a cell of it
-        for on, run in groupby(_grounds(line), key=back.__eq__):
+        for ground, run in groupby(_grounds(line)):
             size = len(list(run))
-            if on:
-                what, which = held(row, 1 if whole else at)
-                found.setdefault(what, []).append((row, at, at + size - 1, which))
+            if ground == back or whole and ground == accent:
+                what, which = held(row, 1 if whole and ground == back else at)
+                (found if ground == back else inside).setdefault(what, []).append(
+                    (row, at, at + size - 1, which))
             at += size
-    return found
+    return found, inside
 
 
 def held(row, column):
@@ -1982,12 +1977,21 @@ def backed(line, rgb, first, last):
     return _on(line, ink(rgb, "48") if colour_depth() > 8 else "7", first, last)
 
 
+def flashed(line, first, last):
+    """`line` with its cells `first` to `last` as a press shows there: on the accent, or, lit on
+    it already (`selected`), off it, their words in it on their row's light."""
+    accent = colour("accent")
+    if _grounds(line)[first - 1:first] == (ink(accent, "48"),):
+        return _on(line, f"{ink(accent)};{ink(colour('selection'), '48')}", first, last)
+    return backed(line, accent, first, last)
+
+
 def _on(line, back, first, last):
     """`line` with its cells `first` to `last` on `back`, the SGR parameters of a background or
     of reverse (`7`), every style in them kept and any past its end blank, and the cells after
     them on what they were: the pointer's cell inside the keys' lights none of it off."""
-    after = _grounds(line)[last:last + 1]
-    off = ("39;" if "38;" in back else "") + (
+    after, sets = _grounds(line)[last:last + 1], _SETS.findall(f"{back};")
+    off = ("39;" if "38" in sets else "") + (
         after[0] if after and after[0] else "27" if back == "7" else "49")
     out, at, on = "", 0, None      # on: None before the cell, True in it, False past it
     for token in re.findall(f"{ANSI.pattern}|.", line, re.S):
@@ -1996,8 +2000,11 @@ def _on(line, back, first, last):
         elif on and at >= last:
             out, on = out + f"\033[{off}m", False
         if on and token.startswith("\033") and token.endswith("m"):
-            # what styles the cell keeps, on the background
-            token = f"\033[{token[2:-1] or '0'};{back}m"
+            # what styles the cell keeps, on the background in place of any it was on: added to
+            # those, a cell lit twice and pressed is past the 32 parameters xterm.js reads of a code
+            kept = _SETS.sub(lambda own: "" if own[1] in sets else own[0],
+                             f"{token[2:-1] or '0'};")
+            token = f"\033[{kept}{back}m"
         out += token
         at += 0 if token.startswith("\033") else cells(token)
     return out + (" " * (last - at) + f"\033[{off}m" if on else "")
@@ -2190,7 +2197,7 @@ def pressed(key):
 
 
 @clicks_its_own
-def field(prompt, placeholder="", around=None, tabs=False):
+def field(prompt, placeholder="", around=None, tabs=False, text=""):
     """One answer typed a key at a time on a taken keyboard: `readline`'s while the menu has it.
 
     What was typed on Enter; ESC the moment Esc is pressed, which every question reads as going
@@ -2198,11 +2205,11 @@ def field(prompt, placeholder="", around=None, tabs=False):
     character back, and a key that types nothing is let go; with `tabs`, Tab keeps `\\t` (drawn
     as a space) so a caller that refuses whitespace sees pasted tabs too.  `placeholder` is the
     answer Enter takes with nothing typed, shown dim where the answer goes until a key replaces
-    it.  An answer wider than the screen shows its end, so the line is drawn over in place and
-    never wraps.  `around` draws the screen with the field's line and returns its row, counted
-    from 1; a resize draws that frame again too, keeping its keys below the field.
+    it, and `text` one already typed as it opens.  An answer wider than the screen shows its
+    end, so the line is drawn over in place and never wraps.  `around` draws the screen with the
+    field's line and returns its row, counted from 1; a resize draws that frame again too,
+    keeping its keys below the field.
     """
-    text = ""
     sys.stdout.write("\033[?25h")        # the cursor, where the answer goes
     try:
         while True:

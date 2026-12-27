@@ -40,7 +40,7 @@ class ClosingSemicolon(Sandbox):
     def test_line_two_says_what_it_was_told_to_its_last_character(self):
         for word, said in (("needs you", "Review these steps;"),
                            ("done", "Finished these steps;")):
-            statusbar._write("acme", "opus", word=word, versions=[said] * len(statusbar.WHYS))
+            statusbar._write("acme", word=word, versions=[said] * len(statusbar.WHYS))
             for version in statusbar.WHYS:
                 with self.subTest(word=word, version=version):
                     self.assertEqual(self.tmux("show-options", "-v", "-t", "=acme:", version),

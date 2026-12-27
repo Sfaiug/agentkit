@@ -56,17 +56,17 @@ linux() {
       half /= 2; print "cpus " half; print "load " (spare < half ? half - spare : 0) }'
     echo "turns 1"    # it takes a model's turn (agentkit/machine_turn.py)
   }
-  # admit KEY [CPUS], from `prepare` under the suites lock: the suite comes in while a
-  # quarter of the machine is spare and holds half of it until its first piece runs or two minutes
-  # pass, so suites whose `probe`s all saw the machine empty do not all start. A turn asks and
-  # holds only the CPUS it takes: turns start seconds apart, each holding half would turn suites
-  # and the next turn away, and asking a quarter kept 13 turns on a host out of CPU beside a
-  # machine with 72 (30 Oct 2026).
+  # admit KEY [CPUS [quote]], from `prepare` under the suites lock. A suite normally needs a
+  # quarter spare and holds half until its first piece runs or two minutes pass. A single
+  # place holds its full quote, which can include spare CPUs beyond what the piece needs.
+  # A turn or stack probe needs and holds exactly its CPUs so several can start side by side.
   admit() {
     rm -f "$ROOT/$1/reserved"    # a suite preparing again (exit 3) is weighed without its own
     spare=$(spare) || exit 253
-    awk -v cpus="$(cpus)" -v spare="$spare" -v turn="${2:-}" \
-      'BEGIN {exit spare < (turn == "" ? cpus / 4 : turn)}' || exit 252
+    awk -v cpus="$(cpus)" -v spare="$spare" -v need="$2" -v kind="$3" 'BEGIN {
+      quarter = cpus / 4
+      if (need == "" || (kind == "quote" && need > quarter)) need = quarter
+      exit spare < need }' || exit 252
     mkdir -p "$ROOT/$1" && echo "${2:-$(( $(cpus) / 2 ))}" >"$ROOT/$1/reserved" || exit 253
   }
   # started, from `run` once its piece runs or has ended: the suite's reservation ends, under the

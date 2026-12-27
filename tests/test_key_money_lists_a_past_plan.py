@@ -72,14 +72,14 @@ class MoneyListsAPastPlan(unittest.TestCase):
         self.open_money(pro_days_ago=14)
         self.term.wait(page(("Currency", "€ euros"),
                             ("VAT", "none"),
-                            ("OpenAI · promax", "€429 a month"),
+                            ("OpenAI · Pro Max", "€429 a month"),
                             ("OpenAI · pro", "no price in euros · no login now · counts none of its meter"),
                             ("In all", "€429 a month")))
         self.term.keys("Down", "Down", "Down", "Enter")
         self.term.wait(shows(r"    a month · empty: the list price", r"  ⏎ save   esc back"))
         self.term.type("180")
         self.term.keys("Enter")
-        self.term.wait(shows(r"  OpenAI · promax +€429 a month",
+        self.term.wait(shows(r"  OpenAI · Pro Max +€429 a month",
                              r"› OpenAI · pro +€180 a month · your price · no login now · counts none of its meter",
                              r"  In all +€429 a month"))
         self.assertEqual(akconfig.read(self.home).get("money"), {
@@ -87,7 +87,7 @@ class MoneyListsAPastPlan(unittest.TestCase):
         self.term.keys("Up", "Up", "Up", "Space")
         self.term.wait(page(("Currency", "$ US dollars"),
                             ("VAT", "none"),
-                            ("OpenAI · promax", "$500 a month"),
+                            ("OpenAI · Pro Max", "$500 a month"),
                             ("OpenAI · pro", "$200 a month · no login now · counts none of its meter"),
                             ("In all", "$500 a month")))
 
@@ -95,7 +95,7 @@ class MoneyListsAPastPlan(unittest.TestCase):
         self.open_money(pro_days_ago=35)
         self.term.wait(page(("Currency", "€ euros"),
                             ("VAT", "none"),
-                            ("OpenAI · promax", "€429 a month"),
+                            ("OpenAI · Pro Max", "€429 a month"),
                             ("In all", "€429 a month")))
 
 

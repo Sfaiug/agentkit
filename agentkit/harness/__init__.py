@@ -92,6 +92,8 @@ LIMITS = ("429", "too many requests", "rate~limit", "rate~limited", "rate~limit~
 # spent, or only rate limited, the provider declined the turn or is down, or the harness never
 # ran the turn at all.
 SPENT, LIMITED, REFUSAL, OUTAGE, FAULT = "spent", "limited", "refusal", "outage", "fault"
+# What a turn its provider's safety check refused is said to have ended on, whatever its words were.
+SAFETY_REFUSAL = "a safety check's refusal"
 
 _LOADED = {}
 
@@ -456,16 +458,23 @@ def seconds(ms):
 
 def token_family(paths, roots, metadata):
     """Find descendants from small session headers, never scanning other sessions' messages."""
+    from .. import parsed
+
+    def header(path):
+        if not path.is_file():
+            raise ValueError("not a file")
+        with path.open("rb") as source:
+            def read():
+                line = source.readline()
+                if not line.endswith(b"\n"):
+                    raise ValueError("incomplete header")
+                return metadata(json.loads(line))
+            return parsed.measure(source.fileno, read)
+
     children, found, pending = {}, {}, list(roots)
     for path in paths:
         try:
-            if not path.is_file():
-                continue
-            with path.open("rb") as source:
-                line = source.readline()
-            if not line.endswith(b"\n"):
-                continue
-            session, parent = metadata(json.loads(line))
+            session, parent = parsed.read(path, metadata, from_open=header)
             found[session] = path
             children.setdefault(parent, []).append(session)
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
@@ -1157,7 +1166,7 @@ class Harness:
 
     def error(self, record, cwd, conversation):
         """The error the harness recorded as that conversation's last event: the text it showed,
-        and any kind it typed apart from that text.
+        and any kind it typed apart from that text; of a safety check's refusal, `SAFETY_REFUSAL`.
 
         "" where the conversation went on after it, None where no record exists; OSError where
         one exists and cannot be read.  Only what it said: what it means is `failure`'s and the
@@ -1181,27 +1190,33 @@ class Harness:
         return hook(record, cwd, conversation) if hook else (
             self.error(record, cwd, conversation), None)
 
+    @property
+    def safety_kinds(self):
+        """`[stall] safety_kinds`: the error kinds that say its provider's safety check refused a
+        turn; [] where the manifest holds no list there."""
+        kinds = self._section("stall", {}).get("safety_kinds")
+        return [kind for kind in kinds if kind and isinstance(kind, str)] if isinstance(kinds, list) else []
+
     def safety_paused(self, record, cwd, conversation):
         """Whether that conversation's last turn ended on its provider's safety check refusing it:
         its error's kind (`error_kind`) is one of `[stall] safety_kinds`.  False where it lists or
         reads none; None where no record exists, OSError where one cannot be read, as `error`."""
-        kinds, hook = self._section("stall", {}).get("safety_kinds"), self._hook("error_kind")
-        kind = hook(record, cwd, conversation) if isinstance(kinds, list) and kinds and hook else ""
-        return None if kind is None else bool(kind) and kind in kinds
+        kinds, hook = self.safety_kinds, self._hook("error_kind")
+        kind = hook(record, cwd, conversation) if kinds and hook else ""
+        return None if kind is None else kind in kinds
 
     def turn_refused(self, out_dir):
         """Whether its provider's safety check refused the worker's turn that left `out_dir`: the
         error's kind its adapter wrote there is one of `[stall] safety_kinds`."""
         kind = out_dir / "error_kind"
-        return kind.is_file() and kind.read_text().strip() in (
-            self._section("stall", {}).get("safety_kinds") or ())
+        return kind.is_file() and kind.read_text().strip() in self.safety_kinds
 
     def goal_refused(self, record, cwd, conversation):
         """When its provider's safety check refused the turn that left that conversation's goal
         stopped, whatever turns ended since, or None (`goal_error`); OSError as `error`."""
         hook = self._hook("goal_error")
         kind, at = hook(record, cwd, conversation) if hook else (None, None)
-        return at if kind in (self._section("stall", {}).get("safety_kinds") or ()) else None
+        return at if kind in self.safety_kinds else None
 
     def interrupted(self, record, cwd, conversation):
         """When the owner interrupted that conversation's turn, where the harness recorded it as
@@ -1290,18 +1305,20 @@ class Harness:
         the seat's session lock."""
         return self._to_main("queue_submission", name, expected, line, message_id, allow, deadline)
 
-    def continue_main(self, name, expected, line, message_id, allow, deadline=None):
+    def continue_main(self, name, expected, line, message_id, allow, deadline=None, *, refused=False):
         """Start the idle main conversation again, as `queue_result` offers a result and with its
-        answers: its unfinished goal, else `line`. A goal its owner stopped stays: 'unsent'."""
-        return self._to_main("continue_submission", name, expected, line, message_id, allow, deadline)
+        answers: its unfinished goal, else `line`. A goal its owner stopped stays: 'unsent', or
+        `line` beside one they paused before the message whose turn was `refused`."""
+        return self._to_main("continue_submission", name, expected, line, message_id, allow, deadline,
+                             refused=refused)
 
-    def _to_main(self, hook, name, expected, line, message_id, allow, deadline):
+    def _to_main(self, hook, name, expected, line, message_id, allow, deadline, **how):
         def receipt():
             return input_receipt(name, {"at": time.time(), "source": "ak", "harness": self.name,
                                         "conversation": expected, "text": line, "message_id": message_id})
 
         hook = self._hook(hook)
-        return hook(name, expected, line, message_id, allow, receipt, deadline=deadline) if hook else "unsent"
+        return hook(name, expected, line, message_id, allow, receipt, deadline=deadline, **how) if hook else "unsent"
 
     def result_seen(self, name, expected, line, message_id, deadline=None, **hint):
         """True when the result reached a turn on the verified main conversation (saying nothing of

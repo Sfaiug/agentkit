@@ -38,6 +38,7 @@ PROJECTS = {
     "timed": (WHOLE, [("c", FINISHED, None, "landing", WHOLE, 0)]),
     "behind": (WHOLE, [("k", FINISHED, None, "landing", WHOLE, 0)]),
     "aside": (WHOLE, [("l", FINISHED, None, "landing", WHOLE, 0)]),
+    "after": (WHOLE, [("m", FINISHED, None, "tip", WHOLE, 0)]),     # its merges go ahead of it
     "fresh": (PIECES, [("d", FINISHED, 1, "done-when", f"AK_SHARD=1/1 {PIECES}", 0),
                        ("e", FINISHED, None, "landing", f"AK_SHARD=1/2 {PIECES}", 0),
                        ("e", FINISHED, None, "landing", f"AK_SHARD=2/2 {PIECES}", None),
@@ -93,7 +94,7 @@ class Told(unittest.TestCase):
         return done.out.splitlines()
 
     def test_a_suite_run_whole_at_landing_with_no_times_is_told_in_one_line(self):
-        for name in ("silent", "pieces", "behind", "aside"):
+        for name in ("silent", "pieces", "behind", "aside", "after"):
             for columns, cap in ((60, 60), (250, 120)):
                 with self.subTest(name, columns=columns):
                     lines = self.project(name, columns)

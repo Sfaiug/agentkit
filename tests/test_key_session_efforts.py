@@ -92,7 +92,7 @@ class SeatsFromBefore(unittest.TestCase):
                                          and "■" in line for line in screen.split("\n")))
         else:
             term.wait(lambda screen: any(line[2:].startswith("Fable 5.1 ")
-                                         and line[11:].split()[0].strip("[]") == "■"
+                                         and line[11:].replace("]", "] ").split()[0].strip("[]") == "■"
                                          for line in screen.split("\n")))
         before = config.read_bytes()
         self.seat("atoll-new")

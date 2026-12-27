@@ -433,9 +433,9 @@ class Screens(Sandbox):
             end = mark + updates[number + 1].start() if number + 1 < len(updates) else len(text)
             with self.subTest(frame=frames):
                 grid = played(text[:end])
-                self.assertEqual(marked(grid, "lit"), {row: "━━━━━   max"})
+                self.assertEqual(marked(grid, "lit"), {row: "max"})
                 self.assertEqual(marked(grid, "reverse"), {})
-        self.assertEqual(marked(played(text), "lit"), {row: "━━━━━   max"})
+        self.assertEqual(marked(played(text), "lit"), {row: "max"})
         self.assertEqual(marked(played(text), "reverse"), {})
         screen.leave()
 
@@ -486,7 +486,7 @@ class Screens(Sandbox):
         self.assertFalse(answer)
         self.assertOneHighlight(screens[0], "Fable 5.1")      # the first model, as on `c`
         row = at(screens[0], "6 Astra")[1]
-        review = (texts(screens[0])[row - 1].index("■", at(screens[0], "review")[0]) + 1, row)
+        review = (texts(screens[0])[row - 1].index("■", at(screens[0], "review")[0] - 1) + 1, row)
         last = picking(move(*review) + ESC)[1][-1]
         self.assertEqual(len(highlighted(last)), 1)
         self.assertEqual(at(last, highlighted(last)[0])[1], row)
@@ -622,7 +622,7 @@ class Screens(Sandbox):
         screens = run(screen, move(col, row), click, click, b"\x1b[B", b"\r", ESC)[1]
         hidden = next(number for number, grid in enumerate(screens) if not highlighted(grid))
         self.assertIn("alpha", highlighted(screens[hidden + 1])[0])     # the first click
-        self.assertEqual(closed.call_args_list, [call("alpha", False)])    # and the second
+        self.assertEqual(closed.call_args_list, [call("alpha", False, forget=True)])  # and the second
 
     def test_a_click_on_enter_reopen_reopens_the_highlighted_past_session(self):
         seats = [{"name": "alpha", "repo": None, "closed": 1}]
@@ -697,6 +697,7 @@ class Screens(Sandbox):
             terminal.lit(drawn, {3: ("a", []), 4: ("b", [])})     # drawn: a is highlighted
             os.write(write, move(9, 3))
             self.assertIsNone(terminal.read_key(0.2))
+            self.assertEqual(terminal.pointer(), terminal.Key("point", "", 9, 3))   # for a draw
             os.write(write, move(9, 4) + b"j")                  # a key read past a move is next
             self.assertEqual(terminal.read_key(1), terminal.Key("point", "", 9, 4))
             self.assertEqual(terminal.read_key(1), terminal.Key("char", "j"))

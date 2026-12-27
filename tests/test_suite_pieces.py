@@ -364,11 +364,11 @@ class SuitePieces(unittest.TestCase):
         return code, text
 
     def test_repeat_failure_takes_the_next_turn_and_decides_the_piece(self):
-        for asks in (None, "helper busy"):
-            with self.subTest(asks=asks):
-                code, text = self.local_split(asks=asks)
+        for asks, first, known in ((None, 1, ()), ("helper busy", 2, ["other"])):
+            with self.subTest(asks=asks, first=first, known=known):
+                code, text = self.local_split(asks=asks, first=first, known=known)
                 self.assertEqual(self.calls[2], "alone")
-                self.assertEqual(self.raw["1/4"], [1, 1])
+                self.assertEqual(self.raw["1/4"], [first, 1])
                 self.assertEqual(code, 1)
                 self.assertEqual(self.confirmed, {"1/4": ["a"]})
                 self.assertEqual(self.flaky, [])
@@ -382,6 +382,18 @@ class SuitePieces(unittest.TestCase):
         # nor, waiting alone, a reason to ask one
         self.assertEqual([left.next(lambda: False, there)[0] for _ in range(2)], [1, 2])
         self.assertEqual((left.waiting, left.sendable(), left.useful("m", {}, {})), ([0], [], False))
+
+    def test_the_first_red_s_repeat_goes_before_a_piece_a_machine_gives_back(self):
+        for count in (4, 3):    # one piece waits as it ends red, or none until one is given back
+            with self.subTest(count=count):
+                left, there = gate._Pieces(range(count)), object()
+                left.there = 3
+                for index in range(3):
+                    self.assertEqual(left.next(lambda: False, there)[0], index)
+                left.done(1, False, True, there, repeat=True)
+                left.done(0, False, True, there, repeat=True)
+                left.done(2, helper.FULL, True, there)
+                self.assertEqual(left.mine(None), [1, 2, 3][:count - 1])
 
     def test_a_piece_a_machine_gives_back_after_the_red_is_confirmed_starts_no_more(self):
         for back in (helper.LOST, helper.FULL):
@@ -504,8 +516,8 @@ class SuitePieces(unittest.TestCase):
         self.assertEqual(calls, ["1", "alone 1", "2", "3", "4", "alone 2"])
         self.assertEqual(confirmed, {"1/4": ["1"], "2/4": ["2"]})
 
-    def test_only_a_local_named_exit_one_with_work_waiting_and_no_known_red(self):
-        for options in (dict(known=["other"]), dict(last=True), dict(first=2), dict(names=False),
+    def test_only_a_new_named_red_its_runner_ended_with_work_waiting(self):
+        for options in (dict(known=["a"]), dict(last=True), dict(names=False),
                         dict(first=-15)):
             with self.subTest(options=options):
                 code, text = self.local_split(0, **options)
@@ -680,15 +692,13 @@ class SuitePieces(unittest.TestCase):
         state = record.read_state(self.run_dir)
         record.save_state(self.run_dir, {**state, "scope": "acme"})
         with patch.object(host, "process_cgroup", return_value="/fixture/acme.scope"), \
-                patch.object(host, "held_mb", side_effect=[100, 2100]), \
-                patch.object(gate.time, "monotonic", side_effect=[0, 10]):
+                patch.object(host, "held_mb", side_effect=[100, 2100]):
             measured = gate._SuiteMeasure(self.run_dir)
             measured.sample()
             measured.cpu.extend([(15, 10), (25, 10)])     # what each piece's box reported
             path, _, _ = gate.suite_cost(SUITE, self.root, self.run_dir)
             measured.save(path, 2, 2, True)
-        self.assertEqual(json.loads(path.read_text()),
-                         {"cpus": 2, "mem_mb": 1000, "wall_seconds": 10, "run_id": "fixture"})
+        self.assertEqual(json.loads(path.read_text()), {"cpus": 2, "mem_mb": 1000})
         record.save_state(self.run_dir, state)
         with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps({
                 **ROOM, "slice_memory_high_mb": 4000})}):

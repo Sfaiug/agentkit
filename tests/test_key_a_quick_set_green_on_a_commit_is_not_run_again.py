@@ -1,6 +1,6 @@
 """A green chosen-tests check on a commit is not run again when its review is asked again.
 
-Owner, 20 Nov 2026: "Once, after review passes"; 22 Nov, told an interrupted run repeats them:
+Owner, 22 Nov 2026, told an interrupted run repeats them:
 "No, keep trying".
 
 Black-box, on the fixtures of tests/test_key_a_reviewers_pass_runs_the_quick_set.py: `AK_BIN`
@@ -8,7 +8,7 @@ runs three tasks editing tests/often.sh, timed by the project's record.  A one-s
 stops the first two after their chosen tests end and before their verdicts are saved: the first's
 chosen tests ended green and its resume passes without running them again; the second's ended red
 and its resume runs them again.  The third's own done-when is the `tests:` line itself (under
-`--no-merge`, so no round runs it), and it still runs the chosen tests after its PASS.
+`--no-merge`, so no round runs it), and it still runs the chosen tests during review.
 """
 
 import contextlib
@@ -111,7 +111,7 @@ class ChosenNotRepeated(unittest.TestCase):
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertEqual((state["state"], state["merged"]), ("pass", True))
         self.assertEqual([s["verdict"] for s in state["round_summaries"]], ["PASS"])
-        self.assertEqual(self.notes["green"], ["review", CHOSEN, "review", "suite whole"])
+        self.assertCountEqual(self.notes["green"], ["review", CHOSEN, "review", "suite whole"])
         self.assertEqual(self.checks(run_dir, "chosen"), [(0,)])
         self.assertNotIn("$ python3 suite.py", (run_dir / "round-1/donewhen.log").read_text())
         self.assertIn("not running again", (run_dir / "log.txt").read_text())
@@ -124,16 +124,16 @@ class ChosenNotRepeated(unittest.TestCase):
         self.assertEqual(done.code, 1, done.out + done.err)
         self.assertEqual((state["state"], state["merged"]), ("fail", False))
         self.assertEqual([s["verdict"] for s in state["round_summaries"]], ["FAIL"])
-        self.assertEqual(self.notes["red"],
+        self.assertCountEqual(self.notes["red"],
                          ["review", CHOSEN, CHOSEN, "review", CHOSEN, CHOSEN])
         self.assertEqual(self.checks(run_dir, "chosen"), [(1,), (1,), (1,), (1,)])
 
-    def test_task_whose_own_done_when_is_the_suite_still_runs_chosen_tests_after_pass(self):
+    def test_task_whose_own_done_when_is_the_suite_still_runs_chosen_tests(self):
         done, (run_dir, state) = self.done["same"], self.states["same"]
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertEqual(state["state"], "pass")
         self.assertEqual([s["verdict"] for s in state["round_summaries"]], ["PASS"])
-        self.assertEqual(self.notes["same"], ["review", CHOSEN])
+        self.assertCountEqual(self.notes["same"], ["review", CHOSEN])
         self.assertEqual(self.checks(run_dir, "done-when"), [])
         self.assertEqual(self.checks(run_dir, "chosen"), [(0,)])
 

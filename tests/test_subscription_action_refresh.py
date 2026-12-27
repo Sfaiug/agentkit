@@ -83,8 +83,8 @@ class SubscriptionActionRefresh(Sandbox):
 
     def test_a_reset_arrives_under_remove(self):
         self.balance(0)
-        self.click_across("remove", lambda: self.balance(1), "spend a reset",
-                          ("spend", "anthropic", "second", None))
+        self.click_across("remove", lambda: self.balance(1), "remove",
+                          ("remove", "anthropic", "second"), same=True)
 
     def test_the_third_login_takes_the_second_place_and_name(self):
         self.balance(1)
@@ -93,7 +93,7 @@ class SubscriptionActionRefresh(Sandbox):
             self.accounts.remove("second")
             config.save(self.cfg)
 
-        self.click_across("spend a reset", remove_second, "spend a reset",
+        self.click_across("reset", remove_second, "reset",
                           ("spend", "anthropic", "third", None))
 
     def test_a_provider_changes_under_the_same_account_name(self):
@@ -114,17 +114,17 @@ class SubscriptionActionRefresh(Sandbox):
             config.save(self.cfg)
 
         with patch.object(terminal, "utf8", return_value=False):
-            self.click_across("enter log in again", replace, "enter log in again",
+            self.click_across("enter sign in", replace, "enter sign in",
                               ("login", "anthropic", "other"))
 
     def test_another_kind_takes_the_same_place(self):
         self.balance(1, "weekly")
-        self.click_across("spend a weekly reset", lambda: self.balance(1, "daily"),
-                          "spend a daily reset", ("spend", "anthropic", "second", "daily"))
+        self.click_across("reset weekly", lambda: self.balance(1, "yearly"),
+                          "reset yearly", ("spend", "anthropic", "second", "yearly"))
 
     def test_a_different_count_keeps_the_click(self):
         self.balance(1)
-        self.click_across("spend a reset", lambda: self.balance(2), "spend a reset",
+        self.click_across("reset", lambda: self.balance(2), "reset",
                           ("spend", "anthropic", "second", None), same=True)
 
     def remove_last_on_short_screen(self, before, after, *, col=None, into=0, expected=("add",)):
@@ -142,9 +142,6 @@ class SubscriptionActionRefresh(Sandbox):
                  row for row in usage_rows(cfg) if row[0] == "anthropic"]):
             self.click_across(before, remove_last, after, expected, col=col, into=into,
                               number=len(accounts))
-
-    def test_removing_the_last_login_moves_add_under_the_details_indent(self):
-        self.remove_last_on_short_screen("remove", "+ add a subscription", col=3)
 
     def test_removing_the_last_login_moves_open_under_esc_back(self):
         self.remove_last_on_short_screen("esc back", "⏎ open")

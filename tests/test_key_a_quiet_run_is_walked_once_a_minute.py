@@ -21,7 +21,7 @@ from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home, owner
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
-from test_key_idle_screen_reads_only_what_changed import BOUND, row
+from fixtures.openscreen import BOUND, row
 
 SEAT = "acme"
 QUIET = 2 * 3600

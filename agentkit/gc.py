@@ -18,14 +18,18 @@ import sys
 import time
 
 from . import (config, deliver, gitcall, handback, host, job as jobs, land, look, macbridge,
-               notify, orch, owner, pack_index, proc_snapshot, record, retention, run, stop,
+               notify, orch, owner, proc_snapshot, record, retention, run, stop,
                transitions, turns, watch, worktrees)
 from .harness import (conversation_stores, end_conversation, idle_conversations,
                       load as harness_plugin, recorded_conversations)
 
 GC_INTERVAL = 86400             # background retention inspects old state at most once a day
-HOUSEKEEPING_INTERVAL = 3600    # the tick's git housekeeping runs at most once an hour, and so
-                                # does retention while the disk is full (`gc_due`)
+HOUSEKEEPING_INTERVAL = 3600    # retention runs at most once an hour while the disk is full (`gc_due`)
+PACK_COMMANDS = (
+    ("repack", "-a", "-d", "-l", "--cruft", "--cruft-expiration=2.weeks.ago"),
+    ("prune", "--expire=2.weeks.ago"),
+    ("commit-graph", "write", "--reachable", "--changed-paths"),
+)
 GC_LOG_LIMIT = 1024 * 1024      # retain two bounded automatic-collection logs
 GC_AGE = 7 * 86400              # failed/blocked/stopped checkouts, finished jobs, the status window
 RUN_DIR_AGE = 30 * 86400        # a run directory whose session is gone is removed whole after this
@@ -1064,6 +1068,10 @@ def gc_plan(now=None):
     return list(gc_candidates(now))
 
 
+def _stale(stamp, now, interval):
+    return not (type(stamp) in (int, float) and now - interval < stamp <= now)
+
+
 def gc_due():
     """A full disk is the tick's to clear, never a starting run's: a pass reads every record
     (5 minutes in the median of 39 starts in a week, 30 at most), and while the disk stays near
@@ -1071,111 +1079,95 @@ def gc_due():
     last = retention.read_json(config.STATE / "gc.json") or {}
     at, now = last.get("started_at"), time.time()
     every = HOUSEKEEPING_INTERVAL if disk_pressure() else GC_INTERVAL
-    return not (type(at) in (int, float) and now - every < at <= now)
-
-
-def own_process_dirs():
-    """This user's /proc entries.  One that exits between the listing and its stat is simply
-    gone: a busy host always has one, and letting it escape skipped every collection."""
-    for proc in retention.process_dirs():
-        try:
-            if proc.stat().st_uid == os.getuid():
-                yield proc
-        except FileNotFoundError:
-            continue
-
-
-def _lander_active(line):
-    """Uncertainty about a lander protects only its member's checkouts."""
-    if not isinstance(line, str):
-        return bool(line)
-    try:
-        return retention.writer_active(land.passes(config.RUNS / line))
-    except RecursionError:
+    if _stale(at, now, every):
         return True
+    # Hourly disk-pressure passes advance started_at without packing; once packed_at is a day
+    # old, collection is due again even after pressure ends.
+    return "packed_at" in last and _stale(last["packed_at"], now, GC_INTERVAL)
 
 
-def git_busy_paths():
-    """A fresh reading of repository users, including writers reached through absolute paths."""
-    users = record.git_users()
-    seats = [seat for seat in orch.sessions() if not seat.get("exited")]
-    # Only this user's processes can be ak's.
-    processes, hidden = proc_snapshot.collect(own_process_dirs())
-    # Entry-point arguments identify the program, not the repository it works on.
-    paths = {path for pid, row in processes.items() if pid != os.getpid()
-             for path in (row["cwd"], *row.get("open_paths", set(row["paths"]) - set(row["args"])))}
-    # A login's own daemons (systemd --user, sshd, ssh-agent) hide all but their command line,
-    # so an absolute path there is all that can hold a repository.
-    for args in hidden.values():
-        if args is None:
-            return None
-        paths.update(arg for arg in args if arg.startswith("/"))
-    for user in users:
-        if retention.writer_active(user) or _lander_active(user.get("line")):
-            paths.update(user[key] for key in ("repo", "worktree") if key in user)
-    paths.update(seat["path"] for seat in seats if seat.get("path"))
-    return paths
-
-
-def housekeeping_mark():
-    """Where ak keeps when the tick's git housekeeping last ran."""
-    return config.STATE / "git-housekeeping"
-
-
-def stamped(mark):
-    """The time a mark holds, or None."""
-    try:
-        return float(mark.read_text())
-    except (OSError, ValueError):
-        return None
-
-
-def git_housekeeping(log):
-    """Collect idle repositories in the foreground at most once an hour, busy ones waiting for
-    the next hour's: a tick has 3 minutes, and this need not take from every one."""
-    ran, now = housekeeping_mark(), time.time()
-    at = stamped(ran)
-    if at is not None and now - HOUSEKEEPING_INTERVAL < at <= now:
-        return
-    # Marked before the work, so housekeeping that fails or is cut short waits its hour too.
-    ran.write_text(f"{now}\n")
-    users = record.git_users()
-    seats = [seat for seat in orch.sessions() if not seat.get("exited")]
-    repos = {*orch.checkouts(), *(Path(user["repo"]) for user in users if user.get("repo")),
-             *(Path(seat["path"]) for seat in seats if seat.get("path"))}
-    seen = set()
-    for repo in sorted(repos):
+def known_repos():
+    """(checkout, common git dir) per Git store ak knows: ~/code, ~/agentkit, seats and runs."""
+    base = sorted(orch.checkouts())
+    extra = {Path(path) for path in (
+        *(rec.get("repo") for rec in config.session_records().values()),
+        *(seat.get("path") for seat in orch.sessions()),
+        *((retention.read_json(d / "run.json") or {}).get("repo")
+          for d in retention.children(config.RUNS)),
+    ) if isinstance(path, str) and path}
+    seen, found = set(), []
+    for repo in (*base, *sorted(extra)):
         dirs = orch.git_dirs(repo)
-        if not dirs or dirs[0] in seen:
-            continue
-        common = dirs[0]
-        seen.add(common)
+        if dirs and dirs[0] not in seen:
+            seen.add(dirs[0])
+            found.append((repo, dirs[0]))
+    return found
+
+
+def _clear_pack_leftovers(common):
+    """Remove day-old leftovers a SIGKILLed repack or commit-graph write leaves behind."""
+    cutoff = time.time() - GC_INTERVAL
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        objects = os.open(common / "objects", flags)
+    except OSError:
+        return
+    try:
+        for sub, match in (("info", lambda n: n == "commit-graph.lock"),
+                           ("pack", lambda n: n.startswith(".tmp-"))):
+            try:
+                fd = os.open(sub, flags, dir_fd=objects)
+            except OSError:
+                continue
+            try:
+                for name in os.listdir(fd):
+                    if not match(name):
+                        continue
+                    try:
+                        st = os.lstat(name, dir_fd=fd)
+                        if stat.S_ISREG(st.st_mode) and st.st_mtime <= cutoff:
+                            os.unlink(name, dir_fd=fd)
+                    except OSError:
+                        continue
+            finally:
+                os.close(fd)
+    finally:
+        os.close(objects)
+
+
+def _record_unlocked(message, caller):
+    """Append one collection line after releasing the pass's lock on STATE."""
+    try:
+        with retention.reading(config.STATE, directory=True) as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            record_gc(message)
+    except OSError:
+        pass
+    caller(message)
+
+
+def pack_repositories(report):
+    """Pack every Git store ak knows at the lowest priority, in use or not."""
+    clean = {key: value for key, value in config.child_env().items()
+             if not key.startswith("GIT_")}
+    for repo, common in known_repos():
         try:
             gitcall.no_auto_gc(repo)
-            pack_index.bootstrap(repo, common)
-            with gitcall.repository_lock(repo, exclusive=True):
-                mark, now = common / "ak-gc", time.time()
-                at = stamped(mark)
-                if at is not None and now - GC_INTERVAL < at <= now:
-                    continue
-                paths = git_busy_paths()
-                code, listed = orch.git_in(repo, "worktree", "list", "--porcelain", "-z")
-                trees = [Path(os.fsdecode(field[9:])) for field in listed.split(b"\0")
-                         if field.startswith(b"worktree ")]
-                if code or not trees or any(retention.busy(tree, paths) for tree in trees):
-                    continue
-                # Mark attempts too: a failed gc must not run on every three-minute tick.
-                mark.write_text(f"{now}\n")
-                result = subprocess.run(["git", "-C", str(repo), "gc"], stdin=subprocess.DEVNULL,
-                                        capture_output=True,
-                                        env={key: value for key, value in config.child_env().items()
-                                             if not key.startswith("GIT_")})
-                log(f"git gc: {repo}" if result.returncode == 0
-                    else f"WARN git gc failed in {repo} (exit {result.returncode})")
-        except BlockingIOError:
-            continue
-        except (OSError, config.Error) as exc:
-            log(f"WARN git gc could not run in {repo}: {exc}")
+            _clear_pack_leftovers(common)
+            env = {**clean,
+                   "GIT_CEILING_DIRECTORIES": os.fsdecode(os.path.dirname(os.path.abspath(repo)))}
+            for args in PACK_COMMANDS:
+                result = subprocess.run(
+                    ["nice", "-n", "19", "git", "-C", str(repo),
+                     "-c", "pack.threads=1", "-c", "pack.windowMemory=256m", *args],
+                    stdin=subprocess.DEVNULL, capture_output=True, env=env)
+                if result.returncode != 0:
+                    report(f"WARN git {args[0]} failed in {repo} (exit {result.returncode})")
+                    break
+            else:
+                report(f"gc: packed {repo}")
+        except (OSError, config.Error, subprocess.SubprocessError) as exc:
+            report(f"WARN git pack could not run in {repo}: {exc}")
 
 
 def schedule_gc(log):
@@ -1353,6 +1345,8 @@ def gc(report, automatic=False):
     """Apply the planner conservatively; changed, busy or unverifiable candidates stay put."""
     removed = []
     balked = set()     # a harness whose own way of ending a conversation failed this pass
+    pack_due = False
+    caller = report
     # Serialize passes on STATE without creating a lock file (dry-run never takes this lock),
     # leaving HOME's directory lock free for config writes (`config._config_lock`).
     try:
@@ -1364,12 +1358,17 @@ def gc(report, automatic=False):
                         or any(retention.present(p) and not retention.safe(p)
                                for p in (stamp, stamp.with_suffix(".tmp")))):
                     return []
-                caller = report
                 def report(message):
                     record_gc(message)
                     caller(message)
                 report("gc: automatic collection started")
-                config._write_json(stamp, {"started_at": time.time()})
+                last = retention.read_json(stamp) or {}
+                now = time.time()
+                packed = last.get("packed_at")
+                due = _stale(packed, now, GC_INTERVAL)
+                config._write_json(stamp, {"started_at": now,
+                                           "packed_at": now if due else packed})
+                pack_due = due
                 forget_failed_units(report)
                 stop_test_units(report)
             jobs.forget_owner_words(report)
@@ -1578,6 +1577,8 @@ def gc(report, automatic=False):
                     report(f"gc: kept {path}: {exc}")
     except (OSError, BlockingIOError):
         pass                           # another tick owns collection, or ownership is uncertain
+    if pack_due:
+        pack_repositories(lambda message: _record_unlocked(message, caller))
     return removed
 
 

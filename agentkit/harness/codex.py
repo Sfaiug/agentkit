@@ -331,20 +331,21 @@ def _remote_of(path):
     return parts[0] if len(parts) > 1 else None
 
 
+def _rollout_ids(entry):
+    if entry.get("type") != "session_meta":
+        raise KeyError("session_meta")
+    meta = entry["payload"]
+    source = meta.get("source")
+    subagent = source.get("subagent") if isinstance(source, dict) else None
+    parent = (subagent or {}).get("thread_spawn") or {}
+    return meta["id"], parent.get("parent_thread_id")
+
+
 def _rollout_family(candidates, thread):
     """Rollouts in `candidates` whose `session_meta` is `thread` or a subagent spawned from it."""
     from . import token_family
 
-    def metadata(entry):
-        if entry.get("type") != "session_meta":
-            raise KeyError("session_meta")
-        meta = entry["payload"]
-        source = meta.get("source")
-        subagent = source.get("subagent") if isinstance(source, dict) else None
-        parent = (subagent or {}).get("thread_spawn") or {}
-        return meta["id"], parent.get("parent_thread_id")
-
-    return token_family(candidates, [thread], metadata)
+    return token_family(candidates, [thread], _rollout_ids)
 
 
 def seat_token_sources(record, conversation=None):
@@ -791,7 +792,7 @@ def error_at(record, cwd, conversation, field="message", ended=None):
     # the second login or moved to the third in 240 s.  Owner, 19 Nov 2026: "Obvisouly the
     # account should switch if another has usage remaining. This should happen as fast as
     # possible."; 26 Nov 2026: "All should work the same way with ak."
-    from . import moment
+    from . import SAFETY_REFUSAL, load, moment
     # Newest first.  Measured 25 Dec 2026 on Codex 0.179.0: a goal's `updatedAt` came up to 7 ms
     # before the refused turn's stamp, across a second's edge too, and a line's turn ended 0.3 s on.
     errors = []
@@ -813,7 +814,11 @@ def error_at(record, cwd, conversation, field="message", ended=None):
         entry = errors[-1] if errors else None
     payload = entry.get("payload") if entry and entry.get("type") == "event_msg" else None
     failed = payload.get("error") if payload and payload.get("type") == "task_complete" else None
-    message = failed.get(field) if isinstance(failed, dict) else None
+    failed = failed if isinstance(failed, dict) else {}
+    message = failed.get(field)
+    # Its kind tells it: the words are the provider's own, change, and may name a limit or a login too.
+    if field == "message" and failed.get("codex_error_info") in load("codex").safety_kinds:
+        message = SAFETY_REFUSAL
     text = message.strip() if isinstance(message, str) else ""
     return text, moment(entry.get("timestamp")) if text else None
 
@@ -1797,7 +1802,7 @@ def _result_content(line):
 
 
 def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None, goal=None):
-    """Queue `line` on the idle main thread, or write what `goal`, asked first and again after
+    """Queue `line` on the idle main thread, or write what `goal`, asked first and again before
     `allow`, gives instead (method and params, False for nothing, or None for `line`)."""
     outcome = "unsent"
     accepted = _result_content(line)
@@ -1805,7 +1810,7 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
 
     def offer(client, target):
         nonlocal outcome
-        instead = goal(client) if goal else None
+        instead = goal(client, target) if goal else None
         if instead is False:
             return
         # A dead server can leave its socket pathname behind.
@@ -1816,7 +1821,13 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
             if current != target or peer.poll(0):
                 return False
             _remaining(client.deadline)
-            return allow() is True and (not goal or (not peer.poll(0) and goal(client) == instead))
+            if not goal:
+                return allow() is True
+            # What `allow` reads can change while the server answers, and the goal while `allow` runs:
+            # Codex writes a pause to the rollout before it answers it (0.179.0, 26 Dec 2026).
+            written = target.rollout.stat().st_size
+            return (goal(client, target) == instead and allow() is True
+                    and target.rollout.stat().st_size == written)
 
         @contextlib.contextmanager
         def write_window():
@@ -1856,9 +1867,27 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
     return outcome
 
 
-def _goal_on(client, thread):
+def _asked_beside(rollout):
+    """Whether the last message there came in after its goal last changed, not in a turn its owner
+    then paused the goal in.  Measured on Codex 0.179.0 and 0.180.0, 26 Dec 2026: each pause is a
+    `thread_goal_updated`, in a turn or between two, and no turn beside a paused goal writes one."""
+    from . import last_entry
+
+    def told(entry):
+        payload = entry.get("payload")
+        if entry.get("type") != "event_msg" or not isinstance(payload, dict):
+            return False
+        item = payload.get("item")
+        return (payload.get("type") == "thread_goal_updated"
+                or isinstance(item, dict) and item.get("type") == "UserMessage")
+    last = last_entry(rollout, told)
+    return bool(last) and last["payload"]["type"] != "thread_goal_updated"
+
+
+def _goal_on(client, thread, refused=None):
     """What sets that thread's goal going again (method and params): None where it has none
-    unfinished, False where its owner stopped it."""
+    unfinished, False where its owner stopped it, but None where they paused it before the message
+    whose turn the rollout `refused` ends on (`_asked_beside`)."""
     # Measured on Codex 0.179.0, 22 Dec 2026: a safety refusal leaves a goal `blocked`, a queued
     # line then runs one turn and leaves it so, and setting it `active` goes on turn after turn.
     try:
@@ -1872,11 +1901,13 @@ def _goal_on(client, thread):
     status = "complete" if found is None else found["status"]
     if status in ("blocked", "usageLimited", "active"):    # its owner stopped none of these
         return "thread/goal/set", {"threadId": thread, "status": "active", "origin": "automatic"}
-    return None if status == "complete" else False
+    return None if status == "complete" or (
+        status == "paused" and refused and _asked_beside(refused)) else False
 
 
-def continue_submission(name, expected, *args, **kwargs):
-    return queue_submission(name, expected, *args, goal=lambda client: _goal_on(client, expected), **kwargs)
+def continue_submission(name, expected, *args, refused=False, **kwargs):
+    return queue_submission(name, expected, *args, goal=lambda client, target: _goal_on(
+        client, expected, refused and target.rollout), **kwargs)
 
 
 def goal_stopped(record):

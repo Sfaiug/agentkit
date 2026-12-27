@@ -124,9 +124,8 @@ class NoPlanBar(Sandbox):
             with patch.object(motion.time, "monotonic", return_value=at), \
                     patch.object(orch, "on_own_server", return_value=True), \
                     patch.object(statusbar, "_write",
-                                 lambda name, model, word, lasts, *_a, **_kw: bars.append(lasts)):
-                statusbar.redress({"name": "fix-api"}, {"word": "working", "reason": ""},
-                                  self.cfg)
+                                 lambda name, word, lasts, *_a, **_kw: bars.append(lasts)):
+                statusbar.redress({"name": "fix-api"}, {"word": "working", "reason": ""})
         self.assertEqual(len(bars), 2)
         self.assertEqual(bars[0], bars[1])
         for cells, last in zip(statusbar.BARS, bars[0]):     # 12 cells: the words alone

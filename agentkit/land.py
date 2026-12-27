@@ -619,7 +619,7 @@ def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log):
     try:
         commits = run.git(scratch, "rev-list", "--first-parent", "--max-count=64",
                           f"--since=@{int(time.time() - KEEP)} +0000", tip).splitlines()[::-1]
-        low, high = -1, len(commits) - 1
+        low, high, broken = -1, len(commits) - 1, tests
         while high - low > 1:
             mid = (low + high) // 2 if low >= 0 else 0
             sha = commits[mid]
@@ -641,7 +641,8 @@ def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log):
             if ok:
                 low = mid
             else:
-                high = mid
+                # Another of `tests`, green here, is not this merge's, yet may be red before it.
+                high, broken = mid, red["tests"]
         if not commits:
             return
         if high == 0:
@@ -649,6 +650,9 @@ def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log):
             return
         sha = commits[high]
         name = history.blame_merge(sha, "tip", log=log)
+        if name:
+            # A round's choice learns from what a merge broke as from what a landing stopped.
+            history.test_reds((name, None, "landing", sha), {suite: broken}, ())
         log(f"{sha[:12]} first turned the target red: {name}" if name else
             f"{sha[:12]} merged outside ak: no history row to blame")
     except (OSError, config.Error) as exc:
@@ -1201,8 +1205,12 @@ def _prove_tip(turn, held, log):
                 first_red, known = _check_likely(
                     turn, directory, state, scratch, tip, upstream, tree, suite, tests, log)
                 _put_back(scratch, tip)
-            ok, text, red = _check(directory, state, scratch, [suite], directory / "target-probe.log",
-                                   log, suite=suite, kind="tip", over=known)
+            identity = gitcall.commit_identity(scratch)
+            batch = [merge["run"] for merge in owed], len(owed)
+            with landing_history.check(directory, state, identity, "behind", batch) as attempt:
+                ok, text, red = _check(directory, state, scratch, [suite], directory / "target-probe.log",
+                                       log, suite=suite, kind="tip", over=known, attempt=attempt)
+                attempt.outcome = "pass" if ok else "short" if red.get("short") else "fail"
             if not ok:
                 again = red.get("tests")
                 if again or not first_red:
@@ -1344,7 +1352,11 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     if ok and not shard and not only:
         # Green only here: a suite's pieces end on a helper, in retries or at the deadline after
         # the gate's own measure, and a suite that passed is refused above.
-        gate.checked_green(scratch, lengths)
+        costs = gate.checked_green(scratch, lengths)
+        # The line as this tree declares it: a change that itself cuts the suite starts no run.
+        own = gitcall.declared(scratch, "tests")
+        if own in costs:
+            gate.split_suite_run(directory, state, own, lengths[own][0], costs[own], log)
     text = f"Commit: {identity['head_sha']}\nTree: {identity['tree_sha']}\n\n{text}"
     log_path.write_text(text)
     if not moved:

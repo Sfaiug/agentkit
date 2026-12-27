@@ -32,7 +32,7 @@ def orch_mark(screen, label):
     """The first mark after `label` on its row, or "" if tmux captured the screen mid-draw."""
     for row in lines(screen):
         if row[2:].startswith(f"{label} "):
-            return row[2 + len(label):].split()[0]
+            return row[2 + len(label):].replace("]", "] ").split()[0]
     return ""
 
 

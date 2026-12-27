@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 
 from fixtures.sandbox import Sandbox
 from fixtures.subscriptions import number
-from agentkit import config, history, menu, money, terminal
+from agentkit import config, history, menu, money, terminal, usage
 
 DAY = 86400
 WEEK = {"name": "weekly", "resets_at": 10000 + 3 * DAY, "window_secs": 604800, "used": 50}
@@ -117,14 +117,14 @@ class SubscriptionPriceQuestion(Sandbox):
             self.assertEqual(menu.loop(self.cfg, dry_run=True), 0)
 
         sub = [(b, k) for t, b, k in frames if t == "config · subscriptions"]
-        self.assertIn("needs you: plan changed from ULTRA to Max 40x, no price in euros "
-                      "→ enter its price", " ".join(terminal.plain(sub[0][0]).split()))
-        self.assertIn("⏎ enter its price", sub[0][1])
+        self.assertIn("needs you: plan changed from ULTRA to Max 40x, no price in euros",
+                      " ".join(terminal.plain(sub[0][0]).split()))
+        self.assertIn("⏎ price", sub[0][1])
         self.assertIn("a month · empty: the list price", terminal.plain(sub[1][0]))
-        self.assertIn("→ enter its price", terminal.plain(sub[4][0]))   # Esc kept cue and act
+        self.assertIn("price remove", terminal.plain(sub[4][0]))   # Esc kept cue and act
         self.assertNotIn(self.amber, sub[-1][0])
-        self.assertFalse(any(w in terminal.plain(sub[-1][0])
-                             for w in ("enter its price", "needs you:")))
+        self.assertIn(terminal.styled("?", "amber"), sub[0][0])
+        self.assertNotIn("needs you:", terminal.plain(sub[-1][0]))
         saved = config.load()
         self.assertEqual(saved["money"]["paid"], {"EUR": {"anthropic": {"Max 40x": 360}}})
         self.assertNotIn(self.amber, self.cell(saved, "Claude II") + self.cell(saved, "Claude III"))
@@ -148,10 +148,41 @@ class SubscriptionPriceQuestion(Sandbox):
                 redirect_stdout(io.StringIO()):
             menu.config_subscriptions(self.cfg, None)
         self.assertLess(frames[1][0].index("ends "), frames[1][0].index("needs you: plan changed"))
-        self.assertTrue(all(a in frames[1][0] for a in ("→ log in again", "→ enter its price")))
-        self.assertIn("⏎ log in again", frames[1][1])
-        self.assertIn("⏎ enter its price", frames[2][1])
+        self.assertTrue("⏎ sign in" in frames[1][1] and "⏎ price" in frames[2][1])
         self.assertIn("a month · empty: the list price", frames[3][0])
+
+    def test_a_price_typed_says_it_changed_only_where_its_save_changed_it(self):
+        path, plan = config.HOME / config.CONFIG_NAME, "Max\x7f 40x"
+        base, changed = path.read_text(), menu.New()
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        sys.set_int_max_str_digits(640)             # an int of more digits is never written out
+        for kept, typed, said, left in (
+                ("180", None, "", 180), ("180", "", changed, None), ("180.0", "180", "", 180),
+                ("180.0000000000000000000001", "180", changed, 180), ("true", "1", changed, 1),
+                (hex(10 ** 640), None, "", None), (hex(10 ** 640), "19.50", changed, 19.5),
+                ("", "", "", None), ("", "0", changed, 0),
+                *(("", bad, "a price is a number like 180 or 180.50", None)
+                  for bad in ("abc", " 180", "1.234", "1000001"))):
+            with self.subTest(kept=kept[:30], typed=typed):
+                path.write_text(base + (kept and "\n[money.paid.EUR.anthropic]\n"
+                                                 f'"Max\\u007f 40x" = {kept}\n'))
+                cfg = config.load()
+                write = menu.setting(cfg, "subscriptions", "money", money.currency)[2]
+                with patch.object(terminal, "field", return_value=typed):
+                    answer = menu.price_field(cfg, "anthropic", plan, write, None)
+                self.assertEqual((answer, type(answer)), (said, type(said)))
+                self.assertEqual(money.typed(config.load(), "anthropic", plan, "EUR"), left)
+
+    def test_a_table_however_deep_under_money_loads(self):
+        with (config.HOME / config.CONFIG_NAME).open("a") as file:
+            file.write("\n[money." + ".".join(["deep"] * 650) + "]\nvalue = 1\n")
+        self.assertIn("deep", config.load()["money"])
+
+    def test_a_currency_is_read_off_the_price_typed_with_it(self):
+        for typed, read in (("$200", ("USD", "200")), ("180 €", ("EUR", "180")),
+                            ("eur 180.5", ("EUR", "180.5")), ("180", (None, "180")),
+                            ("€", ("EUR", "")), ("£9", (None, "£9"))):
+            self.assertEqual(usage.amount_typed(typed), read)
 
     def test_never_asked_cases_stay_quiet_and_priced_skips_history(self):
         self.cfg["providers"]["anthropic"]["accounts"] = ["first", "same", "free", "none"]

@@ -16,7 +16,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_key_merges_going_live_share_one_follower import FollowedMerges, followers
-from test_key_seat_look_reads_the_runs_once import listings
+from fixtures.openscreen import listings
 
 INTERVAL = 15   # seconds a follower waits between a run's asks (`watch.LIVE_INTERVAL`)
 

@@ -235,10 +235,13 @@ def overridden_section(state, *, with_log=False):
     so a fixer reads every failure, not only the first line.
     """
     review = state.get("review")
-    if not isinstance(review, dict) or not (why := review.get("overridden")):
+    if not isinstance(review, dict):
         return ""
+    why = review.get("overridden")
     log = review.get("overridden_log") if with_log else None
     text = turns.read_answer(log) if isinstance(log, str) and log else None
+    if not why:
+        return f"## Failing project tests\n```\n{text.strip()}\n```\n\n" if text else ""
     if text and text.strip():
         return f"## Overridden to FAIL\n{why}\n\n```\n{text.strip()}\n```\n\n"
     return f"## Overridden to FAIL\n{why}\n\n"
@@ -598,7 +601,7 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, ci
         return {"returncode": code, "output": output, "killed": killed,
                 **({} if cited is None else {"cited_path_restored": cited in paths})}
     finally:
-        worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log)
+        worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log, exact=True)
 
 
 def before_at_base(lp, row):

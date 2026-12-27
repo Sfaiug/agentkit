@@ -45,7 +45,7 @@ COMES = "48;2;39;100;166"       # ... and where the highlight comes (tests/test_
 WIDTH = 100                                         # the terminal's, and so the layout's
 MAIN_KEYS = "↑↓←→ move   ⏎ open   n new   c config   esc leave"
 MARKS = "●○■□"
-ACT, REMOVE = "→ spend a reset", "− remove"         # ChatGPT's acts, a reset in hand
+ACT, REMOVE = "reset  remove", "remove"         # ChatGPT's acts, a reset in hand
 
 
 def ground(shown):
@@ -162,7 +162,7 @@ class OneHighlight(unittest.TestCase):
         self.assertEqual(list(keyed), [fable])
         self.assertIn(orch, keyed[fable])
         self.assertEqual(keyed[fable], list(range(keyed[fable][0], keyed[fable][-1] + 1)))
-        self.assertGreater(len(keyed[fable]), len(" ● "))      # its column, not the mark
+        self.assertEqual(len(keyed[fable]), len(" ● "))        # its column, not the mark alone
         # one not set in its column is lit over as many cells
         self.term.keys("Down")
         on_astra = self.calm(lambda shown: starts(shown, "› 6 Astra", astra))
@@ -260,7 +260,7 @@ class OneHighlight(unittest.TestCase):
     def test_on_subscriptions_the_keys_act_and_the_pointers_are_drawn_alike(self):
         shown = self.chatgpt()
         col, row = self.row(shown, ACT)
-        span = list(range(col - 1, col + len(ACT) + 1))     # with a cell before and after
+        span = list(range(col - 1, col + len("reset") + 1))     # with a cell before and after
         self.assertEqual(lit_rows(shown), {row: span})
         keyed = shown[row - 1]
         self.term.keys("Right")                     # onto `− remove`: the act is at rest
@@ -269,52 +269,6 @@ class OneHighlight(unittest.TestCase):
         shown = self.calm(lambda shown: col in lit_rows(shown).get(row, []))
         self.assertEqual(lit_rows(shown), {row: span})
         self.assertEqual(shown[row - 1], keyed)
-
-    def moved_under(self):
-        """Subscriptions over three Claude logins, lit on the first, whose 5-hour window opens a
-        line of its limits over its account line, then the pointer on Claude II: lit, it opens
-        one line where the first's two close, so Claude III rises under the still pointer.  The
-        looks then, and the pointer's column and row."""
-        accounts = ("default", "two", "three")
-        akconfig.write(self.home, {"fable": "claude", "astra": "codex"}, providers={
-            "anthropic": {"mode": "subscription", "accounts": list(accounts)}})
-        now = time.time()
-        week = {"name": "weekly", "used": 40, "window_secs": 604800}
-        window = {"name": "session", "used": 25, "window_secs": 18000, "resets_at": now + 3600}
-        self.home.write(".agentkit/state/usage.json", {"fetched_at": now, "providers": {
-            "anthropic": {"accounts": {account: {"meters": [week, window] if account == "default"
-                                                 else [week], "error": None}
-                                       for account in accounts}}}})
-        self.home.write(".agentkit/state/logins.json", {"anthropic": {
-            account: {"email": f"{account}@acme.test", "checked_at": now} for account in accounts}})
-        self.config()
-        self.term.keys("Down", "Down", "Down")      # past 6 Astra and `Models`
-        self.calm(lambda shown: starts(shown, "› Subscriptions"))
-        self.term.keys("Enter")
-        col, row = self.row(self.rest(lambda shown: starts(shown, "› Claude I ")), "Claude II ")
-        self.term.type(point(col + 2, row))
-        shown = self.rest(lambda shown: starts(shown, "› Claude II "))
-        self.assertTrue(starts(shown, "  Claude III ", row))
-        return shown, col + 2, row
-
-    def test_a_move_on_the_row_a_draw_moved_under_the_pointer_lights_it(self):
-        _, col, row = self.moved_under()
-        self.term.type(point(col + 1, row))
-        self.rest(lambda shown: starts(shown, "› Claude III "))
-
-    def test_a_move_back_onto_the_row_a_draw_moved_from_under_it_lights_it_alone(self):
-        shown, col, _ = self.moved_under()
-        _, row = self.row(shown, "› Claude II ")
-        self.term.type(point(col, row))
-        # on its label, as anywhere on its line, the pointer lights none of it, nor another row
-        shown = self.rest(lambda shown: starts(shown, "› Claude II ", row))
-        self.assertEqual(lit_rows(shown), {})
-        # Right, read after the move, lights its act alone: Claude II is the row the keys are on
-        self.term.keys("Right")
-        shown = self.rest(lambda shown: bool(lit_rows(shown)))
-        self.assertEqual(list(lit_rows(shown)), [self.row(shown, REMOVE)[1]])
-        self.assertEqual([at for at, line in enumerate(shown, 1) if plain(line).startswith("›")],
-                         [row])
 
     def test_a_key_a_resize_moves_under_the_still_pointer_is_lit_as_it_next_lands_alone(self):
         row = self.row(self.config(), "Machines")[1]
@@ -339,64 +293,16 @@ class OneHighlight(unittest.TestCase):
         self.rest(lambda shown: any(MAIN_KEYS in plain(line) for line in shown))
         self.term.keys("c")
         _, row = self.row(self.rest(lambda shown: starts(shown, "› Acme Nova")), "Echo Model")
-        self.term.type(point(43, row))                  # on Echo's reviewer mark
-        self.calm(lambda shown: 43 in lit_rows(shown).get(row, []))
-        self.term.resize(78, 40)                        # its builder mark comes under the pointer
-        shown = self.calm(lambda shown: len(plain(shown[1]).rstrip()) == 78)
+        self.term.type(point(60, row))                  # on Echo's reviewer mark
+        self.calm(lambda shown: 60 in lit_rows(shown).get(row, []))
+        self.term.resize(120, 40)                       # its builder mark comes under the pointer
+        shown = self.calm(lambda shown: len(plain(shown[1]).rstrip()) == 120)
         lit = lit_rows(shown)[row]
-        self.assertNotIn(43, lit)
+        self.assertNotIn(60, lit)
         self.assertEqual(lit, list(range(lit[0], lit[0] + len(lit))))      # one cell, as it was
         self.term.keys("Space")
         self.rest(lambda shown: "echo" in akconfig.read(self.home)["defaults"]["reviewers"])
         self.assertEqual(akconfig.read(self.home)["defaults"]["workers"], ["bolt"])
-
-    def test_a_meter_a_resize_moves_under_the_still_pointer_leaves_the_act_lit(self):
-        self.chatgpt()
-        self.term.resize(WIDTH, 10)
-        col, row = self.row(self.calm(lambda shown: any(ACT in plain(line) for line in shown)),
-                            ACT)
-        self.term.type(point(col + 2, row))
-        self.calm(lambda shown: col + 2 in lit_rows(shown).get(row, []))
-        self.term.resize(WIDTH, 40)                 # ChatGPT's meter comes under the pointer
-        shown = self.calm(lambda shown: starts(shown, "› ChatGPT", row))
-        self.assertEqual(lit_rows(shown), {row + 1: list(range(col - 1, col + len(ACT) + 1))})
-
-    def test_an_act_filling_a_narrow_line_is_lit_on_that_line_alone(self):
-        self.chatgpt()
-        self.term.resize(len(ACT) + 4, 40)          # the act, past the indent, fills the line
-        shown = self.calm(lambda shown: len(shown[0]) == len(ACT) + 4
-                          and starts(shown, f"    {ACT}"))
-        col, row = self.row(shown, ACT)
-        # lit from the cell before it to the last column, the act after it on the next row
-        self.assertEqual(lit_rows(shown), {row: list(range(col - 1, len(ACT) + 5))})
-        self.assertEqual(self.row(shown, REMOVE), (col, row + 1))
-        # the pointer where that one is drawn lights it, and the first at rest
-        self.term.type(point(col + 3, row + 1))
-        shown = self.calm(lambda shown: row + 1 in lit_rows(shown))
-        self.assertEqual(lit_rows(shown), {row + 1: list(range(col - 1, col + len(REMOVE) + 1))})
-        self.assertEqual((self.row(shown, ACT), self.row(shown, REMOVE)),
-                         ((col, row), (col, row + 1)))
-
-    def test_a_bracketed_act_wraps_within_a_narrow_line_with_no_colour(self):
-        term = measured_menu(self, self.home, size=(WIDTH, 40), env={"NO_COLOR": "1"})
-        term.keys("c")
-        term.wait("› Fable 5.1")
-        term.keys("Down", "Down", "Down")
-        term.wait("› Subscriptions")
-        term.keys("Enter")
-        term.wait("› Claude")
-        term.keys("Down", "Right")
-        term.wait(f"[{ACT}]")
-        term.resize(len(ACT) + 4, 40)
-        shown = term.wait(lambda screen: "    1 reset in hand" in screen
-                          and "\n  esc back" in screen)
-        # `[→ spend a reset]` is two cells wider than the line: wrapped at words, not by the
-        # terminal, so `− remove` sits on the row recorded for it
-        lines = [line.rstrip() for line in shown.splitlines()]
-        row = next(number for number, line in enumerate(lines, 1) if line.startswith("    ["))
-        self.assertEqual(lines[row - 1:row + 2], ["    [→ spend a", "    reset]", f"    {REMOVE}"])
-        term.type(point(8, row + 2))
-        term.wait(f"    [{REMOVE}]")
 
     def test_a_lists_answer_is_lit_over_its_text_and_a_cell_each_side(self):
         # the stop card, asked under acme's row: each answer a cell, its row no band

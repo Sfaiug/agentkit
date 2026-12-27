@@ -193,7 +193,10 @@ def require_project_contract(repo):
         text = ""
     missing = [f"{key}: {meaning}" for key, meaning in (
         ("tests", "the command that runs the whole suite at landing, or none where the project has no suite"),
-        ("health", "the command that checks the live product works, or none where nothing is live"))
+        ("health", "the command that checks the live product works, or none where nothing is live; "
+         f"to go live on a Linux host, copy {config.REPO}/tools/release.py: it releases "
+         "only commits whose tests: suite passed at landing, so none under tests: none, "
+         "and puts a broken release back"))
         if gitcall.front_value(text, key) is None]
     if missing:
         raise Refused(f"{repo}/AGENTS.md on {config.RULES_REF} is missing "
@@ -218,25 +221,19 @@ def fetch_branches(repo):
                  env=gitcall.base_env(repo))
 
 
-def require_checkout(state, *, blocking=True):
+def require_checkout(state):
     """Ensure git knows a resumed run's checkout before waiting or working in it.
 
     A checkout git does not know (such as a worktree left behind without its clone) refuses
     every retry the same way: end exhausted as a stop does, so the tick stops retrying it and
-    hands the ending to its seat.  With `blocking=False`, a repository held exclusively by
-    housekeeping (`gitcall.RepositoryBusy`) passes: git already resolved its common directory,
-    and blocking on housekeeping while queued would hold unrelated runs behind this one in line.
-    A fork failure (`BlockingIOError`) from starting git is never caught here.
+    hands the ending to its seat.  A fork failure (`BlockingIOError`) from starting git is
+    never caught here.
     """
     if not state.get("repo"):
         return
     wt = Path(state["worktree"])
     try:
-        with (gitcall.repository_lock(wt) if blocking
-              else gitcall.repository_lock(wt, blocking=False)):
-            pass
-    except gitcall.RepositoryBusy:
-        return
+        gitcall.common_dir(wt, gitcall.project_env(wt))
     except Stopped:
         raise
     except config.Error as exc:
@@ -1854,10 +1851,16 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True):
         # whatever the config says of its model now: only a probed writer is written down
         is_own, orch, effort = pr_writer(config.as_launched(config.load(), state), state,
                                          state.get("launched_session"), info["author"])
-        state.setdefault("own_pr", is_own)
         state.setdefault("own_orchestrator", orch if is_own else None)
         state.setdefault("own_orchestrator_effort", effort if is_own else None)
-        run_record.save_state(run_dir, state)
+        saved, state = state, {"own_pr": is_own, **state}
+        # `own_pr` puts a seat's own PR ahead of whatever is new (`gate.slot_order`), so a new launch
+        # is saved without it and takes its seat's turn; the review writes it as it starts.  53 such
+        # PRs got a first slot in six hours of 26 Dec 2026, and three tasks did.  A mark already on
+        # the record stays, so what an older ak launched keeps its place.  The record says it, not
+        # the order: of two versions' waiters that sort differently, each would wait for the other.
+        # A record naming no writer says whose the PR is by the mark alone.
+        run_record.save_state(run_dir, saved if state["own_orchestrator"] else state)
         history.update_run(state.get("run_id"), kind=run_kind(state),
                            no_review=int(run_record.no_review(state)), log=log)
         if is_own and not orch:
@@ -2814,7 +2817,7 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None, *, validate=None):
     try:
         if prior and not job and not already_checked:
             try:
-                require_checkout(prior, blocking=False)
+                require_checkout(prior)
             except Exception:
                 # Before admission the receipt may be a successor's, its checkout another: held
                 # until the ending is written, the lock lets this one end only its own launch.
@@ -3029,8 +3032,11 @@ def pr_writer(cfg, state, session_name, author):
     names is unknown, as the seat's would be.  The effort is the writer's as it was captured
     (the seat's for its orchestrator role at launch, on the receipt; a record from before it
     was kept has none),
-    never the config's since: `ak models` counts the pull request under it."""
-    if "own_pr" not in state:
+    never the config's since: `ak models` counts the pull request under it.
+    A record that names its writer is the seat's own, marked `own_pr` or not: each ak that may take a
+    launch over has to read it so before a launch leaves the mark out, which puts it ahead in the
+    queue (`gate.slot_order`)."""
+    if "own_pr" not in state and not state.get("own_orchestrator"):
         if "launched_orchestrator" in state:
             is_own = bool(session_name and by_viewer(author))
             orchestrator = state.get("launched_orchestrator") if is_own else None
@@ -3043,14 +3049,15 @@ def pr_writer(cfg, state, session_name, author):
             is_own, orchestrator = own_pr_orchestrator(cfg, session_name, author)
         return is_own, orchestrator, config.worker_effort(config.at_efforts(cfg, state),
                                                           orchestrator, "orchestrator")
-    orchestrator = state.get("own_orchestrator") if state["own_pr"] else None
+    is_own = bool(state.get("own_pr", True))
+    orchestrator = state.get("own_orchestrator") if is_own else None
     if orchestrator:
         try:
             config.model(cfg, orchestrator)
         except (config.Error, OSError, ValueError, KeyError, TypeError):
             orchestrator = None
     effort = state.get("own_orchestrator_effort") if orchestrator else None
-    return bool(state["own_pr"]), orchestrator, effort
+    return is_own, orchestrator, effort
 
 
 def local_checkout(name_with_owner):
@@ -3943,8 +3950,7 @@ def review_pr_main(cfg, opts, flags, argv, resumed):
                 # the seat's terminal sees the launch line; the child's stdout is the log
                 saved = run_record.read_state(run_dir) or {}
                 print(launch_line(run_dir.name, title, None, reviewer,
-                                  self_review=bool(saved.get("own_pr") and same_model(
-                                      cfg, saved.get("own_orchestrator"), reviewer))))
+                                  self_review=same_model(cfg, saved.get("own_orchestrator"), reviewer)))
             return rc
     if not resumed and foreground_cli(run_dir):
         # as a task run: a worker reviews the PR and parks it in its line, processless, and

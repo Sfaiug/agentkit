@@ -101,7 +101,7 @@ class SeatEnvironment(Sandbox):
         return json.loads(child.stdout)
 
     def launch_both(self):
-        orch.start("acme", self.root, self.command, "any-model")
+        orch.start("acme", self.root, self.command)
         self.menus.append(self.ran(self.command))
         # An older session has the server's previous roots and delivery even if its harness
         # was sandboxed. Resume must repair future menu/pane launches as well as this child.
@@ -109,7 +109,7 @@ class SeatEnvironment(Sandbox):
                                 AK_NOTIFY_SINK=self.server_sink,
                                 AGENTKIT_DISCORD_WEBHOOK="http://stale.invalid/hook",
                                 AGENTKIT_DISCORD_USER_ID="old-owner")
-        orch._start_harness("acme", "any-model", self.root, self.command,
+        orch._start_harness("acme", self.root, self.command,
                             {"name": "acme", "exited": True})
         self.menus.append(self.ran(self.command))
         self.assertEqual(self.launched, self.menus)
@@ -180,7 +180,7 @@ class SeatEnvironment(Sandbox):
         with patch.dict(os.environ, {**original, notify.SINK_ENV: "http://original.invalid/hook",
                 notify.SINK_LOG_ENV: str(self.root / "original-log"),
                 "AGENTKIT_DISCORD_USER_ID": "original-owner"}):
-            orch.start("acme", self.root, self.command, "any-model")
+            orch.start("acme", self.root, self.command)
         old_harness = self.launched[-1]
         self.assertEqual(self.ran(self.command), old_harness)
         old_environment = self.session_env.copy()
@@ -191,7 +191,7 @@ class SeatEnvironment(Sandbox):
                 notify.SINK_LOG_ENV: str(caller / "next-log"),
                 "AGENTKIT_DISCORD_WEBHOOK": "http://next.invalid/hook",
                 "AGENTKIT_DISCORD_USER_ID": "next-owner"}), self.assertRaises(config.Error):
-            orch._start_harness("acme", "any-model", self.root, self.command,
+            orch._start_harness("acme", self.root, self.command,
                                 {"name": "acme", "exited": False})
         self.assertEqual(self.launched, [old_harness])
         self.assertEqual(self.ran(self.command), old_harness)

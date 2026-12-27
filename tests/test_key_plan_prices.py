@@ -1,5 +1,5 @@
-"""Each login's `price` on `ak usage --json` and `a month` on `ak usage` agree with the Money
-page for its current plan (tests/test_key_config_money.py).  Claude's Pro is $20 a month, Max 20x
+"""Each login's `price` on `ak usage --json` and `a month` on `ak usage` agree for
+its current plan.  Claude's Pro is $20 a month, Max 20x
 $200 and Max 5x $100, ChatGPT's Pro $200, Google AI Pro $19.99 and Grok's X Premium $8.
 
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, each of

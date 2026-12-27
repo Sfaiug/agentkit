@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, menu, orch, statusbar, watch
+from agentkit import menu, orch, statusbar, watch
 
 NEEDING = "! 1 other seat needs you"     # orbit-proxies, the other seat, needs you
 
@@ -45,10 +45,8 @@ class LineOne(Sandbox):
     def dress(self, done, total, tasks):
         """Dress fix-api's bar the way every write does (`statusbar.redress`)."""
         with patch.object(menu, "seat_progress", return_value=(done, total)), \
-                patch.object(menu, "seat_tasks", return_value=tasks), \
-                patch.object(config, "load_session", return_value={"orchestrator": "fable",
-                                                                   "workers": []}):
-            statusbar.redress({"name": "fix-api"}, {"word": "working", "reason": ""}, self.cfg)
+                patch.object(menu, "seat_tasks", return_value=tasks):
+            statusbar.redress({"name": "fix-api"}, {"word": "working", "reason": ""})
         self.lasts = [orch.tmux_out("show-options", "-v", "-t", "=fix-api:", top)[1]
                       for top in statusbar.TOPS]
 
@@ -60,15 +58,15 @@ class LineOne(Sandbox):
 
     def test_a_the_tasks_bar_takes_36_cells_where_line_one_has_room(self):
         self.assertEqual(statusbar.BARS, (36, 24, 12))
-        bar = drawn(self.lasts[0]).split("Fable 5.1 xhigh   ")[1]
+        bar = drawn(self.lasts[0]).split("fix-api   ")[1]
         self.assertEqual(len(bar), 36, bar)
         shown = self.line(200)
-        self.assertTrue(shown.startswith("  ● working    fix-api   Fable 5.1 xhigh   " + bar), shown)
+        self.assertTrue(shown.startswith("  ● working    fix-api   " + bar), shown)
         self.assertTrue(shown.endswith(NEEDING + "   ║ pause  models  □ first   stop "), shown)
 
     def test_b_line_one_narrows_its_tasks_bar_before_anything_is_cut(self):
         lefts = []
-        for width in (106, 96, 83):
+        for width in (88, 78, 65):
             shown = self.line(width)
             self.assertNotIn("…", shown, width)
             self.assertTrue(shown.rstrip().endswith(NEEDING), shown)
@@ -86,7 +84,7 @@ class LineOne(Sandbox):
         for total in (10, 100):
             self.dress(0, total, [(0, "moving")] * 8)
             for top, cells in zip(self.lasts, statusbar.BARS):
-                bar = drawn(top).split("Fable 5.1 xhigh   ")[1]
+                bar = drawn(top).split("fix-api   ")[1]
                 self.assertEqual(len(bar), cells, (total, bar))
             shown = self.line(90)       # the 12-cell bar fits beside the name, so it stays
             self.assertTrue(shown.rstrip().endswith(NEEDING), shown)

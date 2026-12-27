@@ -354,9 +354,8 @@ def reviewed_lines(repo, base, head="HEAD"):
             added[new] = [" ".join(line[1:].split()) for line in lines if line[:1] == "+"]
         if old:
             deleted[old] = [" ".join(line[1:].split()) for line in lines if line[:1] == "-"]
-    skip_new = _marked(repo, base, sorted(added), "linguist-generated")
-    skip_old = _marked(repo, base, sorted(deleted), "linguist-generated")
-    gone = {name: lines for name, lines in deleted.items() if name not in skip_old}
+    generated = _marked(repo, base, sorted(added.keys() | deleted.keys()), "linguist-generated")
+    gone = {name: lines for name, lines in deleted.items() if name not in generated}
     # each deleted position is indexed by the run of lines from it that first reaches
     # MOVED_BLOCK alphanumerics: an added line starting no such run (a lone brace, a blank)
     # matches nothing, and an added block takes the first deleted block under its key not yet
@@ -371,7 +370,7 @@ def reviewed_lines(repo, base, head="HEAD"):
     cursor = {}     # how far each key's deleted positions are consumed
     read, carried = Counter(), 0
     for name, lines in added.items():
-        if name in skip_new:
+        if name in generated:
             continue
         keys = _windows(lines)
         i = 0
@@ -413,23 +412,37 @@ def budget_failed_reviews(repo, budget, exclude=None):
     `REPLACED_WITHIN`, each once: what a replacement inherits rounds from.  The run itself (`exclude`) counts for
     nothing.  One pass over the records: a launch reads thousands of them."""
     found, merged, spent = {}, set(), Counter()
-    for run_dir in run_record.run_dirs():
-        if exclude is not None and run_dir.name == Path(exclude).name:
-            continue
-        state = run_record.read_state(run_dir)
-        if not state:
-            continue
+
+    def count(state):
+        keys = pr_keys(state)
         rounds = rounds_spent(state)
-        for key in pr_keys(state):
+        for key in keys:
             spent[key] += rounds
         if state.get("merged"):
-            merged |= pr_keys(state)
-        elif (state.get("review_pr") and state.get("state") == "fail"
+            merged.update(keys)
+
+    others = []
+    for run_dir, named in run_record.named_runs(exclude):
+        if named and named.get("state") in run_record.ENDED and not (
+                named.get("state") == "fail" and named.get("review_pr")):
+            others.append((run_dir, named))
+            continue
+        if not (state := run_record.read_state(run_dir)):
+            continue
+        count(state)
+        if (not state.get("merged") and state.get("review_pr") and state.get("state") == "fail"
                 and same_repo(state.get("repo"), repo) and size_base(state) and state.get("head_sha")
                 and time.time() - (state.get("finished_at") or 0) <= REPLACED_WITHIN):
             key = pr_key(state["review_pr"])
             found.setdefault((key, size_base(state), state["head_sha"]),
                              (state["review_pr"], size_base(state), state["head_sha"]))
+
+    # A task run or a different review can have spent rounds or merged that PR.
+    if found:
+        needed = {key for key, _, _ in found}
+        for run_dir, named in others:
+            if not needed.isdisjoint(pr_keys(named)) and (state := run_record.read_state(run_dir)):
+                count(state)
     return [(*failed, spent[key]) for (key, _, _), failed in found.items()
             if key not in merged and spent[key] >= budget]
 
@@ -753,14 +766,15 @@ def _rejected_rebased_review(state, run_dir=None):
     if wt == repo:
         return False
     try:
-        with gitcall.repository_lock(wt, blocking=False) as (env, common):
-            if (os.path.samefile(wt, repo)
-                    or not os.path.samefile(common, gitcall.common_dir(repo, gitcall.project_env(repo)))
-                    or os.path.samefile(gitcall.git_dir(wt, env=env), common)):
-                return False
-            return (gitcall.git(wt, "symbolic-ref", "--quiet", "HEAD", env=env) == f"refs/heads/{branch}"
-                    and gitcall.git(wt, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", env=env) == head)
-    except (gitcall.RepositoryBusy, gitcall.Stopped, config.Error, OSError):
+        env = gitcall.project_env(wt)
+        common = gitcall.common_dir(wt, env)
+        if (os.path.samefile(wt, repo)
+                or not os.path.samefile(common, gitcall.common_dir(repo, gitcall.project_env(repo)))
+                or os.path.samefile(gitcall.git_dir(wt, env=env), common)):
+            return False
+        return (gitcall.git(wt, "symbolic-ref", "--quiet", "HEAD", env=env) == f"refs/heads/{branch}"
+                and gitcall.git(wt, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", env=env) == head)
+    except (gitcall.Stopped, config.Error, OSError):
         return False
 
 

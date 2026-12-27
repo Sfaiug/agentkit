@@ -83,7 +83,26 @@ class CardAnswerShapes(Sandbox):
 
     def test_muse_reads_a_request_user_input_card_in_words(self):
         self.assertEqual(self.read("muse", muse, "session_log", muse_card(REQUEST)), READ)
+        for shape, given, answer in (
+                ("several picked", {"selected_labels": CHOICES}, "Compact\nTabbed"),
+                ("none of them, with a note", {"free_text": "None of the above", "note": "Wide"},
+                 "None of the above\nWide")):
+            with self.subTest(shape):
+                rows = muse_card(REQUEST, answers=[{"id": "gone"}, {"id": "layout", **given}])
+                self.assertEqual(self.read("muse", muse, "session_log", rows),
+                                 [{**READ[0], "answer": answer}])
+        for given in ({"selected_labels": CHOICES, "note": []},
+                      {"free_text": "Wide", "note": False},
+                      {"selected_labels": [ANSWER, 42]}, {"selected_labels": ANSWER},
+                      {"selected_labels": ANSWER, "free_text": "Compact"},
+                      {"selected_label": ANSWER, "free_text": "Compact"}):
+            with self.subTest(malformed=given):
+                rows = muse_card(REQUEST, answers=[
+                    {"id": "layout", **given}, {"id": "layout", "selected_label": ANSWER}])
+                self.assertEqual(self.read("muse", muse, "session_log", rows), READ)
         for shape, rows in {
+                "nothing picked of several": muse_card(REQUEST, answers=[
+                    {"id": "layout", "selected_labels": []}]),
                 "another tool": muse_card({**REQUEST, "tool_name": "another_tool"}),
                 "an unnamed card": muse_card({**REQUEST, "prompt_id": None}, prompt_id=None),
                 **{f"a question id {name!r}": muse_card(changed(id=name), answers=[

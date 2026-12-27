@@ -8,13 +8,14 @@ answer an idle poll, and only when one moved does it diff every classified file'
 import contextlib
 import os
 
-from . import config, themes
+from . import config, kept_count, themes
 
 SEATS_MOVED = "seats-moved"    # in STATE, beside config.runs_moved_path()
 GONE = (FileNotFoundError, NotADirectoryError)   # nothing there, or a file where a directory was
 
 _NAMED = {SEATS_MOVED: ("tmux", "sessions"), config.runs_moved_path().name: ("runs",),
-          "usage.json": ("usage",), "watch.json": ("watch",), themes.KEPT: ("kept",)}
+          kept_count.FILE: ("runs",), "usage.json": ("usage",), "watch.json": ("watch",),
+          themes.KEPT: ("kept",)}
 # The seat's own files a row is drawn from, and whether a change of one lists sessions again
 _SEAT_KINDS = {"seat": False, "notify": False, "plan": False, "hook": False, "session": True}
 

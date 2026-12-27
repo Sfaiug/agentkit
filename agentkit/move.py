@@ -14,7 +14,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import browser, command_help, config
+from . import browser, command_help, config, machines
 
 KEYS = Path.home() / ".ssh/authorized_keys"     # the keys that reach that machine
 PROFILE = browser.BRIDGE / "profile"
@@ -60,11 +60,12 @@ if command -v crontab >/dev/null; then
   tab=$(crontab -l) || echo tick
   ! printf '%s\\n' "$tab" | grep -qE {shlex.quote(tick)} || echo tick
 fi""")
-        refused += [f"{alias} is this machine"] * ("here" in facts)
-        refused += [f"the home on {alias} is not {home}"] * (f"home {home}" not in facts)
-        refused += [f"ak's tick is in the crontab on {alias}, or that crontab cannot be "
+        who = machines.label(alias)
+        refused += [f"{who} is this machine"] * ("here" in facts)
+        refused += [f"the home on {who} is not {home}"] * (f"home {home}" not in facts)
+        refused += [f"ak's tick is in the crontab on {who}, or that crontab cannot be "
                     "read"] * ("tick" in facts)
-        refused += [f"{fact[5:]} is a link on {alias}" for fact in facts
+        refused += [f"{fact[5:]} is a link on {who}" for fact in facts
                     if fact.startswith("link ")]
     for reason in refused:
         print(f"ak move: refused: {reason}", file=sys.stderr)

@@ -88,10 +88,8 @@ class SettledRuns(unittest.TestCase):
         home.write(f".agentkit/runs/{directory.name}/run.json", merged)
         # the seat's plan, read, ticks its one line: the merge proved it
         cls.seat_says("plan")
-        # the checkout has fetched since, which forgot the merged branch origin deleted, and git
-        # housekeeping ran on it just now
+        # the checkout has fetched since, which forgot the merged branch origin deleted
         cls.rig.git("fetch", "-q", "--prune")
-        (cls.rig.path / ".git" / "ak-gc").write_text(f"{time.time()}\n")
         delegate = (home.bin / "gh").read_text().split("\n", 1)[1]
         home.fake("gh", GH_EXITS.format(delegate=delegate,
                                         log=shlex.quote(str(home.log("gh-exits")))))

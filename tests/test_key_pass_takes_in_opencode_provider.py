@@ -17,7 +17,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home, boxable
-from test_key_opencode_model_added_under_its_provider import bar, record, seats
+from test_key_opencode_model_added_under_its_provider import record, seats
 
 NOVA = "acme/nova-7"              # Acme's, logged in on OpenCode alone: the config has no table
 VEGA = "openai/vega-6"           # OpenAI's, on a key: the config's table is Codex's plan
@@ -44,7 +44,6 @@ class PassTakesInOpencodeProvider(unittest.TestCase):
         for name in ("acme-nova", "acme-vega", "acme-zeta"):
             self.assertEqual(home.ak("orch", "why", name).code, 0)
             self.assertEqual(record(home, name)["orchestrator"], "mimo")
-            self.assertIn("MiMo V2.6 Pro", bar(home, name))
         after = akconfig.read(home)
         self.assertEqual((after["models"], after["providers"]),
                          (before["models"], before["providers"]))
@@ -65,12 +64,9 @@ class PassTakesInOpencodeProvider(unittest.TestCase):
             "mode": "payg"})
         self.assertEqual(after["providers"]["openai"], before["providers"]["openai"])
         self.assertEqual(record(home, "acme-nova")["orchestrator"], added[NOVA])
-        self.assertIn("Nova 7 high", bar(home, "acme-nova"))
         self.assertEqual(record(home, "acme-vega")["orchestrator"], added[VEGA])
-        self.assertIn("Vega 6 high", bar(home, "acme-vega"))
 
         self.assertEqual(record(home, "acme-zeta")["orchestrator"], "mimo")
-        self.assertIn("MiMo V2.6 Pro", bar(home, "acme-zeta"))
         self.assertNotIn("zeta", after["providers"])
 
 

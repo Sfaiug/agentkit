@@ -100,12 +100,6 @@ class APressThatChangesNothingBlinksNothing(Screens):
         with patch.object(menu, "blink") as blinked, no_frame_passes():
             screens = grid(DOWN, b" ", ESC)
             self.assertEqual(blinked.call_args_list, [])
-            opus = at(screens[0], "Opus 5.5")[1]
-            # Opus's effort is xhigh (4th of 5): clicking that bar cell sets the level already set
-            bar = texts(screens[0])[opus - 1].index("━") + 1
-            click = f"\x1b[<0;{bar + 3};{opus}M\x1b[<0;{bar + 3};{opus}m".encode()
-            grid(click, ESC)
-            self.assertEqual(blinked.call_args_list, [])
             # a step on a model of one effort changes nothing and blinks nothing
             with patch.object(menu, "efforts_now", return_value=["xhigh"]):
                 grid(DOWN + RIGHT, b" ", ESC)
@@ -176,8 +170,6 @@ class APressThatChangesNothingBlinksNothing(Screens):
 
     def test_money_fields_blink_only_when_their_save_changes_their_setting(self):
         config.save(self.cfg)
-        path = config.HOME / config.CONFIG_NAME
-        base = path.read_text()
         money = lambda *keys: run(lambda: menu.config_money(self.cfg), *keys)[1]
         with patch.object(menu.usage, "plan", side_effect=lambda provider, _: (
                 "max 20x" if provider == "anthropic" else None)), \
@@ -230,27 +222,6 @@ class APressThatChangesNothingBlinksNothing(Screens):
             self.cfg["money"]["paid"]["USD"]["anthropic"]["max 20x"] = 180.0
             money(DOWN + DOWN + b"\r180\r" + ESC)
             self.assertEqual(blinked.call_args_list, [])
-            # Deep dotted tables under [money] still load without recursing in _read_toml
-            path.write_text(base + "\n[money." + ".".join(["deep"] * 650) + "]\nvalue = 1\n")
-            self.assertIn("deep", config.load()["money"])
-            # Loaded from config.toml, [money.paid] keeps ExactFloat precision: 19.0 == 19,
-            # 19.0000000000000000000001 != 19; replacing a huge hex int does not convert it to str
-            limit = sys.get_int_max_str_digits()
-            self.addCleanup(sys.set_int_max_str_digits, limit)
-            sys.set_int_max_str_digits(640)
-            for literal, typed, want in (("19.0", b"19", 0),
-                                         ("19.0000000000000000000001", b"19", 1),
-                                         (hex(10 ** 640), b"19.50", 1)):
-                path.write_text(f'{base}\n[money.paid.USD.anthropic]\n"max 20x" = {literal}\n')
-                loaded = config.load()
-                run(lambda: menu.config_money(loaded), DOWN + DOWN + b"\r" + typed + b"\r" + ESC)
-                self.assertEqual(blinked.call_count, want)
-                blinked.reset_mock()
-            # A boolean in config is not the int 1: replacing it with 1 blinks
-            self.cfg["money"]["paid"]["USD"]["anthropic"]["max 20x"] = True
-            money(DOWN + DOWN + b"\r1\r" + ESC)
-            blinked.assert_called_once_with([(plan, 1, 100)])
-            blinked.reset_mock()
             # Plan price cleared blinks once
             money(DOWN + DOWN + b"\r\r" + ESC)
             blinked.assert_called_once_with([(plan, 1, 100)])

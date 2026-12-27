@@ -1,4 +1,4 @@
-"""Once its reviewer passed it a round runs, beside the tests its change edits, the project's tests
+"""During review a round runs, beside the tests its change edits, the project's tests
 that landing checks of the last 14 days were red on, flakes aside: those that stopped the most runs
 first, as many as the time record's times fit in one piece of the suite, at the median its pieces
 took, or the whole record for a suite the target runs uncut, whatever it ran as before.  They are
@@ -73,9 +73,12 @@ REDS = {"./tests/held.sh": (EVERY[:4], 1, 0),
 
 
 def handed(notes):
-    rounds = []
+    rounds = [[]]
     for note in notes[:notes.index("suite whole")]:
-        rounds.append([]) if note == "review" else rounds[-1].extend(note.removeprefix("suite ").split())
+        if note == "fix":
+            rounds.append([])
+        elif note != "review":
+            rounds[-1].extend(note.removeprefix("suite ").split())
     return rounds
 
 
@@ -99,7 +102,9 @@ class ThreeRuns(unittest.TestCase):
         akconfig.write(cls.home, ["opus", "astra"])
         review = ("import socket; socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)"
                   f".sendto(b'review', {said.address!r})")
-        cls.fakes = fakeadapter.install(cls.home, claude=WORK, codex={
+        fix = review.replace("b'review'", "b'fix'")
+        work = [*WORK[:2], {**WORK[2], "sh": f"python3 -c {shlex.quote(fix)}"}, WORK[3]]
+        cls.fakes = fakeadapter.install(cls.home, claude=work, codex={
             "sh": f"python3 -c {shlex.quote(review)}", "final": "Handed in.",
             "hand_in": [["done"]]})
         cls.done, cls.notes, cls.states = {}, {}, {}
