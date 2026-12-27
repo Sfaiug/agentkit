@@ -123,8 +123,8 @@ class SubscriptionPriceQuestion(Sandbox):
         self.assertIn("a month · empty: the list price", terminal.plain(sub[1][0]))
         self.assertIn("price remove", terminal.plain(sub[4][0]))   # Esc kept cue and act
         self.assertNotIn(self.amber, sub[-1][0])
-        self.assertFalse(any(w in terminal.plain(sub[-1][0])
-                             for w in ("price remove", "needs you:")))
+        self.assertIn(terminal.styled("?", "amber"), sub[0][0])
+        self.assertNotIn("needs you:", terminal.plain(sub[-1][0]))
         saved = config.load()
         self.assertEqual(saved["money"]["paid"], {"EUR": {"anthropic": {"Max 40x": 360}}})
         self.assertNotIn(self.amber, self.cell(saved, "Claude II") + self.cell(saved, "Claude III"))

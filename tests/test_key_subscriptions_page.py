@@ -19,7 +19,7 @@ from fixtures.measured import measured_menu
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
 PAGE_KEYS = "  ↑↓←→ move   ⏎ {}   esc back"     # Enter's word: the lit act's, or `open`
-UNLIT = "  ↑↓←→ move   esc back"                 # no act lit
+PRICE = PAGE_KEYS.format("price")               # a row whose plan is known opens lit on it
 PAGE, ADD = "agentkit · config · subscriptions", "agentkit · config · add a subscription"
 
 
@@ -83,7 +83,7 @@ class SubscriptionsPage(unittest.TestCase):
         self.term.wait("› Subscriptions")
         self.term.keys("Enter")
         self.page = self.term.wait(lambda shown: title(shown) == PAGE and "› Claude I " in shown
-                                   and UNLIT in lines(shown))
+                                   and PRICE in lines(shown))
 
     def test_the_pointed_row_s_line_shows_its_login_and_enter_signs_it_in_again(self):
         self.term.keys("Down")
@@ -117,7 +117,23 @@ class SubscriptionsPage(unittest.TestCase):
         self.term.wait("Remove Claude II?")
         self.term.keys("Down", "Enter")                  # Keep is picked first
         left = self.term.wait(lambda screen: title(screen) == PAGE and "› ChatGPT" in screen)
-        self.assertIn(UNLIT, lines(left))
+        self.assertIn(PRICE, lines(left))
+
+    def test_a_price_is_changed_on_its_row_and_an_enter_too_many_changes_nothing(self):
+        save, yours = "  ⏎ save   esc back", {"USD": {"anthropic": {"max 20x": 150.5}}}
+        for keys, key_line, price, total, paid in (         # the total with ChatGPT's 20
+                ("Enter", save, "200", "220", None), ("Enter", PRICE, "200", "220", None),
+                ("Enter BSpace BSpace BSpace 1 5 0 . 5", save, "200", "220", None),
+                ("Enter", PRICE, "150.50", "170.50", yours),
+                ("Enter", save, "150.50", "170.50", yours),
+                ("Enter", PRICE, "150.50", "170.50", yours),
+                ("Enter" + " BSpace" * 6, save, "150.50", "170.50", yours),
+                ("Enter", PRICE, "200", "220", None)):       # emptied: the list price again
+            self.term.keys(*keys.split())
+            self.term.wait(lambda screen: key_line in lines(screen) and {
+                f"› Claude I   ULTRA  {price:>9}", f"{total:>29}"} <= {
+                    line[:29] for line in lines(screen)})
+            self.assertEqual(akconfig.read(self.home).get("money", {}).get("paid"), paid)
 
     def test_a_reading_that_lands_shows_without_a_key(self):
         # the menu's opening probe written first, or it writes back the reading it took before

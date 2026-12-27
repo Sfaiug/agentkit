@@ -4141,7 +4141,7 @@ LIMIT_NAMES = {"review_rounds": ("Review rounds", "review", "rounds", range(0, 6
                "rescope_findings": ("Rescoping threshold", None, None, None)}
 # What a subscription offers on its row of `Subscriptions`, each where it applies
 # (subscription_acts): one for each kind of reset, so a press says what it spends before it does.
-# Its line opens lit on `sign in`, where offered, and on nothing else: `reset`
+# Its line opens lit on `sign in`, else on `price`, where offered, and on nothing else: `reset`
 # spends at once (config_spend_reset), so Enter lands on it only after a move or a click there.
 SUBSCRIPTION_ACTS = {"login": "sign in", "price": "price", "spend": "reset {}", "remove": "remove"}
 
@@ -6477,60 +6477,84 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         # one reading of the wall clock, so the lines at rest and each frame are of these cells
         now = time.time()
         ending, cells = login_notes(subs, now), usage_cells(cfg, now, subs)
-        told, beside, acts, none = [], [], {}, "–" if terminal.utf8() else "-"
+        told, beside, offers, none = [], [], [], "–" if terminal.utf8() else "-"
+        prices, total = price_cells(cfg, subs, [plan for *_, plan in ending], none)
+        named = [("", "plan", prices[0])]
         for number, sub in enumerate(subs, 1):
             name, label, prov, _ = sub
             login, (week, why, *_) = subscription(sub), reading(cfg, name, prov, now)
             # its acts, email and plan from the one read of the logins its meter was drawn by
             ends, email, raw_plan = ending[number - 1]
             was_plan = money.plan_before(cfg, name, sub[3], raw_plan, prov)
+            waits = key_harness(login, runs)
             plan = terminal.plain(plan_name(cfg, name, raw_plan) if raw_plan else none)
             month = bool(week and (usage._number(week.get("window_secs")) or 0) > week_meters.WEEK)
-            beside.append((terminal.cut(label, 12), plan, ends or was_plan, month,
-                           usage.reset_when(week, now) or none))
+            named.append((terminal.cut(label, 12), plan, prices[number]))
+            beside.append((ends or was_plan, month, usage.reset_when(week, now) or none))
             notes = [note.removeprefix(terminal.plain(why or resets_note(week, now)))
                      .removeprefix(" · ") for _, note in limit_notes(cfg, name, prov, now)]
-            says = [(key_harness(login, runs) and "physical security key required", "amber"),
+            says = [(waits and "physical security key required", "amber"),
                     (ending_note(email, ends) if ends else email, "amber" if ends else "dim"),
                     (f"needs you: {price_note(cfg, name, was_plan, raw_plan)}, no price in "
                      f"{CURRENCY_NAMES[money.currency(cfg)]}" if was_plan else "", "amber"),
                     (in_hand(prov).replace("in hand", "saved"), "info")]
             told.append(told_lines([*says, *((note, "dim") for note in notes if note not in (
                 in_hand(prov), cells[number - 1][3]))], width - 2))
-            if number != lit:
-                continue
 
-            def on_spent(login=subscription(sub)):
+            def on_spent(login=login):
                 clock.touch(("spent", login))
                 if (was := (seen or {}).get(("usage", login))) is not None:
                     clock.seen = {("usage", login): (was[0], None, None)}
 
-            def enter_price(provider=name, plan=raw_plan, end=len(subs) + 2 + len(told[-1])):
+            def enter_price(provider=name, plan=raw_plan, says=len(told[-1])):
+                end = under + 1 + says
                 _, _, write = setting(cfg, "money", "money", money.currency)
                 keys = terminal.keys("esc back", enter="save", move=False)
+                cost = money.price(cfg, provider, plan, money.currency(cfg))
 
                 def draw(lines):
                     shown = [*body[:end], *lines, *body[end:]]
                     first, room = matrix_page(shown, {end: ("lines", [])}, "lines", top, (), keys)
                     terminal.frame("config · subscriptions", shown[first:first + room], keys)
                     return 3 + end - first
-                return price_field(cfg, provider, plan, write, draw)
+                return price_field(cfg, provider, plan, write, draw, None if cost is None
+                                   else usage.amount("", cost).replace(",", ""))
 
-            acts = subscription_acts(cfg, keyboard, sub, ends, on_spent, key=key,
-                                     price=(raw_plan, enter_price) if was_plan else None)
+            offers.append((was_plan, subscription_acts(
+                cfg, keyboard, sub, ends, on_spent, key=waits,
+                price=(raw_plan, enter_price) if raw_plan else None)))
+
+        def filled(cells):
+            return [(*named[0], "left this week", "new week"), *(
+                (*name, week_cell(*cell[2:], warn, month), when)
+                for name, cell, (warn, month, when) in zip(named[1:], cells, beside))]
+        # what a plan costs, and the word changing it, go before `new week` does or any row's
+        # words cover its bar, and the sum before the page is too short for the lines under it
+        priced = tables.clear(filled(cells), [map(act_word, acts) for _, acts in offers], width)
+        if not priced:
+            named = [row[:2] for row in named]
+        tall = max([1, *map(len, told)])
+        if not priced or len(named + total) + tall + 3 > page_room(note_lines(said), "esc back"):
+            total = []
+        acts = {}
+        if lit:
+            asked, acts = offers[lit - 1]
+            if not (priced or asked):
+                acts.pop(("price", ending[lit - 1][2]), None)
             if whose != opened:
                 opened = whose
-                on = next((c for c in (("login", key), ("price", raw_plan)) if c in acts), None)
+                on = next((act for act in acts if act[0] in ("login", "price")), None)
             on = on if on in acts else None
-        choices, tall, lights, coming = list(acts), max([1, *map(len, told)]), {}, set()
+        choices, lights, coming = list(acts), {}, set()
         def drawn(cells, was=None):
+            head, *rows = filled(cells)
             return tables.laid(
-                ("", "plan", "left this week", "new week"), (3, 1),
-                [(row, (label, plan, week_cell(*cell[2:], warn, month), when)) for row, cell, (
-                    label, plan, warn, month, when) in zip(ids, cells, beside)], width, at,
+                head, (len(head) - 1, 1),
+                [*zip(ids, rows), *((None, ("", "", text, "", "")) for text in total)], width, at,
                 [(act_word(act), (whose, act)) for act in choices],
                 choices.index(on) if on in acts else None, was)
         body, places = drawn(cells, places)
+        under = len(body)
         moves = meter_moves(subs, cells, range(1, len(subs) + 1),
                             lambda shown, kept=places: dict(enumerate(drawn(shown, kept)[0])))
         # lit by a reset spent on it, after its meter's moves so a running glide goes first
@@ -6619,6 +6643,24 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             # old page drawn back to fade it having put clicks a row off through five reviews
             if any(login not in after for login in before):
                 clock = motion.Clock(page=True)
+
+
+def price_cells(cfg, rows, plans, none):
+    """What each of `rows`' `plans` costs a month (money.price), under the column's name: `none`
+    with no plan read, `?` with no price known; and, of several known, the lines of their sum."""
+    code = money.currency(cfg)
+    costs = [money.price(cfg, row[0], plan, code) if plan else None
+             for row, plan in zip(rows, plans)]
+    known = [decimal.Decimal(str(cost)) for cost in costs if cost is not None]    # cents add up
+    cells = [f"{usage.SIGNS[code] if terminal.utf8() else code} a month",
+             *(none if not plan else "?" if cost is None
+               else usage.amount("", cost) for plan, cost in zip(plans, costs)),
+             usage.amount("", sum(known))]
+    wide = max(map(terminal.cells, cells))
+    *cells, total = [terminal.pad(cell, wide, right=True).replace(
+        "?", terminal.styled("?", "amber")) for cell in cells]
+    rule = terminal.styled(terminal.share_parts(0, wide)[1], "border")
+    return cells, [rule, total] if len(known) > 1 else []
 
 
 def week_cell(left, said, warn, month):
@@ -7388,13 +7430,14 @@ def config_money(cfg):
     config_page("money", page)
 
 
-def price_field(cfg, provider, plan, write, draw):
+def price_field(cfg, provider, plan, write, draw, shown=None):
     """Open the shared `Money`/`Subscriptions` price field for `(provider, plan)` in `cfg`'s
-    currency, writing `[money.paid.<currency>.<provider>]` via `write` (`New()` on change)."""
+    currency, writing `[money.paid.<currency>.<provider>]` via `write` (`New()` on change).  It
+    opens on `shown`, the price as it stands, where given, which Enter leaves as it is."""
     code = money.currency(cfg)
     typed = terminal.field("    ", "a month · empty: the list price",
-                           around=lambda line: draw([line]), tabs=True)
-    if typed is None or terminal.is_esc(typed):
+                           around=lambda line: draw([line]), tabs=True, text=shown or "")
+    if typed is None or terminal.is_esc(typed) or typed == shown:
         return ""
     value = money.parse(typed) if typed else None
     if typed and value is None:
