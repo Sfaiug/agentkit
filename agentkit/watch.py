@@ -8481,7 +8481,7 @@ def safety_continued(cfg, session, harness, dry_run, log):
     it is to stay so.  The owner, 21 Dec 2026: "I want an automatic system inside of AK, which always
     when when this happens, the sessions get continued"; and of how long: "every hour or so just
     send again".  A question the seat asked them never stopped that turn, so it holds back no try.
-    A try that server did not take is answered with the refusal it was for, as is a dry run's.
+    True where its first try at that refusal is still to come, from then on that refusal.
 
     Its record and its server decide, never its screen.  The seat's `safety_pause` says when ak's
     tries at this pause began and when the last one went.  A refusal later than the wait after
@@ -8511,12 +8511,11 @@ def safety_continued(cfg, session, harness, dry_run, log):
         due = pause["tried"] + min(GIVE_UP, max(NUDGE_EVERY, (pause["tried"] - pause["since"]) / 10))
         if found[1] is None or found[1] <= due:
             if now < due:
-                return True
+                return True if (found[1] or 0) > pause["tried"] else found
             since = pause["since"]
-    stands = [*found, pause and pause["tried"]]     # that refusal, since ak's last try that went
     if dry_run:
         log(f"would continue {name} through its own server: a safety check stopped it")
-        return stands
+        return found
     with notify.session_lock(name) as held, look.aside():
         sent = plugin.continue_main(held, found[0], safety_line(held), str(uuid.uuid4()),
                                     # the seat and switch as they stand now: this pass read them earlier,
@@ -8525,11 +8524,11 @@ def safety_continued(cfg, session, harness, dry_run, log):
                                     and config.continue_safety_pause(config.load()),
                                     deadline=time.monotonic() + SENT_WAIT, refused=True)
         if sent == "unsent":
-            return stands
+            return found
         seat_write(held, safety_pause={"since": since, "tried": now})
     log(f"{held}: a safety check stopped it; continued it through its own server"
         + (", which did not confirm it" if sent == "uncertain" else ""))
-    return True
+    return found
 
 
 def health(cfg, state, dry_run, log, names=None):
@@ -8738,7 +8737,7 @@ def health(cfg, state, dry_run, log, names=None):
                 clear_stall(name, entry)
             if account:
                 continue
-            # Its server took ak's last try at a refusal: no stall to ask its owner about.
+            # ak has yet to try at this refusal: no stall to ask its owner about.
             if continued is True and not entry.get("told"):
                 stalls.pop(name, None)
                 continue
@@ -8818,7 +8817,7 @@ def health(cfg, state, dry_run, log, names=None):
                 continue
             if done_unprompted(name, records, cfg=cfg, harness=harness, found=live):
                 continue
-            refusal = continued or None     # the one its server took no try at (`safety_continued`)
+            refusal = [*continued] if continued else None   # the one ak tried at (`safety_continued`)
             if entry.get("kind") or entry.get("refusal") != refusal:
                 stalls.pop(name, None)      # that one is over: this stall is a new one
             entry = stalls.setdefault(name, {"since": now, "refusal": refusal})

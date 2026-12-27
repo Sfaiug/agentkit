@@ -55,42 +55,44 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual([self.look(60), self.look(60), self.look(60)], [0, 1, 0])
         self.answer = "uncertain"       # it may have been taken: it counts too
         self.assertEqual([self.look(120), self.look(60)], [1, 0])
-        self.assertEqual([self.look(watch.GIVE_UP), self.look(watch.GIVE_UP)], [1, 1])
+        self.look(watch.GIVE_UP)
+        self.assertTrue(self.state["stalls"][self.name]["told"])
+        self.assertEqual(self.look(watch.GIVE_UP), 1)
         self.assertEqual(self.typed, [])
         self.assertEqual(sum(self.name in line and "through its own server" in line
                              for line in self.lines), len(self.tries))
 
-    def test_its_owner_is_asked_only_once_its_server_took_no_try_for_an_hour(self, shaped=watch.notify.shaped):
+    def test_its_owner_is_asked_only_where_a_refusal_stands_an_hour_after_a_try(self, shaped=watch.notify.shaped):
         self.enterContext(patch.object(watch.notify, "shaped", shaped))
-        self.seat_refused()
         asked = lambda: watch.notify.last(self.name)
+        self.seat_refused()
         for self.answer in ("accepted", "uncertain") * 3:
             self.assertEqual((self.look(watch.GIVE_UP), asked()), (1, None))
+            self.now += 5       # the turn it began is refused too
             self.refuse_again()
-        self.answer = "unsent"
-        self.assertEqual((self.look(watch.GIVE_UP), self.look(watch.GIVE_UP - 1), asked()), (1, 1, None))
-        self.state = json.loads(json.dumps(self.state))     # as ak reads it back
-        self.look(1, dry=True)
-        self.assertIn("would notify needs", "".join(self.lines[-2:]))
-        self.assertEqual(self.look(), 1)
-        self.assertIn("for an hour", asked()["text"])
-        self.answer = "accepted"        # tried on all the same, and what it told stands
-        self.assertEqual((self.look(60), self.look(60)), (1, 0))
-        self.assertTrue(asked() and self.state["stalls"][self.name]["told"])
+            self.assertEqual(self.look(60), 0)
+        for self.answer in "accepted", "uncertain", "unsent":       # and where none began
+            self.seat_refused()
+            self.look()
+            self.state = json.loads(json.dumps(self.state))     # as ak reads it back
+            self.look(watch.GIVE_UP - 1)
+            self.assertIsNone(asked())
+            self.look(1)
+            self.assertIn("for an hour", asked()["text"])
+            self.refuse_again()
+            self.look(1)
+            self.assertTrue(self.state["stalls"][self.name]["told"])        # until they open it
 
     def test_that_hour_is_of_one_refusal_whatever_became_of_the_looks_between(self):
-        full = lambda: (self.refuse_again(), watch.seat_write(self.name, safety_pause=None))    # its disk
-        for again, name, read in ((full, "queues_on", harness.Harness.queues_on),
-                                  (bool, "queues_on", harness.Harness.queues_on),   # its turn never began
-                                  (self.refuse_again, "queues_on", Mock(return_value=None)),
-                                  (self.refuse_again, "safety_paused", Mock(side_effect=OSError))):
+        for name, read in (("queues_on", harness.Harness.queues_on), ("queues_on", Mock(return_value=None)),
+                           ("safety_paused", Mock(side_effect=OSError))):
             self.seat_refused()
-            self.answer = "unsent"
             self.look()
-            saved, self.answer = json.dumps(self.state), "accepted"
+            saved = json.dumps(self.state)
+            self.now += 5
+            self.refuse_again()
             self.assertEqual(self.look(watch.GIVE_UP - 180), 1)
-            again()
-            self.state, self.answer = json.loads(saved), "unsent"       # ak ended before it saved that look
+            self.state = json.loads(saved)      # ak ended before it saved that look
             with patch.object(harness.Harness, name, read):
                 self.look(180)
             self.assertNotIn("told", self.state["stalls"][self.name])
