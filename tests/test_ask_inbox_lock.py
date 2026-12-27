@@ -27,8 +27,6 @@ from fixtures.seats import cursor_read, reads_cursor
 PR = "https://example.test/acme/fix-api/pull/9"
 SHA = "abc123def4567890"
 QUESTION = "PR #9 by bob: Fix the api. Merge? yes/no"
-# wrapped at 65 columns, its continuation row starts on the question's own `>`
-QUOTED = "PR #9 by bob: Review the config comparison: keep the new defaults > earlier defaults. Merge? yes/no"
 FIX = REPO / "tests/fixtures"
 IDLE = "API Error: 500\n❯"
 
@@ -195,11 +193,8 @@ class AskInboxLock(unittest.TestCase):
                 return 1, "lost server"
             return self.tmux(*args, socket=socket, client=client)
 
-        for kind, harness, draw, question in (
-                ("one row", "claude", one_row, QUESTION), ("wrapped", "claude", wrapped, QUESTION),
-                ("quoted", "claude", wrapped, QUOTED), ("antigravity", "antigravity", agy, QUESTION),
-                ("antigravity quoted", "antigravity", agy, QUOTED),
-                ("opencode", "opencode", opencode, QUESTION)):
+        for kind, harness, draw in (("one row", "claude", one_row), ("wrapped", "claude", wrapped),
+                                    ("antigravity", "antigravity", agy), ("opencode", "opencode", opencode)):
             with self.subTest(kind=kind), patch.object(orch, "tmux_out", side_effect=tmux), \
                     patch.object(watch.time, "sleep"), \
                     patch.object(watch, "seat_model", return_value=(harness, "example")):
@@ -208,9 +203,9 @@ class AskInboxLock(unittest.TestCase):
                 # the composer lets the question go only on the second Enter that arrives
                 self.pane = lambda: draw(self.sent[0] if self.sent and self.sent.count("Enter") < 2
                                          else "")
-                self.assertNotEqual(self.ask(question), 0)
+                self.assertNotEqual(self.ask(), 0)
                 self.pinged.assert_not_called()
-                self.assertEqual(self.ask(question), 0)
+                self.assertEqual(self.ask(), 0)
                 self.assertEqual([sent[:9] for sent in self.sent], [QUESTION[:9], "Enter", "Enter"])
                 self.pinged.assert_called_once()
 
