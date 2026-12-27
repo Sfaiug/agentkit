@@ -100,9 +100,9 @@ class QuestionsDuringWork(Sandbox):
             notify.transition(SEAT, now=self.now, seat={"name": SEAT, "attached": False})
         return self.posts
 
-    # Every harness keeps its native question cards; a question stays `needs you` through
-    # independent work from the moment it is asked, "as long as there's a question that can be
-    # answered", and an automatic update never resolves it. [15 Dec 2026]
+    # Every harness keeps its native question cards; a question asked mid-turn is `needs you` "as
+    # long as there's a question that can be answered", through independent work too, and an
+    # automatic update never resolves it. [15 Dec 2026]
     def test_every_harness_keeps_needs_you_through_independent_work(self):
         for harness, _manifest in config.manifests():
             with self.subTest(harness=harness):
@@ -152,7 +152,8 @@ class QuestionsDuringWork(Sandbox):
         with self.clock(1):
             self.assertTrue(notify.answered(SEAT, self.now, typed=typed + 0.5))
         self.assertEqual(notify.last(SEAT)["text"], SECOND)
-        self.assertEqual([len(self.carded()) for _ in range(3)], [1, 2, 2])
+        self.asks(FIRST)            # asked again before a tick, it is not the one alerted
+        self.assertEqual([len(self.carded()) for _ in range(2)], [2, 2])
         self.asks()                 # taken back, and the next one is new
         self.asks(FIRST)
         self.assertEqual([len(self.carded()) for _ in range(2)], [3, 3])

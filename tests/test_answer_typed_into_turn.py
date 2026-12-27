@@ -1,14 +1,15 @@
 """What the owner types into a seat's turn after it asked answers its question.
 
-The owner reads what a seat asks while its turn runs, and often answers at once; a message
-typed while a turn runs goes into that turn, and no prompt hook hears it.  The question used to
-stand as `needs you`, its card out, until the owner's next prompt, hours later.  Now every look,
-and the tick before its card pass, read the seat's conversation: a message of the owner's
-answers each standing question said before it, by the path their prompt takes
-(`notify.answered`): its waits, the stall latch it lets go are their prompt's.  It answers none
-said after it, and ak's own lines answer nothing (`user_messages` leaves them out).  A card's
-question still kept back waits for the look that asks it.  The turn's stop judges by the same
-dates, before any look records them.
+A seat asks while its turn runs; one on a card is kept back, and asked when the turn ends.
+Its owner reads it in the pane and often answers at once; a message typed while a turn runs
+goes into that turn, and no prompt hook hears it.  The question used to stand as `needs you`,
+its card out, until the owner's next prompt, hours later.  Now the tick, before its card pass,
+answers a standing question whose seat's conversation holds a message of the owner's written
+after the question was said, by the path their prompt takes (`notify.answered`): its waits, the
+stall latch it lets go are their prompt's.  A message from
+before the question answers nothing, though it answered an older one standing beside it, and
+neither do ak's own lines (`user_messages` leaves them out).  One still kept back waits
+for the look that asks it.  The turn's stop judges by the same dates, before any look does.
 
 Offline: a sandbox HOME, a fake seat harness, Discord off.
 """
@@ -150,13 +151,18 @@ class AnswerTypedIntoTurn(Sandbox):
         self.assertIsNone(notify.last(SEAT))
 
     def test_a_prompt_waits_for_its_own_message_not_an_older_one(self):
-        """Its harness may write it only once the prompt's hook has returned."""
         self.asks_at(1000.0, QUESTION)
-        self.harness.said = [1100.0]
         self.asks_at(1150.0, LATER)
+        self.harness.said = [1100.0]
         with patch.object(notify.time, "sleep", side_effect=lambda _: self.harness.said.append(1200.0)):
             self.assertIs(notify.answer_written(SEAT, 1210.0, wait=60), True)
         self.assertEqual(questions.pending(SEAT), [])
+
+    def test_one_asked_again_after_their_answer_is_a_new_one(self):
+        self.asks_at(1000.0, QUESTION)
+        self.harness.said = [1200.0]            # which no look has read
+        self.asks_at(1250.0, QUESTION)
+        self.assertEqual([kind for _, kind, _ in history.owner(0, 2000)], ["asked", "answered", "asked"])
 
     def stops(self, said="Done."):
         """What the stop hook says as the turn ends on `said`: it waits for no lock."""

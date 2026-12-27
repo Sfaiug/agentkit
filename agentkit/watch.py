@@ -180,7 +180,7 @@ def ask_inbox(cfg, question, url, sha, log, asked=False, typed=lambda: None):
         # go out with the question as one garbled prompt, and after typing the composer holds
         # the question.
         notice = notify.last(held)
-        if owner_question(notice) and not str(notice.get("source") or "").startswith("inbox:"):
+        if holds_typing(held) and not str(notice.get("source") or "").startswith("inbox:"):
             return True
         if composed:
             return False
@@ -1134,7 +1134,7 @@ def finish_own_lines(cfg, log):
                 session, line, log, harness, pending=True, entered=sent.append,
                 guard=lambda: notify.session_lock(name),
                 veto=lambda held: line != marked
-                and (owner_question(notify.last(held))
+                and (holds_typing(held)
                      # read again under the lock: the seat may have changed conversation
                      or line not in _own_lines(held, harness, session, mark=mark))
         ) and marked and terminal_mod.keyed(marked) in sent[-1]:
@@ -1680,6 +1680,15 @@ TERMINAL_FAILURE = re.compile(r"\b(?:cannot|can't|unable to) (?:proceed|continue
 def owner_question(notice):
     """Only orchestrator decisions block recovery; watcher alerts have their own latches."""
     return bool(notice and notice["kind"] == "needs" and notice.get("watcher") is not True)
+
+
+def holds_typing(name):
+    """Does an open question of its own keep ak's lines out of that seat?  At rest it does, where
+    a line would open a turn past it; a turn that works on with one takes them as any turn does."""
+    if not owner_question(notify.last(name)):
+        return False
+    harness = seat_model(config.load(), name)[0]
+    return not harness or _composer_open(harness, last_look(name, harness) or {})
 
 
 def forget(session, *, resolve=True, acknowledge=True, opening=False, notice=None):
@@ -5585,7 +5594,7 @@ def type_into(session, text, log, stale=lambda held: False, *, source="ak", aske
     None goes in before a relaunch's own (`relaunch_first`).
     Queued on the seat's main conversation where its server takes lines (`_offer_main`), None not yet.
     """
-    refused = lambda held: (not asked and owner_question(notify.last(held))
+    refused = lambda held: (not asked and holds_typing(held)
                             or stale(held) or relaunch_first(held, text))
     plugin, thread = _main_route(session["name"], None)
     if thread is not False:
@@ -5965,7 +5974,7 @@ def sync_title(session, log=lambda _: None, *, force=False):
             return True
         pane = pane_text(session)
         state = _decided_state(name, plugin.name, pane)
-        if owner_question(notify.last(name)) or state in (None, "asking"):
+        if holds_typing(name) or state in (None, "asking"):
             return True
         if not plugin.title_ready(current, state):
             return True
@@ -7803,7 +7812,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             # A bare 429/rate limit is not proof a subscription is empty. Retry the
             # stable error locally; only a spent window or deadline parks an account.
             if until is None and outcome == LIMITED:
-                if observed.get("told") or owner_question(notify.last(name)):
+                if observed.get("told") or holds_typing(name):
                     return True     # a stall, and an open question is never a reason to type
                 if now - observed["at"] >= GIVE_UP:
                     text = stuck_notice(name, harness)
@@ -8725,7 +8734,7 @@ def health(cfg, state, dry_run, log, names=None):
             if session.get("legacy") or session.get("exited"):
                 continue        # auth is read-only on these seats; no catch-all or capacity recovery
             notice = notify.last(name)
-            if owner_question(notice) and continued is None:
+            if holds_typing(name) and continued is None:
                 stop_nudge(session, harness, pane, notice, records, dry_run, log)   # its words
                 continue        # an unanswered owner decision is never a reason to type a resume
             if entry.get("told"):
@@ -8827,8 +8836,7 @@ def health(cfg, state, dry_run, log, names=None):
                 if (name in sync_seen(state, load_state()) or not _same_pane(session)
                         or stalls.get(name, {}).get("told")):
                     continue
-                notice = notify.last(name)
-                if owner_question(notice) and continued is None:
+                if holds_typing(name) and continued is None:
                     continue    # a question may have arrived during slow meter I/O
                 current = pane_text(session)
                 if content_lines(harness, current) != content_lines(harness, pane):

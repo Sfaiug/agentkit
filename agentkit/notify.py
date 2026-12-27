@@ -455,8 +455,8 @@ def answered(session, at, typed=None, replies=None):
     A question the seat kept back for its turn's end, that end on record, is the one he read
     at its stop and answers: it is asked here first, whoever held this lock when it ended.
     `typed` dates a message of the owner's read from the seat's conversation (`answer_written`):
-    it answers each question said before it (`said`), judged here, where the seat cannot
-    ask another meanwhile.  `replies` name what a native card's answer answered (`replied`):
+    it, else their prompt, answers each question said before it (`said`), judged here, where the
+    seat cannot ask another meanwhile.  `replies` name what a native card's answer answered (`replied`):
     only those, and those one takes the place of (`again`).  True once one was answered.
     """
     from . import watch    # here, not at the top: watch imports this module
@@ -490,8 +490,8 @@ def answered(session, at, typed=None, replies=None):
             if notice_ids:
                 _prune_delivered(session, notice_ids)
 
-        if (replies is not None or typed is not None) and previous:
-            matched = ([q for q in questions(previous) if said(previous, q) < typed] if replies is None
+        if previous:
+            matched = ([q for q in questions(previous) if said(previous, q) < reply_at] if replies is None
                        else card_answered(previous, replies, reply_at, renewed, again(took), renewed_at))
             if not matched:
                 return partial
@@ -506,6 +506,9 @@ def answered(session, at, typed=None, replies=None):
                     if field in previous:
                         previous[field] = {k: v for k, v in (previous.get(field) or {}).items()
                                            if k not in matched_keys}
+                card = _card_read(session)
+                if card.get("sent") and _replaced(session, card, {"question_source": "chat"}, notice=previous):
+                    previous["earlier_answer_at"] = at      # its alert stands for none that is left
                 record_answer()
                 return True
         if replies is not None and typed is not None and not previous:
@@ -582,9 +585,8 @@ def said(notice, question):
 
 
 def asked_at(session):
-    """When what the owner would answer in that seat was last said: its own questions standing,
-    else a needs you only the screen said, unanswered, with no card's question kept back; None
-    where neither stands."""
+    """When what the owner would answer in that seat was last said: its own questions standing, else
+    a needs you only the screen said, unanswered, no card's question kept back; None for neither."""
     from . import watch
     notice = last(session)
     if notice:
@@ -615,9 +617,9 @@ def answer_written(name, at=None, wait=0):
     another session's message, a notice that one was refused -- as it hands the owner's, and
     only its conversation marks them nobody's words (`owner_said`, which also leaves ak's own
     lines out).  `wait` gives a prompt's own message that long to arrive: a harness may write it
-    only after its prompt hook returns.  Read only while something asked stands; a card's kept
+    only after its prompt hook returns.  Read only while something asked stands; a question kept
     back whose turn's end is on record is asked first, as `answered` asks it, and one whose turn
-    still runs waits for the look that asks it.  None where the seat's harness
+    still runs waits for the look that asks it, which dates it.  None where the seat's harness
     cannot say whose its messages are, and only its hook can."""
     from . import watch
     seat = None
@@ -1502,7 +1504,7 @@ def _question_at(data):
             and math.isfinite(when) else None)
 
 
-def _replaced(session, card, answer, *, pending_sole=True):
+def _replaced(session, card, answer, *, pending_sole=True, notice=None):
     """Do the forms, sole legacy SQLite question or queue asking now share no question with
     those `card` was queued for?
 
@@ -1524,7 +1526,7 @@ def _replaced(session, card, answer, *, pending_sole=True):
     """
     event = _read_event(_card_key(card["episode"])) or {}
     if event and answer.get("question_source") == "chat":
-        notice, went = last(session) or {}, event["created_at"]
+        notice, went = notice or last(session) or {}, event["created_at"]
         named, asked = f"{ALSO}{question_key(event['text'])}{ALSO}".casefold(), notice.get("asked_at") or {}
         return not _queue_card_open(session, card, notice=notice) and not any(
             f"{ALSO}{key}{ALSO}".casefold() in named or (asked.get(key, went) <= went) != (said(notice, key) <= went)
@@ -2019,6 +2021,8 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask
         if isinstance(text, list):
             return 0 if watch.keep_questions(name, text, ask_origin) else 1
         own = event_id is None and name == config.current_session()      # the seat's own word
+        if event_id is None and last(name):
+            answer_written(name)    # what they answered before this is said is no answer to it
         with session_lock(name) as name:
             # told to ask again, a reopened seat asks this in place of all it said before (`again`)
             live = watch.seat_read(name)
@@ -2034,9 +2038,9 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask
                 watch.seat_write(name, wait=None)
             # A command is the visible start of the episode. Decide from now's facts, waiting
             # for no earlier key, so a question asked from outside is not left waiting for the
-            # three-minute watcher tick; the seat's own stands its minute, whatever a watcher
-            # says beside it, and the owner in the seat, or there within the minute,
-            # still holds either. A repeated watcher event re-records nothing, but the latch is
+            # three-minute watcher tick (the seat's own stands its minute, whatever a watcher
+            # says beside it); the owner in the seat, or there within the minute,
+            # still holds it. A repeated watcher event re-records nothing, but the latch is
             # still evaluated: the first attempt may have recorded without ever queueing the card.
             # A live seat on ak's own server publishes that word now, its record and bar moving
             # with the command; under this lock, so no rename between brings a retired name's

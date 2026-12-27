@@ -9,7 +9,7 @@ fake tmux and pane.
 import unittest
 
 from fixtures.seats import LINE, SEAT, Seats
-from agentkit import notify, watch
+from agentkit import config, notify, watch
 
 QUESTION = "Which schema should acme use?"
 HANDBACK = "run 20260101-0900-acme-parser finished PASS merged. Decide the next step."
@@ -38,6 +38,8 @@ class QuestionHoldsOnlyItself(Seats):
     def test_a_recovery_nudge_still_waits_for_the_answer(self):
         self.assertFalse(watch.type_into(self.seat, "continue", lambda _: None))
         self.assertEqual(self.typed, [])
+        config.record_hook_fact(SEAT, {"session": SEAT, "event": "UserPromptSubmit", "at": 20})
+        self.assertTrue(watch.type_into(self.seat, "continue", lambda _: None))     # its turn works on
 
 
 if __name__ == "__main__":

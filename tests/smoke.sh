@@ -590,8 +590,7 @@ class SessionState(unittest.TestCase):
         return 0
 
     def notice(self, kind, text):
-        # said for the seat from outside it: a question the seat asks itself is kept back
-        # until its turn ends (tests/test_question_waits_for_the_stop.py)
+        # said for the seat from outside it: one the seat asks itself stands a minute first
         with redirect_stdout(io.StringIO()), patch.dict(os.environ, {config.SESSION_ENV: ""}):
             self.assertEqual(notify.shaped(kind, text, session=self.seat["name"]), 0)
 
@@ -3977,8 +3976,7 @@ jq -e '.content == "🙋 Needs you · smoke-shape <@424242>" and .username == "a
 [ "$(cat "$WORK/needs.err")" = 'terminal notice: 🙋 Needs you · smoke-shape' ] || SHAPE=1
 [ -e "$NSH/.agentkit/state/notify-smoke-shape.json" ] && SHAPE=1   # and records nothing
 # the real form, with no webhook: stderr, exit 0, and the record the menu reads.  Asked from
-# outside the seat: its own question is held until its turn ends
-# (tests/test_question_waits_for_the_stop.py)
+# outside the seat: its own question stands a minute first
 HOME="$NSH" AGENTKIT_DISCORD_WEBHOOK= ak notify needs "Which branch?" --session smoke-shape \
   >"$WORK/needs-real.log" 2>&1 || SHAPE=1
 grep -q 'no webhook configured; message: Needs you . smoke-shape: Which branch?' "$WORK/needs-real.log" || SHAPE=1
@@ -4016,9 +4014,8 @@ jq -e '.orchestrator == "astra"' "$NSH/.agentkit/state/session-smoke-shape-renam
 [ "$(HOME="$NSH" AGENTKIT_SESSION=smoke-shape ak usage --json 2>/dev/null | jq -c .pick_order)" = '["opus","spark"]' ] || RN=1
 HOME="$NSH" AGENTKIT_DISCORD_WEBHOOK= AGENTKIT_SESSION=smoke-shape ak notify needs "still me?" >"$WORK/rename-notify.log" 2>&1 || RN=1
 [ ! -s "$WORK/rename-notify.log" ] || RN=1   # same needs-you episode across the rename: recorded, not reposted
-# kept for its turn's end beside check 21's question, which nobody answered
-jq -e '.text == "Which branch?"' "$NSH/.agentkit/state/notify-smoke-shape-renamed.json" >/dev/null 2>&1 || RN=1
-jq -e '.unasked.text == "still me?"' "$NSH/.agentkit/state/seat-smoke-shape-renamed.json" >/dev/null 2>&1 || RN=1
+# asked beside check 21's question, which nobody answered
+jq -e '.text == "Which branch? Also: still me?"' "$NSH/.agentkit/state/notify-smoke-shape-renamed.json" >/dev/null 2>&1 || RN=1
 HOME="$NSH" ak orch rename smoke-shape-renamed smoke-shape-final >"$WORK/rename2.log" 2>&1 || RN=1
 [ "$(HOME="$NSH" AGENTKIT_SESSION=smoke-shape ak usage --json 2>/dev/null | jq -c .pick_order)" = '["opus","spark"]' ] || RN=1
 HOME="$NSH" ak orch rename nosuch-seat other >"$WORK/rename-bad.log" 2>&1; [ "$?" = 2 ] || RN=1
