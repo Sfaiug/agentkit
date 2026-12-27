@@ -8469,10 +8469,11 @@ def safety_held(cfg, session, harness, state, dry_run, log):
 def safety_continued(cfg, session, harness, dry_run, log):
     """Whether that seat, stopped by its provider's safety check, goes on through its own server
     (`Harness.continue_main`), so nothing is typed into it: what that server did not take is
-    tried there again.  False where its launch takes only keys, None where no check stopped it or
-    it is to stay so.  The owner, 21 Dec 2026: "I want an automatic system inside of AK, which always
-    when when this happens, the sessions get continued"; and of how long: "every hour or so just
-    send again".  A question the seat asked them never stopped that turn, so it holds back no try.
+    tried there again ("unsent").  False where its launch takes only keys, None where no check
+    stopped it or it is to stay so.  The owner, 21 Dec 2026: "I want an automatic system inside of
+    AK, which always when when this happens, the sessions get continued"; and of how long: "every
+    hour or so just send again".  A question the seat asked them never stopped that turn, so it
+    holds back no try.
 
     Its record and its server decide, never its screen.  The seat's `safety_pause` says when ak's
     tries at this pause began and when the last one went.  A refusal later than the wait after
@@ -8515,7 +8516,7 @@ def safety_continued(cfg, session, harness, dry_run, log):
                                     and config.continue_safety_pause(config.load()),
                                     deadline=time.monotonic() + SENT_WAIT, refused=True)
         if sent == "unsent":
-            return True
+            return sent
         seat_write(held, safety_pause={"since": since, "tried": now})
     log(f"{held}: a safety check stopped it; continued it through its own server"
         + (", which did not confirm it" if sent == "uncertain" else ""))
@@ -8728,6 +8729,9 @@ def health(cfg, state, dry_run, log, names=None):
                 clear_stall(name, entry)
             if account:
                 continue
+            if continued is True:       # ak's own tries go on with it: no stall for its owner to end
+                clear_stall(name, entry)
+                continue
             if blank:
                 continue        # no screen: nothing below this can be decided on one
             if entry.get("kind") == "quiet" and (entry.get("pane") != pane or
@@ -8865,7 +8869,7 @@ def health(cfg, state, dry_run, log, names=None):
                         if notify.shaped("needs", text, session=name, event_id=event_id) != 0:
                             log(f"WARN {name}: notification was not accepted; retry required")
                             continue
-                        entry["told"] = now
+                        entry["told"], entry["notice"] = now, text
                     log(f"{name}: stalled on {mark} for {orch.span(stood)}; asked the user")
                     continue
                 if (continued or (entry.get("reset_nudged_at") and not after_reset) or
