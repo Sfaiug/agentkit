@@ -146,12 +146,13 @@ editor = ["C-g"]
 # `← for agents · ` ahead of the hint, with no other row to tell its prompt by; 0.167.0 warns
 # so on every start with a `-c` override, as ak's.
 footer = ['(?:← for agents · )?\? for shortcuts(?:\s+⚠ \d+ warnings? · f2 to view)?', '⚠ \d+ warnings? · f2 to view']
-# Rows of the pane a queue's controls need beside what stands under them, else Codex cuts them
-# while shift+← still opens the queue (0.180.0: at 80x9 the count shows and not the key, at 80x10
-# both).  `queue_under` reads that, every row down from the last one a transcript or status row
-# opens at the left edge: the composer, the draft in it, and what `/`, `@`, `$` or `?` opens over it.
-queue_rows = 5
-queue_under = '^(?=.*\S)(?:(?:[ ›»▌─↑↓].*)?\n)*[ ›»▌─↑↓].*\Z'
+# Rows a queue's count needs over what stands under it, else Codex cuts it while shift+← still
+# opens the queue (0.180.0: at 80x9 its composer leaves four).  `queue_under` reads what does: the
+# composer, the draft in it, and what `/`, `@`, `$` or `?` opens right on it; a blank row parts a
+# reply from either, and in a list stands only over its `enter` hint.  The queue's heading with no
+# count is a message queued, which takes the questions off the screen for good: that row leaves room.
+queue_rows = 4
+queue_under = '^• Queued(?: follow-up(?: inputs)?)? *$(?!(?:\n.*)*\n  \? \d)|(?:^  (?:Ment[ions]*|Keyboard(?: shortcuts.*)?) *\n(?:.*\n)*?|^(?:(?:(?=.*\S)[ ›↑↓].*| *(?=\n  enter))\n)+)?^(?:─+.*\n)?[▌›»] .*(?:\n(?:─.*| .*)?)*\Z'
 
 # The chooser Codex draws in its composer's place once a login nears or reaches its limit
 # (0.153.4, 28 Sep 2026; 0.172.0, 26 Nov 2026): heading `Approaching rate limits`, a row
@@ -241,13 +242,12 @@ rows = '''(?x)
 # hint at the bottom.  Hints wrap between shortcuts and shorten at word boundaries when one
 # alone is too wide (`prev question`/`prev…`, `next question`/`next…` in 0.178.0).  Read `whole`,
 # as a draft under them grows with no cap, and named by that count or hint, never a draft row
-# quoting it.  A pane of 13 columns or fewer cuts both rows at its edge (0.180.0: `? 1 questio`
-# over `shift+← t`), so what is left of them asks there, over a composer ruled that narrow.
+# quoting it.  A narrow pane cuts them at its edge (0.180.0: `? 1 questio` over `shift+← t`) and a
+# short one leaves the count alone, so the count is what is read.
 # While a reply streams in, the status line goes and the footer offers `esc to interrupt` (or
 # shortens to `tab to queue` in a narrow pane): the reply can then quote these rows right over
-# the composer (even bolding the count in Markdown), so `raw_rows` requires the real styled
-# controls at the start of the match (`\A`) -- styled count, emphasized `shift+←` key, what
-# shows of `to answer` dimmed -- on any styled (`-e`) queued capture, leaving plain non-streaming fixtures
+# the composer (even bolding the count in Markdown), so `raw_rows` requires the `?` dimmed and the
+# count not, which no reply draws, on any styled (`-e`) capture, leaving plain non-streaming fixtures
 # and open-question hints valid.  No hook marks one answered or skipped: only these controls
 # drawn there ask, never a reply or draft quoting them, so the turn reads working again once
 # they go.
@@ -259,17 +259,9 @@ whole = true
 raw_rows = '''(?mx)
   \A(?:[^\x1b\n]*\n)+(?!.*esc[ ]to[ ]interrupt)[^\x1b\n]*\Z
 | \A(?:\x1b\[[0-9;]*m)*[ ]{2}(?:\x1b\[[0-9;]*m)*enter\b
-| \A(?:\x1b\[[0-9;]*m)*[ ]{2}(?:\x1b\[[0-9;]*m)*\?[ ](?:\x1b\[[0-9;]*m)*
-  \x1b\[(?:(?:[34]8;(?:5;\d+|2;\d+;\d+;\d+)|(?!38;|48;)\d+);)*(?:(?:1|3[0-7]|9[0-7])(?:;[0-9;]*)?|38;[0-9;]+)m(?:\x1b\[[0-9;]*m)*
-  \d+[^\n]*\n
-  (?:\x1b\[[0-9;]*m)*[ ]{4}(?:\x1b\[[0-9;]*m)*
-  \x1b\[(?:(?:[34]8;(?:5;\d+|2;\d+;\d+;\d+)|(?!38;|48;)\d+);)*1(?:;[0-9;]*)?m(?:\x1b\[[0-9;]*m)*
-  s[hift+←]*[ ]?(?:\x1b\[[0-9;]*m)*
-  (?:\x1b\[(?:(?:[34]8;(?:5;\d+|2;\d+;\d+;\d+)|(?!38;|48;)\d+);)*2(?:;[0-9;]*)?m(?:\x1b\[[0-9;]*m)*
-  [ ]?[to answer]*(?:\x1b\[[0-9;]*m)*)?$'''
+| \A(?:\x1b\[[0-9;]*m)*\x1b\[(?:0;)?2m[ ]{2}\?[ ]\x1b\[0[0-9;]*m(?:\x1b\[[0-9;]*m)*\d'''
 rows = '''(?x)
-  ^[ ]{2}\?[ ]\d+(?:[ ]questions?(?:[ ]·(?:[ ]\d+s?)?)?\n[ ]{4}shift\+←[ ]to(?:[ ]a[nswer]*)?\n
-    |[ question]*\n[ ]{4}s[hift+←]*(?:[ ]t?)?\n(?=(?:.*\n)*─{1,13}\n))
+  ^[ ]{2}\?[ ]\d+[ question]*(?:·[ \ds]*)?\n
   (?:(?:›[ ]|[ ]{2}|[↑↓]).*\n)*(?:─+\n)?[▌›»][ ].*(?:\n(?:─+|[ ]{2}.*))*\Z
 | ^[ ]{2}enter(?:[ ]submit|…)
   [ \n][ ]{2}\^\][ ]skip

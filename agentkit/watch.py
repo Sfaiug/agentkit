@@ -2880,9 +2880,10 @@ def _launch_frame(name, server):
 
 def _queue_hidden(harness, frame):
     """Does what stands under a queue on that launch frame -- its composer, the draft in it, a
-    list open over it -- leave too few of the pane's rows to draw the queue's controls?"""
+    list open over it (`[screen] queue_under`) -- leave the queue fewer rows than it needs?  An
+    adapter naming no such pattern counts the pane's own."""
     chrome, (height, captured) = screen(harness), frame
-    under = chrome["queue_under"].search(strip_sgr(captured).rstrip())
+    under = chrome["queue_under"] and chrome["queue_under"].search(strip_sgr(captured).rstrip())
     return height - (under.group().count("\n") + 1 if under else 0) < chrome["queue_rows"]
 
 
