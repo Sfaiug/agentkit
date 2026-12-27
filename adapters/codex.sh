@@ -287,8 +287,12 @@ run)
   # above the `interactive` printf.
   case $model in ""|default) ;; *) set -- "$@" -m "$model" ;; esac
   if [ -n "$ACCOUNT" ]; then home || exit 2; set -- "$@" -c "$STORE"; fi
+  # None of its owner's connected tools is a turn's: no connector or plugin of the account, and
+  # no server of their config.toml, which Codex 0.180.0 leaves out only whole.  What else that file
+  # says is no turn's either, as on a machine that is lent one (agentkit/machine_turn.py).
   # shellcheck disable=SC2086 # OWN_RULES_OFF and DAYBREAK_OFF are words of codex's own command line
   codex "$@" -c model_reasoning_effort="$effort" $OWN_RULES_OFF $DAYBREAK_OFF \
+      --ignore-user-config --disable apps --disable plugins \
       --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check --json \
       -o "$out/final.md" <"$pf" >"$out/events.jsonl" 2>"$out/stderr.log"
   rc=$?

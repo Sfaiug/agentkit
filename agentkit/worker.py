@@ -937,7 +937,8 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
     if away:
         code, killed, session = away
     else:
-        hidden = [*hidden, *config.unswitched_files(entry["harness"], turn_env)]
+        hidden = [*hidden, *config.unswitched_files(entry["harness"], turn_env),
+                  *config.manifest_paths(paths.get("tools", ()), turn_env)]
         if run_dir:
             from . import history
             # Record before building the box so bwrap mounts the receipt folder empty and

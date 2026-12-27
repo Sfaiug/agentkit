@@ -186,6 +186,20 @@ class AWorkerTurnReachesNoCredential(unittest.TestCase):
         self.assertNothing(seen, store)
         self.assertFalse(asked.exists())
 
+    def test_an_antigravity_turn_finds_none_of_its_owner_s_connected_tools(self):
+        del self.home.env["AGENTKIT_ADAPTER_DIR"]
+        akconfig.write(self.home, {"beta": "antigravity"})
+        self.home.write(".gemini/antigravity-cli/antigravity-oauth-token",
+                        {"token": {"refresh_token": "fixture"}})
+        paths = [self.plant(".gemini/config/mcp_config.json"),
+                 self.plant(".gemini/config/plugins/acme/mcp_config.json").parents[1]]
+        agy = self.home.write("bin/agy", "#!/bin/sh\nexec " + shlex.join(
+            [sys.executable, "-I", "-c", PROBE, *map(str, paths)]) + "\n")
+        agy.chmod(0o755)
+        self.home.ak("worker", "beta", str(self.task), "--workspace", str(self.home.path),
+                     env={"PATH": f"{agy.parent}:{self.home.env['PATH']}"})
+        self.assertNothing(json.loads((self.home.path / "seen.json").read_text()), *paths)
+
 
 if __name__ == "__main__":
     unittest.main()

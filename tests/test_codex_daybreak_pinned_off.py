@@ -1,4 +1,5 @@
-"""Every Codex launch pins Daybreak off, so the login's config.toml never stops a run starting.
+"""Every Codex launch pins Daybreak off, so the login's config.toml never stops a run starting, and
+a worker's turn gets none of its owner's connected tools, which a seat keeps.
 
 Codex 0.179.0 exits 1 at launch on a model without Daybreak while config.toml says
 `daybreak = true`.  The Home's fake `codex` logs each argv a worker turn hands it, and a seat's
@@ -16,6 +17,7 @@ from fixtures.akbin import Home  # noqa: E402
 
 ADAPTER = str(TESTS.parent / "adapters/codex.sh")
 PIN = ("-c", "daybreak=false")
+UNCONNECTED = {("--ignore-user-config", "--disable"), ("--disable", "apps"), ("--disable", "plugins")}
 
 
 def pairs(words):
@@ -33,7 +35,7 @@ class CodexDaybreakPinnedOff(unittest.TestCase):
             self.assertEqual(first[:2], ["exec", "-m"])
             self.assertEqual(resumed[:3], ["exec", "resume", "thread-1"])
             for argv in (first, resumed):
-                self.assertIn(PIN, pairs(argv), argv)
+                self.assertLessEqual({PIN, *UNCONNECTED}, set(pairs(argv)), argv)
 
     def test_a_seats_launch_line_runs_codex_with_daybreak_off(self):
         with Home() as home:
@@ -44,6 +46,7 @@ class CodexDaybreakPinnedOff(unittest.TestCase):
             words = shlex.split(done.out)
             codex = words[pairs(words).index(("--", "codex")):]
             self.assertIn(PIN, pairs(codex), done.out)
+            self.assertFalse(UNCONNECTED & set(pairs(codex)), done.out)
 
 
 if __name__ == "__main__":

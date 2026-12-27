@@ -35,6 +35,8 @@ effort = "/effort {effort}"
 [worker]
 state = ["~/.gemini/antigravity-cli", "~/.gemini/antigravity-cli-$AGENTKIT_ACCOUNT", "~/.gemini/config"]
 logins = ["~/.gemini/antigravity-cli/antigravity-oauth-token", "~/.gemini/antigravity-cli-$AGENTKIT_ACCOUNT/antigravity-oauth-token"]
+# its owner's connected tools, which agy 1.6.4 has no switch for: its box shows a turn none
+tools = ["~/.gemini/config/mcp_config.json", "~/.gemini/config/plugins"]
 
 # How `ak update` moves this harness: `agy update` takes the latest release and no version,
 # so nothing puts an older build back.  `latest` is the manifest `agy update` and Google's
