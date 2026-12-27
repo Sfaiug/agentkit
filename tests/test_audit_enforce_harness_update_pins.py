@@ -177,7 +177,7 @@ class HarnessUpdatePins(PinnedHome):
     def test_what_a_seat_starts_in_tmux_updates_nothing(self):
         on = {"MUSE_NO_AUTO_UPDATE": "0", "MUSE_LAUNCHER_INSTALL": "1"}
         starts = ("new-session -d -s side", "new-window -d -t work:", "split-window -d -t work:0",
-                  "respawn-pane -k -t one:", "respawn-window -k -t two:")
+                  "split-pane -d -t work:0", "splitp -d -t work:0", "respawn-pane -k -t one:", "respawn-window -k -t two:")
         with Home() as home:
             home.write(".agentkit/state/session-acme.json", {})
             home.fake("muse", '#!/bin/sh\necho "$MUSE_NO_AUTO_UPDATE $MUSE_LAUNCHER_INSTALL" >>"$HOME/$1"\n')
@@ -205,6 +205,18 @@ class HarnessUpdatePins(PinnedHome):
             for words in starts:
                 tmux(*words.split(), "muse", "seat", env=seat)
             self.assertEqual(seen("seat", 1 + len(starts)), ["1 0"] * (1 + len(starts)))
+            # a call the switches take past tmux's one message, on a server up and on one it starts
+            home.fake("say", '#!/bin/sh\nprintf "%s\\n" "$MUSE_NO_AUTO_UPDATE $2" >"$HOME/$1"\n')
+            prompt = "Check 'this' \"$HOME\" ~ #{pane_id} \\ é;\n  # a line\n" + "\tcontext\n" * 205 + "end"
+            for server in ("jobs", "fresh"):
+                words = ["new-session", "-d", "-s", "long", "sleep 60"]
+                for n in range(8):
+                    words += [";", "new-window", "-d", "-t", "long:", "say", f"{server}{n}", prompt + "\\;"]
+                done = home.run("tmux", "-L", server, *words, env=seat)
+                self.assertEqual(done.code, 0, done.err)
+                for n in range(8):
+                    lines = prompt.count("\n") + 1
+                    self.assertEqual("\n".join(seen(f"{server}{n}", lines)), f"1 {prompt};")
             tmux("new-session", "-d", "-s", "personal", "muse", "personal")     # no seat's: as it was
             self.assertEqual(seen("personal", 1), ["0 1"])
 

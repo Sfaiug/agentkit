@@ -18,9 +18,9 @@ a pane's process in its server's environment, not the caller's, so a `tmux new-s
 ran would otherwise start an `ak run --review-pr` that knows no seat -- reviewed as someone
 else's PR, merged by no one, its ending told to no one.  Each command that starts a process
 (`STARTS`) gets `-e AGENTKIT_SESSION=<seat>` after its name, and one `-e` for each of `config.PINS`,
-so no harness it starts updates itself; a `-e` of the seat's own later in the command wins, as tmux
-takes the last.  Out of reach, by design: `run-shell`, `if-shell`,
-`pipe-pane` and `display-popup`.
+so no harness it starts updates itself.  tmux takes the last `-e` of a name: one of the seat's own
+later in the command wins, except for a pin, which it is made to repeat.  Out of reach, by design:
+`run-shell`, `if-shell`, `pipe-pane` and `display-popup`.
 
 Which session a `-t` names is answered by the real tmux, with a read-only command of the SAME
 target type as the one guarded -- `list-windows -t` (a session target) for `kill-session`,
@@ -77,9 +77,11 @@ A new shim is a link to that body and an entry in `REFUSALS`.
 """
 
 import os
+import re
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 from . import config
@@ -97,8 +99,9 @@ STARTS = {"new-session": ("AdDEPX", "ceFfnstxy"),
           "respawn-window": ("k", "cet")}
 ALIASES = {"killp": "kill-pane", "killw": "kill-window", "send": "send-keys",
            "pasteb": "paste-buffer", "pipep": "pipe-pane", "new": "new-session",
-           "neww": "new-window", "splitw": "split-window", "respawnp": "respawn-pane",
-           "respawnw": "respawn-window"}
+           "neww": "new-window", "splitw": "split-window", "split-pane": "split-window",
+           "splitp": "split-window", "respawnp": "respawn-pane", "respawnw": "respawn-window"}
+PIN_WORD = re.compile(rf"\A(-\w*e)?({'|'.join(config.PINS)})=.*", re.S)     # `-e`'s value, or both
 SERVER_VALUED = set("fLScT")                            # tmux server options that take a value
 
 
@@ -166,19 +169,38 @@ def tmux_owned(args):
             values = {**config.PINS, config.SESSION_ENV: own}
             if command == "new-session":
                 values[TMUX_OWNER] = own
+            end = 1 + _tmux_options(cmd[1:], STARTS[command][1])[1]
             cmd = [cmd[0], *(word for pair in values.items() for word in ("-e", "=".join(pair))),
-                   *cmd[1:]]
+                   *(PIN_WORD.sub(lambda m: f"{m[1] or ''}{m[2]}={config.PINS[m[2]]}", word)
+                     for word in cmd[1:end]), *cmd[end:]]
             changed = True
         result.extend(cmd)
         if shell:
             shells.append(len(result) - 1)
     if shells and (launcher := _pane_launcher()):
-        # One message for the chain, including the imsg header and argument count.
-        words = result[i:] + launcher * len(shells)
-        if 20 + sum(len(os.fsencode(word)) + 1 for word in words) <= 16 * 1024:
-            for index in reversed(shells):
-                result[index:index] = launcher
+        for index in reversed(shells):
+            result[index:index] = launcher
     return result if changed else args
+
+
+def run_owned(real, args):
+    """Run what `tmux_owned` made of a call.  tmux takes its commands in one 16 KiB message, which
+    the words added may overfill: then it reads them from a file, as one line, so they stay one
+    chain."""
+    _, i = _tmux_options(args, SERVER_VALUED)
+    # With the message's header and argument count.
+    if 20 + sum(len(os.fsencode(word)) + 1 for word in args[i:]) <= 16 * 1024:
+        os.execv(real, [real, *args])
+
+    def quoted(word):
+        if word.endswith("\\;"):         # a `;` tmux would unescape in its argv
+            word = word[:-2] + ";"
+        return '"%s"' % "".join(f"\\{byte:03o}" for byte in os.fsencode(word))
+
+    with tempfile.NamedTemporaryFile("w", prefix="ak-tmux-") as file:
+        print(*(word if word == ";" else quoted(word) for word in args[i:]), file=file, flush=True)
+        # source-file alone starts no server
+        return subprocess.call([real, *args[:i], "start-server", ";", "source-file", file.name])
 
 
 def guarded(name, known=(*ENDS, *TYPES)):
@@ -613,6 +635,8 @@ def main(args):
     if reason:
         sys.stderr.write(reason + "\n")
         return 1
+    if run is not rest:
+        return run_owned(real, run)
     os.execv(real, [real, *run])
 
 

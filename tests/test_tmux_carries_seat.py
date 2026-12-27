@@ -136,7 +136,7 @@ $(false)' | cat; kill -PIPE $$; exit 7"""
                      ["splitw", "-p", "50"], ["splitw", ""], ["respawnp", "-kt", "watch"],
                      ["respawnw", "-k", "sh", "-c", REVIEW], ["new-w", "-Q", REVIEW],
                      ["-uLother", "new", REVIEW], ["-S", "other", "neww", REVIEW],
-                     ["-Q", "splitw", REVIEW], ["new", "é" * 8120, ";", "splitw", "ls"]):
+                     ["-Q", "splitw", REVIEW]):
             with self.subTest(args=args):
                 self.assertEqual(self.handed(args), self.handed(args, TMUX=""))
         args = ["neww", REVIEW]
@@ -166,6 +166,15 @@ $(false)' | cat; kill -PIPE $$; exit 7"""
                 (["new-session", "-d", "sleep 1;", "neww;", "splitw"],
                  ["new-session", *OWNED, "-d", "sleep 1", ";", "neww", *SEAT, ";", "splitw",
                   *SEAT]),
+                (["split-pane", "-d"], ["split-pane", *SEAT, "-d"]),
+                (["splitp", "-d"], ["splitp", *SEAT, "-d"]),
+                # a pin of the seat's own is made ak's; in the command it runs, it is the command's
+                (["neww", "-e", "MUSE_NO_AUTO_UPDATE=0", "-deMUSE_LAUNCHER_INSTALL=1",
+                  "-eNOTE=MUSE_NO_AUTO_UPDATE=0", "env",
+                  "MUSE_NO_AUTO_UPDATE=0"],
+                 ["neww", *SEAT, "-e", "MUSE_NO_AUTO_UPDATE=1", "-deMUSE_LAUNCHER_INSTALL=0",
+                  "-eNOTE=MUSE_NO_AUTO_UPDATE=0", "env",
+                  "MUSE_NO_AUTO_UPDATE=0"]),
                 # the seat's own -e comes later, and tmux keeps the last
                 (["new-session", "-d", "-e", "AGENTKIT_SESSION="],
                  ["new-session", *OWNED, "-d", "-e", "AGENTKIT_SESSION="])):
