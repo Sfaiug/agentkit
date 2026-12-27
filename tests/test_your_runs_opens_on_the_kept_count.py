@@ -98,7 +98,10 @@ class KeptCountAndOpen(Sandbox):
             "reset early, one unread": (7, ((-27, 61, -21), (-9, 85, -6), (-2.1, 100, 1), (-1, 6, 5)), [61, None, 85, 100]),
             "not read since": (7, ((-10, 27, -8),), [None, None, 27, None]),
             "an hour off, undated, late": (7, ((-9, 60, -7.96), (-8.5, 70, -8), (-8.2, 99, None), (-7.9, 72, -8), (0, 3, 6)), [None, None, 72, None]),
-            "hours off in one week": (7, ((-9, 33, -7.12), (-1, 60, -0.16), (-0.2, 95, -0.12), (0, 3, 6.96)), [None, None, 33, 95]),
+            "hours off each way": (7, ((-9, 33, -8), (-1.9, 50, -1), (-1.5, 60, -1.06), (-1.2, 95, -0.94)), [None, None, 33, 95]),
+            "an hour later each week": (7, ((-23, 41, -22.12), (-16, 52, -15.08), (-9, 33, -8.04), (-2, 95, -1.04), (0, 3, 6)), [41, 52, 33, 95]),
+            "begun a night late": (7, ((-8, 33, -7.4), (-1, 95, -0.4), *((-at / 20, 0, 7 - at / 20) for at in range(8))), [None, None, 33, 95]),
+            "unused": (7, [(-at / 20, 0, 7 - at / 20) for at in range(600)], [0, 0, 0, 0]),
             "new": (7, ((0, 8, 4),), None), "monthly": (30, ((-20, 50, -4), (0, 25, 3)), None)}
         with patch.object(history.time, "time", return_value=now), patch.object(matrix, "counted", return_value=(None, plans, {}, teams, worked)), \
                 patch.object(week_meters, "shared_weeks", return_value={(prov, login): ("weekly_all", None) for login in cases}):
