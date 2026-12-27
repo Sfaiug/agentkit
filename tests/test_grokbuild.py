@@ -227,11 +227,12 @@ exit "$(cat "$resp.exit" 2>/dev/null || printf 0)"
     # traded the refresh token for, written over auth.json; a `refused` file is a refresh
     # token the IdP would not trade, so grok drops the login and says the session expired;
     # with neither it renews nothing -- no refresh token, or its IdP out of reach -- and
-    # leaves the file be.  Each call's arguments
+    # leaves the file be.  It waits while a `held` file is there.  Each call's arguments
     # are appended to `grok-asked`.
     FAKE_GROK = """#!/bin/sh
 dir="$HOME/fake"
 printf '%s\\n' "$*" >>"$dir/grok-asked"
+until [ ! -f "$dir/held" ]; do sleep .05; done
 if [ -f "$dir/renewed" ]; then
   cp "$dir/renewed" "$GROK_HOME/auth.json"; echo 'You are logged in with grok.com.'
 elif [ -f "$dir/refused" ]; then
@@ -513,6 +514,22 @@ fi
                 self.assertNotIn("logged_in", out)   # nothing to ask the auth verb about
                 self.assertEqual(self.row(out)[0], "50% left")
                 self.assertRegex(self.row(out)[1], r"^Grok resets \w{3} \d\d:\d\d$")
+
+    def test_a_renewal_outlives_the_call_ended_for_taking_too_long(self):
+        (self.fake / "renewed").write_text(json.dumps(self.RENEWED))
+        (self.fake / "held").touch()
+        (self.grok_home / "auth.json").write_text(json.dumps(self.UNKEYED))
+        call = subprocess.Popen([str(ADAPTER), "usage"], env=self.env, stdout=subprocess.DEVNULL)
+        deadline = time.monotonic() + 30
+        while not self.grok_asked():
+            self.assertLess(time.monotonic(), deadline, "grok was never asked")
+            time.sleep(.05)
+        config._end(call.pid)
+        call.wait(timeout=30)
+        (self.fake / "held").unlink()
+        while json.loads((self.grok_home / "auth.json").read_text()) != self.RENEWED:
+            self.assertLess(time.monotonic(), deadline, "the renewal was cut off")
+            time.sleep(.05)
 
     def test_usage_refused_after_renewal_is_no_login(self):
         # Grok had its chance and the endpoint still refuses: a real logout, in every shape

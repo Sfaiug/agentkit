@@ -113,7 +113,9 @@ err() { local m=${1//\\/}; m=${m//\"/\'}
 # asks before each turn, outside the box that keeps $TMPD read-only, wherever the turn then runs
 # and on whatever token -- a lapsed login that still holds a refresh token gets the smallest turn
 # Claude Code runs on it -- its smallest model, one word, no tools, no conversation kept --
-# one per login at a time: whoever waited finds it renewed and asks nothing.  A login that
+# one per login at a time: whoever waited finds it renewed and asks nothing.  That turn has a
+# session of its own, which `config._end` spares, for five minutes at most: one ended before Claude
+# Code wrote the new login leaves an old one its server has retired and nothing renews.  A login that
 # has not lapsed is never touched, and one the turn could not renew is read as it was.  Its last
 # 270 seconds count as lapsed: Claude Code renews only near a login's end (4.5 minutes left did,
 # 5.5 did not, 2.1.316, 2 Nov 2026), and before the end is when a machine's copy can still be
@@ -130,15 +132,17 @@ lapsed() {
 }
 renew() {
   lapsed && mkdir -p -- "$TMPD" 2>/dev/null || return 0
-  # flock(2) on fd 9 holds until this subshell closes it, after the turn; python3 because
+  # flock(2) on fd 9 holds until the turn's own python3 closes it, after the turn; python3 because
   # macOS has no flock(1).  Silent throughout: `auth` answers in one line.
   ( python3 -c 'import fcntl, signal; signal.alarm(30); fcntl.flock(0, fcntl.LOCK_EX)' <&9 &&
       lapsed && cd -- "$TMPD" || exit 0
     # the seat login's own directory, never a token that would stand in for it; a worker's
     # role keeps the seat hooks quiet when the caller is a seat
     unset CLAUDE_CODE_OAUTH_TOKEN
-    echo hi | AK_RUN_ROLE=worker claude -p --model haiku --tools "" --no-session-persistence \
-      --settings "$PINS" 9>&-
+    echo hi | AK_RUN_ROLE=worker python3 -I -c 'import os, subprocess, sys
+os.setsid()
+subprocess.run(sys.argv[1:], timeout=300)' claude -p --model haiku --tools "" --no-session-persistence \
+      --settings "$PINS"
   ) >/dev/null 2>&1 9>>"$TMPD/claude-login${ACCOUNT:+.$ACCOUNT}.lock"
 }
 

@@ -8,6 +8,7 @@ login at a time, and then answer as they would for a fresh one. The real
 temporary HOME: no real login, and nothing that reaches a network.
 """
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,7 @@ from agentkit import config, worker
 
 # A fake claude: one line per turn -- the login's directory, the token beside it, the prompt's first,
 # and its arguments -- then, unless told to fail, a renewed pair written where Claude Code
-# writes it. `FAKE_SLEEP` holds the turn open, the way a real one takes seconds.  `auth logout`
+# writes it. `FAKE_SLEEP` holds the turn open, `FAKE_HELD` until `go` is there.  `auth logout`
 # removes the login of the directory it runs in, and `--version` says a version, which `usage`
 # names itself by: neither is a turn.
 FAKE_CLAUDE = r"""#!/usr/bin/env bash
@@ -34,6 +35,7 @@ dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 printf '%s|%s|%s|%s\n' "$dir" "${CLAUDE_CODE_OAUTH_TOKEN-unset}" "$(head -n 1)" "$(printf '[%s]' "$@")" \
   >>"$FAKE/turns"
 sleep "${FAKE_SLEEP:-0}"
+until [ -z "${FAKE_HELD:-}" ] || [ -e "$FAKE/go" ]; do sleep .05; done
 [ ! -e "$FAKE/fail" ] || { echo "OAuth token refresh failed" >&2; exit 1; }
 printf '{"claudeAiOauth":{"accessToken":"renewed","refreshToken":"refresh-2","expiresAt":%s}}' \
   "$(( ($(date +%s) + 28800) * 1000 ))" >"$dir/.credentials.json"
@@ -219,13 +221,29 @@ class LoginRenewal(unittest.TestCase):
         self.assertIsNone(json.loads(said)["error"], said)
         self.assertEqual(self.lines("asked"), ["worker"])
 
+    def until(self, true, what):
+        deadline = time.monotonic() + 30
+        while not true():
+            self.assertLess(time.monotonic(), deadline, what)
+            time.sleep(0.05)
+
+    def test_a_renewal_outlives_the_call_ended_for_taking_too_long(self):
+        creds = self.login("second", LAPSED)
+        call = self.start("second", "auth", "seat", FAKE_HELD="1")
+        self.until(self.turns, "no turn began")
+        config._end(call.pid)
+        call.communicate(timeout=60)
+        with open(self.root / ".agentkit/tmp/claude-login.second.lock") as lock, \
+                self.assertRaises(BlockingIOError):         # nobody renews it a second time
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        (self.fake / "go").touch()
+        self.until(lambda: "renewed" in creds.read_text(), "the renewal was cut off")
+
     def test_two_asks_at_once_renew_only_once(self):
         self.login("second", LAPSED)
         first = self.start("second", "usage", FAKE_SLEEP="2")
         # The second ask comes while the first one's turn is still renewing the login.
-        deadline = time.monotonic() + 30
-        while not self.turns() and time.monotonic() < deadline:
-            time.sleep(0.05)
+        self.until(self.turns, "no turn began")
         self.assertEqual(len(self.turns()), 1)
         second = self.start("second", "auth", "seat", FAKE_SLEEP="2")
         out, err = second.communicate(timeout=60)

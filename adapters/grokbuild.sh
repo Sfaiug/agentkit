@@ -248,7 +248,7 @@ usage)
         # nothing has renewed yet.  `grok models` is the cheapest run that renews: it
         # refreshes a lapsed key at startup, under grok's own flock on auth.json.lock and
         # writing auth.json itself, and asks no model.  This never writes that file, and
-        # never kills grok part way through a renewal.  The endpoint is asked once more with
+        # ends grok after 45 seconds, never with this call.  The endpoint is asked once more with
         # whatever key grok left.  Only a key grok did renew that is refused all the same is
         # a logout nothing else writes down: its digest goes to $REFUSED for the `auth`
         # verb.  A renewal that failed -- the same key again, or none -- is not one by
@@ -256,7 +256,7 @@ usage)
         # file grok left, which no longer holds a login grok gave up on.
         first=$key
         case "$code" in ""|401|403)
-          GROK_DISABLE_AUTOUPDATER=1 grok models </dev/null >/dev/null 2>&1
+          GROK_DISABLE_AUTOUPDATER=1 python3 -I -c 'import os, subprocess, sys; os.setsid(); subprocess.run(sys.argv[1:], timeout=45)' grok models </dev/null >/dev/null 2>&1
           key=$(keyof); code=""
           [ -z "$key" ] || bill ;;
         esac
