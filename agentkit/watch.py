@@ -5612,7 +5612,7 @@ def type_into(session, text, log, stale=lambda held: False, *, source="ak", aske
     plugin, thread = _main_route(session["name"], None)
     if thread is not False:
         return _offer_main(session, {"line": terminal_mod.keyed(text)}, None, refused, None) or None
-    return type_checked(session, refused_too(plugin, session["name"], text, None), log, None,
+    return type_checked(session, refused_too(plugin, session["name"], text), log, None,
                         guard=lambda: notify.session_lock(session["name"]),
                         veto=refused, source=source)
 
@@ -6505,13 +6505,15 @@ def _offer_main(session, mark, receipt, stale, cfg):
             plugin, thread = _main_route(held, cfg) if held else (None, None)
             if not thread:
                 return False
-            text = refused_too(plugin, held, text, cfg)
+            text = refused_too(plugin, held, text, beside=True)
             mark |= {"harness": plugin.name, "conversation": thread, "text": text, "source": "ak",
                      "message_id": str(uuid.uuid4()), "at": time.time()}
 
             def allow():
                 nonlocal kept
-                kept = not (stale(held) or config.paused(held) or seat_closed_by_owner(held)
+                # first whether it still asks for the same: that can wait on the seat's server
+                kept = not (refused_too(plugin, held, mark["line"], beside=True) != mark["text"]
+                            or stale(held) or config.paused(held) or seat_closed_by_owner(held)
                             or hook_may_ask(held, plugin.name)
                             # a question kept back is a look's to ask first (`ask_kept_back`)
                             or receipt and (seat_read(held).get("unasked") or receipt(mark) is False))
@@ -6661,7 +6663,7 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
     if not where and not takes_line(session, cfg=cfg, switch=switch):
         return False
     if plugin:      # read at its prompt, so past the end of its last turn
-        text = refused_too(plugin, session["name"], line, cfg)
+        text = refused_too(plugin, session["name"], line)
         if too_long(text):
             return False    # no room to ask for the refused turn: that one goes on first (`health`)
     mark = _mark(session, text)
@@ -8397,26 +8399,26 @@ def safety_refusal(plugin, name, queues=False):
     return (main, at) if at else None
 
 
-def refused_goes_on(plugin, name, cfg=None, beside=False):
+def refused_goes_on(plugin, name, beside=False):
     """Whether that seat's last turn is one its provider's safety check refused and ak is to go on
     with: not with the switch off, nor where its owner paused or closed the seat or stopped its
-    goal.  One they paused before that turn's message keeps back no line that goes in `beside` it,
-    only its own command (`keystroke`)."""
+    goal.  One they paused before that turn's message keeps back no line queued `beside` it, as
+    `safety_continued` queues its own; where a launch takes only keys, `health` leaves that turn."""
     with suppress(OSError, config.Error):       # unread, or the switch mistyped: off
-        return bool(config.continue_safety_pause(config.load() if cfg is None else cfg)
+        return bool(config.continue_safety_pause(config.load())
                     and not (config.paused(name) or seat_closed_by_owner(name))
                     and safety_refusal(plugin, name)
                     and not plugin.goal_stopped(config.session_record(name) or {}, beside))
     return False
 
 
-def refused_too(plugin, name, line, cfg):
+def refused_too(plugin, name, line, beside=False):
     """`line` as that seat is handed it: asking for its last turn too (`REFUSED_TOO`) where its
     provider's safety check refused that one and it is to go on.  Nothing else does once the line's
     own turn has ended: its record ends on the refusal no more.  Not on a line that itself starts
     the seat again: a command or a relaunch's own."""
     if (line not in (keystroke(plugin.name, line), marked_line(name), safety_line(name))
-            and refused_goes_on(plugin, name, cfg, beside=True)):
+            and refused_goes_on(plugin, name, beside)):
         return line + REFUSED_TOO
     return line
 

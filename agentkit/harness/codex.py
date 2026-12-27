@@ -1816,12 +1816,10 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
             if current != target or peer.poll(0):
                 return False
             _remaining(client.deadline)
-            if not goal:
-                return allow() is True
             # What `allow` reads can change while the server answers, and the goal while `allow` runs:
             # Codex writes a pause to the rollout before it answers it (0.179.0, 26 Dec 2026).
             written = target.rollout.stat().st_size
-            return (goal(client, target) == instead and allow() is True
+            return ((not goal or goal(client, target) == instead) and allow() is True
                     and target.rollout.stat().st_size == written)
 
         @contextlib.contextmanager
@@ -1862,12 +1860,11 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
     return outcome
 
 
-def _asked_beside(rollout):
-    """Whether the last message there came in after its goal last changed, not in a turn its owner
-    then paused the goal in.  Measured on Codex 0.179.0 and 0.180.0, 26 Dec 2026: each pause is a
-    `thread_goal_updated`, in a turn or between two, and no turn beside a paused goal writes one."""
-    from . import last_entry
-
+def _asked_beside(rollout, thread):
+    """Whether that thread's last message, read where its refusal is (`_last_entry`), came in after its
+    goal last changed, not in a turn its owner then paused the goal in.  Measured on Codex 0.179.0 and
+    0.180.0, 26 Dec 2026: each pause is a `thread_goal_updated`, in a turn or between two, and no turn
+    beside a paused goal writes one."""
     def told(entry):
         payload = entry.get("payload")
         if entry.get("type") != "event_msg" or not isinstance(payload, dict):
@@ -1875,7 +1872,7 @@ def _asked_beside(rollout):
         item = payload.get("item")
         return (payload.get("type") == "thread_goal_updated"
                 or isinstance(item, dict) and item.get("type") == "UserMessage")
-    last = last_entry(rollout, told)
+    last = _last_entry(rollout, thread, told)
     return bool(last) and last["payload"]["type"] != "thread_goal_updated"
 
 
@@ -1897,7 +1894,7 @@ def _goal_on(client, thread, refused=None):
     if status in ("blocked", "usageLimited", "active"):    # its owner stopped none of these
         return "thread/goal/set", {"threadId": thread, "status": "active", "origin": "automatic"}
     return None if status == "complete" or (
-        status == "paused" and refused and _asked_beside(refused)) else False
+        status == "paused" and refused and _asked_beside(refused, thread)) else False
 
 
 def continue_submission(name, expected, *args, refused=False, **kwargs):

@@ -166,9 +166,12 @@ class Health(seats.SeatErrorRecord):
         self.enterContext(patch.object(watch, "type_checked", side_effect=typing))
         self.enterContext(patch.multiple(watch, takes_line=lambda *_a, **_k: True, _past_text=lambda *_a: None,
                                          composer_holds=lambda *_a, **_k: "empty", pane_unread=lambda *_a: False))
+        stopped = self.enterContext(patch.object(harness.Harness, "goal_stopped"))
         long = "x" * watch.longest()
-        for line, said in (("run X ended PASS.", ["run X ended PASS." + watch.REFUSED_TOO]),
-                           (long, [])):     # no room: the refused turn goes on first
+        for line, paused, said in (("run X ended PASS.", False, ["run X ended PASS." + watch.REFUSED_TOO]),
+                                   (long, False, []),       # no room: the refused turn goes on first
+                                   (long, True, [long])):   # not beside a goal paused before it: `health` leaves it
+            stopped.side_effect = lambda _record, refused: paused and not refused
             self.seat_refused()
             config.update_session(self.name, codex_queues=None)     # its lines go in as keys
             watch.seat_write(self.name, owed_lines=[{"id": "1", "line": line}])

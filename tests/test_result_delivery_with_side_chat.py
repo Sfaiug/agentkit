@@ -9,7 +9,7 @@ from unittest.mock import patch
 from fixtures.sandbox import REPO
 from fixtures.seats import SEAT, Seats
 from test_codex_main_result import MainResult, frame, unframe
-from test_seat_error_record import codex_event, failed
+from test_seat_error_record import answered, codex_event, failed
 from agentkit import config, handback, job as jobs, looker, notify, orch, record, watch
 from agentkit.harness import codex
 
@@ -38,7 +38,11 @@ class SideChat(MainResult):
         self.enterContext(patch.dict(os.environ, AK_RUN_ROLE="orchestrator"))    # a worker's tells nobody
 
     def connect(self, _family):
+        own = []
+
         def sendall(data):
+            own or own.extend((self.sent, self.chunks, self.peer))
+            self.sent, self.chunks, self.peer = own     # another may have opened and closed since
             send(data)
             if not data.startswith(b"GET ") and (result := self.answer(**unframe(self.sent[-1]))):
                 self.chunks.append(frame({"id": unframe(self.sent[-1])["id"], "result": result}))
@@ -187,6 +191,53 @@ class SideChat(MainResult):
                     send()
             self.assertEqual((told(), said(), self.queued), (True, "continue the API" + tail, ["main"]))
             self.queued.clear()
+
+    def test_a_line_asks_for_a_refused_turn_as_it_stands_once_it_goes_in(self):
+        said = lambda: self.turns[-1]["items"][0]["content"][0]["text"]
+        pause = codex_event("thread_goal_updated", goal={"status": "paused"})
+        *message, refusal = failed("codex", "cyber_policy", None, "Declined.")
+        done, switch = answered("codex", "Done."), config.HOME / config.CONFIG_NAME
+        self.goal, answer = "paused", self.answer
+        switch.write_text("continue_safety_pause = true\n")
+
+        def write(path, *entries):
+            with path.open("a") as out:
+                out.writelines(json.dumps(entry) + "\n" for entry in entries)
+
+        # Its owner edited that conversation: the seat's record names the rollout from before that.
+        for first, edited, tail in (((*message, *done), (*message, pause, refusal), ""),
+                                    ((*message, *done, pause), (pause, *message, refusal), watch.REFUSED_TOO)):
+            for thread, edit, entries in ("next", "", first), ("main", "", ()), ("next", "_edit", edited):
+                self.goes_on_in(thread, edit=edit)
+                write(self.paths[thread], *entries)
+                os.utime(self.paths[thread], (10 + len(edit),) * 2)
+            send, _mark, told = self.owed()
+            send()
+            self.assertEqual((told(), said(), self.queued), (True, "continue the API" + tail, ["next"]))
+            self.queued.clear()
+        self.goes_on_in("main")
+        # While its server says it is idle, and while it answers the last look at the goal.
+        for at, ask in ("thread/read", 1), ("thread/goal/get", 2):
+            for change in (lambda: switch.write_text("continue_safety_pause = false\n"),
+                           lambda: write(self.path, *done), lambda: write(self.path, pause)):
+                asked = []
+
+                def meanwhile(method, **kw):
+                    asked.append(method)
+                    if method == at and asked.count(at) == ask:
+                        change()
+                    return answer(method, **kw)
+
+                switch.write_text("continue_safety_pause = true\n")
+                write(self.path, pause, *message, refusal)
+                send, mark, told = self.owed()
+                with patch.object(self, "answer", meanwhile):
+                    send()
+                self.assertGreaterEqual(asked.count(at), ask)
+                self.assertEqual((self.queued, mark(), told()), ([], None, False))
+                send()
+                self.assertEqual((told(), said(), self.queued), (True, "continue the API", ["main"]))
+                self.queued.clear()
 
     def test_a_decision_typed_with_that_sentence_is_known_by_its_mark(self):
         url, keyed = "https://github.com/other/api/pull/3", []
