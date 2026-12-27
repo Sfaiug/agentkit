@@ -139,7 +139,8 @@ class Drawn(Sandbox):
                     how = {"names": names, "first": name if mark == "■" else None}
                     rest, at = self.row(width, name, pointing=False, **how)
                     lit, lit_at = self.row(width, name, **how)
-                    # who needs its owner says so at every width, at the top where they hide it
+                    # who needs its owner says so at every width, under its model where they hide it
+                    self.assertTrue(any(line.split("  review")[0].strip() == "Opus 5.5 xhigh" for line in lit))
                     self.assertEqual(*(sum("! needs you" in line for line in drawn) for drawn in (rest, lit)))
                     options = (f" ║ pause  models  {mark} first  stop  " if width > 59 else
                                f" ║  models  {mark}  stop  ")
@@ -181,7 +182,7 @@ class Drawn(Sandbox):
                         lines, at = self.row(40, "fix-api", pointing=pointing, names=("fix-api",),
                                              model="Opus 5", clock=clock)
                 said = [n for n, line in enumerate(lines) if "! needs you" in line]
-                self.assertEqual(said, [lines.index("acme") - 2 if pointing else at])
+                self.assertEqual(said, [lines.index("acme") - 1 if pointing else at])
                 word = looks(terminal.state_cell("needs you"))
                 self.assertEqual(ink(look(looks("\n".join(terminal.on_screen())), "! needs you")),
                                  ink(look(word, "! needs you")))

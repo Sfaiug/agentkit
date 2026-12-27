@@ -58,7 +58,7 @@ class NoRowMoves(unittest.TestCase):
 
 
 class Compact(Sandbox):
-    CREW = ("       seat-01      build   opus", "       opus         review  astra")
+    CREW = ("       seat-01  build   opus", "       opus     review  astra")
 
     def setUp(self):
         super().setUp()
@@ -91,7 +91,7 @@ class Compact(Sandbox):
         nine, ten = [self.screen(66, 10, 30, n) for n in (27, 28)]
         self.assertEqual(nine[-2:], [ten[-2].replace("10 /", " 9 /"), ten[-1]])
         self.assertEqual(seat_models(self.screen(67, 18, 200)), (
-            "        seat-01      build   opus", "        opus         review  astra"))
+            "        seat-01   build   opus", "        opus      review  astra"))
 
 
 if __name__ == "__main__":

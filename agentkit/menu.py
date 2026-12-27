@@ -1587,28 +1587,24 @@ def crew(info, tmux=False, room=None):
 
 def top_names(widths, layout):
     """Where the two lines at the top start and the cells they keep there for a name: the rows'
-    names' column, on a phone two cells in, and as wide as the longest name, model or `needs you`
-    that leaves a list nine, so what they say of any row or meter starts in one column."""
+    names' column, on a phone two cells in, and as wide as the longest name or model that leaves
+    a list nine, so what they say of any row or meter starts in one column."""
     at = 2 if layout < 60 else widths["names"]
     return at, min(widths["left"], max(0, layout - at - 19))
 
 
-def crew_lines(info, widths, layout, asks=False):
+def crew_lines(info, widths, layout):
     """The lit row's two lines under the usage (two blank lines for none): name bold, `build`
     dim, builders muted; own model (`_orchestrator`) muted, `review` dim, reviewers muted, cut at
-    `layout`.  A framed menu always keeps them free, so nothing jumps (the owner, 25 Dec 2026).
-    Where it `asks` and its options hide that, `needs you` stands in its model's place here:
-    it says so as long as it asks (the owner, 15 Dec 2026)."""
+    `layout`.  A framed menu always keeps them free, so nothing jumps (the owner, 25 Dec 2026)."""
     if not info:
         return ["", ""]
     at, left = top_names(widths, layout)
     indent, rest = " " * at, layout - at - 10       # beside `  review  `
     builds, reviews = info.get("crew") or ((), ())
     name = "" if "born" in info else terminal.cut(info["name"], min(left, 24))
-    own = (_styled_cell(terminal.state_text("needs you"), left, terminal.state_colour("needs you"))
-           if asks else
-           _styled_cell(_orchestrator(info, left), left, "muted"))
-    rows = [(_styled_cell(name, left, "bold"), "build", builds), (own, "review", reviews)]
+    rows = [(_styled_cell(name, left, "bold"), "build", builds),
+            (_styled_cell(_orchestrator(info, left), left, "muted"), "review", reviews)]
     return [(indent + head + (
         "  " + _styled_cell(role, 6, "dim") + "  "
         + terminal.styled(terminal.cut(", ".join(map(terminal.plain, models)), rest - left),
@@ -2181,9 +2177,8 @@ def v5o_column_widths(infos, term_width):
     fits = room - (names + name_w + 2 + 2 + state_w)
     most = fits if narrow else min(size - 1, fits)
     orch_w = max([terminal.cells(_orchestrator(info, most)) for info in infos] + [0])
-    # The two lines at the top (`top_names`) say its name and model whole, its main as here, and
-    # `needs you` in the model's place (`crew_lines`), room kept for it so nothing moves as it asks.
-    left = max([min(longest, 24), terminal.cells(terminal.state_text("needs you"))] + [terminal.cells(said) for info in infos for said in (
+    # The two lines at the top (`top_names`) say its name and model whole, its main as here.
+    left = max([min(longest, 24)] + [terminal.cells(said) for info in infos for said in (
         info.get("orchestrator") or info.get("worker") or "", _orchestrator(info, fits))])
     # Every row's last column stands beside it, its line taking what its count leaves, or --
     # on a phone, or where that room would not hold some row's count or mark -- every row's
@@ -2599,12 +2594,16 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         pointer.col if pointer and pointer.row == stand else None) if stand else ("", {}, None)
     shown_models = selected if strip and (
         stand or newborn and own_rows and not terminal.away()) else None
-    asks = None     # where the top says the lit row needs its owner, its options over its state
+    asks = None     # the cell of the `!` said at the top
     if strip:
+        out[strip - 1:strip + 1] = crew_lines(shown_models, widths, layout)
         if (stand and selected["word"] == "needs you"
                 and widths["states"] < beside + terminal.cells(options)):
-            asks = strip + 1, top_names(widths, layout)[0] + 1
-        out[strip - 1:strip + 1] = crew_lines(shown_models, widths, layout, asks)
+            # its options hide that it needs its owner: the blank line under its models says it,
+            # as long as it asks, and nothing moves (the owner, 15 Dec 2026)
+            at_top = top_names(widths, layout)[0]
+            out[strip + 1] = " " * at_top + terminal.state_cell("needs you")
+            asks = strip + 2, at_top + 1
     breaths = []    # what breathes while a model works: (cell, character, highlighted)
     bars = {}       # each progress line's screen row and slice of terminal.cell_texts
     for line, name in body:
@@ -2679,7 +2678,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     if lines:
         leaving[cursor].extend(opened)
     if shown_models:
-        leaving[cursor].extend(n for n in range(strip, strip + 2) if out[n - 1])
+        leaving[cursor].extend(n for n in range(strip, strip + 3) if out[n - 1])
     if grid and pointed:
         # the one the pointer or the highlight is on lit, and in the two lines at the top what
         # its cell has no room for
