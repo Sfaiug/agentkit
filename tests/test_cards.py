@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import sys
@@ -67,6 +68,27 @@ class Cards(unittest.TestCase):
         self.transition("seat", self.answer("needs you", 100), now=200)
         self.transition("seat", self.answer("needs you", 300), now=300)
         self.assertEqual(len(self.posts), 1)
+
+    def test_a_dialog_after_an_answered_one_gets_an_alert_of_its_own(self):
+        """No tick saw the seat work between.  Only an answer given since the alert counts: the
+        harness's record keeps older ones, and what the seat asked itself still stands."""
+        for given, own, alerts in ((165, False, [0, 1, 1, 2, 2]), (90, False, [0, 1, 1, 1, 1]),
+                                   (165, True, [0, 1, 1, 1, 1])):
+            with self.subTest(given=given, own=own):
+                config.card_path("seat").unlink(missing_ok=True)
+                if own:
+                    notify.record("seat", "needs", "Which branch?", time=100)
+                before, sent = len(self.posts), []
+                harness = SimpleNamespace(names_answered=False, reads_messages=False, answers=lambda *_:
+                                          [{"at": given}] if time.time() >= given else [])
+                for now in (100, 160, 180, 240, 520):
+                    with patch.object(time, "time", return_value=now), \
+                            patch.object(notify, "conversation_of", return_value=(harness, {}, None, "acme")), \
+                            patch.object(watch, "session_state", return_value=self.answer("needs you", 100)):
+                        notify.answer_written("seat")
+                        self.assertEqual(notify.transition("seat", now=now), 0)
+                    sent.append(len(self.posts) - before)
+                self.assertEqual(sent, alerts)
 
     def test_new_needs_episode_sends_again(self):
         notify.record("seat", "needs", "First", time=100)

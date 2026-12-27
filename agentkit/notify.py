@@ -600,6 +600,21 @@ def reply_at(name, since, seat=None):
                     if "replies" not in m and m["at"] > since), default=None)
 
 
+def _dialog_answered(name, seat):
+    """Whether the owner answered a dialog of the harness's own since the alert that is out went
+    out, by its record (`Harness.answers`): that alert tells of no later dialog, though no tick
+    saw the seat work between them.  A notice says itself when it is answered, and an alert that
+    names its questions by id gives way by those (`_replaced`)."""
+    try:
+        event = _read_event(_card_key(_card_read(name).get("episode")))
+        return bool(event and not last(name)
+                    and not event.keys() & {"question_ids", "form_ids", "sole_question"}
+                    and any(one["at"] > event["created_at"] for one in seat[0].answers(*seat[1:])))
+    except (OSError, ValueError) as exc:
+        harness.unread(exc)
+        return False
+
+
 def answer_written(name, at=None, wait=0):
     """A message of the owner's in that seat's conversation, written after what it asked them,
     answers it now, by the path their prompt takes (`answered`), whoever asked it.  Their prompt
@@ -629,7 +644,11 @@ def answer_written(name, at=None, wait=0):
     if since is None:
         return native_answered
     seat = seat or conversation_of(name)
-    if seat is None or not seat[3] or not seat[0].reads_messages:
+    if seat is None or not seat[3]:
+        return None
+    if _dialog_answered(name, seat):
+        answered(name, at or time.time(), replies=[])
+    if not seat[0].reads_messages:
         return None
     deadline = time.monotonic() + wait
     steps = itertools.chain(WRITTEN_STEPS, itertools.repeat(WRITTEN_STEPS[-1]))
