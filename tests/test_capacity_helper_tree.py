@@ -72,7 +72,7 @@ class ListTrees(unittest.TestCase):
                 away, why, _ = self.start(1)
                 self.assertIsNotNone(away, why)
                 self.assertEqual((away.count, away.cpus), (count, cpus))
-                self.assertEqual(self.holds.pop(), (cpus,) if count == 1 else ())
+                self.assertEqual(self.holds.pop(), (cpus, "quote") if count == 1 else ())
 
     def test_each_command_asks_for_room_at_its_own_price_and_reuses_the_tree(self):
         # six idle CPUs: VMs of two CPUs at least, a piece's memory twice over

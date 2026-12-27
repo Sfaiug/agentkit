@@ -213,8 +213,8 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     length, each piece reading one from the file piece.sh names in its variable. With `turn`, a
     model turn's (agentkit/machine_turn.py), it goes to a machine that takes turns, holding
     `piece_cpus` of it until it starts, not half, `turn(tar)` adding its own files to the parcel.
-    When only one piece fits or `one` asks for one (land._probe), prepare holds the CPUs
-    that piece gets. A Linux helper otherwise needs a quarter of its CPU budget free.
+    When only one piece fits, prepare holds its CPU quote. With `one` (land._probe), the
+    piece needs all its CPUs free so the other probes of its round can share the machine.
     A running suite asks `useful(alias)` after probing, just before sending its tree.
     `prepared` gets the seconds to send and prepare it, by the key all its pieces share.
     `trees`, {alias: Away}, are those a list's commands of one checkout and `files` share: the
@@ -293,6 +293,9 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
         if not kept and alias in _takers(work):
             began = time.monotonic()
             sent, known = LOST, _known(alias, repo)
+            holds = [piece_cpus] if turn else [away.cpus] if one else []
+            if not holds and away.count == 1:
+                holds = [away.cpus, "quote"]
             try:
                 while known is not None:
                     with tempfile.TemporaryFile() as parcel:
@@ -300,8 +303,6 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                                 commit=commit)
                         parcel.seek(0)
                         # a new recipe's build fetches packages, a first suite sends the whole history
-                        holds = [piece_cpus] if turn else (
-                            [away.cpus] if one or away.count == 1 else [])
                         sent = _remote(alias, "prepare", away.key, image, repo, *holds,
                                        stdin=parcel, timeout=1800).returncode
                     # The copy went since `known` answered: the whole history, once.

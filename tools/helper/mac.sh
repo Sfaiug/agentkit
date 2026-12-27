@@ -41,7 +41,7 @@ darwin() {
     echo "load $(sysctl -n vm.loadavg | awk '{print $2}')"
     echo "turns 1"    # it takes a model's turn (agentkit/machine_turn.py)
   }
-  # admit KEY [CPUS]: a Mac takes every suite; its VMs share it by `left`.
+  # A Mac takes every suite. Its VMs share it by `left`.
   admit() { :; }
   started() { :; }
   preparing() { :; }    # only a machine ak rents is asked how long it has held nothing
@@ -536,10 +536,10 @@ keep)      # KEY REPO: a list's next command runs on the suite's tree, so the tr
     local_paths "$M" && [ -d "$M" ] && try_locked "$M.lock" pinned "$M" "$2" "$tree" "$base" &&
     locked "$ROOT/suites.lock" intact "$ROOT/$2"
   } 2>/dev/null || exit 253 ;;
-prepare)   # KEY IMAGE REPO [CPUS a single piece or turn holds], the parcel on stdin
+prepare)   # KEY IMAGE REPO [CPUS [quote]], the parcel on stdin
   # Suites are admitted one at a time, before anything of theirs is unpacked.
   mkdir -p "$ROOT" || exit 253
-  locked "$ROOT/suites.lock" admit "$2" "$5" && preparing "$2" || exit
+  locked "$ROOT/suites.lock" admit "$2" "${@:5}" && preparing "$2" || exit
   # -p: the recipe's files keep HEAD's modes, whatever umask the machine's shell has. `run` and
   # `turn` use the image named here, so a suite prepared before an update keeps its image.
   image=$(named "$3") && mkdir -p "$ROOT/$2" && tar -x -p -C "$ROOT/$2" &&
