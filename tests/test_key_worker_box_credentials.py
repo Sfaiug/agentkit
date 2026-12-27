@@ -58,7 +58,8 @@ class AWorkerTurnReachesNoCredential(unittest.TestCase):
                                             "effort": "low"}})
         self.fake = fakeadapter.install(self.home, acme="pass")["acme"]
         with self.fake.manifest.open("a") as manifest:
-            manifest.write('\n[instructions]\nunswitched = ["~/.acme/AGENTS.md", "~/.acme/rules"]\n')
+            manifest.write('\ntools = ["~/.acme/tools.json"]\n'
+                           '[instructions]\nunswitched = ["~/.acme/AGENTS.md", "~/.acme/rules"]\n')
         self.task = self.home.write("tasks/fix-api.md", "Fix the api.\n")
         self.planted = []
 
@@ -152,7 +153,8 @@ class AWorkerTurnReachesNoCredential(unittest.TestCase):
                         shutil.rmtree(path)
 
     def test_a_file_or_folder_the_harness_reads_on_its_own_reads_empty(self):
-        paths = [self.plant(".acme/AGENTS.md"), self.plant(".acme/rules/style.md").parent]
+        paths = [self.plant(".acme/AGENTS.md"), self.plant(".acme/rules/style.md").parent,
+                 self.plant(".acme/tools.json")]
         self.assertNothing(self.turn(*paths, paths[1] / "style.md"), *paths,
                            paths[1] / "style.md")
 

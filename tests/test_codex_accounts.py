@@ -31,6 +31,7 @@ import json, os, sys
 from pathlib import Path
 home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 args = sys.argv[1:]
+if args[0] == "mcp": sys.exit()    # no server set up
 call = {"args": args, "home": os.environ.get("CODEX_HOME"),
         "keys": [os.environ.get("OPENAI_API_KEY"), os.environ.get("CODEX_API_KEY")]}
 result = os.environ.get("FAKE_RESULT")

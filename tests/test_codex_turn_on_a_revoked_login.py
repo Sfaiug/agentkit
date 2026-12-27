@@ -39,6 +39,7 @@ class CodexRevokedLogin(unittest.TestCase):
             home.fake(
                 "codex",
                 "#!/bin/bash\n"
+                "[ $1 != mcp ] || exit 0\n"
                 "cat >/dev/null\n"
                 f"cat {shlex.quote(str(stderr_file))} >&2\n"
                 f"cat {shlex.quote(str(events_file))}\n"
@@ -84,6 +85,7 @@ class CodexRevokedLogin(unittest.TestCase):
         continued = '{"type": "session_meta", "payload": {"id": "sess-a"}}\n' + refused
         with Home() as home:
             home.fake("codex", """#!/bin/bash
+                [ $1 != mcp ] || exit 0
                 day=${CODEX_HOME:-$HOME/.codex}/sessions/2026/12/21; mkdir -p "$day"
                 cat >>"$day/rollout-2026-12-21T10-00-00-sess-a$SUFFIX.jsonl"
                 echo '{"type": "thread.started", "thread_id": "sess-a"}'; exit 1""")

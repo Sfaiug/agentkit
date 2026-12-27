@@ -20,6 +20,7 @@ REPO = Path(__file__).resolve().parents[1]
 FAKE = r'''#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
+if sys.argv[1] == "mcp": sys.exit()    # no server set up
 name = Path(sys.argv[0]).name
 var = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "grok": "GROK_HOME"}[name]
 sys.stdin.read()

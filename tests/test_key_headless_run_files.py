@@ -159,6 +159,11 @@ class Turns:
                 self.assertIn(run.files["final.md"], (FINAL.encode(), f"{FINAL}\n".encode()))
                 self.assertIn(run.files["session_id"], (LATER.encode(), f"{LATER}\n".encode()))
 
+    def test_it_gets_none_of_its_owner_s_connected_tools(self):
+        for name, (run, _) in self.turns.items():
+            with self.subTest(turn=name):
+                self.assertIn(self.unconnected, [*run.words, *map("=".join, run.env.items())])
+
     def test_the_verb_exits_with_the_harness_s_code(self):
         for name, (run, _) in self.turns.items():
             with self.subTest(turn=name):
@@ -168,6 +173,7 @@ class Turns:
 class ClaudeCode(Turns, unittest.TestCase):
     harness, program, model = "claude", "claude", "claude-acme-7"
     effort_flag, prompt_flag, fresh_flag = "--effort", None, None
+    unconnected = "--strict-mcp-config"
 
     def test_the_worker_token_reaches_it_where_ak_holds_one(self):
         self.assertEqual(self.new.env.get("CLAUDE_CODE_OAUTH_TOKEN"), TOKEN)
@@ -177,6 +183,7 @@ class ClaudeCode(Turns, unittest.TestCase):
 class GrokBuild(Turns, unittest.TestCase):
     harness, program, model = "grokbuild", "grok", "grok-acme-4"
     effort_flag, prompt_flag, fresh_flag = "--reasoning-effort", "--prompt-file", "--session-id"
+    unconnected = "GROK_CLAUDE_MCPS_ENABLED=false"
 
 
 if __name__ == "__main__":

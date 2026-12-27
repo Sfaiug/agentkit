@@ -133,9 +133,10 @@ run)
     || python3 -c 'import uuid; print(uuid.uuid4())')"; fi
   cd -- "$ws" || exit 2
   # The prompt is read from its file, never handed as `-p <text>`: Linux refuses one argument
-  # over 128 KiB, and a reviewer's prompt runs to three times that.
+  # over 128 KiB, and a reviewer's prompt runs to three times that.  The connected tools Grok
+  # takes over from Claude and Cursor, the logged-in browser among them, are no turn's.
   # shellcheck disable=SC2086 # OWN_RULES_OFF is one NAME=value per word
-  env $OWN_RULES_OFF grok --prompt-file "$pf" --model "$model" --reasoning-effort "$effort" --always-approve \
+  env $OWN_RULES_OFF GROK_CLAUDE_MCPS_ENABLED=false GROK_CURSOR_MCPS_ENABLED=false grok --prompt-file "$pf" --model "$model" --reasoning-effort "$effort" --always-approve \
     --output-format streaming-messages-json "$@" >"$out/events.jsonl" 2>"$out/stderr.log"
   rc=$?
   # slurp: the terminal `result` event is one JSON object per line, so take the last one's

@@ -986,6 +986,7 @@ codex_model_flag_check() {
   mkdir -p -- "$d/bin" "$d/ws"
   cat >"$d/bin/codex" <<'SH'
 #!/usr/bin/env bash
+[ "$1" != mcp ] || exit 0                          # no server set up
 # one argument a line, so `-m` is matched whole and never inside somebody's value
 printf '%s\n' "$@" >>"$CODEX_ARGV"
 cat >/dev/null                                     # the prompt comes in on stdin
