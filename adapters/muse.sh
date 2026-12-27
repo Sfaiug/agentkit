@@ -189,18 +189,13 @@ try:
                     had = json.load(fh, parse_constant=finite, parse_float=finite)
             except ValueError as exc:
                 sys.exit(f"muse: {path}: {exc}; left as it is")
-        if not isinstance(had, dict) or not shaped(had.get("hooks")) or not isinstance(
-                had.get("tui"), (dict, type(None))):
+        if not isinstance(had, dict) or not shaped(had.get("hooks")):
             sys.exit(f"muse: {path} is not settings of Muse's shape; left as it is")
         hooks = {event: kept for event, groups in (had.get("hooks") or {}).items()
                  if (kept := theirs(groups))}
         for event, groups in ours.items():
             hooks[event] = hooks.get(event, []) + groups
-        # until this is set, Muse's welcome (1.5.5) asks over a session's prompt which colours fit
-        # the terminal, and nothing typed reaches the prompt
-        tui = {**(had.get("tui") or {}), "welcome_shown": True}
-        # Muse refuses a file without a schema_version
-        data = {"schema_version": 1, **had, "tui": tui, "hooks": hooks}
+        data = {"schema_version": 1, **had, "hooks": hooks}     # Muse refuses a file without one
         if data != had:
             fd, tmp = tempfile.mkstemp(dir=os.path.dirname(real), prefix=".settings.json.")
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -350,12 +345,19 @@ interactive)
     # shell-quoted for the hook's shell, then escaped for the JSON string that command is in
     pane=$(printf 'bash -c %q ' 'p=$({ printf "TMUX=%q TMUX_PANE=%q AGENTKIT_MUSE_RECEIPT=%q XDG_DATA_HOME=%q" "${TMUX-}" "${TMUX_PANE-}" "${AGENTKIT_MUSE_RECEIPT-}" "${XDG_DATA_HOME-}"; [ "${AGENTKIT_ACCOUNT+x}" ] && printf " AGENTKIT_ACCOUNT=%q" "$AGENTKIT_ACCOUNT"; } | jq -Rr "tojson[1:-1]"); for a; do case $a in *@PANE@*) a=${a%%@PANE@*}$p${a#*@PANE@} ;; esac; set -- "$@" "$a"; shift; done; exec "$0" "$@"')
   fi
+  # Muse 1.5.5 holds a fresh login at a color picker: skip the welcome, for this launch only.  A
+  # Muse that does not know the setting, as 1.5.1, refuses the whole launch, so ask it first: its
+  # `exec` exits 2 on such a setting, and 1 past it, on a prompt file that is not a regular one.
+  welcome="--config tui.welcome_shown=true"
+  # shellcheck disable=SC2086  # a flag and its value
+  muse exec --provider echo $welcome --prompt-file /dev/null </dev/null >/dev/null 2>&1
+  [ $? -eq 1 ] || welcome=""
   # --model/--reasoning-effort are only legal with --provider meta, so it is named here too;
   # the pane's own step goes first, so the program the line ends on is still muse itself
   # Muse 1.4.11's --yolo also removes its question tool. Keep the same workspace access
   # while letting a seat ask through its native card.
-  printf '%s%spython3 %q --harness muse -- env MUSE_NO_AUTO_UPDATE=1 MUSE_LAUNCHER_INSTALL=0 %smuse %s--trust-workspace --disable-approval --disable-sandbox --provider meta --model %q --reasoning-effort %q%s\n' \
-      "$login" "$pane" "$REPO/tools/idle-compact.py" "$rules" "$resume" "$1" "$2" "${hooks:+ ${hooks% }}" ;;
+  printf '%s%spython3 %q --harness muse -- env MUSE_NO_AUTO_UPDATE=1 MUSE_LAUNCHER_INSTALL=0 %smuse %s--trust-workspace --disable-approval --disable-sandbox --provider meta --model %q --reasoning-effort %q%s%s\n' \
+      "$login" "$pane" "$REPO/tools/idle-compact.py" "$rules" "$resume" "$1" "$2" "${welcome:+ $welcome}" "${hooks:+ ${hooks% }}" ;;
 usage)
   # Recorded run quotas take precedence, even in a copied adapter without the probe helper.
   # One limit: each meter is trusted for at most its own window, so a weekly file is never

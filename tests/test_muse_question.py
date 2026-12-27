@@ -54,11 +54,14 @@ class MuseQuestion(unittest.TestCase):
 class MuseLaunch(unittest.TestCase):
     """The seat's launch line carries the hook only where its muse's own schema has hooks."""
 
-    def launch(self, schema, *resume):
+    def launch(self, schema, *resume, welcome=True):
         with tempfile.TemporaryDirectory() as tmp:
             fake = Path(tmp)
             (fake / "muse").write_text(
                 "#!/bin/bash\n"
+                # as Muse: a setting it does not know is refused with 2, before the prompt file is
+                'case "$*" in "exec "*"--config tui.welcome_shown=true "*) '
+                f"exit {1 if welcome else 2} ;; esac\n"
                 '[ "$1 $2 $3" = "schema generate-json-schema --out" ] || exit 0\n'
                 + (f"printf '%s' '{schema}' >\"$4/msp.schema.json\"\n" if schema else "exit 2\n"))
             (fake / "muse").chmod(0o755)
@@ -79,10 +82,10 @@ class MuseLaunch(unittest.TestCase):
         for resume in ((), ("acme-session",)):
             with self.subTest(resume=resume):
                 cmd = self.launch('{"enum": ["notification"]}', *resume)
-                # Muse exits on a setting its release does not know, as 1.5.1 on `tui.welcome_shown`
-                own = cmd[-cmd[::-1].index("muse"):]
-                self.assertEqual([word for flag, word in zip(own, own[1:])
-                                  if flag in ("-c", "--config") and not word.startswith("hooks.")], [])
+                self.assertIn(("--config", "tui.welcome_shown=true"), list(zip(cmd, cmd[1:])))
+                # 1.5.1 knows no such setting, and exits on one
+                self.assertNotIn("--config", self.launch('{"enum": ["notification"]}', *resume,
+                                                         welcome=False))
                 for flag in ("--trust-workspace", "--disable-approval", "--disable-sandbox"):
                     self.assertIn(flag, cmd)
                 self.assertNotIn("--yolo", cmd)
