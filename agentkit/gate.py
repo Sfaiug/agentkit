@@ -1373,12 +1373,12 @@ class _Pieces:
     turn here or a VM on a machine; one a machine had no room to start (`helper.FULL`) waits for
     the next place, one it lost (`helper.GONE`) for the next but the VMs of the suite there that
     lost it.  With `defer` (this host's work marks lack `tests`), a place here takes no waiting
-    piece while a place on another machine is live."""
+    piece but an early repeat while a place on another machine is live."""
 
     def __init__(self, which, defer=False):
         self.waiting, self.lost, self.out, self.there, self.defer = list(which), {}, {}, 0, defer
         self.cond, self.hold = threading.Condition(), None
-        self.early, self.stopped = None, False
+        self.red, self.early, self.stopped = None, None, False
 
     def sendable(self):
         """Those a machine asked now may take: an early repeat runs here alone (`repeat`)."""
@@ -1386,7 +1386,9 @@ class _Pieces:
 
     def mine(self, there):
         if not there:
-            return [] if self.defer and self.there else list(self.waiting)
+            return sorted((index for index in self.waiting
+                           if index == self.early or not (self.defer and self.there)),
+                          key=lambda index: index != self.early)
         return [index for index in self.sendable() if there not in self.lost.get(index, ())]
 
     def useful(self, alias, times, preparations):
@@ -1456,25 +1458,28 @@ class _Pieces:
         self.spare()
 
     def spare(self):
-        """Once every piece has started none is left to take a turn: the host has those no
+        """Once no piece waits for a turn here none is left to take one: the host has those no
         piece runs on, but the one the suite keeps until it ends (`_GateHold.shed`)."""
-        if self.hold and not self.waiting:
+        if self.hold and not self.mine(None):
             self.hold.shed()
 
     def done(self, index, back, turn, there, repeat=False):
         """`back`, the exit of a piece `there` gave back, ends that place there."""
         with self.cond:
             del self.out[index]
-            # Reserve at most one repeat, before giving the turn back wakes its taker.
-            if repeat and self.early is None and self.waiting:
-                self.early = index
-                self.waiting.insert(0, index)
+            if repeat and self.red is None:
+                self.red = index
             if back:
                 if not self.stopped:
                     self.waiting.insert(0, index)
                 if back in helper.GONE:    # lost, not turned away before its VM started
                     self.lost.setdefault(index, []).append(there)
                 self.there -= 1
+            # Reserve at most one repeat, the first red's, once another piece waits, before giving
+            # the turn back wakes its taker.
+            if self.early is None and self.red is not None and self.waiting:
+                self.early = self.red
+                self.waiting.insert(0, self.red)
             self.cond.notify_all()
         self.give(turn)
 
@@ -3172,12 +3177,12 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     go asked for at `asked`, a later one as the go before it ended: a turn it waits for is wait.
     `used`, a dict, gets what a command run as one piece used (`worker.boxed`), and a split
     one's `cpu_seconds`, its pieces' rows' together.
-    A helper red that repeats naming only tests in `known`, failures known before it (the
+    A red that repeats naming only tests in `known`, failures known before it (the
     target's own red, `land.red_part`), settles nothing: the next one is confirmed too.
-    With `blamed`, a landing's check, a local piece's named tests failing again alone on the turn
-    a waiting piece would take, its runner ending them, settle the suite red: no waiting piece
-    starts after, those started end as they would, and the output names those never started,
-    which leave no exit, row or pace.
+    With `blamed`, a landing's check, the first red piece's named tests, wherever it ran, failing
+    again alone on the turn here a waiting piece would take, its runner ending them, settle the
+    suite red: no waiting piece starts after, those started end as they would, and the output
+    names those never started, which leave no exit, row or pace.
     """
     def observed(share, code, killed):
         if raw is not None and (code != SUITE_BUSY or killed):
@@ -3451,6 +3456,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             cancel.set()
                     if not there or code not in (*helper.GONE, helper.FULL):
                         observed(shard, code, killed)
+                    if there and code and ran_to_end(code) and not killed:
+                        tests[:] = helper.failed(there, shard) or []
                     if speculative:
                         if code == SUITE_BUSY and not killed:
                             return code, piece, killed, tests, ran    # goes gives back the hold
@@ -3512,7 +3519,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 take the waiting pieces.  With none here, while a piece has waited a poll for one,
                 the suite waits for a turn here too, as any suite does, a place here for each
                 piece."""
-                nonlocal hold, env
+                nonlocal hold, env, early
                 pieces_left.hold, futures = hold, []
 
                 def stops_all(go):    # one raising stops its siblings, else awaited before it
@@ -3536,6 +3543,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         # ran short of memory, as a runner may name a test the kernel killed,
                         # nor once cancelled, asked last.
                         if (blamed and result and result[0] and ran_to_end(result[0])
+                                and set(result[3]) - set(known)
                                 and not measure.short() and not cancel.is_set()):
                             confirmed[shard] = result[3]
                             pieces_left.stop()
@@ -3561,8 +3569,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 back = code
                             else:
                                 results[index], where[index] = result, there
-                                reserve = (hold and not known and not there
-                                           and code == 1 and not killed and bool(tests))
+                                reserve = ((hold or there) and code and ran_to_end(code)
+                                           and not killed and bool(set(tests) - set(known)))
                         finally:
                             pieces_left.done(index, back, turn, there, reserve)
                         if there and not back and flaky is not None:
@@ -3585,7 +3593,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 def until(seconds):    # a turn here is wanted while a piece waits
                     with pieces_left.cond:
                         return pieces_left.cond.wait_for(
-                            lambda: ended() or not pieces_left.waiting, seconds)
+                            lambda: ended() or not pieces_left.mine(None), seconds)
 
                 def waited():    # True once a piece waited a poll, False once none may come
                     with pieces_left.cond:
@@ -3593,7 +3601,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             if not until(GATE_POLL):
                                 return True
                             pieces_left.cond.wait_for(
-                                lambda: ended() or pieces_left.waiting, GATE_POLL)
+                                lambda: ended() or pieces_left.mine(None), GATE_POLL)
                     return False
 
                 def let_go():    # a turn taken mid-pass ends with the suite, not with its list
@@ -3654,7 +3662,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 # waiting, the other machine idle two thirds of that time.
                 futures.append(pool.submit(ask))
                 try:
-                    while not (here or hold or pieces_left.defer) and waited():
+                    while not (here or hold) and waited():
                         # Pieces there write the gate log meanwhile: the wait leaves it be.
                         hold = _GATE_HELD.hold = _GATE_HELD.home(
                             command, path=Path(os.devnull), until=until)
@@ -3669,6 +3677,16 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 except BaseException:
                     cancel.set()
                     raise
+                if early is None and pieces_left.early in pieces_left.waiting:
+                    # No turn came free for its repeat: due now, on none, while pieces wait on it,
+                    # else in its order among the red ones, below.
+                    pieces_left.waiting.remove(pieces_left.early)
+                    if pieces_left.waiting:
+                        early = pool.submit(repeat, f"{pieces_left.early + 1}/{count}",
+                                            results[pieces_left.early][3], True)
+                        early.result()    # no piece starts before it decided
+                    else:
+                        pieces_left.early = None
 
             home = _home_tests()
             count += joining if home else 0
@@ -3690,6 +3708,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     f"{' and this host' if not all(where) else ''}")
             again, joined, retried = [], [None], set()
             settled = False
+            turned = False    # a wait for a turn here is over, none taken where turns are off
 
             def elsewhere():    # asked while waiting for a turn here
                 said = []
@@ -3729,12 +3748,14 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
             # What a machine failed or stopped runs again here, a stopped piece alone, below; what
             # it lost or had no room for, on the first machine with room, this one included. The
-            # tests a red piece named go first, at once, one piece at a time, taking no turn: they
-            # cost what a model's own test does, which takes none, where a turn was over an hour
-            # away (30 Oct 2026). One repeat failure settles the suite; later named reds keep
-            # their helper output. Whatever then runs whole here waits for this host's turns.
+            # tests a red piece named go first, but for one early repeat (`pull`) once no piece
+            # waits, one piece at a time, taking no turn: they cost what a model's own test does,
+            # which takes none, where a turn was over an hour away (30 Oct 2026). One repeat failure
+            # settles the suite; later named reds keep their helper output. Whatever then runs
+            # whole here waits for this host's turns.
             while not cancel.is_set():
-                fresh = []
+                if pieces_left.waiting and (hold or turned):
+                    pull(len(pieces_left.waiting))
                 for index, there in enumerate(where):
                     if index in again or not there or not results[index][0] or results[index][2]:
                         continue
@@ -3748,36 +3769,35 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         shutil.copyfile(results[index][1].name, kept)
                         log(f"WARN AK_SHARD={index + 1}/{count} failed on the suite helper; "
                             f"what it printed there: {kept}")
-                    if ran_to_end(results[index][0]) and (
-                            tests := helper.failed(there, f"{index + 1}/{count}")):
-                        named[index] = results[index][1], tests
-                        fresh.append(index)
-                for index in fresh:
-                    if settled:
+                    if ran_to_end(results[index][0]) and results[index][3]:
+                        named[index] = results[index][1], results[index][3]
+                for index in sorted(set(named) - retried,
+                                    key=lambda index: (index != pieces_left.early, index)):
+                    if settled or pieces_left.waiting:
                         break
                     retried.add(index)
-                    shard = f"{index + 1}/{count}"
+                    shard, result = f"{index + 1}/{count}", None
+                    if early and index == pieces_left.early:
+                        result, early = early.result(), None
                     while True:
-                        results[index] = attempt(shard, named[index][1])
+                        results[index] = result or attempt(shard, named[index][1])
                         code, _, killed, tests, _ = results[index]
                         if code != SUITE_BUSY or killed or cancel.is_set():
                             break
+                        result = None
                         wait_busy()
                     if code and ran_to_end(code) and not killed and set(tests) - set(known):
                         settled = True
-                if hold is not None or not (
+                if hold or turned or not (
                         set(again) - set(named) or pieces_left.waiting) or over():
                     break
                 turn_here()
-                if not joined[0]:
-                    break
-                away = joined[0]
-                pull(len(pieces_left.waiting) if hold else 0)
-            if not cancel.is_set():
-                if pieces_left.waiting:
-                    pull(len(pieces_left.waiting))
-                if whole := [index for index in again if index not in named]:
-                    attempts(whole)
+                turned = not joined[0]
+                if joined[0]:
+                    away = joined[0]
+                    pull(len(pieces_left.waiting) if hold else 0)
+            if not cancel.is_set() and (whole := [index for index in again if index not in named]):
+                attempts(whole)
             for index in pieces_left.waiting:    # stopped before it ran
                 if results[index] is None:
                     results[index] = attempt(f"{index + 1}/{count}")
