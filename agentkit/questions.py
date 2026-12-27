@@ -5,15 +5,19 @@ The question records remain notify/watch's; delivery compares their words, never
 intent from prose or counts a tool result as the assistant speaking.
 """
 
+import math
 import re
 from contextlib import suppress
 
 
-def pending(name):
+def pending(name, typed=None):
     from . import notify, watch
     notice = notify.last(name)
     standing = notify.questions(notice) if watch.owner_question(notice) else []
     kept = unskipped(name, watch.questions_kept(watch.seat_read(name).get("unasked")))
+    if typed is not None:       # their words since answer what was asked before, as `notify.answered` judges
+        standing = [] if typed > (notify.asked_at(name) or math.inf) else standing
+        kept = [q for q in kept if not typed > q.get("at", math.inf)]
     return list(dict.fromkeys([*standing, *(q["text"] for q in kept)]))
 
 

@@ -219,6 +219,12 @@ def told(seat, turn):
             and bool(questions.own(notify.questions(note))))
 
 
+def typed_into(seat, turn):
+    """When the owner last typed a message into that turn, or None: none did, or none can be read."""
+    with suppress(OSError, config.Error):
+        return notify.reply_at(seat, turn)
+
+
 def parked_reason(found):
     """The block where runs sit parked and undecided: each run, its reason and the commands its
     state takes -- `ways_out`, so none that refuses it -- and the ways out."""
@@ -357,9 +363,9 @@ def held(launched, payload, records=None):
              or bool(questions.own(pending)))
     ends, undecided = recorded_ending(seat, records, question=asked, since=turn)
 
-    def refresh(items):
+    def refresh(items, since=turn):
         nonlocal asked, ends, undecided
-        now_asked = transcript_asked or bool(questions.own(items)) or told(seat, turn)
+        now_asked = transcript_asked or bool(questions.own(items)) or told(seat, since)
         if now_asked != asked:
             asked = now_asked
             ends, undecided = recorded_ending(seat, records, question=asked, since=turn)
@@ -378,8 +384,13 @@ def held(launched, payload, records=None):
             refresh(latest)
         else:
             return ""    # still stuck: the owner was asked once, and nothing has changed
-    owed = questions.own(latest)
-    delivery = questions.reminder(seat, said, owed=owed)
+    delivery = questions.reminder(seat, said, owed=questions.own(latest))
+    if delivery and (typed := typed_into(seat, turn)):
+        # It answers what was asked before it. The look after this stop records that: it takes the
+        # notice's lock, and no Stop waits for one.
+        latest = questions.pending(seat, typed)
+        refresh(latest, typed)
+        delivery = questions.reminder(seat, said, owed=questions.own(latest))
     # The owner, 17 Dec 2026, of the seats they paused: "let them finish their work, btu then not
     # continue".  Sent back to work at each stop, one of them ran on for four days.
     if not delivery and (lifecycle.waits_on(payload) or config.paused(launched)):

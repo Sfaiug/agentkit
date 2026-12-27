@@ -19,7 +19,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, history, notify, orch, watch
+from agentkit import config, history, notify, orch, turn_end, watch
 
 SEAT = "fix-api"
 QUESTION = "Which schema should acme use? The parser reads both; v2 drops the legacy fields."
@@ -149,6 +149,33 @@ class AnswerTypedIntoTurn(Sandbox):
             with patch.object(self.harness, "user_messages", return_value=[]) as read:
                 self.tick_at(1010.0)
             self.assertEqual(read.called, self.harness.names_answered)
+
+    def test_a_turn_ends_without_asking_again_what_they_answered_by_typing_into_it(self):
+        """The look after that stop records the answer: a stop waits for no lock."""
+        config.plan_path(SEAT).write_text("- [ ] finish acme\n")
+        second = "Ship the parser today? It needs the schema first."
+        def stop():
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": 950.0})
+            with patch.object(notify, "session_lock", side_effect=AssertionError("waits for it")):
+                return turn_end.held(SEAT, {"last_assistant_message": "Done."}, [])
+        for card, ended in ((None, False), ("call:0", False), (None, True)):
+            with self.subTest(card=card, ended=ended):
+                self.harness.said = [900.0]
+                with patch.object(watch.time, "time", return_value=1000.0):
+                    self.assertTrue(watch.keep(SEAT, QUESTION, card))
+                if ended:               # standing since the turn before
+                    self.turn_ends_at(1100.0)
+                self.assertIn(QUESTION, stop())
+                self.harness.said.append(1200.0)
+                self.assertEqual(stop(), turn_end.REASON)       # no question ends it either
+                with patch.object(watch.time, "time", return_value=1250.0):
+                    self.assertTrue(watch.keep(SEAT, second))
+                self.assertIn(second, asked := stop())
+                self.assertNotIn(QUESTION, asked)
+                self.harness.said.append(1290.0)
+                self.turn_ends_at(1300.0)
+                self.tick_at(1310.0)
+                self.assertIsNone(notify.last(SEAT))
 
     def test_a_harness_that_reads_no_messages_answers_nothing(self):
         self.asks_at(1000.0)
