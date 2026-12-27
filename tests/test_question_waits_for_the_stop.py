@@ -188,7 +188,7 @@ class QuestionWaitsForTheStop(Sandbox):
     def test_what_he_types_while_the_turn_that_asked_runs_answers_nothing(self):
         self.hook("UserPromptSubmit", prompt="Build the acme parser.")
         self.says("needs", QUESTION)            # by the command, which ends no turn
-        notify.answered(SEAT, NOW)              # his line into the running turn
+        notify.answered(SEAT, CLOCK())          # his line into the running turn
         answer = self.looked(PROMPT, self.stop())
         self.assertEqual((answer["word"], answer["reason"]), ("needs you", QUESTION))
 
@@ -219,8 +219,8 @@ class QuestionWaitsForTheStop(Sandbox):
 
     def test_both_of_two_questions_asked_in_one_turn_are_asked(self):
         self.hook("UserPromptSubmit", prompt="Build the acme parser.")
-        self.asks()
-        self.asks("Ship v2 to acme today?")
+        self.says("needs", QUESTION)            # by the command, which drops neither
+        self.says("needs", "Ship v2 to acme today?")
         answer = self.looked(PROMPT, self.stop())
         self.assertEqual((answer["word"], answer["reason"]),
                          ("needs you", QUESTION + " Also: Ship v2 to acme today?"))
