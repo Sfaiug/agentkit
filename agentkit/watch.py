@@ -1695,9 +1695,11 @@ def forget(session, *, resolve=True, acknowledge=True, opening=False, notice=Non
             state["seen_at"][name] = max(time.time(), math.nextafter(previous, math.inf))
             last = notify.last(name)
             # the user is taking over the watcher's recovery, which they cannot do for a login
-            # that keeps refusing: its answer or its runs' ending takes that card down
+            # that keeps refusing: its answer or its runs' ending takes that card down; nor does an
+            # open go on with a turn left to them (`safety_held`): its record tells once they did
             theirs = (opening and last and last.get("watcher") is True
-                      and not login_refusing(name))
+                      and not login_refusing(name)
+                      and (state["stalls"].get(name) or {}).get("kind") != "safety")
             if theirs:
                 notice = last["text"]
             if not opening or not last or theirs:

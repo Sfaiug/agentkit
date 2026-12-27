@@ -32,7 +32,8 @@ class SafetyPauseSetting(unittest.TestCase):
         self.assertIn("Continue after safety pause is off", first["text"])
         for after, on in (watch.STALL_WAIT, False), (watch.GIVE_UP, "yes"):     # or mistyped
             self.assertEqual(self.look(after, on), first)
-        row = watch.session_state(self.name, stalls=self.state["stalls"])
+            watch.forget(self.name, acknowledge=False, opening=True)    # they look inside, and leave
+        row = watch.session_state(self.name)
         self.assertEqual((self.typed, self.taken.called, row["word"]), ([], False, "needs you"))
 
     def test_switched_on_it_goes_on_and_the_notice_goes_until_it_is_off_again(self):
