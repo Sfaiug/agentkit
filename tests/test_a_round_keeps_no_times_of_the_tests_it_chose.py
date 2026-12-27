@@ -1,9 +1,9 @@
 """The check of the tests a round chose from the time record, run once its reviewer passed it,
 keeps none of their times, so a resumed round chooses the same tests from the same record.  Its re-run, handed the tests less a part
-its tree lacks, measures the rest anew: kept, those times would change what fits in the piece.
+its tree lacks, measures the rest anew: kept, those times would change what fits in five minutes.
 
 In-process on a sandbox HOME (tests/fixtures/sandbox.py), with real Git and a suite of its own;
-the landings' reds and the piece's seconds are injected.
+the landings' reds are injected.
 """
 
 from pathlib import Path
@@ -24,9 +24,8 @@ grep -vx '.*::gone' "$AK_ONLY" >"$AK_RAN"
 sed 's/.*/PASS  & (3.0s)/' "$AK_RAN"
 ! [ -s "$AK_NOT_THERE" ]
 """
-# In a piece of 3 s, by landings: parts::gone and slow fit, then next does not; slow timed at 3 s,
-# next would.
-TIMES = "PASS  parts::gone (1.0s)\nPASS  slow (1.0s)\nPASS  next (2.0s)\n"
+# Timing slow at 3 s on the re-run would let next fit too.
+TIMES = "PASS  parts::gone (1.0s)\nPASS  slow (150.0s)\nPASS  next (150.0s)\n"
 REDS = {"parts::gone": {"r1", "r2", "r3"}, "slow": {"r1", "r2"}, "next": {"r1"}}
 
 
@@ -51,14 +50,14 @@ class ARound(Sandbox):
                                     "target_sha": head},
                              scratch=False, upstream="HEAD", base_sha=head, artifacts=set(),
                              log=lambda _: None)
-        with patch.object(history, "round_audit", return_value=(REDS, 3, [])), \
+        with patch.object(history, "round_audit", return_value=(REDS, [])), \
                 patch.object(worker, "kill_marked"):
             chosen = round_tests.chosen(lp)
             self.assertEqual(chosen[1], ["parts::gone", "slow"])
             ok, text = roundloop.chosen_tests(lp, chosen, head)
             self.assertTrue(ok, text)
             self.assertEqual(suite_times.read(suite_times.handed(repo)),
-                             {"parts::gone": 1.0, "slow": 1.0, "next": 2.0})
+                             {"parts::gone": 1.0, "slow": 150.0, "next": 150.0})
             self.assertEqual(round_tests.chosen(lp), chosen)
 
 

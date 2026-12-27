@@ -50,16 +50,25 @@ class PathMatches(evidence.Selection):
             command=evidence.SHARDED, tests=["another", anchor], excused=["case_edit.py::x"]))
         times = dict.fromkeys((*invalid, "folder/part.py", "linked.py", "recent.py", "case_edit.py", "link",
                                "dir/part.py", "folder", "absent", "./part.py", "folder/../part.py"), 0.1)
-        times.update({whole: 0.1, anchor: 0.2, past: 0.3, "whole_edit.py": 80, "zero": 0,
+        times.update({whole: 0.1, anchor: 0.2, past: 296.9, "whole_edit.py": 80, "zero": 0,
                       "part.py": 1.1, "limit.py": 1.1, "folder/good.py": 0.6, "api.py": 0.1})
         labels = landing_history._digests(times.keys() - {"api.py"} | {"api.py::case"})
-        audit = (dict.fromkeys((whole, anchor, past), {"r"}), 3.4, [])
+        audit = (dict.fromkeys((whole, anchor, past), {"r"}), [])
         before = ["moved.py", "whole_edit.py", whole, anchor, past]
         extra = ["folder/good.py", "limit.py", "part.py"]
 
         def check(count):
-            self.assertEqual(self.choose(times, line=evidence.SHARDED, audit=audit, lp=lp),
-                             (evidence.SHARDED, before + extra[:count]))
+            line, got = self.choose(times, line=evidence.SHARDED, audit=audit, lp=lp)
+            expected = before + extra[:count]
+            self.assertEqual((line, got[:len(expected)]), (evidence.SHARDED, expected))
+            self.assertEqual(len(got), len(set(got)))
+            self.assertEqual([item for item in self.receipt()["tests"]
+                              if item["reason"] == "repair_batch_alert"], [
+                dict(name=name, reason="repair_batch_alert", estimated_seconds=times[name])
+                for name in extra[:count]])
+            # The first alert must refresh the earlier receipt for this same head.
+            if count:
+                (self.round_dir / f"selection-{self.head()}.json").unlink()
 
         with patch.object(verification_repair, "labels") as read:
             for answer, count in (((), 0), (labels, 3)):
@@ -67,9 +76,6 @@ class PathMatches(evidence.Selection):
                 read.return_value = answer
                 check(count)
                 read.assert_called_once_with("queue", "edit", evidence.SHARDED, evidence.NOW)
-            self.assertEqual(self.receipt()["tests"][-3:], [
-                dict(name=name, reason="repair_batch_alert", estimated_seconds=times[name])
-                for name in extra])
             with patch.object(verification_patterns, "MAX_OUTPUT", 2):
                 check(2)
             with patch.object(delivery_latency, "TARGETS", (300, 1.6)):
@@ -85,20 +91,22 @@ class PathMatches(evidence.Selection):
         lp.state["waiting_on"] = wait = dict(line="queue", fixed=1, fix=fix)
 
         def choose():
-            return self.choose({"part.py": 1}, line=fix["command"], audit=({}, 2, []), lp=lp)
+            got = self.choose({"part.py": 1}, line=fix["command"], audit=({}, []), lp=lp)
+            self.assertEqual(got, (fix["command"], ["part.py"]))
+            self.assertEqual(self.receipt()["tests"][0]["reason"], "ranked")
 
         with patch.object(verification_repair, "labels") as read:
-            self.assertIsNone(choose())
+            choose()
             wait["fixed"], fix["command"] = True, evidence.LINE
-            self.assertIsNone(choose())
+            choose()
             fix["command"], fix["tests"] = evidence.SHARDED, "recent.py::a"
-            self.assertIsNone(choose())
+            choose()
             read.assert_not_called()
             fix["tests"] = ["recent.py::a"]
             read.return_value = landing_history._digests(["recent.py", "part.py"])
-            self.assertIsNone(choose())
+            choose()
             read.side_effect = RuntimeError("unavailable")
-            self.assertIsNone(choose())
+            choose()
             for stop in (record.StopRequested, round_tests.gitcall.Stopped):
                 read.side_effect = stop("stop")
                 with self.assertRaises(stop):
@@ -171,7 +179,7 @@ class PathMatches(evidence.Selection):
             "tests/bad space_sync.py": 0.1, "tests/.GIT/sync.py": 0.1,
             "tests/bad_price_sync.py": float("inf"),
         }
-        got = self.choose(times, line=evidence.SHARDED, audit=({}, 5.0, []))
+        got = self.choose(times, line=evidence.SHARDED, audit=({}, []))
         self.assertIsNone(got)
         data = self.receipt()
         self.assertEqual(data["tests"], [])
@@ -184,7 +192,7 @@ class PathMatches(evidence.Selection):
         # With an edited timed test too, chosen() and tests stay identical; path_matches is separate.
         self.edit(self.wt, "whole_edit.py", 1, "changed", commit=True)
         times["whole_edit.py"] = 3.0
-        got = self.choose(times, line=evidence.SHARDED, audit=({}, 5.0, []))
+        got = self.choose(times, line=evidence.SHARDED, audit=({}, []))
         self.assertEqual(got, (evidence.SHARDED, ["whole_edit.py"]))
         data = self.receipt()
         self.assertEqual(data["tests"], [{"name": "whole_edit.py", "reason": "edited",
@@ -214,8 +222,8 @@ class PathMatches(evidence.Selection):
         self.landed("older-1", "tests/past_billing.sh::b", at=evidence.SINCE, paths=("src/billing.py",))
         times = {
             "moved_billing.py": 1.0, "new_billing.py": 1.0, "old_edit.py": 1.0,
-            "tests/recent_billing.sh::a": 1.0, "tests/recent_billing.sh": 2.0,
-            "tests/past_billing.sh::b": 1.0, "tests/past_billing.sh": 2.0,
+            "tests/recent_billing.sh::a": 1.0, "tests/recent_billing.sh": 300.0,
+            "tests/past_billing.sh::b": 1.0, "tests/past_billing.sh": 300.0,
             "tests/held_billing.sh": 2.0, "tests/dot_held_billing.sh": 0.0,
             "tests/hash_held_billing.sh": 4.0, "tests/edited_billing.sh": 5.0,
             "tests/unrelated.py": 10.0,
@@ -223,7 +231,8 @@ class PathMatches(evidence.Selection):
         red = ("tests/held_billing.sh::case", "./tests/dot_held_billing.sh",
                "tests/hash_held_billing.sh#1")
         expected_chosen = (evidence.LINE, ["renamed_out.py", "tests/edited_billing.sh::literal",
-                                           "tests/past_billing.sh::b", "tests/recent_billing.sh::a"])
+                                           "tests/past_billing.sh::b", "tests/recent_billing.sh::a",
+                                           "new_billing.py"])
         self.assertEqual(self.choose(times, red=red), expected_chosen)
         # held/moved/origins/recent/past are all excluded (each would beat or tie edited_billing);
         # edited ::literal did not exclude edited_billing.sh, while dot_held and hash_held tie #2/#3.
@@ -297,7 +306,7 @@ class PathMatches(evidence.Selection):
             "tests/café\u00a0strasse.py": 1.0, "tests/.git/café_strasse.py": 1.0,
             "tests/neg_café_strasse.py": -1.0, "tests/nan_café_strasse.py": float("nan"),
         }
-        self.choose(bad_candidates, head=head3, line=evidence.SHARDED, audit=({}, 5.0, []))
+        self.choose(bad_candidates, head=head3, line=evidence.SHARDED, audit=({}, []))
         self.assertEqual(self.receipt(head3)["path_matches"], [
             {"name": "tests/café_strasse.py", "estimated_seconds": 1.0},
         ])
@@ -330,8 +339,7 @@ class PathMatches(evidence.Selection):
                          (evidence.LINE, ["whole_edit.py"]))
         signed = self.receipt(head3)
         self.assertNotIn("path_matches", signed)
-        self.assertEqual((repr(signed["budget_seconds"]), repr(signed["tests"][0]["estimated_seconds"])),
-                         ("-0.0", "-0.0"))
+        self.assertEqual(repr(signed["tests"][0]["estimated_seconds"]), "-0.0")
 
 
 def load_tests(_loader, _tests, _pattern):

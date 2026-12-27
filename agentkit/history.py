@@ -1019,16 +1019,13 @@ def _audit_checks(db, repo, moments):
 
 
 def round_audit(repo, since, current=None):
-    """Recent landing stops, piece seconds and past failures with their changed files.
+    """Recent landing stops and past failures with their changed files.
     Count a run once per test, using the narrowest check that named it. A check stopped
     for silence can name its whole set. Only the file evidence ages out after 2,000 runs.
     """
-    stops, piece, past = {}, None, []
+    stops, past = {}, []
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
-            db.execute("BEGIN")
-            with contextlib.suppress(sqlite3.Error):
-                piece = _audit_checks(db, repo, [])
             rows = db.execute("""
                 WITH reds AS (
                     SELECT t.* FROM test_reds t CROSS JOIN runs USING (run_id)
@@ -1058,7 +1055,7 @@ def round_audit(repo, since, current=None):
                         past.append((run, test, set(paths), named))
     except (OSError, sqlite3.Error, UnicodeEncodeError):
         pass
-    return stops, piece, past
+    return stops, past
 
 
 def test_audit(repo):
