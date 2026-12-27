@@ -88,9 +88,10 @@ class Notifications(unittest.TestCase):
             term.open("Notifications")
             term.keys("Left", "Left")
             term.wait("⏎ next")
-            other = {"on": "push", "push": {"topic": "ak-7f3k-q2mv-x4hd"}}
+            other = {"on": "discord", "push": {"topic": "ak-7f3k-q2mv-x4hd"}}
             path = home.write(".agentkit/secrets/notify.json", other)
-            term.keys("Enter")      # drawn again since, the steps are still this page's
+            # drawn again since, the steps are still this page's, and Space chooses no other phone
+            term.keys("Space", "Enter")
             term.wait("Enter for a first")
             term.keys("Enter")
             term.wait("Already connected in another window.")

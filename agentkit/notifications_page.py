@@ -151,7 +151,7 @@ def show():
                 said = error or ("✓ sent" if terminal.utf8() else "sent")
             except menu.Back:
                 pass
-        elif act == "space" and here != SEND:
+        elif act == "space" and here != SEND and not (here == "push" and phone):   # Enter's alone
             try:
                 channels.choose(here)
             except config.Error as exc:
