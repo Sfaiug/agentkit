@@ -212,11 +212,20 @@ class PlanBar(Sandbox):
     def test_a_stand_in_s_main_is_whole_where_it_fits_and_takes_no_row_s_line(self):
         rows = [{"number": "1", "name": "acme-web", "orchestrator": "Opus 5.5 xhigh", "count": "working",
                  "word": "working", "bar": (3, 8), "main": main} for main in ("Fable 5.1", None)]
-        for width, said in ((86, "Opus 5.5 xhigh ▒ for Fable 5.1  "), (78, "Opus 5.5 xhigh ▒ for")):
+        for width, said in ((86, "Opus 5.5 xhigh ▒ for Fable 5.1  "), (81, "Opus 5.5 xhigh ▒ for")):
             lines = [terminal.plain(line, spaced=True) for [line] in menu.v5o_seat_blocks(rows, width)]
             self.assertIn(said, lines[0])
             for line in lines:
                 self.assertRegex(line, r"● working +3 of 8 +━+╸?─+$")
+        for model in ("Opus 5.5 xhigh", "Fable 5.2 xhigh"):
+            stand = dict(rows[0], name="acme-checkout-redesign", orchestrator=model, tasks=("t",))
+            draft = [stand, dict(rows[1], unsent="a draft")]
+            for width in range(88, 100):
+                self.assertEqual(menu.v5o_column_widths([stand, rows[1]], width),
+                                 menu.v5o_column_widths(draft, width))
+                first, second = (terminal.plain(line) for [line] in menu.v5o_seat_blocks(draft, width))
+                self.assertRegex(first, r"3 of 8 [━╸─]{8,}$")
+                self.assertRegex(second, r"¶(?: unsent)? [━╸─]{8,}$")
 
     def test_a_row_draws_its_last_column_in_the_cells_it_truly_has_left(self):
         # long name and model columns leave fewer than ten cells: neither the bar nor a sentence

@@ -2151,19 +2151,26 @@ def v5o_column_widths(infos, term_width):
     # What follows the state stands beside it, or -- on a phone, or where that room would not hold
     # a count or a return, whichever is longer, and a draft's `¶` -- under every row: never some
     # rows one way and some the other (the owner, 29 Oct 2026).
-    least = 2 + max(count_w, len("back Sat 22:59")) + 3
+    sign = 3     # `¶` and its gap
+    least = 2 + max(count_w, len("back Sat 22:59")) + sign
     under = narrow or runs + least > fits
 
     def beside(more):   # the model's cells where a row has its count and `more` after its state
         return fits - (0 if under else max(least, 2 + count_w + more))
-    # The return-to name gives way before the line, the running model's effort last (`_orchestrator`).
-    orch_w = max([terminal.cells(_orchestrator(info, min(fits, max(runs, beside(2 + LINE)))))
-                  for info in infos] + [0])
+
+    orch_w, left = 0, min(longest, 24)
+    cutting = False
+    for info in infos:
+        width = terminal.cells(_orchestrator(info, fits))
+        # The two lines at the top keep the running model whole.
+        left = max(left, width, terminal.cells(info.get("orchestrator") or info.get("worker") or ""))
+        # A cut main takes the tasks' place but leaves even a row with a draft its line.
+        if not under and width > beside(2 + LINE):
+            cutting = True
+            width = terminal.cells(_orchestrator(info, max(runs, beside(2 + sign + LINE))))
+        orch_w = max(orch_w, width)
     whole = size - 1 <= beside(2 + TASKS + 2 + LINE)
     slot = max(orch_w, min(size - 1 if whole else size - 4 - state_w, beside(0)))
-    # The two lines at the top (`top_names`) say its name and model whole, its main as here.
-    left = max([min(longest, 24)] + [terminal.cells(said) for info in infos for said in (
-        info.get("orchestrator") or info.get("worker") or "", _orchestrator(info, fits))])
     while names + name_w + 2 + slot + 2 + state_w > room and max(name_w, slot) > 1:
         if name_w >= slot:
             name_w -= 1
@@ -2173,7 +2180,7 @@ def v5o_column_widths(infos, term_width):
     states = models + slot + 2
     counts = 4 if under else states + state_w + 2
     tasks = lines = counts + count_w + 2
-    if lines + TASKS + 2 + LINE <= room:
+    if not cutting and lines + TASKS + 2 + LINE <= room:
         lines += TASKS + 2
     return {"room": room, "num": num_w, "name": name_w, "orch": min(orch_w, slot),
             "state": state_w, "names": names, "models": models, "states": states, "under": under,
