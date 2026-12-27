@@ -1061,26 +1061,18 @@ class Back(Exception):
 
 
 class Fetch(threading.Thread):
-    """`work()`, asked off the drawing thread from `began`; `answer` once it has landed.  With no
-    thread to be had, at the process limit, it is asked at once on this one."""
+    """`work()`, asked off the drawing thread from `began`; `answer` once it has landed."""
 
     def __init__(self, work):
         super().__init__(daemon=True)
         self.work, self.began, self.got = work, motion.moment(), {}
-        try:
-            self.start()
-        except RuntimeError:
-            self.run()
+        self.start()
 
     def run(self):
         try:
             self.got["answer"] = self.work()
         except BaseException as exc:    # raised again on the drawing thread, as if asked there
             self.got["error"] = exc
-
-    def join(self, timeout=None):
-        if self.ident is not None:      # else it never started, and has its answer
-            super().join(timeout)
 
     def answer(self):
         """What `work` answered, waiting for it; what it raised is raised here."""
@@ -6476,9 +6468,12 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         # a subscription's line, whichever row it is on now, opens lit as SUBSCRIPTION_ACTS says
         whose = subscription(subs[here[1] - 1]) if here[0] == "sub" else None
         if asking is None:    # read beside the page: a process's first read of the runs is seconds
-            asking = Fetch(key_waits)
-            asking.join(_hub_wait())
-        if not asking.is_alive():
+            try:
+                asking = Fetch(key_waits)
+                asking.join(_hub_wait())
+            except RuntimeError:      # no thread at the process limit: read here, once drawn
+                runs = runs if places is None else key_waits()
+        if asking is not None and not asking.is_alive():
             runs, asking = asking.answer(), None
         key = key_harness(whose, runs)
         if here[0] != "sub":
@@ -6617,17 +6612,26 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         elif (act == "enter" or clicked is not None) and (on in acts or here[0] == "row"):
             before, seen = list(map(subscription, subs)), clock.seen
             clock.forget()            # a card or a sign-in: the page back is drawn as it is
-            if here[0] == "sub" and on[0] == "login":
+            signs_in = here[0] == "sub" and on[0] == "login"
+            if signs_in:
                 # A wait can arrive, change harness or end between the draw and Enter or a click:
                 # read now, and drawn next in place of any read begun before
                 try:
-                    runs, asking = waited(key_waits, "config · subscriptions", doing=RUNS_DID), None
+                    asking = Fetch(key_waits)
+                except RuntimeError:  # at the process limit, where no login could start either
+                    said = "no process is free to sign in with; try again in a moment"
+                    continue
+                try:
+                    runs, asking = waited(asking, "config · subscriptions", doing=RUNS_DID,
+                                          handoff=True), None
                 except Back:
                     continue
                 if key_harness(whose, runs) != on[1]:
                     continue
             said = (acts[on]() if here[0] == "sub"
                     else config_add_provider(cfg, keyboard)) or ""
+            if signs_in:              # a wait that arrived meanwhile is on the page's next draw
+                runs = key_waits()
             rows = usage_rows(cfg)
             after = list(map(subscription, rows))
             added = [number for number, login in enumerate(after, 1) if login not in before]

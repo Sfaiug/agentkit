@@ -6,7 +6,7 @@ while one is in hand, and `− remove`.  In-process, in a temporary HOME: the sc
 faked and every list let go, so nothing is signed in, spent or removed but where a test says.
 """
 
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 import io
 import json
 import re
@@ -136,43 +136,93 @@ class SubscriptionActs(Sandbox):
             self.assertIn("[sign in]", "\n".join(frame))
         run.assert_not_called()
 
-    def test_the_page_is_drawn_before_the_runs_are_read_and_says_their_wait_once_they_are(self):
-        # Opened as `ak` starts, it took 4 to 6 s over 9,000 runs (26 Dec 2026).
-        drawn, said = threading.Event(), []
+    def test_a_key_wait_that_arrived_during_a_sign_in_is_on_the_next_draw(self):
+        receipt = config.RUNS / "fix-api" / "run.json"
+        receipt.parent.mkdir()
         wait = {"state": "waiting_login", "waiting_for": "relay", "login_wait": {
             "provider": "openai", "account": "default", "after": time.time_ns()}}
+        signed, drawn, save = threading.Event(), threading.Event(), menu._RunRecords.save
+        self.addCleanup(drawn.set)
 
-        def matrix_key(_title, body, _places, _rows, here, top, *_args, **_kwargs):
-            said.append("physical security key" in "\n".join(map(terminal.plain, body)))
+        def login(*_args, **_kwargs):
+            receipt.write_text(json.dumps(wait))
+            signed.set()
+            return ""
+
+        def late(*args, **kwargs):     # a read beside the page lands only after that draw
+            if signed.is_set() and threading.current_thread() is not threading.main_thread():
+                drawn.wait(10)
+            return save(*args, **kwargs)
+
+        def keys():
+            yield "enter", None
             drawn.set()
-            return "back" if said[-1] else None, here, None, top
-        with patch.object(menu, "matrix_key", side_effect=matrix_key), patch.object(
-                menu, "run_records", side_effect=lambda **_kw: (drawn.wait(10), [(None, wait)])[1]):
-            menu.config_subscriptions(self.cfg, None, ("openai", config.DEFAULT_ACCOUNT))
-        self.assertEqual((said[0], said[-1]), (False, True))
+            yield "back", None
+        with patch.object(menu, "_adapter_verbs", side_effect=login), patch.object(
+                menu, "_renewed"), patch.object(menu._RunRecords, "save", late):
+            frames = self.keyed(lambda: menu.config_subscriptions(
+                self.cfg, None, ("openai", config.DEFAULT_ACCOUNT)), keys())
+        self.assertEqual(["physical security key" in "\n".join(frame) for frame in frames],
+                         [False, True])
 
-    def test_esc_leaves_a_sign_in_pressed_while_the_runs_are_read(self):
-        left, keys = threading.Event(), iter(["enter", "esc", "esc"])
-        self.addCleanup(left.set)
+    def test_the_page_is_drawn_before_the_runs_are_read_and_says_their_wait_once_they_are(self):
+        # Opened as `ak` starts, it took 4 to 6 s over 9,000 runs (26 Dec 2026).
+        wait = {"state": "waiting_login", "waiting_for": "relay", "login_wait": {
+            "provider": "openai", "account": "default", "after": time.time_ns()}}
+        full = patch.object(menu.Fetch, "start", side_effect=RuntimeError("can't start new thread"))
+        for limit in (nullcontext(), full):      # full: at the process limit
+            drawn, said = threading.Event(), []
 
-        def read(*_args, **_kwargs):
-            key = next(keys)
-            self.assertFalse(left.is_set())
-            return terminal.Key(key)
-        with patch.object(menu, "run_records", side_effect=lambda **_kw: (left.wait(10), [])[1]), \
-                patch.object(menu, "_adapter_verbs") as run, patch.object(
-                    terminal, "taken", return_value=True), patch.object(
-                    terminal, "frame", return_value={}), patch.object(
-                    terminal, "read_key", side_effect=read), patch.object(
-                    menu, "moving", side_effect=read):
+            def matrix_key(_title, body, _places, _rows, here, top, *_args, **_kwargs):
+                said.append("physical security key" in "\n".join(map(terminal.plain, body)))
+                drawn.set()
+                return "back" if said[-1] else None, here, None, top
+            with self.subTest(limit=limit), limit, patch.object(
+                    menu, "matrix_key", side_effect=matrix_key), patch.object(
+                    menu, "run_records",
+                    side_effect=lambda **_kw: (drawn.wait(10), [(None, wait)])[1]):
+                menu.config_subscriptions(self.cfg, None, ("openai", config.DEFAULT_ACCOUNT))
+                self.assertEqual((said[0], said[-1]), (False, True))
+
+    def test_enter_with_no_thread_to_be_had_signs_in_nowhere_and_says_so(self):
+        said, acts = [], iter(["enter", "back"])
+
+        def matrix_key(_title, _body, _places, _rows, here, top, note, *_args, **_kwargs):
+            said.append(note)
+            return next(acts), here, None, top
+        with patch.object(menu.Fetch, "start", side_effect=RuntimeError("can't start new thread")), \
+                patch.object(menu, "matrix_key", side_effect=matrix_key), \
+                patch.object(menu, "_adapter_verbs") as run:
             menu.config_subscriptions(self.cfg, None, ("openai", config.DEFAULT_ACCOUNT))
-        self.assertEqual(list(keys), [])
+        self.assertEqual(said, ["", "no process is free to sign in with; try again in a moment"])
         run.assert_not_called()
 
-    def test_the_page_opens_with_no_thread_to_be_had(self):
-        with patch.object(menu.Fetch, "start", side_effect=RuntimeError("can't start new thread")):
-            self.assertEqual(len(self.keyed(lambda: menu.config_subscriptions(self.cfg, None),
-                                            [("back", None)])), 1)
+    def test_esc_leaves_a_sign_in_pressed_while_the_runs_are_read(self):
+        # Esc is read at once, or queued behind a pointer's move as the read lands.
+        for typed in (["esc"], ["point", "esc"]):
+            landed, keys = threading.Event(), iter(typed)
+            self.addCleanup(landed.set)
+
+            def moving(*_args, going, **_kwargs):
+                key = terminal.Key(next(keys))
+                if key.name == "point":
+                    terminal._NEXT = terminal.Key(next(keys))
+                    landed.set()
+                    while going():
+                        time.sleep(0.001)
+                return key
+            with self.subTest(typed=typed), patch.object(
+                    menu, "run_records", side_effect=lambda **_kw: (landed.wait(10), [])[1]), \
+                    patch.object(menu, "_adapter_verbs") as run, patch.object(
+                    terminal, "taken", return_value=True), patch.object(
+                    terminal, "frame", return_value={}), patch.object(
+                    terminal, "_NEXT", None), patch.object(menu, "moving", side_effect=moving):
+                self.keyed(lambda: menu.config_subscriptions(
+                    self.cfg, None, ("openai", config.DEFAULT_ACCOUNT)),
+                    [("enter", None), ("back", None)])
+                self.assertEqual(list(keys), [])
+                run.assert_not_called()
+                landed.set()
 
     def drive(self, *keys):
         """The page read with `keys`, then Esc, nothing spent: (signed in again, removed)."""
