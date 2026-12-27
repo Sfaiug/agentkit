@@ -1408,6 +1408,10 @@ def _main_target(name, expected, deadline, confirm, *, reopened=False):
         return target
 
 
+class Refused(config.Error):
+    """The server's own answer that it took none of a request."""
+
+
 class Client:
     """The Unix transport is WebSocket, including its HTTP upgrade and masking."""
     @staticmethod
@@ -1550,7 +1554,9 @@ class Client:
             message = self.pending[request]
             error = message.get("error")
             if isinstance(error, dict) and isinstance(error.get("message"), str):
-                raise config.Error(error["message"])
+                # Overloaded or invalid: never begun, as an internal error's (-32603) may have been.
+                refused = error.get("code") in (-32001, -32600, -32602)
+                raise (Refused if refused else config.Error)(error["message"])
             if "error" in message or not isinstance(message.get("result"), dict):
                 raise config.Error("Invalid Codex app server reply")
             _remaining(self.deadline)
@@ -1908,7 +1914,11 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
                     raise
 
         method, sent = instead or ("thread/queue/add", params)
-        reply = client.call(method, sent, write_window=write_window)
+        try:
+            reply = client.call(method, sent, write_window=write_window)
+        except Refused:
+            outcome = "unsent"
+            raise
         submission = reply.get("queuedSubmission")
         if instead or (
                 isinstance(submission, dict) and isinstance(submission.get("id"), str)
