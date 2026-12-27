@@ -9,12 +9,14 @@ import re
 from contextlib import suppress
 
 
-def pending(name):
+def pending(name, typed=0):
+    """What that seat asks its owner, less each question said before a message they `typed`."""
     from . import notify, watch
     notice = notify.last(name)
     standing = notify.questions(notice) if watch.owner_question(notice) else []
     kept = unskipped(name, watch.questions_kept(watch.seat_read(name).get("unasked")))
-    return list(dict.fromkeys([*standing, *(q["text"] for q in kept)]))
+    return list(dict.fromkeys([*(q for q in standing if notify.said(notice, q) >= typed),
+                               *(q["text"] for q in kept if q.get("at", typed) >= typed)]))
 
 
 def own(items):
@@ -110,39 +112,18 @@ def reminder(name, message, owed=None):
             "ak notify settled.\n\n" + "\n\n".join(missing))
 
 
-def _said(name, harness, found):
-    """Messages of `name`'s conversation where `stop_enforced(harness)` checks chat delivery,
-    or None where delivery is not enforced (blocking Stop, interrupted, or unowned seat)."""
-    from . import notify, watch
-    if not watch.stop_enforced(harness) or found.get("interrupted"):
-        return None
-    seat = notify.conversation_of(name)
-    if not seat or not seat[3]:
-        return None
-    try:
-        return seat[0].said(*seat[1:]) or []
-    except (OSError, ValueError):
-        return []
-
-
 def unseen(name, harness, found):
     """`reminder` for a seat with no blocking Stop, its closing message the newest in its
     conversation (`said`) and only if the model's; an unreadable one proves no delivery.  After
     a turn the owner interrupted (`found`), or for a seat owning no conversation, nothing:
     it rests, as nothing would ever prove it seen."""
-    from . import watch
+    from . import notify, watch
     if not watch.stop_enforced(harness) or found.get("interrupted") or not pending(name):
         return ""
-    if (said := _said(name, harness, found)) is None:
+    seat, said = notify.conversation_of(name), []
+    if not seat or not seat[3]:
         return ""
+    with suppress(OSError, ValueError):
+        said = seat[0].said(*seat[1:])
     last = said[-1] if said else {}
     return reminder(name, last["text"] if last.get("who") == "model" else "")
-
-
-def shown(name, harness, found, owed):
-    """Whether every standing question in `owed` has appeared in a model message of `name`'s
-    conversation (always True where `stop_enforced` does not apply)."""
-    if not owed or (said := _said(name, harness, found)) is None:
-        return True
-    messages = [entry["text"] for entry in said if entry.get("who") == "model"]
-    return all(any(not reminder(name, text, owed=[q]) for text in messages) for q in owed)

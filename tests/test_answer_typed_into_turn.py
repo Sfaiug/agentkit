@@ -1,15 +1,14 @@
 """What the owner types into a seat's turn after it asked answers its question.
 
-A seat that asks while its turn runs keeps the question back and asks it when the turn ends.
-Its owner reads it in the pane and often answers at once; a message typed while a turn runs
-goes into that turn, and no prompt hook hears it.  The question used to stand as `needs you`,
-its card out, until the owner's next prompt, hours later.  Now the tick, before its card pass,
-answers a standing question whose seat's conversation holds a message of the owner's written
-after the question was said, by the path their prompt takes (`notify.answered`): its waits, the
-stall latch it lets go are their prompt's.  A message from
-before the question, or before another question standing beside it, answers nothing, and
-neither do ak's own lines (`user_messages` leaves them out).  A question still kept back waits
-for the look that asks it.
+The owner reads what a seat asks while its turn runs, and often answers at once; a message
+typed while a turn runs goes into that turn, and no prompt hook hears it.  The question used to
+stand as `needs you`, its card out, until the owner's next prompt, hours later.  Now every look,
+and the tick before its card pass, read the seat's conversation: a message of the owner's
+answers each standing question said before it, by the path their prompt takes
+(`notify.answered`): its waits, the stall latch it lets go are their prompt's.  It answers none
+said after it, and ak's own lines answer nothing (`user_messages` leaves them out).  A card's
+question still kept back waits for the look that asks it.  The turn's stop judges by the same
+dates, before any look records them.
 
 Offline: a sandbox HOME, a fake seat harness, Discord off.
 """
@@ -19,10 +18,11 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, history, notify, orch, watch
+from agentkit import config, history, notify, orch, questions, turn_end, watch
 
 SEAT = "fix-api"
 QUESTION = "Which schema should acme use? The parser reads both; v2 drops the legacy fields."
+LATER = "Ship the parser today? It needs the schema first."
 INBOX = "Merge acme#7? yes/no"
 
 
@@ -55,10 +55,11 @@ class AnswerTypedIntoTurn(Sandbox):
         self.stack.enter_context(patch.object(orch, "listing", return_value=[
             {"name": SEAT, "attached": False}]))
 
-    def asks_at(self, at):
-        """A question asked during its turn, kept back for its end."""
+    def asks_at(self, at, *command):
+        """A question asked during its turn: on a card, kept back for its end, or by command."""
         with patch.object(watch.time, "time", return_value=at):
-            self.assertTrue(notify.keep_back(SEAT, QUESTION))
+            self.assertTrue(notify.main(["needs", *command]) == 0 if command
+                            else notify.keep_back(SEAT, QUESTION))
 
     def turn_ends_at(self, at):
         """The turn ends, and a look finds it over and asks what it kept back."""
@@ -101,8 +102,12 @@ class AnswerTypedIntoTurn(Sandbox):
         self.tick_at(1310.0)
         self.assertEqual(notify.last(SEAT)["text"], QUESTION)
         self.assertNotIn("answered_at", notify.last(SEAT))
+        undated = {"session": SEAT, "kind": "needs", "text": QUESTION}      # nothing says it came after
+        config.write_latch(config.notify_path(SEAT), undated)
+        self.tick_at(1320.0)
+        self.assertEqual(questions.pending(SEAT, 990.0), [QUESTION])
 
-    def test_a_message_before_a_question_standing_beside_it_answers_neither(self):
+    def test_a_message_between_two_standing_questions_answers_the_one_before_it(self):
         self.asks_at(1000.0)
         with patch.object(notify.time, "time", return_value=1100.0), \
                 patch.dict(os.environ, {"AGENTKIT_SESSION": "inbox"}):
@@ -111,36 +116,76 @@ class AnswerTypedIntoTurn(Sandbox):
         self.turn_ends_at(1300.0)
         self.assertEqual(notify.last(SEAT)["said_at"], 1100.0)
         self.tick_at(1310.0)
-        self.assertIsNotNone(notify.last(SEAT))
-        self.harness.said.append(1200.0)        # after both: it answers both
+        self.assertEqual(notify.last(SEAT)["text"], INBOX)
+        self.harness.said.append(1200.0)
         self.tick_at(1320.0)
         self.assertIsNone(notify.last(SEAT))
 
     def test_a_question_asked_while_their_messages_are_read_still_stands(self):
         self.asks_at(1000.0)
         self.turn_ends_at(1100.0)
-        second = "Ship the parser today? It needs the schema first."
 
         def read_messages(*args, **kw):
             with patch.object(notify.time, "time", return_value=1250.0):
-                self.assertTrue(notify.keep_back(SEAT, second))
+                self.assertTrue(notify.keep_back(SEAT, LATER))
             return [{"at": 1200.0, "text": "Use v2."}]
         self.harness.user_messages = read_messages
         self.tick_at(1300.0)
         # kept back for its own turn's end, which their message came before
         self.assertEqual([q["text"] for q in watch.questions_kept(
-            watch.seat_read(SEAT).get("unasked"))], [second])
-        self.assertEqual(self.logs, [])
+            watch.seat_read(SEAT).get("unasked"))], [LATER])
+        self.assertIsNone(notify.last(SEAT))    # the first, said before it, is answered
 
     def test_a_question_still_kept_back_waits_for_the_look_that_asks_it(self):
         self.asks_at(1000.0)
         self.harness.said = [1200.0]
+        card = {"word": "needs you", "since": 1100.0, "episode": "acme"}    # its dialog, on the screen
+        config.write_latch(config.card_path(SEAT), card)
         self.tick_at(1250.0)                    # the turn still runs: nothing stands to answer
+        self.assertEqual(notify._card_read(SEAT), card)
         self.assertEqual([q["text"] for q in watch.questions_kept(
             watch.seat_read(SEAT).get("unasked"))], [QUESTION])
         self.turn_ends_at(1300.0)
         self.tick_at(1310.0)
         self.assertIsNone(notify.last(SEAT))
+
+    def test_a_prompt_waits_for_its_own_message_not_an_older_one(self):
+        """Its harness may write it only once the prompt's hook has returned."""
+        self.asks_at(1000.0, QUESTION)
+        self.harness.said = [1100.0]
+        self.asks_at(1150.0, LATER)
+        with patch.object(notify.time, "sleep", side_effect=lambda _: self.harness.said.append(1200.0)):
+            self.assertIs(notify.answer_written(SEAT, 1210.0, wait=60), True)
+        self.assertEqual(questions.pending(SEAT), [])
+
+    def stops(self, said="Done."):
+        """What the stop hook says as the turn ends on `said`: it waits for no lock."""
+        config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": 950.0})
+        with patch.object(notify, "session_lock", side_effect=AssertionError("it waits")):
+            return turn_end.held(SEAT, {"last_assistant_message": said}, [])
+
+    def test_a_turn_ends_without_asking_again_what_they_answered_by_typing_into_it(self):
+        """The look that records the answer may come only after the stop."""
+        config.plan_path(SEAT).write_text("- [ ] finish acme\n")
+        for command in ((QUESTION,), ()):       # by command, or on a card
+            with self.subTest(command=command):
+                self.harness.said = [900.0]
+                self.asks_at(1000.0, *command)
+                self.assertIn(QUESTION, self.stops())
+                self.harness.said.append(1200.0)
+                for said in ("Done.", f"You chose v2. {QUESTION}"):     # nor does it end the turn
+                    self.assertEqual(self.stops(said), turn_end.REASON)
+                self.asks_at(1250.0, LATER)
+                back = self.stops()
+                self.assertIn(LATER, back)
+                self.assertNotIn(QUESTION, back)
+                if not command:
+                    self.turn_ends_at(1300.0)
+                self.tick_at(1310.0)
+                self.assertEqual(questions.pending(SEAT), [LATER])
+                self.harness.said.append(1320.0)
+                self.tick_at(1330.0)
+                self.assertEqual(questions.pending(SEAT), [])
 
     def test_a_question_kept_back_reads_the_conversation_only_for_answers_that_name_it(self):
         """A turn runs for hours, and each look at its seat read all that was ever said there."""

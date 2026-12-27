@@ -3405,23 +3405,6 @@ def _composer_open(harness, found):
     return not _turn_in_flight(harness, found)[0] or _background_wait(harness, found)
 
 
-def keeps_back(name):
-    """Does a question that seat asks itself wait for the end of the turn it asks in?
-
-    It asks during its own turn, and may work on: until that turn ends its screen shows no
-    question and it waits for nobody.  So it does on every harness ak knows the seat to run,
-    the same way: where hooks report the turn's end a look follows at once, and where only
-    the screen shows it ak's next look finds it (`ask_kept_back`).  One asked while an older
-    question stands -- in a turn a run's result opened -- waits too, and is asked beside it
-    then (`notify._said`).
-    """
-    try:
-        harness = seat_model(config.load(), name)[0]
-    except config.Error:
-        return False
-    return bool(harness)
-
-
 def questions_kept(unasked):
     """The questions a seat's record keeps back for their turn's end, in the order kept, each
     with when the seat said it (`at`) and that end (`ended`) once each is on record.  One the
@@ -3772,9 +3755,8 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
     * a worker token dies within a fortnight or is dead -- every session says so, on any
       harness, because any seat's next turn on it can be the one that fails;
     * a question on its screen is him even during a turn, and so is one it asked with `ak
-      notify needs` that nothing has answered, from the end of the turn it asked in
-      (`keeps_back`), through any turn the owner did not open and paused or not; so is a move
-      to another account that failed, whatever its runs do;
+      notify needs` that nothing has answered, whatever turn runs and paused or not; so is a
+      move to another account that failed, whatever its runs do;
     * the owner paused it (`paused`), whatever of it still runs out;
     * a safety check refused its last turn and ak left that to him (`safety_held`), whatever its
       runs and its usage do;
@@ -4569,19 +4551,11 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             return {"word": "working", "since": began, "reason":
                     f"turn running {terminal_mod.format_age(at - began)}" if long else ""}
 
-    # A question its closing message left out is not the owner's yet: it goes back (`stop_nudge`)
-    if (not paused and not gone and harness and not waiting and _composer_open(harness, found)
-            and questions.unseen(name, harness, found)):
-        return {"word": "working", "reason": "repeating its question in the chat",
-                "since": found.get("began")}
-    # ... and so is a question it asked with `ak notify needs` that nothing has answered: it
-    # stays `needs you`, paused or not, through any turn the owner did not open and whatever
-    # its runs do, once a seat with no blocking Stop has shown it in the chat (`questions.shown`).
+    # ... and so is a question it asked with `ak notify needs` that nothing has answered: it is
+    # `needs you` from then on, paused or not, whatever turn runs and whatever its runs do.
     # A seat nobody is in names its number below, and a watcher's own alert about the seat
     # waits for its prompt (rung 5).
-    if (not gone and owner_question(last)
-            and (not harness or waiting or _composer_open(harness, found)
-                 or questions.shown(name, harness, found, notify.questions(last)))):
+    if not gone and owner_question(last):
         source = ({"question_source": "chat", "question_ids": notify.notice_question_ids(last)}
                   if card else {})
         in_turn = bool(turn()) and not _background_wait(harness, found)
