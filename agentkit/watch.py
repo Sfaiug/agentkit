@@ -3775,6 +3775,8 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
       (`keeps_back`), through any turn the owner did not open and paused or not; so is a move
       to another account that failed, whatever its runs do;
     * the owner paused it (`paused`), whatever of it still runs out;
+    * a safety check refused its last turn and ak left that to him (`safety_held`), whatever its
+      runs and its usage do;
     * a run it launched is unfinished and resumes itself, so the seat is working;
     * a harness turn is in flight, so the seat is working (a turn past three hours says so
       in its reason and keeps the word) -- parked run or not;
@@ -4544,9 +4546,13 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         return {"word": "needs you", "reason": clipped[1] or "waiting for you", "since": found.get("began"),
                 "question": True, **({"question_source": "clipped", "question_rule": notify.QUEUED_RULE,
                                       "question_ids": clipped[0]} if card else {})}
+    # Codex runs no hook where a turn fails: the one its owner was told of (`safety_held`) is over,
+    # and its last, until a hook is heard later than any was by then (`config.heard_at` only grows).
+    refused = (_stamp(found.get("hooked_at")) or 0) <= (stalls.get(name) or {}).get("heard", -1)
+
     def turn():
         """2b. a turn in flight, which only a seat somebody is still in has a screen to show"""
-        if not harness or gone or waiting:
+        if not harness or gone or waiting or refused:
             return
         flight, began = _turn_in_flight(harness, found)
         # The relaunch supplied the first prompt even if the last look still shows
@@ -4594,6 +4600,10 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # The owner, 21 Dec 2026: "pause and play is good".  What only they can settle is above.
     if paused and not gone:
         return {"word": "paused", "reason": "nothing new starts until play", "since": None}
+    # So is a turn a safety check refused, whatever its runs, its `ak wait` and its usage do.
+    if refused and last and not gone:
+        return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
+                "since": last.get("time")}
     # What ak moves in the seat besides what it waits on, each read at its own rung below.
 
     def done():
@@ -8428,6 +8438,9 @@ def safety_held(cfg, session, harness, state, dry_run, log):
     name, on = session["name"], False
     with suppress(config.Error):    # mistyped is off
         on = config.continue_safety_pause(cfg)
+    # its hooks' own word, which no look may have written down yet; and before its record, which has
+    # a line before its hook runs
+    heard = (last_look(name, harness) or {}).get("hooked_at") or 0
     try:
         found = None if on else safety_refusal(orch.harness_plugin(harness), name)
     except OSError:
@@ -8441,7 +8454,8 @@ def safety_held(cfg, session, harness, state, dry_run, log):
         return False
     text = (f"{name} is paused by its provider's safety check and Continue after safety pause is "
             "off; press this session's number and get it going again, or turn that on (c).")
-    if told and notify.last(name):      # none where a question now settled kept it out
+    # told of this turn, no earlier one's; no notice where a question now settled kept it out
+    if told and entry.get("heard") == heard and notify.last(name):
         return True
     if dry_run:
         log(f"would notify needs: {text}")
@@ -8451,7 +8465,8 @@ def safety_held(cfg, session, harness, state, dry_run, log):
             return True     # opened or renamed meanwhile: the next look tells
         now = time.time()       # not the refusal's: a notice taken back is never said again
         if notify.shaped("needs", text, session=name, event_id=f"stall:{name}:{now}") == 0:
-            state["stalls"][name] = {"kind": "safety", "since": now, "told": now, "notice": text}
+            state["stalls"][name] = {"kind": "safety", "since": now, "told": now, "notice": text,
+                                     "heard": heard}
             _write_state(state)     # replace an older told latch before the next sync
             log(f"{name}: a safety check stopped it; asked the user")
         else:
