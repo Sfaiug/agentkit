@@ -16,7 +16,7 @@ import threading
 import time
 import unicodedata
 from collections import namedtuple
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import lru_cache, wraps
 from itertools import groupby
 
@@ -2109,11 +2109,12 @@ def counting(word, done, total):
     up as it was: its header names that screen then the step under way, `config · applying 2
     of 7` (header_line), and its rule is filled by the share done (rule_line), as an update
     fills it.  No other row is written, and the next draw writes these two again (`over`).
-    Read a line at a time, nothing is said."""
+    Read a line at a time, nothing is said, nor on a terminal gone: the job goes on without it."""
     if taken():
         name = " · ".join(filter(None, (_UP_OF and _UP_OF[0], f"{word} {done + 1} of {total}")))
-        over(f"\0337\033[1;1H{cleared(header_line(name, time.strftime('%H:%M')))}"
-             f"\033[2;1H{cleared(rule_line(filled=done / total))}\0338")
+        with suppress(OSError):
+            over(f"\0337\033[1;1H{cleared(header_line(name, time.strftime('%H:%M')))}"
+                 f"\033[2;1H{cleared(rule_line(filled=done / total))}\0338")
 
 
 def doing(job, titled=True):

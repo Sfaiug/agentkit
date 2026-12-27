@@ -7,7 +7,9 @@ by the names they go by then.
 from contextlib import redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
+import signal
 import sys
 import unittest
 from unittest.mock import Mock, patch
@@ -135,6 +137,13 @@ class ApplyLive(Sandbox):
         cfg["models"]["sonnet"] = {**cfg["models"]["fable"], "model": model,
                                    "label": "Sonnet 4.6", "effort": effort}
         config.save(cfg, {**cfg["defaults"], "orchestrator": orchestrator, **roles})
+
+    def test_a_connection_that_drops_at_the_first_session_leaves_none_behind(self):
+        self.addCleanup(signal.signal, signal.SIGHUP,
+                        signal.signal(signal.SIGHUP, signal.default_int_handler))
+        self.switch.side_effect = lambda *_a, **_kw: os.kill(os.getpid(), signal.SIGHUP)
+        self.assertEqual(self.apply((None, "enter"))[2], {"alpha", "beta", "gamma"})
+        self.assertEqual(self.switch.call_count, 3)
 
     def test_stale_enter_never_switches_in_place_to_a_new_orchestrator(self):
         self.closed.update(("beta", "gamma"))

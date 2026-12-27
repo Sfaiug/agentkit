@@ -1082,13 +1082,15 @@ RUNS_DID = "reading what your runs did"              # what run history reads ar
 def _uninterruptible():
     """Hold off Ctrl+C, Ctrl+\\ and Ctrl+Z -- both as terminal control signals on the process
     group (`terminal.no_control`) and as signals to this process -- while a job runs, restoring
-    them once it finishes."""
-    saved = {}
+    them once it finishes.  Nor does a connection that drops end it part-way: its hang-up is
+    ignored, by what the job runs too.  A kill waits for the job's end."""
+    saved, killed = {}, []
+    apart = {"SIGHUP": signal.SIG_IGN, "SIGTERM": lambda *_: killed.append(True)}
     try:
-        for name in ("SIGINT", "SIGQUIT", "SIGTSTP"):
+        for name in ("SIGINT", "SIGQUIT", "SIGTSTP", *apart):
             number = getattr(signal, name, None)
             if number is not None:
-                saved[number] = signal.signal(number, lambda *_: None)
+                saved[number] = signal.signal(number, apart.get(name, lambda *_: None))
     except ValueError:
         pass
     try:
@@ -1097,6 +1099,8 @@ def _uninterruptible():
     finally:
         for number, handler in saved.items():
             signal.signal(number, handler)
+        if killed:
+            os.kill(os.getpid(), signal.SIGTERM)
 
 
 def spinner_lines(doing, began, above, keys):
@@ -1130,7 +1134,7 @@ def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", bac
     it lands raises Back (terminal.queued_keys).
     With `back=False`, the wait cannot be left: no key line is drawn, Ctrl+C, Ctrl+\\, Esc, a
     click and every other key are let go (including any already queued when it ends), and at
-    the end of input it draws no more and still waits for the answer.
+    the end of input, or on a terminal gone, it draws no more and still waits for the answer.
     """
     def leaves(key):
         return key.name in ("esc", "eof") or (
@@ -1171,6 +1175,10 @@ def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", bac
                 if spots is not None and any(map(leaves, queued)):
                     raise Back
                 return fetch.answer()
+        except OSError:
+            if back:
+                raise
+            return fetch.answer()
         finally:
             if not back and terminal.taken():
                 terminal.drop_keys()
@@ -8251,6 +8259,7 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
         here, asked = selection.refresh(*read_live(), here=here), ask(False)
         return here
 
+    @_uninterruptible()
     def apply_once(shown_lines, shown_places):
         terminal.frame("config", shown_lines, "", places=shown_places)
         providers = usage.held(cfg)       # what orders a move's logins, as `c` reads them

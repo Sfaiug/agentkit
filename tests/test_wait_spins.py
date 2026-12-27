@@ -12,6 +12,7 @@ from pathlib import Path
 import pty
 import select
 import signal
+import subprocess
 import sys
 import termios
 import threading
@@ -161,6 +162,27 @@ class Spins(unittest.TestCase):
         with patch.object(terminal, "taken", return_value=False):
             self.assertEqual(menu.waited(slow, "config · restarting", back=False), "ok")
         caller.join(5)
+
+    def test_back_false_goes_on_on_a_terminal_gone_and_a_kill_waits_for_its_end(self):
+        heard, drawn = [], threading.Event()
+        self.addCleanup(signal.signal, signal.SIGTERM,
+                        signal.signal(signal.SIGTERM, lambda *_: heard.append("killed")))
+
+        def gone(*_a, **_kw):
+            drawn.set()
+            raise OSError("the terminal is gone")
+
+        def work():         # what it runs is in the foreground too, and gets the same hang-up
+            drawn.wait(5)
+            os.kill(os.getpid(), signal.SIGTERM)
+            return subprocess.check_output(["sh", "-c", "kill -HUP $$; echo on"]), list(heard)
+
+        with open(os.devnull) as keyboard, patch.object(sys, "stdin", keyboard), \
+                patch.object(terminal, "taken", return_value=True), \
+                patch.object(terminal, "frame", gone), patch.object(terminal, "over", gone):
+            self.assertEqual(menu.waited(work, "restarting", back=False), (b"on\n", []))
+            terminal.counting("applying", 1, 3)     # nor does the next of several jobs end there
+        self.assertEqual(heard, ["killed"])
 
     def test_back_false_exits_promptly_under_continuing_input(self):
         worker, release, reads = [], threading.Event(), 0
