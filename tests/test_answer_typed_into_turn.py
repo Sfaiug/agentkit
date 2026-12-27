@@ -14,6 +14,7 @@ SEAT = "fix-api"
 QUESTION = "Which schema should acme use? The parser reads both; v2 drops the legacy fields."
 LATER = "Ship the parser today? It needs the schema first."
 INBOX = "Merge acme#7? yes/no"
+AGAIN = notify.AGAIN.format("their message")
 
 
 class Harness:
@@ -27,7 +28,10 @@ class Harness:
     def conversation(self, record, cwd):
         return "c1"
 
-    def user_messages(self, record, cwd, conversation, *, seat=None):
+    def card_reply(self, said):
+        return False
+
+    def user_messages(self, record, cwd, conversation, **_kw):
         return [{"at": at, "text": "words"} for at in self.said]
 
 
@@ -170,14 +174,37 @@ class AnswerTypedIntoTurn(Sandbox):
                 self.asks_at(1250.0, LATER)
                 back = self.stops()
                 self.assertIn(LATER, back)
-                self.assertNotIn(QUESTION, back)
                 if not command:
+                    self.assertNotIn(QUESTION, back)
                     self.turn_ends_at(1300.0)
+                    self.tick_at(1310.0)
+                    back = self.stops()
+                # no prompt brought the seat what their message may leave open: one stop does
+                self.assertIn(f"{AGAIN} {QUESTION}\n", back)
+                self.assertNotIn(QUESTION, self.stops())
                 self.tick_at(1310.0)
                 self.assertEqual(questions.pending(SEAT), [LATER])
                 self.harness.said.append(1320.0)
                 self.tick_at(1330.0)
                 self.assertEqual(questions.pending(SEAT), [])
+                self.assertEqual(self.stops(), f"{AGAIN} {LATER}")
+
+    def test_only_what_no_prompt_carried_is_owed_to_the_seat_after_their_message(self):
+        """A line, which waits for its quiet prompt where no stop takes it (`watch.tell_owed`)."""
+        long = "Ship the parser today?" + " It needs the schema first." * 40
+        for at, prompt, question, owed in ((1000.0, "words", QUESTION, None),
+                                           (2000.0, "a check-in", QUESTION, QUESTION),
+                                           (3000.0, None, long, long[:notify.ASK_CAP])):
+            with self.subTest(prompt=prompt):
+                self.asks_at(at, question)
+                if prompt:
+                    self.assertIn(question, notify.answer_context(SEAT, prompt))
+                self.harness.said.append(at + 200)
+                self.tick_at(at + 210)
+                self.assertEqual(questions.pending(SEAT), [])
+                self.assertEqual([line["line"] for line in questions.left(SEAT)],
+                                 [f"{AGAIN} {owed}"] if owed else [])
+                watch.owed_heard(SEAT, questions.left(SEAT))
 
     def test_a_question_kept_back_reads_the_conversation_only_for_answers_that_name_it(self):
         """A turn runs for hours, and each look at its seat read all that was ever said there."""

@@ -498,6 +498,8 @@ def answered(session, at, typed=None, replies=None):
             notice_ids = set(notice_question_ids(previous))
             remaining = [q for q in questions(previous) if q not in matched]
             if remaining:
+                if replies is None:
+                    ask_again(session, previous, matched)
                 matched_keys = {question_key(q) for q in matched}
                 waited(session, {"asked_at": {k: v for k, v in (previous.get("asked_at") or {}).items()
                                              if k in matched_keys}}, at)
@@ -529,6 +531,8 @@ def answered(session, at, typed=None, replies=None):
         if at > card.get("since", math.inf) and not _queue_card_open(session, card):
             _retire(card)
         waited(session, previous, at)
+        if replies is None:
+            ask_again(session, previous, questions(previous))
         record_answer()
     watch.forget(session, acknowledge=False)    # after the notice lock: forget takes the state lock
     return True
@@ -736,57 +740,75 @@ def ak_prompt(session, said, notice, seat=None):
     reaches the prompt hook as a typed one does (Codex 0.179.0); the owner's own prompt in the
     same words answers by the conversation, where that line keeps its `message_id`
     (`answer_written`).  Given its `seat` (`conversation_of`), a prompt hook tells it sooner: a
-    harness writes a prompt there only after that hook, so with each line ak typed there already
-    the one it hears is the owner's.
+    harness writes a prompt there only after that hook, so with each line ak typed written in one
+    of the seat's conversations already, the one it hears is the owner's.
     """
     since = (notice or {}).get("time")
     if not isinstance(since, (int, float)) or not said:
         return False
     # by its key: asked again in other spelling, a question keeps its first words (`_said`)
     asking = any(question_key(q).casefold() in question_key(said).casefold() for q in questions(notice))
-    since = 0 if asking else since
-    typed = sum(sent.get("text") == said for sent in typed_since(session, since))
-    if not typed or not seat or not seat[3]:
-        return typed > 0
+    typed = [sent for sent in typed_since(session, 0 if asking else since) if sent.get("text") == said]
+    if typed and seat and seat[3]:
+        waiting = []
+        with suppress(OSError, ValueError):
+            seat[0].user_messages(*seat[1:], seat=session, waiting=waiting)
+            return any(sent in waiting for sent in typed)
+    return bool(typed)
 
-    def written(messages):
-        return sum(m["text"] == said and m["at"] >= since for m in messages)
-    try:
-        return written(seat[0].user_messages(*seat[1:])) - written(owner_messages(session, seat)) < typed
-    except (OSError, ValueError):
-        return True
+
+AGAIN = "You asked the owner; ask again now any {} leaves open:"
 
 
 def answer_context(session, said):
     """The open questions this prompt may answer, read before its background look answers them.
     The owner's words answer them all (`answered`): only their seat can tell which they leave
-    open, and is told to ask those again.  A card its running turn asked it has in view, so that
-    is not repeated to it; an answer on a native card leaves every other question up.
+    open, and is told to ask those again; an answer on a native card leaves every other up.
+    What this prompt carries is written down, for `ask_again` to say the rest.
 
     Read without the notice lock: a sender holds it while typing a prompt and waiting for
     this hook. Each question keeps its own last-asked date, or an older notice's timestamp.
     """
     from . import questions as asking, watch
-    # Before the notice: a question goes from the seat's record to it, so one is seen in either.
-    kept = asking.unskipped(session, watch.questions_kept(watch.seat_read(session).get("unasked")))
-    notice = last(session)
-    standing = notice if watch.owner_question(notice) else {}
-    if not (standing or kept):
+    if not (standing := asking.asked(session)):
         return ""
     seat = conversation_of(session)
-    if seat and seat[0].card_reply(said) or ak_prompt(session, said, standing or {
-            "questions": [q["text"] for q in kept], "time": kept[0].get("at")}, seat):
+    if seat and seat[0].card_reply(said) or ak_prompt(
+            session, said, {"questions": [*standing], "time": min(standing.values())}, seat):
         return ""
-    dated = standing.get("asked_at") or {}
-    asked = {q: dated.get(question_key(q), notice["time"]) for q in questions(standing)}
-    # an ended turn's cards too, dated as their notice will be: this prompt can come before it
-    asked.update((q["text"], q["ended"]) for q in kept if "ended" in q)
-    context = []
-    for question, at in asked.items():
-        stamp = datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-        context.append(f"Asked {stamp}:\n{question}")
-    return "\n\n".join(["You asked the owner; ask again now any this leaves open" + (":" if context else "."),
-                        *context])
+    marks = watch.seat_read(session)
+    # A card answered in the turn that asked it is kept until that turn ends.  Read for one
+    # alone: a long conversation takes seconds, and the prompt waits.
+    asked = asking.asked(session, reply_at(session, 0, seat) or 0) if marks.get("unasked") else standing
+    if not asked:
+        return ""
+    keys = {question_key(q) for q in standing}
+    watch.seat_write(session, carried={
+        **{key: words for key, words in (marks.get("carried") or {}).items() if key in keys},
+        **{question_key(q): question_key(said) for q in asked}})
+    return "\n\n".join([AGAIN.format("this"), *(
+        f"Asked {datetime.fromtimestamp(at, timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}:\n{question}"
+        for question, at in asked.items())])
+
+
+def ask_again(session, notice, closed):
+    """A message of the owner's answered those questions of that notice's: each it came to with no
+    prompt context (`answer_context`) -- its harness's prompt hook carries none, or it went into
+    a running turn that no hook heard -- is owed to the seat as a line, which its next stop or
+    quiet prompt takes.  The caller holds the notice lock."""
+    from . import questions as asking, watch
+    carried = watch.seat_read(session).get("carried") or {}
+    written = [m for m in owner_messages(session) if "replies" not in m] if carried else []
+
+    def told(question):
+        words = next((m["text"] for m in written if m["at"] > said(notice, question)), None)
+        key = question_key(question)
+        return key in carried and (words is None or question_key(words) == carried[key])
+    if left := [question_key(q) for q in asking.own(closed) if not told(q)]:
+        whole, short = (f"{AGAIN.format('their message')} {ALSO.join(q[:cap] for q in left)}"
+                        for cap in (None, ASK_CAP))
+        watch.owe_line(session, None, {
+            "line": short[:watch.longest()] if watch.too_long(whole) else whole, "again": True})
 
 
 def progress(session, capture, seat_harness):

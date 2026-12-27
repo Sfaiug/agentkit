@@ -5727,7 +5727,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     what its old harness ran in the background is named, the line the new one opens on
     (`watch.relaunched`); neither where the owner closed the seat.
     What its owner has yet to answer stays on record, and between turns that line has the new
-    model put it in its chat (`questions.reminder`); moved while ak asked how it goes on, it is
+    model put it in its chat (`questions.unwritten`); moved while ak asked how it goes on, it is
     told to go on.
     The record names the new model before the harness is up, so no redress draws the old
     one after it. Nothing on its screen refuses the move: the owner moving it knows what is
@@ -5852,8 +5852,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         # another model, or a new conversation at another effort, is told to go on where ak asked how
         goes_on = not kept or old_model != model
         # what its owner has yet to answer
-        asks = " ".join(questions.reminder(
-            name, "", questions.own(questions.pending(name))).split())
+        asks = " ".join(questions.unwritten(
+            "", questions.own(questions.pending(name))).split())
         # A pending line belongs to the conversation. Reading a handover between turns
         # leaves nothing for another conversation to continue.
         # The background work it names ended with its harness: no turn, and owed wherever it goes.

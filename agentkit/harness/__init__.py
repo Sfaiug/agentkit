@@ -1055,7 +1055,7 @@ class Harness:
         hook = self._hook("card_reply")
         return bool(hook and hook(said))
 
-    def user_messages(self, record, cwd, conversation, *, seat=None):
+    def user_messages(self, record, cwd, conversation, *, seat=None, waiting=None):
         """Owner messages, oldest first, as {at: Unix seconds, text: original words}.
 
         The plugin rejects its own synthetic input. A queued result must match both its
@@ -1064,7 +1064,8 @@ class Harness:
         (`notify.conversations_of`): the one it names, and each copy of that line in another,
         else the first after it in another, as a screen showing another than the seat's record
         names takes it (`grokbuild.follow`).
-        Relayed owner replies and identical later prompts stay.
+        Relayed owner replies and identical later prompts stay.  Given a list `waiting`, each
+        receipt whose line none of those conversations holds yet is added to it.
         A native answer may include `replies`, the opaque ids of the questions it answers.
         """
         hook = self._hook("user_messages")
@@ -1121,7 +1122,12 @@ class Harness:
         # Reserve identified lines before a typing receipt can take them by text.
         receipts = entries(config.seat_file("input", seat))
         for sent in sorted(receipts, key=lambda row: "message_id" not in row):
-            if sent.get("harness") == self.name and (line := match(sent)):
+            if sent.get("harness") != self.name:
+                continue
+            if not (line := match(sent)):
+                if waiting is not None:
+                    waiting.append(sent)
+            else:
                 named, found = self.went_into(sent), said[line[0]][line[1]]
                 # Claude opens a compacted conversation on copies of the last messages before it
                 same = {line} | {(into, index) for at, into, index in lines

@@ -9,14 +9,23 @@ import re
 from contextlib import suppress
 
 
-def pending(name, typed=0):
-    """What that seat asks its owner, less each question said before a message they `typed`."""
+def asked(name, typed=0):
+    """Each question that seat asks its owner, by when it last asked it, less each said before a
+    message they `typed` or before what a reopened seat asks in its place (`notify.again`)."""
     from . import notify, watch
-    notice = notify.last(name)
-    standing = notify.questions(notice) if watch.owner_question(notice) else []
+    # Before the notice: a question goes from the seat's record to it, so one is seen in either.
     kept = unskipped(name, watch.questions_kept(watch.seat_read(name).get("unasked")))
-    return list(dict.fromkeys([*(q for q in standing if notify.said(notice, q) >= typed),
-                               *(q["text"] for q in kept if q.get("at", typed) >= typed)]))
+    notice, before = notify.last(name), max(typed, notify.again(kept))
+    dated = notice.get("asked_at") or {} if watch.owner_question(notice) else None
+    standing = {} if dated is None else {
+        q: dated.get(notify.question_key(q), notice.get("time"))
+        for q in notify.questions(notice) if notify.said(notice, q) >= before}
+    return standing | {q["text"]: q.get("at", before) for q in kept if q.get("at", before) >= before}
+
+
+def pending(name, typed=0):
+    """What that seat asks its owner (`asked`)."""
+    return list(asked(name, typed))
 
 
 def own(items):
@@ -97,10 +106,21 @@ def listed(text):
     return "\n".join(lines + [", ".join(items) + "."] * bool(items))
 
 
+def left(name):
+    """The lines that ask that seat for what a message of its owner's may leave open
+    (`notify.ask_again`), but one on its way into its composer."""
+    from . import watch
+    return [line for line in watch.seat_read(name).get("owed_lines") or ()
+            if line.get("again") and "typed" not in line]
+
+
 def reminder(name, message, owed=None):
-    items = pending(name) if owed is None else owed
-    if not items:
-        return ""
+    """What goes back with a stop: those lines, and each question `message` leaves out."""
+    return "\n\n".join(filter(None, (*(line["line"] for line in left(name)),
+                                     unwritten(message, pending(name) if owed is None else owed))))
+
+
+def unwritten(message, items):
     said = words(message), words(listed(message))
     missing = [question for question in items
                if not any(words(question) in shown for shown in said)]
@@ -113,7 +133,7 @@ def reminder(name, message, owed=None):
 
 
 def unseen(name, harness, found):
-    """`reminder` for a seat with no blocking Stop, its closing message the newest in its
+    """`unwritten` for a seat with no blocking Stop, its closing message the newest in its
     conversation (`said`) and only if the model's; an unreadable one proves no delivery.  After
     a turn the owner interrupted (`found`), or for a seat owning no conversation, nothing:
     it rests, as nothing would ever prove it seen."""
@@ -126,5 +146,5 @@ def unseen(name, harness, found):
     with suppress(OSError, ValueError):
         said = seat[0].said(*seat[1:])
     last = said[-1] if said else {}
-    return reminder(name, last["text"] if last.get("who") == "model" else "",
-                    owed=pending(name, notify.reply_at(name, 0, seat) or 0))
+    return unwritten(last["text"] if last.get("who") == "model" else "",
+                     pending(name, notify.reply_at(name, 0, seat) or 0))

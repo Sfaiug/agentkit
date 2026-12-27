@@ -65,17 +65,24 @@ class CodexQuestionCards(Sandbox):
         self.add('response_item', {'type': 'function_call', 'name': 'request_user_input_async',
                  'call_id': 'call-new', 'arguments': json.dumps(repeated['tool_input'])}, 10003)
 
+    def says(self, text, at):
+        self.add('event_msg', {'type': 'item_completed', 'item': {
+            'type': 'UserMessage', 'content': [{'type': 'text', 'text': text}]}}, at)
+
     def test_the_owners_words_reach_the_turn_with_each_question_they_may_leave_open(self):
         """They answer every open question: Codex puts its cards away for a message of theirs."""
         def told(said='Blue; the shape can wait.'):
             return notify.answer_context(SEAT, said)
-        again = 'You asked the owner; ask again now any this leaves open'
+
+        def listed(*asked):
+            return notify.AGAIN.format('this') + ''.join(
+                f'\n\nAsked 1970-01-01 02:46:{at} UTC:\n{q}' for q, at in asked)
+        both = listed(*((q, 40) for q in TEXTS))
         self.assertEqual(told(), '')
         self.ask()
         with patch.object(questions, 'dismissed', return_value={
                 codex.question_id('call-acme', i) for i in (0, 1)}):
             self.assertEqual(told(), '')                # both skipped
-        self.assertEqual(told(), again + '.')           # asked in the turn it reaches
         self.reply(0)
         card = notify.owner_messages(SEAT)[-1]['text']
         self.assertEqual(told(card), '')                # the other card is still up
@@ -83,17 +90,26 @@ class CodexQuestionCards(Sandbox):
             {'source': 'ak', 'at': 10002, 'text': 'continue', 'harness': 'codex',
              'conversation': 'acme-thread', 'after': 0}) + '\n')
         self.assertEqual(told('continue'), '')          # ak's own line
-        self.add('event_msg', {'type': 'item_completed', 'item': {
-            'type': 'UserMessage', 'content': [{'type': 'text', 'text': 'continue'}]}}, 10003)
-        self.assertEqual(told('continue'), again + '.')     # the owner's, once ak's is written
-        self.stopped()
-        listed = again + ':' + ''.join(f'\n\nAsked 1970-01-01 02:46:40 UTC:\n{q}' for q in TEXTS)
-        self.assertEqual(told(), listed)
-        port = {'title': 'Which port?'}
-        self.assertIsNone(codex.ask(dict(CALL, tool_use_id='call-port', tool_input={'questions': [port]})))
-        self.assertEqual(told(), listed)
-        watch.turn_ended(SEAT)                          # its turn over, not yet on the notice
-        self.assertEqual(told(), f"{listed}\n\nAsked 1970-01-01 02:46:40 UTC:\n{port['title']}")
+        self.says('continue', 10003)
+        # the owner's, once ak's is written, in a conversation the seat has left too
+        left = [(orch.harness_plugin('codex'), {}, str(self.root), 'acme-thread')]
+        with patch.object(notify, 'conversations_of', return_value=left), \
+                patch.object(notify, 'conversation_of', return_value=(*left[0][:3], 'acme-fresh')), \
+                patch.object(codex, 'transcript', side_effect=lambda record, cwd, conversation, *_a:
+                             str(self.path) if conversation == 'acme-thread' else None):
+            self.assertEqual(told('continue'), both)
+        self.assertEqual(told('continue'), both)
+        self.assertEqual(told(), both)
+        self.says('Blue; the shape can wait.', 10004)
+        self.assertEqual(told(), '')                    # answered, and told so
+        with patch.object(notify.time, 'time', return_value=10005):
+            self.assertIsNone(codex.ask(dict(CALL, tool_use_id='call-new',
+                                             tool_input={'questions': ASKS[1:]})))
+            watch.turn_ended(SEAT)                      # its turn over, not yet on the notice
+        self.assertEqual(told('Also the logo.'), listed((TEXTS[1], 45)))
+        notify.answer_written(SEAT, at=10006)
+        self.assertEqual(questions.pending(SEAT), TEXTS[1:])
+        self.assertEqual(questions.left(SEAT), [])      # the colour's answer brought it along
 
     # Every harness keeps its native question cards. [21 Oct 2026]
     def test_native_cards_are_allowed_and_each_question_survives_acceptance_and_stop(self):

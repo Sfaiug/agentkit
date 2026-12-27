@@ -59,7 +59,7 @@ from contextlib import suppress
 from . import config, harness, lifecycle, notify, questions, usage
 from .handback import handback_reason
 from .stop import live_unrecorded, question_refused, recorded_ending, untested, ways_out
-from .watch import keep, start_look, turn_ended
+from .watch import keep, owed_heard, start_look, turn_ended
 
 LIMIT = 2           # blocks in one turn; the third stop stands
 REASON = ("You stopped with work open and nothing recorded: no question asked through the question "
@@ -383,6 +383,7 @@ def held(launched, payload, records=None):
         else:
             return ""    # still stuck: the owner was asked once, and nothing has changed
     owed = questions.own(latest)
+    left = questions.left(seat)
     delivery = questions.reminder(seat, said, owed=owed)
     # The owner, 17 Dec 2026, of the seats they paused: "let them finish their work, btu then not
     # continue".  Sent back to work at each stop, one of them ran on for four days.
@@ -410,6 +411,7 @@ def held(launched, payload, records=None):
             asked_owner(seat, last_message(payload))
         return ""    # the third stop stands: the owner is paged with what the seat is stuck on
     config.write_latch(latch, {**record, "session": launched, "turn": turn, "blocks": blocks})
+    owed_heard(seat, left)
     return delivery or (parked_reason(undecided) if undecided else config.name_owed(seat) or REASON)
 
 

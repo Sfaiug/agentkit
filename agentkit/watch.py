@@ -7006,6 +7006,16 @@ def owe_line(name, was, *owed, wait=True, **fields):
         return True
 
 
+def owed_heard(name, lines):
+    """Those lines owed to that seat went back with its Stop, which waits for no send lock: the
+    record's own is all this takes, as `turn_ended`."""
+    if lines:
+        with suppress(OSError, config.Error), seat_lock(name):
+            data = seat_read(name)
+            _seat_put(name, data, {"owed_lines": [
+                line for line in data.get("owed_lines") or () if line not in lines] or None})
+
+
 def tell_owed(name, log, cfg=None):
     """The oldest line owed to that seat goes in at its quiet prompt (`type_at_prompt`),
     never onto text the owner typed there; the tick asks this of every seat, so the line waits
