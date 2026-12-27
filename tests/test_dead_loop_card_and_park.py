@@ -1,6 +1,6 @@
 """A dead loop is told of only when nothing will resume it, and parked at its third death.
 
-Whoever notices a death first -- the menu, `ak run status`, a job waiter, all of them a
+Whoever notices a death first -- `ak run status`, a job waiter, the tick, all of them a
 `reap` -- records it, and any number of reaps before the tick's resume stay quiet. The
 third death within an hour parks the run and is told once, whoever recorded it.
 
@@ -78,7 +78,7 @@ class DeadLoopCardAndPark(unittest.TestCase):
         return True
 
     def look(self):
-        """A menu redraw, `ak run status` or a job waiter: a reap and nothing else."""
+        """`ak run status` or a job waiter: a reap and nothing else."""
         run.reap(self.dir, record.read_state(self.dir))
 
     def tick(self, now):
