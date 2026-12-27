@@ -66,6 +66,18 @@ class InventoryFailure(unittest.TestCase):
                 self.assertTrue(worktrees.stop_checkout(state, lines.append, keep_branch=True))
                 self.assert_saved(wt, state)
 
+    def test_a_checkout_that_goes_after_all_is_not_recorded_as_kept(self):
+        for branch_stays in (True, False):
+            with self.subTest(branch_stays=branch_stays):
+                directory, wt, state = self.checkout(f"fix-api-{branch_stays}".lower())
+                self.edit(wt)
+                with self.failing("tracked", {1}):
+                    self.assertFalse(worktrees.stop_checkout(state, lambda _: None, keep_branch=True))
+                self.assertTrue(record.read_state(directory)["checkout_kept"])
+                self.assertTrue(worktrees.stop_checkout(state, self.fail, keep_branch=branch_stays))
+                self.assertEqual((state["checkout_kept"], record.read_state(directory)["checkout_kept"]),
+                                 (False, False))
+
     def test_a_failed_index_comparison_keeps_stopped_and_merged_checkouts(self):
         for stage in ("staged diff", "index diff"):
             for merged, code in ((False, 128), (False, 0), (True, 128), (True, 0)):

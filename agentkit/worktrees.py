@@ -744,7 +744,10 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir=None):
             _check_preservation(state, current, wt)
             if cleaned and wt.exists() and not preserve_checkout(state, wt, log, current=current):
                 return False
-        return _take_checkout(state, wt, log, keep_branch)
+        removed = _take_checkout(state, wt, log, keep_branch)
+        if state.get("checkout_kept") is False:     # kept once, and gone now
+            current["checkout_kept"] = False
+        return removed
 
 
 def _take_checkout(state, wt, log, keep_branch):
@@ -766,6 +769,8 @@ def _take_checkout(state, wt, log, keep_branch):
     if code != 0 and retention.present(wt):
         log(f"WARN could not remove worktree {wt}: {out}")
         return False
+    if state.get("checkout_kept"):
+        state["checkout_kept"] = False
     if keep_branch:
         return True
     dropped = drop_local_branch(repo, branch, log)
