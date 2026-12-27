@@ -44,6 +44,7 @@ ROWS = ["Claude Code",
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"   # a seat's, on a mark
 ORCH_KEYS = "  ↑↓←→ move   esc back"   # on the orchestrator in use
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
+LIT_KEYS = "  ↑↓←→ move  ⏎ models  n new   c config   esc leave"   # back from a seat's, `models` still lit
 
 
 def lines(screen):
@@ -83,10 +84,10 @@ class ConfigScreen(unittest.TestCase):
         self.opened = self.term.wait(lambda screen: HEADS in lines(screen)
                                      and key_line(screen) == ORCH_KEYS)
 
-    def leave(self):
-        """Esc back to the main screen, and Esc again leaves the menu."""
+    def leave(self, keys=LIT_KEYS):
+        """Esc back to the main screen, its key line `keys`, and Esc again leaves the menu."""
         self.term.keys("Escape")
-        main = self.term.wait(lambda screen: key_line(screen) == MAIN_KEYS)
+        main = self.term.wait(lambda screen: key_line(screen) == keys)
         self.assertTrue(main.startswith("agentkit "), main)
         self.assertNotIn("config", lines(main)[0])
         self.term.keys("Escape")
@@ -106,7 +107,7 @@ class ConfigScreen(unittest.TestCase):
         shown = block(self.term.wait("  Version "))
         self.assertEqual(shown[6:len(ROWS) + 1], ROWS[5:])
         self.assertTrue(shown[len(ROWS) + 1].startswith("  Version "), shown)
-        self.leave()
+        self.leave(MAIN_KEYS)
 
     def test_the_key_line_names_what_space_and_enter_do_under_the_highlight(self):
         self.term.keys("Right")
