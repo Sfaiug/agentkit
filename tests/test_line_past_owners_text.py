@@ -17,6 +17,7 @@ DRAFT = "and add these posts"
 DOCS = "The docs finished."
 PASTE = "[Pasted Content 1190 chars]"      # what Muse hands its editor, and sends alone after
 GROK_PASTE = "[Pasted: 40 lines]"           # what Grok's editor never takes
+ANSWER = "  /btw why?\n\n    Yes.\n\n  c to copy · f to fork · esc to close\n"
 FIXTURES = REPO / "tests/fixtures"
 
 
@@ -65,6 +66,19 @@ class LinePastOwnersText(EditorSeat):
         self.late = 99
         self.assertTrue(self.typed_line())
         self.assertEqual((self.typed, self.sent, self.composer), ([], [LINE, DOCS], DRAFT))
+
+    def test_a_side_question_s_answer_makes_way_for_the_line(self):
+        """Closed for a line that goes in alone: none where its seat is paused or asks, or its owner is there."""
+        self.show("")
+        with patch.object(watch, "pane_text", side_effect=lambda *_: self.read() if self.keys else ANSWER):
+            for paused, early, asks, keys in (True, 0, 0, []), (False, 1, 0, []), (False, 0, 1, []), (False, 0, 0, ["Space", "Enter"]):
+                config.set_seat_paused(self.seat["name"], paused)
+                self.untouched(watch.DRAFT_STILL - early)
+                with patch.object(watch, "asking", return_value=bool(asks)):
+                    self.assertFalse(asks and watch.type_into(self.seat, LINE, print))
+                    self.tick()
+                self.assertEqual(self.keys[:2], keys)
+        self.assertEqual((self.sent[0], self.told()), (LINE, True))
 
     def test_text_comes_back_at_once_though_the_line_s_enter_was_the_last_key_its_terminal_took(self):
         press = self.press
