@@ -24,7 +24,7 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from string import Template
 
 # What a box never passes on: GitHub tokens, and the SSH agent's address.
@@ -348,6 +348,21 @@ def _workspace(clean, cwd):
             raise
 
 
+def _shared(clean, cwd):
+    """The folders by which Git goes in every checkout of the repository at `cwd`.  A command gets
+    copies, which go with its box: a hook a turn left there ran outside at the next `git status`,
+    ak's own lines for `info/exclude` went wherever a turn had linked it, and its `git worktree
+    prune`, seeing none of the host's /tmp, unregistered each checkout in it."""
+    storage = _workspace(clean, cwd) - {Path(cwd).resolve()}
+    copies = {place / name for place in storage for name in ("hooks", "info", "worktrees")
+              if not any(other in place.parents for other in storage)}  # nor a worktree's own part
+    for path in copies:
+        with suppress(OSError):     # an overlay covers only what is there
+            path.mkdir()
+    # Mounted already, it is a copy: this box is within another.
+    return {path for path in copies if path.is_dir() and not (path.is_symlink() or path.is_mount())}
+
+
 def _writable(clean, cwd, out_dir, state, places, logins, *, thrown=False):
     """The command's own places: its workspace and Git storage, out dir and harness state."""
     from . import config
@@ -481,7 +496,7 @@ def _own(scratch, clean, cwd, writable, hidden, check=False):
 
 
 def _bind(own, writable, homes=(), thrown=()):
-    """Mount HOME and `thrown` overlays, private and writable places, parents first so deeper
+    """Mount `homes` and `thrown` overlays, private and writable places, parents first so deeper
     mounts win; and say whether overlays alone show a path and all beneath it, so that what is
     written through it goes when the box ends, and every place mounted."""
     from . import config, retention
@@ -691,6 +706,8 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
     # file changes its inode.
     tree = _workspace(clean, cwd) if thrown else set()
     writable = _writable(clean, cwd, out_dir, state, places, logins, thrown=thrown)
+    # A worktree view's checkout is ak's own with all its storage, and goes after the check.
+    copies = set() if cwd is None or thrown or worktree_view else _shared(clean, cwd)
     # Mount the real target too: a sandbox HOME often links the account's login.
     targets = set()
     try:
@@ -722,7 +739,7 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
             files.append(path)
     from . import syncs
     if out_dir is None:
-        cmd[at:at] = _bind({}, writable, homes, tree)[0]
+        cmd[at:at] = _bind({}, writable, homes | copies, tree)[0]
         with syncs.ignored() as (filtered, fds), _blank(files, out_dir) as blank:
             yield [*cmd, *blank, *filtered, "--", *argv], clean, {"pass_fds": fds}
         return
@@ -791,7 +808,7 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
         try:
             # Short aliases allow Unix sockets even when out has a long run id.
             own = _own(scratch, clean, cwd, writable, targets, home_overlay)
-            mounts, overlaid, placed = _bind(own, writable, homes, tree)
+            mounts, overlaid, placed = _bind(own, writable, homes | copies, tree)
             if worktree_view:
                 mounts += _shown(view, {*placed, *homes}, writable, targets, scratch)
                 folders.add(view[0][0])     # covered, so no place for Go's cache below

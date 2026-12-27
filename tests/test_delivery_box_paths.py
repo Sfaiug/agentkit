@@ -225,6 +225,31 @@ class DeliveryBoxPaths(unittest.TestCase):
         self.assertEqual(box._writable(self.env, ambiguous, None, (), (), ()),
                          {ambiguous, ambiguous / ".git"})
 
+    def test_a_turn_s_hooks_and_its_prune_of_checkouts_go_with_its_box(self):
+        if not _can_box() and os.environ.get("AGENTKIT_ACCEPTANCE_REQUIRED") != "1":
+            self.skipTest("worker box is unsupported")
+        git = lambda cwd, *args: subprocess.check_output(["git", "-C", cwd, *args], env=self.env, text=True)
+        repo, wt = self.make_repo(b"acme", worktree="own")
+        far, mark, tip = self.root / "far", self.root / "ran", git(wt, "rev-parse", "HEAD")
+        git(repo, "worktree", "add", "-q", "--detach", far / "other")
+        (repo / ".git/commondir").write_text(".\n")     # an earlier turn's: still everyone's storage
+        (wt / "run.sh").write_text(f"#!/bin/sh\ntouch '{mark}' || :\n")
+        (wt / "run.sh").chmod(0o755)
+        turn = """for hook in post-index-change post-checkout; do cp run.sh "$COMMON/hooks/$hook"; done
+            ln -sf run.sh "$COMMON/info/exclude"
+            git worktree prune; git worktree add -q --detach /tmp/base; git -C /tmp/base rev-parse HEAD
+            echo new >new; git add new; git -c user.name=Acme -c user.email=acme@example.test commit -qm new"""
+        with patch.dict(os.environ, {"HOME": str(self.root)}), account_home(self.root), \
+                box.command(["bash", "-ec", turn], {**self.env, "COMMON": str(repo / ".git")},
+                            self.out, cwd=wt, hidden=[far]) as (cmd, env, spawn):
+            said = subprocess.check_output(cmd, env=env, cwd=wt, text=True, pass_fds=spawn["pass_fds"])
+        self.assertEqual((said, git(wt, "log", "-1", "--format=%s %P")), (tip, f"new {tip}"))
+        for checkout in (repo, wt, far / "other"):
+            git(checkout, "status")
+        git(repo, "worktree", "add", "-q", "--detach", self.root / "next")
+        self.assertFalse(mark.exists() or (repo / ".git/info/exclude").is_symlink())
+        self.assertEqual(git(repo, "worktree", "list").count("\n"), 4)
+
     def test_carriage_returns_and_single_lf_trim(self):
         for name, wt_name in ((b"acme\r", "wt-end-cr"), (b"acme\rwidgets", "wt-mid-cr")):
             with self.subTest(name=name):
