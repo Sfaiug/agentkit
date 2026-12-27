@@ -4148,7 +4148,7 @@ LIMIT_NAMES = {"review_rounds": ("Review rounds", "review", "rounds", range(0, 6
                "rescope_findings": ("Rescoping threshold", None, None, None)}
 # What a subscription offers on its row of `Subscriptions`, each where it applies
 # (subscription_acts): one for each kind of reset, so a press says what it spends before it does.
-# Its line opens lit on `sign in`, else on `price`, where offered, and on nothing else: `reset`
+# Its line opens lit on `sign in`, else on its price, where offered, and on nothing else: `reset`
 # spends at once (config_spend_reset), so Enter lands on it only after a move or a click there.
 SUBSCRIPTION_ACTS = {"login": "sign in", "price": "price", "spend": "reset {}", "remove": "remove"}
 
@@ -6406,7 +6406,7 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None, price=None):
     as drawn), where it can sign in afresh (config.signs_in_again), `spend a reset` while it
     holds one that a model of it can use (config_spend_reset, telling `on_spent`) -- where its
     reading names kinds, `spend a Fable reset` for each it can spend
-    now, in its order -- and `remove` (config_remove_provider), plus `enter its price` when `price`
+    now, in its order -- and `remove` (config_remove_provider), before them its price when `price`
     gives `(plan, enter)`.  A login whose harness's
     `auth seat` refuses it reads as ended (`logins.ending`), so it is offered here through
     `ends` whether or not an end was recorded."""
@@ -6414,11 +6414,9 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None, price=None):
     # its label as usage_cells has it, which config_spend_reset reads its week back by
     picked = (name, account, label)
     harness = key or (ends and logins.harness(cfg, name))
-    acts = {}
+    acts = {} if price is None else {("price", price[0]): price[1]}
     if harness and config.signs_in_again(harness, account):
         acts["login", key] = lambda: sign_in(cfg, keyboard, picked, key=key)
-    if price is not None:
-        acts["price", price[0]] = price[1]
     if in_hand(prov) and usage.uses_resets(cfg, name):
         kinds = prov.get("reset_kinds")
         spends = [item["kind"] for item in kinds if item.get("usable")] if kinds else [None]
@@ -6462,6 +6460,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
     hub = hub or _HubWake()           # none handed: one never subscribed, no word wakes it
     here = ("sub", metered(whose, usage_rows(cfg)) or 1)
     opened, on, top, said, seen, places = None, None, 0, "", None, None
+    pressed = None                    # what a click is on: lit first, on whichever row, then run
     clock = motion.Clock(page=True)
     while True:
         was, cfg = cfg, _reread(cfg)
@@ -6535,31 +6534,38 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             return [(*named[0], "left this week", "new week"), *(
                 (*name, week_cell(*cell[2:], warn, month), when)
                 for name, cell, (warn, month, when) in zip(named[1:], cells, beside))]
-        # what a plan costs, and the word changing it, go before `new week` does or any row's
-        # words cover its bar, and the sum before the page is too short for the lines under it
-        priced = tables.clear(filled(cells), [map(act_word, acts) for _, acts in offers], width)
+        # a price is its own act's cell; its column goes before `new week` does or any row's words
+        # cover its bar, and the sum before the page is too short for the lines under it
+        priced = tables.clear(filled(cells), [[act_word(act) for act in acts if act[0] != "price"]
+                                              for _, acts in offers], width)
+        # with the column gone only a price that is asked for is offered, as a word of its row
+        offers = [{act: run for act, run in acts.items() if priced or asked or act[0] != "price"}
+                  for asked, acts in offers]
         if not priced:
             named = [row[:2] for row in named]
         tall = max([1, *map(len, told)])
         if not priced or len(named + total) + tall + 3 > page_room(note_lines(said), "esc back"):
             total = []
-        acts = {}
+        acts = offers[lit - 1] if lit else {}
         if lit:
-            asked, acts = offers[lit - 1]
-            if not (priced or asked):
-                acts.pop(("price", ending[lit - 1][2]), None)
             if whose != opened:
                 opened = whose
-                on = next((act for act in acts if act[0] in ("login", "price")), None)
+                on = next((act for act in sorted(acts) if act[0] in ("login", "price")), None)
             on = on if on in acts else None
         choices, lights, coming = list(acts), {}, set()
+        # with its column's name, so a press on one drawn in dollars never opens one in euros
+        prices_at = {("sub", number): (subscription(sub), act, prices[0])
+                     for number, (sub, offer) in enumerate(zip(subs, offers), 1)
+                     for act in offer if act[0] == "price"}
         def drawn(cells, was=None):
             head, *rows = filled(cells)
             return tables.laid(
                 head, (len(head) - 1, 1),
                 [*zip(ids, rows), *((None, ("", "", text, "", "")) for text in total)], width, at,
-                [(act_word(act), (whose, act)) for act in choices],
-                choices.index(on) if on in acts else None, was)
+                [("" if priced and act[0] == "price" else act_word(act), (whose, act))
+                 for act in choices],
+                choices.index(on) if on in acts else None, was,
+                own=(2, prices_at) if priced else None)
         body, places = drawn(cells, places)
         under = len(body)
         moves = meter_moves(subs, cells, range(1, len(subs) + 1),
@@ -6603,16 +6609,18 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         places[len(body)] = (("row", "add"), [(1, width, None, ("row", "add"), ("row", "add"))])
         add = "  + add a subscription"
         body.append(terminal.highlight(add) if at == ("row", "add") else add)
-        keys = terminal.keys("esc back", enter="open" if here[0] == "row" else act_word(on)
+        keys = terminal.keys("esc back", enter="open" if here[0] == "row" else
+                             "change the " * (priced and on[0] == "price") + act_word(on)
                              if on in acts else None)
         # every STIR as the main screen and `c`, so a reading that lands -- one just added --
         # shows, gliding there
-        act, moved, clicked, top = matrix_key("config · subscriptions", body, places, ids, here,
-                                              top, said, keys, timeout=STIR, marks=0,
-                                              clock=clock, moves=moves, wake=hub.fd,
-                                              # every draw, Enter shown or not: Esc keeps its own
-                                              enter_identity=(("row", "add") if here[0] == "row"
-                                                              else (whose, on)))
+        act, moved, clicked, top = (
+            "enter", here, None, top) if pressed == (whose, on, prices[0]) else matrix_key(
+            "config · subscriptions", body, places, ids, here, top, said, keys, timeout=STIR,
+            marks=0, clock=clock, moves=moves, wake=hub.fd,
+            # every draw, Enter shown or not: Esc keeps its own
+            enter_identity=("row", "add") if here[0] == "row" else (whose, on, prices[0]))
+        pressed = None
         # a spend's light and an added login's rise are the page back's, kept while each draw
         # moves them: a draw leaving one unmoved, off the page or nothing moving, ends it, so no
         # later draw (a resize) starts it late
@@ -6621,9 +6629,10 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                              if (key[0] != "spent" or key in lights)
                              and (key[0] != "added" or key in coming)}
         if clicked is not None:
-            on = choices[clicked]
+            opened, on = subscription(subs[moved[1] - 1]), list(offers[moved[1] - 1])[clicked]
+            pressed = None if act is None else (opened, on, prices[0])
         here = moved
-        if act is None:
+        if act is None or pressed:
             hub.drain()               # the warm server's word, if one woke it, taken
             continue                  # a resize or the pointer: drawn again
         said = ""
@@ -6632,7 +6641,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         if act in ("left", "right") and acts:
             step = 1 if act == "right" else -1
             on = choices[min(max(choices.index(on) + step, 0), len(choices) - 1) if on in acts else 0]
-        elif (act == "enter" or clicked is not None) and (on in acts or here[0] == "row"):
+        elif act == "enter" and (on in acts or here[0] == "row"):
             before, seen = list(map(subscription, subs)), clock.seen
             clock.forget()            # a card or a sign-in: the page back is drawn as it is
             said = (acts[on]() if here[0] == "sub"

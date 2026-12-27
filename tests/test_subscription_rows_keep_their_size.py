@@ -27,6 +27,7 @@ class RowsKeepTheirSize(Sandbox):
         paid = {"openai": {"X Premium": 1172.9}, "meta": {"pro": 23.02}}
         self.cfg["money"] = {"paid": {"USD": paid}}
         config.save(self.cfg)
+        unlit = str.maketrans("[]", "  ")     # a price lit without colour, in the blanks beside it
         for width, cols in ((120, head.replace("plan", "plan $ a month")), (105, head),
                             (60, head), (46, head[:19]), (40, head[5:19])):
             pages = []
@@ -49,7 +50,8 @@ class RowsKeepTheirSize(Sandbox):
             # row `at` lit, its name where it was, and where there is room its meter
             stays = rest[0].index("new week") if width > 100 else 9
             for at, page in enumerate(lit, 1):
-                self.assertEqual(page[at][:stays].rstrip(), "› " + rest[at][2:stays].rstrip())
+                self.assertEqual(page[at][:stays].translate(unlit).rstrip(), "› " + rest[at][2:stays].rstrip())
+                self.assertLessEqual("".join(page).count("["), 1)       # one thing lit
                 self.assertEqual([*page[:at], len(page), *page[at + 1:len(pages)]],
                                  [*rest[:at], len(rest), *rest[at + 1:len(pages)]])
             self.assertRegex(lit[1][2].rstrip(), "^› ChatGPT .*sign in.* reset  remove$")

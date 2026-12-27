@@ -19,7 +19,7 @@ from fixtures.measured import measured_menu
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
 PAGE_KEYS = "  ↑↓←→ move   ⏎ {}   esc back"     # Enter's word: the lit act's, or `open`
-PRICE = PAGE_KEYS.format("price")               # a row whose plan is known opens lit on it
+PRICE = PAGE_KEYS.format("change the price")    # a row whose plan is known opens lit on it
 PAGE, ADD = "agentkit · config · subscriptions", "agentkit · config · add a subscription"
 
 
@@ -131,15 +131,27 @@ class SubscriptionsPage(unittest.TestCase):
                 ("Enter", PRICE, "200", "220", None)):       # emptied: the list price again
             self.term.keys(*keys.split())
             self.term.wait(lambda screen: key_line in lines(screen) and {
-                f"› Claude I   ULTRA  {price:>9}", f"{total:>29}"} <= {
-                    line[:29] for line in lines(screen)})
+                f"› Claude I   ULTRA  {'[' + price:>9}]", f"{total:>29}"} <= {
+                    line[:30].rstrip() for line in lines(screen)})
             self.assertEqual(akconfig.read(self.home).get("money", {}).get("paid"), paid)
+
+    def test_a_price_is_pressed_on_whichever_row_it_stands(self):
+        at = lines(self.page)[2].index("$ a month")       # the first cell that is a price's
+        for name, sent in ("ChatGPT", "\x1b[<0;{0}M\x1b[<0;{0}m"), ("Claude I", "\x1b[<35;{0}M"):
+            row = next(n for n, line in enumerate(lines(self.term.screen()), 1) if f" {name} " in line)
+            self.term.type(sent.format(f"{at};{row}"))
+            if name == "Claude I":                        # only pointed at, then Enter
+                self.term.wait(lambda screen: "› Claude I " in screen and "[200]" in screen)
+                self.term.keys("Enter")
+            self.term.wait(lambda screen: f"› {name} " in screen and "  ⏎ save   esc back" in screen)
+            self.term.keys("Escape")
+            self.term.wait(lambda screen: f"› {name} " in screen and PRICE in lines(screen))
 
     def test_a_currency_typed_with_a_price_becomes_the_one_of_every_price(self):
         for typed, says in ("180€", ""), ("$", "a price is a number like 180 or 180.50"):
             self.term.keys("Enter", *["BSpace"] * 3, *typed, "Enter")
             self.term.wait(lambda screen: "plan   € a month" in screen and says in screen
-                           and "ULTRA        180" in screen and PRICE in lines(screen))
+                           and "ULTRA       [180]" in screen and PRICE in lines(screen))
             self.assertEqual(akconfig.read(self.home)["money"], {
                 "currency": "EUR", "paid": {"EUR": {"anthropic": {"max 20x": 180}}}})
 

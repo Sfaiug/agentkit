@@ -114,6 +114,7 @@ class SubscriptionActs(Sandbox):
         def keys():
             receipt.write_text(json.dumps(wait))
             yield "enter", None
+            yield "left", None         # onto no price: the plan of its login was never read
             receipt.write_text(json.dumps({**wait, "login_back_at": time.time()}))
             yield "enter", None
             yield "back", None
@@ -121,7 +122,7 @@ class SubscriptionActs(Sandbox):
         with patch.object(menu, "_adapter_verbs", return_value=menu._CANCELLED) as run:
             frames = self.keyed(lambda: menu.config_subscriptions(self.cfg, None, whose), keys())
         self.assertEqual(["physical security key" in "\n".join(frame) for frame in frames],
-                         [False, True, False])
+                         [False, True, True, False])
         for frame in frames:
             self.assertIn("[sign in]", "\n".join(frame))
         run.assert_not_called()
