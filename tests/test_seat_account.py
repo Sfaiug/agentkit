@@ -75,6 +75,7 @@ class SeatAccount(unittest.TestCase):
         self.stack.enter_context(patch.object(watch, "pane_text", side_effect=lambda _: self.pane))
         # By default the pane holds the refusal and the transcript only makes it resumable.
         self.stack.enter_context(patch.object(watch, "recorded_error", return_value=None))
+        self.stack.enter_context(patch.object(watch, "recorded_error_at", return_value=(None, None)))
         self.pane = "❯"
         self.tty = self.root / "tty"    # the seat's terminal, last given keys an hour ago
         self.tty.write_text("")

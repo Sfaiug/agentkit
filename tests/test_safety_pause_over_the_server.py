@@ -37,9 +37,9 @@ class Health(seats.SeatErrorRecord):
         self.name = self.record("codex", self.refused(**kind), "› half a line")
         self.rollout, = self.root.glob(f"rollout-*{self.seats:02d}.jsonl")
 
-    def refuse_again(self):
+    def refuse_again(self, entries=()):
         with self.rollout.open("a") as out:
-            out.writelines(json.dumps(entry) + "\n" for entry in self.refused())
+            out.writelines(json.dumps(entry) + "\n" for entry in entries or self.refused())
 
     def look(self, after=0, cfg={"continue_safety_pause": True}, dry=False):
         """How many tries one look makes, `after` seconds on."""
@@ -55,12 +55,75 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual([self.look(60), self.look(60), self.look(60)], [0, 1, 0])
         self.answer = "uncertain"       # it may have been taken: it counts too
         self.assertEqual([self.look(120), self.look(60)], [1, 0])
-        self.look(watch.GIVE_UP)
+        self.look(2 * watch.GIVE_UP)
         self.assertTrue(self.state["stalls"][self.name]["told"])
         self.assertEqual(self.look(watch.GIVE_UP), 1)
         self.assertEqual(self.typed, [])
         self.assertEqual(sum(self.name in line and "through its own server" in line
                              for line in self.lines), len(self.tries))
+
+    def test_its_owner_is_asked_only_once_a_try_brings_nothing(self, shaped=watch.notify.shaped):
+        self.enterContext(patch.object(watch.notify, "shaped", shaped))
+        for self.answer, queues in ("accepted", True), ("unsent", True), ("unsent", None):   # None: typed into
+            self.seat_refused()
+            config.update_session(self.name, codex_queues=queues and config.session_record(self.name)["codex_queues"])
+            kept = self.rollout.with_suffix(".kept")
+            unread = lambda: (self.rollout.rename(kept), self.rollout.mkdir())
+            read = lambda: (self.rollout.rmdir(), kept.rename(self.rollout))
+            on = lambda: (self.refuse_again(seats.answered("codex", "Done.")), setattr(self, "pane", ""))
+            for minutes, asked, then in [(0, False, bool)] + [(60, False, self.refuse_again)] * 3 + [
+                    (119, False, bool), (1, True, unread), (1, True, read), (1, True, self.refuse_again),
+                    (1, False, bool), (119, False, bool), (1, True, on), (1, False, bool)]:
+                self.look(minutes * 60)
+                self.assertEqual(bool(watch.notify.last(self.name)), asked)
+                then()
+
+    def test_what_its_record_says_meanwhile_decides_whether_its_owner_is_asked(self, shaped=watch.notify.shaped):
+        self.enterContext(patch.object(watch.notify, "shaped", shaped))
+        self.enterContext(patch.object(watch, "sync_title"))
+        asked = lambda: bool(watch.notify.last(self.name))
+        self.seat_refused()
+        self.pane = "■ Declined.\nGoal stalled\n› Ask Codex\n  Astra high · /acme"
+        config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now - 1})   # and no Stop
+        self.look()
+        kept = self.rollout.with_suffix(".kept")
+        self.rollout.rename(kept)
+        self.rollout.mkdir()        # it cannot be read: the refusal it was seen to end on stands
+        self.look(watch.GIVE_UP)
+        self.assertEqual((asked(), self.typed), (False, []))
+        self.rollout.rmdir()
+        kept.rename(self.rollout)
+        same = watch._same_pane     # refused anew as the look that would ask reads its screen again
+        with patch.object(watch, "_same_pane", lambda seat: (self.refuse_again(), same(seat))[1]):
+            self.look(watch.GIVE_UP)
+        self.assertFalse(asked())
+        self.look(2 * watch.GIVE_UP)
+        self.assertTrue(asked())
+        self.assertEqual(watch.session_state(self.name, stalls=self.state["stalls"])["word"], "needs you")
+        self.now += 60
+        self.refuse_again(self.refused("server_overloaded"))
+        self.look()                 # that error is a stall of its own, with an hour of its own
+        self.assertFalse(asked())
+        self.look(watch.GIVE_UP - 1)
+        self.assertFalse(asked())
+        self.look(1)
+        self.assertTrue(asked())
+
+    def test_an_alert_for_another_error_goes_once_the_session_goes_on(self, shaped=watch.notify.shaped):
+        self.enterContext(patch.object(watch.notify, "shaped", shaped))
+        self.seat_refused(kind="server_overloaded")
+        self.look()
+        self.look(watch.GIVE_UP)
+        alert = watch.notify.last(self.name)["text"]
+        busy = lambda: self.refuse_again(self.refused("server_overloaded"))
+        done = lambda: self.refuse_again(seats.answered("codex", "Done."))
+        ask = lambda: watch.notify.record(self.name, "needs", "Which port?")    # its own question stays
+        for then, dry, left in ((busy, False, alert), (done, True, alert), (bool, False, None),
+                                (ask, False, "Which port?")):
+            self.now += 1
+            then()
+            self.look(60, dry=dry)
+            self.assertEqual((watch.notify.last(self.name) or {}).get("text"), left)
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()
