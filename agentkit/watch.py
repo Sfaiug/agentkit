@@ -2809,8 +2809,10 @@ def _current_question(name, harness, found, asked):
     `seat_fact` read; None where every form the look saw has closed since, `unconfirmed` where
     that read no longer finds the SQLite question the look saw."""
     decision, hooked_at = found.get("hooked_event"), _stamp(found.get("hooked_at"))
-    if not decision or found.get("rule") != decision or hooked_at is None or decision not in marked_events(harness, "current"):
+    if not decision or found.get("rule") != decision or hooked_at is None:
         return {}
+    if decision not in marked_events(harness, "current"):
+        return {"dialog": hooked_at}
     try:
         fact = seat_fact(name, harness)
         hooked, event, text, when = hook_state(harness, fact)
@@ -2849,6 +2851,16 @@ def _hidden_question(name, harness, found):
         return _open_form(fact, confirmed, when)
     return ((" ".join(str(text or "").split()), when, _single_question(fact, when))
             if _question_ids(fact)[0] in confirmed else None)
+
+
+def _answered_before(name, found):
+    """The `dialog` of one only a screen tells of: when the owner last answered one, by the
+    harness's record, before a look saw this one come up."""
+    began = _stamp(found.get("began")) or 0
+    if found.get("rule") != notify.QUEUED_RULE and (seat := notify.conversation_of(name)):
+        with suppress(OSError, ValueError):      # unread, or none before it
+            return {"dialog": max(a["at"] for a in seat[0].answers(*seat[1:]) if a["at"] < began)}
+    return {}
 
 
 def _pane_frame(pane, server):
@@ -4529,7 +4541,8 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
                     "since": began}
         asked = " ".join(str(found.get("evidence") or "").split())
         # Carry the decided source only for card confirmation so notify never re-queries state.
-        source = (screen_question(harness, session, found) if card and found.get("authority") == "screen"
+        source = ({**screen_question(harness, session, found), **_answered_before(name, found)}
+                  if card and found.get("authority") == "screen"
                   else _current_question(name, harness, found, asked)
                   if card and found.get("authority") == "hook" else {})
         if source is not None and not (closes and paused):

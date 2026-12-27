@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import sys
@@ -67,6 +68,31 @@ class Cards(unittest.TestCase):
         self.transition("seat", self.answer("needs you", 100), now=200)
         self.transition("seat", self.answer("needs you", 300), now=300)
         self.assertEqual(len(self.posts), 1)
+
+    def test_a_dialog_after_an_answered_one_gets_an_alert_of_its_own(self):
+        """No tick saw the seat work between.  A hook dates each dialog; one only the screen tells
+        of is another once a look saw it come up after an answer its harness recorded."""
+        hook = {"authority": "hook", "rule": "PermissionRequest", "hooked_event": "PermissionRequest"}
+        drawn = {"authority": "screen", "rule": "asking.question"}
+        real, answer = watch.session_state, SimpleNamespace(answers=lambda *_: [{"at": given}])
+        for harness, look, up, given, alerts in (
+                ("codex", hook, 170, 0, [0, 1, 2, 2]), ("codex", hook, 100, 0, [0, 1, 1, 1]),
+                ("codex", hook, 130, 0, [0, 1, 1, 1]),       # one alert went out for both
+                ("antigravity", drawn, 170, 165, [0, 1, 2, 2]),
+                ("antigravity", drawn, 100, 165, [0, 1, 1, 1]),    # a look from before the answer
+                ("antigravity", drawn, 170, 90, [0, 1, 1, 1])):    # the first, unread for a moment
+            with self.subTest(harness=harness, up=up, given=given):
+                config.card_path("seat").unlink(missing_ok=True)
+                before, sent = len(self.posts), []
+                for now, at in ((100, 100), (160, min(up, 100)), (240, up), (520, up)):
+                    live = {"state": "asking", "began": at, "hooked": "asking", "hooked_at": at, **look}
+                    with (patch.object(time, "time", return_value=now),
+                          patch.object(notify, "conversation_of", return_value=(answer, None, None, None)),
+                          patch.object(watch, "session_state", side_effect=lambda *a, **k: real(
+                              *a, **{**k, "harness": harness, "live": live}))):
+                        self.assertEqual(notify.transition("seat", now=now), 0)
+                    sent.append(len(self.posts) - before)
+                self.assertEqual(sent, alerts)
 
     def test_new_needs_episode_sends_again(self):
         notify.record("seat", "needs", "First", time=100)
