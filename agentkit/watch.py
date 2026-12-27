@@ -5021,10 +5021,11 @@ def wait_over(cfg, log):
                 continue
             wait = marked
         typed = wait.get("typed")
+        replaced = lambda held, wait=wait: not same_wait(seat_read(held).get("wait"), wait)
         if jobs._direct(typed):
             if not (wait.get("over") and _direct_mark(typed)):
                 continue
-            arrived = offer_arrived(name, typed, cfg)
+            arrived = offer_arrived(name, typed, cfg, stale=replaced)
             if arrived and wait_mark(name, wait, expected_typed=typed, told=time.time()):
                 log(f"{name}: told that {wait['over']}; its wait is over")
             if arrived or arrived is None and not (closed and known_kind):
@@ -5108,8 +5109,7 @@ def wait_over(cfg, log):
             return wait_mark(name, wait, expected_typed=was, typed=mark)
 
         if type_at_prompt(session, wake_line(wait["over"]), log, cfg=cfg, typed=typed,
-                          receipt=receipt, stale=lambda held: not same_wait(
-                              seat_read(held).get("wait"), wait)):
+                          receipt=receipt, stale=replaced):
             if wait_mark(name, wait, told=time.time()):
                 log(f"{name}: told that {wait['over']}; its wait is over")
 
@@ -6470,18 +6470,38 @@ def _direct_mark(mark):
     return False
 
 
-def offer_arrived(name, mark, cfg=None, deadline=None):
+def _takes_queued(held, harness, stale, asks=True):
+    """Whether a line may start a turn in that seat now, read under its send lock."""
+    return not (stale(held) or config.paused(held) or seat_closed_by_owner(held)
+                or hook_may_ask(held, harness)
+                # a question kept back is a look's to ask first (`ask_kept_back`)
+                or asks and seat_read(held).get("unasked"))
+
+
+def _start_queued(name, mark, stale, deadline, asks=True):
+    """Start the line queued under that mark where its conversation leaves it standing; a seat
+    held elsewhere is tried next pass."""
+    with suppress(OSError, config.Error), \
+         notify.session_lock(name, wait=notify.holds_session(name)) as held, look.aside():
+        if held:
+            harness_load(mark["harness"]).start_queued(
+                held, mark["conversation"], mark["text"], mark["message_id"],
+                lambda: _takes_queued(held, mark["harness"], stale, asks), deadline=deadline)
+
+
+def offer_arrived(name, mark, cfg=None, deadline=None, stale=lambda held: False):
     """What became of the line queued under that mark (`_offer_main`): True where a turn of its
     conversation has it, None while it may still come, and False once it never will: nothing there
-    holds it, or the seat has left that conversation.  Only on False is it sent again."""
+    holds it, or the seat has left that conversation.  Only on False is it sent again.  One still
+    standing in the queue is started (`_start_queued`), unless `stale` or its owner holds it back."""
     if not _direct_mark(mark):
         return None
     there = mark["conversation"]
+    deadline = time.monotonic() + SENT_WAIT if deadline is None else deadline
     try:
         arrived = harness_load(mark["harness"]).result_seen(
             name, there, mark["text"], mark["message_id"],
-            deadline=time.monotonic() + SENT_WAIT if deadline is None else deadline,
-            offered_at=mark["at"])
+            deadline=deadline, offered_at=mark["at"])
     except (OSError, config.Error):
         return None
     if arrived is None:
@@ -6490,6 +6510,7 @@ def offer_arrived(name, mark, cfg=None, deadline=None):
             kept = (config.resolved_record(name) or mark).get("conversation")
             if there != kept and _main_route(name, cfg)[1] not in (None, there):
                 return False
+        _start_queued(name, mark, stale, deadline)
     return arrived
 
 
@@ -6511,10 +6532,8 @@ def _offer_main(session, mark, receipt, stale, cfg):
 
             def allow():
                 nonlocal kept
-                kept = not (stale(held) or config.paused(held) or seat_closed_by_owner(held)
-                            or hook_may_ask(held, plugin.name)
-                            # a question kept back is a look's to ask first (`ask_kept_back`)
-                            or receipt and (seat_read(held).get("unasked") or receipt(mark) is False))
+                kept = (_takes_queued(held, plugin.name, stale, asks=receipt)
+                        and not (receipt and receipt(mark) is False))
                 return kept
 
             receipt or kept_asked_first(dict(session, name=held), plugin.name)
@@ -6526,9 +6545,12 @@ def _offer_main(session, mark, receipt, stale, cfg):
                 if kept and receipt:
                     receipt(None)
                 return False
+            if receipt is None:     # no later pass looks for it
+                _start_queued(held, mark, stale, deadline, asks=False)
+                return True
     except (OSError, config.Error):
         return False
-    return receipt is None or _wait_ready(lambda name: offer_arrived(name, mark, cfg, deadline) is True, held)
+    return _wait_ready(lambda name: offer_arrived(name, mark, cfg, deadline, stale) is True, held)
 
 
 def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
@@ -6595,7 +6617,7 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
     # as `type_checked` types it: marks match
     text = line = terminal_mod.keyed(text).removesuffix(REFUSED_TOO)
     if isinstance(typed, dict) and "message_id" in typed:
-        arrived = offer_arrived(session["name"], typed, cfg)
+        arrived = offer_arrived(session["name"], typed, cfg, stale=stale)
         if arrived is None:
             return False
         if arrived and typed["line"] == text or not arrived and receipt is None:

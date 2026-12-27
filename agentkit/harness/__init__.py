@@ -1305,6 +1305,13 @@ class Harness:
         hook = self._hook(hook)
         return hook(name, expected, line, message_id, allow, receipt, deadline=deadline, **how) if hook else "unsent"
 
+    def start_queued(self, name, expected, line, message_id, allow, deadline=None):
+        """Start a result `queue_result` queued that the idle main conversation leaves standing,
+        while `allow` says so. The caller holds the seat's session lock."""
+        hook = self._hook("start_queued")
+        if hook:
+            hook(name, expected, line, message_id, allow, deadline=deadline)
+
     def result_seen(self, name, expected, line, message_id, deadline=None, **hint):
         """True when the result reached a turn on the verified main conversation (saying nothing of
         completion); False once it never will; else None. `hint` (e.g. `offered_at`) bounds how far

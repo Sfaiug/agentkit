@@ -1857,13 +1857,24 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
                 and submission.get("input") in accepted):
             _remaining(deadline)
             outcome = "accepted"
-            if not instead:
-                # After its owner's Escape an idle thread leaves its queue standing (0.180.0, 27 Dec
-                # 2026), so this line is started by name; on any other it has begun, which is refused.
-                client.call("thread/queue/start", {"threadId": expected, "queuedSubmissionId": submission["id"]})
 
     _with_main(name, expected, deadline, offer)
     return outcome
+
+
+def start_queued(name, expected, line, message_id, allow, deadline=None):
+    """Start that queued `line` where the main thread idles on it, once `allow` still says so."""
+    def start(client, target):
+        # After its owner's Escape an idle thread takes lines and begins none (0.180.0, 27 Dec 2026).
+        # Any other has begun this one, or refuses a second start.
+        queue = client.call("thread/queue/list", {"threadId": expected})["data"]
+        held = next((entry["id"] for entry in queue if entry["clientUserMessageId"] == message_id
+                     and entry["input"] in _result_content(line)), None)
+        if held and Client.main_target(name, expected, deadline=client.deadline,
+                                       confirm=lambda current: current == target and allow()):
+            client.call("thread/queue/start", {"threadId": expected, "queuedSubmissionId": held})
+
+    _with_main(name, expected, deadline, start)
 
 
 def _asked_beside(rollout):

@@ -52,7 +52,8 @@ class SideChat(MainResult):
             return {"thread": {"id": params["threadId"], "ephemeral": False, "status": {"type": self.status},
                                "path": str(self.paths[params["threadId"]]), "updatedAt": 10000}}
         if method == "thread/queue/list":
-            return {"data": [], "nextCursor": None}
+            return {"data": [{"id": entry["queued"], "clientUserMessageId": entry["items"][0]["clientId"],
+                              "input": entry["items"][0]["content"]} for entry in self.standing], "nextCursor": None}
         if method == "thread/turns/list":
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
@@ -60,12 +61,12 @@ class SideChat(MainResult):
         if method == "thread/queue/add":
             self.queued.append(params["threadId"])
             (self.standing if self.escaped else self.turns).append({
-                "id": str(len(self.queued)), "startedAt": 10000, "items": [{
+                "id": str(len(self.queued)), "queued": f"queued-{len(self.queued)}", "startedAt": 10000, "items": [{
                     "type": "userMessage", "clientId": params["clientUserMessageId"], "content": params["input"]}]})
             return None if self.lost else {"queuedSubmission": {"id": f"queued-{len(self.queued)}", **params}}
         if method == "thread/queue/start":
-            if self.standing and params == {"threadId": "main", "queuedSubmissionId": f"queued-{len(self.queued)}"}:
-                self.turns.append(self.standing.pop())
+            self.assertEqual(params, {"threadId": "main", "queuedSubmissionId": self.standing[0]["queued"]})
+            self.turns.append(self.standing.pop())
             return {"turn": {}}
 
     # Each caller: its pass, the mark it keeps and whether its seat was told.
@@ -114,6 +115,41 @@ class SideChat(MainResult):
         self.escaped = True     # its thread idles and starts nothing it queues by itself
         for caller in (self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed):
             self.told_once(*caller())
+        self.assertTrue(watch.type_into(self.seats[0], "continue the API", QUIET))      # keeps no mark
+        self.assertEqual((len(self.queued), self.standing), (1, []))
+
+    def test_one_left_standing_is_started_by_a_later_pass_while_it_may_be(self):
+        self.escaped = True
+        pause = lambda on: lambda: config.set_seat_paused("acme", on)
+        seat = lambda **facts: lambda: watch.seat_write("acme", **facts)
+        newer = seat(wait=WAIT | {"at": 9950, "over": None})
+        answer = self.answer
+        for caller, change, undo in ((self.run_ending, pause(True), pause(False)), (self.interruption, QUIET, QUIET),
+                                     (self.job_result, seat(closed_by_owner=True), seat(closed_by_owner=None)),
+                                     (self.owed, seat(unasked={"question": "Ship it?"}), seat(unasked=None)),
+                                     (self.wait_end, newer, None), (self.wait_end, seat(wait=None), None),
+                                     (self.wait_end, lambda: self.goes_on_in("next"), None)):
+            send, _mark, told = caller()
+
+            def added(method, **kw):
+                reply = answer(method, **kw)
+                if method == "thread/queue/add":
+                    change()
+                    if change is QUIET:     # the answer is lost
+                        self.now += watch.SENT_WAIT
+                        return None
+                return reply
+            turns = len(self.turns)
+            with patch.object(self, "answer", added):
+                send()
+            self.assertEqual((len(self.queued), len(self.turns)), (1, turns))
+            if undo:
+                undo()
+                for _ in range(2):
+                    send()
+                self.assertEqual((told(), len(self.queued), len(self.turns)), (True, 1, turns + 1))
+            self.queued.clear()
+            self.standing.clear()
 
     def test_what_arrives_after_the_idle_read_holds_the_line(self):
         pause = lambda on: lambda: config.set_seat_paused("acme", on)
@@ -309,8 +345,10 @@ class SideChat(MainResult):
             stall["mark"] = "at capacity"
             self.told_once(lambda: watch.health(self.cfg, {"stalls": {"acme": stall}}, False, QUIET),
                            QUIET, lambda: "nudged_at" in stall)
-        self.assertTrue(watch.type_into(self.seats[0], "/goal resume", QUIET))      # its composer's command
-        self.assertEqual((unframe(self.sent[-1])["method"], self.queued), ("thread/goal/set", []))
+        with patch.object(self, "answer", side_effect=self.answer) as asked:
+            self.assertTrue(watch.type_into(self.seats[0], "/goal resume", QUIET))      # its composer's command
+        self.assertIn("thread/goal/set", [call.kwargs["method"] for call in asked.call_args_list])
+        self.assertEqual(self.queued, [])
         for self.status, told in ("active", False), ("idle", True):     # not yet, and no card
             self.assertIs(watch.tell_parked("20260101-0900-api", "review", "acme", QUIET), told)
 

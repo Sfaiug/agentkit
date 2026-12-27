@@ -16,7 +16,6 @@ SUBMISSION = {"id": "queued", "clientUserMessageId": MESSAGE, "input": [ITEM]}
 READ = {"id": 2, "method": "thread/read", "params": {"threadId": "main", "includeTurns": False}}
 ADD = {"id": 3, "method": "thread/queue/add",
        "params": {"threadId": "main", "clientUserMessageId": MESSAGE, "input": [ITEM]}}
-START = {"id": 4, "method": "thread/queue/start", "params": {"threadId": "main", "queuedSubmissionId": "queued"}}
 
 
 def ack(submission):
@@ -39,7 +38,7 @@ class MainResult(LocalPeer, FreshStart):
         self.assertEqual(self.queue("acme", "main", LINE, MESSAGE, self.allow, deadline=deadline), outcome)
         self.assertEqual(sock.fileno(), -1)
         packets = [unframe(packet) for packet in self.sent[3:]]
-        self.assertEqual(packets, {"unsent": [READ], "uncertain": [READ, ADD]}.get(outcome, [READ, ADD, START]))
+        self.assertEqual(packets, [READ] if outcome == "unsent" else [READ, ADD])
         if outcome != "unsent":
             self.allow.assert_called_once_with()
 
