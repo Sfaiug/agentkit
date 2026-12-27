@@ -4248,7 +4248,7 @@ def _news_owed(name, mine, read=True, marks=None):
     it tells the seat nothing, and waits only for a prompt that takes it (`takes_line`)."""
     marks = seat_read(name) if marks is None else marks
     if any(not owed.get("switch") for owed in marks.get("owed_lines") or ()):
-        return "working", "telling it what it missed while it was gone"
+        return "working", "telling it what it missed"
     if not read:
         return None, None
     if wait := wait_unheard(marks):

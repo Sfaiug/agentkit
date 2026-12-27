@@ -52,7 +52,7 @@ class NewsOwedIsWorking(Sandbox):
     def test_an_active_revive_line_stays_working(self):
         watch.owe_line(SEAT, None, {"line": "run r7 ended PASS, merged"})
         self.assertEqual(self.decide(PROMPT),
-                         ("working", "telling it what it missed while it was gone", ""))
+                         ("working", "telling it what it missed", ""))
 
     def test_a_screen_nobody_can_read_keeps_the_owners_word(self):
         watch.seat_write(SEAT, wait={"on": "r7", "kind": "run", "at": 9000,

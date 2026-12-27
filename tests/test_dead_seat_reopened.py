@@ -268,7 +268,7 @@ class V5s(Sandbox):
         run.announce(run_record.read_state(directory), directory, self.logs.append)
         # news on a screen nobody reads yet too: the harness is still drawing its prompt
         self.assertEqual(watch.news_owed(SEAT, [], read=False),
-                         "telling it what it missed while it was gone")
+                         "telling it what it missed")
         self.rows = [self.live()]
         watch.tell_owed(SEAT, self.logs.append)
         overtaken = watch.type_at_prompt.call_args.kwargs["stale"]

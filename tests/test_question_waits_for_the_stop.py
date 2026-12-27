@@ -188,6 +188,9 @@ class QuestionWaitsForTheStop(Sandbox):
         answer = self.looked(WORKING, fact)
         self.assertEqual((answer["word"], answer["reason"]), ("needs you", QUESTION))
         notify.answered(SEAT, CLOCK())          # his line into the running turn
+        left = questions.left(SEAT)             # which its next stop or prompt takes
+        self.assertEqual(self.looked(PROMPT, self.stop())["word"], "working")
+        watch.owed_heard(SEAT, left)
         self.assertEqual(self.looked(PROMPT, self.stop())["word"], "idle")
 
     def test_a_line_queued_into_the_turn_that_asked_does_not_send_its_stop_back(self):

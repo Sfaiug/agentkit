@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from fixtures.left import pipe
 from fixtures.sandbox import REPO, Sandbox
-from agentkit import config, notify, orch, watch
+from agentkit import config, notify, orch, questions, watch
 
 SEAT = "fix-api"
 QUESTION = "Which schema should acme use?"
@@ -172,6 +172,9 @@ class AnswerClosesQuestion(Sandbox):
         self.assertGreater(notice["answered_at"], notice["time"])
         self.assertTrue(notify.resolved(notice))
         self.assertFalse(watch.owner_question(notify.last(name)))
+        # a prompt with no session id gets no context: what it may leave open is owed as a line
+        self.assertTrue(questions.left(name))
+        watch.owed_heard(name, questions.left(name))
         # The whole owner turn can finish between ticks: its open line sends it back, and the
         # question and its card are answered even without an observed working word.
         self.hook("Stop")
