@@ -166,13 +166,13 @@ class ReloadOnWake(Sandbox):
         self.assertEqual(menu.subscription(rows[drawn[2][3][1] - 1]), menu.subscription(lit))
 
     def test_a_save_over_a_file_changed_since_the_draw_is_still_refused(self):
-        drawn = self.keyed(key("enter", ("row", "Money")),
+        drawn = self.keyed(key("enter", menu.AUDIT),
                            key("space", ("row", 0), first=lambda: saved(lambda cfg: cfg.update(
                                review_rounds=5))),
                            key("back"))
         self.assertIn(menu.CHANGED, drawn[-1][1])
         cfg = config.load()
-        self.assertEqual((cfg["review_rounds"], cfg.get("money")), (5, None))
+        self.assertEqual((cfg["review_rounds"], cfg.get("audit")), (5, None))
 
     def test_models_takes_its_harnesses_and_providers_from_the_read(self):
         astra = dict(self.cfg["models"]["astra"], label="Acme external")
@@ -212,17 +212,16 @@ class ReloadOnWake(Sandbox):
     def test_a_config_held_by_no_screen_is_drawn_as_handed_and_saved_as_ever(self):
         self.keyed(key("back"))                   # `c` closed: it holds nothing after
         handed = copy.deepcopy(self.cfg)
-        handed["money"] = {"currency": "EUR"}     # in memory only: the file says dollars
+        handed["audit"] = {"workers": []}         # in memory only: the file names some
         was, left = copy.deepcopy(handed), []
         drawn = self.keyed(key(None, first=lambda: saved(lambda cfg: cfg.update(
                                review_rounds=5))),
                            key("space", ("row", 0), first=lambda: left.append(handed == was)),
-                           key("back"), opens=lambda: menu.config_money(handed))
-        self.assertIn(menu.CURRENCY_NAMES["EUR"], drawn[1][1])
-        self.assertEqual(left, [True])
-        codes = list(menu.money.TABLES)           # Space on `Currency`: the next, saved
-        self.assertEqual(config.load()["money"]["currency"],
-                         codes[(codes.index("EUR") + 1) % len(codes)])
+                           key("back"), opens=lambda: menu.config_audit(handed))
+        self.assertIn("nobody", drawn[1][1])
+        self.assertEqual(left, [True])            # Space on `On` saved it, with the change
+        self.assertEqual(config.load()["audit"], {
+            "workers": [], "on": not config.audit(self.cfg)["on"]})
 
 
 if __name__ == "__main__":
