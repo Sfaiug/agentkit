@@ -337,7 +337,7 @@ class OpencodeLiveQuestions(Sandbox):
         self.write_hook("UserPromptSubmit")
         # Shape replaces size with no working look between; a shared form, or none, is no news.
         for keys, held, out in ((("size",), 0, 1), (("shape",), 1, 2), (("shape", "edge"), 2, 2), (("shape",), 2, 2)):
-            forms.write_text(json.dumps({SESSION: [{"id": "frm_" + k, "text": f"Which {k}?", "at": self.now} for k in keys]}))
+            forms.write_text(json.dumps({SESSION: [{"id": "frm_" + k, "text": f"Which {k}?", "at": 10_000.0} for k in keys]}))
             self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(advance=0), self.card_pass()),
                              (f"Which {keys[0]}?", [CARD] * held, [CARD] * out))
         forms.unlink()
@@ -522,14 +522,15 @@ class OpencodeLiveQuestions(Sandbox):
         self.assertEqual((self.look(CLIPPED)["word"], self.card_pass()), ("working", [CARD] * 5))
 
     def form_gap(self):
+        """The list missing for a look and a tick, which ends the card's episode."""
         plain = opencode._plain
 
-        def unreadable(path):
+        def missing(path):
             if path.name == "forms.json":
-                raise OSError(f"{path}: busy")
+                raise FileNotFoundError(path)
             return plain(path)
 
-        with patch.object(opencode, "_plain", unreadable):
+        with patch.object(opencode, "_plain", missing):
             return self.look(CLIPPED)["word"], self.card_pass()
 
     def test_form_group_read_error(self):
@@ -576,7 +577,7 @@ class OpencodeLiveQuestions(Sandbox):
             check(posts, color)
 
     def test_form_read_error(self):
-        """A sole form Discord took, seen again after a read of its unchanged list failed, is no
+        """A sole form Discord took, seen again after its list was missing for a moment, is no
         news; another id with the same text, the same id asked afresh, or a form read beside
         another, is.  A form's delivery leaves the SQLite question's on record."""
         opencode.launched(SEAT, self.root, SESSION)
@@ -594,7 +595,7 @@ class OpencodeLiveQuestions(Sandbox):
         self.status = "pending"
         at = self.now
         self.assertEqual((ask("frm_a", at), gap()), (("needs you", [CARD]), ("working", [CARD])))
-        # Readable again, the card Discord did not take goes out once more; one it took, never.
+        # Listed again, the card Discord did not take goes out once more; one it took, never.
         self.status = "delivered"
         for fid, when, sent in (("frm_a", at, 2), ("frm_b", at, 3), ("frm_b", at + 1, 4)):
             self.assertEqual((ask(fid, when), gap(), ask(fid, when), gap()),
@@ -635,6 +636,49 @@ class OpencodeLiveQuestions(Sandbox):
                 notify.retry_pending()
             self.assertEqual((word, len(self.posts), notify.terminal_notice.call_count),
                              ("needs you" if isinstance(read, int) else "idle", sent, min(sent, 1)), at)
+
+    def test_a_form_keeps_its_alert_past_a_gap_only_a_look_or_only_a_tick_saw(self):
+        """A pending alert outlives a list its plugin (None) or ak ("") could not read, whichever of a look and a
+        tick saw that, and goes out again only once a look has read it for a minute; the same id asked afresh is news."""
+        opencode.launched(SEAT, self.root, SESSION)
+        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        self.write_hook("UserPromptSubmit", at=9_999)
+
+        def busy(gap):
+            return patch.object(opencode, "_plain", side_effect=OSError if gap == "" else opencode._plain)
+
+        def put(fid, at, read):
+            forms.write_text(json.dumps({SESSION: [{"id": fid, "text": "Size?", "at": at, "read": read}]}))
+
+        def retry():
+            with patch.object(watch.time, "time", return_value=self.now):
+                notify.retry_pending()
+            return len(self.posts)
+
+        for look, tick in ((None, 0), (None, ""), ("", 0), ("", "")):
+            with self.subTest(look=look, tick=tick):
+                self.status, asked, fid = "pending", self.now, f"frm_{look}_{tick}"
+                put(fid, asked, asked)
+                self.assertEqual(self.look(CLIPPED, advance=0)["word"], "needs you")
+                sent, rung = len(self.card_pass()), notify.terminal_notice.call_count
+                put(fid, asked, None if look is None else asked)
+                with busy(look):
+                    self.assertEqual(self.look(CLIPPED)["word"], "working")
+                put(fid, asked, self.now)
+                with busy(tick):
+                    self.card_pass()
+                self.status = "delivered"
+                self.now += notify.CARD_WAIT
+                self.assertEqual(retry(), sent)     # read by its plugin for minutes, by no look yet
+                self.assertEqual(self.look(CLIPPED)["word"], "needs you")
+                self.assertEqual((len(self.card_pass(advance=notify.CARD_WAIT - 1)), retry()), (sent, sent))
+                self.now += 1
+                self.assertEqual((retry(), len(self.card_pass()), notify.terminal_notice.call_count), (sent + 1, sent + 1, rung))
+                put(fid, self.now, self.now)
+                self.assertEqual((self.look(CLIPPED)["word"], len(self.card_pass(advance=0)), len(self.card_pass())),
+                                 ("needs you", sent + 1, sent + 2))
+                forms.write_text(json.dumps({SESSION: []}))
+                self.assertEqual((self.look(CLIPPED)["word"], len(self.card_pass())), ("working", sent + 2))
 
     def test_sole_retry(self):
         """A sole SQLite question's card Discord has not taken goes out late, by either path, only
@@ -797,7 +841,7 @@ class OpencodeLiveQuestions(Sandbox):
         opencode.launched(SEAT, self.root, SESSION)
         forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
         set_forms = lambda *keys: forms.write_text(json.dumps({SESSION: [
-            {"id": "frm_" + key, "text": f"Which {key}?", "at": self.now} for key in keys]}))
+            {"id": "frm_" + key, "text": f"Which {key}?", "at": 10_000.0} for key in keys]}))
         self.write_hook("UserPromptSubmit")
         for closed in ((), ("brand",)):
             set_forms("size")
@@ -810,7 +854,7 @@ class OpencodeLiveQuestions(Sandbox):
         self.assertEqual(self.card_pass(), [CARD])
         card = notify._card_read(SEAT)
         self.assertEqual((notify._read_event(notify._card_key(card["episode"]))["text"], card["displayed"]["ids"]),
-                         ("Which edge?", ["frm_edge"]))
+                         ("Which edge?", [["frm_edge", 10_000.0]]))
         # A launch no longer publishing forms keeps the look's question while SQLite still asks one.
         forms.unlink()
         self.write_db(OPEN)
@@ -909,6 +953,11 @@ if (fact) execFileSync(hook, [], {input: JSON.stringify(fact)});
         plugin = ["node", "--input-type=module", "-e", FORMS, str(REPO / "hooks/opencode-seat/index.js")]
         self.write_db(OPEN)
         self.write_hook("UserPromptSubmit")
+        # Nor does that part ask anything while a launch's first reads all fail.
+        refused = json.dumps({"now": self.now, "lists": {SESSION: {}}, "release": {}}) + "\n"
+        subprocess.run(plugin, env=env, input=refused * 2, capture_output=True, text=True, timeout=30, check=True)
+        self.assertEqual(self.look(CLIPPED)["word"], "working")
+        env.update(opencode.launched(SEAT, self.root, SESSION))
         self.assertEqual(self.look(CLIPPED)["word"], "needs you")    # no list yet: opencode.db's part
         created = lambda fid, question, sid=SESSION: {"type": "form.created", "data": {"form": form(fid, question, sid)}}
         settled = lambda how, sid=SESSION: {"type": "form." + how, "data": {"sessionID": sid}}
@@ -958,6 +1007,12 @@ if (fact) execFileSync(hook, [], {input: JSON.stringify(fact)});
             self.assertEqual(step(release=[]), theirs)
             self.assertEqual(step(lists={OTHER: {}}, tick=True)[:3], ("working", "", None))
             (receipt.parent / "forms.json").write_text("")
+            self.assertEqual(step(lists={OTHER: [other]}, tick=True), theirs)
+            self.assertEqual(watch.seat_fact(SEAT, "opencode")["forms"][0]["read"], self.now - 0.5)
+            # A gap whose mark could not be written still starts the minute again.
+            (blocked := receipt.parent / "forms.next").mkdir()
+            self.assertEqual(step(lists={OTHER: {}}, tick=True), theirs)
+            blocked.rmdir()
             self.assertEqual(step(lists={OTHER: [other]}, tick=True), theirs)
             self.assertEqual(watch.seat_fact(SEAT, "opencode")["forms"][0]["read"], self.now - 0.5)
             # Reads of one session land in order: a slow one that saw the form never follows the reply.

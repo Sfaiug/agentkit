@@ -1280,11 +1280,14 @@ def _asked(session, event, answer):
 
 
 def _reads(session, ids):
-    """Since when each form of `ids` still listed has been read, by its plugin and by the looks: None while its plugin cannot."""
+    """Since when each form of `ids` ([id, first seen]) still listed has been read, by its plugin and
+    by the looks: None while its plugin cannot, or no look has read it since."""
     from . import watch
-    seat, word = conversation_of(session), watch._stamp(watch.seat_read(session).get("word_since")) or 0
-    return [None if (at := watch._stamp(form.get("read", 0))) is None else max(at, word)
-            for form in (seat and seat[0].forms(*seat[1:])) or () if isinstance(form, dict) and form.get("id") in ids]
+    seat, look = conversation_of(session), watch.seat_read(session)
+    word = (watch._stamp(look.get("word_since")) or 0) if look.get("word") == "needs you" else None
+    return [None if word is None or (at := watch._stamp(form.get("read", 0))) is None else max(at, word)
+            for form in (seat and seat[0].forms(*seat[1:])) or ()
+            if isinstance(form, dict) and [form.get("id"), form.get("at")] in ids]
 
 
 def _queue_settled(card):
@@ -1357,7 +1360,7 @@ def _carry_card(session, card):
     # A partial delivery supersedes a group, but a sole receipt stands while its id is still confirmed.
     if (ids := went.get("form_ids")) and not went.get("current_form"):
         prior = carried.get("delivered_form")
-        if prior and (isinstance(prior[0], list) or prior[0] not in ids):
+        if prior and (isinstance(prior[0], list) or prior not in ids):
             del carried["delivered_form"]
     return carried
 
@@ -1481,11 +1484,6 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     return (before if visible == len(before) else []), before, visible
 
 
-def _form_ids(answer):
-    """Ids of the native forms a hook decision confirmed; other decisions name their `question_source`."""
-    return [] if "question_source" in answer else answer.get("question_ids") or []
-
-
 def _sole_question(data):
     """[db, conversation, call_id] for a sole running legacy SQLite question, else None."""
     if not isinstance(data, dict) or "question_source" in data:
@@ -1507,7 +1505,7 @@ def _replaced(session, card, answer, *, pending_sole=True):
     """Do the forms, sole legacy SQLite question or queue asking now share no question with
     those `card` was queued for?
 
-    Forms count by the ids their event recorded (`form_ids`), whatever became of it: a card not
+    Forms count by the [id, first seen] their event recorded (`form_ids`), whatever became of it: a card not
     out yet goes out only while one of them is asked (`_asked`), and one retired or dropped
     while the card kept pointing at it, or an enqueue cut short before the card was marked
     sent, must not hold back the next forms' own.
@@ -1521,8 +1519,8 @@ def _replaced(session, card, answer, *, pending_sole=True):
     The pane is read only where the kept ids leave none of the delivered ones.
     """
     event = _read_event(_card_key(card["episode"])) or {}
-    if event.get("form_ids") and (forms := _form_ids(answer)):
-        return set(event["form_ids"]).isdisjoint(forms)
+    if event.get("form_ids") and (forms := answer.get("form_ids")):
+        return not any(form in event["form_ids"] for form in forms)
     if (prev := _sole_question(event)) and (cur := _sole_question(answer)):
         if prev[:2] != cur[:2] or prev[2] == cur[2]:
             return False
@@ -1587,7 +1585,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
                 event["question_ids"] = question_ids
                 if "question_rule" in answer:       # confirmed on screen, not in the chat
                     event["question_rule"] = answer["question_rule"]
-            if forms := _form_ids(answer):     # apart: `question_ids` drive a queue's retries
+            if forms := answer.get("form_ids"):     # apart: `question_ids` drive a queue's retries
                 event["form_ids"] = forms
             if sole := _sole_question(answer):
                 event["sole_question"] = sole
@@ -1696,7 +1694,7 @@ def _carded(session, completion):
 def _update_displayed(card, answer, now, *, disjoint_only=False):
     """Update `card["displayed"]` from `answer`'s ids; a wholly new group starts `replaced_at`."""
     displayed = card.get("displayed") if isinstance(card.get("displayed"), dict) else {}
-    ids = [current] if (current := answer.get("current_question")) else answer.get("question_ids")
+    ids = [current] if (current := answer.get("current_question")) else answer.get("form_ids") or answer.get("question_ids")
     prior = displayed.get("ids")
     if not ids or ids == prior:
         return card
@@ -1882,8 +1880,12 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
                     and word not in ("needs you", "done")
                     and not watch.seat_closed_by_owner(name)):
                 kept = _queue_notice_open(name, card)
-                with suppress(OSError):     # a form its plugin cannot read is the same question once it can
-                    kept = kept or None in _reads(name, card.get("displayed", {}).get("ids") or ())
+                # A form still listed, or whose list cannot be read, is the same question once a look reads it.
+                if not kept and not gone and (ids := (card.get("displayed") or {}).get("ids")):
+                    try:
+                        kept = bool(_reads(name, ids))
+                    except OSError:
+                        kept = True
             opened = card.get("word") != word and not kept or (
                     word == "done" and completion and card.get("completed") and card.get("sent")
                     and card.get("completed") != completion)
