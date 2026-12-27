@@ -109,13 +109,18 @@ def destination(data, name):
     return configured_webhook() if name == "discord" else _channel(name, data.get(name))
 
 
+def new_phone():
+    """A phone's login, a topic nobody guesses, as whoever knows it reads its cards."""
+    groups = ("".join(secrets.choice(TOPIC_CHARS) for _ in range(4)) for _ in range(3))
+    return {"topic": "ak-" + "-".join(groups)}
+
+
 def configured():
     def subscribed(saved):
         data = _settings(saved)
         if data["on"] != "push" or "push" in data:
             return None     # another process was first, and its choice needs no second write
-        groups = ("".join(secrets.choice(TOPIC_CHARS) for _ in range(4)) for _ in range(3))
-        return {**data, "push": {"topic": "ak-" + "-".join(groups)}}
+        return {**data, "push": new_phone()}
 
     data = settings()
     # A check and the first card must agree on one subscription.
@@ -125,11 +130,15 @@ def configured():
     return destination(data, data["on"])
 
 
-def choose(key):
+def choose(key, login=None):
+    """Turns the mark `key` over, or sends cards to the place `key`, `login` connecting it first.
+    Where another login is saved nothing changes: its page sends its first message there."""
     def chosen(saved):
         data = _settings(saved)
         if key in MARKS:
             return {**data, key: not data[key]}
+        if login and data.setdefault(key, login) != login:
+            return None
         return {**data, "on": key} if connected(data, key) else None
 
     _save(chosen)
