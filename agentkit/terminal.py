@@ -1383,14 +1383,14 @@ def read_key(timeout=None, wake=None):
 
     The pointer is answered, `point`, only once it is on another spot of the screen up than it
     was when that was drawn (`lit`): another row, another cell, off what it was on, or off rows
-    a draw since gave a screen that had none (`_off`); a move within one is read and let go,
-    keeping to `timeout` however long the pointer goes on.  A move is answered once a frame of
-    the clock's (motion.FRAME) is due since the last, and once what was sent after it is read
-    through to where the pointer ended, or a frame after the first of them, whichever is
-    sooner, however soon the read's own time runs out: a flood of moves is one draw, never a
-    draw each.  One that is not due when nothing more is sent is answered by a read after it; a
-    key read past one, next.  Every other key but a click on nothing hands the highlight to the
-    keys, so the pointer lights nothing until it moves again, and Enter or space -- a click on
+    a draw since gave a screen that had none (`_off`); a move within one is only kept for the
+    next draw (`pointer`), keeping to `timeout` however long the pointer goes on.  A move is
+    answered once a frame of the clock's (motion.FRAME) is due since the last, and once what was
+    sent after it is read through to where the pointer ended, or a frame after the first of them,
+    whichever is sooner, however soon the read's own time runs out: a flood of moves is one draw,
+    never a draw each.  One that is not due when nothing more is sent is answered by a read after
+    it; a key read past one, next.  Every other key but a click on nothing hands the highlight to
+    the keys, so the pointer lights nothing until it moves again, and Enter or space -- a click on
     its key-line item too -- while the pointer is on no row (`away`) only brings it back,
     answered as a draw.
     """
@@ -1441,6 +1441,8 @@ def read_key(timeout=None, wake=None):
             on = under(key, _SPOTS)
             moved = (_POINTER is None or on[:2] != _POINTED[:2]
                      or on[:2] != under(_POINTER, _SPOTS)[:2] or _off(on) != _AWAY)
+            if not moved:
+                _POINTER = key     # a resize may part what is one spot now
             _HELD, key = (key, _HELD[1] if _HELD else time.monotonic()) if moved else None, None
         if key is None:
             now = time.monotonic()

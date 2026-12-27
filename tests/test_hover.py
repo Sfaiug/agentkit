@@ -697,6 +697,7 @@ class Screens(Sandbox):
             terminal.lit(drawn, {3: ("a", []), 4: ("b", [])})     # drawn: a is highlighted
             os.write(write, move(9, 3))
             self.assertIsNone(terminal.read_key(0.2))
+            self.assertEqual(terminal.pointer(), terminal.Key("point", "", 9, 3))   # for a draw
             os.write(write, move(9, 4) + b"j")                  # a key read past a move is next
             self.assertEqual(terminal.read_key(1), terminal.Key("point", "", 9, 4))
             self.assertEqual(terminal.read_key(1), terminal.Key("char", "j"))
