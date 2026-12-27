@@ -4,7 +4,8 @@ A turn runs code a model chose, so its box passes on no GitHub token variable or
 address, and every credential file and folder of the account reads empty inside it: GitHub's
 logins, Git's stores and caches (the default ones, those the environment names and one a
 credential helper names), SSH keys, keys linked into `~/.ssh` and the agent's socket, each
-through a link too.  So does a file or folder the harness reads on its own, under its
+through a link too.  So do `~/.netrc`, every repository's variables and ak's secrets, all but the
+worker token the turn runs on, and a file or folder the harness reads on its own, under its
 manifest's `[instructions] unswitched`.  A `~/.ssh` that loops or is a file stops no turn.  ak
 asks Git which stores to hide with no token in its environment, and asks its own Git, never
 one the workspace puts on PATH.  The turn's workspace here is HOME itself, so only the box
@@ -170,6 +171,23 @@ class AWorkerTurnReachesNoCredential(unittest.TestCase):
         paths = [self.plant(".acme/AGENTS.md"), self.plant(".acme/rules/style.md").parent]
         self.assertNothing(self.turn(*paths, paths[1] / "style.md"), *paths,
                            paths[1] / "style.md")
+
+    def test_of_ak_s_secrets_and_the_repositories_variables_a_turn_reads_its_own_token(self):
+        with self.fake.manifest.open("a") as manifest:
+            manifest.write('\n[worker_token]\nfile = "acme_token"\nremedy = "sign in"\n')
+        vault = self.plant("vault/token")
+        others = [vault, self.link(".agentkit/secrets/linked", vault),
+                  *map(self.plant, (".agentkit/secrets/machines-ssh", ".netrc",
+                                    ".agentkit/secrets/acme_token.second", ".agentkit/env/api.env"))]
+        token = self.home.path / ".agentkit/secrets/acme_token"
+        for make in (lambda: token.write_text(SECRET), lambda: token.symlink_to(vault)):
+            token.unlink(missing_ok=True)
+            make()
+            with self.subTest(linked=token.is_symlink()):
+                seen = self.turn(token, token.parent, *others)
+                self.assertEqual([seen["paths"].pop(str(path)) for path in (token, token.parent)],
+                                 [SECRET, [token.name]])
+                self.assertNothing(seen, *others)
 
     def test_git_s_credential_query_sees_no_token(self):
         # The git first on ak's PATH says what each call was given, then is the real one.

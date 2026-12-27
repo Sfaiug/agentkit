@@ -3810,6 +3810,14 @@ def account_env(account):
     return {ACCOUNT_ENV: "" if account in (None, DEFAULT_ACCOUNT) else account}
 
 
+def worker_token(harness, account=None):
+    """The file a turn of that harness reads its own credential in (`[worker_token]`), the named
+    login's beside the usual one's under its name; None where the harness has none."""
+    file = (manifest(harness).get("worker_token") or {}).get("file")
+    named = account_env(account)[ACCOUNT_ENV]
+    return _self.SECRETS / (f"{file}.{named}" if named else file) if file else None
+
+
 def remote_control(cfg):
     """`remote_control` at the top of config.toml, true unless written false: off, a seat's
     launch tells its adapter `off` in $AGENTKIT_REMOTE_CONTROL (orch.command), and `ak orch
@@ -3869,5 +3877,6 @@ def ensure_dirs():
     def ensure():       # once in a pass (`look`), which asks for each seat
         for d in (HOME, *(getattr(_self, name) for name in PLACES)):
             d.mkdir(mode=0o700, parents=True, exist_ok=True)
-            os.chmod(d, 0o700)   # a dir someone else created stays 0700 too
+            if d.stat().st_mode & 0o7777 != 0o700:  # a box's empty, read-only one is 0700 already
+                os.chmod(d, 0o700)   # a dir someone else created stays 0700 too
     look.once("directories", ensure)

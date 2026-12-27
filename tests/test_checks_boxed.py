@@ -73,6 +73,12 @@ class ChecksBoxed(unittest.TestCase):
         self.assertEqual(json.loads(result["output"]), {"file": "", "token": None})
         self.assertEqual(self.credential.read_text(), "fixture-login")
 
+    def test_ak_makes_its_own_folders_in_a_check(self):
+        config.ensure_dirs()
+        result = self.proof(self.command(f"import sys; sys.path.insert(0, {str(REPO)!r}); from agentkit import config; "
+                                         f"config.HOME = config.Path({str(config.HOME)!r}); config.ensure_dirs()"))
+        self.assertEqual((result["returncode"], result["killed"]), (0, False), result)
+
     def test_done_when_cannot_read_credential_file_or_token(self):
         for suffix in ("", " # AK_SHARD"):
             with self.subTest(command=suffix or "whole"):

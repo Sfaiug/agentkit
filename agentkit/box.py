@@ -155,6 +155,7 @@ def _homes(env, cwd):
 
 
 def _credentials(env, cwd, agent=None):
+    from . import config
     # The turn reads a relative path in its environment from its own directory.
     base = Path(cwd or os.getcwd())
     homes = _homes(env, cwd)
@@ -174,6 +175,9 @@ def _credentials(env, cwd, agent=None):
     places.update(root / "hosts.yml" for root in gh)
     # A worker reaches no server: only the orchestrator's own shell holds SSH keys and agent.
     places.update(home / ".ssh" for home in homes)
+    places.update(home / ".netrc" for home in homes)
+    # ak's own keys, and the repositories' variables: a command finds its own in its environment.
+    places.update((config.SECRETS, config.ENV))
     if agent:
         # The address is the caller's, so a relative one names a place in the caller's directory;
         # the box passes no address on, so nothing inside reads it any other way.
@@ -529,7 +533,7 @@ def _shown(view, placed, writable, hidden, scratch):
 
 @contextmanager
 def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=(), hidden=(),
-            home_overlay=False, thrown=False, drain=False, offline=False, frozen_times=None,
+            token=None, home_overlay=False, thrown=False, drain=False, offline=False, frozen_times=None,
             worktree_view=False):
     """Yield spawn arguments; wait for teardown, and with drain, a check's, for its output EOF.
 
@@ -546,6 +550,7 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
     `worktree_view`, for an offline check given no state, places or logins, starts it in `cwd`
     shown alone under `config.WT`, as landing's checkouts are; the host's stays where it is.
     `thrown` overlays the workspace and its Git storage instead of writing through; never with `worktree_view`.
+    `token` is the one file of ak's secrets it reads: the login it runs on.
     """
     from . import config
     frozen = _frozen_bytes(frozen_times, offline)
@@ -609,7 +614,10 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
             continue
         # A folder the command also writes takes its writes, which go when the box ends.
         if path in folders:
-            cmd.extend(["--tmpfs", str(path), *(() if path in writable else ("--remount-ro", str(path)))])
+            own = (["--ro-bind", str(token), str(path / token.name)]
+                   if token and token.is_file() and token.parent.resolve() == path else [])
+            cmd.extend(["--perms", "0700", "--tmpfs", str(path), *own,
+                        *(() if path in writable else ("--remount-ro", str(path)))])
         elif not path.is_char_device():    # /dev/null, where a store is told to keep nothing, stays one
             files.append(path)
     from . import syncs
