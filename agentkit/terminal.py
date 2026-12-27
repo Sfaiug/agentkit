@@ -1982,12 +1982,16 @@ def backed_as(text, line, cell):
 
 def backed(line, rgb, first, last):
     """`line` with its cells `first` to `last`, counted from 1, on the background `rgb`, every
-    style in them kept and any past its end blank, but on the accent all of them in the ink that
-    reads there; reversed at eight colours."""
-    back = ink(rgb, "48") if colour_depth() > 8 else "7"
-    if back == ink(colour("accent"), "48"):
-        back = f"{ink(colour('on-accent'))};{back}"
-    return _on(line, back, first, last)
+    style in them kept and any past its end blank, but nearer the accent than the selection, as a
+    light fading between them is at first, all of them in the ink that reads there; reversed at
+    eight colours."""
+    if colour_depth() <= 8:
+        return _on(line, "7", first, last)
+    accent, selection = (sum(abs(a - b) for a, b in zip(bytes.fromhex(rgb),
+                                                        bytes.fromhex(colour(role))))
+                         for role in ("accent", "selection"))
+    words = f"{ink(colour('on-accent'))};" if accent < selection else ""
+    return _on(line, words + ink(rgb, "48"), first, last)
 
 
 def flashed(line, first, last):

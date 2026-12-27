@@ -254,7 +254,14 @@ class Fades(Menu):
 
     def test_an_option_s_mark_is_seen_from_its_fade_s_first_frame(self):
         self.words = {"fix-api": "paused"}
+        rise = motion.Clock.rise
+
+        def late(clock, screen):        # the draw takes a while from the fade's start to its frame
+            rising = rise(clock, screen)
+            self.sleep(0.008)
+            return rising
         with patch.object(terminal, "width", return_value=40), \
+                patch.object(motion.Clock, "rise", late), \
                 patch.object(config, "seat_paused", return_value=True), \
                 patch.object(config, "seat_first", return_value=True):
             for mark, count in ("▸", 1), ("■", 3):
@@ -262,7 +269,7 @@ class Fades(Menu):
                     waits, steps = self.typed([None, *[RIGHT] * count, None, RIGHT])
                     frame = next(xterm(text) for _, (_, column), text
                                  in writes(waits, steps[count]) if column > 1 and mark in text)
-                    self.assertEqual(backs(frame), {ACCENT})
+                    self.assertNotIn(backs(frame), ({ACCENT}, {SELECTION}))
                     self.assertEqual([bytes(ink).hex() for char, ink in painted(frame)
                                       if char == mark], [terminal.colour("on-accent")])
 
