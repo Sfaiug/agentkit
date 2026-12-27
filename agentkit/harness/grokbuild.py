@@ -243,6 +243,25 @@ def answers(record, cwd, conversation):
         yield from said
 
 
+def dialog(record, cwd, conversation):
+    """The call of the `ask_user_question` card up in that session: the newest not over."""
+    from . import last_entry
+    over = []
+
+    def up(entry):
+        try:    # a line of any other shape is no card's
+            update = entry["params"]["update"]
+            if update.get("status") in ("completed", "failed"):
+                over.append(update["toolCallId"])
+            return (update["sessionUpdate"] == "tool_call" and update["toolCallId"] not in over
+                    and update["_meta"]["x.ai/tool"]["name"] == "ask_user_question")
+        except (AttributeError, KeyError, TypeError):
+            return False
+    path = read_by(record, cwd, conversation)
+    entry = path and last_entry(path, up)
+    return entry["params"]["update"]["toolCallId"] if entry else None
+
+
 def calls(record, cwd, conversation, after=None):
     """Each `tool_call` dated in the second the owner's last word (`after`, None for all) falls
     in or later, as (name, rawInput): its `tool_call_update`s repeat or complete it, and a cut

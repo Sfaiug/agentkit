@@ -444,7 +444,7 @@ def _prune_delivered(session, removed):
     return False
 
 
-def answered(session, at, typed=None, replies=None, episode=None):
+def answered(session, at, typed=None, replies=None):
     """The owner submitted a prompt; only the seat's question already standing is answered.
 
     The hook owns this fact. Keep it on the notice so a later line of ak's own or a rename
@@ -458,13 +458,10 @@ def answered(session, at, typed=None, replies=None, episode=None):
     `typed` dates a message of the owner's read from the seat's conversation (`answer_written`):
     it answers only what was asked before it (`asked_at`), judged here, where the seat cannot
     ask another meanwhile.  `replies` name what a native card's answer answered (`replied`):
-    only those, and those one takes the place of (`again`).  `episode` is the one whose dialog was
-    answered, read before this lock: one begun since stays open.  True once one was answered.
+    only those, and those one takes the place of (`again`).  True once one was answered.
     """
     from . import watch    # here, not at the top: watch imports this module
     with session_lock(session) as session, ExitStack() as after:
-        if episode and _card_read(session).get("episode") != episode:
-            return
         # a standing question asked again, kept back under a newer card, is that card's now,
         # as its turn's end will record it (`_said`)
         renewed, renewed_at = {}, {}
@@ -603,27 +600,6 @@ def reply_at(name, since, seat=None):
                     if "replies" not in m and m["at"] > since), default=None)
 
 
-def _dialog_answered(name, seat):
-    """The seat's episode where the owner answered the dialog its alert told of since that went
-    out, by the harness's record (`Harness.answers`), else None: the alert tells of no later
-    dialog, though no tick saw the seat work between them.  It holds that dialog's first question,
-    or the one row of it Muse's hook reads, or, read off the screen, only its key hint
-    (`QUESTION_RULE`); an answer to anything else leaves it standing.  A notice says itself when it
-    is answered, and an alert that names its questions by id gives way by those (`_replaced`)."""
-    try:
-        episode = _card_read(name).get("episode")
-        event = _read_event(_card_key(episode))
-        if (event and not last(name)
-                and not event.keys() & {"question_ids", "form_ids", "sole_question"}
-                and any(one["at"] > event["created_at"]
-                        and (event.get("question_rule") == QUESTION_RULE
-                             or question_key(one["question"]).startswith(question_key(event["text"])))
-                        for one in seat[0].answers(*seat[1:]))):
-            return episode
-    except (OSError, ValueError) as exc:
-        harness.unread(exc)
-
-
 def answer_written(name, at=None, wait=0):
     """A message of the owner's in that seat's conversation, written after what it asked them,
     answers it now, by the path their prompt takes (`answered`), whoever asked it.  Their prompt
@@ -653,11 +629,7 @@ def answer_written(name, at=None, wait=0):
     if since is None:
         return native_answered
     seat = seat or conversation_of(name)
-    if seat is None or not seat[3]:
-        return None
-    if episode := _dialog_answered(name, seat):
-        answered(name, at or time.time(), replies=[], episode=episode)
-    if not seat[0].reads_messages:
+    if seat is None or not seat[3] or not seat[0].reads_messages:
         return None
     deadline = time.monotonic() + wait
     steps = itertools.chain(WRITTEN_STEPS, itertools.repeat(WRITTEN_STEPS[-1]))
@@ -1205,7 +1177,6 @@ def _retire(card):
     return event if event and event["status"] == "delivered" else {}
 
 
-QUESTION_RULE = "asking.question"     # every adapter's rule for its harness's question dialog
 QUEUED_RULE = "asking.queued"
 QUEUED_TITLE = "• Queued follow-up inputs"
 
@@ -1526,10 +1497,23 @@ def _question_at(data):
             and math.isfinite(when) else None)
 
 
-def _replaced(session, card, answer, *, pending_sole=True):
-    """Do the forms, sole legacy SQLite question or queue asking now share no question with
-    those `card` was queued for?
+def _dialog(session, unread=None):
+    """What names the question dialog up in that seat, by its harness's own record
+    (`Harness.dialog`): None for none, `unread` where that cannot be read."""
+    try:
+        seat = conversation_of(session)
+        return seat[0].dialog(*seat[1:]) if seat and seat[3] else unread
+    except (OSError, ValueError):
+        return unread
 
+
+def _replaced(session, card, answer, *, pending_sole=True):
+    """Is the dialog `card` was queued for no longer the one up, or do the forms, sole legacy
+    SQLite question or queue asking now share no question with those it was queued for?
+
+    A dialog counts by what named it in its harness's record as its alert was queued (`dialog`):
+    the next can go up before any look sees the seat work, and not every harness's hooks say
+    that the first was answered.
     Forms count by the ids their event recorded (`form_ids`), whatever became of it: a card not
     out yet goes out only while one of them is asked (`_asked`), and one retired or dropped
     while the card kept pointing at it, or an enqueue cut short before the card was marked
@@ -1544,6 +1528,8 @@ def _replaced(session, card, answer, *, pending_sole=True):
     The pane is read only where the kept ids leave none of the delivered ones.
     """
     event = _read_event(_card_key(card["episode"])) or {}
+    if "dialog" in event and _dialog(session, event["dialog"]) != event["dialog"]:
+        return True
     if event.get("form_ids") and (forms := _form_ids(answer)):
         return set(event["form_ids"]).isdisjoint(forms)
     if (prev := _sole_question(event)) and (cur := _sole_question(answer)):
@@ -1587,6 +1573,9 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
     if confirmed is None:
         return 0
     question_ids, candidates = confirmed
+    # a login, a run or the seat's own question is no dialog, whichever is up beside it
+    dialog = (_dialog(session) if asking and answer.get("question")
+              and answer.get("question_source") not in ("chat", "clipped") else None)
     terminal_queue = answer.get("terminal_queue") if asking and recheck and question_ids else None
     delivered = card.get("delivered_question_ids")
     # A current question Discord already took (`_carry_card`), found again after a gap, is no news.
@@ -1610,8 +1599,8 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
                 event["question_ids"] = question_ids
                 if "question_rule" in answer:       # confirmed on screen, not in the chat
                     event["question_rule"] = answer["question_rule"]
-            elif answer.get("question_rule") == QUESTION_RULE:
-                event["question_rule"] = QUESTION_RULE
+            if dialog is not None:
+                event["dialog"] = dialog
             if forms := _form_ids(answer):     # apart: `question_ids` drive a queue's retries
                 event["form_ids"] = forms
             if sole := _sole_question(answer):

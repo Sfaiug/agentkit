@@ -8,7 +8,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -69,52 +69,27 @@ class Cards(unittest.TestCase):
         self.transition("seat", self.answer("needs you", 300), now=300)
         self.assertEqual(len(self.posts), 1)
 
-    def dialog(self, now, answers, reason, **read):
-        """A look and a tick at `now`: the seat shows `reason`, its harness's record holds `answers`."""
-        harness = SimpleNamespace(names_answered=False, reads_messages=False, answers=lambda *_: answers())
-        with patch.object(time, "time", return_value=now), \
-                patch.object(notify, "conversation_of", return_value=(harness, {}, None, "acme")), \
-                patch.object(watch, "session_state", return_value={**self.answer("needs you", 100, reason), **read}):
-            notify.answer_written("seat")
-            self.assertEqual(notify.transition("seat", now=now), 0)
-
     def test_a_dialog_after_an_answered_one_gets_an_alert_of_its_own(self):
-        """No tick saw the seat work between.  Only an answer given since the alert, to the dialog it
-        told of, counts: the harness's record keeps older ones and other dialogs', and what the
-        seat asked itself still stands."""
-        first, again, once = "Which layout?", [0, 1, 1, 2, 2], [0, 1, 1, 1, 1]
-        screen = {"question_source": "screen", "question_rule": notify.QUESTION_RULE}
-        for case, given, question, reason, read, own, alerts in (
-                ("answered", 165, first, first, {}, False, again),
-                ("its first row shown", 165, f"{first} It holds\nfor every page.", first, {}, False, again),
-                ("its key hint shown", 165, first, "enter Select · esc Skip", screen, False, again),
-                ("answered before", 90, first, first, {}, False, once),
-                ("another dialog answered", 165, first, "Which color?", {}, False, once),
-                ("a login out", 165, first, "GitHub is logged out", {}, False, once),
-                ("a question of the seat's own", 165, first, first, {}, True, once)):
+        """No tick saw the seat work between.  The alert holds the dialog its harness's record then
+        had up, so any other, or none, ends its episode; one that tells of no dialog holds none."""
+        again, once = [0, 1, 1, 2, 2], [0, 1, 1, 1, 1]
+        for case, up, read, alerts in (
+                ("another is up", "AABBB", {}, again),
+                ("something else is needed", ["A", "A", None, None, None], {}, again),
+                ("the same is up", "AAAAA", {}, once),
+                ("the record cannot be read", ["A", "A", OSError(), OSError(), "A"], {}, once),
+                ("an approval came first", [None, None, "B", "B", "B"], {}, once),
+                ("a login is out", "AABBB", {"question": False}, once),
+                ("the seat asked it itself", "AABBB", {"question_source": "chat"}, once)):
             with self.subTest(case):
                 config.card_path("seat").unlink(missing_ok=True)
-                if own:
-                    notify.record("seat", "needs", "Which branch?", time=100)
                 before, sent = len(self.posts), []
-                for now in (100, 160, 180, 240, 520):
-                    self.dialog(now, lambda: [{"at": given, "question": question}] if now >= given else [],
-                                reason, **read)
+                for now, dialog in zip((100, 160, 180, 240, 520), up):
+                    harness = SimpleNamespace(dialog=Mock(side_effect=[dialog]))
+                    with patch.object(notify, "conversation_of", return_value=(harness, {}, None, "acme")):
+                        self.transition("seat", {**self.answer("needs you", 100), "question": True, **read}, now=now)
                     sent.append(len(self.posts) - before)
                 self.assertEqual(sent, alerts)
-
-    def test_an_answer_read_slowly_leaves_the_dialog_after_it_unanswered(self):
-        """The answer's hook and a tick finish while a look still reads the conversation."""
-        def reading():
-            notify.answered("seat", 165, replies=[["Which color?"]])
-            self.transition("seat", self.answer("needs you", 100, "Which size?"), now=167)
-            return [{"at": 165, "question": "Which color?"}]
-        for now in (100, 160):
-            self.dialog(now, list, "Which color?")
-        self.dialog(168, reading, "Which size?")
-        for now, alerts in ((190, 1), (227, 2)):
-            self.dialog(now, list, "Which size?")
-            self.assertEqual(len(self.posts), alerts)
 
     def test_new_needs_episode_sends_again(self):
         notify.record("seat", "needs", "First", time=100)

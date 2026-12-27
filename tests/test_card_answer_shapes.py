@@ -1,17 +1,24 @@
-"""A Codex or Muse card record of any other shape than the one the harness writes (Codex 0.163's
+"""Which question dialog is up in a conversation, by each harness's own record of it.
+
+A Codex or Muse card record of any other shape than the one the harness writes (Codex 0.163's
 in tests/test_codex_question_cards.py, Muse 1.4.12's in
 tests/test_key_muse_native_question_after_new.py) answers nothing: the done check would take
 its answer for the owner's words.
 """
 
+import contextlib
 import copy
 import json
+import sqlite3
 import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
+import test_key_card_answers_antigravity as agy_cards
+import test_key_card_answers_codex_plan as codex_cards
+import test_key_card_answers_grok as grok_cards
 from agentkit import harness
-from agentkit.harness import codex, muse
+from agentkit.harness import antigravity, codex, grokbuild, muse
 
 QUESTION, CHOICES, ANSWER = "Which layout?", ["Compact", "Tabbed"], "Tabbed"
 READ = [{"question": QUESTION, "answer": ANSWER,
@@ -118,6 +125,55 @@ class CardAnswerShapes(Sandbox):
                 "an Esc": muse_card(REQUEST, outcome="interrupted")}.items():
             with self.subTest(shape):
                 self.assertEqual(self.read("muse", muse, "session_log", rows), [])
+
+    def dialogs(self, name, module, reader, rows):
+        """`dialog` of that harness as each of the JSON lines `rows` is written, in JSON's types."""
+        log, seen = self.root / "record.jsonl", []
+        with patch.object(module, reader, return_value=str(log)):
+            for n in range(len(rows)):
+                log.write_text("".join(json.dumps(row) + "\n" for row in rows[:n + 1]))
+                seen.append(harness.load(name).dialog({}, None, grok_cards.CONVERSATION))
+        self.assertEqual(json.loads(json.dumps(seen)), seen)
+        return seen
+
+    def test_the_dialog_up_is_the_newest_asked_that_is_not_over(self):
+        def row(kind, payload):
+            return {"type": kind, "payload": payload}
+
+        def plan(call):
+            return (row("response_item", codex_cards.card(call, "layout", QUESTION)),
+                    row("response_item", {"type": "function_call_output", "call_id": call, "output": "{}"}))
+        first, second = plan("a"), plan("b")
+        started = row("event_msg", {"type": "task_started"})
+        self.assertEqual(self.dialogs("codex", codex, "transcript", [
+            started, *first, *codex_card("async"), second[0], started]), [None, "a", None, None, None, "b", None])
+
+        def muse_rows(call):
+            rows = muse_card({**REQUEST, "tool_call_id": call})
+            rows[1]["payload"]["event"]["tool_call_id"] = call
+            return rows
+        first, second = muse_rows("a"), muse_rows("b")
+        a, b = ["acme-prompt", "a"], ["acme-prompt", "b"]
+        self.assertEqual(self.dialogs("muse", muse, "session_log", [*first, *second]), [a, None, b, None])
+        # one settled under a newer leaves the newer up
+        self.assertEqual(self.dialogs("muse", muse, "session_log", [first[0], second[0], first[1]]), [a, b, b])
+
+        first, second = (grok_cards.card(n, [grok_cards.DISMISSED], grok_cards.DECLINED) for n in (1, 2))
+        self.assertEqual(self.dialogs("grokbuild", grokbuild, "read_by", [*first, second[0]]),
+                         ["call-acme1", None, "call-acme2"])
+
+        # agy's steps were only read with their cards over: how many are names the one up
+        store = self.root / "conversation.db"
+        with patch.object(antigravity, "store", return_value=store), \
+                contextlib.closing(sqlite3.connect(store)) as db:
+            db.execute(agy_cards.STEPS)
+            seen = []
+            for n, step in enumerate((agy_cards.card(agy_cards.PICKED, 100, picked=2), (132, b"", b""),
+                                      agy_cards.card(agy_cards.SKIPPED, 200))):
+                seen.append(harness.load("antigravity").dialog({}, None, "acme"))
+                with db:
+                    db.execute("INSERT INTO steps VALUES (?, ?, 3, ?, ?)", (n, *step))
+            self.assertEqual([*seen, harness.load("antigravity").dialog({}, None, "acme")], [0, 1, 1, 2])
 
 
 if __name__ == "__main__":

@@ -625,6 +625,23 @@ def picked(entry, calls):
             continue
 
 
+def dialog(record, cwd, conversation):
+    """The call whose Plan-mode question waits for the owner: the newest without an output, in the
+    turn under way, as a turn that ends takes its question with it."""
+    over = []
+
+    def up(entry):
+        payload = entry.get("payload")
+        kind = isinstance(payload, dict) and payload.get("type")
+        if kind == "function_call_output":
+            over.append(payload.get("call_id"))
+        return (kind == "task_started" or kind == "function_call" and payload.get("name") == PLAN_TOOL
+                and payload.get("call_id") not in over)
+    path = transcript(record, cwd, conversation)
+    entry = path and _last_entry(path, conversation, up, over.clear)
+    return entry["payload"].get("call_id") if entry else None
+
+
 def read_by(record, cwd, conversation):
     """The rollouts that thread is in, oldest first: the seat's and each continuation."""
     from . import unread

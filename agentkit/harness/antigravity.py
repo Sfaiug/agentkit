@@ -380,6 +380,13 @@ def user_messages(record, cwd, conversation):
             yield kept
 
 
+def dialog(record, cwd, conversation):
+    """How many `ask_question` cards were over (metadata 8, `answers`) before the one up: agy draws
+    one at a time, and its steps were only read with their cards over."""
+    return sum(field(metadata, 8) is not None and field(payload, 147) is not None
+               for _kind, metadata, payload in steps(conversation, TOOL) or ())
+
+
 def answers(record, cwd, conversation):
     """Each question the owner answered on an `ask_question` card, dated when they answered it:
     its step's metadata 8, a Timestamp.  agy 1.5.2 keeps the card as answered in its payload's

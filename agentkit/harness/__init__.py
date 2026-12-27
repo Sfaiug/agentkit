@@ -1239,6 +1239,13 @@ class Harness:
         hook = self._hook("card")
         return hook(record, cwd, self.conversation(record, cwd)) if hook else None
 
+    def dialog(self, record, cwd, conversation):
+        """What names the question dialog up in that conversation, by its harness's own record of
+        it and in JSON's own types, so that another dialog has another name; None for none, or
+        where its harness tells none, as by default.  OSError where a record cannot be read."""
+        hook = self._hook("dialog")
+        return hook(record, cwd, conversation) if hook else None
+
     def forms(self, record, cwd, conversation):
         """The native question forms its launch lists open in that conversation, each with its
         `id`: [] for none, or None where it publishes no list, as by default.  OSError where

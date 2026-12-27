@@ -720,15 +720,12 @@ def card(record, cwd, conversation):
     from . import last_entry
     settled, prompted = {}, []
 
-    def named(event):
-        return event.get("prompt_id"), event.get("tool_call_id")
-
     def asked(entry):
         if run_event(entry, "started"):     # read newest first: a prompt after what follows
             prompted.append(entry)
         done = run_event(entry, "user_input_prompt_settled")
         if done:
-            settled.setdefault(named(done), (entry.get("recorded_at"), done.get("outcome"),
+            settled.setdefault(_card_id(done), (entry.get("recorded_at"), done.get("outcome"),
                                              bool(prompted)))
         return bool(run_event(entry, "user_input_prompt_requested"))
     path = session_log(conversation)
@@ -736,7 +733,7 @@ def card(record, cwd, conversation):
     event = run_event(entry or {}, "user_input_prompt_requested")
     if not isinstance(event.get("prompt_id"), str):
         return None
-    at, outcome, since = settled.get(named(event), (entry.get("recorded_at"), None, False))
+    at, outcome, since = settled.get(_card_id(event), (entry.get("recorded_at"), None, False))
     if type(at) is not int:
         return None
     if outcome == "answered":
@@ -749,6 +746,26 @@ def card(record, cwd, conversation):
     text = first.get("question") if isinstance(first, dict) else None
     return {"event": "Notification", "kind": "question_prompt",
             "text": text if isinstance(text, str) else "", "at": at / 1e6}
+
+
+def _card_id(event):
+    return event.get("prompt_id"), event.get("tool_call_id")
+
+
+def dialog(record, cwd, conversation):
+    """The prompt and tool call of the question card up in that session: the newest unsettled, as
+    settling an older one leaves it up."""
+    from . import last_entry
+    over = []
+
+    def up(entry):
+        if done := run_event(entry, "user_input_prompt_settled"):
+            over.append(_card_id(done))
+        asked = run_event(entry, "user_input_prompt_requested")
+        return bool(asked) and _card_id(asked) not in over
+    path = session_log(conversation)
+    entry = path and last_entry(path, up)
+    return list(_card_id(run_event(entry, "user_input_prompt_requested"))) if entry else None
 
 
 def called(conversation):
