@@ -52,6 +52,7 @@ class CodexTitle(Sandbox):
         codex.capture(path, {"session_id": self.sid, "transcript_path": str(self.transcript),
                             "cwd": str(self.root), "hook_event_name": "SessionStart",
                             "source": "startup"})
+        config.update_session(self.seat["name"], codex_queues=None)     # as one its keyboard alone reaches
 
     def fixture(self, kind):
         return (REPO / "tests/fixtures" / f"codex-title-{kind}-pane.txt").read_text()

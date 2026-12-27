@@ -20,6 +20,7 @@ QUIET = lambda *_args, **_kw: None
 class SideChat(MainResult):
     def setUp(self):
         super().setUp()
+        self.title, self.named = None, []
         self.queued, self.turns, self.pane = [], [], (REPO / "tests/fixtures/codex-draft-pane.txt").read_text()
         self.status, self.lost, self.starts, self.after_read = "idle", False, True, QUIET
         self.overloaded = False
@@ -45,7 +46,7 @@ class SideChat(MainResult):
         def sendall(data):
             self.sent, self.chunks, self.peer = own[:] or own.extend([self.sent, self.chunks, self.peer]) or own
             send(data)
-            if not data.startswith(b"GET ") and (result := self.answer(**unframe(self.sent[-1]))):
+            if not data.startswith(b"GET ") and (result := self.answer(**unframe(self.sent[-1]))) is not None:
                 self.chunks.append(frame({"id": unframe(self.sent[-1])["id"], "result": result}))
         sock, codex.socket.socket = self.serve(self.listener), self.connect     # `serve` gives out one
         send, sock.sendall = sock.sendall, sendall
@@ -61,7 +62,11 @@ class SideChat(MainResult):
         if method == "thread/read":
             self.after_read()
             return {"thread": {"id": params["threadId"], "ephemeral": False, "status": {"type": self.status},
-                               "path": str(self.paths[params["threadId"]]), "updatedAt": 10000}}
+                               "path": str(self.paths[params["threadId"]]), "updatedAt": 10000, "name": self.title}}
+        if method == "thread/name/set":
+            self.title = params["name"]
+            self.named.append(params)
+            return {}
         if method == "thread/queue/list":
             return {"data": [], "nextCursor": None}
         if method == "thread/turns/list":
@@ -406,6 +411,16 @@ class SideChat(MainResult):
                 watch.wait_over(self.cfg, QUIET)
             self.assertEqual((mark(), told(), self.queued), (None, False, ["beta-main"]))
             self.queued.clear()
+
+    def test_main_is_named_once_in_a_turn_too(self):
+        for self.status, taken in ("notLoaded", False), ("active", True), ("idle", True):
+            self.title = "Fix the API"      # as Codex names a thread itself
+            config.update_session("acme", session_title=None)
+            for _tick in range(2):
+                self.assertIs(watch.sync_title(self.seats[0], QUIET), taken)
+            self.assertEqual((self.named, config.session_record("acme").get("session_title")),
+                             ([{"threadId": "main", "name": "acme"}] * taken, "acme" if taken else None))
+            self.named.clear()
 
     def test_a_go_on_line_reaches_main_once(self):
         self.pane, stall = (REPO / "tests/fixtures/codex-prompt-pane.txt").read_text(), {"since": 9000}

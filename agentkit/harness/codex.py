@@ -994,6 +994,23 @@ def title_command(name):
     return f"/rename {name}"
 
 
+def sync_title(name, record):
+    """Name its main thread over its own server: a typed name goes to whichever chat its pane has
+    open, a side chat too. None where it is typed all the same: a launch its keyboard alone
+    reaches (`result_thread`), or one whose last typed name may still stand there (`pending`)."""
+    thread = result_thread(record)
+    if thread is False or (record.get("title_sync") or {}).get("pending"):
+        return None
+
+    def named(client, _target):
+        read = client.call("thread/read", {"threadId": thread, "includeTurns": False})
+        if read["thread"].get("name") != name:
+            client.call("thread/name/set", {"threadId": thread, "name": name})
+        return True
+    return bool(thread) and (session_title(record) == name
+                             or _with_main(name, thread, time.monotonic() + 1, on_known=named) is True)
+
+
 def title_ready(record, state):
     if not conversation(record):
         return False
