@@ -135,22 +135,30 @@ def _shown(cfg, record, role):
 
 
 def _marks(cfg, record):
-    """What `record` holds of what GIVEN lists, as it lists them."""
-    pairs = [[role, *pair] for role, _ in _WORKER_ROLES for pair in _shown(cfg, record, role)[0]]
-    return pairs + [[role, name] for role in _LISTS for name in _shown(cfg, record, role)[1]]
+    """What `record` holds of what GIVEN lists, as it lists them, a model gone from config.toml too."""
+    out = []
+    for role, _ in _WORKER_ROLES:
+        ticks = role_choices.ticks(record, role)
+        out += [[role, name, effort] for name in role_choices.names(record, role)
+                for effort in ticks.get(name) or [role_choices.scalar_effort(cfg, record, role, name)]]
+    return out + [[role, name] for role in _LISTS for name in _shown(cfg, record, role)[1]]
 
 
 def _given(cfg, record):
-    given = record.get(GIVEN)
-    return given if isinstance(given, list) else _marks(cfg, record)
+    given, held = record.get(GIVEN), _marks(cfg, record)
+    return [one for one in held if one in given] if isinstance(given, list) else held
 
 
-def on_its_page(cfg, record, changed):
-    """`changed`, what a session's own page makes of its `record`, with GIVEN less what it took out:
-    put back there, that is its own."""
-    held = _marks(cfg, changed)
-    return changed if changed == record else {
-        **changed, GIVEN: [one for one in _given(cfg, record) if one in held]}
+def noted(cfg, before, after):
+    """`after`, what a save makes of a session's record `before`, with GIVEN less what it took out:
+    put back later, that is its own.  An Apply has said what it gave, but sees no model gone from
+    config.toml: one the record still names stays given, for when it is back."""
+    had, held = _given(cfg, before), _marks(cfg, after)
+    if held == _marks(cfg, before) and after.get(GIVEN) == before.get(GIVEN):
+        return after
+    given, offered = after[GIVEN] if isinstance(after.get(GIVEN), list) else had, config.offered(cfg)
+    return {**after, GIVEN: [one for one in held if one in given
+                             or one in had and one[1] not in offered]}
 
 
 def differing(cfg, one, other):

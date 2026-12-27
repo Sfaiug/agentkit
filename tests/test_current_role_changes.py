@@ -28,7 +28,7 @@ class CurrentRoleChanges(Sandbox):
 
     def page(self, record, **marks):
         """`record` with `marks` made on its own page."""
-        return current_roles.on_its_page(self.cfg, record, {**record, **marks})
+        return current_roles.noted(self.cfg, record, {**record, **marks})
 
     def started(self):
         """A session as new seats' settings started it."""
@@ -238,6 +238,33 @@ class CurrentRoleChanges(Sandbox):
         saved = self.diff(given, new, new, ("executor",)).with_workers(self.cfg, given)
         self.assertEqual((given["workers"], saved["workers"], saved["reviewers"]),
                          (["opus", "astra", "fable"], ["opus", "astra"], ["opus"]))
+
+    def test_a_model_gone_from_config_and_back_is_still_what_new_seats_gave(self):
+        """A save while it is gone, on the session's own page or an Apply's, loses no note of it."""
+        astra, new = self.cfg["models"]["astra"], {"orchestrator": "opus", "workers": ["opus"]}
+        apply = lambda draft: lambda record, now: current_roles.changes(
+            now, record, new, draft, ("executor",)).with_workers(now, record)
+        page = lambda level: lambda record, _now: {**record, "role_choices": {"reviewer": {"opus": [level]}}}
+        saves = page("low"), apply({**new, "continue_with": {"workers": ["fable"]}})
+        for noted in (False, True):
+            for save in saves:
+                with self.subTest(noted=noted, page=save is saves[0]):
+                    config.save(self.cfg)
+                    config.save_session(self.cfg, "acme-api", "opus", ["opus", "astra"], {"reviewers": ["opus"]})
+                    if noted:
+                        config.change_session("acme-api", page("high"))
+                    config.save(config.remove_model(config.load(), "astra"))
+                    config.change_session("acme-api", save)
+                    config.add_model(config.load(), astra, "Astra")
+                    self.assertEqual(config.load_session(config.load(), "acme-api")["workers"], ["opus", "astra"])
+                    self.assertEqual(config.change_session("acme-api", apply(new))["workers"], ["opus"])
+
+    def test_a_damaged_note_holds_up_no_session(self):
+        for given in ([[]], [None], [[[]]], "damaged"):
+            seats = {"acme-api": self.seat("acme-api"), "acme-web": self.seat("acme-web", given=given)}
+            proposed, refused = current_roles.batch(self.cfg, seats, seats, self.original, {
+                **self.original, "workers": ["opus", "astra", "neon"]}, ("executor",))
+            self.assertEqual((list(proposed), refused), (list(seats), []))
 
     def test_latest_session_marks_differing_at_commit_versus_draft_time(self):
         draft = {**self.original, "workers": ["opus", "astra", "neon"]}

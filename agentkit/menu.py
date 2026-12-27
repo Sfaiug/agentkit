@@ -4202,8 +4202,7 @@ def efforts_saved(cfg, name, selected, steps):
     a model it holds none for starts from its entry's.  What to say under the rows, or ""."""
     try:
         seat = config.resolve_session(name)     # a screen open across a rename has the old name
-        saved = config.change_session(seat, lambda record, now: current_roles.on_its_page(
-            now, record, _stepped(cfg, record, steps)))
+        saved = config.change_session(seat, lambda record, _now: _stepped(cfg, record, steps))
     except (config.Error, OSError) as exc:
         return f"session: {exc}"
     if saved is None:
@@ -4247,7 +4246,7 @@ def roles_saved(cfg, name, selected, change):
         if note != "":
             raise config.Error(note)
         same = changed == record
-        return current_roles.on_its_page(now, record, changed)
+        return changed
     try:
         saved = _saving(lambda: config.change_session(seat, judged), f"saving {name}'s roles")
     except config.Error as exc:

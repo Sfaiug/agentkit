@@ -2748,8 +2748,15 @@ def change_session(name, change):
         changed = role_choices.checked(changed, path, cfg, previous=data, prior_record=record)
         if changed == record:
             return changed
-        if any(changed.get(k) != record.get(k) or (k in changed) != (k in record)
-               for k in ("orchestrator", "workers", "reviewers")):
+        whole = any(changed.get(k) != record.get(k) or (k in changed) != (k in record)
+                    for k in ("orchestrator", "workers", "reviewers"))
+        # The file goes on naming a model the config no longer has until its lists are written.
+        named = {k: data[k] for k in ("workers", "reviewers") if k in data}
+        from . import current_roles     # here, not at the top: it imports this module
+        noted = current_roles.noted(cfg, {**record, **named}, changed if whole else {**changed, **named})
+        if current_roles.GIVEN in noted:
+            changed = {**changed, current_roles.GIVEN: noted[current_roles.GIVEN]}
+        if whole:
             written = changed
             if field in data and changed.get(field) == record.get(field):
                 written = {**changed, field: data[field]}
