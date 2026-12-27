@@ -23,8 +23,7 @@ from agentkit import command_help, config, owner  # noqa: E402
 config.BEGAN = BEGAN
 
 SUBS = ("usage", "models", "worker", "run", "notify", "wait", "orch", "attach", "update",
-        "watch", "browser", "fetch", "macbridge", "doctor", "hand-in", "plan", "move",
-        "standby")
+        "watch", "browser", "fetch", "macbridge", "doctor", "hand-in", "plan", "standby")
 # shown by no list or help: a check's own, lending its HOME this host's logins (agentkit/lend.py),
 # a check's own proving each harness's adapter (agentkit/contract.py), the split run's check of
 # its branch's pieces (gate.check_suite_pieces), the way back from a move (agentkit/back.py),
@@ -80,10 +79,10 @@ def main():
     try:
         menu = sub == "attach" and not command_help.asked(rest)
         # not the tick, which renames once it knows it is no client's (agentkit/watch.py), nor a
-        # pass, which writes nothing but what it copies (agentkit/standby.py, agentkit/move.py),
+        # pass, which writes nothing but what it copies (agentkit/standby.py),
         # nor the menu, its help aside, which renames past its check of a frozen slice
         # (agentkit/menu.py)
-        if sub not in ("watch", "standby", "move") and not menu:
+        if sub not in ("watch", "standby") and not menu:
             config.migrate_policy()
         if sub not in SUBS + UNLISTED:
             print(f"ak: unknown subcommand {sub!r}; expected one of {', '.join(SUBS)}", file=sys.stderr)

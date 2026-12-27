@@ -87,7 +87,7 @@ import sys
 import tempfile
 import time
 
-from . import (box, command_help, config, history, host, lease, machine_turn, machines, move,
+from . import (box, command_help, config, history, host, lease, machine_turn, machines,
                notify, orch, pair_clock, record, terminal, update, versions, waiter, worker)
 from .harness import seat_stores
 
@@ -96,16 +96,17 @@ def _kept():
     """This machine's own in ak's folder, which a pass neither sends nor deletes: which server it
     is a client of, its ak install and whether its install.sh is owed, the pages it sent and owes
     (`back` pages from here), the history writers' lock, the menu's census of runs, which the home
-    writes during a pass and a menu fills from the runs' files, and what each keeps through a move."""
+    writes during a pass and a menu fills from the runs' files, and its tmp folder."""
     from . import menu     # here, as menu imports this module
     census = config.STATE / menu.RUN_RECORDS
     return tuple(path for path in (config.STATE / "server", versions.repository(),
                                    config.HOME / versions.VERSIONS, config.STATE / update.PENDING,
                                    history.path().with_suffix(".lock"), notify.outbox(), census,
-                                   Path(f"{census}-journal"), *move.KEPT)
+                                   Path(f"{census}-journal"), config.TMP)
                  if path.is_relative_to(config.HOME))
 
 
+VANISHED = 24   # rsync's exit for a file gone between its listing and its sending
 # The ask's exit for a home where each of these is a link, which rsync would put here in place
 # of the folder: the runs' folder, which a pass writes into, and ~/code.
 LINKED = {3: config.RUNS, 4: config.CODE}
@@ -307,7 +308,7 @@ def _keep_job(alias):
     return True
 
 
-def _rsync(cmd, given, *, ok=(0, move.VANISHED)):
+def _rsync(cmd, given, *, ok=(0, VANISHED)):
     """Run `cmd`, rsync or git, with `given` on its input from a file, in this pass's own
     process group and on its terminal where it has one.  Read `host.work_ticks` of it once a
     second: a transfer whose reading stays the same for `TIMEOUT` seconds is sent SIGTERM, then

@@ -1,6 +1,6 @@
 """A machine has the name its owner gives it in `[machine_names]`, keyed by its probe host name."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stdout
 import io
 import json
 import os
@@ -16,7 +16,7 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
 from fixtures.sandbox import Sandbox
-from agentkit import (back, config, gate, helper, machines, move, notify, orch, standby, update,
+from agentkit import (back, config, gate, helper, machines, notify, orch, standby, update,
                       watch)
 
 AT, BOX, OTHER = 1789000000 - 60, "ak@acme-box.example.ts.net", "ak@acme-other.example.ts.net"
@@ -103,7 +103,7 @@ class AMachineHasTheNameItsOwnerGivesIt(Sandbox):
             self.cfg.write_text(toml)
             self.assertRaises(config.Error, config.load)
 
-    def test_commands_notices_helpers_move_and_standby_use_given_names(self):
+    def test_commands_notices_helpers_and_standby_use_given_names(self):
         pages, seen, out, shown = [], [], io.StringIO(), io.StringIO()
         self.stack.enter_context(patch.object(
             notify, "page", side_effect=lambda *a, **kw: pages.append(kw["line"]) or 0))
@@ -124,10 +124,6 @@ class AMachineHasTheNameItsOwnerGivesIt(Sandbox):
                         "machine  acme-other:", "Backup Box copies this machine:", "\nacme-vm\n")))
         self.assertEqual(machines.add(BOX), "Mac mini is a machine already")
         self.assertEqual(standby._elsewhere(BOX), ["this machine is not a client of Mac mini"])
-        with patch.object(move, "says", side_effect=[[], ["here"]]), redirect_stderr(err := io.StringIO()):
-            self.assertEqual(move.main([BOX]), 1)
-        self.assertIn("Mac mini is this machine", err.getvalue())
-        self.assertNotIn(BOX, err.getvalue())
         repo = self.root / "repo"
         (repo / "tools/helper").mkdir(parents=True)
         (repo / "tools/helper/Containerfile").write_text("FROM scratch\n")
