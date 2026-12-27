@@ -1190,27 +1190,33 @@ class Harness:
         return hook(record, cwd, conversation) if hook else (
             self.error(record, cwd, conversation), None)
 
+    @property
+    def safety_kinds(self):
+        """`[stall] safety_kinds`: the error kinds that say its provider's safety check refused a
+        turn; [] where the manifest holds no list there."""
+        kinds = self._section("stall", {}).get("safety_kinds")
+        return [kind for kind in kinds if kind and isinstance(kind, str)] if isinstance(kinds, list) else []
+
     def safety_paused(self, record, cwd, conversation):
         """Whether that conversation's last turn ended on its provider's safety check refusing it:
         its error's kind (`error_kind`) is one of `[stall] safety_kinds`.  False where it lists or
         reads none; None where no record exists, OSError where one cannot be read, as `error`."""
-        kinds, hook = self._section("stall", {}).get("safety_kinds"), self._hook("error_kind")
-        kind = hook(record, cwd, conversation) if isinstance(kinds, list) and kinds and hook else ""
-        return None if kind is None else bool(kind) and kind in kinds
+        kinds, hook = self.safety_kinds, self._hook("error_kind")
+        kind = hook(record, cwd, conversation) if kinds and hook else ""
+        return None if kind is None else kind in kinds
 
     def turn_refused(self, out_dir):
         """Whether its provider's safety check refused the worker's turn that left `out_dir`: the
         error's kind its adapter wrote there is one of `[stall] safety_kinds`."""
         kind = out_dir / "error_kind"
-        return kind.is_file() and kind.read_text().strip() in (
-            self._section("stall", {}).get("safety_kinds") or ())
+        return kind.is_file() and kind.read_text().strip() in self.safety_kinds
 
     def goal_refused(self, record, cwd, conversation):
         """When its provider's safety check refused the turn that left that conversation's goal
         stopped, whatever turns ended since, or None (`goal_error`); OSError as `error`."""
         hook = self._hook("goal_error")
         kind, at = hook(record, cwd, conversation) if hook else (None, None)
-        return at if kind in (self._section("stall", {}).get("safety_kinds") or ()) else None
+        return at if kind in self.safety_kinds else None
 
     def interrupted(self, record, cwd, conversation):
         """When the owner interrupted that conversation's turn, where the harness recorded it as
