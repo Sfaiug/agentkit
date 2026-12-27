@@ -610,7 +610,7 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
         # A folder the command also writes takes its writes, which go when the box ends.
         if path in folders:
             cmd.extend(["--tmpfs", str(path), *(() if path in writable else ("--remount-ro", str(path)))])
-        else:
+        elif not path.is_char_device():    # /dev/null, where a store is told to keep nothing, stays one
             files.append(path)
     from . import syncs
     if out_dir is None:

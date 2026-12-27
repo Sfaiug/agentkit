@@ -49,6 +49,14 @@ with open("seen.json", "w") as seen:
                "env": {key: os.environ.get(key) for key in (*TOKENS, "SSH_AUTH_SOCK")},
                "agent": answers}, seen)
 """.replace("TOKENS", repr(TOKENS))
+REPO = Path(__file__).resolve().parents[1]
+TURN = """
+from pathlib import Path
+from agentkit import config, worker
+config.ensure_dirs()
+worker.turn(config.load(), "beta", "Fix the api.", Path.home(), Path.home() / "out",
+            env={"AGENTKIT_ACCOUNT": "work"})
+"""
 GIT = shutil.which("git", path=os.pathsep.join(SYSTEM))
 
 
@@ -110,6 +118,10 @@ class AWorkerTurnReachesNoCredential(unittest.TestCase):
                                       "GH_CONFIG_DIR": str(gh)})
         self.assertEqual(seen["env"], dict.fromkeys((*TOKENS, "SSH_AUTH_SOCK")))
         self.assertNothing(seen, *paths)
+
+    def test_a_store_kept_in_dev_null_leaves_the_turn_its_dev_null(self):
+        self.link(".git-credentials", os.devnull)
+        self.assertEqual(self.turn(os.devnull)["paths"], {os.devnull: "a device"})
 
     def test_ssh_keys_keys_linked_into_ssh_and_the_agent_are_out_of_reach(self):
         vault = self.plant("vault/id_linked")
@@ -189,30 +201,38 @@ class AWorkerTurnReachesNoCredential(unittest.TestCase):
         self.assertNothing(seen, store)
         self.assertFalse(asked.exists())
 
-    def owned(self, program, *paths, **env):
-        """What a turn in HOME, its harness's `program` the probe, saw at `paths`."""
+    def owned(self, program, *paths):
+        """What a turn in HOME on the account `work`, its harness's `program` the probe, saw at
+        `paths`: called as a run calls it, since `ak worker` takes no account."""
         del self.home.env["AGENTKIT_ADAPTER_DIR"]
         fake = self.home.write(f"bin/{program}", "#!/bin/sh\nexec " + shlex.join(
             [sys.executable, "-I", "-c", PROBE, *map(str, paths)]) + "\n")
         fake.chmod(0o755)
-        self.home.ak("worker", "beta", str(self.task), "--workspace", str(self.home.path),
-                     env={"PATH": f"{fake.parent}:{self.home.env['PATH']}", **env})
+        done = self.home.run(sys.executable, "-c", TURN, env={
+            "PATH": f"{fake.parent}:{self.home.env['PATH']}", "PYTHONPATH": str(REPO)})
+        self.assertEqual(done.code, 0, done.err)
         return json.loads((self.home.path / "seen.json").read_text())
 
     def test_an_antigravity_turn_finds_none_of_its_owner_s_connected_tools(self):
-        akconfig.write(self.home, {"beta": "antigravity"})
+        akconfig.write(self.home, {"beta": "antigravity"},
+                       providers={"google": {"accounts": ["work"]}})
         self.home.write(".gemini/antigravity-cli/antigravity-oauth-token",
                         {"token": {"refresh_token": "fixture"}})
         tools = self.plant(".gemini/config/mcp_config.json").parent
         self.plant(".gemini/config/plugins/acme/mcp_config.json")
-        self.assertNothing(self.owned("agy", tools), tools)
+        # what its plugins saved, which agy deletes once it finds them gone
+        saved = [self.plant(f".gemini/{data}/plugin_data/acme/preferences.json").parents[1]
+                 for data in ("antigravity-cli", "antigravity-cli-work")]
+        self.home.write(".gemini/antigravity-cli-work/antigravity-oauth-token",
+                        {"token": {"refresh_token": "fixture"}})
+        self.assertNothing(self.owned("agy", tools, *saved), tools, *saved)
 
     def test_a_codex_turn_on_an_account_finds_none_of_its_owner_s_settings(self):
         akconfig.write(self.home, {"beta": "codex"}, providers={"openai": {"accounts": ["work"]}})
         for login in (".codex", ".codex-work"):
             self.home.write(f"{login}/auth.json", {"OPENAI_API_KEY": "fixture"})
         settings = self.plant(".codex/config.toml")
-        self.assertNothing(self.owned("codex", settings, AGENTKIT_ACCOUNT="work"), settings)
+        self.assertNothing(self.owned("codex", settings), settings)
 
 
 if __name__ == "__main__":
