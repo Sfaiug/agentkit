@@ -17,7 +17,9 @@ class ModelsOption(LitRow):
         others = self.record("seat-01")["workers"]
         self.assertNotIn("fable", others)
         self.menu.send(RIGHT + b" ")            # its first model builds from here on
-        self.menu.until(lambda _: "fable" in self.record("seat-02")["workers"], "the seat's mark")
+        # drawn, not only on disk: a save slow to end lets go every key typed until its page is back
+        self.menu.frame(lambda lines: "■" in self.menu.highlighted(lines), tip="esc back")
+        self.assertIn("fable", self.record("seat-02")["workers"])
         self.assertEqual(self.record("seat-01")["workers"], others)
         page = len(self.menu.text())
         self.menu.send(pty.ESC)

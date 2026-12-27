@@ -119,13 +119,13 @@ class Answer:
 
 def mark(path):
     """What the name of every copy of the Mac's `path` begins with, so that whoever reads the path
-    later finds them (`copies`)."""
+    later finds them (`held`)."""
     return hashlib.sha256(path.encode(errors="replace")).hexdigest()[:8]
 
 
 @contextmanager
 def ask(root, path, connection):
-    ident = mark(path) + secrets.token_hex(4)
+    ident = mark(str(Path(path))) + secrets.token_hex(4)     # one name, however its slashes are spelled
     request = root / "requests" / ident
     temp = request.with_name(f".{ident}.tmp")
     dest = root / "inbox" / (ident + extension(path))
@@ -226,6 +226,21 @@ def pasted_context(said):
     return "\n".join(lines)
 
 
+def held(path, named=()):
+    """When each copy of the Mac's `path` ak still has was fetched, and where it is, oldest first,
+    also where one of the paths `named` spells its slashes otherwise."""
+    inbox, found = home() / "inbox", []
+    # A copy from before 27 Dec 2026 can be named by the path as its message spelled it.
+    marks = {mark(str(Path(path))), *(mark(other) for other in (path, *named) if Path(other) == Path(path))}
+    # a fetch's own names (`ask`): what a seat made of a copy may lie beside it
+    fetched = re.compile(f"({'|'.join(marks)})[0-9a-f]{{8}}{re.escape(extension(path))}")
+    for copy in map(inbox.joinpath, filter(fetched.fullmatch, os.listdir(inbox) if inbox.exists() else ())):
+        # An empty .missing is the Mac's word that it has no such file, left by an answer too late.
+        if (info := copy.stat()).st_size or copy.suffix != ".missing":
+            found.append((info.st_mtime, copy))
+    return sorted(found)
+
+
 def copies(said):
     """Where each Mac file pasted in `said` is, a line each, for a model that was not told with its
     prompt: the copy fetched here last, else the command that fetches one.  None for a file ak can
@@ -235,11 +250,11 @@ def copies(said):
     for path in pasted(said):
         if os.path.exists(path) or any(c in path for c in "\0\r\n\t"):
             continue
-        # An empty .missing is the Mac's word that it has no such file, left by an answer too late.
-        held = sorted((copy for copy in (home() / "inbox").glob(f"{mark(path)}*{extension(path)}")
-                       if copy.suffix != ".missing" or copy.stat().st_size),
-                      key=lambda copy: copy.stat().st_mtime)
-        lines.append(f"{path} is at {held[-1]}" if held else
+        try:
+            fetched = held(path)
+        except OSError:     # its reader can still ask the Mac
+            fetched = []
+        lines.append(f"{path} is at {fetched[-1][1]}" if fetched else
                      f"{path} is on the Mac: {fetch_command(path)}")
     return lines
 

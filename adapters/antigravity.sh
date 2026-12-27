@@ -41,7 +41,7 @@ set -uo pipefail
 # bash's `command -v` and `type -P` fall back to a non-executable file on PATH when none can run
 program() { [ -x "$(type -P "$1")" ]; }
 program agy || PATH="$HOME/.local/bin${PATH:+:$PATH}"   # its installer puts it here: the fallback when PATH has no answer
-export AGY_CLI_DISABLE_AUTO_UPDATE=1   # `ak update` owns that; nothing mid-run moves
+export AGY_CLI_DISABLE_AUTO_UPDATE=true   # `ak update` owns that; nothing mid-run moves
 # The login `agy` keeps: an hour-long access token beside the refresh token it renews that
 # one with, itself, whenever it runs.  Asked whether a refresh token is there, and `usage`
 # pipes the access token from agy's file to the endpoint agy sends it to, never copying it into
@@ -245,7 +245,7 @@ interactive)
   # %q: shlex.split, which `ak orch` parses this line with, reads no $'...'.
   first=""; [ -z "${AGENTKIT_FIRST_PROMPT:-}" ] ||
     { sq="'"; first=" --prompt-interactive='${AGENTKIT_FIRST_PROMPT//$sq/$sq\\$sq$sq}'"; }
-  printf 'python3 %q --harness antigravity -- env %sAGY_CLI_DISABLE_AUTO_UPDATE=1 agy %s%s--add-dir %q %s--model %q --settings %s --dangerously-skip-permissions%s\n' \
+  printf 'python3 %q --harness antigravity -- env %sAGY_CLI_DISABLE_AUTO_UPDATE=true agy %s%s--add-dir %q %s--model %q --settings %s --dangerously-skip-permissions%s\n' \
       "$REPO/tools/idle-compact.py" "$acct" "${DATA:+$DATA }" "$resume" "$agents" "$agent" "$model" \
       "$settings" "$first" ;;
 usage)

@@ -95,7 +95,7 @@ class ConfigLabelFolding(Sandbox):
                 self.assertEqual(len(shown), 4, shown)
                 self.assertEqual(shown[0].strip(), "Opus 5.5")
                 self.assertEqual([part.split()[0] for part in shown[1:]],
-                                 ["orch", "builds", "reviews"])
+                                 ["orchestrates", "builds", "reviews"])
                 self.assertIn("experimental", shown[2])
                 self.assertEqual(model_cols(places, "opus"), [3, 1, 4, 2, 5])
                 check_click_cells(self, lines, places, utf8, efforts)
@@ -114,12 +114,11 @@ class ConfigLabelFolding(Sandbox):
                 opus_at = next(i for i, line in enumerate(lines) if "Opus 5.5" in line)
                 role_lines = lines[opus_at + 1:opus_at + 4]
                 self.assertEqual([line.split()[0] for line in role_lines],
-                                 ["orch", "builds", "reviews"])
+                                 ["orchestrates", "builds", "reviews"])
                 self.assertIn(orch_mark, role_lines[0])
                 self.assertIn("experimental", role_lines[1])
-                # Space on the folded effort steps it and saves; shorter effort then fits inline.
                 after = screen.press(RIGHT * 3 + SPACE,
-                                     lambda shown: any("Opus 5.5" in line and "low" in line
+                                     lambda shown: any("builds" in line and "low" in line
                                                        for line in shown))
                 self.assertTrue(all(terminal.cells(line) <= 40 for line in after), after)
                 self.assertEqual(screen.saved()["models"]["opus"]["exec_effort"], "low")
@@ -141,9 +140,9 @@ class ConfigLabelFolding(Sandbox):
             self.assertTrue(all(terminal.cells(line) <= 40 for line in drawn), drawn)
             opus_at = next(i for i, line in enumerate(drawn) if "Opus 5.5" in line)
             self.assertEqual([line.split()[0] for line in drawn[opus_at + 1:opus_at + 4]],
-                             ["orch", "builds", "reviews"])
+                             ["orchestrates", "builds", "reviews"])
 
-    def test_two_fable_versions_sharing_cut_prefix_fold_while_aliases_stay_inline(self):
+    def test_versions_and_aliases_fold_with_their_whole_names(self):
         cfg = copy.deepcopy(self.cfg)
         fable = dict(cfg["models"]["fable"], effort="xhigh")
         cfg["models"] = {
@@ -159,25 +158,22 @@ class ConfigLabelFolding(Sandbox):
                     self.assertEqual(len(shown), 4, shown)
                     self.assertEqual(shown[0].strip(), full)
                     self.assertEqual([part.split()[0] for part in shown[1:]],
-                                     ["orch", "builds", "reviews"])
+                                     ["orchestrates", "builds", "reviews"])
                 check_click_cells(self, lines, places, utf8, set(menu.EFFORT_RANK))
-            with self.subTest(utf8=utf8, width=41):
-                lines, places = self._draw(cfg, selected, 41, utf8)
-                self.assertEqual(lines[0].split(), ["orch", "builds", "reviews"])
+            with self.subTest(utf8=utf8, width=53):
+                lines, places = self._draw(cfg, selected, 53, utf8)
+                self.assertEqual(lines[0].split(), ["orchestrates", "builds", "reviews"])
                 self.assertEqual(len(model_lines(lines, places, "fable51")), 1)
                 self.assertEqual(len(model_lines(lines, places, "fable52")), 1)
-        # Identical uncut aliases are not formerly distinct, so cutting to `Fable…` stays inline.
         alias_cfg = copy.deepcopy(cfg)
         alias_cfg["models"]["fable52"] = dict(alias_cfg["models"]["fable51"])
         for utf8 in (True, False):
             lines, places = self._draw(alias_cfg, selected, 40, utf8)
-            self.assertEqual(lines[0].split(), ["orch", "builds", "reviews"])
-            self.assertEqual(len(model_lines(lines, places, "fable51")), 1)
-            self.assertEqual(len(model_lines(lines, places, "fable52")), 1)
-        # Canonically equivalent NFC/NFD spellings follow the same distinctness rule.
+            self.assertEqual(len(model_lines(lines, places, "fable51")), 4)
+            self.assertEqual(len(model_lines(lines, places, "fable52")), 4)
         for labels, ids, expect in (
                 (("Café Nova 5.1", "Cafe\u0301 Nova 5.2"), ("acme-cafe-5-1", "acme-cafe-5-2"), 4),
-                (("Agent Café 5.1", "Agent Cafe\u0301 5.1"), ("acme-cafe-5-1", "acme-cafe-5-1"), 1)):
+                (("Agent Café 5.1", "Agent Cafe\u0301 5.1"), ("acme-cafe-5-1", "acme-cafe-5-1"), 4)):
             uni_cfg = copy.deepcopy(cfg)
             uni_cfg["models"] = {
                 key: dict(fable, model=mid, label=lbl)
@@ -188,7 +184,6 @@ class ConfigLabelFolding(Sandbox):
                     lines, places = self._draw(uni_cfg, selected, 40, utf8)
                     self.assertEqual(len(model_lines(lines, places, "fable51")), expect)
                     self.assertEqual(len(model_lines(lines, places, "fable52")), expect)
-        # An NFD alias cutting to a different prefix must not mask a collision between distinct versions.
         ko_cfg = copy.deepcopy(cfg)
         ko_cfg["models"] = {
             "fable51": dict(fable, model="acme-ko-5-1", label="한국어 5.1"),
@@ -201,46 +196,31 @@ class ConfigLabelFolding(Sandbox):
                 for key in ("fable51", "alias", "fable52"):
                     self.assertEqual(len(model_lines(lines, places, key)), 4)
 
-    def test_wide_initial_glyph_folds_at_2_cells_and_fits_inline_at_3_cells(self):
+    def test_wide_initial_glyph_counts_for_two_cells(self):
         cfg = copy.deepcopy(self.cfg)
-        # Roles need 6 + (3+5) + (3+11) + (3+5) = 36 cells -> 2 cells left at 40, 3 at 41.
         cfg["models"] = {
             "han": {**cfg["models"]["opus"], "model": "claude-han-1",
-                    "label": "漢Alpha", "effort": "xhigh", "exec_effort": "extra-high!"}
+                    "label": "漢AlpineWay", "effort": "xhigh"}
         }
         selected = {"orchestrator": "han", "workers": ["han"], "reviewers": ["han"]}
-        efforts = {*menu.EFFORT_RANK, "extra-high!"}
+        efforts = set(menu.EFFORT_RANK)
         for utf8 in (True, False):
-            with self.subTest(utf8=utf8, width=40):
-                lines, places = self._draw(cfg, selected, 40, utf8)
+            with self.subTest(utf8=utf8, width=54):
+                lines, places = self._draw(cfg, selected, 54, utf8)
                 shown = model_lines(lines, places, "han")
                 self.assertEqual(len(shown), 4, shown)
-                self.assertEqual(shown[0].strip(), "漢Alpha")
+                self.assertEqual(shown[0].strip(), "漢AlpineWay")
                 self.assertEqual([part.split()[0] for part in shown[1:]],
-                                 ["orch", "builds", "reviews"])
+                                 ["orchestrates", "builds", "reviews"])
                 check_click_cells(self, lines, places, utf8, efforts)
-            with self.subTest(utf8=utf8, width=41):
-                lines, places = self._draw(cfg, selected, 41, utf8)
-                self.assertEqual(lines[0].split(), ["orch", "builds", "reviews"])
+            with self.subTest(utf8=utf8, width=55):
+                lines, places = self._draw(cfg, selected, 55, utf8)
+                self.assertEqual(lines[0].split(), ["orchestrates", "builds", "reviews"])
                 shown = model_lines(lines, places, "han")
                 self.assertEqual(len(shown), 1, shown)
-                self.assertTrue(shown[0].lstrip().startswith("漢…" if utf8 else "漢."), shown)
+                self.assertTrue(shown[0].lstrip().startswith("漢AlpineWay"), shown)
                 self.assertEqual(model_cols(places, "han"), [3, 1, 4, 2, 5])
                 check_click_cells(self, lines, places, utf8, efforts)
-
-    def test_identifiable_cut_stays_inline(self):
-        cfg = copy.deepcopy(self.cfg)
-        cfg["models"] = {k: dict(cfg["models"][k], effort="xhigh") for k in ("fable", "opus")}
-        selected = {"orchestrator": "opus", "workers": ["opus"], "reviewers": ["fable"]}
-        for utf8 in (True, False):
-            for width, fable_cut in ((40, "Fable…"), (34, "F…")):
-                with self.subTest(utf8=utf8, width=width):
-                    lines, places = self._draw(cfg, selected, width, utf8)
-                    self.assertEqual(lines[0].split(), ["orch", "builds", "reviews"])
-                    self.assertEqual(len(model_lines(lines, places, "fable")), 1)
-                    self.assertIn(fable_cut if utf8 else fable_cut.replace("…", ". "),
-                                  model_lines(lines, places, "fable")[0])
-                    check_click_cells(self, lines, places, utf8, set(menu.EFFORT_RANK))
 
 
 if __name__ == "__main__":

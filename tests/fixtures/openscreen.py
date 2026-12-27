@@ -23,9 +23,8 @@ OWN = 100         # runs naming each listed seat, the rest a hundred past seats 
 WEEK = 7 * 86400
 MINUTE = 60
 QUIET = 10        # seconds read at the pace of less than the budget a minute, each for a minute:
-                  # its opening is done, whose upkeep a loaded host keeps going in bursts half a
-                  # minute apart
-BOUND = 600       # its opening upkeep reaps every run, which a loaded host makes slow
+                  # its opening is done
+BOUND = 600       # its opening reads every run, which a loaded host makes slow
 LATE = 300        # five times what a full read may lag, for a loaded host
 SAID = " ".join(["The review found nothing left to fix in this round."] * 25)
 # a plan as one lies about after a week: what its seat got done, then the line still open

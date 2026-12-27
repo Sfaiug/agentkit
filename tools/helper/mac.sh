@@ -578,6 +578,17 @@ failed)    # KEY NAME [flaky|ran|not-there]: the tests piece NAME named as faile
            # or not there); never through a link it left there
   f="$ROOT/$2/$3.out/${4:-failed}"
   [ ! -f "$f" ] || [ -L "$f" ] || cat "$f"; exit 0 ;;
+reports)   # KEY NAME BYTES: send one byte past the limit so a cut report cannot look complete
+  out="$ROOT/$2/$3.out"
+  [ ! -L "$ROOT/$2" ] && [ ! -L "$out" ] && cd "$out" || exit 253
+  for f in ran failed flaky not-there; do
+    [ ! -L "$f" ] || exit 253
+    if [ -e "$f" ]; then
+      regular=$(find "$f" -maxdepth 0 -type f -links 1 -print) && [ "$regular" = "$f" ] &&
+        head -c "$4" "$f" || exit 253
+    fi
+    printf '\0' || exit 253
+  done ;;
 turn)      # KEY _ MEMORY_MB REPO, volumes PART:PATH[:ro] of its parcel, `home` first, `--`,
   # turn.sh's arguments: the turn's container, its events on stdout and harness's stderr on stderr,
   # ended with ak's ssh session. It exits as turn.sh did: 0 once the turn's exit is in `code`. By

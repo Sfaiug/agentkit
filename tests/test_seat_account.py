@@ -811,6 +811,17 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
         self.assertEqual(self.typed, ["continue"])
         self.assertFalse(usage.collect(self.cfg)["anthropic"]["accounts"]["default"]["exhausted"])
 
+    def test_a_passing_error_is_typed_past_though_its_turn_had_a_question_open(self):
+        """No hook of Codex says a turn failed: its seat's last word stays that prompt's."""
+        for error in ("API Error: 429 rate limit", "API Error: 500"):
+            self.setUp()
+            self.meters(30, 20)
+            config.record_hook_fact(NAME, {"session": NAME, "event": "UserPromptSubmit", "at": 20})
+            notify.record(NAME, "needs", "Which schema should acme use?")
+            self.pane = error
+            self.refusal_tick()
+            self.assertEqual(self.typed, ["continue"], error)
+
     def test_a_rate_limit_that_disappears_before_stall_wait_spends_nothing(self):
         self.meters(30, 20)
         self.pane = "API Error: 429 rate limit"     # a spent window is acted on at once

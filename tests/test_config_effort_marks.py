@@ -26,7 +26,9 @@ class SessionMarks(Lists):
         other.write_bytes(screen.session.read_bytes())
         before, kept = screen.record(), (other.read_bytes(), screen.path.read_bytes())
         self.assertNotIn("reviewers", before)       # its reviewers follow its builders
-        held = lambda *levels: {**before, "role_choices": {role: {"opus": list(levels)}}}
+        given = [[r, *one] for r in ("executor", "reviewer") for one in (("opus", "high"), ("astra", "xhigh"))]
+        held = lambda *levels: {**before, "role_choices": {role: {"opus": list(levels)}},
+                                "given": [one for one in given if "high" in levels or one != [role, "opus", "high"]]}
         self.assertIn("⏎ efforts", screen.through(DOWN + RIGHT * right)[-1])
         self.assertEqual(listed(screen.through(ENTER)), f"{head} □ low □ medium ■ high □ xhigh")
         self.shows(screen, RIGHT + SPACE, f"{head} □ low □ medium ■ high ■ xhigh")
@@ -34,7 +36,7 @@ class SessionMarks(Lists):
         self.assertEqual({config.launched_effort(config.run_marks(
             screen.saved(), screen.record()), "opus", role) for _ in range(60)}, {"high", "xhigh"})
         shown = row(screen.through(ESC), "opus")[1]
-        self.assertEqual(shown.count("high + xhigh"), 1)
+        self.assertEqual(shown.count("high, xhigh"), 1)
         lines = screen.press(ESC, lambda lines: "Fable" in highlighted(lines))      # reopened
         self.assertEqual(row(lines, "opus")[1].split(), ["Opus", *shown.split()[2:]])
         screen.through(DOWN + RIGHT * right + SPACE)        # several: Space opens them
@@ -81,11 +83,11 @@ class SessionMarks(Lists):
 
     def test_by_mouse_at_40_columns(self):
         screen = self.open(session="fix-api", cols=40, rows=60)
-        self.click_on(screen, "● high   ■ high", "builds □ low □ medium ■ high □ xhigh", 11)
+        self.click_on(screen, "builds         ■ high", "builds □ low □ medium ■ high □ xhigh", 17)
         both = "builds □ low □ medium ■ high ■ xhigh"
         self.click_on(screen, "□ xhigh", both, 3)
-        self.click_on(screen, "high + xhigh", "", 8)        # folded, and open again
-        self.click_on(screen, "high + xhigh", both)
+        self.click_on(screen, "high, xhigh", "", 8)        # folded, and open again
+        self.click_on(screen, "high, xhigh", both)
         self.click_on(screen, "□ low", "builds ■ low □ medium ■ high ■ xhigh")
         self.assertEqual(set(screen.record()["role_choices"]["executor"]["opus"]),
                          {"low", "high", "xhigh"})
@@ -105,7 +107,7 @@ class NewSessionMarks(unittest.TestCase):
         before = path.read_bytes()
         self.menu = Terminal(self.home, size=(100, 40), env={"NO_COLOR": "1"})
         for shown, *keys in (("esc leave", "n"), (new_session.ROW_KEYS, *"fix-api", "Tab"),
-                             ("low + high", *["Right"] * 3), ("␣ efforts   ⏎ start", "Space")):
+                             ("low, high", *["Right"] * 3), ("␣ efforts   ⏎ start", "Space")):
             self.menu.wait(shown)
             self.menu.keys(*keys)
         lists = lambda shown: self.menu.wait(lambda screen: shown in " ".join(screen.split()))
@@ -117,7 +119,7 @@ class NewSessionMarks(unittest.TestCase):
         self.menu.type(f"\033[<0;{place}M\033[<0;{place}m")     # one ticked: a click opens it
         lists("reviews [■]low □ medium")
         self.menu.keys("Right", "Space")
-        self.menu.wait("low + medium")
+        self.menu.wait("low, medium")
         self.menu.keys("Enter")                 # in the list too, the session starts
         self.assertEqual(self.started()["role_choices"],
                          {"executor": {"opus": ["high"]}, "reviewer": {"opus": ["low", "medium"]}})

@@ -113,6 +113,25 @@ class SafetyPauseSetting(unittest.TestCase):
             self.look(watch.STALL_WAIT)
         self.assertEqual(self.typed, ["/goal resume"])
 
+    def test_its_notice_goes_once_a_closed_seats_record_ends_otherwise(self):
+        self.refused()
+        first = self.look()
+        self.enterContext(patch.dict(self.seat, exited=True))
+        self.assertEqual(self.look(60), first)
+        with patch.object(harness.Harness, "error", return_value=""):
+            self.assertIsNone(self.look(60))
+        self.assertEqual((self.state["stalls"], self.typed), ({}, []))
+
+    def test_a_seat_played_during_a_look_is_typed_nothing(self):
+        self.taken.return_value = "unsent"
+        for reads in range(1, 5):       # that find it paused, before one finds it played
+            self.refused()
+            self.look(on=True)          # a stall since then: due a line at the next look
+            with patch.object(config, "paused", side_effect=lambda _n, left=[1] * reads: bool(left and left.pop())):
+                self.look(watch.STALL_WAIT)
+            self.assertEqual(self.typed, [], reads)
+            self.assertIn("safety check", self.look(60)["text"])
+
     def test_a_dry_run_says_so_and_sends_nothing(self):
         self.refused()
         self.assertEqual([self.look(watch.STALL_WAIT, dry=True) for _ in range(3)], [None] * 3)

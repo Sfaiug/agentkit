@@ -590,8 +590,6 @@ class SessionState(unittest.TestCase):
         return 0
 
     def notice(self, kind, text):
-        # said for the seat from outside it: a question the seat asks itself is kept back
-        # until its turn ends (tests/test_question_waits_for_the_stop.py)
         with redirect_stdout(io.StringIO()), patch.dict(os.environ, {config.SESSION_ENV: ""}):
             self.assertEqual(notify.shaped(kind, text, session=self.seat["name"]), 0)
 
@@ -3263,7 +3261,7 @@ grep -q 'p preview\|b browser\|r runs\|u update\|s shell' "$WORK/menu-q.log" && 
 # `c` lists the config with its values, with no seat new seats' marks;
 # `i`/`r`/`p`/`b`/`s`/`u` are not keys
 printf 'c\n\n' | HOME="$MHOME" ak --dry-run >"$WORK/menu-c.log" 2>&1 || MENU=1
-grep -qxE ' *orch +builds +reviews' "$WORK/menu-c.log" || MENU=1
+grep -qxE ' *orchestrates +builds +reviews' "$WORK/menu-c.log" || MENU=1
 for key in i r p b s u; do
   printf "$key\n\n" | HOME="$MHOME" ak --dry-run >"$WORK/menu-$key.log" 2>&1 || MENU=1
   grep -q "not a key: '$key'" "$WORK/menu-$key.log" || MENU=1
@@ -3436,12 +3434,7 @@ for name, extra in {
 WARNING = "WARN could not check the runs: a run record could not be read"
 REAPED = "agentkit: reaped a loop whose process was gone"
 starts = [[REAPED, WARNING], []]
-real_maintenance, real_wait_key = orch.maintenance, menu.wait_key
-def maintenance(log):                          # what a menu opening says, injected:
-    for line in starts.pop(0):                 # nothing on this path touches git any more
-        log(line)
-    real_maintenance(log)
-orch.maintenance = maintenance
+real_wait_key = menu.wait_key
 
 
 assert config.RUNS / "run-2-owned" in [path for path, _ in menu.run_records()]
@@ -3456,9 +3449,10 @@ def menu_lines():
     def wait_key(prompt, timeout=None, wake=None):
         nonlocal waited
         if not waited:
-            assert live.tidied.wait(30)
             waited = True
-            return None     # draw the notice even if maintenance finished before this wait
+            for line in starts.pop(0):         # behind the first frame
+                menu.tidy_log(live.say)(line)
+            return None     # drawn again, the notice with it
         return real_wait_key(prompt, timeout, wake)
     with patch.object(menu, "Live", return_value=live), \
             patch.object(menu, "wait_key", side_effect=wait_key), redirect_stdout(out):
@@ -3901,38 +3895,14 @@ json.dump({"orchestrator": "fable", "workers": ["opus"], "cwd": "/tmp",
            "created": time.time() - 9 * 86400, "seen": time.time() - 8 * 86400,
            "conversation": "conv-old"}, open(sys.argv[1], "w"))
 STALE
-# A sweep says it will forget a seat before unlinking it: wait for completion, then redraw.
 HOME="$NH" AGENTKIT_ADAPTER_DIR="$NAD" PYTHONPATH="$REPO" \
-  python3 - "$WORK/name-sweep.log" "$WORK/name-sweep-again.log" <<'SWEEP' || NAME=1
-from contextlib import redirect_stdout
-import io
-from pathlib import Path
-import sys
-from unittest.mock import patch
+  python3 - <<'SWEEP' || NAME=1
+from agentkit import config, orch, watch
 
-from agentkit import config, menu, watch
-
-for path in map(Path, sys.argv[1:]):
-    live, waited = menu.Live(config.load()), False
-    def wait_key(prompt, timeout=None, wake=None):
-        global waited
-        if not waited:
-            assert live.tidied.wait(30)
-            waited = True
-            return None     # a draw after the sweep, where a notice would have been
-        return ""
-    with patch.object(menu, "Live", return_value=live), \
-            patch.object(menu, "wait_key", side_effect=wait_key), redirect_stdout(io.StringIO()) as out:
-        assert menu.main([]) == 0
-    path.write_text(out.getvalue())
-
-# The sweep is ak's by itself: logged once for the tick's log, and neither a notice nor a frame.
-text = Path(sys.argv[1]).read_text()
-assert text.startswith("agentkit") and "forgot the session stale-seat" not in text, text
+orch.sweep(watch.note)
 logged = watch.log_path().read_text().splitlines()
 assert [line.split(" ", 2)[2] for line in logged if "forgot the session stale-seat" in line] \
     == ["forgot the session stale-seat, gone for 8d"], logged
-assert "forgot the session stale-seat" not in Path(sys.argv[2]).read_text()
 assert not config.session_path("stale-seat").exists()
 SWEEP
 for seat in my-big-task "$NSECOND" resume-seat by-hand pair-one pair-two old-seat old-renamed; do
@@ -4004,9 +3974,6 @@ jq -e '.content == "🙋 Needs you · smoke-shape <@424242>" and .username == "a
   and .allowed_mentions == {"users": ["424242"]} and (has("embeds") | not)' "$WORK/needs.json" >/dev/null 2>&1 || SHAPE=1
 [ "$(cat "$WORK/needs.err")" = 'terminal notice: 🙋 Needs you · smoke-shape' ] || SHAPE=1
 [ -e "$NSH/.agentkit/state/notify-smoke-shape.json" ] && SHAPE=1   # and records nothing
-# the real form, with no webhook: stderr, exit 0, and the record the menu reads.  Asked from
-# outside the seat: its own question is held until its turn ends
-# (tests/test_question_waits_for_the_stop.py)
 HOME="$NSH" AGENTKIT_DISCORD_WEBHOOK= ak notify needs "Which branch?" --session smoke-shape \
   >"$WORK/needs-real.log" 2>&1 || SHAPE=1
 grep -q 'no webhook configured; message: Needs you . smoke-shape: Which branch?' "$WORK/needs-real.log" || SHAPE=1
@@ -4044,9 +4011,7 @@ jq -e '.orchestrator == "astra"' "$NSH/.agentkit/state/session-smoke-shape-renam
 [ "$(HOME="$NSH" AGENTKIT_SESSION=smoke-shape ak usage --json 2>/dev/null | jq -c .pick_order)" = '["opus","spark"]' ] || RN=1
 HOME="$NSH" AGENTKIT_DISCORD_WEBHOOK= AGENTKIT_SESSION=smoke-shape ak notify needs "still me?" >"$WORK/rename-notify.log" 2>&1 || RN=1
 [ ! -s "$WORK/rename-notify.log" ] || RN=1   # same needs-you episode across the rename: recorded, not reposted
-# kept for its turn's end beside check 21's question, which nobody answered
-jq -e '.text == "Which branch?"' "$NSH/.agentkit/state/notify-smoke-shape-renamed.json" >/dev/null 2>&1 || RN=1
-jq -e '.unasked.text == "still me?"' "$NSH/.agentkit/state/seat-smoke-shape-renamed.json" >/dev/null 2>&1 || RN=1
+jq -e '.text == "Which branch? Also: still me?"' "$NSH/.agentkit/state/notify-smoke-shape-renamed.json" >/dev/null 2>&1 || RN=1
 HOME="$NSH" ak orch rename smoke-shape-renamed smoke-shape-final >"$WORK/rename2.log" 2>&1 || RN=1
 [ "$(HOME="$NSH" AGENTKIT_SESSION=smoke-shape ak usage --json 2>/dev/null | jq -c .pick_order)" = '["opus","spark"]' ] || RN=1
 HOME="$NSH" ak orch rename nosuch-seat other >"$WORK/rename-bad.log" 2>&1; [ "$?" = 2 ] || RN=1
@@ -4069,11 +4034,11 @@ cat >"$WBIN/gh" <<'SH'
 case "$*" in
   "api user") printf '{"login":"me"}\n' ;;
   "api --paginate search/issues -X GET -f q=is:pr is:open draft:false user:me -author:me -f per_page=100")
-    printf '{"items":[]}\n{"items":[{"number":3,"user":{"login":"bob"},"pull_request":{"html_url":"https://github.com/me/owned/pull/3"}},'
-    printf '{"number":4,"user":{"login":"me"},"pull_request":{"html_url":"https://github.com/me/owned/pull/4"}},'
-    printf '{"number":5,"user":{"login":"eve"},"pull_request":{"html_url":"https://github.com/me/owned/pull/5"},"draft":true}]}\n' ;;
+    printf '{"items":[]}\n{"items":[{"number":3,"user":{"login":"bob"},"author_association":"COLLABORATOR","pull_request":{"html_url":"https://github.com/me/owned/pull/3"}},'
+    printf '{"number":4,"user":{"login":"me"},"author_association":"OWNER","pull_request":{"html_url":"https://github.com/me/owned/pull/4"}},'
+    printf '{"number":5,"user":{"login":"eve"},"author_association":"COLLABORATOR","pull_request":{"html_url":"https://github.com/me/owned/pull/5"},"draft":true}]}\n' ;;
   "api repos/me/owned/pulls/3")
-    printf '{"state":"open","number":3,"user":{"login":"bob"},"title":"Fix parser","html_url":"https://github.com/me/owned/pull/3","head":{"sha":"abcdef1234567890"},"draft":false}\n' ;;
+    printf '{"state":"open","number":3,"user":{"login":"bob"},"author_association":"COLLABORATOR","title":"Fix parser","html_url":"https://github.com/me/owned/pull/3","head":{"sha":"abcdef1234567890"},"draft":false}\n' ;;
   "pr view https://github.com/me/owned/pull/3 --json reviews") printf '{"reviews":[]}\n' ;;
   # our own open PRs anywhere: one on a repo we do not own, opened by hand, with changes requested
   "api --paginate search/issues?q=is:pr+is:open+author:@me&per_page=100")
@@ -5015,6 +4980,7 @@ cp "$MHOME/.agentkit/state/usage.json" "$RUNSH/.agentkit/state/usage.json"
 # its row's glyphs are UTF-8's, whatever locale the caller uses
 HOME="$RUNSH" PYTHONPATH="$REPO" COLUMNS=100 LC_ALL=C.UTF-8 python3 - "$$" >"$WORK/runs.log" 2>&1 <<'PY'
 import io
+import re
 import sys
 import time
 from contextlib import redirect_stdout
@@ -5076,7 +5042,7 @@ assert any(line == "atoll" for line in lines), lines
 assert not any("seats" in line for line in lines), lines
 assert any(line.strip().startswith("1  ") for line in lines), lines
 row = next(line for line in lines if "atoll-fix" in line)
-assert config.model_name(cfg, "fable") in row and "working" in row and row.endswith(" 2 of 5 · 1 task"), row   # the line's count, its run going
+assert config.model_name(cfg, "fable") in row and re.search(r"working +2 of 5 +1 task +[━╸]+─+$", row), row   # its plan's count, its run going, its line
 assert not any("Teach the menu" in line for line in lines), lines
 assert not any("Smoke" in line or SMOKE in line for line in lines), lines
 printed = io.StringIO()
@@ -5090,7 +5056,7 @@ for key in ("i", "r", "p", "b", "s", "u"):
     out = menu_lines(f"{key}\n\n")
     assert any(f"not a key: {key!r}" in line for line in out), (key, out)
 shown = menu_lines("c\n\n")      # a pipe highlights no seat: new seats' marks
-assert any(line.split() == ["orch", "builds", "reviews"] for line in shown), shown
+assert any(line.split() == ["orchestrates", "builds", "reviews"] for line in shown), shown
 assert watch.plan_progress("atoll-fix") == (2, 5)
 assert watch.plan_progress("no-such-seat") == (0, 0)
 print("ok")

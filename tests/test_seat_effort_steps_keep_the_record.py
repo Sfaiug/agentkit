@@ -32,7 +32,7 @@ class SeatEffortSteps(Sandbox):
 
     def stepped(self, role):    # Opus's `role` effort on its lowest, held on the page alone
         held, before = {}, self.held()
-        note = menu.config_effort(self.cfg, "opus", 0, role=role, to="low",
+        note = menu.config_effort(self.cfg, "opus", 2, role=role, wrap=True,
                                   seat=(self.selected, held))
         self.assertEqual((note, self.held()), ("", before))
         return held
@@ -57,8 +57,9 @@ class SeatEffortSteps(Sandbox):
                                                     seat=(selected, held)), "")
                 self.assertEqual(menu.apply_held(self.cfg, (name, selected), held, None), "")
                 now = {**ticks, "executor": {**ticks["executor"], "opus": ["xhigh"]}}
-                self.assertEqual(config.load_session(self.cfg, name), {**before, "role_choices": now})
-                self.assertEqual(selected, {**before, "role_choices": now})
+                after = {**before, "role_choices": now, "given": [["reviewer", "opus", e] for e in ("low", "max")]}
+                self.assertEqual(config.load_session(self.cfg, name), after)
+                self.assertEqual(selected, after)
                 self.assertEqual(config.launched_effort(
                     config.run_marks(self.cfg, selected), "opus", "executor"), "xhigh")
 

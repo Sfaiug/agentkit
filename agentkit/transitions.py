@@ -447,6 +447,17 @@ def budget_failed_reviews(repo, budget, exclude=None):
             if key not in merged and spent[key] >= budget]
 
 
+def _review_commits(repo, failed):
+    """Full commit ids Git confirmed together. Anything else still gets its own check."""
+    ids = {sha for _, base, head, _ in failed for sha in (base, head)
+           if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha)}
+    if not ids:
+        return set()
+    rows = gitcall.git(repo, "cat-file", "--batch-check=%(objectname) %(objecttype)",
+                       data="".join(sha + "\n" for sha in ids), check=False).splitlines()
+    return {row.removesuffix(" commit") for row in rows if row.endswith(" commit")}
+
+
 def replacement_refusal(repo, base, head, number, counted, budget, exclude=None):
     """Why a pull request's first review is refused as a replacement, else None: more than half
     of the lines it adds that a reviewer reads (`reviewed_lines`) and that hold a letter or digit
@@ -462,8 +473,11 @@ def replacement_refusal(repo, base, head, number, counted, budget, exclude=None)
     if not mine:
         return None
     written, worst = sum(mine.values()), None
-    for url, their_base, their_head, spent in budget_failed_reviews(repo, budget, exclude):
-        if not all(gitcall.git(repo, "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}", check=False)
+    failed = budget_failed_reviews(repo, budget, exclude)
+    commits = _review_commits(repo, failed)
+    for url, their_base, their_head, spent in failed:
+        if not all(sha in commits or gitcall.git(repo, "rev-parse", "--verify", "--quiet",
+                                                f"{sha}^{{commit}}", check=False)
                    for sha in (their_base, their_head)):
             continue
         theirs = reviewed_lines(repo, their_base, their_head)[0]
@@ -1050,7 +1064,7 @@ def tick_resumes(state):
     """A dead loop the tick continues itself, so its death is nobody's news.
 
     The dead-loop pass resumes a run whose loop process is gone in the tick that notices
-    it, and puts the record straight back: an interruption a menu look reaped in between
+    it, and puts the record straight back: an interruption `ak run status` reaped in between
     is one about to be undone, and spending the run's one recovery card on it would tell
     the seat about a death nobody had to answer.  A death the pass has given up on -- the
     third within an hour, which it parks itself -- and a launch that never got as far as a

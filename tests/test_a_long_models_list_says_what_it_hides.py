@@ -18,7 +18,7 @@ from fixtures.akterm import Terminal  # noqa: E402
 from fixtures.sandbox import Sandbox  # noqa: E402
 from agentkit import menu, terminal  # noqa: E402
 
-NAMES = ["orch", "builds", "reviews"]
+NAMES = ["orchestrates", "builds", "reviews"]
 MORE = [f"Model {n}" for n in range(12)]
 
 
@@ -50,7 +50,7 @@ class OnATerminal(unittest.TestCase):
             lines = [line.rstrip() for line in term.wait(
                 lambda screen: "· acme-fix · models" in screen and f"› {name} " in screen).splitlines()]
             self.assertEqual(lines[2].split(), NAMES)
-            return sum(line[26:27] in tuple("○●") for line in lines), *hidden(lines)
+            return sum(line[27:28] in tuple("○●") for line in lines), *hidden(lines)
         shown, above, below = at("Fable 5.1")
         every = shown + below
         self.assertTrue(above == 0 < below, (above, below))

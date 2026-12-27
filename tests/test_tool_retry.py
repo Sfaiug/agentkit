@@ -102,6 +102,16 @@ class ToolRetry(unittest.TestCase):
                     self.assertNotIn("remote did not answer", err)
                     self.assertNotIn("resume", err)
 
+    def test_a_successful_binary_result_stays_binary(self):
+        class Binary(bytes):
+            def decode(self, *args, **kwargs):
+                raise AssertionError("copied the whole result into text")
+
+        cmd = ["git", "cat-file", "--batch"]
+        answer = subprocess.CompletedProcess(cmd, 0, b"abc\x00\xff", b"note")
+        with patch.object(gitcall, "run_capped", return_value=answer):
+            self.assertEqual(gitcall.tool_run(cmd, decode=Binary), (0, answer.stdout, "note"))
+
     def test_an_ordinary_failure_is_returned_without_a_retry(self):
         for cmd in COMMANDS:
             with self.subTest(cmd=cmd), \

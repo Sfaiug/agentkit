@@ -13,6 +13,9 @@ effort = "low"
 [worker]
 state = ["~/.codex", "$CODEX_HOME", "~/.codex-$AGENTKIT_ACCOUNT"]
 logins = ["~/.codex/auth.json", "$CODEX_HOME/auth.json", "~/.codex-$AGENTKIT_ACCOUNT/auth.json"]
+# its owner's settings, connected tools among them: codex.sh's --ignore-user-config leaves out the
+# login's own, but on an account a turn in HOME would read this one as its project's
+tools = ["~/.codex/config.toml"]
 # where a turn's conversation lives, `{id}` its id: what travels with a turn on a machine
 # (agentkit/machine_turn.py); a harness without this takes no turns there
 sessions = ["~/.codex/sessions/*/*/*/*{id}*"]

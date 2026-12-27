@@ -165,9 +165,10 @@ def serve(lock):
     config.load()                      # what it parses with, imported once here
     for name in (config.SESSION_ENV, "TMUX", "TMUX_PANE", orch.MENU_ENV, *_STRIP):
         os.environ.pop(name, None)     # the menu's that started it: no seat is the reader's
-    # each `ak` marks itself (`MARK`) and drops any seat's tag (`TMUX_OWNER`), so neither is the
-    # reader's to match
-    names = sorted(set(orch.seat_env("", "")) - {config.SESSION_ENV, MARK, TMUX_OWNER})
+    # each `ak` marks itself (`MARK`), drops any seat's tag (`TMUX_OWNER`) and sets the harnesses'
+    # switches (`config.PINS`), which a server started by one from before them lacks: none of
+    # these is the reader's to match
+    names = sorted(set(orch.seat_env("", "")) - {config.SESSION_ENV, MARK, TMUX_OWNER, *config.PINS})
     own = [os.environ.get(name) for name in names]
     state, base = place(str(config.REPO))
     os.chdir(state)                    # never made here: a HOME taken away stays away

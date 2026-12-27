@@ -2,7 +2,7 @@
 
 The owner, 17 Nov 2026: "on the menu screen, we never show the task status but just have the
 'x task' indicator", so the count is there whenever a task is, not only after a plan's progress:
-after `back 19:20` where the seat is out of usage, `back 19:20 · 1 task`, and alone where its row
+after `back 19:20` where the seat is out of usage, `back 19:20   1 task`, and alone where its row
 said nothing after its word, `2 tasks`.  A row with no task in flight reads as before.
 Black-box: `AK_BIN` from a pipe beside akseat.py seats, their plans, waits and `ak run`'s
 records; fails on `/bin/false`.
@@ -59,8 +59,8 @@ class EveryWord(unittest.TestCase):
             return found[-1]
         self.assertRegex(row("fix-api", "needs you"), r"needs you +2 tasks$")
         self.assertRegex(row("fix-web", "out of usage"),
-                         r"out of usage +back (\w+ )?\d\d:\d\d · 1 task$")
-        self.assertRegex(row("fix-cli", "working"), r" [━╸]+─+ 3 of 8 · 1 task$")
+                         r"out of usage +back (\w+ )?\d\d:\d\d +1 task$")
+        self.assertRegex(row("fix-cli", "working"), r" 3 of 8 +1 task +[━╸]+─+$")
         self.assertRegex(row("fix-doc", "needs you"), r"needs you$")
 
 

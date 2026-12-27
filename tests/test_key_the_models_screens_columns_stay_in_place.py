@@ -25,7 +25,7 @@ HAIKU = {"effort": "none", "exec_effort": "none", "review_effort": "none"}
 
 def heads_line(screen):
     return next(line.rstrip() for line in screen.split("\n")
-                if line.split() == ["orch", "builds", "reviews"])
+                if line.split() == ["orchestrates", "builds", "reviews"])
 
 
 def model_line(screen, prefix):
@@ -74,7 +74,7 @@ class ColumnsStayInPlace(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, path.read_text())
             time.sleep(0.05)
 
-    def test_role_columns_stay_in_place_across_marks_and_efforts_with_and_without_bars(self):
+    def test_role_columns_stay_in_place_across_marks_and_efforts(self):
         # 100 columns: one orchestrator on the one-effort model vs every role marked
         term_one, one = self.open_c("acme-one", {
             "orchestrator": "haiku", "workers": [], "reviewers": [],
@@ -88,8 +88,8 @@ class ColumnsStayInPlace(unittest.TestCase):
         haiku_one = model_line(one, "Haiku 4.5")
         self.assertEqual(mark_columns(model_line(one, "Opus 5.5")), mark_columns(opus_all))
         self.assertEqual(mark_columns(haiku_one), mark_columns(model_line(every, "Haiku 4.5")))
-        bars_all = [bar.start() for bar in re.finditer("[━─]+", opus_all)]
-        self.assertEqual(len(bars_all), 3, opus_all)
+        bars_all = [opus_all.index(w) for w in ("low", "high", "medium")]
+        self.assertIsNone(re.search("[━─]", opus_all), opus_all)
         self.assertEqual(haiku_one.index("none"), bars_all[0], f"\n{opus_all}\n{haiku_one}")
         term_all.keys("Escape")
 
@@ -97,20 +97,18 @@ class ColumnsStayInPlace(unittest.TestCase):
         marked = change_opus(term_one, "low")
         self.assertEqual(heads_line(marked), heads_all)
         self.assertEqual(mark_columns(model_line(marked, "Opus 5.5")), mark_columns(opus_all))
-        self.assertEqual(re.search("[━─]+", model_line(marked, "Opus 5.5")).start(), bars_all[1])
+        self.assertEqual(model_line(marked, "Opus 5.5").index("low"), bars_all[1])
         stepped = change_opus(term_one, "medium")
         self.assertEqual(heads_line(stepped), heads_all)
         self.assertEqual(mark_columns(model_line(stepped, "Opus 5.5")), mark_columns(opus_all))
-        self.assertEqual(re.search("[━─]+", model_line(stepped, "Opus 5.5")).start(), bars_all[1])
+        self.assertEqual(model_line(stepped, "Opus 5.5").index("medium"), bars_all[1])
         self.assertEqual(model_line(stepped, "Haiku 4.5").index("none"), bars_all[0])
         term_one.keys("Escape")
         self.record_waits("acme-one", ["opus"], "medium")
 
-        # 50 columns: fixed words fit beside whole names (44 cols) and bars do not (68 cols);
-        # every head, mark and effort stays in the same cell across mark & step, names uncut
         term_mid, mid = self.open_c("acme-mid", {
             "orchestrator": "haiku", "workers": [], "reviewers": [],
-            "efforts": {"opus": LOW_OPUS, "haiku": HAIKU}}, size=(50, 30))
+            "efforts": {"opus": LOW_OPUS, "haiku": HAIKU}}, size=(53, 30))
         mid_heads = heads_line(mid)
         mid_marks = mark_columns(model_line(mid, "Opus 5.5"))
         self.assertEqual(mark_columns(model_line(mid, "Haiku 4.5")), mid_marks)

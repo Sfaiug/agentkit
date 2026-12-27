@@ -1,6 +1,6 @@
 """The session's status bar says its state and progress; the in-session menu renames it.
 
-The bar is the menu row's own values -- the state function's word and `last_column` --
+The bar is the menu row's own values -- the state function's word and `menu.progress` --
 written through the one writer by the tick and every menu draw; line two is the line the row
 opens, never the question the seat's own screen shows, and ends in the one key, and `r` renames everything that carries the name.
 Offline: fake seats, plan files and run records, `orch.tmux_out` patched.
@@ -97,12 +97,11 @@ class StatusBar(Sandbox):
                      started_at=NOW - 600)
         records = menu.run_records()
         info = menu.v5o_seat_info(self.cfg, 1, self.seat, records, {}, {}, NOW)
-        with patch.object(terminal, "plan_bar", return_value="PATCHED") as patched:
+        with patch.object(menu, "progress", return_value=("PATCHED", 1)):
             row = menu.v5o_seat_blocks([info], 100)[0]
             watch.announce_state(self.seat, cfg=self.cfg)
-        self.assertTrue(patched.called)
-        self.assertIn("PATCHED", "\n".join(row))
-        self.assertIn("PATCHED", self.options[statusbar.TOP])
+        self.assertRegex(row[-1], r"PATCHED .*━+$")
+        self.assertRegex(self.line(statusbar.TOP), r"━+ PATCHED")
 
     def test_line_two_ends_in_the_single_hint(self):
         top, why, key, _ = statusbar.lines("herdr", "working", "tasks x 2/5")

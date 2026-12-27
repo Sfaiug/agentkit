@@ -17,6 +17,9 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, orch, statusbar, update
+from fixtures import akconfig, fakeadapter, taskfile
+from fixtures.akbin import Home
+from fixtures.gitrig import Rig
 
 
 class PinnedHome(unittest.TestCase):
@@ -117,6 +120,18 @@ class HarnessUpdatePins(PinnedHome):
         assert records(root) == [{"argv": [], "pin": "1", "install": "1"}]
         assert (root / "launches.updated").exists()
 
+    def test_a_bare_muse_in_a_run_updates_nothing(self):
+        with Home() as home:
+            rig = Rig(home, "acme")
+            akconfig.write(home, ["opus", "astra"])
+            fakeadapter.install(home, claude="work", codex="pass")
+            home.fake("muse", '#!/bin/sh\necho "$MUSE_NO_AUTO_UPDATE $MUSE_LAUNCHER_INSTALL"\n')
+            task = taskfile.write(home, rig.path, done_when=(
+                "test -f retry.txt", 'test "$(muse --version)" = "1 0"'))
+            done = home.ak("run", str(task), "--no-merge", timeout=300,     # from a hostile shell
+                           env={"MUSE_NO_AUTO_UPDATE": "0", "MUSE_LAUNCHER_INSTALL": "1"})
+            self.assertEqual(done.code, 0, done.out + done.err)
+
     def test_detached_seat_pins_its_command_with_stale_tmux_environment(self):
         root = self.root
         assert shutil.which("tmux"), "offline detached coverage requires tmux"
@@ -141,13 +156,19 @@ class HarnessUpdatePins(PinnedHome):
         self.enterContext(patch.object(orch, "tmux_argv", tmux_argv))
         try:
             orch.start("pin-fixture", Path.cwd(), cmd)
-            deadline = time.monotonic() + 5
+            deadline = time.monotonic() + 30
             # the adapter asks muse what it knows before the pane starts one: wait for the pane's
             while not (seat := [r for r in records(root) if "--model" in r["argv"]]):
                 assert time.monotonic() < deadline, "the pane started no muse"
                 time.sleep(.02)
             assert seat[0]["pin"] == "1"
             assert seat[0]["install"] == "0"
+            # so is a bare `muse` its shell runs, which no adapter's line pins
+            orch.start("bare-fixture", Path.cwd(), ["muse", "bare"])
+            while not (bare := [r for r in records(root) if r["argv"] == ["bare"]]):
+                assert time.monotonic() < deadline, "the bare muse never ran"
+                time.sleep(.02)
+            assert (bare[0]["pin"], bare[0]["install"]) == ("1", "0")
             assert not (root / "launches.updated").exists()
         finally:
             subprocess.run(tmux_argv("agentkit-test", "kill-server"), capture_output=True)

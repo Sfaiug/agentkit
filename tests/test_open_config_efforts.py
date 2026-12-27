@@ -33,7 +33,7 @@ OFFERED = ("low", "medium", "high", "xhigh")
 
 def listed(lines):
     """The open list under Opus, joined: its role heading and choices; "" for none."""
-    found = re.search(r"^  Opus 5\.5  ((?:orch|builds|reviews) .*(?:\n +[■□] .*)*)",
+    found = re.search(r"^  Opus 5\.5  ((?:orchestrates|builds|reviews) .*(?:\n +[■□] .*)*)",
                       "\n".join(lines), re.M)
     return " ".join(found[1].split()) if found else ""
 
@@ -62,7 +62,7 @@ class OpenConfigEfforts(Lists):
     def test_two_efforts_ticked_in_each_role_are_there_when_opened_again(self):
         screen = self.open(TEXT + HAIKU)
         saved, start = screen.saved(), screen.frame()
-        lines = screen.through(DOWN + RIGHT)            # Opus's orch effort
+        lines = screen.through(DOWN + RIGHT)            # Opus's orchestrator effort
         for number, (role, head) in enumerate(zip(ROLES, orch.ROLE_HEADS), 1):
             self.assertIn("⏎ efforts", lines[-1])
             lines = screen.through(ENTER)
@@ -75,7 +75,7 @@ class OpenConfigEfforts(Lists):
             self.shows(screen, RIGHT + SPACE, both)
             lines = screen.through(ESC)
             self.assertEqual((listed(lines), lit(lines, "opus")), ("", "xhigh"))
-            self.assertEqual(row(lines, "opus")[1].count("high + xhigh"), number)
+            self.assertEqual(row(lines, "opus")[1].count("high, xhigh"), number)
             self.assertNotIn("␣", lines[-1])            # several: no one level to step
             self.assertEqual(self.ticks(screen)[role], ["high", "xhigh"])
             lines = screen.through(SPACE)               # it opens them, both ticked
@@ -90,7 +90,7 @@ class OpenConfigEfforts(Lists):
         screen.leave()
         again = self.open(screen.path.read_text())
         self.assertEqual(listed(again.through(DOWN + RIGHT + ENTER)),
-                         "orch □ low □ medium ■ high ■ xhigh")
+                         "orchestrates □ low □ medium ■ high ■ xhigh")
         again.through(ESC)
         again.leave()
 
@@ -100,30 +100,25 @@ class OpenConfigEfforts(Lists):
                            cols=40, rows=60)
         before = screen.path.read_bytes()
         for text, at, shown in (
-                ("high + xhigh", 0, "builds □ low □ medium ■ high ■ xhigh □ max"),
-                ("high + xhigh", 8, "builds □ low □ medium ■ high ■ xhigh □ max"),
-                ("5 efforts", 0, "reviews ■ low ■ medium ■ high ■ xhigh ■ max")):
+                ("high, xhigh", 0, "builds □ low □ medium ■ high ■ xhigh □ max"),
+                ("high, xhigh", 8, "builds □ low □ medium ■ high ■ xhigh □ max"),
+                ("low – max", 0, "reviews ■ low ■ medium ■ high ■ xhigh ■ max")):
             self.click_on(screen, text, shown, at)
             self.click_on(screen, text, "", at)     # folded again
         self.assertEqual(screen.path.read_bytes(), before)
-        self.click_on(screen, "5 efforts", "reviews ■ low ■ medium ■ high ■ xhigh ■ max")
+        self.click_on(screen, "low – max", "reviews ■ low ■ medium ■ high ■ xhigh ■ max")
         self.click_on(screen, "■ medium", "reviews ■ low □ medium ■ high ■ xhigh ■ max", 3)
         self.assertEqual(self.ticks(screen), {"executor": ["high", "xhigh"],
                                               "reviewer": ["low", "high", "xhigh", "max"]})
         screen.through(ESC)
         screen.leave()
 
-    def test_a_click_on_the_word_opens_and_one_on_its_bar_takes_that_level(self):
+    def test_a_click_on_the_word_opens_and_folds(self):
         screen = self.open()
         before = screen.path.read_bytes()
-        line = row(screen.frame(), "opus")[1]
-        bar = re.search(r"[━─]+ +high", line)[0]
-        self.click_on(screen, bar, "orch □ low □ medium ■ high □ xhigh", len(bar) - 1)
+        self.click_on(screen, "high", "orchestrates □ low □ medium ■ high □ xhigh")
         self.assertEqual(screen.path.read_bytes(), before)
-        # still open, on what the cell now shows
-        self.click_on(screen, bar, "orch □ low ■ medium □ high □ xhigh", 1)
-        self.assertEqual(screen.saved()["models"]["opus"]["effort"], "medium")
-        screen.through(ESC)
+        self.click_on(screen, "high", "")
         screen.leave()
 
     def test_a_refused_save_leaves_the_ticks(self):

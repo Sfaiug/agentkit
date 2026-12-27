@@ -24,8 +24,7 @@ class MarkedCells(ConfigBodyHelpers):
                 *_, on, off, later, _ = menu.ROLE_MARKS[not utf8]
                 self.assertEqual({name: marks[name, 0] for name in rows},
                                  {**dict.fromkeys(rows, off), "opus": on, "fable": on, "spark": later})
-                self.assertEqual((cells["opus", 3], cells["fable", 3].split()),
-                                 ("high + xhigh", self.single("fable", "max", width, utf8)))
+                self.assertEqual((cells["opus", 3], cells["fable", 3]), ("high, xhigh", "max"))
                 self.assertNotRegex(" ".join(sum(rows.values(), [])), r"\buse|pool|select|fallback")
         # `w` is not offered on a seat's marked orchestrator, nor saved on new seats' last one, while
         # an unmarked one toggles.

@@ -41,9 +41,9 @@ class ApplyRosters(unittest.TestCase):
         self.assertTrue(all(terminal.cells(line) <= width for line in lines))
         if not utf8:
             self.assertTrue(text.isascii())
-        role = "□ orch   ■ builds   □ reviews" if utf8 else ". orch   # builds   . reviews"
+        role = "□ orchestrates ■ builds □ reviews" if utf8 else ". orchestrates # builds . reviews"
         summary = "10 of 16 selected" + (" · " if utf8 else "  ") + "Fable only"
-        self.assertIn(role, text)
+        self.assertIn(role, terminal.plain(text))
         self.assertIn(summary, text)
         self.assertIn("› Only Fable" if utf8 else "> Only Fable", text)
         self.assertEqual(text.count("builds: Astra high + xhigh"), 2)

@@ -24,11 +24,11 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import models_page
 
-HEADS = "             orch                builds              reviews"
+HEADS = "                       orchestrates              builds                    reviews"
 ROWS = ["Claude Code",
-        "› Fable 5.1  [●] ━━━━─   xhigh    □                   □",
+        "› Fable 5.1           [●]xhigh                   □                         □",
         "Codex",
-        "  6 Astra     ○                   ■  ━━━───  high     ■  ━━━───  high",
+        "  6 Astra              ○                         ■ high                    ■ high",
         "",
         "  Models",
         "  Subscriptions",
@@ -110,16 +110,16 @@ class ConfigScreen(unittest.TestCase):
 
     def test_the_key_line_names_what_space_and_enter_do_under_the_highlight(self):
         self.term.keys("Right")
-        on_effort = self.term.wait("› Fable 5.1   ●  ━━━━─   xhigh    □                   □")
+        on_effort = self.term.wait("› Fable 5.1            ● xhigh                   □                         □")
         self.assertEqual(key_line(on_effort), KEYS.replace("␣ main   w ▒ continue with", "␣ step"))
         self.leave()
 
     def test_marking_a_model_for_builds_rewrites_the_seats_record_and_bar_at_once(self):
         defaults = akconfig.read(self.home)["defaults"]
         self.term.keys("Right", "Right")
-        self.term.wait("› Fable 5.1   ●  ━━━━─   xhigh   [□]                  □")
+        self.term.wait("› Fable 5.1            ● xhigh                  [□]                        □")
         self.term.keys("Space")
-        self.term.wait("› Fable 5.1   ●  ━━━━─   xhigh   [■] ━━━━─   xhigh    □")
+        self.term.wait("› Fable 5.1            ● xhigh                  [■]xhigh                   □")
         deadline = time.monotonic() + 30
         while self.record().get("workers") != ["astra", "fable"] and time.monotonic() < deadline:
             time.sleep(0.05)

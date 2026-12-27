@@ -42,9 +42,11 @@ class ApplyDraftGrid(Sessions):
         self.up(SEATS, size=(40, 40) if mouse else (100, 30))
         raw, before = self.config.read_bytes(), self.roles()
         # only acme-docs builds with it, shown before `builds` is ticked
-        self.assertIn("−", next(line for line in self.asked() if "Astra " in line))
-        self.click("Fable", "■", 1) if mouse else self.term.keys(*["Up"] * 7, "Right", "Right", "Space")
-        screen = self.term.wait(lambda s: "□ orch" in s and "■ builds" in s and "□ reviews" in s
+        shown = self.asked()
+        astra = next(i for i, line in enumerate(shown) if "6 Astra" in line)
+        self.assertIn("−", shown[astra + (2 if mouse else 0)])
+        self.click("builds ", "■") if mouse else self.term.keys(*["Up"] * 7, "Right", "Right", "Space")
+        screen = self.term.wait(lambda s: "□ orchestrates" in s and "■ builds" in s and "□ reviews" in s
                                 and "2 of 3 sessions will change" in s)
         self.assertNotIn("restart", screen)
         self.apply(mouse, 2)
@@ -61,7 +63,7 @@ class ApplyDraftGrid(Sessions):
         self.click("Opus", "xhigh") if mouse else self.term.keys("Right", "Enter")
         self.term.wait("□ high")
         self.click("□ high", "□") if mouse else self.term.keys("Left", "Space")
-        self.term.wait("high + xhigh")
+        self.term.wait("high, xhigh")
         self.apply(mouse, 3)
         self.term.wait("3 sessions updated")
         for n, rec in self.roles().items():
@@ -70,8 +72,8 @@ class ApplyDraftGrid(Sessions):
         self.assertEqual(self.config.read_bytes(), raw)
 
         self.click("↓ Choose sessions", "Choose") if mouse else self.term.keys("Up")
-        self.assertIn("high + xhigh", self.term.wait("Already up to date"))
-        self.click("high + xhigh", "■") if mouse else self.term.keys("Left", "Space")
+        self.assertIn("high, xhigh", self.term.wait("Already up to date"))
+        self.click("high, xhigh", "■") if mouse else self.term.keys("Left", "Space")
         self.term.wait("\n  3 sessions  − Opus 5.5 high + xhigh")
         self.apply(mouse, 3)
         self.term.wait("3 sessions updated")
@@ -89,7 +91,7 @@ class ApplyDraftGrid(Sessions):
         self.term.wait(BACK)
         self.click("a apply", "a") if mouse else self.term.keys("a")
         screen = self.term.wait("⏎ apply to ")
-        self.assertTrue("■ orch" in screen and "□ builds" in screen and "high + xhigh" not in screen)
+        self.assertTrue("■ orchestrates" in screen and "□ builds" in screen and "high, xhigh" not in screen)
         self.assertEqual(self.config.read_bytes(), raw)
 
     def test_draft_grid_edits_apply_without_touching_config_or_restarting(self):
@@ -117,7 +119,7 @@ class ApplyDraftGrid(Sessions):
         self.click("Apply to current", "□ builds")
         self.term.wait("■ builds")
         self.click("6 Astra ", "■")                     # first grid edit replaces `orch` guess alone
-        screen = self.term.wait(lambda s: "□ orch" in s and "■ builds" in s and "■ reviews" in s)
+        screen = self.term.wait(lambda s: "□ orchestrates" in s and "■ builds" in s and "■ reviews" in s)
         self.assertNotIn("restart", screen)
 
         self.click("Opus 5.5 ", "□", 1)
@@ -128,11 +130,11 @@ class ApplyDraftGrid(Sessions):
                        workers=["fable"], reviewers=["astra"])
         self.term.keys("Left")
         screen = self.term.wait("Already up to date")
-        self.assertIn("Fable 5.1   ■  ━━━━─   xhigh", screen)
+        self.assertIn("Fable 5.1            ■ xhigh", screen)
         self.term.keys("Escape", "Escape")
         self.term.wait(BACK)
         self.term.keys("a")
-        self.assertIn("Fable 5.1   ■  ━────   low", self.term.wait("⏎ apply to "))
+        self.assertIn("Fable 5.1            ■ low", self.term.wait("⏎ apply to "))
 
 
 if __name__ == "__main__":

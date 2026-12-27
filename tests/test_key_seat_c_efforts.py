@@ -36,9 +36,8 @@ def key_line(screen):
 
 
 def opus_efforts(screen):
-    """The efforts Opus 5.5's row shows beside its orchestrator and builds marks, each after
-    that mark's bar."""
-    return next(line.split()[5:9:3] for line in lines(screen)
+    """The efforts Opus 5.5's row shows beside its orchestrator and builds marks."""
+    return next(line.replace("]", "] ").split()[4:7:2] for line in lines(screen)
                 if line.lstrip("› ").startswith("Opus 5.5"))
 
 

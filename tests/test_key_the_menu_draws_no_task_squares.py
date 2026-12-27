@@ -2,7 +2,7 @@
 
 The owner, 17 Nov 2026: "on the menu screen, we never show the task status but just have the
 'x task' indicator, and then when we open the seat it shows the actual task status".  So the line
-a row opens names its crew alone, the row ends `· 2 tasks`, and the seat's bar holds each task's
+a row opens names its crew alone, the row counts `2 tasks`, and the seat's bar holds each task's
 squares, as `ak orch why` writes it and as a rename writes it again.  Black-box: `AK_BIN` from a
 pipe, where every row opens, and in a person's terminal (tests/fixtures/akterm.py) with the row
 highlighted and attached to the seat, beside tests/fixtures/akseat.py's seats and run records
@@ -73,7 +73,7 @@ class TheMenuDrawsNoTaskSquares(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         self.assertIsNone(SQUARES.search(done.out), done.out)
         row, line = opened(done.out, "fix-api", piped=True) or ("", "")
-        self.assertRegex(row, r" · 2 tasks$", done.out)
+        self.assertRegex(row, r"  2 tasks +─+$", done.out)
         self.assertEqual(line, UNDER + CREW)
 
     def test_on_a_terminal_the_highlighted_row_opens_its_crew_alone(self):
@@ -86,7 +86,7 @@ class TheMenuDrawsNoTaskSquares(unittest.TestCase):
                            and got[0].startswith("›") and any(got[1]), bound=OPENS)
         self.assertIsNone(SQUARES.search(screen), screen)
         row, line = opened(screen, "fix-api")
-        self.assertRegex(row, r" · 2 tasks$")
+        self.assertRegex(row, r"  2 tasks +─+$")
         self.assertEqual(line, (f"{UNDER}{'fix-api':<14}  build   Spark 1.3 Contributor xhigh",
                                 f"{UNDER}Opus 5.5 xhigh  review  Opus 5.5 xhigh"))
 

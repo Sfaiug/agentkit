@@ -11,11 +11,12 @@ came to, for it to run and to see its screens in (`finished_code`); and each pic
 with `ak orch look` (`look`) of what no checkout shows, such as the drawing its owner picked.
 One turn lists what the owner asked for (`asks`); then one of each, or over a long list several,
 answers each line of it (`asks.unanswered`) from what it ran or saw in that code.  The model
-hands in each gap as a finding quoting the owner.  A quote that is not word for word in one
-message or answer of the owner's is no gap, whatever the model wrote in its workspace, the seat's
-replies, questions and choices included: that is decided here, not by the model.  Exit 1 with a
-gap, 0 with none, and 2 (an Error) where nothing could be checked; each exit 0 or 1 is a row
-of the history's `done_checks`, for the owner to compare orchestrators by.
+hands in each gap as a finding quoting the owner, and a second turn, shown it, may call it none
+(`WEIGH`).  A quote that is not word for word in one message or answer of the owner's is no
+gap, whatever the model wrote in its workspace, the seat's replies, questions and choices
+included: that is decided here, not by the model.  Exit 1 with a gap, 0 with none, and 2 (an Error)
+where nothing could be checked; each exit 0 or 1 is a row of the history's `done_checks`, for the
+owner to compare orchestrators by.
 
 It lives as long as its seat, not as long as the command that asked for it, whose harness may end
 it sooner: 14 of 54 checks were lost so and made again (23-25 Dec 2026).  Any ask meanwhile waits
@@ -37,6 +38,7 @@ import locale
 import math
 import os
 import re
+import shutil
 import struct
 import sys
 import tempfile
@@ -44,24 +46,34 @@ import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
-from functools import partial
+from contextlib import ExitStack, suppress
+from datetime import datetime
+from functools import cache, partial
 from pathlib import Path
 
-from . import (asks, command_help, config, hand_in, harness, history, notify, owner, plan,
-               record, staffing, transitions, usage, worker)
+from . import (asks, command_help, config, hand_in, harness, history, macbridge, notify, owner,
+               plan, record, staffing, transitions, usage, worker)
 from .turns import shell_foreground_note
 
 # A fault a turn brought about is no gap: over three asks of one live monitor the strictest model's
 # finds fell so from ten, seven of them replies it had slowed, refused or put out of step itself, to
-# three, each on record as happening (26 Dec 2026).
-ASK = """\
-# Does seat {name}'s work hold everything its owner asked of it?
-
+# three, each on record as happening (26 Dec 2026).  Nor is what the owner knew of and went on with, or
+# never asked for: these were 60 of the 68 it had against one long seat's work the same day.
+GAP = """\
+A gap is what they themselves would call missing or wrong as they use it. What the seat said was
+still to come is one until it is there. It is none where the seat told them it would be so and they
+agreed or went on, nor where it asks for more than they did: a fuller answer to a question they had
+answered, a case or a measure they never named. A fault you had to bring about (a reply you slowed
+or refused, a race, an odd state) is none unless the record or the live product shows it happening,
+as each change's own review looks for those. An aim ("as fast as can be") holds once all that was
+agreed for it is there and works.
+"""
+RECORD = """\
 {workspace} holds the seat's record:
 - asks.md: everything the owner asked for that has to hold, one line each, written before you.
 - owner/: each message its owner wrote to it, and each answer they gave on its question
-  cards after the question and choices it wrote, a file each, oldest first from 1.md.
+  cards after the question and choices it wrote, a file each, oldest first from 1.md. A line
+  starting `ak: sent/` at its end is ak's: a file they named, as ak could fetch it.
 - conversation.md: each conversation it had as its harness keeps it, oldest first, a `---`
   line where one was left for the next. The user side holds ak's lines as well as the owner's:
   only owner/ says which words are the owner's.
@@ -93,6 +105,11 @@ ASK = """\
   of a terminal screen, as the screen was then, oldest first:
 {pictures}
 
+"""
+ASK = """\
+# Does seat {name}'s work hold everything its owner asked of it?
+
+""" + RECORD + """\
 Read each message of the owner's where it stands in the conversation: a "yes" or "the second
 one" takes what the seat proposed just before. Only the owner can drop or revise an ask.
 A later revision replaces the earlier ask. Assess the combined outcome of done plan lines
@@ -104,7 +121,8 @@ answered a question or a request for an explanation. Anything they asked for tha
 work in the finished code, alone or with the rest, is a gap too: say what you ran and what it
 showed. Look at each screen the work changed as the owner will see it, opened from the finished
 code. What is wrong on it is a gap. A picture in pictures/ stands in for a screen you cannot
-open: only there is a missing picture a gap, and say what kept you from opening it.
+open: only there is a missing picture a gap, and say what kept you from opening it. Every session
+shares one browser: open a tab of your own in it, never the page already there, and close it.
 
 {opening}asks.md in the workspace holds everything they asked for, a line each, written down before you:
 `owner/M.md | their words | what has to hold`. Go through asks.md line by line, {mine},
@@ -120,16 +138,33 @@ of the project's that passes shows nothing, as all of them passed before you cam
 - They dropped it, or never asked for it: add `N | dropped: their words` to {holds}.
 A line you did not look at has no answer, and `ak hand-in done` is refused while one has none.
 {others}{beyond}
-A gap is what they themselves would call missing or wrong as they use it. A fault you had to bring
-about (a reply you slowed or refused, a race, an odd state) is none unless the record or the live
-product shows it happening, as each change's own review looks for those. An aim ("as fast as can be")
-holds once all that was agreed for it is there and works.
-
+""" + GAP + """
 Hand in each gap separately, even when one quote covers several requests. For one that stands on
 no line use
 `ak hand-in finding owner/N.md:LINE "what is missing" "why it matters" --quote "the owner's words"`.
 Copy the words exactly from the owner's message or answer. Finish with `ak hand-in done` even if
 you found no gaps.
+"""
+# What a turn calls missing goes back only where a second, shown it, lets it stand.  Of 30 gaps one model
+# named in one page's work a second let 9 stand, a third 17, and had for each of the others what its owner
+# was told, chose later or never named: a strict model's list alone kept a seat at work (26 Dec 2026).
+NONE = "no gap:"       # how an answer that calls one none begins: any other leaves it
+WEIGH = """\
+# Which of these would the owner of seat {name} call missing or wrong?
+
+""" + RECORD + """\
+Another model went through all of it and calls this missing or wrong, a line each:
+`[N, "owner/M.md | their words | what has to hold", "what is missing", "why"]`.
+{gaps}
+
+What stands goes back to the seat, which works on it until a check finds it gone: that takes hours,
+and its owner waits. What does not stand is not looked at again. So decide each as its owner would,
+with their words, what the seat told them and the finished work before you. One that is a gap stands,
+small or large.
+""" + GAP + """
+Open or run the finished work where reading does not settle it: the other model may be mistaken.
+
+Add a line for each to {holds}: `N | stands: what shows it` or `N | no gap: why`. Then `ak hand-in done`.
 """
 OTHERS = "Other turns take the other lines at the same time. "
 # How a look at everything opens, and what is a gap beside the lines.  Then a look at what is open.
@@ -505,7 +540,7 @@ def first_of(team, turn):
     for model in dict.fromkeys(team):
         try:
             return turn(model)
-        except (config.Error, worker.LoginExpired, OSError) as exc:
+        except Exception as exc:        # whatever stopped this one, the next may come to something
             whys.append(f"{model} {exc}")
     raise config.Error("; ".join(whys))
 
@@ -524,11 +559,43 @@ def spent(outs):
         return (None,) * 4
 
 
-def gaps(cfg, name, launch):
+def owner_files(workspace, owner):
+    """Each message `owner` holds as a file, its words alone, and by its name each copy ak has of a
+    file of theirs, with the number of the first message naming it.  Every copy under every message
+    naming it: only the reader can tell by the times which was meant, as the Mac can answer days
+    later, after another message named the same path."""
+    from . import gc
+    cutoff = time.time() - gc.RUN_DIR_AGE
+    folder = workspace / "sent"
+    named = {path for _, words, *_ in owner for path in macbridge.pasted(words)}
+    held = cache(partial(macbridge.held, named=named))
+    files, said, sent = {}, {}, {}
+    for n, (at, words, text, *_) in enumerate(owner, 1):
+        lines = []
+        for path in macbridge.pasted(words):
+            for fetched, copy in held(path):
+                if fetched <= cutoff:
+                    continue
+                if copy.name not in sent:
+                    folder.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(copy, folder / copy.name)    # a recording can outgrow memory
+                    sent[copy.name] = n
+                # with their offsets: a clock set back shows an hour twice
+                there, here = (datetime.fromtimestamp(moment).astimezone() for moment in (fetched, at))
+                lines.append(f"ak: sent/{copy.name} is {path} as fetched on {there}, and this message is of "
+                             f"{here}. Open it to see what they meant.")
+        relative = f"{hand_in.OWNER_DIR}/{n}.md"
+        files[relative] = text + "\n\n" + "\n".join(lines) if lines else text
+        said[relative] = words
+    return files, said, sent
+
+
+def gaps(cfg, name, launch, *, asks_only=False):
     """The findings that quote the owner, the checker with what its turns `spent`, and the
     fingerprint of what it read.  Where no turn on a line ended in its `done`, the gaps the others
     found are left; with none found nothing was checked.
-    Only a check that found no gap counts towards a done (`keep`)."""
+    Only a check that found no gap counts towards a done (`keep`).  With `asks_only` it ends once
+    the list holds all the owner said."""
     clean = None
     try:
         with harness.strictly():
@@ -552,16 +619,13 @@ def gaps(cfg, name, launch):
         with (tempfile.TemporaryDirectory(prefix=f"check-{name}-", dir=config.TMP) as tmp,
               ExitStack() as checkouts):
             workspace = Path(tmp, "workspace")
-            files, said = {"conversation.md": conversation}, {}
-            for n, (_, words, text, *_) in enumerate(owner, 1):
-                path = f"{hand_in.OWNER_DIR}/{n}.md"
-                files[path] = text
-                said[path] = words
+            files, said, sent = owner_files(workspace, owner)
+            if asks_only and (kept := asks.since(name, owner, pictures, sent)) and not any(kept[1:]):
+                return [], None, None
+            files["conversation.md"] = conversation
             shown = []
             for n, picture in enumerate(pictures, 1):
-                # numbered, never named: a name the filesystem took leaves no room for more;
-                # its type stays for the reader, the name itself in the list
-                kept = f"pictures/{n}{Path(picture['name']).suffix[:16]}"
+                kept = asks.picture_path(n, picture)
                 files[kept] = base64.b64decode(picture["data"])
                 shown.append(f"  - {kept}: {picture['name']}, kept "
                              + stamp(picture["at"]))
@@ -657,10 +721,49 @@ def gaps(cfg, name, launch):
                 for row in rows:
                     if row["path"] == asks.FILE:    # settled here, as another turn has gaps on that line too
                         row["also"] = [n for n, at in asks.goes_with(replies).items() if at == row["line"]]
-                return rows, replies.items()
+                return rows, replies
+
+            def theirs(row):
+                """Whether `row` quotes the owner.  Only an owner file identifies one message or answer,
+                whatever line was cited."""
+                words = [said[row["path"]]] if row["path"] in said else said.values()
+                return any(row["evidence"]["quote"] in each for each in words)
+
+            def weighed(team, others, look, ask, weigh):
+                """The gaps a turn of `team` found, less each that a second turn, shown it, calls none:
+                a line with none left has that for an answer.  The second is the first that comes to
+                something: of another lab than the model that found them, another model of its lab, that
+                model itself.  Whatever fails there, each gap stands."""
+                finder, rows, replies = first_of(team, lambda model: (model, *check_lines(*ask, look, model)))
+                if not (rows := [*filter(theirs, rows)]):
+                    return rows, replies
+                on = [ask_lines[row["line"] - 1] if row["path"] == asks.FILE else
+                      f'{row["path"]} | {row["evidence"]["quote"]} | that' for row in rows]
+                told = "\n".join(json.dumps([n, line, row["what"], row["why"]], ensure_ascii=False)
+                                 for n, (line, row) in enumerate(zip(on, rows), 1))
+                (question, places), stand, none = weigh, [], {}
+                try:
+                    order = sorted([*others, *team], key=lambda model: (
+                        staffing.same_model(cfg, finder, model), staffing.pair_tier(cfg, finder, model)))
+                    # it answers for gaps, not lines of the list
+                    _, words = first_of(order, partial(check_lines, partial(question, gaps=told), {
+                        "lines": [], "mine": [*range(1, len(on) + 1)]}, places, look))
+                except Exception as exc:
+                    print(f"ak orch check: {exc}", file=sys.stderr)
+                    return rows, replies
+                for n, row in enumerate(rows, 1):
+                    if not words.get(n, "").lower().startswith(NONE):
+                        stand.append(row)
+                    elif row["path"] == asks.FILE:
+                        for line in {row["line"], *row["also"]}:
+                            none.setdefault(line, []).append(words[n])
+                return stand, replies | {line: "\n".join(why) for line, why in none.items()}
 
             ask_lines = first_of(itertools.chain(*teams), lambda model: asks.listed(
-                name, launch, owner, workspace, pictures_text, partial(run_turn, model, Path(tmp, next(names)))))
+                name, launch, owner, pictures, sent, workspace, pictures_text,
+                partial(run_turn, model, Path(tmp, next(names)))))
+            if asks_only:
+                return [], None, None
             before, ask_lines, left = asks.again(name, ask_lines, said)
             todo = left or list(range(1, len(ask_lines) + 1))
             held = [n for n in range(1, len(ask_lines) + 1) if n not in todo]
@@ -668,12 +771,14 @@ def gaps(cfg, name, launch):
             write({asks.FILE: "".join(line + "\n" for line in ask_lines),
                    **{k: v for k, v in files.items() if k not in list_keys}})
             count, turns = max(1, math.ceil(len(todo) / LINES)), []
-            looks = [(team, n) for n in range(count) for team in teams]     # each lab takes every line
+            # each lab takes every line, and weighs the other's gaps
+            looks = [(team, others, n) for n in range(count) for team, others in zip(teams, teams[::-1])]
             folders = [Path(tmp, "looks", str(look)) for look in range(len(looks))]
             for folder in folders:      # all before the first turn, whose box hides only what is there
                 folder.mkdir(parents=True)
-            fetched, given = finished_code([runs[run] for run in merged], checkouts, len(looks))
-            for (team, n), look, (code, trees) in zip(looks, folders, given):
+            fetched, given = finished_code([runs[run] for run in merged], checkouts, 2 * len(looks))
+            for (team, others, n), look, (code, trees), (fresh, places) in zip(
+                    looks, folders, given[::2], given[1::2]):
                 mine, checked = (numbers[len(numbers) * n // count:len(numbers) * (n + 1) // count]
                                  for numbers in (todo, held))
                 opening, beyond = AGAIN if left else FIRST
@@ -689,12 +794,13 @@ def gaps(cfg, name, launch):
                     opening = opening.format(gaps="\n".join(missing) or "- none", code="\n".join(
                         f"- {_at(*pair)}" for pair in before["code"].items()) or "- none merged")
                     beyond = beyond.format(held=asks.spans(checked) or "none")
-                turns.append(partial(first_of, team, partial(
-                    check_lines,
-                    partial(ASK.format, name=name, workspace=workspace, code=code, pictures=pictures_text,
-                            mine=asks.spans(mine), opening=opening, beyond=beyond,
-                            others=OTHERS if count > 1 else ""),
-                    {"lines": quotes, "mine": mine}, trees, look)))
+                shown = {"name": name, "workspace": workspace, "pictures": pictures_text}
+                turns.append(partial(
+                    weighed, team, others, look,
+                    (partial(ASK.format, **shown, code=code, mine=asks.spans(mine), opening=opening,
+                             beyond=beyond, others=OTHERS if count > 1 else ""),
+                     {"lines": quotes, "mine": mine}, trees),
+                    (partial(WEIGH.format, **shown, code=fresh), places)))
             ended = at_once(turns, lambda: worker.kill_marked(marker))
             ran = {model: config.model(cfg, model) for model in dict(sorted(outs))}
             models = [config.model_id(entry) for entry in ran.values()]
@@ -707,23 +813,17 @@ def gaps(cfg, name, launch):
         failed = [exc for turn in ended if (exc := turn.exception())]
         found, seen = [], set()
         for row in (row for rows, _ in completed for row in rows):
-            path, quote = row["path"], row["evidence"]["quote"]
-            # Only an owner file identifies one message or answer, whatever line was cited.
-            if path in said:
-                key = path, quote, row["what"], row["why"]
-                if quote not in said[path] or key in seen:
-                    continue
-                seen.add(key)
-            elif not any(quote in words for words in said.values()):
-                continue
-            found.append(row)
+            key = row["path"] in said and (row["path"], row["evidence"]["quote"], row["what"], row["why"])
+            if not key or key not in seen:
+                found.append(row)
+            seen.add(key)
         # what both labs found on a line, side by side
         found.sort(key=lambda row: row["line"] if row["path"] == asks.FILE else math.inf)
         # A failed fetch keeps that project's last commit. A failed turn leaves changes since
         # the older commits to look at, even where other turns found gaps at the newer ones.
         previous = before["code"] if before else {}
         commits = previous | fetched
-        replies = [reply for _, given in completed for reply in given]
+        replies = [reply for _, given in completed for reply in given.items()]
         answers = asks.answered(ask_lines, replies, found, said, before, commits)
         # where one lab's turn came to nothing the other's word stands, as where only one can run
         incomplete = not found and (answers["gaps"] or not completed or {*todo} - {n for n, _ in replies})
@@ -739,13 +839,36 @@ def gaps(cfg, name, launch):
             clean = digest
         return found, identity, digest if saved is not None else None
     finally:
-        keep(name, clean, launch)
+        if not asks_only:
+            keep(name, clean, launch)
+
+
+def listing(name, wait=True, suffix=".lock"):
+    """Held by the process that brings `name`'s list up to date (`list_asks`)."""
+    return config.seat_file_lock(config.seat_file("asks", name).with_suffix(suffix), wait)
+
+
+def list_asks(name, launch):
+    """Bring the list of what seat `name`'s owner asked up to date: one process at a time, and one
+    more that waits for it and then reads what was said meanwhile."""
+    with ExitStack() as held:
+        with listing(name, wait=False, suffix=".next") as in_line:
+            if not in_line:
+                return
+            held.enter_context(listing(name))
+        gaps(config.load(), name, launch, asks_only=True)
 
 
 def check(name, launch):
     """Make the check: what `ak orch check` exits with and prints."""
     started = time.monotonic()
     try:
+        with listing(name, wait=False) as free:
+            pass
+        if not free:
+            print(f"ak orch check: waiting for the list of what {name}'s owner asked", file=sys.stderr)
+            with listing(name):
+                pass        # it saves this check a turn of its own
         found, identity, digest = gaps(config.load(), name, launch)
     except config.Error as exc:
         return FAILED, str(exc)
@@ -764,11 +887,10 @@ def check(name, launch):
     return GAPS, "\n".join(lines)
 
 
-def detach(said, name, launch):
-    """`check` in a process of its own, forked twice into a session of its own: neither a signal
+def detach(said, work):
+    """`work` in a process of its own, forked twice into a session of its own: neither a signal
     to this command's group nor a harness ending its children reaches it, while it stays in the
-    seat's scope and ends with it.  It writes to `said` what it says as it goes, then a NUL and
-    its result."""
+    seat's scope and ends with it.  It writes to `said` what it says as it goes."""
     sys.stdout.flush()      # what this command printed is its own to say
     child = os.fork()
     if child:
@@ -783,9 +905,7 @@ def detach(said, name, launch):
             sys.stdout = sys.stderr = open(2, "w", buffering=1, encoding="utf-8",
                                            errors="backslashreplace", closefd=False)
             owner.mark("ak orch check")
-            result = json.dumps(check(name, launch))
-            sys.stderr.flush()
-            said.write(f"\0{result}\n".encode())
+            work()
     except BaseException:
         traceback.print_exc()
     finally:
@@ -861,8 +981,12 @@ def ask(name, launch):
         else:
             began = float(view.readline())
             if said:
+                def work():     # its result after a NUL, which tells it from what it said as it went
+                    result = json.dumps(check(name, launch))
+                    sys.stderr.flush()
+                    said.write(f"\0{result}\n".encode())
                 with said, lock:
-                    detach(said, name, launch)
+                    detach(said, work)
             else:
                 print(f"ak orch check: waiting for the check of {name} going since "
                       f"{stamp(began)}", file=sys.stderr)
@@ -883,6 +1007,23 @@ def ask(name, launch):
     if code == FAILED:
         raise config.Error(words)
     return code
+
+
+def asks_line(name, *, start=False):
+    """What `ak plan` says of seat `name`'s list (`asks.pointer`).  With `start` it is brought up to
+    date in a process of its own, where ak has a conversation of the seat's to read.  A seat ak has
+    no record of made none: one kept under its name is of a seat before it."""
+    looking = False
+    with suppress(OSError, ValueError, config.Error):
+        name, launch = config.followed_session(name)
+        if not launch:
+            return None
+        if start and any(names is None or any(map(os.path.exists, names)) for names in (
+                plugin.read_by(*seat) for plugin, *seat in notify.conversations_of(name, proof=[]))):
+            with open(os.devnull, "wb") as said:
+                detach(said, partial(list_asks, name, launch))
+            looking = True
+    return asks.pointer(name, looking)
 
 
 def main(argv):

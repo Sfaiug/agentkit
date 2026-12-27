@@ -54,7 +54,7 @@ class ApplyGoesPastASeatNamingNoModel(unittest.TestCase):
         self.assertEqual(roles("acme-a"),
                          {"orchestrator": ["fable"], "workers": ["opus"], "reviewers": ["opus"]})
         self.assertEqual(roles("acme-b"),
-                         {"orchestrator": "fable", "workers": ["opus", "fable"], "reviewers": ["opus"]})
+                         {"orchestrator": "fable", "workers": ["fable"], "reviewers": ["opus"]})
 
 
 if __name__ == "__main__":

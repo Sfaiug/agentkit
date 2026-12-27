@@ -2,7 +2,7 @@
 
 The owner, 11 Nov 2026, on a row reading `0 of 1` for hours while six tasks built it: the count
 stays the plan's outcomes, as a task mostly builds a plan line, and the row adds the tasks in
-flight -- `3 of 8 · 2 tasks`, `3 of 8 · 1 task` -- and reads as before with none.  Black-box:
+flight -- `3 of 8   2 tasks`, `3 of 8   1 task` -- and reads as before with none.  Black-box:
 `AK_BIN` from a pipe beside akseat.py seats, their plans and `ak run`'s records; fails on
 `/bin/false`.
 """
@@ -23,7 +23,7 @@ PLAN = "- [x] done\n" * 3 + "- [ ] next\n" * 5       # 3 of its 8 lines done
 
 @unittest.skipUnless(REAL_TMUX and Path("/proc/stat").exists(), "no tmux, or no /proc")
 class WorkingSeats(unittest.TestCase):
-    def test_each_row_ends_in_its_plans_count_then_its_tasks_in_flight(self):
+    def test_each_row_says_its_plans_count_then_its_tasks_in_flight_then_its_line(self):
         made = int(time.time()) - 3600
         with Home() as home:
             loop = subprocess.Popen(["sleep", "600"])
@@ -49,9 +49,9 @@ class WorkingSeats(unittest.TestCase):
             self.assertTrue(found, done.out)
             self.assertIn("● working", found[-1])
             return found[-1]
-        self.assertRegex(row("fix-api"), r" [━╸]+─+ 3 of 8 · 2 tasks$")
-        self.assertRegex(row("fix-web"), r" [━╸]+─+ 3 of 8 · 1 task$")
-        self.assertRegex(row("fix-cli"), r" [━╸]+─+ 3 of 8$")
+        self.assertRegex(row("fix-api"), r" 3 of 8 +2 tasks +[━╸]+─+$")
+        self.assertRegex(row("fix-web"), r" 3 of 8 +1 task +[━╸]+─+$")
+        self.assertRegex(row("fix-cli"), r" 3 of 8 +[━╸]+─+$")
 
 
 if __name__ == "__main__":

@@ -46,7 +46,7 @@ from . import record as run_record
 from .harness import load as harness_plugin
 
 VERSION = re.compile(r"\d+\.\d+\.\d+[^\s()]*")
-PINS = {"DISABLE_AUTOUPDATER": "1", "MUSE_NO_AUTO_UPDATE": "1", "MUSE_LAUNCHER_INSTALL": "0"}
+PINS = config.PINS
 STEP_CAP = 30 * 60          # an upgrade that is not done in half an hour is not going to be
 LIVE_CAP = 2 * 60 * 60      # the gate makes real model calls and waits out two retry backoffs
 E2E_CAP = 90 * 60           # a fresh account, three harness installs and one real merged run

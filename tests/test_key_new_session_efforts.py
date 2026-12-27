@@ -31,7 +31,7 @@ reviewer.opus = ["low"]"""
 
 def opus(screen):
     """Opus 5.5's line from its marks on, the highlight's `›` off."""
-    return next(line.lstrip("› ").split()[2:] for line in screen.split("\n")
+    return next(line.lstrip("› ").replace("]", "] ").split()[2:] for line in screen.split("\n")
                 if line.lstrip("› ").startswith("Opus 5.5"))
 
 
@@ -67,14 +67,14 @@ class NewSessionEfforts(unittest.TestCase):
 
     def test_each_marked_role_shows_its_effort_beside_its_mark(self):
         self.assertEqual(opus(self.screen), [
-            "[●]", "━────", "low", "■", "━━━──", "high", "■", "━━───", "medium"])
+            "[●]", "low", "■", "high", "■", "medium"])
 
     def test_a_reviewer_effort_stepped_is_the_new_seat_s_and_the_config_s_bytes_stay(self):
         before = self.config.read_bytes()
         self.menu.keys(*["Right"] * 5)          # past each mark and effort to the review one
         self.menu.wait(lambda screen: key_line(screen) == KEYS.replace("mark", "step"))
         self.menu.keys("Space")
-        self.menu.wait(lambda screen: opus(screen)[-3:] == ["■", "━━━──", "high"])
+        self.menu.wait(lambda screen: opus(screen)[-2:] == ["■", "high"])
         self.menu.keys("Escape")
         self.menu.wait(ROW_KEYS)
         self.menu.keys("Enter")
@@ -90,7 +90,7 @@ class NewSessionEfforts(unittest.TestCase):
         self.menu.wait(ROW_KEYS)
         self.menu.type("fix-api")
         self.menu.keys("Tab")
-        self.menu.wait(lambda screen: key_line(screen) == ORCH_KEYS and "low + high" in screen
+        self.menu.wait(lambda screen: key_line(screen) == ORCH_KEYS and "low, high" in screen
                        and opus(screen)[-1] == "low")
         self.menu.keys(*["Right"] * 5, "Space")
         self.menu.wait(lambda screen: opus(screen)[-1] == "medium")
@@ -101,7 +101,7 @@ class NewSessionEfforts(unittest.TestCase):
 
     def test_the_orchestrator_effort_stepped_launches_the_seat_at_it(self):
         self.menu.keys("Right", "Space")
-        self.menu.wait(lambda screen: opus(screen)[1:3] == ["━━───", "medium"])
+        self.menu.wait(lambda screen: opus(screen)[1:2] == ["medium"])
         self.menu.keys("Enter")                  # on the effort: the session starts
         self.assertEqual(self.started()["efforts"]["opus"]["effort"], "medium")
         deadline = time.monotonic() + 30

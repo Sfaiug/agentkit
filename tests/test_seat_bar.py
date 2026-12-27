@@ -78,12 +78,11 @@ class SeatBar(Sandbox):
              "tasks": [{"name": f"task-{n}.md", "state": state} for n, state in enumerate(states)]}))
 
     def drawn(self, seat):
-        """(word, the row's last column, the whole row, the status bar's line one as it reads)."""
+        """(word, what the row says after it, the whole row, the status bar's line one as it reads)."""
         info = menu.v5o_seat_info(self.cfg, 1, seat, menu.run_records(), {}, {}, NOW)
         watch.announce_state(seat, cfg=self.cfg)
         row = "\n".join(terminal.plain(line) for line in menu.v5o_seat_blocks([info], 100)[0])
-        widths = menu.v5o_column_widths([info], 100)
-        last = menu._last_text(info, widths["room"] - widths["lasts"], narrow=True)
+        last = row.partition(terminal.state_text(info["count"]) + " ")[2]
         return info["word"], last, row, re.sub(r"#\[[^\]]*\]", "", self.options[statusbar.TOP])
 
     def reading(self, seat, **facts):
@@ -167,8 +166,7 @@ class SeatBar(Sandbox):
         self.plan("api-fix", 3, 7)
         word, last, row, bar = self.drawn(seat)
         self.assertEqual(word, "working")
-        self.assertRegex(last, r"^[━╸]+─+ 3 of 7 · 1 task$")
-        self.assertIn(last, row)
+        self.assertRegex(last, r"^3 of 7 1 task [━╸]+─+$")
         self.assertIn(" 3 of 7", bar)
         self.assertEqual(watch.plan_progress("fix-api"), (3, 7))
         self.assertEqual(menu.seat_progress("fix-api"), (3, 7))
@@ -180,7 +178,6 @@ class SeatBar(Sandbox):
         self.plan("api-fix", 5, 6, at=NOW - 60)           # written since, under the old name
         _, last, row, bar = self.drawn(seat)
         self.assertIn("5 of 6", last)
-        self.assertIn(last, row)
         self.assertIn("5 of 6", bar)
         self.plan("fix-api", 2, 4, at=NOW)                # now the new name's is the newer
         self.assertEqual(watch.plan_progress("fix-api"), (2, 4))
@@ -199,8 +196,7 @@ class SeatBar(Sandbox):
         word, last, row, bar = self.drawn(seat)
         self.assertEqual(word, "working")
         # merged, passed and skipped are done, of every task of the two unfinished jobs
-        self.assertRegex(last, r"^[━╸]+─+ 3 of 7 · 1 task$")
-        self.assertIn(last, row)
+        self.assertRegex(last, r"^3 of 7 1 task [━╸]+─+$")
         self.assertIn(" 3 of 7", bar)
         self.assertEqual(menu.seat_progress("web-portal"), (1, 2))
         # a plan, once there is one, is what the bar reads
@@ -218,7 +214,7 @@ class SeatBar(Sandbox):
         self.assertNotIn("running", bar)
         self.job("job-new", "fix-api", ["merged", "running"])
         word, last, row, bar = self.drawn(seat)
-        self.assertRegex(last, r"^[━╸]+─+ 1 of 2 · 2 tasks$")
+        self.assertRegex(last, r"^1 of 2 2 tasks [━╸]+─+$")
         self.assertNotIn("running", row)
         self.assertNotIn("running", bar)
 
@@ -229,8 +225,7 @@ class SeatBar(Sandbox):
         self.job("fix-api", "web-portal", ["queued"])      # its directory's name is no owner
         word, last, row, bar = self.drawn(seat)
         self.assertEqual(word, "working")
-        self.assertRegex(last, r"^─+ no plan yet · 1 task$")
-        self.assertIn(last, row)
+        self.assertRegex(last, r"^no plan yet 1 task ─+$")
         self.assertIn(" no plan yet", bar)
         self.assertEqual(menu.seat_progress("fix-api"), (0, 0))
         # any word but idle draws its line where it has a plan, and never its reason

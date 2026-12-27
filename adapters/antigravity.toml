@@ -35,6 +35,12 @@ effort = "/effort {effort}"
 [worker]
 state = ["~/.gemini/antigravity-cli", "~/.gemini/antigravity-cli-$AGENTKIT_ACCOUNT", "~/.gemini/config"]
 logins = ["~/.gemini/antigravity-cli/antigravity-oauth-token", "~/.gemini/antigravity-cli-$AGENTKIT_ACCOUNT/antigravity-oauth-token"]
+# where its owner's connected tools are, which agy 1.6.4 has no switch for.  A turn gets the folder
+# empty, to write in and lose: agy makes its projects/ there, and moves in tools an older agy kept
+# in its data folder, which it cannot across mounts, with a mark that would stop a seat moving them.
+# Nor does it get what plugins saved: agy deletes that of each it does not find installed
+tools = ["~/.gemini/config", "~/.gemini/antigravity-cli/plugin_data",
+         "~/.gemini/antigravity-cli-$AGENTKIT_ACCOUNT/plugin_data"]
 
 # How `ak update` moves this harness: `agy update` takes the latest release and no version,
 # so nothing puts an older build back.  `latest` is the manifest `agy update` and Google's

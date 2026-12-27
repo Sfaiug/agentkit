@@ -52,7 +52,6 @@ class OpenWhatWasListed(Sandbox):
         with patch.object(orch, "taken_names", side_effect=lambda: next(held)), \
                 patch.object(orch, "ask_name", return_value=None), \
                 patch.object(orch, "typed_here", return_value=True), \
-                patch.object(orch, "maintenance"), \
                 patch.object(orch, "create", return_value=None) as create:
             self.assertEqual(orch.main([]), 0)
         self.assertEqual(create.call_args.args[1], "new-2")

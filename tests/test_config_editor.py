@@ -213,7 +213,7 @@ class Editor(unittest.TestCase):
     def test_main_screen_lists_values(self):
         _, screen = self.drive()
         self.assertTrue(screen.startswith("agentkit · config "), screen)
-        for bit in ("orch", "Claude", "■", "□", "━━━━─", "Models", "Notifications",
+        for bit in ("orchestrates", "Claude", "■", "□", "xhigh", "Models", "Notifications",
                     "Version 2816 · 2026-09-29", "esc back"):
             self.assertIn(bit, screen)
         opus = config.model_name(config.load(), "opus")      # by its full name, orchestrating

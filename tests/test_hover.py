@@ -43,7 +43,7 @@ Cell = namedtuple("Cell", "char lit reverse fore")
 
 def heads_line(lines):
     """Where the page under the meters begins: the column headings over the models."""
-    return next(number for number, line in enumerate(lines) if line.split()[:1] == ["orch"])
+    return next(number for number, line in enumerate(lines) if line.split()[:1] == ["orchestrates"])
 
 
 FEATURES = [
@@ -183,7 +183,7 @@ def run(screen, *keys, cols=100, rows=40, depth=24):
     with open(read, "rb", buffering=0) as stdin, patch.object(sys, "stdin", stdin), \
             redirect_stdout(out), \
             patch.multiple(terminal, _TAKEN=types.SimpleNamespace(again=(None, None)),
-                           _KEYED=b"", _PRESSED=False, _POINTER=None, _SPOTS={},
+                           _KEYED=b"", _POINTER=None, _SPOTS={},
                            _POINTED=terminal.Spot(), _MOVED=0.0, _NEXT=None, _HELD=None,
                            _AWAY=False, _ASKED=False), \
             patch.object(terminal, "colour_depth", return_value=depth), \
@@ -357,7 +357,7 @@ class Screens(Sandbox):
             col, row = shown[target].index("○") + 1, target + 1
             click = f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode()
             run(screen, click, ESC, ESC, cols=30, rows=18, depth=0)
-        self.assertTrue(any(line.split() == ["orch", "○"] for line in backing[0]), backing[0])
+        self.assertTrue(any(line.split() == ["orchestrates", "○"] for line in backing[0]), backing[0])
 
     def test_clicking_your_runs_replays_no_role_change_on_return(self):
         self.stack.enter_context(patch.object(terminal, "height", return_value=40))
@@ -433,9 +433,9 @@ class Screens(Sandbox):
             end = mark + updates[number + 1].start() if number + 1 < len(updates) else len(text)
             with self.subTest(frame=frames):
                 grid = played(text[:end])
-                self.assertEqual(marked(grid, "lit"), {row: "━━━━━   max"})
+                self.assertEqual(marked(grid, "lit"), {row: "max"})
                 self.assertEqual(marked(grid, "reverse"), {})
-        self.assertEqual(marked(played(text), "lit"), {row: "━━━━━   max"})
+        self.assertEqual(marked(played(text), "lit"), {row: "max"})
         self.assertEqual(marked(played(text), "reverse"), {})
         screen.leave()
 
@@ -486,7 +486,7 @@ class Screens(Sandbox):
         self.assertFalse(answer)
         self.assertOneHighlight(screens[0], "Fable 5.1")      # the first model, as on `c`
         row = at(screens[0], "6 Astra")[1]
-        review = (texts(screens[0])[row - 1].index("■", at(screens[0], "review")[0]) + 1, row)
+        review = (texts(screens[0])[row - 1].index("■", at(screens[0], "review")[0] - 1) + 1, row)
         last = picking(move(*review) + ESC)[1][-1]
         self.assertEqual(len(highlighted(last)), 1)
         self.assertEqual(at(last, highlighted(last)[0])[1], row)

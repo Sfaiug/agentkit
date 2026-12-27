@@ -3,6 +3,8 @@ lines drawn under that model, its name and role heading first, then every effort
 role at, each a square mark and its word (`render`).
 """
 
+from itertools import groupby
+
 from . import terminal
 
 # `c`'s marks where any may be on (menu.ROLE_MARKS), on, off, then on in only some of Apply's
@@ -66,22 +68,31 @@ def render(name, role, offered, chosen, focus=None, kept=()):
             for number, text in enumerate([*lines, line])], places, targets
 
 
-def cell(offered, chosen, fallback, room):
-    """(text, cells): the closed cell of a model offering the efforts `offered`, in order, for a
-    role marked at the efforts `chosen`, or at `fallback` where none are, its words `room` cells
-    at most.  One effort is its word after its level (terminal.effort_cells); several are their
-    words as given, `high + xhigh`, and no level, as no one level is theirs; what does not
-    fit is their count, `2 efforts`, and no level.  A word is drawn as the checklist's (_label).
-    A click reads the same answer, so a press on a cell with no level is on its words."""
-    words = chosen or [fallback]
+def widths(levels):
+    """Room for the widest offered word and for the largest count, before any are marked."""
     plain = not terminal.utf8()
-    text = " + ".join(_label(word, plain) for word in words)
+    count = len(f"{max(map(len, levels), default=0)} efforts")
+    words = (terminal.cells(_label(word, plain)) for offered in levels for word in offered)
+    return max(words, default=0), count
+
+
+def cell(words, room, offered=()):
+    """Runs of three or more in offered order, then retired words, or a count if too wide."""
+    plain = not terminal.utf8()
+    words, offered = dict.fromkeys(words), dict.fromkeys(offered)
+    parts = []
+    for marked, group in groupby(offered, lambda word: word in words):
+        if marked:
+            run = [_label(word, plain) for word in group]
+            if len(run) >= 3:
+                parts.append(run[0] + (" - " if plain else " – ") + run[-1])
+            else:
+                parts.extend(run)
+    parts.extend(_label(word, plain) for word in words if word not in offered)
+    text = ", ".join(parts)
     if terminal.cells(text) > room:
-        return f"{len(words)} effort{'s' * (len(words) > 1)}", []
-    if len(words) > 1:
-        return text, []
-    return text, terminal.effort_cells(len(offered), offered.index(words[0]) + 1
-                                       if words[0] in offered else 0)
+        return f"{len(words)} effort{'s' * (len(words) > 1)}"
+    return text
 
 
 def _label(word, plain):

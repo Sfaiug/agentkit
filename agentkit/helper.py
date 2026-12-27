@@ -26,7 +26,7 @@ import tarfile
 import tempfile
 import time
 
-from . import config, gitcall, machines, orch
+from . import config, gitcall, machines, orch, verification_delta
 
 LOST = 255            # ssh's own failure
 LACKS = 3             # mac.sh's `prepare`: the copy there lacks history the parcel left out
@@ -398,6 +398,23 @@ def failed(away, shard, named="failed"):
         return None
     return None if reply.returncode else list(dict.fromkeys(
         line for line in reply.stdout.splitlines() if line.strip()))
+
+
+def reports(away, shard):
+    """An ended piece's original ran, failed, flaky and not-there bytes for shadow verification.
+    A missing file is empty. A missing piece or any unreadable or malformed report gives None.
+    """
+    limit = verification_delta.LIMIT
+    try:
+        reply = _remote(away.alias, "reports", away.key, _vm(away, shard), limit + 1, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if reply.returncode or not isinstance(reply.stdout, bytes):
+        return None
+    parts = reply.stdout.split(b"\0", 4)
+    if len(parts) != 5 or parts[-1] or any(len(part) > limit for part in parts):
+        return None
+    return tuple(parts[:-1])
 
 
 def finish(away):

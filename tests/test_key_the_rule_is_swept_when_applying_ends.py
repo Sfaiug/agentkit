@@ -167,7 +167,7 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
         # Seat now already has the defaults; Apply again sweeps the same light.
         record = json.loads((self.home.path / f".agentkit/state/session-{SEAT}.json").read_text())
         self.assertEqual((record["orchestrator"], record["workers"], record["reviewers"]),
-                         ("fable", ["opus", "fable"], ["opus"]))
+                         ("fable", ["fable"], ["opus"]))
         began = self.now + 1.0
         self.at(began)
         self.apply_on(term, ("Up", "Up", "Right", "Right", "Enter", "Escape"),

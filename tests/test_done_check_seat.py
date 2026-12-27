@@ -4,13 +4,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+from pathlib import Path
 import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from fixtures.seats import SEAT, Seats
-from agentkit import (config, done_check, hand_in, look, notify, orch, plan, stop, turn_end,
+from agentkit import (config, done_check, hand_in, look, macbridge, notify, orch, plan, stop, turn_end,
                       usage, worker)
 
 ASK = "Email a receipt."
@@ -38,8 +39,10 @@ class DoneCheckSeat(Seats):
         self.plan = config.seat_file("plan", SEAT)
         self.plan.write_text(STEP + "\n")
 
-    def turn(self, _cfg, _model, _ask, _workspace, out, limit, **_kw):
+    def turn(self, _cfg, _model, ask, _workspace, out, limit, **_kw):
         self.assertEqual(limit, 60 * done_check.record.SILENCE_MINUTES)
+        if ask.startswith("# Which of these"):
+            raise RuntimeError("whatever fails as a gap is weighed, it stands")
         begun, release, gap = self.turns.pop(0)
         begun.set()
         self.assertTrue(release.wait(10))
@@ -66,6 +69,26 @@ class DoneCheckSeat(Seats):
             self.assertEqual(check.result(timeout=10), int(gap))
         return end
 
+    def test_collection_while_reading_a_copy_leaves_the_seat_unchecked(self):
+        shot = "/Users/acme/shot.png"
+        self.enterContext(patch.object(notify, "owner_messages", return_value=[{"at": 20, "text": shot}]))
+        with macbridge.ask(macbridge.directories(), shot, 0) as answer:
+            answer.dest.touch()
+            answer.delivered = True
+        stat = Path.stat
+
+        def collect(path, **kw):
+            if path == answer.dest:
+                path.unlink()
+            return stat(path, **kw)
+
+        with patch.object(Path, "stat", collect):
+            code, why = done_check.check(*config.followed_session(SEAT))
+        self.assertEqual(code, done_check.FAILED)
+        self.assertIn(answer.dest.name, why)
+        self.assertFalse(self.checked.exists())
+        self.start()()     # the next check no longer names it
+
     def test_late_checks_cannot_confirm_or_revoke_a_fresh_launch(self):
         forget = plan.forget
 
@@ -85,8 +108,11 @@ class DoneCheckSeat(Seats):
         clock = self.enterContext(patch.object(orch, "time"))
 
         late = self.start()
+        asks = config.seat_file("asks", SEAT)
+        asks.write_text("owner/1.md | old | old\n")
         clock.time.return_value = 1
         orch.create(self.cfg, SEAT, self.root, prompting=False)
+        self.assertFalse(asks.exists())
         self.plan.write_text(STEP + "\n")     # same words and plan, different launch
         late()
         self.assertFalse(self.checked.exists())
@@ -193,8 +219,8 @@ class ManualSeat(Seats):
         def lists(*_):
             (ws / asks.FILE).write_text("owner/1.md | Retry. | a button\n")
             return SimpleNamespace(done=True)
-        self.assertEqual(asks.listed(SEAT, config.session_record(SEAT), [(1, "Retry.", "Retry.")], ws, "",
-                                     lists), ["owner/1.md | Retry. | a button"])
+        self.assertEqual(asks.listed(SEAT, config.session_record(SEAT), [(1, "Retry.", "Retry.")], [], {}, ws,
+                                     "", lists), ["owner/1.md | Retry. | a button"])
 
     def test_a_line_nobody_came_to_an_answer_on_stays_open(self):
         asks = done_check.asks
@@ -220,6 +246,12 @@ class ManualSeat(Seats):
                                        [gap(1, "a broke", path=asks.FILE, also=[2])], owner, left, new),
                          {"held": {}, "gaps": {**left["gaps"], "a": [["a broke", "asked for", new]],
                                                "b": [["a broke", "asked for", new]]}})
+
+    def test_whatever_stops_one_model_the_next_takes_its_turn(self):
+        def turn(model):
+            model.encode("ascii")
+            return model
+        self.assertEqual(done_check.first_of(["opus-é", "astra"], turn), "astra")
 
 
 if __name__ == "__main__":

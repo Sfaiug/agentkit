@@ -80,6 +80,17 @@ class PastedMacPaths(unittest.TestCase):
             self.assertEqual(macbridge.copies(f"Read {path} and {path}"), [f"{path} is at {copies[0]}"])
             self.assertEqual(macbridge.copies(f"Read {folder} and /etc/hosts"), [])
             self.assertEqual(macbridge.copies(f"{path}'s title\nand it's wrong"), [])
+            doubled = "/Users/acme//plan.pdf"
+            self.assertEqual(macbridge.copies(doubled), [f"{doubled} is at {copies[0]}"])
+            inbox = copies[0].parent
+            before = inbox / f"{macbridge.mark(doubled)}00000000.pdf"     # named by the path as spelled
+            before.touch()
+            self.assertEqual(macbridge.copies(doubled), [f"{doubled} is at {before}"])
+            inbox.chmod(0)
+            try:
+                self.assertEqual(macbridge.copies(path), [f"{path} is on the Mac: ak fetch {path}"])
+            finally:
+                inbox.chmod(0o700)
 
     def test_a_late_word_that_the_mac_has_no_such_file_is_no_copy(self):
         with tempfile.TemporaryDirectory() as folder, \

@@ -167,7 +167,7 @@ class Projects(Sandbox):
             self.assertNotIn(title, screen)
         row = next(line for line in screen.splitlines() if "atoll-fix" in line)
         # the going one in flight; the parked one resumes itself
-        self.assertTrue(row.rstrip().endswith("─ no plan yet · 1 task"), row)
+        self.assertRegex(row, r" no plan yet +1 task +─+$")
         self.assertEqual(self.headings(screen), ["atoll"])
         # Its own runs are still going, so the seat is working and needs nobody yet.
         self.assertNotIn("needs you", screen)

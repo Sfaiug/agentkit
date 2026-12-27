@@ -101,6 +101,7 @@ class DoneCheck(unittest.TestCase):
         done = self.check(MADE_UP)
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertNotIn(MADE_UP, done.out + done.err)
+        self.assertFalse(any(fake.calls("weigh") for fake in self.fakes.values()))      # nor weighed
 
     def test_the_seat_s_reviewer_takes_the_turn(self):
         self.assertEqual(self.check(SECOND).code, 1)

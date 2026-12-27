@@ -194,8 +194,8 @@ class Notifications(unittest.TestCase):
         self.assertIsNone(notify.last("seat"))
         self.assertEqual(len(self.requests), 1)   # the answer leaves its card as it went
 
-        self.cli("needs", "Which branch?")   # the word never left: still the same episode
-        self.assertEqual(len(self.requests), 1)
+        self.cli("needs", "Which branch?")   # its alert named none still open: one of its own
+        self.assertEqual(len(self.requests), 2)
 
     def test_worker_guard_and_check_exception(self):
         log = self.root / "log.txt"

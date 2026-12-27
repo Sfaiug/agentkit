@@ -125,13 +125,12 @@ class RowsKeepTheirSize(Sandbox):
             col = line.index("reset Fable") + 2
             yield send(f"\x1b[<35;{col};{row}M".encode())
             self.assertIn("[reset Fable] remove", screen_row()[1])
-            yield send(f"\x1b[<0;{col};{row}M".encode())
-            yield send(f"\x1b[<0;{col};{row}m".encode())
+            yield send(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode())
             yield send(b"\x1b")
 
         with patch.object(sys, "stdin", stdin), redirect_stdout(io.StringIO()), \
                 patch.multiple(terminal, width=lambda: 40, utf8=lambda: True,
-                               colour_depth=lambda: 0, _KEYED=b"", _PRESSED=False, _POINTER=None,
+                               colour_depth=lambda: 0, _KEYED=b"", _POINTER=None,
                                _SPOTS={}, _POINTED=terminal.Spot(), _MOVED=0.0, _NEXT=None,
                                _HELD=None), \
                 patch.object(terminal, "read_key", side_effect=keys()), \

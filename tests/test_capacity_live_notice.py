@@ -83,6 +83,15 @@ class LiveNotice(Sandbox):
             self.assertTrue(wakes("tools", census))
         self.assertEqual(opened, ["retired-0"])
 
+    def test_a_full_census_skips_renames_of_finished_work_and_follows_an_active_retry(self):
+        put("old-result", "pass", "retired")
+        records = record.runs_now()
+        with patch.object(config, "resolve_session", wraps=config.resolve_session) as resolve:
+            self.assertFalse(wakes("acme", records))
+            self.assertNotIn("retired", [c.args[0] for c in resolve.call_args_list])
+        config.session_path("old").write_text('{"renamed": "api"}')
+        self.assertTrue(wakes("acme", records))
+
     def test_direct_asks_reuse_wholes_and_recheck_retry_admission(self):
         with parses() as opened:
             self.assertFalse(wakes("acme"))
