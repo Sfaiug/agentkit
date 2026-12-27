@@ -1851,12 +1851,19 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True):
         # whatever the config says of its model now: only a probed writer is written down
         is_own, orch, effort = pr_writer(config.as_launched(config.load(), state), state,
                                          state.get("launched_session"), info["author"])
-        state.setdefault("own_pr", is_own)
         state.setdefault("own_orchestrator", orch if is_own else None)
         state.setdefault("own_orchestrator_effort", effort if is_own else None)
+        marked = {**state, "own_pr": is_own}
+        if not state["own_orchestrator"] or run_record.review_off(marked) or change_reviewed(pr=url):
+            # `own_pr` puts a seat's own PR ahead of whatever is new (`gate.slot_order`).  A launch
+            # whose change no review has judged is never given it, so it takes its seat's turn; the
+            # review writes it as it starts.  53 such PRs got a first slot in six hours of 26 Dec
+            # 2026, and three tasks did.  The record says it, not the order: of two versions' waiters
+            # that sort differently, each would wait for the other.
+            state = marked
         run_record.save_state(run_dir, state)
-        history.update_run(state.get("run_id"), kind=run_kind(state),
-                           no_review=int(run_record.no_review(state)), log=log)
+        history.update_run(state.get("run_id"), kind=run_kind(marked),
+                           no_review=int(run_record.no_review(marked)), log=log)
         if is_own and not orch:
             raise Refused(f"no session record names the writer of this PR; "
                           f"review of the seat's own PR needs its orchestrator")
@@ -1958,17 +1965,10 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True):
     done = {**(run_record.read_state(run_dir) or {}), "judged_on": version}
     if not url and checked:
         done["contract"] = "checked"
-    if url and is_own and not run_record.review_off(state) and not change_reviewed(pr=url):
-        # `own_pr` puts a seat's own PR ahead of whatever is new (`gate.slot_order`).  A launch whose
-        # change no review has judged leaves it out and takes its seat's turn; the review writes it as
-        # it starts.  53 such PRs got a first slot in six hours of 26 Dec 2026, and three tasks did.
-        # The record says it, not the order: of two versions' waiters that sort differently, each
-        # would wait for the other.
-        done.pop("own_pr", None)
     run_record.save_state(run_dir, done)
     session = launch_session(run_dir)
     if url and not run_record.review_off(state):
-        if state.get("own_pr"):
+        if is_own:
             log("notification: verdict on GitHub; PASS with green checks merges, FAIL hands back "
                 "to the seat (stderr if unconfigured)")
         else:

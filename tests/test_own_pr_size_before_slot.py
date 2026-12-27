@@ -46,10 +46,25 @@ class OwnPrSizeBeforeSlot(OwnPr):
                           for state in (unreviewed, first, again)], [True, False, True])
 
     def test_a_first_review_marks_the_pr_its_launch_took_for_its_own(self):
-        run.preflight(self.run_dir, {"--review-pr": URL}, lambda _: None)
-        marked = "own_pr" in record.read_state(self.run_dir)
+        opts, marks, answers = {"--review-pr": URL}, [], [(0, ""), (1, "no network")]
+
+        def fetch(*_args, **_kw):                       # the queue reads the record meanwhile
+            marks.append("own_pr" in record.read_state(self.run_dir))
+            return answers.pop(0)
+        with record.record(self.run_dir) as waiting:
+            waiting["state"] = "queued"
+        with patch.object(run, "fetch", fetch), patch.object(run, "started_on", return_value="next"):
+            run.preflight(self.run_dir, opts, lambda _: None)
+            self.assertFalse(run.judge_queued(self.run_dir, opts, lambda _: None, self.cfg))
+        marks.append("own_pr" in record.read_state(self.run_dir))
         with patch.object(run, "viewer_login", side_effect=AssertionError("asked again")):
-            self.assertEqual((marked, self.review(["PASS"])["own_pr"]), (False, True))
+            self.assertEqual((marks, self.review(["PASS"])["own_pr"]), ([False] * 3, True))
+
+    def test_a_launch_marked_before_it_is_judged_again_keeps_its_place(self):
+        with record.record(self.run_dir) as waiting:    # checked by an ak that marked every one
+            waiting.update(own_pr=True, own_orchestrator="opus")
+        run.preflight(self.run_dir, {"--review-pr": URL}, lambda _: None)
+        self.assertIs(record.read_state(self.run_dir)["own_pr"], True)
 
     def test_a_reviewed_pr_and_somebody_elses_launch_whatever_their_size(self):
         self.hand_push(1)
