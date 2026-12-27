@@ -91,7 +91,8 @@ class MainTarget(FreshStart):
         launch = json.loads(receipt.read_text())
         old = self.connection.read_text()
         self.connection.write_text(json.dumps({"socket": self.sock, "launch": launch["launch"]}))
-        self.assertIsNone(target("acme", "main"))
+        current = before._replace(launch=launch["launch"])
+        self.assertEqual(target("acme", "main"), current)       # open before its first prompt
 
         # Older launches copied the last event. A later hook cannot vouch for it.
         receipt.write_text(json.dumps(launch | {"event": event}))
@@ -102,7 +103,6 @@ class MainTarget(FreshStart):
         codex.capture(receipt, event)
         resumed = json.loads(receipt.read_text())
         self.assertEqual(resumed["event"], self.event | {"source": "resume"})
-        current = before._replace(launch=launch["launch"])
         self.assertEqual(target("acme", "main"), current)
 
         other = self.path.with_name("copy.jsonl")
@@ -190,12 +190,14 @@ class MainTarget(FreshStart):
         config.update_session("acme", codex_queues=None)
         self.assertIs(route(), False)
         resumed = codex.prepare("acme", self.root, "main")
-        self.assertIs(route(), False)       # not prompted yet: only its keyboard takes a line
+        self.assertEqual(route(), "main")       # open there before its first prompt
         codex.capture(resumed, self.event | {"source": "resume"})
         self.assertEqual(route(), "main")
         self.path.unlink()
         os.mkfifo(self.path)
         self.assertEqual(route(), "main")
+        codex.prepare("acme", self.root, None)
+        self.assertIs(route(), False)       # new, not prompted yet: only its keyboard takes a line
 
     def test_sessions_directory(self):
         other = codex.seat_conversations("other") / "sessions"

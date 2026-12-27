@@ -138,26 +138,25 @@ WAIT_KINDS = ("pr", "run", "job", "until")
 DATES = ("%Y-%m-%d", "%Y-%m-%d %H:%M")
 
 
-def ask_inbox(cfg, question, url, sha, log, asked=False, typed=lambda: None):
+def ask_inbox(cfg, question, url, sha, log, asked=False, keep=lambda asked: None):
     """Put the question to the inbox seat, and then to the user.  0 once both have it.
 
     The merge the seat is told to run is pinned to the commit that was reviewed: gh refuses
     `--match-head-commit` when the author has pushed since, so a yes can never merge code the
     reviewer never saw.  The user is pinged only after the seat took the question: their yes
-    goes to a seat that knows what it is for.  `typed` is told when it did, and `asked` says
-    an earlier try's did, so a retry of a failed ping never types the question twice.
+    goes to a seat that knows what it is for.  `asked` says what an earlier try came to, as `keep`
+    was told it: True once the seat took it, so a retry of a failed ping never types it twice, or
+    the mark of a line sent and not seen taken yet (`type_at_prompt`).
     """
     # the seat by the name it goes by now: renamed once, `inbox` is a pointer at it, and the
     # question, the keys and the ping all have to land on the seat and not on the old name
     name = config.resolve_session(config.inbox())
-    if asked:
+    if asked is True:
         return notify.shaped("needs", question, session=name, event_id=f"inbox:{url}:{sha}")
     if orch.ensure(cfg, name, log):
         time.sleep(INBOX_WARMUP)     # the TUI has to be listening before it is typed into
-    # its title is its author's words, which put here would read as the owner's
-    line = (f"{question.partition(': ')[0]}{notify.MERGE_ASKED}{url} at {sha[:12]}, reviewed by "
-            "agentkit. The user was pinged with "
-            "`ak notify needs`; wait for their yes or no here. On yes run `gh pr merge " + url
+    line = (f"{notify.untitled(question)} -- {url} at {sha[:12]}, reviewed by agentkit. "
+            "The user was pinged with `ak notify needs`; wait for their yes or no here. On yes run `gh pr merge " + url
             + f" --squash --delete-branch --match-head-commit {sha}` -- it refuses if the author "
             "has pushed since the review, and then the PR needs a new review, not a merge; on no "
             "leave the PR as it is and say so.")
@@ -196,17 +195,17 @@ def ask_inbox(cfg, question, url, sha, log, asked=False, typed=lambda: None):
             return state == "asking" or draft != ours
         return state in ("draft", "asking") or bool(draft) or relaunch_first(held, line)
 
-    if _main_route(name, cfg)[1] is False:
+    if asked or _main_route(name, cfg)[1] is not False:     # keys go to whichever chat its pane has open
+        put = type_at_prompt(session, line, log, cfg, typed=asked or None, stale=owners,
+                             receipt=lambda mark: keep(mark or False))
+    else:
         put = type_checked(session, line, log, harness, pending=stuck,
                            guard=lambda: notify.session_lock(name), veto=veto)
-    else:       # keys go to whichever chat its pane has open
-        put = _offer_main(session, {"line": line}, None,
-                          lambda held: owners(held) or relaunch_first(held, line), cfg)
     if not put:
         log(f"WARN could not type the question into the {name} seat")
         return 1
     log(f"asked the {name} seat: {question}")
-    typed()
+    keep(True)
     return ask_inbox(cfg, question, url, sha, log, asked=True)
 
 
@@ -4591,7 +4590,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # waits for its prompt (rung 5).
     if (not gone and owner_question(last)
             and (not harness or waiting or _composer_open(harness, found)
-                 or questions.shown(name, harness, found, notify.questions(last)))):
+                 or questions.shown(name, harness, found, questions.standing(last)))):
         source = ({"question_source": "chat", "question_ids": notify.notice_question_ids(last)}
                   if card else {})
         in_turn = bool(turn()) and not _background_wait(harness, found)
@@ -6496,7 +6495,7 @@ def offer_arrived(name, mark, cfg=None, deadline=None):
         return None
     if arrived is None:
         with suppress(OSError, config.Error):   # a record gone or unread says nothing either way
-            # a seat reopened on that conversation names it before its launch does (`queues_on`)
+            # nor has a seat whose record is still on that conversation left it, whatever its route
             kept = (config.resolved_record(name) or mark).get("conversation")
             if there != kept and _main_route(name, cfg)[1] not in (None, there):
                 return False
@@ -11954,15 +11953,15 @@ def offer_endings(log):
             # again which path it is, so a seat that died since is reopened to hear it.
             if handback.owes_ending(receipt):
                 handback.announce(receipt, run_dir, log, busy=busy, records=records)
-            # A question the seat never took is typed again before the user hears it; one it
-            # took whose ping failed is only pinged, and so is one kept before `asked` was,
-            # whose typing nobody knows the end of.
+            # A question the seat never took is typed again before the user hears it, one sent and
+            # not seen taken is looked for first; one it took whose ping failed is only pinged,
+            # and so is one kept before `asked` was, whose typing nobody knows the end of.
             question = receipt.get("pending_inbox")
             if question and ask_inbox(
                     config.load(), question["question"], question["url"],
                     question["sha"], log, asked=question.get("asked", True),
-                    typed=lambda: handback.mark_delivery(
-                        run_dir, receipt, pending_inbox={**question, "asked": True})
+                    keep=lambda asked: handback.mark_delivery(
+                        run_dir, receipt, pending_inbox={**question, "asked": asked})
                     ) == 0:
                 # struck off the record as it stands, never off this copy of it: the run's own
                 # loop can have handed the ending back while the question was going out, and a

@@ -296,9 +296,13 @@ def _first_start(record, receipt):
 
 def _open_thread(record, receipt):
     """`claimed`, of a launch whose own first start is on its receipt (an older one could inherit its
-    predecessor's): the thread its Codex has open now, after `/new` or `/resume` too."""
-    begun = receipt.get("event") and receipt.get("event_launch") == receipt.get("launch")
-    return claimed(record, receipt) if begun and not receipt.get("ambiguous") else None
+    predecessor's): the thread its Codex has open now, after `/new` or `/resume` too.  A launch
+    reopened on a thread has that one open before it reports a start, at its first prompt: a side
+    chat opens beside it and its queue takes a line by then (measured on 0.180.0, 27 Dec 2026)."""
+    found = None if receipt.get("ambiguous") else claimed(record, receipt)
+    if "event" not in receipt:
+        return found if found and found[0] == receipt.get("expected") else None
+    return found if receipt["event"] and receipt.get("event_launch") == receipt.get("launch") else None
 
 
 def claim(record, cwd=None):
@@ -1238,7 +1242,7 @@ class MainTarget(NamedTuple):
     header: bytes
 
 
-def _main_target(name, expected, deadline, confirm, *, reopened=False):
+def _main_target(name, expected, deadline, confirm):
     def bounded(fh, first=False):
         if not first:
             seen[Path(fh.name)] = _stamp(os.fstat(fh.fileno()))
@@ -1273,9 +1277,7 @@ def _main_target(name, expected, deadline, confirm, *, reopened=False):
         return None
 
     def start(receipt, fh):
-        found = _open_thread(record, receipt) or (
-            claimed(record, receipt) if reopened and not receipt.keys() & {"event", "ambiguous"}
-            and receipt.get("expected") == expected else None)
+        found = _open_thread(record, receipt)
         if not found or found[0] != expected:
             return None
         return receipt, found, _launch_socket(receipt, fh, read=local)
@@ -1722,11 +1724,10 @@ def plain_stop(script, caller):
         pass
 
 
-def _with_main(name, expected, deadline, on_idle=None, on_known=None, *, reopened=False):
+def _with_main(name, expected, deadline, on_idle=None, on_known=None):
     """Use the main thread's own server while the seat still owns that rollout."""
     def observe():
-        return (Client.main_target(name, expected, deadline=deadline)
-                or (reopened and _main_target(name, expected, deadline, None, reopened=True) or None))
+        return Client.main_target(name, expected, deadline=deadline)
 
     try:
         target = observe()
@@ -1779,7 +1780,8 @@ def _bounded_receipt(fh):
 def result_thread(record):
     """The thread a result queues on (`Harness.queues_on`): the one its launch has open
     (`_open_thread`), None while the receipt is missing, held or doubtful, or False for a
-    launch from before `prepare` marked it or not prompted yet.  Never its rollout, which a FIFO would hold up."""
+    launch from before `prepare` marked it or a new one not prompted yet.  Never its rollout, which
+    a FIFO would hold up."""
     if not record.get("codex_queues"):
         return False
 
@@ -1787,8 +1789,8 @@ def result_thread(record):
         found = _open_thread(record, receipt := read(record, blocking=False, load=_bounded_receipt))
     except (OSError, ValueError, RecursionError):
         return None
-    if receipt and not receipt.keys() & {"event", "ambiguous"}:
-        return False    # 0.179 reports no start before the first prompt, fresh or resumed
+    if receipt and not receipt.get("expected") and not receipt.keys() & {"event", "ambiguous"}:
+        return False    # Codex names a new thread, and opens a side chat, only from its first prompt on
     return found[0] if found else None
 
 
@@ -2012,7 +2014,7 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
             cursors.add(cursor)
             page = client.call("thread/turns/list", params | {"cursor": cursor})
 
-    return _with_main(name, expected, deadline, on_known=read, reopened=True)
+    return _with_main(name, expected, deadline, on_known=read)
 
 
 def _asked(record, read):

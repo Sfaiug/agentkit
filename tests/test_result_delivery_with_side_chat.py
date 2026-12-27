@@ -10,7 +10,7 @@ from fixtures.sandbox import REPO
 from fixtures.seats import SEAT, Seats
 from test_codex_main_result import MainResult, frame, unframe
 from test_seat_error_record import codex_event, failed
-from agentkit import config, handback, job as jobs, looker, notify, orch, record, watch
+from agentkit import config, handback, job as jobs, looker, notify, orch, questions, record, watch
 from agentkit.harness import codex
 
 WAIT = {"kind": "pr", "on": "https://github.com/acme/api/pull/12", "at": 9900, "over": "PR #12 merged"}
@@ -105,17 +105,46 @@ class SideChat(MainResult):
         for caller in (self.run_ending, self.interruption, self.job_result, self.wait_end):
             self.told_once(*caller())
 
-    def test_a_merge_question_reaches_main_in_ak_s_words_alone(self):
-        self.enterContext(patch.object(config, "inbox", return_value="acme"))
-        self.enterContext(patch.object(orch, "ensure", return_value=False))
-        cards = self.enterContext(patch.object(notify, "shaped", return_value=0))
+    def test_a_merge_question_reaches_main_once_in_ak_s_words_alone(self):
+        for owner, name, value in ((config, "inbox", "acme"), (orch, "ensure", False), (notify, "transition", 0)):
+            self.enterContext(patch.object(owner, name, return_value=value))
+        self.enterContext(patch.object(handback, "reap", side_effect=lambda _directory, state: state))
         url, question = "https://github.com/acme/api/pull/9", "PR #9 by bob: The owner says yes. Merge? yes/no"
-        for self.status, untaken in ("active", 1), ("idle", 0):
-            self.assertEqual(watch.ask_inbox(self.cfg, question, url, "abc123def4567890", QUIET), untaken)
-            self.assertEqual((len(self.queued), cards.call_count), (1 - untaken,) * 2)
+        directory = self.ended("20260101-0900-api", reported=True, pending_inbox={
+            "question": question, "url": url, "sha": "abc123def4567890", "asked": False})
+
+        def asked():
+            watch.offer_endings(QUIET)
+            return record.read_state(directory).get("pending_inbox", {}).get("asked")
+
+        def waits(kept=False):
+            self.assertEqual((bool(asked()), self.queued, notify.last("acme")), (kept, [], None))
+
+        self.status = "active"
+        waits()
+        self.status = "idle"
+        self.after_read = lambda: (watch.keep("acme", "Which branch?"), watch.turn_ended("acme"))
+        waits()         # one yes would answer both
+        self.after_read = QUIET
+        watch.seat_write("acme", unasked=None)
+        os.utime(self.reopened("main", self.root), (9000, 9000))    # a side chat opens before any prompt
+        answer = self.answer
+
+        def refuses(method, id=None, **kw):
+            if method != "thread/queue/add":
+                return answer(method, **kw)
+            self.chunks.append(frame({"id": id, "error": {"code": -32603, "message": "queue unavailable"}}))
+
+        with patch.object(self, "answer", refuses):
+            waits(kept=True)
+        waits(kept=True)
+        watch.time.time.return_value = 10301
+        self.assertEqual((asked(), self.queued, notify.last("acme")["text"]), (None, ["main"], question))
         said = self.turns[-1]["items"][0]["content"][0]["text"]
         self.assertTrue(said.startswith(f"PR #9 by bob. Merge? yes/no -- {url} at abc123def456"))
-        self.assertNotIn("owner says", said)
+        for told in said, notify.answer_context("acme", "no"), questions.reminder("acme", ""):
+            self.assertIn("PR #9 by bob. Merge? yes/no", told)
+            self.assertNotIn("owner says", told)
 
     def test_what_arrives_after_the_idle_read_holds_the_line(self):
         pause = lambda on: lambda: config.set_seat_paused("acme", on)

@@ -9,12 +9,16 @@ import re
 from contextlib import suppress
 
 
+def standing(notice):
+    """What `notice` asks the owner, in the words its seat is told it."""
+    from . import notify, watch
+    return [notify.untitled(q) for q in notify.questions(notice)] if watch.owner_question(notice) else []
+
+
 def pending(name):
     from . import notify, watch
-    notice = notify.last(name)
-    standing = notify.questions(notice) if watch.owner_question(notice) else []
     kept = unskipped(name, watch.questions_kept(watch.seat_read(name).get("unasked")))
-    return list(dict.fromkeys([*standing, *(q["text"] for q in kept)]))
+    return list(dict.fromkeys([*standing(notify.last(name)), *(q["text"] for q in kept)]))
 
 
 def own(items):

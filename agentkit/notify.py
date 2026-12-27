@@ -714,6 +714,12 @@ def typed_since(session, since):
 MERGE_ASKED = ". Merge? yes/no -- "
 
 
+def untitled(question):
+    """`question` as a session is told it: a merge question's title is its author's words, which
+    there would read as the owner's, and stays on what the owner reads."""
+    return re.sub(r"(?s)\A(PR #\d+ by [^:]+): .*(?=\. Merge\? yes/no\Z)", r"\1", question)
+
+
 def ak_prompt(session, said, notice):
     """The prompt is a line ak typed, rather than the owner's answer to that notice: one typed
     since its question -- a hand-back, a wait notice -- or one that put a merge question to the
@@ -749,7 +755,7 @@ def answer_context(session, said):
     for question in questions(notice):
         asked = dated.get(question_key(question), notice["time"])
         stamp = datetime.fromtimestamp(asked, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-        context.append(f"Asked {stamp}:\n{question}")
+        context.append(f"Asked {stamp}:\n{untitled(question)}")
     return "Questions you asked the owner that this prompt may answer:\n\n" + "\n\n".join(context)
 
 

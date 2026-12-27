@@ -3694,7 +3694,7 @@ def settle_pr_round(lp, url, info):
             question = f"PR #{number} by {info['author']}: {info['title']}. Merge? yes/no"
             pending = {"question": question, "url": url, "sha": head, "asked": False}
             if watch.ask_inbox(cfg, question, url, head, log,
-                               typed=lambda: pending.update(asked=True)) == 0:
+                               keep=lambda asked: pending.update(asked=asked)) == 0:
                 state["merge_note"] = f"offered to the {config.inbox()} session at {head[:12]}"
             else:
                 state["merge_note"] = "merge question requires retry"
