@@ -79,7 +79,10 @@ class MuseLaunch(unittest.TestCase):
         for resume in ((), ("acme-session",)):
             with self.subTest(resume=resume):
                 cmd = self.launch('{"enum": ["notification"]}', *resume)
-                self.assertIn(("--config", "tui.welcome_shown=true"), list(zip(cmd, cmd[1:])))
+                # Muse exits on a setting its release does not know, as 1.5.1 on `tui.welcome_shown`
+                own = cmd[-cmd[::-1].index("muse"):]
+                self.assertEqual([word for flag, word in zip(own, own[1:])
+                                  if flag in ("-c", "--config") and not word.startswith("hooks.")], [])
                 for flag in ("--trust-workspace", "--disable-approval", "--disable-sandbox"):
                     self.assertIn(flag, cmd)
                 self.assertNotIn("--yolo", cmd)
