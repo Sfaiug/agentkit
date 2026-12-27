@@ -236,6 +236,14 @@ rows = '''(?x)
   (?:[ ]\|[ ]|\n[ ]{2})enter[ ]to(?:…|[ ]submit(?:…|[ ](?:answer|all)))
   (?:(?:[ ]\|[ ]|\n[ ]{2})(?:←/→|esc)[ ]to(?:…|[ ][a-z ]+…?))*\Z'''
 
+# A pane of four to six rows cuts that dialog off under its selected choice (0.180.0), which
+# `prompt.draft` would read as typed text: indented and in bold reverse, as no draft's row is.
+[[rule]]
+id = "asking.choice"
+state = "asking"
+lines = 1
+raw_rows = '^  \x1b\[1;7m› \d+\. '
+
 # Questions a turn asked with `request_user_input_async` wait while it works on (0.177.4):
 # queued right over the composer, ruled on one terminal and not another, as `? 2 questions` over
 # `shift+← to answer`, counting down first (`? 1 question · 16s`); opened in its place, as a key

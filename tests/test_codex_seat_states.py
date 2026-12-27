@@ -99,6 +99,14 @@ class CodexSeatStates(Sandbox):
             found = watch.classify("codex", pane, watch.hook_facts(SEAT), None, {}, 10000)
             self.assertEqual((found["state"], found["authority"]), ("asking", "hook"), hint)
 
+        # and cut off under the selected choice at 40x6 and 40x4, its hint gone
+        choice = "  \x1b[1;7m› 2. Pear  \x1b[0;7mChoose Pear.\x1b[1m             \x1b[0m\n"
+        for above in ("  \x1b[2mQuestion 1/2 (2 unanswered)\x1b[0m\n  \x1b[38;5;75mWhich fruit?\x1b[39m\n", ""):
+            found = watch.classify("codex", above + choice, watch.hook_facts(SEAT), None, {}, 10000)
+            self.assertEqual((found["state"], found["authority"]), ("asking", "hook"), above)
+        # those words typed into a draft are no choice
+        self.assertNotEqual(watch.screen_state("codex", "› Pick one\n  › 2. Pear\n")[0], "asking")
+
     def test_an_approved_call_runs_on_at_once(self):
         self.hook("UserPromptSubmit", prompt="Touch a file outside the workspace.")
         self.hook("PermissionRequest", tool_name="Bash", tool_use_id="exec-1")
