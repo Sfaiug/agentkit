@@ -2226,11 +2226,11 @@ SIGNS = {"USD": "$", "EUR": "€", "GBP": "£"}
 
 def amount(code, value):
     """`$200`, `$19.99`: `value` after the sign of currency `code`, or without UTF-8 after its ISO
-    code, `EUR 18`, as the Money page names the currency (menu.money_value); whole where it is
-    whole, else to the cent."""
+    code, `EUR 18`, as the Money page names the currency (menu.money_value), or with no `code` its
+    digits alone; whole where it is whole, else to the cent."""
     value = Decimal(str(value))
     digits = f"{value:,.{0 if value == value.to_integral_value() else 2}f}"
-    return f"{SIGNS[code]}{digits}" if terminal.utf8() else f"{code} {digits}"
+    return digits if not code else f"{SIGNS[code] if terminal.utf8() else code + ' '}{digits}"
 
 
 def credits_note(prov):

@@ -19,12 +19,16 @@ class RowsKeepTheirSize(Sandbox):
         (config.STATE / "usage.json").write_text(json.dumps({"providers": {"openai": {
             "meters": [week, {**week, "scope": "Fable", "used": 83},
                        {**week, "name": "session", "used": 60, "window_secs": 5 * 3600}],
-            "resets": 2, "plan": "X Premium"}, "anthropic": {"meters": [
+            "resets": 2, "plan": "X Premium"}, "anthropic": {"plan": "found", "meters": [
                 {**week, "window_secs": 30 * day}], "resets": 1, "reset_kinds": [
                 {"kind": "c" * 60, "left": 1, "usable": True}]},
-            "meta": {"meters": [{**week, "used": 100, "window_secs": None}]}}}))
+            "meta": {"plan": "pro", "meters": [{**week, "used": 100, "window_secs": None}]}}}))
         (config.STATE / "logins.json").write_text('{"openai": {"default": {"ends": 96400}}}')
-        for width, cols in ((120, head), (60, head), (46, head[:19]), (40, head[5:19])):
+        paid = {"openai": {"X Premium": 1172.9}, "meta": {"pro": 23.02}}
+        self.cfg["money"] = {"paid": {"USD": paid}}
+        config.save(self.cfg)
+        for width, cols in ((120, head.replace("plan", "plan $ a month")), (60, head),
+                            (46, head[:19]), (40, head[5:19])):
             pages = []
             def matrix_key(_title, body, places, rows, here, top, *_a, **_kw):
                 self.assertEqual(len(places), len(rows))    # one line each: a press moves one row
@@ -37,6 +41,10 @@ class RowsKeepTheirSize(Sandbox):
                 menu.config_subscriptions(self.cfg, None)
             *lit, rest = pages
             self.assertEqual(rest[0].split(), cols.split(), rest)
+            at = rest[0].find("$ a month")    # what each plan costs, over a rule and their sum
+            self.assertEqual([line[at:at + 9] for line in rest[1:9]] if at > 0 else rest[7:8], [
+                "        ?", " 1,172.90", "    23.02", *["        –"] * 3, "─" * 9, " 1,195.92"]
+                if width == 120 else [""])
             self.assertFalse(any(line.endswith(" ") for line in rest[1:len(pages)]))
             for at, page in enumerate(lit, 1):        # row `at` lit, its name where it was
                 self.assertEqual(page[at][:9], "› " + rest[at][2:9])

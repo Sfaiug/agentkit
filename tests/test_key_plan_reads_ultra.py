@@ -87,11 +87,11 @@ class PlanReadsUltra(unittest.TestCase):
         term.keys("Enter")
         first = term.wait(lambda screen: title(screen) == PAGE
                           and "› Claude I " in screen)
-        self.assertRegex(body(first)[1], f"^› Claude I   ULTRA   ━+╸?─+  60%  {self.week} ")
+        self.assertRegex(body(first)[1], f"^› Claude I   ULTRA +200  ━+╸?─+  60%  {self.week} ")
         self.assertNotIn("max 20x", first)
         term.keys("Down")
         second = term.wait(lambda screen: "› Claude II" in screen)
-        self.assertRegex(body(second)[2], f"^› Claude II  max 5x  ━+╸?─+  60%  {self.week} ")
+        self.assertRegex(body(second)[2], f"^› Claude II  max 5x +100  ━+╸?─+  60%  {self.week} ")
 
 
 if __name__ == "__main__":
