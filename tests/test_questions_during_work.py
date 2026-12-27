@@ -130,6 +130,20 @@ class QuestionsDuringWork(Sandbox):
                 self.assertEqual(self.carded(), [CARD])
                 self.assertIsNone(watch.seat_read(SEAT).get("unasked"))
 
+    def test_a_dialog_answered_within_its_minute_leaves_the_questions_alert_as_it_went(self):
+        self.harness = "muse"
+        self.asks(FIRST)
+        self.looked("working", self.fact("working"))
+        self.looked("prompt", self.fact("at_prompt"))
+        self.assertEqual(self.carded(), [CARD])
+        self.looked("working", self.fact("working"))
+        self.assertEqual(self.looked("question", self.fact("asking"))[0], "needs you")
+        with self.clock(1):
+            self.assertEqual(notify.transition(SEAT, seat={"name": SEAT}), 0)
+        self.looked("working", self.fact("working"))
+        self.assertEqual(self.looked("prompt", self.fact("at_prompt")), ("needs you", FIRST))
+        self.assertEqual(self.carded(), [CARD])
+
     def test_a_turn_a_runs_result_opens_keeps_needs_you(self):
         for harness, _manifest in config.manifests():
             with self.subTest(harness=harness):

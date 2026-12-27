@@ -1,12 +1,12 @@
 """Session-state transition cards: one latch, one episode, one delivery."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import json
 import os
 from pathlib import Path
+import sqlite3
 import tempfile
 import time
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import sys
@@ -14,6 +14,10 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agentkit import config, notify, orch, watch
+from agentkit.harness import antigravity, muse
+from test_key_card_answers_antigravity import STEPS, card as step
+
+FIXTURES = Path(__file__).parent / "fixtures"
 
 # a line of a seat's plan it owes: a seat that went on its own is the owner's only while it
 # owes work
@@ -69,30 +73,101 @@ class Cards(unittest.TestCase):
         self.transition("seat", self.answer("needs you", 300), now=300)
         self.assertEqual(len(self.posts), 1)
 
-    def test_a_dialog_after_an_answered_one_gets_an_alert_of_its_own(self):
-        """No tick saw the seat work between.  A hook dates each dialog; one only the screen tells
-        of is another once a look saw it come up after an answer its harness recorded."""
-        hook = {"authority": "hook", "rule": "PermissionRequest", "hooked_event": "PermissionRequest"}
-        drawn = {"authority": "screen", "rule": "asking.question"}
-        real, answer = watch.session_state, SimpleNamespace(answers=lambda *_: [{"at": given}])
-        for harness, look, up, given, alerts in (
-                ("codex", hook, 170, 0, [0, 1, 2, 2]), ("codex", hook, 100, 0, [0, 1, 1, 1]),
-                ("codex", hook, 130, 0, [0, 1, 1, 1]),       # one alert went out for both
-                ("antigravity", drawn, 170, 165, [0, 1, 2, 2]),
-                ("antigravity", drawn, 100, 165, [0, 1, 1, 1]),    # a look from before the answer
-                ("antigravity", drawn, 170, 90, [0, 1, 1, 1])):    # the first, unread for a moment
-            with self.subTest(harness=harness, up=up, given=given):
+    def tick(self, now, pane, last_key=0, cards=True):
+        """One watch tick on a seat drawing `pane`: its look, then its card; the alerts out."""
+        with (patch.object(time, "time", return_value=now),
+              patch.object(watch, "pane_text", return_value=pane),
+              patch.object(notify, "_last_input", return_value=last_key)):
+            watch.announce_state({"name": "seat"}, look=True)
+            if cards:
+                self.assertEqual(notify.transition("seat", seat={"name": "seat"}), 0)
+        return len(self.posts)
+
+    def test_a_dialog_a_hook_dates_after_an_answered_one_gets_an_alert_of_its_own(self):
+        """No tick saw the seat work between the two."""
+        pane = (FIXTURES / "codex-question-up-pane.txt").read_text()
+        config.save_session(config.load(), "seat", "astra", ["opus"], {"cwd": str(self.root)})
+        for up, alerts in ((170, [0, 1, 1, 2, 2]), (100, [0, 1, 1, 1, 1]),
+                           (130, [0, 1, 1, 1, 1])):       # one alert went out for both
+            with self.subTest(up=up):
                 config.card_path("seat").unlink(missing_ok=True)
                 before, sent = len(self.posts), []
-                for now, at in ((100, 100), (160, min(up, 100)), (240, up), (520, up)):
-                    live = {"state": "asking", "began": at, "hooked": "asking", "hooked_at": at, **look}
-                    with (patch.object(time, "time", return_value=now),
-                          patch.object(notify, "conversation_of", return_value=(answer, None, None, None)),
-                          patch.object(watch, "session_state", side_effect=lambda *a, **k: real(
-                              *a, **{**k, "harness": harness, "live": live}))):
-                        self.assertEqual(notify.transition("seat", now=now), 0)
-                    sent.append(len(self.posts) - before)
+                for now, at in ((100, 100), (160, 100), (229, up), (230, up), (520, up)):
+                    fact = {"session": "seat", "event": "PermissionRequest", "kind": "", "text": "",
+                            "at": at}
+                    with patch.object(watch, "hook_facts", return_value=fact):
+                        sent.append(self.tick(now, pane) - before)
                 self.assertEqual(sent, alerts)
+
+    def test_a_muse_dialog_is_told_a_minute_after_it_went_up_and_never_once_answered(self):
+        config.save_session(config.load(), "seat", "spark", ["opus"], {
+            "cwd": str(self.root), "id_source": muse.SOURCE, "conversation": "acme"})
+        log = self.root / ".local/share/muse/sessions/2026/12/01/acme/session.jsonl"
+        log.parent.mkdir(parents=True)
+        pane = (FIXTURES / "muse-question-pane.txt").read_text()
+
+        def card(at, topic, answered=False):
+            event = {"kind": "user_input_prompt_" + ("settled" if answered else "requested"),
+                     "tool_name": "request_user_input", "prompt_id": topic,
+                     "tool_call_id": "call-" + topic}
+            event.update({"outcome": "answered", "answers": [{"id": topic, "selected_label": "Blue"}]}
+                         if answered else {"questions": [{
+                             "id": topic, "question": f"Which colour for the {topic}?",
+                             "options": [{"label": "Red"}, {"label": "Blue"}]}]})
+            with log.open("a") as out:
+                print(json.dumps({
+                    "schema_version": 1, "stream": {"kind": "session", "id": "acme"},
+                    "record_type": "event", "recorded_at": at * 1000000,
+                    "payload": {"kind": "run", "run_id": "acme-run", "event": event}}), file=out)
+
+        card(100, "banner")
+        self.assertEqual([self.tick(100, pane), self.tick(160, pane)], [0, 1])
+        card(165, "banner", True)
+        card(170, "header")
+        self.assertEqual(self.tick(180, pane, 165), 1)
+        card(185, "header", True)
+        card(250, "footer")
+        self.assertEqual([self.tick(251, pane, 185), self.tick(309, pane, 185),
+                          self.tick(310, pane, 185)], [1, 1, 2])
+        card(315, "footer", True)
+        card(320, "title")
+        self.tick(390, pane, 315, cards=False)
+        card(395, "title", True)        # answered between a slow tick's look and its cards
+        with (patch.object(time, "time", return_value=460),
+              patch.object(notify, "_last_input", return_value=395)):
+            self.assertEqual(notify.transition("seat", seat={"name": "seat"}), 0)
+        self.assertEqual(len(self.posts), 2)
+
+    def test_a_dialog_only_the_screen_tells_of_is_another_after_a_recorded_answer(self):
+        """Antigravity draws the same controls for each, and dates only the answers."""
+        config.save_session(config.load(), "seat", "gemini", ["opus"], {
+            "cwd": str(self.root), "id_source": antigravity.SOURCE, "conversation": "acme"})
+        db = antigravity.store("acme")
+        db.parent.mkdir(parents=True)
+        asking, working = ((FIXTURES / f"antigravity-{name}-pane.txt").read_text()
+                           for name in ("question", "working"))
+
+        def answered(index, at):
+            with closing(sqlite3.connect(db)) as cn, cn:
+                cn.execute("CREATE TABLE IF NOT EXISTS" + STEPS.removeprefix("CREATE TABLE"))
+                cn.execute("INSERT INTO steps VALUES (?,?,3,?,?)",
+                           (index, *step(("Red or blue?", ["Red", "Blue"]), at - 60, picked=2)))
+
+        self.assertEqual([self.tick(100, asking), self.tick(160, asking)], [0, 1])
+        answered(0, 165)
+        self.assertEqual([self.tick(180, asking), self.tick(239, asking), self.tick(240, asking),
+                          self.tick(520, asking)], [1, 1, 2, 2])
+        # a look that saw the turn run between them: its minute still counts from its first look
+        answered(1, 525)
+        self.tick(597, working, cards=False)
+        self.assertEqual([self.tick(600, asking), self.tick(659, asking), self.tick(660, asking)],
+                         [2, 2, 3])
+        answered(2, 665)
+        self.tick(730, asking, cards=False)
+        answered(3, 735)        # answered between a slow tick's look and its cards
+        with patch.object(time, "time", return_value=800):
+            self.assertEqual(notify.transition("seat", seat={"name": "seat"}), 0)
+        self.assertEqual(len(self.posts), 3)
 
     def test_new_needs_episode_sends_again(self):
         notify.record("seat", "needs", "First", time=100)

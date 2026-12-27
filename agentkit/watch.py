@@ -2806,19 +2806,20 @@ def _single_question(fact, when):
 
 def _current_question(name, harness, found, asked):
     """Card identity, and text for forms, of a visible current hook question confirmed by one fresh
-    `seat_fact` read; None where every form the look saw has closed since, `unconfirmed` where
-    that read no longer finds the SQLite question the look saw."""
+    `seat_fact` read, or when a dialog with no id went up (`dialog`); None where every form the look
+    saw has closed since, `unconfirmed` where that read no longer finds the SQLite question it saw."""
     decision, hooked_at = found.get("hooked_event"), _stamp(found.get("hooked_at"))
     if not decision or found.get("rule") != decision or hooked_at is None:
         return {}
-    if decision not in marked_events(harness, "current"):
-        return {"dialog": hooked_at}
     try:
         fact = seat_fact(name, harness)
         hooked, event, text, when = hook_state(harness, fact)
     except config.Error:
         return {}
     asking, forms = hooked == "asking" and event == decision, isinstance(fact.get("forms"), list)
+    if decision not in marked_events(harness, "current"):
+        # one answered since the look is no other dialog to tell of
+        return {"dialog": hooked_at} if asking and when == hooked_at else {}
     # The look's text describes only the first form it saw, which may have closed since; a
     # launch no longer publishing forms keeps the look's word for a question SQLite still holds.
     if (seen := _question_ids(found.get("form_ids"))) and (forms or not asking):
@@ -2853,14 +2854,22 @@ def _hidden_question(name, harness, found):
             if _question_ids(fact)[0] in confirmed else None)
 
 
-def _answered_before(name, found):
-    """The `dialog` of one only a screen tells of: when the owner last answered one, by the
-    harness's record, before a look saw this one come up."""
-    began = _stamp(found.get("began")) or 0
-    if found.get("rule") != notify.QUEUED_RULE and (seat := notify.conversation_of(name)):
-        with suppress(OSError, ValueError):      # unread, or none before it
-            return {"dialog": max(a["at"] for a in seat[0].answers(*seat[1:]) if a["at"] < began)}
-    return {}
+def _last_answer(name):
+    """When the owner last answered a question of that seat's, by its harness's record, or None."""
+    if seat := notify.conversation_of(name):
+        with suppress(OSError, ValueError):      # unread, or none yet
+            return max(a["at"] for a in seat[0].answers(*seat[1:]))
+    return None
+
+
+def _drawn_dialog(name, found):
+    """When a dialog only a screen tells of went up and the answer before it (`_replaced`): none
+    where the last answer came after, which is then this one's."""
+    began = _stamp(found.get("began"))
+    if began is None or found.get("rule") == notify.QUEUED_RULE:
+        return {}
+    answered = _last_answer(name)
+    return {"dialog": began, "answered": answered} if answered is not None and answered < began else {}
 
 
 def _pane_frame(pane, server):
@@ -3303,6 +3312,12 @@ def observed(name, harness, pane, previous, at, *, saw=None, record=None):
         ended = None
     found = classify(harness, pane, fact, previous.get("opened_at"), previous, at,
                      interrupted=ended)
+    # Two dialogs in a row draw the same controls: an answer recorded since this one began says
+    # that another stands there now.
+    if (found["state"] == "asking" and found["authority"] == "screen" and not found["answerable"]
+            and found["rule"] != notify.QUEUED_RULE and found["began"] < at
+            and (answered := _last_answer(name)) is not None and found["began"] <= answered < at):
+        found["since"] = found["began"] = at
     found = _resolve_busy_conflict(name, harness, fact, found, record)
     # read off this same capture, so a turn since answers it as soon as the screen does; a
     # capture that failed says nothing of it.  So are its harness's login words (`login`),
@@ -4541,7 +4556,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
                     "since": began}
         asked = " ".join(str(found.get("evidence") or "").split())
         # Carry the decided source only for card confirmation so notify never re-queries state.
-        source = ({**screen_question(harness, session, found), **_answered_before(name, found)}
+        source = ({**screen_question(harness, session, found), **_drawn_dialog(name, found)}
                   if card and found.get("authority") == "screen"
                   else _current_question(name, harness, found, asked)
                   if card and found.get("authority") == "hook" else {})

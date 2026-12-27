@@ -1513,12 +1513,12 @@ def _replaced(session, card, answer, *, pending_sole=True):
     A sent queue's delivery says it came from one by its rule: a Stop notice may hold the same ids.
     One not out yet gives way only once none of its ids is asked (`_queue_asked`).
     The pane is read only where the kept ids leave none of the delivered ones.
-    A harness's dialog has no id but when it went up, or the one before it was answered
-    (`dialog`): after that card's alert was queued, it is another.
+    A harness's dialog has no id but when it went up (`dialog`), and one only a screen tells of
+    is another only by the answer before it (`answered`): after that card's alert was queued.
     """
     event = _read_event(_card_key(card["episode"])) or {}
     if "dialog" in answer:
-        return answer["dialog"] > event.get("created_at", answer["dialog"])
+        return answer.get("answered", answer["dialog"]) > event.get("created_at", math.inf)
     if event.get("form_ids") and (forms := _form_ids(answer)):
         return set(event["form_ids"]).isdisjoint(forms)
     if (prev := _sole_question(event)) and (cur := _sole_question(answer)):
@@ -1750,6 +1750,8 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     # question the seat asked, and his answer or the word changing (`transition`) ends its
     # episode.
     previous = card
+    another = not answered_here and _replaced(session, card, answer, pending_sole=poll and wait > 0)
+    dialog = answer.get("dialog")
     if answered_here:
         carried = _carry_card(session, card)
         # The answer ends the needs you it answered, its card left as it went out: one still
@@ -1759,14 +1761,12 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
         # publishing.
         card = {"word": "needs you", "since": max(now, declared.get("time", 0) if asked else 0),
                 "episode": secrets.token_hex(16), "sent": False, **carried}
-    elif _replaced(session, card, answer, pending_sole=poll and wait > 0):
-        # The old forms, dialog, sole question or queue were answered and others drawn between two
-        # looks: an episode of its own from this look on, or since that dialog went up, held
-        # below as any other is.
-        card = {"word": "needs you",
-                "since": max(answer["dialog"], answer.get("since") or 0) if "dialog" in answer else now,
+    elif another and dialog is None:
+        # The old forms, sole question or queue were answered and others drawn between two looks:
+        # an episode of its own from this look on, held below as any other is.
+        card = {"word": "needs you", "since": now,
                 "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
-    elif card.get("sent"):
+    elif card.get("sent") and not another:
         return 0
     card = _update_displayed(card, answer, now)
     if card is not previous:
@@ -1782,7 +1782,10 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     if seat is None:
         from . import orch
         seat = orch.find(session) or {}
-    quiet = now - max(card["since"], _last_input(session, seat))
+    # A dialog's minute counts from when it went up, whatever the card stood for before; a notice
+    # still waiting for its own alert is not put off by one.
+    up = dialog if dialog is not None and (another or not standing) else 0
+    quiet = now - max(card["since"], up, _last_input(session, seat))
     present = bool(answer.get("question") and seat.get("attached") and quiet < READING)
     if bool(card.get("present")) != present:
         card.update(present=present, left=now)
@@ -1792,6 +1795,12 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     from . import watch
     if watch.seat_closed_by_owner(session):
         return 0
+    if another and dialog is not None:
+        # Only now an episode of its own: one answered within its minute leaves the card that is
+        # out, and the question it asked, as they were.
+        card = {"word": "needs you", "since": dialog,
+                "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
+        _card_write(session, card)
     displayed = card.get("displayed") or {}
     hold = wait > 0 and (answer.get("unconfirmed")
                          or "replaced_at" in displayed and now - displayed["replaced_at"] < wait)

@@ -281,8 +281,9 @@ class OpencodeLiveQuestions(Sandbox):
         put(tool_part("completed", 10_005_000, metadata={"answers": [["Red"]]}))
         self.write_hook("PermissionRequest", at=10_006.0)
         self.assertEqual(self.look("")["word"], "needs you")
+        # one read tells whether the prompt the look saw still stands
         with patch.object(watch, "seat_fact", wraps=watch.seat_fact) as reads:
-            self.assertEqual(("current_question" in state(True), reads.call_count), (False, 0))
+            self.assertEqual(("current_question" in state(True), reads.call_count), (False, 1))
 
     def test_execution_first_page(self):
         """A SQLite question closed or replaced between a look and a card pass pages nobody before a
